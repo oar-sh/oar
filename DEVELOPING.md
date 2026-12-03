@@ -77,6 +77,102 @@ oar/
 └── README.md
 ```
 
+## Dependencies and the npm policy
+
+The repository's `.npmrc` (npm never packs one, so it does not reach users) applies to every npm
+command run in the checkout:
+
+```ini
+min-release-age=21   # npm install / npm update pick no version published less than 21 days ago
+allow-git=none       # no dependency from a git URL
+allow-remote=none    # no dependency from a tarball URL; only the registry
+ignore-scripts=true  # no dependency's install script runs
+```
+
+- **Adding or upgrading a dependency to a version under 21 days old fails, on purpose**
+  (`npm error notarget No matching version found for <pkg>@<version> with a date before …`).
+  Most compromised releases are found and pulled within days; wait until the version is 21 days
+  old. A range resolves to the newest version that is old enough. The rule applies when npm
+  resolves versions (`npm install`, `npm update`), not to `npm ci`, which installs the lockfile
+  as it is. For a fix that cannot wait, see the next section; never loosen `.npmrc`
+  (`server/npm-dependency-pins.test.mjs` holds it to these four lines).
+- **Every version is exact**: `dependencies` and `devDependencies` name the version the lockfile
+  holds, no `^` or `~` (`server/npm-dependency-pins.test.mjs`).
+- `ignore-scripts` still lets `npm test` and `npm run <script>` run that script; the package has
+  no pre- or post-scripts. No dependency needs an install script: better-sqlite3 13 ships
+  prebuilt binaries and says `"gypfile": false` (see `server/npm-install-scripts.test.mjs` for why
+  the lockfile must keep that key, which npm drops whenever it rewrites the lockfile: put it back).
+- **Every lockfile entry resolves to `https://registry.npmjs.org/`** with an integrity hash
+  (`server/npm-install-scripts.test.mjs`). npm writes the registry it fetched from into
+  `resolved`; behind a mirror or a private registry, point the entries it rewrote back at the
+  public registry (same path) and check their `integrity` against
+  `npm view <pkg>@<version> dist.integrity --registry=https://registry.npmjs.org/`. Don't put a
+  `registry=` line in the project `.npmrc`.
+- **npm 11.15.0 or newer.** `allow-git` arrived in npm 11.9.0, `min-release-age` in 11.10.0 and
+  `allow-remote` in 11.14.0; 11.15.0 fixed `allow-remote=none` and lets `min-release-age` work
+  beside `--before`, so it is the first release where all four settings work as intended. An
+  older npm does not apply them (11.2 to 11.14 warn about an unknown project config, earlier ones
+  say nothing), so `devEngines.packageManager` in `package.json` asks for `>=11.15.0` with
+  `onFail: "warn"`: npm warns, nothing fails. npm 12 reads the same `package-lock.json`, so
+  `npm ci` works on both.
+- **The agent SDKs are root devDependencies too, under the same rule.** Bumping one (step 3 of
+  [Agent SDKs on demand](#agent-sdks-on-demand)) to a version under 21 days old needs the
+  one-command exclude below for each package you bump.
+
+### An urgent fix younger than 21 days
+
+When a dependency needs a fix that is not 21 days old yet (a security release, say), name that
+one package on that one command:
+
+```sh
+npm install --save-exact <pkg>@<version> --min-release-age-exclude=<pkg>
+```
+
+(add `-D` for a devDependency). `.npmrc` stays as it is, and only the named package skips the age
+rule: a dependency it brings still follows it, so npm takes the newest version in that dependency's
+range that is 21 days old, and fails only when no version in the range is. If the fix needs a younger
+one, read it and name it with a second `--min-release-age-exclude=<dep>`. The lockfile then holds the
+version, so `npm ci` installs it and a later plain `npm install` keeps it without the flag. Say in
+the commit why it could not wait. `min-release-age-exclude` needs npm 11.17.0 or newer (npm 11.15
+and 11.16 apply the age rule but know no exclude and refuse the version). The recipe is tested,
+offline against a registry on 127.0.0.1, by `tests/npm-policy/release-age-override.test.mjs`
+(`OAR_TEST_NPM_CLI=<path to npm-cli.js>` picks the npm it runs):
+`node --test tests/npm-policy/release-age-override.test.mjs`.
+
+### What a global install gets
+
+`npm install -g @oar-sh/oar` (the oar.sh installers, `oar update`) reads no project `.npmrc`: the
+file is not in the package, and a global install reads only the user's and npm's own config. None
+of the four rules above applies there. What holds there:
+
+- **The exact pins** of `dependencies` in `package.json`: every install gets the versions a release
+  was tested with, on any npm.
+- **The shrinkwrap of the release tarball.** npm never packs `package-lock.json`. A release is
+  packed with `npm run pack:release` (`scripts/pack-release.mjs`): it packs the committed tree of
+  `HEAD` with an `npm-shrinkwrap.json` it writes from `package-lock.json` at that moment, the
+  runtime part only (no devDependency, nothing per platform, everything from registry.npmjs.org,
+  better-sqlite3's `"gypfile": false` kept), and prints the tarball's path; publish exactly that
+  file (`npm publish <tarball>`). The checkout never holds an `npm-shrinkwrap.json`
+  (`scripts/pack-release.test.mjs`), and no install runs a script for it. npm 11 installs the
+  published package's whole tree from it, dependencies of dependencies included. **npm 12 ignores
+  a shrinkwrap inside a package** and never packs one either: pack the release with npm 11
+  (`pack-release.mjs` refuses a tarball without the file; `OAR_PACK_NPM_CLI=<path to npm-cli.js>`
+  picks the npm). On npm 12 only the exact pins hold; the dependencies of dependencies resolve
+  afresh at install time.
+- `tests/npm-policy/packed-install.test.mjs` packs `HEAD` that way, serves it from a registry on
+  127.0.0.1 with the `_hasShrinkwrap` flag registry.npmjs.org sets (everything else passed on to
+  the configured registry), installs it with `npm i -g` into a temp prefix and checks the tree: on
+  npm 11 exactly the shrinkwrap's runtime packages, on npm 12 the exact pins (the rest is printed);
+  on both no install script declared or run, and better-sqlite3's prebuilt binary loads. It needs
+  the registry, so it is not part of `npm test`; `OAR_TEST_NPM_CLI` picks the npm that installs:
+  `npm run test:npm-policy`.
+- `bundleDependencies`, the replacement npm 12's documentation names, was measured and not
+  adopted. Bundled, the 0.9.33 runtime tree (79 packages, none per platform, none with an install
+  script) installs offline on npm 11 and npm 12 with nothing fetched or run, but takes the tarball
+  from 4.2 MB to 17.4 MB (×4.2) and the unpacked package from 13.2 MB to 49.0 MB (×3.7);
+  better-sqlite3 alone is 27.3 MB of it (prebuilt binaries for eight platforms, 16.9 MB, and the
+  SQLite sources, 10.3 MB).
+
 ## Relay internals
 
 Operator and developer detail moved here from the README.
@@ -317,7 +413,9 @@ install, unless `OAR_SDK_DIR` names another folder).
    changed, a bumped peer included, so the checkout's devDependencies (exact, no `^`) and the root
    lockfile match the pins.
    `server/agent-sdk-pins.test.mjs` fails until they are equal. Do this on Linux too: the root
-   lockfile holds the same platform entries.
+   lockfile holds the same platform entries. The root `.npmrc` refuses a version under 21 days
+   old; for such a pin add `--min-release-age-exclude=<package>` to that command (see
+   [An urgent fix younger than 21 days](#an-urgent-fix-younger-than-21-days)).
 4. Read the new lock's platform entries: every Linux build names its `libc`, and a vendor that
    added or dropped a platform changes what *Not available on this platform* covers (update the
    platform table in `docs/install.md`).

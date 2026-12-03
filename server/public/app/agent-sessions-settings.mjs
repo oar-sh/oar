@@ -1,12 +1,14 @@
 // Pure helpers for Settings → Relays → Agent sessions: whether agents may
 // start and use sessions on this relay, the longest time one relay_tool
 // call may wait, and the loop guard (after how many prompts between agents
-// the user is asked, and the conversations it is off for). DOM-free on purpose, like claude-cloud-ui.mjs: the section
+// the user is asked, and the conversations it is off for), and the agent
+// rights (each right's level, and the sessions it is allowed for). DOM-free on purpose, like claude-cloud-ui.mjs: the section
 // (agent-sessions-settings-ui.js) owns the elements, this module the decisions.
 //
 // One payload shape everywhere — GET and POST /api/settings/agent-sessions and
 // the `agent_sessions_settings_updated` socket event:
 //   { enabled, maxWaitSeconds, agentPromptsBeforeAsking, loopGuard: { off: [{ conversationId, title, since }] },
+//     rights: { levels: { <right>: 'ask' | 'always' }, grants: [{ conversationId, title, right, since }] },
 //     limits: { minWaitSeconds, maxWaitSeconds, stepSeconds, minAgentPrompts, maxAgentPrompts, agentPromptsStep },
 //     maxActiveSessions }
 // The relay stores seconds; the slider works in seconds too and only its label
@@ -101,6 +103,118 @@ export function loopGuardOffListHtml(entries = [], { disabled = false } = {}) {
   }).join('');
 }
 
+// ─── Agent rights ────────────────────────────────────────────────────────────
+// What an agent may do only with the owner's say. The relay sends the rights
+// Settings lists as the keys of `rights.levels`; the section draws those, in
+// that order, and nothing else. Labels and help lines mirror AGENT_RIGHTS of
+// shared/remote-relay-contract.mjs, which the browser cannot import (a test
+// keeps them in step); a right missing here shows its id and a generic line.
+export const AGENT_RIGHT_LABELS = Object.freeze({
+  groups: 'Create session groups',
+  projects: 'Create projects',
+  slices: 'Add and reorder slices',
+  milestones: 'Close milestones',
+});
+export const AGENT_RIGHT_HELP = Object.freeze({
+  groups: 'every agent on this relay may create session groups and place sessions in them without asking',
+  projects: 'every agent on this relay may create projects without asking',
+  slices: 'every agent on this relay may add and reorder slices without asking',
+  milestones: 'every agent on this relay may close milestones without asking',
+});
+const AGENT_RIGHT_HELP_FALLBACK = 'every agent on this relay may do this without asking';
+const AGENT_RIGHT_LEVEL_VALUES = ['ask', 'always'];
+// A right's id as the relay names them; anything else is not drawn.
+const AGENT_RIGHT_ID = /^[a-z][a-z0-9_-]{0,39}$/;
+
+export function agentRightLabel(right) {
+  return Object.hasOwn(AGENT_RIGHT_LABELS, right) ? AGENT_RIGHT_LABELS[right] : String(right ?? '');
+}
+
+function agentRightHelp(right) {
+  return Object.hasOwn(AGENT_RIGHT_HELP, right) ? AGENT_RIGHT_HELP[right] : AGENT_RIGHT_HELP_FALLBACK;
+}
+
+function plainObject(value) {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+/**
+ * `{ levels: { <right>: 'ask'|'always' }, grants: [{ conversationId, title,
+ * right, since }] }` from the payload's `rights`, grants newest first; a
+ * part the payload leaves out keeps `previous`'s. null when the payload has
+ * no `rights` (an older relay): the caller keeps what it had.
+ */
+export function normalizeAgentRights(raw, previous = null) {
+  if (!plainObject(raw)) return null;
+  const levels = plainObject(raw.levels)
+    ? Object.fromEntries(Object.entries(raw.levels)
+      .filter(([right]) => AGENT_RIGHT_ID.test(right))
+      .map(([right, level]) => [right, AGENT_RIGHT_LEVEL_VALUES.includes(level) ? level : 'ask']))
+    : (previous?.levels ?? {});
+  const grants = Array.isArray(raw.grants)
+    ? raw.grants
+      .filter((grant) => plainObject(grant)
+        && typeof grant.conversationId === 'string' && grant.conversationId.trim()
+        && typeof grant.right === 'string' && AGENT_RIGHT_ID.test(grant.right))
+      .map((grant) => ({
+        conversationId: grant.conversationId.trim(),
+        title: typeof grant.title === 'string' ? grant.title : '',
+        right: grant.right,
+        since: typeof grant.since === 'string' ? grant.since : '',
+      }))
+      .sort((a, b) => b.since.localeCompare(a.since))
+    : (previous?.grants ?? []);
+  return { levels, grants };
+}
+
+/**
+ * One block per right: its label, the two-state control (radios named per
+ * right, labelled by the right's label) and what "Always allow" means.
+ * `disabled` while a save runs.
+ */
+export function agentRightLevelsHtml(levels = {}, { disabled = false } = {}) {
+  return Object.entries(plainObject(levels) ? levels : {}).map(([right, level]) => {
+    const id = escapeHtml(right);
+    const label = escapeHtml(agentRightLabel(right));
+    const radio = (value, text) => `<label class="agent-sessions-right-choice"><input type="radio" name="agent-right-level-${id}" value="${value}"`
+      + ` data-agent-right="${id}"${level === value ? ' checked' : ''}${disabled ? ' disabled' : ''}> ${text}</label>`;
+    return `<div class="agent-sessions-right" data-agent-right-row="${id}">`
+      + `<div class="settings-row agent-sessions-right-row settings-gap-xs" role="radiogroup" aria-labelledby="agent-right-label-${id}">`
+      + `<span class="agent-sessions-right-label" id="agent-right-label-${id}">${label}</span>`
+      + `<span class="agent-sessions-right-choices">${radio('ask', 'Ask')}${radio('always', 'Always allow')}</span></div>`
+      + `<div class="settings-help settings-gap-xs">Always allow: ${escapeHtml(agentRightHelp(right))}.</div></div>`;
+  }).join('');
+}
+
+/**
+ * The grants' rows: "<right> allowed for: <title> · Revoke", escaped; a grant
+ * without a title shows its conversation id. Revoke carries the conversation
+ * id and the right (data-agent-right-revoke, data-agent-right-revoke-right).
+ */
+export function agentRightGrantsHtml(grants = [], { disabled = false } = {}) {
+  return (Array.isArray(grants) ? grants : []).map((grant) => {
+    const title = grant.title || grant.conversationId;
+    const label = agentRightLabel(grant.right);
+    return `<div class="agent-sessions-loop-guard-off-row agent-sessions-right-grant"><span>${escapeHtml(label)} allowed for: <strong>${escapeHtml(title)}</strong></span>`
+      + ` <button type="button" class="preview-close agent-sessions-right-revoke" data-agent-right-revoke="${escapeHtml(grant.conversationId)}"`
+      + ` data-agent-right-revoke-right="${escapeHtml(grant.right)}"`
+      + ` aria-label="Revoke: ${escapeHtml(label)} asks again for ${escapeHtml(title)}"${disabled ? ' disabled' : ''}>Revoke</button></div>`;
+  }).join('');
+}
+
+/** The status line after a right's level was saved. */
+export function agentRightLevelSavedText(right, level) {
+  const label = agentRightLabel(right);
+  return level === 'always'
+    ? `${label}: always allowed. Every agent on this relay may do it without asking.`
+    : `${label}: agents ask first.`;
+}
+
+/** The status line after a grant was revoked. */
+export function agentRightRevokedText(right) {
+  return `${agentRightLabel(right)}: that session asks again.`;
+}
+
 /**
  * A wait the relay will accept: inside the limits and on a step counted from
  * the minimum. Something that is not a number becomes `fallback`, clamped the
@@ -141,6 +255,8 @@ export function normalizeAgentSessionsSettings(payload, previous = null) {
       ?? previous?.agentPromptsBeforeAsking
       ?? AGENT_SESSIONS_DEFAULT_AGENT_PROMPTS,
     loopGuardOff: normalizeLoopGuardOff(payload.loopGuard?.off) ?? previous?.loopGuardOff ?? [],
+    // null until a payload carried them: an older relay has none to show.
+    rights: normalizeAgentRights(payload.rights, previous?.rights) ?? previous?.rights ?? null,
     limits,
     maxActiveSessions: maxActive !== null ? Math.floor(maxActive) : (previous?.maxActiveSessions ?? null),
   };
@@ -201,6 +317,27 @@ export function agentSessionsViewModel({ settings = null, unsupported = false, l
       html: known ? loopGuardOffListHtml(settings.loopGuardOff, { disabled: saving }) : '',
       hidden: !known || !settings.loopGuardOff?.length,
     },
+    rights: agentRightsView(known ? settings.rights : null, saving),
+  };
+}
+
+/**
+ * The rights' part: hidden without rights to list. `levels` (`[{ right,
+ * level }]`) and `signature` (the rights listed, in order) let the section
+ * keep its controls and only move them when the same rights come again.
+ */
+function agentRightsView(rights, saving) {
+  const levels = plainObject(rights?.levels) ? rights.levels : {};
+  const listed = Object.keys(levels);
+  const grants = listed.length && Array.isArray(rights?.grants) ? rights.grants : [];
+  return {
+    hidden: !listed.length,
+    signature: listed.join(' '),
+    levels: listed.map((right) => ({ right, level: levels[right] })),
+    levelsHtml: agentRightLevelsHtml(levels, { disabled: saving }),
+    disabled: saving,
+    grantsHtml: agentRightGrantsHtml(grants, { disabled: saving }),
+    grantsHidden: !grants.length,
   };
 }
 

@@ -1,6 +1,6 @@
 'use strict';
 
-import { REMOTE_RELAY_LOCAL_ID, normalizeRemoteRelayOrigin } from '../../shared/remote-relay-contract.mjs';
+import { AGENT_RIGHT_GRANT_PREFIX, REMOTE_RELAY_LOCAL_ID, normalizeRemoteRelayOrigin } from '../../shared/remote-relay-contract.mjs';
 
 // Storage for remote relays that is not app settings: which remote relays a
 // conversation has unlocked (the user mentioned them), and the provenance of
@@ -35,11 +35,34 @@ export function createRemoteRelayRepository(db) {
   // keeps them in the order they were recorded rather than by relay id.
   const listUnlocks = db.prepare(`SELECT remote_relay_id, message_id, created_at FROM conversation_remote_relay_unlocks WHERE conversation_id = ? ORDER BY created_at ASC, rowid ASC`);
   const insertUnlock = db.prepare(`INSERT OR IGNORE INTO conversation_remote_relay_unlocks (conversation_id, remote_relay_id, message_id, created_at) VALUES (?, ?, ?, ?)`);
-  // The relay's unlocks and the approvals stored under its id (`<id>:watch`).
+  // The relay's unlocks and the approvals stored under its id (`<id>:watch`),
+  // never the agent rights' grants, whatever the id.
   const deleteUnlocksForRelay = db.prepare(`
-    DELETE FROM conversation_remote_relay_unlocks WHERE remote_relay_id = ? OR substr(remote_relay_id, 1, length(?) + 1) = ? || ':'
+    DELETE FROM conversation_remote_relay_unlocks
+    WHERE (remote_relay_id = ? OR substr(remote_relay_id, 1, length(?) + 1) = ? || ':')
+      AND substr(remote_relay_id, 1, length(?)) <> ?
   `);
   const deleteUnlocksForConversation = db.prepare(`DELETE FROM conversation_remote_relay_unlocks WHERE conversation_id = ?`);
+  // Keys under a prefix (the agent rights' `right:<id>` grants), across
+  // conversations, and one key of one conversation.
+  const listUnlocksByPrefix = db.prepare(`
+    SELECT conversation_id, remote_relay_id, message_id, created_at FROM conversation_remote_relay_unlocks
+    WHERE substr(remote_relay_id, 1, length(?)) = ? ORDER BY created_at DESC, rowid DESC
+  `);
+  const deleteUnlock = db.prepare(`DELETE FROM conversation_remote_relay_unlocks WHERE conversation_id = ? AND remote_relay_id = ?`);
+  const copyUnlocksByPrefix = db.prepare(`
+    INSERT OR IGNORE INTO conversation_remote_relay_unlocks (conversation_id, remote_relay_id, message_id, created_at)
+    SELECT ?, remote_relay_id, message_id, created_at FROM conversation_remote_relay_unlocks
+    WHERE conversation_id = ? AND substr(remote_relay_id, 1, length(?)) = ?
+  `);
+  const deleteUnlocksByPrefix = db.prepare(`
+    DELETE FROM conversation_remote_relay_unlocks WHERE conversation_id = ? AND substr(remote_relay_id, 1, length(?)) = ?
+  `);
+  const moveUnlocksByPrefix = db.transaction((from, to, prefix) => {
+    const moved = copyUnlocksByPrefix.run(to, from, prefix, prefix).changes;
+    deleteUnlocksByPrefix.run(from, prefix, prefix);
+    return moved;
+  });
   const setMessageOrigin = db.prepare(`UPDATE messages SET origin_json = ? WHERE id = ?`);
   const getMessageOrigin = db.prepare(`SELECT origin_json FROM messages WHERE id = ?`);
   const setConversationOrigin = db.prepare(`UPDATE conversations SET origin_json = ? WHERE id = ?`);
@@ -130,10 +153,40 @@ export function createRemoteRelayRepository(db) {
     },
     forgetRelay(remoteRelayId) {
       const id = String(remoteRelayId || '');
-      return deleteUnlocksForRelay.run(id, id, id).changes;
+      return deleteUnlocksForRelay.run(id, id, id, AGENT_RIGHT_GRANT_PREFIX, AGENT_RIGHT_GRANT_PREFIX).changes;
     },
     forgetConversation(conversationId) {
       return deleteUnlocksForConversation.run(String(conversationId || '')).changes;
+    },
+    /** `[{ conversationId, key, messageId, createdAt }]` of every key under `prefix`, newest first. */
+    listUnlocksByPrefix(prefix) {
+      const text = String(prefix || '');
+      if (!text) return [];
+      return listUnlocksByPrefix.all(text, text).map((row) => ({
+        conversationId: row.conversation_id,
+        key: row.remote_relay_id,
+        messageId: row.message_id || null,
+        createdAt: row.created_at,
+      }));
+    },
+    /** True when the key was there and is gone now. */
+    deleteUnlock(conversationId, key) {
+      return deleteUnlock.run(String(conversationId || ''), String(key || '')).changes > 0;
+    },
+    /** The keys under `prefix` of one conversation go (an archive: its agent rights' grants); how many. */
+    deleteUnlocksByPrefix(conversationId, prefix) {
+      const id = String(conversationId || '').trim();
+      const text = String(prefix || '');
+      if (!id || !text) return 0;
+      return deleteUnlocksByPrefix.run(id, text, text).changes;
+    },
+    /** A compaction: the keys under `prefix` go to the successor, with their times. */
+    moveUnlocksByPrefix(fromConversationId, toConversationId, prefix) {
+      const from = String(fromConversationId || '').trim();
+      const to = String(toConversationId || '').trim();
+      const text = String(prefix || '');
+      if (!from || !to || from === to || !text) return 0;
+      return moveUnlocksByPrefix(from, to, text);
     },
     setMessageOrigin(messageId, origin) {
       const normalized = normalizeRemoteRelayOrigin(origin, { trusted: true });

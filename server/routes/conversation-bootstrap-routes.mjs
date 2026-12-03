@@ -31,6 +31,8 @@ import {
 import { parseRemoteRelayOriginJson } from '../repositories/remote-relay-repository.mjs';
 import { admitRemoteRelayRequest, isDirectAgentRequest, remoteOriginAnswerFields } from '../services/remote-relay-inbound.mjs';
 import { notPerson } from '../services/relay-principal.mjs';
+import { GROUP_NAME_MAX } from '../repositories/conversation-group-repository.mjs';
+import { agentGroupCreateDecision, agentGroupRefusal, newGroupName, useGroupTicket } from '../services/remote-relay-group-gate.mjs';
 import { AUTH_ERROR_CODES, AUTH_RELAY_TOOL_REQUIRED_MESSAGE } from '../../shared/relay-route-policy.mjs';
 import {
   CLAUDE_LONG_CONTEXT_SUFFIX_PATTERN,
@@ -525,9 +527,13 @@ export function registerConversationBootstrapRoutes(app, deps, shared) {
     // The session group an agent's create_session names (an id or an exact
     // name): resolved before anything is written. It wins over the creator's
     // group. Only the row created here is ever placed; the group routes stay
-    // the owner's. A name that is not a group here: an agent makes no group
-    // (agent auth §0.2), so its session starts in no group and the answer
-    // says so; the person's request is refused, nothing created.
+    // the owner's. A name that is not a group here is made, marked as an
+    // agent's, when the owner's `groups` right allows it
+    // (agentGroupCreateDecision): an agent of this relay without it is
+    // refused, nothing created; an "Allow once" ticket is used up only when
+    // the group is made, after every check. A caller that states no leave (an older OAR)
+    // starts its session in no group and the answer says so; the person's
+    // request is refused, nothing created.
     const rawGroup = req.body?.group;
     if (rawGroup !== undefined && rawGroup !== null && typeof rawGroup !== 'string') {
       return res.status(400).json({ ok: false, code: 'SESSION_GROUP_INVALID', error: 'group must be text: a group id or name' });
@@ -535,6 +541,7 @@ export function registerConversationBootstrapRoutes(app, deps, shared) {
     const requestedGroup = String(rawGroup || '').trim();
     let bootstrapGroupId = '';
     let bootstrapGroupNote = '';
+    let bootstrapGroupCreate = null;
     if (requestedGroup) {
       if (!conversationGroups?.enabled) {
         return res.status(503).json({
@@ -548,8 +555,11 @@ export function registerConversationBootstrapRoutes(app, deps, shared) {
       if (found.status === 'found') {
         bootstrapGroupId = found.group.id;
       } else if (found.status === 'unknown' && notPerson(req, remoteRequest)) {
-        const asked = requestedGroup.replace(/["\r\n]+/g, ' ').slice(0, 80);
-        bootstrapGroupNote = `No session group "${asked}" here, and only the person makes groups: the session was started in no group.`;
+        const name = newGroupName(requestedGroup);
+        const decision = /^grp_/i.test(name) || name.length > GROUP_NAME_MAX ? 'older' : agentGroupCreateDecision(req, req.body, remoteRelayInbound?.agentRights, name);
+        if (decision === 'refused') return res.status(403).json(agentGroupRefusal(name, 'No conversation was created.'));
+        if (decision === 'allowed' || decision === 'ticket') bootstrapGroupCreate = { name, ticket: decision === 'ticket' };
+        else bootstrapGroupNote = `No session group "${requestedGroup.replace(/["\r\n]+/g, ' ').slice(0, 80)}" here, and only the person makes groups: the session was started in no group.`;
       } else {
         return res.status(400).json(bootstrapGroupRefusal(found, requestedGroup, groups));
       }
@@ -737,8 +747,20 @@ export function registerConversationBootstrapRoutes(app, deps, shared) {
           // The group named in the request. Dissolved since it was looked up:
           // the whole bootstrap rolls back, and the caller hears it as unknown.
           const placed = conversationGroups.setMembership(conversationId, bootstrapGroupId, now);
-          if (!placed?.ok) throw Object.assign(new Error('session group gone'), { bootstrapGroupGone: true });
+          if (!placed?.ok) throw Object.assign(new Error('session group gone'), { bootstrapGroupRefused: { status: 'unknown' } });
           attachedGroupId = bootstrapGroupId;
+          attachedGroupIds = [conversationId];
+        } else if (bootstrapGroupCreate) {
+          // Made here, marked as an agent's (it goes once empty); a call
+          // beside this one that made it meanwhile is joined instead, and
+          // several of that name by now are refused as the lookup refuses.
+          // The ticket goes only now: gone already, nothing is created.
+          const { name, ticket } = bootstrapGroupCreate;
+          const again = resolveSessionGroupReference(listGroupsForAgents(), name);
+          if (again.status === 'ambiguous') throw Object.assign(new Error('session group ambiguous'), { bootstrapGroupRefused: again });
+          if (again.status === 'found') attachedGroupId = conversationGroups.setMembership(conversationId, again.group.id, now)?.ok ? again.group.id : null;
+          else if (ticket && !useGroupTicket(req, remoteRelayInbound?.agentRights, name)) throw Object.assign(new Error('group ticket gone'), { bootstrapGroupTicketGone: true });
+          else attachedGroupId = conversationGroups.createGroup({ name, conversationIds: [conversationId], agentMade: true }, now)?.id || null;
           attachedGroupIds = [conversationId];
         } else if (!bootstrapGroupNote && remoteRequest.origin?.local === true && remoteRequest.origin.conversationId) {
           // A session an agent of this relay created joins its creator's group
@@ -905,10 +927,8 @@ export function registerConversationBootstrapRoutes(app, deps, shared) {
         ...workspaceRootPayload(),
       });
     } catch (error) {
-      if (error?.bootstrapGroupGone) {
-        const groups = listGroupsForAgents();
-        return res.status(400).json(bootstrapGroupRefusal({ status: 'unknown' }, requestedGroup, groups));
-      }
+      if (error?.bootstrapGroupRefused) return res.status(400).json(bootstrapGroupRefusal(error.bootstrapGroupRefused, requestedGroup, listGroupsForAgents()));
+      if (error?.bootstrapGroupTicketGone) return res.status(403).json(agentGroupRefusal(bootstrapGroupCreate.name, 'No conversation was created.'));
       console.warn(`[bootstrap] conversation bootstrap failed: ${error?.message || error}`);
       return res.status(500).json({
         ok: false,

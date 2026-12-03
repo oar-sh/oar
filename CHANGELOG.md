@@ -5,6 +5,67 @@ All notable changes to OAR are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.9.34] — 2026-12-03
+
+Highlights: agents can make session groups when you allow it. When an agent
+names a group that is not there yet, its turn shows a card (**Allow once**,
+**Allow for this session**, **Always allow**, **No**), and **⚙️ Settings →
+Relays → Agent sessions** holds that right and lists the sessions you allowed.
+An install with npm 11 now gets the dependency tree the release was tested
+with.
+
+The locked npm install policy and the release shrinkwrap are the work of [d2x](https://github.com/d2x).
+
+### Added
+
+- **Agents can make session groups when you allow it.** An agent that starts a session or moves one with `relay_tool` may name a group that is not there yet; the group is made only with your leave, and goes once its last session leaves it. Without your leave nothing is created, started or changed, and the agent is told why. Joining a group that is already there needs nothing. A paired relay that runs an older OAR makes no groups for agents, and the agent hears that.
+- **A card with four answers.** When an agent wants to make a group, its running turn shows a card: **Allow once** (that one group), **Allow for this session** (this conversation's agents from now on), **Always allow** (every agent on this relay) or **No**.
+- **Agent rights in Settings → Relays → Agent sessions.** **Create session groups** is set to **Ask** or **Always allow** there, and the sessions you answered **Allow for this session** are listed, newest first, each with **Revoke**.
+
+### Changed
+
+- **An install with npm 11 gets the dependency tree the release was tested with.** The npm package now carries an `npm-shrinkwrap.json`, so `npm install -g @oar-sh/oar` (the oar.sh installers, `oar update`) installs exactly the tested versions, dependencies of dependencies included. npm 12 ignores that file; there OAR's own dependencies stay at their exact versions, as before.
+- For contributors: the repository's npm settings hold new dependency versions back for 21 days and refuse git and tarball dependencies and install scripts (npm 11.15.0 or newer; see `DEVELOPING.md`).
+
+### Upgrade notes
+
+- No migration and no new table: 0.9.34 runs on a 0.9.33 database as it is.
+  The groups right lives in what is there: its level in the app setting
+  `remote_relay_agent_right_levels`, each **Allow for this session** as a
+  row of the conversation's relay unlocks (`right:groups`). Runtime
+  dependencies are unchanged.
+- **The update into 0.9.34 is run by 0.9.33's updater**, the **Update**
+  button and `oar update` alike: `npm install -g --ignore-scripts
+  @oar-sh/oar@0.9.34` with the npm the relay finds, then a relay restart, as
+  before. With npm 11 that already installs the tree in the release's
+  shrinkwrap. npm 12 ignores the shrinkwrap: OAR's own dependencies are
+  installed at their exact versions and theirs at the newest versions their
+  ranges allow, as with 0.9.33.
+- **A paired relay that still runs 0.9.33 makes no groups for agents.** A
+  session an agent starts there lands in no group, and the agent is told so;
+  moving a session there into a group that relay does not have is refused,
+  and nothing is changed. Joining a group that is there works as before.
+
+### Downgrade notes
+
+Going back to 0.9.33 is safe: `oar update --to 0.9.33` or `npm install -g
+@oar-sh/oar@0.9.33` (in a git checkout: `git checkout v0.9.33`, `npm ci`,
+then a relay restart). 0.9.34 adds no migration and no table. What changes
+back:
+
+- **0.9.33 keeps the stored rights and ignores them.** The **Create session
+  groups** level stays in the database, and each **Allow for this session**
+  stays beside the conversation's relay unlocks. 0.9.33 shows them nowhere
+  (not in Settings, not in `list_relays`), does not count them as an
+  unlocked relay (a locked relay stays locked), and removes them only
+  together with that conversation's unlocks. Back on 0.9.34, the level and
+  the allowed sessions are there again.
+- **Agents make no groups on 0.9.33.** An agent that starts a session
+  naming a group that is not there gets the session in no group, with a note
+  that only you make groups; no card is shown, whatever the stored level.
+  Groups agents made on 0.9.34 stay; 0.9.33 too lets one go once its last
+  session leaves it.
+
 ## [0.9.33] — 2026-11-27
 
 Highlights: Copilot turns work again on Copilot CLI 1.0.113 and 1.0.114,

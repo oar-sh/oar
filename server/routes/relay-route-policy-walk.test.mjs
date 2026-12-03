@@ -202,6 +202,13 @@ test('person-only routes, group moves and the queued restart have the classifica
     { agent: ROUTE_ACCESS.deny, peer: ROUTE_ACCESS.deny, listed: true },
   );
   assert.ok(routes.some((route) => route.key === 'POST /api/remote-relays/peer-key/inbound' && route.authed));
+  // The agent sessions settings (agent rights' levels and grants among them)
+  // are the person's: neither an agent token nor a paired relay's key.
+  for (const key of ['GET /api/settings/agent-sessions', 'POST /api/settings/agent-sessions']) {
+    const policy = RELAY_ROUTE_POLICY.get(key);
+    assert.deepEqual({ agent: policy?.agent, peer: policy?.peer }, { agent: ROUTE_ACCESS.deny, peer: ROUTE_ACCESS.deny }, key);
+    assert.ok(routes.some((route) => route.key === key && route.authed), key);
+  }
 });
 
 test('the person-only list and the agent table do not overlap', () => {

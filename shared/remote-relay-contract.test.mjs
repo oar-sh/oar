@@ -860,7 +860,9 @@ test('resolveSessionGroupReference finds by id, by name case-insensitively, repo
 
 test('the tool text lets agents name a group, move sessions with update_session, and leaves renaming to the owner', () => {
   assert.doesNotMatch(REMOTE_RELAY_TOOL_DESCRIPTION, /read-only for agents/);
-  assert.match(REMOTE_RELAY_TOOL_DESCRIPTION, /Agents can name an existing group when they create a session/);
+  assert.match(REMOTE_RELAY_TOOL_DESCRIPTION, /Agents can name a group when they create a session/);
+  assert.match(REMOTE_RELAY_TOOL_DESCRIPTION, /a new name makes the group once the owner allows it \(a card on your turn asks\), else nothing is created/);
+  assert.doesNotMatch(REMOTE_RELAY_TOOL_DESCRIPTION, /only the owner makes groups/);
   assert.match(REMOTE_RELAY_TOOL_DESCRIPTION, /Renaming and dissolving groups stay the owner's/);
   assert.match(REMOTE_RELAY_TOOL_DESCRIPTION, /comes back in ignored; create_session and update_session refuse/);
   assert.equal(REMOTE_RELAY_ERROR_CODES.unknownGroup, 'REMOTE_RELAY_UNKNOWN_GROUP');

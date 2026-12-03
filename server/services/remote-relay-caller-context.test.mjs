@@ -804,6 +804,66 @@ test('the loop guard card resolves Allow once, Allow for this session and Deny; 
   assert.deepEqual((await answeredApproval('Allow', { agentPrompts: 0 })).result, { approved: true });
 });
 
+// ─── An agent right's card ───────────────────────────────────────────────────
+
+/** An agent right's card on q-1, answered with `answer` on the first poll (null: never). */
+async function answeredRightCard(answer, { right = 'groups', detail = 'group "Docs" on relay A', relay = RELAY } = {}) {
+  let harness;
+  harness = setup({
+    onSleep: () => {
+      if (answer !== null) harness.db.prepare(`UPDATE relay_questions SET status = 'answered', answer = ? WHERE id = 'question-1'`).run(answer);
+    },
+  });
+  seedConversation(harness.db, { title: 'Lead' });
+  seedTurn(harness.db, { id: 'q-1' });
+  const result = await harness.context.requestApproval({
+    conversationId: 'c-1',
+    callerContext: harness.context.getCallerContext('c-1'),
+    relay,
+    action: 'agent_right',
+    agentRight: { right, detail },
+  });
+  return { result, row: questionRow(harness.db, 'question-1'), pushed: harness.pushed };
+}
+
+test('an agent right\'s card has four answers, says what the agent wants and where grants are revoked', async () => {
+  const { row, pushed } = await answeredRightCard('Allow once');
+  assert.deepEqual(JSON.parse(row.choices), ['Allow once', 'Allow for this session', 'Always allow', 'No']);
+  assert.match(row.prompt, /^This agent wants to create session groups and place sessions in them on relay "linux-test": group "Docs" on relay A\./);
+  assert.match(row.prompt, /Always allow lets every agent on this relay do it without asking\./);
+  const context = JSON.parse(row.request).context;
+  assert.equal(context.source, 'remote_relay', 'the same card source as every relay_tool card');
+  assert.equal(context.variant, 'agent_right');
+  assert.equal(context.header, 'Agent rights');
+  assert.match(context.rationale, /Settings → Relays → Agent sessions lists what "Allow for this session" granted and revokes it/);
+  assert.equal(context.summary, 'Create session groups and place sessions in them on relay "linux-test" requested by \'Lead\'');
+  assert.doesNotMatch(context.summary, /Docs/, 'the detail stays in the card');
+  assert.equal(pushed[0].context.variant, 'agent_right');
+  const local = await answeredRightCard('No', { right: 'projects', detail: '', relay: { id: 'self', name: 'win-test', local: true } });
+  assert.match(local.row.prompt, /^This agent wants to create a project on this relay\./);
+});
+
+test('an agent right\'s card resolves each answer to its scope; No and typed text refuse', async () => {
+  assert.deepEqual((await answeredRightCard('Allow once')).result, { approved: true, scope: 'once' });
+  assert.deepEqual((await answeredRightCard('Allow for this session')).result, { approved: true, scope: 'session' });
+  assert.deepEqual((await answeredRightCard(' always ALLOW ')).result, { approved: true, scope: 'always' });
+  assert.deepEqual((await answeredRightCard('No')).result, { approved: false });
+  const typed = await answeredRightCard('Allow');
+  assert.equal(typed.result.approved, false, 'the loop guard\'s Allow is no answer here');
+  assert.equal(typed.result.error, 'The approval question was answered with none of its choices.');
+  assert.doesNotMatch(typed.result.error, /Allow nor Deny/);
+});
+
+test('an agent right\'s card fails closed without a running turn', async () => {
+  const { db, context } = setup();
+  seedConversation(db);
+  const refused = await context.requestApproval({ conversationId: 'c-1', callerContext: context.getCallerContext('c-1'), relay: RELAY, action: 'agent_right', agentRight: { right: 'groups' } });
+  assert.equal(refused.approved, false);
+  assert.equal(refused.code, CODES.noTurn);
+  assert.match(refused.error, /needs the owner's approval, but the conversation has no running turn/);
+  assert.equal(db.prepare(`SELECT COUNT(*) AS n FROM relay_questions`).get().n, 0);
+});
+
 test('turnRows name each processing row: the user\'s, an agent\'s, a relay event, a continuation', () => {
   const { db, context, repository } = setup();
   seedConversation(db);

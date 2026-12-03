@@ -74,7 +74,10 @@ function setup({ settings = readySettings(), binding = null } = {}) {
     getDeepSeekProviderSettings: () => settings.deepseek,
     getRelayScheduleService: () => ({ carryToCompacted: (from, to) => carried.push(['schedules', from, to]) }),
     getRelayAskService: () => ({ carryToCompacted: (from, to) => carried.push(['asks', from, to]) }),
-    getRemoteRelayRegistry: () => ({ carryLoopGuardOff: (from, to) => carried.push(['loop-guard', from, to]) }),
+    getRemoteRelayRegistry: () => ({
+      carryLoopGuardOff: (from, to) => carried.push(['loop-guard', from, to]),
+      agentRights: { carryGrants: (from, to) => carried.push(['agent-rights', from, to]) },
+    }),
     now: () => NOW,
     newId: () => TARGET,
   });
@@ -163,7 +166,8 @@ for (const kind of PROVIDER_KINDS) {
     assert.equal(conversation(ctx, SOURCE).compacted_into, TARGET);
     assert.deepEqual(ctx.bindingCalls.map((call) => [call.options.assignConfiguredProvider, call.options.providerType, call.sdkSessionId]),
       [[true, kind.runtime.provider_type, null]]);
-    assert.deepEqual(ctx.carried.map(([what]) => what), ['schedules', 'asks', 'loop-guard']);
+    assert.deepEqual(ctx.carried.map(([what]) => what), ['schedules', 'asks', 'loop-guard', 'agent-rights']);
+    assert.deepEqual(ctx.carried.at(-1), ['agent-rights', SOURCE, TARGET]);
   });
 }
 

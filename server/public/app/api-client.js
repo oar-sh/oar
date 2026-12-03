@@ -1195,6 +1195,22 @@ export async function updateAgentSessionsSettings(patch = {}) {
     const revoke = patch.loopGuardOff.revoke.filter((id) => typeof id === 'string' && id.trim());
     if (revoke.length) body.loopGuardOff = { revoke };
   }
+  // Agent rights: levels 'ask' / 'always', revokes of a session's grant.
+  const rights = patch.rights && typeof patch.rights === 'object' && !Array.isArray(patch.rights) ? patch.rights : null;
+  if (rights) {
+    const sent = {};
+    const levels = rights.levels && typeof rights.levels === 'object' && !Array.isArray(rights.levels)
+      ? Object.entries(rights.levels).filter(([, level]) => level === 'ask' || level === 'always')
+      : [];
+    if (levels.length) sent.levels = Object.fromEntries(levels);
+    const revoke = Array.isArray(rights.revoke)
+      ? rights.revoke
+        .filter((entry) => typeof entry?.conversationId === 'string' && entry.conversationId.trim() && typeof entry.right === 'string' && entry.right.trim())
+        .map((entry) => ({ conversationId: entry.conversationId, right: entry.right }))
+      : [];
+    if (revoke.length) sent.revoke = revoke;
+    if (sent.levels || sent.revoke) body.rights = sent;
+  }
   return remoteRelayRequest('/api/settings/agent-sessions', { method: 'POST', body });
 }
 

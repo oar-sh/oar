@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import Database from 'better-sqlite3';
 
+import { applySchema } from '../db-schema.mjs';
+import { createRemoteRelayRepository } from '../repositories/remote-relay-repository.mjs';
 import { registerRemoteRelayRoutes } from './remote-relay-routes.mjs';
 import { createRemoteRelayRegistry } from '../services/remote-relay-registry-service.mjs';
 import { createRemoteRelayPairing } from '../services/remote-relay-pairing.mjs';
@@ -77,7 +80,7 @@ function identity(overrides = {}) {
   };
 }
 
-function setup({ dispatcher = null, probeAnswers = {} } = {}) {
+function setup({ dispatcher = null, probeAnswers = {}, repository = null, getConversation = null } = {}) {
   const values = new Map([
     [REMOTE_RELAY_SETTING_KEYS.instanceId, JSON.stringify(OWN_ID)],
   ]);
@@ -98,6 +101,8 @@ function setup({ dispatcher = null, probeAnswers = {} } = {}) {
     readSetting: (key) => values.get(key) ?? null,
     writeSetting: (key, value) => values.set(key, value),
     client,
+    repository,
+    getConversation,
     getSelfName: () => 'win-test',
     hostname: 'devbox',
     platform: 'win32',
@@ -219,6 +224,7 @@ test('agent sessions settings: off and 600 s by default, with the slider\'s rang
     maxWaitSeconds: 600,
     agentPromptsBeforeAsking: 30,
     loopGuard: { off: [] },
+    rights: { levels: { groups: 'ask' }, grants: [] },
     limits: { minWaitSeconds: 120, maxWaitSeconds: 3600, stepSeconds: 60, minAgentPrompts: 10, maxAgentPrompts: 500, agentPromptsStep: 10 },
     maxActiveSessions: 4,
   });
@@ -240,6 +246,46 @@ test('agent sessions settings carry the loop guard limit and revoke its off-list
   assert.equal(values.get(REMOTE_RELAY_SETTING_KEYS.agentPromptsBeforeAsking), '0');
 });
 
+test('agent sessions settings carry the agent rights: levels, grants with titles, a level set and a grant revoked', async () => {
+  const db = new Database(':memory:');
+  applySchema(db);
+  const repository = createRemoteRelayRepository(db);
+  repository.recordUnlock('c-lead', 'right:groups', 'q-1', '2026-11-20T10:00:00.000Z');
+  repository.recordUnlock('c-worker', 'right:groups', 'q-2', '2026-11-20T10:01:00.000Z');
+  repository.recordUnlock('c-lead', 'right:projects', 'q-1', '2026-11-20T10:02:00.000Z');
+  const titles = { 'c-lead': 'Lead', 'c-worker': 'Worker' };
+  const { route, values } = setup({ repository, getConversation: (id) => (titles[id] ? { id, title: titles[id], archived: 0 } : null) });
+  const post = route('POST /api/settings/agent-sessions');
+  assert.deepEqual((await callRoute(route('GET /api/settings/agent-sessions'))).body.rights, {
+    levels: { groups: 'ask' },
+    grants: [
+      { conversationId: 'c-worker', title: 'Worker', right: 'groups', since: '2026-11-20T10:01:00.000Z' },
+      { conversationId: 'c-lead', title: 'Lead', right: 'groups', since: '2026-11-20T10:00:00.000Z' },
+    ],
+  }, 'only the rights Settings lists, newest first');
+  const saved = await callRoute(post, { body: { rights: { levels: { groups: 'always' }, revoke: [{ conversationId: 'c-lead', right: 'groups' }] } } });
+  assert.equal(saved.statusCode, 200);
+  assert.equal(saved.body.ok, true);
+  assert.deepEqual(saved.body.rights.levels, { groups: 'always' });
+  assert.deepEqual(saved.body.rights.grants.map((grant) => grant.conversationId), ['c-worker']);
+  assert.equal(values.get(REMOTE_RELAY_SETTING_KEYS.agentRightLevels), JSON.stringify({ groups: 'always' }));
+  for (const rights of [
+    { levels: { groups: 'never' } },
+    { levels: { milestones: 'always' } },
+    { revoke: [{ conversationId: 'c-worker', right: 'projects' }] },
+    { revoke: [{ right: 'groups' }] },
+    { levels: { groups: 'ask' }, extra: true },
+    [],
+  ]) {
+    const refused = await callRoute(post, { body: { rights } });
+    assert.equal(refused.statusCode, 400, JSON.stringify(rights));
+    assert.match(refused.body.error, /rights/);
+  }
+  assert.equal(values.get(REMOTE_RELAY_SETTING_KEYS.agentRightLevels), JSON.stringify({ groups: 'always' }), 'a refused body stores nothing');
+  assert.equal(repository.hasUnlock('c-worker', 'right:groups'), true);
+  assert.equal(repository.hasUnlock('c-lead', 'right:projects'), true);
+});
+
 test('agent sessions settings are saved one field at a time and answer the whole state', async () => {
   const { route, values } = setup();
   const post = route('POST /api/settings/agent-sessions');
@@ -249,6 +295,7 @@ test('agent sessions settings are saved one field at a time and answer the whole
     maxWaitSeconds,
     agentPromptsBeforeAsking: 30,
     loopGuard: { off: [] },
+    rights: { levels: { groups: 'ask' }, grants: [] },
     limits: { minWaitSeconds: 120, maxWaitSeconds: 3600, stepSeconds: 60, minAgentPrompts: 10, maxAgentPrompts: 500, agentPromptsStep: 10 },
     maxActiveSessions: 4,
   });

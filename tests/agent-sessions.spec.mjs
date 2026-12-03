@@ -45,6 +45,7 @@ test.afterAll(() => settleFakeWorkers());
 const SETTINGS_SHAPE = {
   agentPromptsBeforeAsking: 30,
   loopGuard: { off: [] },
+  rights: { levels: { groups: "ask" }, grants: [] },
   limits: { minWaitSeconds: 120, maxWaitSeconds: 3600, stepSeconds: 60, minAgentPrompts: 10, maxAgentPrompts: 500, agentPromptsStep: 10 },
   maxActiveSessions: 4,
 };

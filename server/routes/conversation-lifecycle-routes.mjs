@@ -18,6 +18,7 @@ import { QUEUE_WAKE_FUNCTION } from '../services/queue-wake-hook.mjs';
 import { QUEUE_ROW_SESSION_SQL, notHeldForUsageLimit } from '../repositories/message-repository.mjs';
 import { createWorkerSessionLiveness } from '../services/worker-session-liveness.mjs';
 import { compactRefusalBody } from '../services/conversation-compaction-service.mjs';
+import { AGENT_RIGHT_GRANT_PREFIX } from '../../shared/remote-relay-contract.mjs';
 import { isCopilotProviderType } from '../services/copilot-settings-service.mjs';
 
 /**
@@ -621,6 +622,8 @@ export function registerConversationLifecycleRoutes(app, deps, shared) {
         // So do its schedules.
         try { relayScheduleService?.noteConversationGone?.(id); } catch {}
         try { relayAskService?.noteConversationGone?.(id); } catch {}
+        // Its agent rights' session grants end with it; its other approvals stay.
+        try { remoteRelayInbound?.repository?.deleteUnlocksByPrefix?.(id, AGENT_RIGHT_GRANT_PREFIX); } catch {}
         // The cloud session of a Claude Cloud conversation is archived with it;
         // best effort and not waited for.
         if (!sharedWithConversationId) {

@@ -1,16 +1,20 @@
 // Settings → Relays → Agent sessions: the switch that lets agents start and use
 // sessions on this relay through the relay_tool, the slider for the
-// longest wait of one tool call, and the loop guard (its limit, and the
-// sessions it is off for, each with Revoke). The decisions live in
+// longest wait of one tool call, the loop guard (its limit, and the
+// sessions it is off for, each with Revoke), and the agent rights (each
+// right's Ask / Always allow, and the sessions it is allowed for, each with
+// Revoke). The decisions live in
 // agent-sessions-settings.mjs; this file only moves them into the markup in
 // index.html. The switch and the slider use inline handlers that bootstrap.js
-// exposes on window; the loop guard's controls are bound here.
+// exposes on window; the loop guard's and the rights' controls are bound here.
 //
 // The section ships hidden. It shows once the relay answered with settings and
 // stays hidden on a relay that does not know the route (404).
 
 import { loadAgentSessionsSettings, updateAgentSessionsSettings } from './api-client.js';
 import {
+  agentRightLevelSavedText,
+  agentRightRevokedText,
   agentSessionsSavedText,
   agentSessionsViewModel,
   clampAgentPrompts,
@@ -25,13 +29,19 @@ let settingsState = null;
 let unsupported = false;
 let loadFailed = false;
 let saveInFlight = false;
+// Counts the payloads applied, so a read can tell an event landed meanwhile.
+let appliedCount = 0;
 // What is being saved, drawn over the stored state until the relay answers so
 // the switch and the thumb stay where the user put them.
 let pendingChange = null;
+// A right's level being saved ({ right, level }), drawn over whatever the
+// relay last said, a socket event in between included.
+let pendingRight = null;
 // A value from elsewhere arrived while the slider had focus; drawn on blur.
 let sliderRenderDeferred = false;
 let sliderBlurBound = false;
 let loopGuardBound = false;
+let rightsBound = false;
 
 function el(id) {
   return document.getElementById(id);
@@ -79,6 +89,59 @@ function bindLoopGuard() {
   });
 }
 
+// A level saves when its radio is picked; Revoke is one delegated click.
+function bindRights() {
+  if (rightsBound) return;
+  const levels = el('agent-sessions-rights-levels');
+  const grants = el('agent-sessions-rights-grants');
+  if (!levels || !grants) return;
+  rightsBound = true;
+  levels.addEventListener('change', (event) => {
+    const input = event.target;
+    if (input?.dataset?.agentRight && input.checked) void saveAgentRightLevel(input.dataset.agentRight, input.value);
+  });
+  grants.addEventListener('click', (event) => {
+    const button = event.target?.closest?.('[data-agent-right-revoke]');
+    if (button) void revokeAgentRight(button.dataset.agentRightRevoke, button.dataset.agentRightRevokeRight);
+  });
+}
+
+/** What the section draws: the stored state with the change being saved over it. */
+function shownSettings() {
+  if (!settingsState) return settingsState;
+  const shown = pendingChange ? { ...settingsState, ...pendingChange } : settingsState;
+  const rights = shown.rights;
+  if (!pendingRight || !rights?.levels || !Object.hasOwn(rights.levels, pendingRight.right)) return shown;
+  return { ...shown, rights: { ...rights, levels: { ...rights.levels, [pendingRight.right]: pendingRight.level } } };
+}
+
+function renderRights(view) {
+  bindRights();
+  const wrap = el('agent-sessions-rights');
+  if (wrap) wrap.hidden = view.hidden;
+  const levels = el('agent-sessions-rights-levels');
+  if (levels) {
+    if (levels.dataset.signature !== view.signature) {
+      levels.innerHTML = view.levelsHtml;
+      levels.dataset.signature = view.signature;
+    } else {
+      // The same rights: move the controls, keep them (and the focus).
+      for (const { right, level } of view.levels) {
+        for (const input of levels.querySelectorAll('input[data-agent-right]')) {
+          if (input.dataset.agentRight !== right) continue;
+          input.checked = input.value === level;
+          input.disabled = view.disabled;
+        }
+      }
+    }
+  }
+  const grants = el('agent-sessions-rights-grants');
+  if (grants) {
+    grants.innerHTML = view.grantsHtml;
+    grants.hidden = view.grantsHidden;
+  }
+}
+
 /**
  * Idempotent. A value that came from elsewhere (socket, refresh) never moves
  * the thumb under the user's finger: it waits until focus leaves the slider.
@@ -88,7 +151,7 @@ export function renderAgentSessionsSection({ forceSlider = false } = {}) {
   const section = el('agent-sessions-section');
   if (!section) return;
   const view = agentSessionsViewModel({
-    settings: settingsState && pendingChange ? { ...settingsState, ...pendingChange } : settingsState,
+    settings: shownSettings(),
     unsupported,
     loadFailed,
     saving: saveInFlight,
@@ -140,12 +203,14 @@ export function renderAgentSessionsSection({ forceSlider = false } = {}) {
     offList.innerHTML = view.loopGuardOff.html;
     offList.hidden = view.loopGuardOff.hidden;
   }
+  renderRights(view.rights);
 }
 
 // Single entry point for every payload (GET, POST answer, socket event).
 export function applyAgentSessionsSettingsState(payload, { forceSlider = false } = {}) {
   if (!payload || typeof payload !== 'object') return settingsState;
   settingsState = normalizeAgentSessionsSettings(payload, settingsState);
+  appliedCount += 1;
   unsupported = false;
   loadFailed = false;
   renderAgentSessionsSection({ forceSlider });
@@ -171,9 +236,25 @@ export async function refreshAgentSessionsSection() {
   return settingsState;
 }
 
-async function saveAgentSessionsChange(change, patch, failureText) {
+/**
+ * On socket connect: an event sent while this page had no socket (before its
+ * first connect, or while it was down) is lost, so a page that has shown the
+ * section reads it again. A save running, or an event that lands during the
+ * read, is newer than its answer; a failed read keeps what is shown.
+ */
+export async function resyncAgentSessionsSection() {
+  if (!settingsState || saveInFlight) return settingsState;
+  const before = appliedCount;
+  const result = await loadAgentSessionsSettings();
+  if (saveInFlight || appliedCount !== before || classifyAgentSessionsLoad(result) !== 'loaded') return settingsState;
+  return applyAgentSessionsSettingsState(result);
+}
+
+// `pending`: what is drawn while it saves (the patch itself, or null when it
+// is no state, as a rights patch); `savedText()`: the status line after.
+async function saveAgentSessionsChange(change, patch, failureText, { pending = patch, savedText = null } = {}) {
   saveInFlight = true;
-  pendingChange = patch;
+  pendingChange = pending;
   setStatusLine('saved', 'Saving…');
   renderAgentSessionsSection({ forceSlider: true });
   let result = null;
@@ -182,11 +263,12 @@ async function saveAgentSessionsChange(change, patch, failureText) {
   } finally {
     saveInFlight = false;
     pendingChange = null;
+    pendingRight = null;
   }
   if (result?.ok) {
     // The relay's answer is the truth (it may have clamped the wait).
     applyAgentSessionsSettingsState({ ...patch, ...result }, { forceSlider: true });
-    setStatusLine('active', agentSessionsSavedText(change, settingsState));
+    setStatusLine('active', savedText ? savedText() : agentSessionsSavedText(change, settingsState));
   } else {
     // Back to what the relay has; the line says why.
     setStatusLine('error', result?.error || failureText);
@@ -242,6 +324,36 @@ export async function revokeLoopGuardOff(conversationId) {
   await saveAgentSessionsChange('loopGuardOff', { loopGuardOff: { revoke: [id] } }, 'Failed to revoke it.');
 }
 
+/** A right's level from Settings: 'ask' or 'always'. */
+export async function saveAgentRightLevel(right, level) {
+  const levels = settingsState?.rights?.levels;
+  if (saveInFlight || !levels || !Object.hasOwn(levels, right) || !['ask', 'always'].includes(level)) {
+    renderAgentSessionsSection({ forceSlider: true });
+    return;
+  }
+  if (levels[right] === level) {
+    renderAgentSessionsSection({ forceSlider: true });
+    return;
+  }
+  pendingRight = { right, level };
+  await saveAgentSessionsChange('rights', { rights: { levels: { [right]: level } } }, 'Failed to save the agent right.', {
+    pending: null,
+    savedText: () => agentRightLevelSavedText(right, settingsState?.rights?.levels?.[right] ?? level),
+  });
+}
+
+/** Revoke an "Allow for this session" of a right: that session asks again. */
+export async function revokeAgentRight(conversationId, right) {
+  const id = String(conversationId || '').trim();
+  const name = String(right || '').trim();
+  if (saveInFlight || !settingsState?.rights || !id || !name) return;
+  // The list redraws from the relay's answer.
+  await saveAgentSessionsChange('rights', { rights: { revoke: [{ conversationId: id, right: name }] } }, 'Failed to revoke it.', {
+    pending: null,
+    savedText: () => agentRightRevokedText(name),
+  });
+}
+
 /** Test hook. */
 export function resetAgentSessionsSettingsForTests() {
   settingsState = null;
@@ -249,5 +361,6 @@ export function resetAgentSessionsSettingsForTests() {
   loadFailed = false;
   saveInFlight = false;
   pendingChange = null;
+  pendingRight = null;
   sliderRenderDeferred = false;
 }

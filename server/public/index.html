@@ -5770,6 +5770,13 @@
   #agent-sessions-loop-guard-input { width: calc(96px * var(--ui-scale)); min-height: calc(28px * var(--ui-scale)); box-sizing: border-box; }
   #agent-sessions-loop-guard-input:disabled { opacity: 0.5; }
   #agent-sessions-loop-guard-off[hidden] { display: none; }
+  #agent-sessions-rights[hidden], #agent-sessions-rights-grants[hidden] { display: none; }
+  /* A right's label, then its two choices; they wrap under it at phone width. */
+  .agent-sessions-right-row { flex-wrap: wrap; }
+  .agent-sessions-right-label { font-size: 0.85rem; }
+  .agent-sessions-right-choices { display: flex; flex-wrap: wrap; gap: calc(10px * var(--ui-scale)); }
+  .settings-row label.agent-sessions-right-choice { font-weight: normal; }
+  .agent-sessions-right-choice input:disabled { opacity: 0.5; }
   .agent-sessions-loop-guard-off-row {
     display: flex; align-items: center; justify-content: space-between; gap: calc(8px * var(--ui-scale));
     font-size: 0.85rem; min-height: calc(32px * var(--ui-scale)); overflow-wrap: anywhere;
@@ -10451,6 +10458,15 @@
           </div>
           <div class="settings-help settings-gap-xs">Once an agent has sent this many prompts to other agents without a message from you, its next one waits for your Allow, on this relay or a paired one. 0 never asks. "Allow for this session" on that card stops asking in one session until you revoke it here.</div>
           <div id="agent-sessions-loop-guard-off" class="settings-gap-xs" hidden></div>
+          <!-- Agent rights: one block per right the relay lists (agent-sessions-settings.mjs). -->
+          <div id="agent-sessions-rights" hidden>
+            <div class="settings-row settings-row-column settings-gap">
+              <label>Agent rights</label>
+            </div>
+            <div class="settings-help settings-gap-xs">Some things an agent does only with your say. With Ask, a card on the agent's turn offers Allow once, Allow for this session, Always allow or No.</div>
+            <div id="agent-sessions-rights-levels"></div>
+            <div id="agent-sessions-rights-grants" class="settings-gap-xs" hidden></div>
+          </div>
           <div id="agent-sessions-status" class="settings-help settings-provider-status settings-gap-xs" role="status" aria-live="polite" hidden></div>
         </div>
         <div id="remote-relays-list-section" class="settings-row settings-row-column settings-gap-lg">

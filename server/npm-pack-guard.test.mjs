@@ -91,7 +91,10 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 // marked, KaTeX with its 60 font files, highlight.js, their licences and the
 // manifest).
 // 782: server/public/app/app-base.mjs, the base path the app takes from the address.
-const MAX_ENTRIES = 782;
+// 783: the agent rights' gate (server/services/agent-rights-service.mjs).
+// 784: the relay_tool's session groups and the groups right, moved out of the
+// dispatcher (server/services/remote-relay-group-gate.mjs).
+const MAX_ENTRIES = 784;
 // 6.25 MiB until 2026-10-07; the pinned messages and the fullscreen file
 // viewer (seven small modules) took the unpacked size to 6.27 MiB. 6.5 MiB
 // until 2026-10-11; the sub-agent records, the event subscriptions and
@@ -151,10 +154,21 @@ function readPackList() {
     shell: process.platform === 'win32', // host-platform: npm.cmd needs a shell; this test really invokes the host npm
     // npm pack --json still writes human noise to stderr; stdout is the JSON.
   });
-  const parsed = JSON.parse(raw);
-  assert.ok(Array.isArray(parsed) && parsed[0]?.files?.length, 'npm pack returned no file list');
-  return parsed[0];
+  const pack = firstPackResult(JSON.parse(raw));
+  assert.ok(pack?.files?.length, 'npm pack returned no file list');
+  return pack;
 }
+
+// npm 11 prints an array of packs, npm 12 an object keyed by package name.
+function firstPackResult(parsed) {
+  return Array.isArray(parsed) ? parsed[0] : Object.values(parsed || {})[0];
+}
+
+test('the pack list is read from npm 11 and npm 12 output alike', () => {
+  const pack = { name: '@oar-sh/oar', files: [{ path: 'package.json' }] };
+  assert.equal(firstPackResult([pack]), pack);
+  assert.equal(firstPackResult({ '@oar-sh/oar': pack }), pack);
+});
 
 test('npm tarball contains no secrets, state, or tests, and stays lean', () => {
   const pack = readPackList();
@@ -191,8 +205,12 @@ test('npm tarball contains no secrets, state, or tests, and stays lean', () => {
   // One npm manifest, the package's own: dependency scanners read every
   // package.json in a tarball, and a pins folder's would list the SDKs as
   // dependencies of OAR (the pins ship as pin.json and pin-lock.json).
+  // A pack of the checkout has no shrinkwrap: only scripts/pack-release.mjs
+  // writes one, into the release tarball (tests/npm-policy/packed-install.test.mjs).
   const manifests = paths.filter((p) => /(^|\/)(package\.json|package-lock\.json|npm-shrinkwrap\.json)$/.test(p));
   assert.deepEqual(manifests, ['package.json'], `npm manifests besides the package's own:\n${manifests.join('\n')}`);
+  // The repository's npm settings are for development only.
+  assert.ok(!paths.some((p) => /(^|\/)\.npmrc$/.test(p)), 'tarball ships an .npmrc');
   // The Copilot CLI extension is gone: Copilot runs on the SDK worker.
   assert.ok(
     !paths.some((p) => p.startsWith('.github/')),

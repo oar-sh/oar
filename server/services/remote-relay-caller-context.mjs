@@ -3,6 +3,8 @@
 import { randomUUID as nodeRandomUUID } from 'crypto';
 
 import {
+  AGENT_RIGHT_ANSWERS,
+  AGENT_RIGHT_DESCRIPTIONS,
   REMOTE_RELAY_APPROVAL_SOURCE,
   REMOTE_RELAY_APPROVAL_SUMMARY_MAX,
   REMOTE_RELAY_ERROR_CODES,
@@ -38,6 +40,13 @@ const APPROVAL_HEADER = 'Remote relay';
 // The once-per-conversation card for sessions an agent starts on this relay.
 const LOCAL_SESSIONS_HEADER = 'Agent sessions';
 const WATCH_HEADER = 'Relay events';
+const AGENT_RIGHT_HEADER = 'Agent rights';
+const AGENT_RIGHT_CHOICES = Object.freeze([AGENT_RIGHT_ANSWERS.once, AGENT_RIGHT_ANSWERS.session, AGENT_RIGHT_ANSWERS.always, AGENT_RIGHT_ANSWERS.no]);
+const AGENT_RIGHT_SCOPES = Object.freeze({
+  [AGENT_RIGHT_ANSWERS.once]: 'once',
+  [AGENT_RIGHT_ANSWERS.session]: 'session',
+  [AGENT_RIGHT_ANSWERS.always]: 'always',
+});
 const APPROVAL_ALLOW = 'Allow';
 // The loop guard's card only: Allow, and switch the guard off for the conversation.
 const APPROVAL_ALLOW_SESSION = 'Allow for this session';
@@ -225,11 +234,23 @@ function formatWatchApprovalPrompt(watch) {
   return lines.join('\n\n');
 }
 
-export function formatRemoteRelayApprovalPrompt({ relay, action, args = {}, caller = null, agentPrompts = 0, localSessions = false, watch = null, group = null, sessionSettings = null } = {}) {
+/** An agent right's card: what the agent wants, where, and what each answer does. */
+function formatAgentRightPrompt(agentRight, where) {
+  const what = AGENT_RIGHT_DESCRIPTIONS[agentRight.right] || `use the right "${excerpt(agentRight.right)}"`;
+  const detail = excerpt(agentRight.detail);
+  return [
+    `This agent wants to ${what} on ${where}${detail ? `: ${detail}` : ''}.`,
+    `${AGENT_RIGHT_ANSWERS.once} allows this time only. ${AGENT_RIGHT_ANSWERS.session} allows it in this conversation from now on. `
+      + `${AGENT_RIGHT_ANSWERS.always} lets every agent on this relay do it without asking.`,
+  ].join('\n\n');
+}
+
+export function formatRemoteRelayApprovalPrompt({ relay, action, args = {}, caller = null, agentPrompts = 0, localSessions = false, watch = null, group = null, sessionSettings = null, agentRight = null } = {}) {
   if (watch && typeof watch === 'object') return formatWatchApprovalPrompt(watch);
   const local = relay?.local === true;
   const name = toText(relay?.name) || 'a remote relay';
   const where = local ? 'this relay' : `relay "${name}"`;
+  if (agentRight && typeof agentRight === 'object') return formatAgentRightPrompt(agentRight, where);
   const verb = APPROVAL_VERBS[action] || toText(action).replace(/_/g, ' ') || 'act';
   const target = args.session ? ` (session ${shortId(args.session)})` : '';
   // The once-per-conversation card for changing sessions the calling conversation did not start.
@@ -303,14 +324,19 @@ function summaryName(value) {
  * prompt, the answer or the question the agent would send: those stay on
  * this relay, in the card itself. Same inputs as the card text.
  */
-export function formatApprovalSummary({ relay, action, args = {}, caller = null, agentPrompts = 0, localSessions = false, watch = null, sessionSettings = null } = {}) {
+export function formatApprovalSummary({ relay, action, args = {}, caller = null, agentPrompts = 0, localSessions = false, watch = null, sessionSettings = null, agentRight = null } = {}) {
   const requester = `'${summaryName(caller?.title) || shortId(caller?.conversationId)}'`;
   const by = `requested by ${requester}`;
   const local = relay?.local === true;
   const where = local ? 'this relay' : `relay "${summaryName(relay?.name) || 'a remote relay'}"`;
   let variant;
   let summary;
-  if (watch && typeof watch === 'object') {
+  if (agentRight && typeof agentRight === 'object') {
+    // The right and who asks; the detail (a group's name) stays in the card.
+    variant = 'agent_right';
+    const what = AGENT_RIGHT_DESCRIPTIONS[agentRight.right] || summaryName(agentRight.right);
+    summary = `${what.charAt(0).toUpperCase()}${what.slice(1)} on ${where} ${by}`;
+  } else if (watch && typeof watch === 'object') {
     variant = 'watch';
     if (watch.kind === 'transfer') {
       const count = Number(watch.count) || 0;
@@ -530,13 +556,18 @@ export function createRemoteRelayCallerContext({
    * `sessionSettings` (`{ session, title, changed }`) makes it the card for an
    * update_session on a session the calling conversation did not start, asked once per
    * conversation and relay (the dispatcher remembers the Allow).
+   * `agentRight` (`{ right, detail }`) makes it an agent right's card, with
+   * four answers: it resolves `{ approved:true, scope:'once' | 'session' |
+   * 'always' }` or `{ approved:false }` (No); the agent rights service acts on
+   * the scope.
    */
-  async function requestApproval({ conversationId, callerContext, relay, action, args = {}, signal, agentPrompts = 0, localSessions = false, watch = null, group = null, sessionSettings = null } = {}) {
+  async function requestApproval({ conversationId, callerContext, relay, action, args = {}, signal, agentPrompts = 0, localSessions = false, watch = null, group = null, sessionSettings = null, agentRight = null } = {}) {
     const rowId = toText(callerContext?.processingRowId);
     const row = rowId ? getQueueRow.get(rowId) : null;
     if (!row || row.status !== 'processing') {
       let error = 'This write action needs the user\'s approval, but the conversation has no running turn to ask on.';
-      if (watch) error = 'Watching sessions needs the user\'s approval, but the conversation has no running turn to ask on.';
+      if (agentRight) error = 'This needs the owner\'s approval, but the conversation has no running turn to ask on.';
+      else if (watch) error = 'Watching sessions needs the user\'s approval, but the conversation has no running turn to ask on.';
       else if (localSessions) error = 'Starting sessions on this relay needs the user\'s approval once per conversation, but the conversation has no running turn to ask on.';
       else if (sessionSettings) error = 'Changing a session this conversation did not start needs the owner\'s approval once per conversation, but the conversation has no running turn to ask on.';
       return { approved: false, code: REMOTE_RELAY_ERROR_CODES.noTurn, error };
@@ -546,10 +577,14 @@ export function createRemoteRelayCallerContext({
     const questionId = String(uuid());
     const relayMode = normalizeMode(row.relay_mode);
     const loopGuard = agentPrompts > 0;
-    const prompt = formatRemoteRelayApprovalPrompt({ relay, action, args, caller: callerContext, agentPrompts, localSessions, watch, group, sessionSettings });
+    const rights = !!agentRight && typeof agentRight === 'object';
+    const choices = rights ? AGENT_RIGHT_CHOICES : (loopGuard ? [APPROVAL_ALLOW, APPROVAL_ALLOW_SESSION, APPROVAL_DENY] : [APPROVAL_ALLOW, APPROVAL_DENY]);
+    const prompt = formatRemoteRelayApprovalPrompt({ relay, action, args, caller: callerContext, agentPrompts, localSessions, watch, group, sessionSettings, agentRight });
     const local = relay?.local === true;
     let rationale = `Write actions on ${local ? 'other sessions of this relay' : 'other relays'} need approval in ${relayMode} mode.`;
-    if (loopGuard) {
+    if (rights) {
+      rationale = 'Settings → Relays → Agent sessions lists what "Allow for this session" granted and revokes it, and sets "Always allow" back to asking.';
+    } else if (loopGuard) {
       rationale = `${local
         ? 'Agents that keep prompting each other need your go from time to time.'
         : 'Agents on different relays that keep prompting each other need your go from time to time.'} Allow for this session stops asking in this conversation until you revoke it in Settings → Relays → Agent sessions.`;
@@ -573,9 +608,9 @@ export function createRemoteRelayCallerContext({
       queueMessageId: row.id,
       conversationId: toText(conversationId) || row.conversation_id,
       relayMode,
-      header: watch ? WATCH_HEADER : (localSessions || (sessionSettings && local) ? LOCAL_SESSIONS_HEADER : APPROVAL_HEADER),
+      header: rights ? AGENT_RIGHT_HEADER : watch ? WATCH_HEADER : (localSessions || (sessionSettings && local) ? LOCAL_SESSIONS_HEADER : APPROVAL_HEADER),
       // What a paired relay's Inbox and push show of this card.
-      ...formatApprovalSummary({ relay, action, args, caller: callerContext, agentPrompts, localSessions, watch, sessionSettings }),
+      ...formatApprovalSummary({ relay, action, args, caller: callerContext, agentPrompts, localSessions, watch, sessionSettings, agentRight }),
     }, { normalizeRelayMode: normalizeMode, defaultRelayMode });
     questionStatements.insertQuestion.run(
       questionId,
@@ -584,7 +619,7 @@ export function createRemoteRelayCallerContext({
       row.id,
       relayMode,
       prompt,
-      JSON.stringify(loopGuard ? [APPROVAL_ALLOW, APPROVAL_ALLOW_SESSION, APPROVAL_DENY] : [APPROVAL_ALLOW, APPROVAL_DENY]),
+      JSON.stringify(choices),
       JSON.stringify({ request: null, context, allowFreeform: false }),
       null,
       toText(row.owner_sdk_session_id) || null,
@@ -597,7 +632,7 @@ export function createRemoteRelayCallerContext({
     );
     const question = formatQuestion(questionId);
     try {
-      logger?.log?.(`${LOG_PREFIX} approval ${shortId(questionId)} conv=${shortId(row.conversation_id)} ${action} ${toText(relay?.name) || '-'}`);
+      logger?.log?.(`${LOG_PREFIX} approval ${shortId(questionId)} conv=${shortId(row.conversation_id)} ${rights ? `right:${toText(agentRight.right)}` : action} ${toText(relay?.name) || '-'}`);
     } catch {}
     try { emit('relay_question', { question }); } catch {}
     try { void notifyQuestion(question); } catch {}
@@ -606,7 +641,12 @@ export function createRemoteRelayCallerContext({
       const current = questionStatements.getQuestion.get(questionId);
       if (!current) return { approved: false, error: 'The approval question was removed.' };
       if (current.status === 'answered') {
-        if (loopGuard) {
+        if (rights) {
+          const choice = matchQuestionChoice(current.answer, AGENT_RIGHT_CHOICES);
+          if (AGENT_RIGHT_SCOPES[choice]) return { approved: true, scope: AGENT_RIGHT_SCOPES[choice] };
+          if (choice === AGENT_RIGHT_ANSWERS.no) return { approved: false };
+          return { approved: false, error: 'The approval question was answered with none of its choices.' };
+        } else if (loopGuard) {
           const choice = matchQuestionChoice(current.answer, [APPROVAL_ALLOW, APPROVAL_ALLOW_SESSION, APPROVAL_DENY]);
           if (choice === APPROVAL_ALLOW) return { approved: true, scope: 'once' };
           if (choice === APPROVAL_ALLOW_SESSION) return { approved: true, scope: 'session' };

@@ -75,6 +75,7 @@ import Database from "better-sqlite3";
 import { buildRelayServerEnv, repoRoot, reserveFreePort, sleep, waitForServerReady } from "../relay-server-harness.mjs";
 import { addToNpmCache, npmPreferringOffline } from "./npm-cache-add.mjs";
 import { writeNpmCiLauncher } from "./npm-ci-online-retry.mjs";
+import { firstPackResult } from "../npm-policy/npm-cli.mjs";
 
 // 0.9.19 as released (the merge before the db-file work) and this branch.
 const OLD_REF = "30e3605";
@@ -212,7 +213,7 @@ async function packTree(src, name, { gitHead = null } = {}) {
     fs.writeFileSync(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`);
   }
   const { stdout } = await npm(["pack", "--json", "--pack-destination", out], { cwd: src });
-  const [packed] = JSON.parse(stdout);
+  const packed = firstPackResult(JSON.parse(stdout));
   const tgz = path.join(out, packed.filename);
   assert.ok(fs.existsSync(tgz), `npm pack of ${name} wrote no tarball`);
   fs.rmSync(src, { recursive: true, force: true });

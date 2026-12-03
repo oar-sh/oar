@@ -15,6 +15,7 @@ import { markRemoteRelayLoopbackRequest } from '../services/remote-relay-inbound
 import { CLI_AGENT_PRINCIPAL, agentPrincipal, asAgent, asOwner, peerPrincipal, withPrincipal } from '../services/relay-principal-test-harness.mjs';
 import { registerSessionsRoutes } from './sessions-routes.mjs';
 import { registerConversationGroupRoutes } from './conversation-group-routes.mjs';
+import { createAgentRightsService } from '../services/agent-rights-service.mjs';
 
 // PATCH /api/conversation/:id/settings (the relay_tool tool's
 // update_session) and the owner's "agents in this conversation may start
@@ -69,7 +70,7 @@ function createMockApp() {
   return { routes, get: record('GET'), post: record('POST'), patch: record('PATCH'), put: record('PUT'), delete: record('DELETE'), use() {} };
 }
 
-function setup({ sdkSessionId = '', workerStatus = 'ready', onLaunch = null, processListThrows = false, onWorkspaceState = null } = {}) {
+function setup({ sdkSessionId = '', workerStatus = 'ready', onLaunch = null, processListThrows = false, onWorkspaceState = null, rightLevels = {} } = {}) {
   // Whether the next worker launch succeeds. A bootstrap launches the new
   // session's worker too, so a test fails launches only once its sessions exist.
   const launch = { ok: true };
@@ -78,8 +79,27 @@ function setup({ sdkSessionId = '', workerStatus = 'ready', onLaunch = null, pro
   const stmts = { ...createSessionRepository(db), ...createMessageRepository(db) };
   const repository = createRemoteRelayRepository(db);
   const conversationGroups = createConversationGroupRepository(db);
+  // This relay's agent rights, as the registry builds them: the owner's
+  // answer on a card is `answer.next` (the dispatcher's gate asks it).
+  const clock = { now: Date.parse('2026-11-20T10:00:00.000Z') };
+  const answer = { next: { approved: true, scope: 'once' } };
+  let levels = { ...rightLevels };
+  const agentRights = createAgentRightsService({
+    readLevels: () => levels,
+    writeLevels: (next) => { levels = next; },
+    repository,
+    requestApproval: async () => answer.next,
+    now: () => new Date(clock.now),
+  });
+  // The owner's answer `scope` on the `groups` card of `conversationId`'s
+  // agent, for the group `name` (an "Allow once" leaves its ticket).
+  const allow = (conversationId, scope = 'once', name = '') => {
+    answer.next = { approved: true, scope };
+    return agentRights.ensureRight({ right: 'groups', conversationId, onceTicketFor: name });
+  };
   const remoteRelayInbound = {
     repository,
+    agentRights,
     listRelays: () => [WIN],
     selfNames: () => ['linux-test'],
     inboundEnabled: () => true,
@@ -249,7 +269,7 @@ function setup({ sdkSessionId = '', workerStatus = 'ready', onLaunch = null, pro
   });
   const events = (name) => emitted.filter(([event]) => event === name).map(([, payload]) => payload);
   const row = (id) => db.prepare('SELECT * FROM conversations WHERE id = ?').get(id);
-  return { db, stmts, conversationGroups, emitted, events, calls, launch, call, bootstrap, owned, agentMade, asLocalAgent, asPairedAgent, row, creatorOf };
+  return { db, stmts, conversationGroups, emitted, events, calls, launch, call, bootstrap, owned, agentMade, asLocalAgent, asPairedAgent, row, creatorOf, agentRights, allow, clock };
 }
 
 // ─── The owner's "may start sessions" switch ─────────────────────────────────
@@ -431,7 +451,7 @@ test('a paired relay\'s key never moves a session to another folder', async () =
   assert.match(moved.body.error, /cannot change a session's folder/);
 });
 
-test('group: by id, by name (case-insensitive), none and null take it out; a new name is the person\'s', async () => {
+test('group: by id, by name (case-insensitive), none and null take it out; a new name needs the groups right', async () => {
   const fx = setup();
   const { child } = await fx.agentMade();
   const other = await fx.owned();
@@ -452,17 +472,18 @@ test('group: by id, by name (case-insensitive), none and null take it out; a new
   assert.equal(byName.body.settings.group.id, groupId);
   assert.equal((await fx.asLocalAgent(child, { settings: { group: 'Docs batch' } })).body.changed.length, 0);
 
-  // An agent makes no group (agent auth §0.2): refused, nothing changed.
+  // A new name without the owner's `groups` right: refused, nothing changed.
   const groupsBefore = fx.conversationGroups.listGroups().length;
   const refused = await fx.asLocalAgent(child, { settings: { group: '  Release   prep ', effort: 'low' } });
   assert.equal(refused.status, 403, JSON.stringify(refused.body));
-  assert.equal(refused.body.code, 'AUTH_PERSON_REQUIRED');
-  assert.match(refused.body.error, /^Only the person makes session groups: there is no group "Release {3}prep" here \(groups: Docs batch/);
-  assert.ok(refused.body.groups.some((group) => group.id === groupId), 'the groups there are listed');
+  assert.equal(refused.body.code, 'AGENT_RIGHT_REQUIRED');
+  assert.equal(refused.body.error, 'The owner has not allowed this agent to make session groups: there is no group "Release prep" here. Name an existing group, or ask for it through relay_tool, which asks the owner. Nothing was changed.');
   assert.equal(fx.conversationGroups.listGroups().length, groupsBefore);
   assert.notEqual(fx.row(child).preferred_reasoning_effort, 'low', 'nothing else is written either');
-  // The dry run says the same.
-  assert.equal((await fx.asLocalAgent(child, { settings: { group: 'Release prep' }, dry_run: true })).status, 403);
+  // The dry run plans it and decides nothing.
+  const dry = await fx.asLocalAgent(child, { settings: { group: 'Release prep' }, dry_run: true });
+  assert.equal(dry.status, 200, JSON.stringify(dry.body));
+  assert.deepEqual(dry.body.group, { action: 'create', name: 'Release prep' });
   // The person may: a new name makes the group.
   const made = await fx.call(ROUTE, { params: { id: child }, body: { settings: { group: '  Release   prep ' } } });
   assert.equal(made.status, 200, JSON.stringify(made.body));
@@ -475,7 +496,7 @@ test('group: by id, by name (case-insensitive), none and null take it out; a new
   assert.equal(fx.conversationGroups.getGroup(made.body.groupCreated.id).name, 'Release prep');
 });
 
-test('a group the settings route made is one create_session can name; an unknown one starts the session in no group', async () => {
+test('a group the settings route made is one create_session can name; a new one needs the groups right', async () => {
   const fx = setup();
   const { lead, child } = await fx.agentMade();
   const made = await fx.call(ROUTE, { params: { id: child }, body: { settings: { group: 'Release prep' } } });
@@ -489,16 +510,18 @@ test('a group the settings route made is one create_session can name; an unknown
   const list = await fx.call('GET /api/conversations', { query: {} });
   const rows = list.body.conversations.filter((entry) => entry.groupId === groupId).map((entry) => entry.id).sort();
   assert.deepEqual(rows, [child, byName.body.conversationId].sort());
-  // An unknown group: an agent makes none, so the session starts in no
-  // group (not even its creator's), and the answer says so.
+  // A new name from this relay's agent without the right: refused, nothing
+  // created (no group, no conversation).
   const groupsBefore = fx.conversationGroups.listGroups().length;
+  const count = () => fx.db.prepare('SELECT COUNT(*) AS n FROM conversations').get().n;
+  const conversationsBefore = count();
   const unknown = await fx.call('POST /api/conversation/bootstrap', {
-    body: { title: 'Elsewhere', relayMode: 'agent', origin: LOCAL_ORIGIN(lead), group: 'Not there' }, headers: loopbackHeaders, loopback: true,
+    body: { title: 'Elsewhere', relayMode: 'agent', origin: LOCAL_ORIGIN(lead), group: 'Not there', groupCreateAllowed: true }, headers: loopbackHeaders, loopback: true,
   });
-  assert.equal(unknown.status, 200, JSON.stringify(unknown.body));
-  assert.equal(unknown.body.group, null);
-  assert.match(unknown.body.groupNote, /No session group "Not there" here, and only the person makes groups/);
-  assert.equal(fx.row(unknown.body.conversationId).group_id, null);
+  assert.equal(unknown.status, 403, JSON.stringify(unknown.body));
+  assert.equal(unknown.body.code, 'AGENT_RIGHT_REQUIRED');
+  assert.match(unknown.body.error, /no group "Not there" here\..*No conversation was created\.$/);
+  assert.equal(count(), conversationsBefore);
   assert.equal(fx.conversationGroups.listGroups().length, groupsBefore, 'no group made');
   // The person's own bootstrap naming an unknown group is refused as before.
   const person = await fx.call('POST /api/conversation/bootstrap', { body: { title: 'Mine', relayMode: 'agent', group: 'Not there' } });
@@ -618,7 +641,7 @@ test('moving the last member of an owner\'s group into another group or a new on
   assert.ok(fx.conversationGroups.getGroup(owner), 'kept after a move out');
 });
 
-test('the agent path makes no group; the owner\'s own moves still remove an empty group', async () => {
+test('the agent path makes no group without the right; the owner\'s own moves still remove an empty group', async () => {
   const fx = setup();
   const { child } = await fx.agentMade();
   const made = await fx.asLocalAgent(child, { settings: { group: 'Agent batch' } });
@@ -996,4 +1019,227 @@ test('an agent token starts no session past relay_tool: bootstrap refuses it, th
   const child = await fx.bootstrap({ title: 'Side job', origin: LOCAL_ORIGIN(lead) }, loopbackHeaders, true);
   assert.ok(child);
   assert.equal(fx.creatorOf(child), lead);
+});
+
+// ─── Groups an agent makes, behind the `groups` right ────────────────────────
+
+const groupNamed = (fx, name) => fx.conversationGroups.listGroups().find((group) => group.name === name) || null;
+
+test('this relay\'s agent makes a group with the level or a session grant; it is agent-made and goes once empty', async () => {
+  const fx = setup({ rightLevels: { groups: 'always' } });
+  const { lead, child } = await fx.agentMade();
+  const made = await fx.asLocalAgent(child, { settings: { group: '  Release   prep ' } });
+  assert.equal(made.status, 200, JSON.stringify(made.body));
+  assert.equal(made.body.groupCreated.name, 'Release prep');
+  assert.equal(fx.conversationGroups.getGroup(made.body.groupCreated.id).agentMade, true);
+  assert.equal((await fx.asLocalAgent(child, { settings: { group: 'none' } })).status, 200);
+  assert.equal(fx.conversationGroups.getGroup(made.body.groupCreated.id), null, 'gone with its last member');
+
+  const granted = setup();
+  const pair = await granted.agentMade();
+  assert.deepEqual(await granted.allow(pair.lead, 'session'), { allowed: true, asked: true, scope: 'session' });
+  const viaGrant = await granted.asLocalAgent(pair.child, { settings: { group: 'Granted batch' } });
+  assert.equal(viaGrant.status, 200, JSON.stringify(viaGrant.body));
+  assert.equal(granted.conversationGroups.getGroup(viaGrant.body.groupCreated.id).agentMade, true);
+  // The bootstrap too: the new session goes into the group it makes.
+  const started = await fx.call('POST /api/conversation/bootstrap', {
+    body: { title: 'Next part', relayMode: 'agent', origin: LOCAL_ORIGIN(lead), group: 'Fresh batch' }, headers: loopbackHeaders, loopback: true,
+  });
+  assert.equal(started.status, 200, JSON.stringify(started.body));
+  assert.equal(started.body.group.name, 'Fresh batch');
+  assert.equal(fx.conversationGroups.getGroup(started.body.group.id).agentMade, true);
+  assert.equal(fx.row(started.body.conversationId).group_id, started.body.group.id);
+});
+
+test('an "Allow once" ticket makes that one group once, for that conversation only, and expires', async () => {
+  const fx = setup();
+  const { lead, child } = await fx.agentMade();
+  // No grant, no ticket: refused.
+  assert.equal((await fx.asLocalAgent(child, { settings: { group: 'Batch X' } })).body.code, 'AGENT_RIGHT_REQUIRED');
+  await fx.allow(lead, 'once', 'batch   x');
+  // A ticket for X makes no Y, and stays for X.
+  assert.equal((await fx.asLocalAgent(child, { settings: { group: 'Batch Y' } })).body.code, 'AGENT_RIGHT_REQUIRED');
+  assert.equal(groupNamed(fx, 'Batch Y'), null);
+  const made = await fx.asLocalAgent(child, { settings: { group: 'Batch X' } });
+  assert.equal(made.status, 200, JSON.stringify(made.body));
+  // Out again: the agent-made group goes; the used ticket makes it no more.
+  await fx.asLocalAgent(child, { settings: { group: 'none' } });
+  assert.equal(groupNamed(fx, 'Batch X'), null);
+  const again = await fx.asLocalAgent(child, { settings: { group: 'Batch X' } });
+  assert.equal(again.status, 403);
+  assert.equal(again.body.code, 'AGENT_RIGHT_REQUIRED');
+
+  // Conversation A's ticket does not work for B's agent.
+  const other = await fx.owned();
+  await fx.allow(lead, 'once', 'Batch Z');
+  const fromB = await fx.asLocalAgent(child, { settings: { group: 'Batch Z' }, owner_approved: true }, { caller: other });
+  assert.equal(fromB.status, 403, JSON.stringify(fromB.body));
+  assert.equal(fromB.body.code, 'AGENT_RIGHT_REQUIRED');
+  assert.ok((await fx.asLocalAgent(child, { settings: { group: 'Batch Z' } })).body.groupCreated, 'still there for A');
+
+  // Expired after two minutes.
+  await fx.allow(lead, 'once', 'Batch late');
+  fx.clock.now += 2 * 60_000;
+  assert.equal((await fx.asLocalAgent(child, { settings: { group: 'Batch late' } })).body.code, 'AGENT_RIGHT_REQUIRED');
+  assert.equal(groupNamed(fx, 'Batch late'), null);
+});
+
+test('two calls on one ticket: one group at most, and the ticket is gone', async () => {
+  const fx = setup();
+  const { lead } = await fx.agentMade();
+  await fx.allow(lead, 'once', 'Shared');
+  const results = await Promise.all(['A', 'B'].map((title) => fx.call('POST /api/conversation/bootstrap', {
+    body: { title, relayMode: 'agent', origin: LOCAL_ORIGIN(lead), group: 'Shared' }, headers: loopbackHeaders, loopback: true,
+  })));
+  // The second either found the group the first made (and joined it) or
+  // came before it and found no ticket left.
+  assert.ok(results.some((result) => result.status === 200));
+  for (const result of results) assert.ok(result.status === 200 || result.body.code === 'AGENT_RIGHT_REQUIRED', JSON.stringify(result.body));
+  assert.equal(fx.conversationGroups.listGroups().filter((group) => group.name === 'Shared').length, 1);
+  assert.equal(fx.agentRights.consumeOnceTicket({ conversationId: lead, right: 'groups', subject: 'Shared' }), false);
+});
+
+test('an "Allow once" ticket outlives a refusal after the decision, and goes only with the group it makes', async () => {
+  const fx = setup();
+  const { lead, child } = await fx.agentMade();
+  const ticket = (subject) => fx.agentRights.hasOnceTicket({ conversationId: lead, right: 'groups', subject });
+  const start = (extra = {}) => fx.call('POST /api/conversation/bootstrap', {
+    body: { title: 'Next part', relayMode: 'agent', origin: LOCAL_ORIGIN(lead), group: 'Retry batch', ...extra }, headers: loopbackHeaders, loopback: true,
+  });
+  await fx.allow(lead, 'once', 'Retry batch');
+  // The bootstrap refuses a field it checks after the group's decision: nothing made, the ticket stays.
+  const refused = await start({ planOnly: 'yes' });
+  assert.equal(refused.status, 400, JSON.stringify(refused.body));
+  assert.equal(refused.body.code, 'PLAN_ONLY_INVALID');
+  assert.equal(groupNamed(fx, 'Retry batch'), null);
+  assert.equal(ticket('Retry batch'), true);
+  // Asked again without it: made, the ticket used up; the next call joins it, free.
+  const made = await start();
+  assert.equal(made.status, 200, JSON.stringify(made.body));
+  assert.equal(made.body.group.name, 'Retry batch');
+  assert.equal(ticket('Retry batch'), false);
+  assert.equal((await start()).body.group.id, made.body.group.id);
+
+  // The settings route: a busy session refuses the folder after the decision.
+  await fx.allow(lead, 'once', 'Busy batch');
+  fx.db.prepare(`INSERT INTO queue (id, conversation_id, text, status, timestamp) VALUES ('q-busy', ?, 'work', 'processing', '2026-10-13T10:00:00.000Z')`).run(child);
+  const busy = await fx.asLocalAgent(child, { settings: { cwd: FOLDER_A, group: 'Busy batch' } });
+  assert.equal(busy.status, 409, JSON.stringify(busy.body));
+  assert.equal(groupNamed(fx, 'Busy batch'), null);
+  assert.equal(ticket('Busy batch'), true);
+  fx.db.prepare(`DELETE FROM queue WHERE id = 'q-busy'`).run();
+  const moved = await fx.asLocalAgent(child, { settings: { group: 'Busy batch' } });
+  assert.equal(moved.status, 200, JSON.stringify(moved.body));
+  assert.equal(moved.body.groupCreated.name, 'Busy batch');
+  assert.equal(ticket('Busy batch'), false);
+});
+
+test('a ticket gone by the time the group is made: refused, nothing made; two parallel calls make one group', async () => {
+  const fx = setup();
+  const { lead, child } = await fx.agentMade();
+  const seen = fx.agentRights.hasOnceTicket;
+  const conversations = () => fx.db.prepare('SELECT COUNT(*) AS n FROM conversations').get().n;
+  // Seen at the decision, gone at the commit (a call beside this one took it).
+  fx.agentRights.hasOnceTicket = () => true;
+  const before = conversations();
+  const gone = await fx.call('POST /api/conversation/bootstrap', {
+    body: { title: 'Gone part', relayMode: 'agent', origin: LOCAL_ORIGIN(lead), group: 'Gone batch' }, headers: loopbackHeaders, loopback: true,
+  });
+  assert.equal(gone.status, 403, JSON.stringify(gone.body));
+  assert.equal(gone.body.code, 'AGENT_RIGHT_REQUIRED');
+  assert.match(gone.body.error, /No conversation was created\.$/);
+  assert.equal(conversations(), before);
+  assert.equal(groupNamed(fx, 'Gone batch'), null);
+  // The settings route says what it wrote before (the folder), and makes no group.
+  const taken = await fx.asLocalAgent(child, { settings: { cwd: FOLDER_A, group: 'Gone batch' } });
+  assert.equal(taken.status, 403, JSON.stringify(taken.body));
+  assert.equal(taken.body.code, 'AGENT_RIGHT_REQUIRED');
+  assert.match(taken.body.error, /These settings were changed before: cwd\.$/);
+  assert.equal(groupNamed(fx, 'Gone batch'), null);
+  fx.agentRights.hasOnceTicket = seen;
+
+  // Two settings calls on one ticket, each moving a folder first: one makes the group, the other joins it.
+  const second = await fx.bootstrap({ title: 'Second', origin: LOCAL_ORIGIN(lead) }, loopbackHeaders, true);
+  await fx.allow(lead, 'once', 'Twin batch');
+  const results = await Promise.all([child, second].map((id) => fx.asLocalAgent(id, { settings: { cwd: FOLDER_B, group: 'Twin batch' } })));
+  for (const result of results) assert.equal(result.status, 200, JSON.stringify(result.body));
+  assert.equal(results.filter((result) => result.body.groupCreated).length, 1);
+  assert.equal(fx.conversationGroups.listGroups().filter((group) => group.name === 'Twin batch').length, 1);
+  assert.equal(fx.row(child).group_id, fx.row(second).group_id);
+  assert.equal(fx.agentRights.hasOnceTicket({ conversationId: lead, right: 'groups', subject: 'Twin batch' }), false);
+});
+
+test('a new name that names several groups by the commit is refused as ambiguous, nothing created', async () => {
+  const fx = setup({ rightLevels: { groups: 'always' } });
+  const { lead, child } = await fx.agentMade();
+  // Two groups of that name (each with a session) appear between the lookup and the commit.
+  const allowed = fx.agentRights.isAllowed;
+  fx.agentRights.isAllowed = (input) => {
+    fx.conversationGroups.createGroup({ name: 'Twice batch', conversationIds: [lead] });
+    fx.conversationGroups.createGroup({ name: 'Twice batch', conversationIds: [child] });
+    fx.agentRights.isAllowed = allowed;
+    return allowed(input);
+  };
+  const conversations = fx.db.prepare('SELECT COUNT(*) AS n FROM conversations').get().n;
+  const refused = await fx.call('POST /api/conversation/bootstrap', {
+    body: { title: 'Twice part', relayMode: 'agent', origin: LOCAL_ORIGIN(lead), group: 'Twice batch' }, headers: loopbackHeaders, loopback: true,
+  });
+  assert.equal(refused.status, 400, JSON.stringify(refused.body));
+  assert.equal(refused.body.code, 'SESSION_GROUP_AMBIGUOUS');
+  assert.match(refused.body.error, /names several session groups here.*No conversation was created\.$/);
+  assert.equal(refused.body.groups.length, 2);
+  assert.equal(fx.db.prepare('SELECT COUNT(*) AS n FROM conversations').get().n, conversations);
+  assert.equal(fx.conversationGroups.listGroups().filter((group) => group.name === 'Twice batch').length, 2, 'no third');
+});
+
+test('the flag counts from a paired relay\'s key only: never from an agent token or the owner token', async () => {
+  const fx = setup();
+  const { lead, child } = await fx.agentMade();
+  // This relay's agent: the loopback and a token straight to the route.
+  const viaLoopback = await fx.asLocalAgent(child, { settings: { group: 'Flag batch' }, groupCreateAllowed: true });
+  assert.equal(viaLoopback.status, 403);
+  assert.equal(viaLoopback.body.code, 'AGENT_RIGHT_REQUIRED');
+  const direct = await fx.call(ROUTE, { params: { id: child }, body: { settings: { group: 'Flag batch' }, groupCreateAllowed: true, origin: LOCAL_ORIGIN(lead) }, principal: agentPrincipal(lead) });
+  assert.equal(direct.status, 403, JSON.stringify(direct.body));
+  assert.equal(groupNamed(fx, 'Flag batch'), null);
+  // Not even with the level: a token past relay_tool changes no session it did not start.
+  fx.agentRights.setLevel('groups', 'always');
+  assert.equal((await fx.call(ROUTE, { params: { id: child }, body: { settings: { group: 'Flag batch' }, origin: LOCAL_ORIGIN(lead) }, principal: agentPrincipal(lead) })).status, 403);
+  fx.agentRights.setLevel('groups', 'ask');
+  assert.equal(groupNamed(fx, 'Flag batch'), null);
+
+  // A paired relay's agent, on a session it started.
+  const remoteMade = await fx.bootstrap({ title: 'From afar', origin: PAIRED_ORIGIN }, agentHeaders, false, peerPrincipal(WIN));
+  const without = await fx.asPairedAgent(remoteMade, { settings: { group: 'Paired batch' } }, { origin: PAIRED_ORIGIN });
+  assert.equal(without.status, 403);
+  assert.equal(without.body.code, 'AUTH_PERSON_REQUIRED', 'an older caller hears what it always heard');
+  const onOwnerToken = await fx.asPairedAgent(remoteMade, { settings: { group: 'Paired batch' }, groupCreateAllowed: true }, { origin: PAIRED_ORIGIN, ownerToken: true });
+  assert.equal(onOwnerToken.status, 403);
+  assert.equal(groupNamed(fx, 'Paired batch'), null);
+  // A dry run never decides: it plans the group.
+  const dry = await fx.asPairedAgent(remoteMade, { settings: { group: 'Paired batch' }, dry_run: true }, { origin: PAIRED_ORIGIN });
+  assert.deepEqual(dry.body.group, { action: 'create', name: 'Paired batch' });
+  const made = await fx.asPairedAgent(remoteMade, { settings: { group: 'Paired batch' }, groupCreateAllowed: true }, { origin: PAIRED_ORIGIN });
+  assert.equal(made.status, 200, JSON.stringify(made.body));
+  assert.equal(fx.conversationGroups.getGroup(made.body.groupCreated.id).agentMade, true);
+
+  // The bootstrap: with the flag the paired relay's session goes into the
+  // new group; without it, today's answer (no group, the note).
+  const started = await fx.call('POST /api/conversation/bootstrap', {
+    body: { title: 'Afar 2', relayMode: 'agent', origin: PAIRED_ORIGIN, group: 'Paired fresh', groupCreateAllowed: true }, headers: agentHeaders, principal: peerPrincipal(WIN),
+  });
+  assert.equal(started.status, 200, JSON.stringify(started.body));
+  assert.equal(started.body.group.name, 'Paired fresh');
+  assert.equal(fx.conversationGroups.getGroup(started.body.group.id).agentMade, true);
+  const noted = await fx.call('POST /api/conversation/bootstrap', {
+    body: { title: 'Afar 3', relayMode: 'agent', origin: PAIRED_ORIGIN, group: 'Paired other' }, headers: agentHeaders, principal: peerPrincipal(WIN),
+  });
+  assert.equal(noted.status, 200, JSON.stringify(noted.body));
+  assert.equal(noted.body.group, null);
+  assert.match(noted.body.groupNote, /No session group "Paired other" here/);
+  assert.equal(groupNamed(fx, 'Paired other'), null);
+  // The owner's own bootstrap with the flag: an unknown group is refused as before.
+  const person = await fx.call('POST /api/conversation/bootstrap', { body: { title: 'Mine', relayMode: 'agent', group: 'Owner new', groupCreateAllowed: true } });
+  assert.equal(person.status, 400);
+  assert.equal(groupNamed(fx, 'Owner new'), null);
 });

@@ -485,6 +485,7 @@ test('agent sessions are off by default, wait 600 s at most, and say so in one s
     maxWaitSeconds: 600,
     agentPromptsBeforeAsking: 30,
     loopGuard: { off: [] },
+    rights: { levels: { groups: 'ask' }, grants: [] },
     limits: { minWaitSeconds: 120, maxWaitSeconds: 3600, stepSeconds: 60, minAgentPrompts: 10, maxAgentPrompts: 500, agentPromptsStep: 10 },
     maxActiveSessions: 4,
   });
@@ -835,4 +836,100 @@ test('the off-list drops archived and deleted conversations on read, keeps them 
   assert.equal(registry.isLoopGuardOff('c-lead'), false, 'the oldest dropped');
   assert.equal(registry.isLoopGuardOff('c-4'), false);
   assert.equal(registry.isLoopGuardOff('c-5'), true);
+});
+
+// ─── Agent rights as a setting ───────────────────────────────────────────────
+
+function rightsSetup({ conversations = { 'c-1': { title: 'Lead', archived: 0 }, 'c-2': { title: 'Worker', archived: 0 } }, requestApproval } = {}) {
+  const db = new Database(':memory:');
+  applySchema(db);
+  const repository = createRemoteRelayRepository(db);
+  const store = createSettingsStore();
+  const events = [];
+  const registry = createRemoteRelayRegistry({
+    readSetting: store.readSetting,
+    writeSetting: store.writeSetting,
+    client: createFakeClient({}),
+    repository,
+    now: () => new Date('2026-11-20T10:00:00.000Z'),
+    emit: (event, payload) => events.push({ event, payload }),
+    logger: { warn() {} },
+    getConversation: (id) => (conversations[id] ? { id, ...conversations[id] } : null),
+    requestApproval,
+  });
+  return { registry, repository, store, events, conversations };
+}
+
+test('the registry builds its rights service without calling the approval card', async () => {
+  let calls = 0;
+  const { registry } = rightsSetup({ requestApproval: async () => { calls += 1; return { approved: true, scope: 'once' }; } });
+  registry.getAgentSessionsSettings();
+  registry.setAgentSessionsSettings({ rights: { levels: { groups: 'ask' } } });
+  assert.equal(calls, 0, 'only a tool call asks');
+  const result = await registry.agentRights.ensureRight({ right: 'groups', conversationId: 'c-1', callerContext: { processingRowId: 'q-1' } });
+  assert.deepEqual(result, { allowed: true, asked: true, scope: 'once' });
+  assert.equal(calls, 1);
+  // A closure that reads a binding declared later (the runtime's caller context) is safe to pass.
+  let late;
+  const deferred = rightsSetup({ requestApproval: (request) => late.requestApproval(request) });
+  late = { requestApproval: async () => ({ approved: false }) };
+  assert.equal((await deferred.registry.agentRights.ensureRight({ right: 'groups', conversationId: 'c-1' })).code, REMOTE_RELAY_ERROR_CODES.agentRightRequired);
+});
+
+test('rights in the settings: GET lists levels and live grants with titles, POST sets a level and revokes, one event', async () => {
+  const { registry, repository, store, events, conversations } = rightsSetup({ requestApproval: async () => ({ approved: true, scope: 'session' }) });
+  await registry.agentRights.ensureRight({ right: 'groups', conversationId: 'c-1', callerContext: { processingRowId: 'q-1' } });
+  await registry.agentRights.ensureRight({ right: 'groups', conversationId: 'c-2', callerContext: { processingRowId: 'q-2' } });
+  assert.equal(events.at(-1).event, AGENT_SESSIONS_SOCKET_EVENT, 'a grant is announced');
+  assert.deepEqual(events.at(-1).payload.rights.grants.map((grant) => grant.conversationId).sort(), ['c-1', 'c-2']);
+  assert.deepEqual(registry.getAgentSessionsSettings().rights.grants.find((grant) => grant.conversationId === 'c-1'),
+    { conversationId: 'c-1', title: 'Lead', right: 'groups', since: '2026-11-20T10:00:00.000Z' });
+
+  const before = events.length;
+  const saved = registry.setAgentSessionsSettings({ rights: { levels: { groups: 'always' }, revoke: [{ conversationId: 'c-1', right: 'groups' }] } });
+  assert.equal(saved.ok, true);
+  assert.deepEqual(saved.rights.levels, { groups: 'always' });
+  assert.deepEqual(saved.rights.grants.map((grant) => grant.conversationId), ['c-2']);
+  assert.equal(events.length, before + 1, 'one event for the whole patch');
+  assert.deepEqual(events.at(-1).payload.rights, saved.rights);
+  assert.deepEqual(JSON.parse(store.values.get(REMOTE_RELAY_SETTING_KEYS.agentRightLevels)), { groups: 'always' });
+  assert.equal(repository.hasUnlock('c-1', 'right:groups'), false);
+
+  // Archived: hidden and pruned on read.
+  conversations['c-2'].archived = 1;
+  assert.deepEqual(registry.getAgentSessionsSettings().rights.grants, []);
+  assert.equal(repository.hasUnlock('c-2', 'right:groups'), false);
+});
+
+test('rights in the settings: invalid input or a right Settings does not list is refused, and nothing is stored', () => {
+  const { registry, store, events } = rightsSetup();
+  for (const rights of [null, 'groups', { levels: { groups: 'never' } }, { levels: { projects: 'always' } }, { revoke: [{ conversationId: 'c-1', right: 'slices' }] }, { revoke: 'c-1' }, { other: true }]) {
+    const refused = registry.setAgentSessionsSettings({ enabled: true, rights });
+    assert.equal(refused.ok, false, JSON.stringify(rights));
+    assert.equal(refused.status, 400);
+    assert.match(refused.error, /rights/);
+  }
+  assert.equal(store.values.size, 0);
+  assert.deepEqual(events, []);
+});
+
+test('unpairing a relay leaves the agent rights\' grants in place', () => {
+  const { registry, repository } = rightsSetup();
+  const relay = registry.add({ name: 'relay-a', url: 'https://relay-a.example.test' });
+  repository.recordUnlock('c-1', relay.id, 'm-1');
+  repository.recordUnlock('c-1', `${relay.id}:watch`, 'm-1');
+  repository.recordUnlock('c-1', 'right:groups', 'm-1');
+  assert.deepEqual(registry.remove(relay.id), { ok: true });
+  assert.equal(repository.hasUnlock('c-1', `${relay.id}:watch`), false);
+  assert.equal(repository.hasUnlock('c-1', 'right:groups'), true);
+  assert.equal(registry.agentRights.isAllowed({ right: 'groups', conversationId: 'c-1' }), true);
+});
+
+test('with getConversation the loop guard\'s off-list drops archived and deleted conversations too', () => {
+  const { registry, conversations } = rightsSetup();
+  registry.setLoopGuardOff('c-1', { title: 'Lead' });
+  registry.setLoopGuardOff('c-2', { title: 'Worker' });
+  conversations['c-1'].archived = 1;
+  delete conversations['c-2'];
+  assert.deepEqual(registry.getAgentSessionsSettings().loopGuard.off, []);
 });

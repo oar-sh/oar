@@ -308,6 +308,9 @@ export const REMOTE_RELAY_ERROR_CODES = Object.freeze({
   scheduleLimit: 'REMOTE_RELAY_SCHEDULE_LIMIT',
   // a conversation (or the session it asks for) already has the most pending asks.
   questionLimit: 'REMOTE_RELAY_QUESTION_LIMIT',
+  // an agent right (AGENT_RIGHTS) is needed and the owner did not give it
+  // (No on its card, the card timed out or was withdrawn).
+  agentRightRequired: 'AGENT_RIGHT_REQUIRED',
   internal: 'REMOTE_RELAY_INTERNAL',
   // Peer keys (origin binding):
   // a paired relay signed in with its key and claimed to be another relay (403),
@@ -441,7 +444,45 @@ export const REMOTE_RELAY_SETTING_KEYS = Object.freeze({
   // (`{ <conversationId>: { since, title } }`, "Allow for this session").
   agentPromptsBeforeAsking: 'remote_relay_agent_prompts_before_asking',
   loopGuardOff: 'remote_relay_loop_guard_off',
+  // The agent rights' levels (`{ <right>: 'ask' | 'always' }`; a right not
+  // listed asks).
+  agentRightLevels: 'remote_relay_agent_right_levels',
 });
+
+/**
+ * Agent rights: what an agent may do only with the owner's say. Each right has
+ * a level (`ask` by default, or `always`) and per-session grants ("Allow for
+ * this session"), decided on the relay the calling agent runs on.
+ * groups: create session groups and place sessions in them; projects: create
+ * a project; slices: add and reorder slices; milestones: close a milestone.
+ */
+export const AGENT_RIGHTS = Object.freeze(['groups', 'projects', 'slices', 'milestones']);
+// The rights Settings lists and its API takes; the others are not asked for yet.
+export const AGENT_RIGHTS_IN_SETTINGS = Object.freeze(['groups']);
+export const AGENT_RIGHT_LEVELS = Object.freeze(['ask', 'always']);
+export const AGENT_RIGHT_DEFAULT_LEVEL = 'ask';
+// The answers on a right's card: once allows this call; session records a
+// grant for the asking conversation; always sets the right's level to
+// `always`; no refuses (as do a timeout and a withdrawn card).
+export const AGENT_RIGHT_ANSWERS = Object.freeze({
+  once: 'Allow once',
+  session: 'Allow for this session',
+  always: 'Always allow',
+  no: 'No',
+});
+// What each right lets an agent do, as its card says it ("This agent wants to …").
+export const AGENT_RIGHT_DESCRIPTIONS = Object.freeze({
+  groups: 'create session groups and place sessions in them',
+  projects: 'create a project',
+  slices: 'add and reorder slices',
+  milestones: 'close a milestone',
+});
+// A grant is an unlock row of its conversation under `right:<id>`.
+export const AGENT_RIGHT_GRANT_PREFIX = 'right:';
+
+export function isAgentRight(value) {
+  return typeof value === 'string' && AGENT_RIGHTS.includes(value);
+}
 
 // Headers a relay adds to every call it forwards to a remote. The remote uses
 // them for the inbound switch and to carry the hop count; never the X-Relay-*
@@ -484,10 +525,11 @@ export const REMOTE_RELAY_TOOL_DESCRIPTION =
   + 'it for that session (list_sessions and read_session show mayCreateSessions), and every session '
   + 'runs on the relay owner\'s accounts, so start only what the task needs. Sessions you start '
   + 'here are grouped under this session in the owner\'s sidebar; list_sessions and read_session '
-  + 'show the group. Agents can name an existing group when they create a session (group: an id '
-  + 'or name relay_info lists, on this relay or a paired one). update_session {session, ...} sets '
-  + 'another session\'s model, effort, mode, auto_compact_window, title, group (an existing group\'s id '
-  + 'or name; "none" takes the session out; only the owner makes groups), thinking, cwd (its CLI restarts '
+  + 'show the group. Agents can name a group when they create a session (group: an id or name '
+  + 'relay_info lists, on this relay or a paired one); a new name makes the group once the owner allows '
+  + 'it (a card on your turn asks), else nothing is created. update_session {session, ...} sets '
+  + 'another session\'s model, effort, mode, auto_compact_window, title, group (a group\'s id or name, '
+  + 'a new name as for create_session; "none" takes the session out), thinking, cwd (its CLI restarts '
   + 'there; not while it works) and planOnly for its next turns without prompting it, and answers the settings and '
   + 'what changed. A session this conversation started may be changed freely; any other (the owner\'s, '
   + 'another agent\'s, the one that started you) needs the owner\'s Allow once per conversation and relay; '
@@ -687,10 +729,11 @@ export const REMOTE_RELAY_TOOL_INPUT_SCHEMA = Object.freeze({
     },
     group: {
       type: 'string',
-      description: 'create_session: an existing session group on the target relay to put the new session in: its id (grp_…) '
-        + 'or its exact name, case-insensitive (relay_info lists the latest, with verbose true all). Default: a session started on this relay joins '
-        + 'your own group, one on a paired relay none. A group that is not there: the session starts in no group, with a warning. '
-        + `update_session: move the session into an existing group (id or name) or out of its group ("${REMOTE_RELAY_NO_GROUP}"). Only the owner makes groups. `
+      description: 'create_session: the session group on the target relay to put the new session in: an existing group\'s id (grp_…) '
+        + 'or its exact name, case-insensitive (relay_info lists the latest, with verbose true all), joined freely; or a new name, which makes '
+        + 'the group once the owner allows agents to make groups (a card on your turn asks; refused: nothing is created). An id that is not '
+        + 'there or a name several groups share is refused. Default: a session started on this relay joins your own group, one on a paired relay none. '
+        + `update_session: move the session into a group (id or name; a new name as for create_session) or out of its group ("${REMOTE_RELAY_NO_GROUP}"). `
         + 'A group the owner made is never removed this way: it stays, empty if the session was its last member; one update_session made goes once empty. '
         + 'Renaming and dissolving groups is the owner\'s.',
     },
@@ -1598,7 +1641,7 @@ export { REMOTE_RELAY_APPROVAL_SOURCE };
 // requesting session, reason; never the prompt, answer or question text). A
 // paired relay's Inbox shows them in place of the card text it never gets.
 export const REMOTE_RELAY_APPROVAL_VARIANTS = Object.freeze([
-  'create_session', 'loop_guard', 'write', 'session_settings', 'watch', 'local_sessions',
+  'create_session', 'loop_guard', 'write', 'session_settings', 'watch', 'local_sessions', 'agent_right',
 ]);
 export const REMOTE_RELAY_APPROVAL_SUMMARY_MAX = 160;
 // Each variant's kind label, without titles: the Inbox row's head, and the
@@ -1610,6 +1653,7 @@ export const REMOTE_RELAY_APPROVAL_VARIANT_LABELS = Object.freeze({
   session_settings: 'Session settings',
   watch: 'Watch',
   local_sessions: 'Start sessions',
+  agent_right: 'Agent right',
 });
 
 // Who pushes a card a turn waits on (an approval, a blocking ask_user) when a

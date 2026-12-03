@@ -64,7 +64,7 @@ import { setRemoteRelaysSnapshot } from './remote-relays-store.mjs';
 import { noteNewSignIn, SIGNIN_NOTICE_SOCKET_EVENT } from './security-settings.js';
 import { REMOTE_RELAY_SOCKET_EVENT } from './remote-relay-shared.mjs';
 import { AGENT_SESSIONS_SOCKET_EVENT } from './agent-sessions-settings.mjs';
-import { applyAgentSessionsSettingsState, refreshAgentSessionsSection } from './agent-sessions-settings-ui.js';
+import { applyAgentSessionsSettingsState, refreshAgentSessionsSection, resyncAgentSessionsSection } from './agent-sessions-settings-ui.js';
 import { applyClaudeAuthState } from './claude-auth-ui.js';
 import { applyGrokAuthState } from './grok-auth-ui.js';
 import { applyClaudeCloudSettingsState, refreshClaudeCloudSettingsState } from './claude-cloud-settings-ui.js';
@@ -405,6 +405,8 @@ export async function connectSocket(overrideDeps) {
     // The Copilot switch, which also feeds provider readiness; a change made
     // while away is caught here.
     void refreshCopilotSettingsState();
+    // Agent sessions and agent rights, once shown: a change made while away.
+    void resyncAgentSessionsSection();
     // An open sub-agent viewer fetches whatever it missed while away.
     handleSubagentViewerReconnect();
     // An open task console watches again and reads what it missed.

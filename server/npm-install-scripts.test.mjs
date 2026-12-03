@@ -42,3 +42,18 @@ test('the lock keeps "gypfile": false on better-sqlite3', () => {
 test('no shipped dependency needs an install script', () => {
   assert.deepEqual([...NPM_INSTALL_SCRIPT_PACKAGES], []);
 });
+
+// Every package comes from the public npm registry, with its integrity hash
+// (.npmrc refuses git and tarball URLs). npm writes the registry it fetched
+// from into `resolved`: a lock written through a mirror or a private registry
+// would send every install to that host. Point `resolved` back at
+// https://registry.npmjs.org/ (same path), with the integrity the public
+// registry publishes for it.
+test('every package in the lock resolves to registry.npmjs.org with an integrity hash', () => {
+  const lock = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package-lock.json'), 'utf8'));
+  const wrong = Object.entries(lock.packages)
+    .filter(([key, entry]) => key && !entry.link)
+    .filter(([, entry]) => !String(entry.resolved || '').startsWith('https://registry.npmjs.org/') || !/^sha512-/.test(String(entry.integrity || '')))
+    .map(([key, entry]) => `${key}: ${entry.resolved || 'no resolved'}${entry.integrity ? '' : ', no integrity'}`);
+  assert.deepEqual(wrong, []);
+});

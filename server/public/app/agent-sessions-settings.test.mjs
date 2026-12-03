@@ -2,9 +2,21 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  AGENT_RIGHTS,
+  AGENT_RIGHT_DESCRIPTIONS,
+  AGENT_RIGHT_LEVELS,
+} from '../../../shared/remote-relay-contract.mjs';
+import {
+  AGENT_RIGHT_HELP,
+  AGENT_RIGHT_LABELS,
   AGENT_SESSIONS_DEFAULT_LIMITS,
   AGENT_SESSIONS_DEFAULT_WAIT_SECONDS,
   AGENT_SESSIONS_SOCKET_EVENT,
+  agentRightGrantsHtml,
+  agentRightLabel,
+  agentRightLevelSavedText,
+  agentRightLevelsHtml,
+  agentRightRevokedText,
   agentSessionsSavedText,
   agentSessionsViewModel,
   clampAgentPrompts,
@@ -13,6 +25,7 @@ import {
   formatAgentPromptsLabel,
   formatWaitMinutesLabel,
   loopGuardOffListHtml,
+  normalizeAgentRights,
   normalizeAgentSessionsLimits,
   normalizeAgentSessionsSettings,
 } from './agent-sessions-settings.mjs';
@@ -20,7 +33,7 @@ import {
 // The loop guard's range rides along in the same limits.
 const PROMPT_LIMITS = { minAgentPrompts: 10, maxAgentPrompts: 500, agentPromptsStep: 10 };
 const LIMITS = { minWaitSeconds: 120, maxWaitSeconds: 3600, stepSeconds: 60, ...PROMPT_LIMITS };
-const SETTINGS = { enabled: true, maxWaitSeconds: 600, agentPromptsBeforeAsking: 30, loopGuardOff: [], limits: LIMITS, maxActiveSessions: 4 };
+const SETTINGS = { enabled: true, maxWaitSeconds: 600, agentPromptsBeforeAsking: 30, loopGuardOff: [], rights: null, limits: LIMITS, maxActiveSessions: 4 };
 
 test('the socket event and the defaults are the ones the relay documents', () => {
   assert.equal(AGENT_SESSIONS_SOCKET_EVENT, 'agent_sessions_settings_updated');
@@ -87,6 +100,7 @@ test('the state takes the payload and keeps what a partial one leaves out', () =
     maxWaitSeconds: 600,
     agentPromptsBeforeAsking: 30,
     loopGuardOff: [],
+    rights: null,
     limits: LIMITS,
     maxActiveSessions: null,
   });
@@ -202,4 +216,111 @@ test('the off-list renders one row per session with Revoke, its titles escaped',
   assert.equal((html.match(/>Revoke<\/button>/g) || []).length, 2);
   assert.match(loopGuardOffListHtml([{ conversationId: 'c-1', title: 'A' }], { disabled: true }), / disabled>Revoke/);
   assert.equal(agentSessionsViewModel({ settings: normalizeAgentSessionsSettings(SETTINGS) }).loopGuardOff.hidden, true, 'nothing listed: hidden');
+});
+
+// ─── Agent rights ────────────────────────────────────────────────────────────
+
+const RIGHTS = {
+  levels: { groups: 'ask' },
+  grants: [
+    { conversationId: 'c-old', title: 'Older lead', right: 'groups', since: '2026-12-01T08:00:00.000Z' },
+    { conversationId: 'c-new', title: '<img src=x onerror=alert(1)> & "Lead"', right: 'groups', since: '2026-12-02T08:00:00.000Z' },
+  ],
+};
+
+test('the labels and help lines mirror the contract\'s rights', () => {
+  assert.deepEqual(Object.keys(AGENT_RIGHT_LABELS), [...AGENT_RIGHTS]);
+  assert.deepEqual(Object.keys(AGENT_RIGHT_HELP), [...AGENT_RIGHTS]);
+  assert.deepEqual(AGENT_RIGHT_LEVELS, ['ask', 'always']);
+  assert.equal(AGENT_RIGHT_LABELS.groups, 'Create session groups');
+  // The groups line says what the contract's description says.
+  assert.ok(AGENT_RIGHT_HELP.groups.includes(AGENT_RIGHT_DESCRIPTIONS.groups));
+  for (const right of AGENT_RIGHTS) assert.match(AGENT_RIGHT_HELP[right], /^every agent on this relay may .+ without asking$/);
+  // A right the mirror does not know: its id.
+  assert.equal(agentRightLabel('later_right'), 'later_right');
+  assert.equal(agentRightLabel('toString'), 'toString');
+});
+
+test('rights: levels in the relay\'s order, grants newest first, junk dropped, a partial payload keeps the rest', () => {
+  const rights = normalizeAgentRights({
+    levels: { groups: 'always', later_right: 'maybe', 'Bad Id': 'always' },
+    grants: [
+      ...RIGHTS.grants,
+      { conversationId: '  c-pad  ', right: 'groups' },
+      { conversationId: '', right: 'groups', title: 'no id' },
+      { conversationId: 'c-x', right: 7 },
+      null,
+      'grant',
+    ],
+  });
+  assert.deepEqual(rights.levels, { groups: 'always', later_right: 'ask' });
+  assert.deepEqual(rights.grants.map((grant) => grant.conversationId), ['c-new', 'c-old', 'c-pad']);
+  assert.deepEqual(rights.grants[2], { conversationId: 'c-pad', title: '', right: 'groups', since: '' });
+  // A part left out keeps what was there.
+  assert.deepEqual(normalizeAgentRights({ levels: { groups: 'always' } }, RIGHTS).grants, RIGHTS.grants);
+  assert.deepEqual(normalizeAgentRights({ grants: [] }, RIGHTS).levels, { groups: 'ask' });
+  for (const raw of [null, undefined, 'x', [], 3]) assert.equal(normalizeAgentRights(raw, RIGHTS), null);
+
+  // In the section's state: null until a payload had them, then kept.
+  assert.equal(normalizeAgentSessionsSettings({ enabled: true }).rights, null);
+  const loaded = normalizeAgentSessionsSettings({ ...SETTINGS, rights: RIGHTS });
+  assert.deepEqual(loaded.rights.levels, { groups: 'ask' });
+  assert.deepEqual(normalizeAgentSessionsSettings({ enabled: false }, loaded).rights, loaded.rights);
+});
+
+test('each right draws its label, Ask / Always allow under its own name, and what Always allow means', () => {
+  const html = agentRightLevelsHtml({ groups: 'always', later_right: 'ask' });
+  assert.match(html, /<span class="agent-sessions-right-label" id="agent-right-label-groups">Create session groups<\/span>/);
+  assert.match(html, /role="radiogroup" aria-labelledby="agent-right-label-groups"/);
+  assert.match(html, /name="agent-right-level-groups" value="ask" data-agent-right="groups"> Ask/);
+  assert.match(html, /name="agent-right-level-groups" value="always" data-agent-right="groups" checked> Always allow/);
+  assert.match(html, /Always allow: every agent on this relay may create session groups and place sessions in them without asking\./);
+  // A right the mirror does not know: its id, a generic line, a group of its own.
+  assert.match(html, /id="agent-right-label-later_right">later_right</);
+  assert.match(html, /name="agent-right-level-later_right" value="ask" data-agent-right="later_right" checked>/);
+  assert.match(html, /Always allow: every agent on this relay may do this without asking\./);
+  assert.equal((html.match(/ disabled/g) || []).length, 0);
+  assert.equal((agentRightLevelsHtml({ groups: 'ask' }, { disabled: true }).match(/ disabled>/g) || []).length, 2);
+});
+
+test('the grants list: "<right> allowed for: <title>" with Revoke, titles escaped, the id without a title', () => {
+  const settings = normalizeAgentSessionsSettings({ ...SETTINGS, rights: { ...RIGHTS, grants: [...RIGHTS.grants, { conversationId: 'c-untitled-1234', right: 'groups', since: '2026-11-30T00:00:00.000Z' }] } });
+  const view = agentSessionsViewModel({ settings }).rights;
+  assert.equal(view.hidden, false);
+  assert.equal(view.grantsHidden, false);
+  assert.equal(view.signature, 'groups');
+  assert.deepEqual(view.levels, [{ right: 'groups', level: 'ask' }]);
+  const rows = view.grantsHtml.split('</div>').filter(Boolean);
+  assert.equal(rows.length, 3);
+  assert.match(rows[0], /Create session groups allowed for: <strong>&lt;img src=x onerror=alert\(1\)&gt; &amp; &quot;Lead&quot;<\/strong>/);
+  assert.doesNotMatch(view.grantsHtml, /<img/);
+  assert.match(rows[0], /data-agent-right-revoke="c-new" data-agent-right-revoke-right="groups"/);
+  assert.match(rows[1], /allowed for: <strong>Older lead<\/strong>/);
+  assert.match(rows[2], /allowed for: <strong>c-untitled-1234<\/strong>/);
+  assert.equal((view.grantsHtml.match(/>Revoke<\/button>/g) || []).length, 3);
+  assert.match(agentRightGrantsHtml([{ conversationId: 'c-1', title: 'A', right: 'groups' }], { disabled: true }), / disabled>Revoke/);
+
+  // Saving: every control is off.
+  const saving = agentSessionsViewModel({ settings, saving: true }).rights;
+  assert.equal(saving.disabled, true);
+  assert.equal((saving.levelsHtml.match(/ disabled>/g) || []).length, 2);
+  assert.equal((saving.grantsHtml.match(/ disabled>Revoke/g) || []).length, 3);
+});
+
+test('no grants: the list is hidden; no rights (an older relay): the part is hidden', () => {
+  const none = agentSessionsViewModel({ settings: normalizeAgentSessionsSettings({ ...SETTINGS, rights: { levels: { groups: 'ask' }, grants: [] } }) }).rights;
+  assert.equal(none.hidden, false);
+  assert.equal(none.grantsHidden, true);
+  assert.equal(none.grantsHtml, '');
+  const older = agentSessionsViewModel({ settings: normalizeAgentSessionsSettings(SETTINGS) }).rights;
+  assert.equal(older.hidden, true);
+  assert.equal(older.levelsHtml, '');
+  assert.equal(agentSessionsViewModel({ settings: normalizeAgentSessionsSettings({ ...SETTINGS, rights: { levels: {}, grants: RIGHTS.grants } }) }).rights.hidden, true);
+  assert.equal(agentSessionsViewModel({ loadFailed: true }).rights.hidden, true);
+});
+
+test('the status lines of the rights', () => {
+  assert.equal(agentRightLevelSavedText('groups', 'always'), 'Create session groups: always allowed. Every agent on this relay may do it without asking.');
+  assert.equal(agentRightLevelSavedText('groups', 'ask'), 'Create session groups: agents ask first.');
+  assert.equal(agentRightRevokedText('groups'), 'Create session groups: that session asks again.');
 });

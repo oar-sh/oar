@@ -405,8 +405,279 @@ test('the api-client sends only the whitelisted fields', async () => {
   postResponder = () => [200, { ok: true, ...relayState }];
   await updateAgentSessionsSettings({ agentPromptsBeforeAsking: 20, loopGuardOff: { revoke: ['c-1', '', 3] }, extra: 'dropped' });
   await updateAgentSessionsSettings({ agentPromptsBeforeAsking: '20', loopGuardOff: { revoke: 'c-1' } });
+  // Agent rights: a level, a revoke, junk dropped, nothing empty sent.
+  await updateAgentSessionsSettings({ rights: { levels: { groups: 'always' } } });
+  await updateAgentSessionsSettings({ rights: { revoke: [{ conversationId: 'c-1', right: 'groups', extra: 1 }] } });
+  await updateAgentSessionsSettings({
+    enabled: true,
+    rights: {
+      levels: { groups: 'sometimes', later: 'ask', other: 1 },
+      revoke: [{ conversationId: '', right: 'groups' }, { conversationId: 'c-2', right: '' }, { conversationId: 'c-3' }, null, 'c-4', { conversationId: 'c-5', right: 'groups' }],
+      extra: 'dropped',
+    },
+  });
+  await updateAgentSessionsSettings({ maxWaitSeconds: 600, rights: { levels: { groups: 'never' }, revoke: [{ conversationId: ' ', right: 'groups' }] } });
+  await updateAgentSessionsSettings({ rights: { levels: ['always'], revoke: 'c-1' } });
+  await updateAgentSessionsSettings({ rights: {} });
+  await updateAgentSessionsSettings({ rights: 'groups' });
   assert.deepEqual(requests.map((request) => request.body), [
     { agentPromptsBeforeAsking: 20, loopGuardOff: { revoke: ['c-1'] } },
     {},
+    { rights: { levels: { groups: 'always' } } },
+    { rights: { revoke: [{ conversationId: 'c-1', right: 'groups' }] } },
+    { enabled: true, rights: { levels: { later: 'ask' }, revoke: [{ conversationId: 'c-5', right: 'groups' }] } },
+    { maxWaitSeconds: 600 },
+    {},
+    {},
+    {},
   ]);
+});
+
+// ─── Agent rights ────────────────────────────────────────────────────────────
+
+const rightsPart = () => el('agent-sessions-rights');
+const rightsLevels = () => el('agent-sessions-rights-levels');
+const grantsList = () => el('agent-sessions-rights-grants');
+const radio = (level, right = 'groups') => rightsLevels().querySelector(`input[name="agent-right-level-${right}"][value="${level}"]`);
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+const GRANTS = [
+  { conversationId: 'c-old', title: 'Older lead', right: 'groups', since: '2026-12-01T08:00:00.000Z' },
+  { conversationId: 'c-new', title: '<b>New lead</b>', right: 'groups', since: '2026-12-02T08:00:00.000Z' },
+];
+
+/** A relay that applies rights patches as the real one does. */
+function rightsRelay() {
+  postResponder = (body) => {
+    const rights = relayState.rights;
+    const levels = { ...rights.levels, ...(body.rights?.levels || {}) };
+    const revoked = (grant) => (body.rights?.revoke || []).some((entry) => entry.conversationId === grant.conversationId && entry.right === grant.right);
+    relayState = { ...relayState, rights: { levels, grants: rights.grants.filter((grant) => !revoked(grant)) } };
+    return [200, { ok: true, ...relayState }];
+  };
+}
+
+test('a relay without rights shows no rights part', async () => {
+  await freshSection({ enabled: true });
+  assert.equal(section().hidden, false);
+  assert.equal(rightsPart().hidden, true);
+  assert.equal(grantsList().hidden, true);
+});
+
+test('each right the relay lists gets its label and Ask / Always allow; the grants list newest first, escaped', async () => {
+  await freshSection({ enabled: true, rights: { levels: { groups: 'ask' }, grants: GRANTS } });
+  assert.equal(rightsPart().hidden, false);
+  assert.equal(rightsPart().querySelector('label').textContent.trim(), 'Agent rights');
+  assert.equal(el('agent-right-label-groups').textContent, 'Create session groups');
+  assert.equal(radio('ask').checked, true);
+  assert.equal(radio('always').checked, false);
+  assert.equal(radio('ask').disabled, false);
+  assert.equal(radio('always').closest('[role="radiogroup"]').getAttribute('aria-labelledby'), 'agent-right-label-groups');
+  assert.match(rightsLevels().textContent, /Always allow: every agent on this relay may create session groups and place sessions in them without asking\./);
+  assert.equal(grantsList().hidden, false);
+  const rows = [...grantsList().querySelectorAll('.agent-sessions-right-grant')];
+  assert.deepEqual(rows.map((row) => row.querySelector('span').textContent), [
+    'Create session groups allowed for: <b>New lead</b>',
+    'Create session groups allowed for: Older lead',
+  ]);
+  assert.equal(grantsList().querySelector('b'), null, 'the title is text, not markup');
+
+  // A later right the relay lists shows without a change here.
+  ui.applyAgentSessionsSettingsState({ ...relayState, rights: { levels: { groups: 'ask', later_right: 'always' }, grants: [] } });
+  assert.equal(radio('always', 'later_right').checked, true);
+  assert.equal(el('agent-right-label-later_right').textContent, 'later_right');
+  assert.equal(grantsList().hidden, true);
+});
+
+test('picking Always allow posts the level; the control stays put and is off while it saves', async () => {
+  await freshSection({ enabled: true, rights: { levels: { groups: 'ask' }, grants: [] } });
+  rightsRelay();
+  let during = null;
+  const answer = postResponder;
+  postResponder = (body) => {
+    during = { always: radio('always').checked, ask: radio('ask').checked, disabled: radio('always').disabled && radio('ask').disabled, status: status().textContent };
+    return answer(body);
+  };
+  radio('always').click();
+  await settle();
+  assert.deepEqual(requests, [{ method: 'POST', path: '/api/settings/agent-sessions', body: { rights: { levels: { groups: 'always' } } } }]);
+  assert.deepEqual(during, { always: true, ask: false, disabled: true, status: 'Saving…' });
+  assert.equal(radio('always').checked, true);
+  assert.equal(radio('always').disabled, false);
+  assert.equal(status().dataset.state, 'active');
+  assert.equal(status().textContent, 'Create session groups: always allowed. Every agent on this relay may do it without asking.');
+
+  requests.length = 0;
+  radio('ask').click();
+  await settle();
+  assert.deepEqual(requests.map((request) => request.body), [{ rights: { levels: { groups: 'ask' } } }]);
+  assert.equal(radio('ask').checked, true);
+  assert.equal(status().textContent, 'Create session groups: agents ask first.');
+
+  // The level it already has: nothing to save.
+  requests.length = 0;
+  await ui.saveAgentRightLevel('groups', 'ask');
+  await ui.saveAgentRightLevel('not_listed', 'always');
+  assert.deepEqual(requests, []);
+});
+
+test('a socket event while a level saves does not flip the control back', async () => {
+  await freshSection({ enabled: true, rights: { levels: { groups: 'ask' }, grants: [] } });
+  rightsRelay();
+  let during = null;
+  const answer = postResponder;
+  postResponder = (body) => {
+    // Another device's event, still with the old level, lands mid-save.
+    ui.applyAgentSessionsSettingsState({ ...relayState, rights: { levels: { groups: 'ask' }, grants: [GRANTS[0]] } });
+    during = { always: radio('always').checked, grants: grantsList().hidden ? 0 : grantsList().querySelectorAll('[data-agent-right-revoke]').length };
+    return answer(body);
+  };
+  await ui.saveAgentRightLevel('groups', 'always');
+  assert.deepEqual(during, { always: true, grants: 1 });
+  assert.equal(radio('always').checked, true);
+});
+
+test('a level changed elsewhere moves the control, after this page saved one and after a fresh load', async () => {
+  await freshSection({ enabled: true, rights: { levels: { groups: 'ask' }, grants: [] } });
+  rightsRelay();
+  const answer = postResponder;
+  postResponder = (body) => {
+    const reply = answer(body);
+    // The relay's own event for this save lands before its answer.
+    ui.applyAgentSessionsSettingsState({ ...relayState });
+    return reply;
+  };
+  radio('always').click();
+  await settle();
+  assert.equal(radio('always').checked, true);
+
+  // Another device sets it back: only the level differs.
+  ui.applyAgentSessionsSettingsState({ ...relayState, rights: { levels: { groups: 'ask' }, grants: [] } });
+  assert.equal(radio('ask').checked, true);
+  assert.equal(radio('always').checked, false);
+
+  // A page that loaded with Always allow follows the same event.
+  await freshSection({ enabled: true, rights: { levels: { groups: 'always' }, grants: [] } });
+  assert.equal(radio('always').checked, true);
+  ui.applyAgentSessionsSettingsState({ ...relayState, rights: { levels: { groups: 'ask' }, grants: [] } });
+  assert.equal(radio('ask').checked, true);
+  assert.equal(radio('always').checked, false);
+});
+
+test('a grant revoked elsewhere leaves the list', async () => {
+  await freshSection({ enabled: true, rights: { levels: { groups: 'ask' }, grants: GRANTS } });
+  assert.equal(grantsList().querySelectorAll('[data-agent-right-revoke]').length, 2);
+  ui.applyAgentSessionsSettingsState({ ...relayState, rights: { levels: { groups: 'ask' }, grants: [GRANTS[0]] } });
+  assert.deepEqual([...grantsList().querySelectorAll('[data-agent-right-revoke]')].map((button) => button.dataset.agentRightRevoke), ['c-old']);
+  ui.applyAgentSessionsSettingsState({ ...relayState, rights: { levels: { groups: 'ask' }, grants: [] } });
+  assert.equal(grantsList().hidden, true);
+});
+
+test('a change whose event came before the socket connected shows once it connects', async () => {
+  // Loaded with Always allow and a grant each; set back and revoked elsewhere
+  // while this page's socket was not connected yet.
+  await freshSection({ enabled: true, rights: { levels: { groups: 'always' }, grants: GRANTS } });
+  status().textContent = 'kept';
+  status().hidden = false;
+  // The rest of the section changed elsewhere too.
+  relayState = {
+    ...relayState,
+    enabled: false,
+    maxWaitSeconds: 1800,
+    loopGuard: { off: [{ conversationId: 'c-loop', title: 'Looping pair', since: '2026-12-02T09:00:00.000Z' }] },
+    rights: { levels: { groups: 'ask' }, grants: [GRANTS[0]] },
+  };
+  await ui.resyncAgentSessionsSection();
+  assert.deepEqual(requests, [{ method: 'GET', path: '/api/settings/agent-sessions', body: null }]);
+  assert.equal(radio('ask').checked, true);
+  assert.equal(radio('always').checked, false);
+  assert.deepEqual([...grantsList().querySelectorAll('[data-agent-right-revoke]')].map((button) => button.dataset.agentRightRevoke), ['c-old']);
+  assert.equal(toggle().checked, false);
+  assert.equal(slider().value, '1800');
+  assert.deepEqual([...el('agent-sessions-loop-guard-off').querySelectorAll('[data-loop-guard-revoke]')].map((button) => button.dataset.loopGuardRevoke), ['c-loop']);
+  assert.equal(status().textContent, 'kept', 'a reconnect leaves the status line');
+  assert.equal(status().hidden, false);
+
+  // While a save runs, the reconnect reads nothing: the save's answer is the truth.
+  requests.length = 0;
+  let resyncDuringSave = null;
+  postResponder = (body) => {
+    resyncDuringSave = ui.resyncAgentSessionsSection();
+    relayState = { ...relayState, ...body };
+    return [200, { ok: true, ...relayState }];
+  };
+  await ui.toggleAgentSessions(true);
+  await resyncDuringSave;
+  assert.deepEqual(requests.map((request) => request.method), ['POST']);
+  assert.equal(toggle().checked, true);
+  getResponder = () => [200, relayState];
+
+  // An event that lands while the read runs is newer than its answer.
+  const stale = { ...relayState, rights: { levels: { groups: 'always' }, grants: [] } };
+  getResponder = () => {
+    ui.applyAgentSessionsSettingsState({ ...relayState, rights: { levels: { groups: 'ask' }, grants: [] } });
+    return [200, stale];
+  };
+  await ui.resyncAgentSessionsSection();
+  assert.equal(radio('ask').checked, true);
+
+  // A read that fails keeps what is shown.
+  getResponder = () => [500, { error: 'boom' }];
+  await ui.resyncAgentSessionsSection();
+  assert.equal(radio('ask').checked, true);
+  assert.equal(section().hidden, false);
+
+  // A page that never showed the section reads nothing.
+  ui.resetAgentSessionsSettingsForTests();
+  requests.length = 0;
+  await ui.resyncAgentSessionsSection();
+  assert.deepEqual(requests, []);
+
+  // The socket's connect handler asks for it.
+  const sockets = await readFile(fileURLToPath(new URL('./socket-handlers.js', import.meta.url)), 'utf8');
+  const start = sockets.indexOf("socket.on('connect', () => {");
+  assert.ok(start > 0);
+  assert.match(sockets.slice(start, sockets.indexOf('\n  });', start)), /void resyncAgentSessionsSection\(\);/);
+});
+
+test('a refused level goes back and the status line says why', async () => {
+  await freshSection({ enabled: true, rights: { levels: { groups: 'ask' }, grants: [] } });
+  postResponder = () => [400, { error: 'rights.levels.groups must be "ask" or "always"' }];
+  radio('always').click();
+  await settle();
+  assert.equal(radio('ask').checked, true);
+  assert.equal(radio('always').checked, false);
+  assert.equal(radio('always').disabled, false);
+  assert.equal(status().dataset.state, 'error');
+  assert.equal(status().textContent, 'rights.levels.groups must be "ask" or "always"');
+});
+
+test('Revoke posts the session and right; the list redraws from the relay\'s answer', async () => {
+  await freshSection({ enabled: true, rights: { levels: { groups: 'always' }, grants: GRANTS } });
+  rightsRelay();
+  let disabledDuring = null;
+  const answer = postResponder;
+  postResponder = (body) => {
+    disabledDuring = [...grantsList().querySelectorAll('button')].every((button) => button.disabled);
+    return answer(body);
+  };
+  grantsList().querySelector('[data-agent-right-revoke="c-new"]').click();
+  await settle();
+  assert.deepEqual(requests, [{ method: 'POST', path: '/api/settings/agent-sessions', body: { rights: { revoke: [{ conversationId: 'c-new', right: 'groups' }] } } }]);
+  assert.equal(disabledDuring, true);
+  assert.deepEqual([...grantsList().querySelectorAll('[data-agent-right-revoke]')].map((button) => button.dataset.agentRightRevoke), ['c-old']);
+  assert.equal(status().textContent, 'Create session groups: that session asks again.');
+  assert.equal(radio('always').checked, true, 'a revoke leaves the level');
+
+  // The relay answers with its own list, not a local delete: one it still holds stays.
+  postResponder = () => [200, { ok: true, ...relayState, rights: { levels: { groups: 'always' }, grants: [GRANTS[0], { conversationId: 'c-3', title: 'Third', right: 'groups', since: '2026-12-03T00:00:00.000Z' }] } }];
+  grantsList().querySelector('[data-agent-right-revoke="c-old"]').click();
+  await settle();
+  assert.deepEqual([...grantsList().querySelectorAll('[data-agent-right-revoke]')].map((button) => button.dataset.agentRightRevoke), ['c-3', 'c-old']);
+
+  // The last one goes: the list hides.
+  postResponder = () => [200, { ok: true, ...relayState, rights: { levels: { groups: 'always' }, grants: [] } }];
+  grantsList().querySelector('[data-agent-right-revoke="c-3"]').click();
+  await settle();
+  assert.equal(grantsList().hidden, true);
 });

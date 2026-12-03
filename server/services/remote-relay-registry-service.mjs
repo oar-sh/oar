@@ -18,6 +18,7 @@ import {
 } from '../../shared/remote-relay-contract.mjs';
 import { remoteRelayAliases } from '../../shared/remote-relay-mentions.mjs';
 import { normalizePeerKeyFields } from './remote-relay-peer-keys.mjs';
+import { createAgentRightsService } from './agent-rights-service.mjs';
 
 // The list of OTHER OAR relays this relay is paired with, and this relay's own
 // identity towards them (plan §4, §5.1, §5.2). Everything lives in
@@ -34,6 +35,10 @@ import { normalizePeerKeyFields } from './remote-relay-peer-keys.mjs';
 //                                the loop guard's limit (0: never ask)
 //   remote_relay_loop_guard_off  the conversations the loop guard is off for
 //                                ("Allow for this session"), until revoked
+//   remote_relay_agent_right_levels
+//                                the agent rights' levels; their grants are
+//                                unlock rows (agent-rights-service.mjs, which
+//                                this registry builds: `agentRights`)
 //
 // Tokens never leave through listPublic(), the socket event or any route; only
 // the outbound client reads them (list()/get()/resolve() are server-internal).
@@ -232,9 +237,15 @@ export function createRemoteRelayRegistry({
   // is gone from the list: the event link tells that relay its
   // subscriptions ended.
   onRemove = () => {},
-  // Whether a conversation is still live (neither archived nor deleted): the
-  // loop guard's off-list drops the others on read.
+  // The conversation's row (null when deleted or unknown): the loop guard's
+  // off-list and the agent rights' grants keep live conversations only, and
+  // the grants list shows their titles. Without it, isLiveConversation says
+  // whether one is still live.
+  getConversation = null,
   isLiveConversation = () => true,
+  // The caller context's approval card, for the agent rights' card; called
+  // only from a tool call, never while the registry is built.
+  requestApproval = null,
 } = {}) {
   let cachedInstanceId = '';
   let healthTimer = null;
@@ -242,6 +253,28 @@ export function createRemoteRelayRegistry({
   // The peer-key service (set once both exist): its index follows every
   // write, and it adds the key state to the public view.
   let peerKeys = null;
+  // While a settings POST applies its rights patch: one event at its end.
+  let quietRights = false;
+  const agentRights = createAgentRightsService({
+    readLevels: () => readJsonSetting(REMOTE_RELAY_SETTING_KEYS.agentRightLevels),
+    writeLevels: (levels) => writeJsonSetting(REMOTE_RELAY_SETTING_KEYS.agentRightLevels, levels),
+    repository,
+    describeConversation,
+    requestApproval: typeof requestApproval === 'function' ? (request) => requestApproval(request) : null,
+    onChange: () => {
+      if (!quietRights) emitAgentSessions();
+    },
+    now,
+  });
+
+  /** `{ live, title }`, or null for a conversation that is gone. */
+  function describeConversation(conversationId) {
+    if (typeof getConversation === 'function') {
+      const row = getConversation(conversationId);
+      return row ? { live: Number(row.archived || 0) !== 1, title: toText(row.title) } : null;
+    }
+    return isLiveConversation(conversationId) === false ? null : { live: true, title: '' };
+  }
 
   function publicExtra(entry) {
     try {
@@ -430,6 +463,8 @@ export function createRemoteRelayRegistry({
           .map(([conversationId, entry]) => ({ conversationId, ...entry }))
           .sort((a, b) => String(b.since).localeCompare(String(a.since))),
       },
+      // The agent rights Settings lists: their levels and the sessions' grants.
+      rights: agentRights.settingsPayload(),
       limits: {
         minWaitSeconds: REMOTE_RELAY_LIMITS.waitMaxFloorSeconds,
         maxWaitSeconds: REMOTE_RELAY_LIMITS.waitMaxCeilingSeconds,
@@ -468,7 +503,7 @@ export function createRemoteRelayRegistry({
       // A lookup that fails keeps the entry: only a conversation known gone drops it.
       let live = !!conversationId;
       try {
-        live = live && isLiveConversation(conversationId) !== false;
+        live = live && describeConversation(conversationId)?.live === true;
       } catch {}
       if (!live) {
         pruned = true;
@@ -545,7 +580,8 @@ export function createRemoteRelayRegistry({
 
   /**
    * `{ enabled?, maxWaitSeconds?, agentPromptsBeforeAsking?, loopGuardOff?:
-   * { revoke: [conversationId] } }`. Nothing is rounded or clamped here: a
+   * { revoke: [conversationId] }, rights?: { levels?: { <right>: level },
+   * revoke?: [{ conversationId, right }] } }`. Nothing is rounded or clamped here: a
    * value outside the range, or off the slider's step, is refused, so what the
    * settings page shows is what was stored.
    */
@@ -571,9 +607,21 @@ export function createRemoteRelayRegistry({
       && (!Array.isArray(revoke) || revoke.some((id) => typeof id !== 'string' || !id.trim()))) {
       return invalid('loopGuardOff must be { revoke: [conversation ids] }');
     }
+    if (input.rights !== undefined) {
+      const checked = agentRights.validateSettingsPatch(input.rights);
+      if (!checked.ok) return invalid(checked.error);
+    }
     if (input.enabled !== undefined) writeJsonSetting(REMOTE_RELAY_SETTING_KEYS.agentSessionsEnabled, input.enabled);
     if (input.maxWaitSeconds !== undefined) writeJsonSetting(REMOTE_RELAY_SETTING_KEYS.maxWaitSeconds, input.maxWaitSeconds);
     if (prompts !== undefined) writeJsonSetting(REMOTE_RELAY_SETTING_KEYS.agentPromptsBeforeAsking, prompts);
+    if (input.rights !== undefined) {
+      quietRights = true;
+      try {
+        agentRights.applySettingsPatch(input.rights);
+      } finally {
+        quietRights = false;
+      }
+    }
     // One event either way: a revoke that dropped something announces it itself.
     if (revoke?.length && revokeLoopGuardOff(revoke)) return { ok: true, ...getAgentSessionsSettings() };
     return { ok: true, ...emitAgentSessions() };
@@ -1114,6 +1162,8 @@ export function createRemoteRelayRegistry({
     setLoopGuardOff,
     revokeLoopGuardOff,
     carryLoopGuardOff,
+    // The agent rights' gate, grants and levels (agent-rights-service.mjs).
+    agentRights,
     list,
     listAll,
     listPublic,

@@ -323,6 +323,29 @@ test('deleting a conversation forgets its remote relay unlocks', async () => {
   assert.equal(fx.repository.listUnlocks('conv-other').length, 1);
 });
 
+test('archiving a conversation ends its agent rights\' grants at once, also past an unarchive; its other approvals stay', async () => {
+  const fx = setup();
+  const conversationId = (await fx.bootstrap()).body.conversationId;
+  fx.repository.recordUnlock(conversationId, 'right:groups', 'msg-1');
+  fx.repository.recordUnlock(conversationId, 'right:projects', 'msg-1');
+  fx.repository.recordUnlock(conversationId, 'r-linux', 'msg-2');
+  fx.repository.recordUnlock('conv-other', 'right:groups', 'msg-3');
+
+  assert.equal((await fx.call('POST /api/conversation/:id/archive', { params: { id: conversationId } })).status, 200);
+  assert.equal((await fx.call('POST /api/conversation/:id/unarchive', { params: { id: conversationId } })).status, 200);
+  assert.deepEqual(fx.repository.listUnlocks(conversationId).map((row) => row.remoteRelayId), ['r-linux'], 'no grant left, with no read in between');
+  assert.equal(fx.repository.hasUnlock('conv-other', 'right:groups'), true, 'another conversation keeps its grant');
+});
+
+test('deleting a conversation ends its agent rights\' grants', async () => {
+  const fx = setup();
+  const conversationId = (await fx.bootstrap()).body.conversationId;
+  fx.repository.recordUnlock(conversationId, 'right:groups', 'msg-1');
+  const deleted = await fx.call('DELETE /api/conversation/:id', { params: { id: conversationId } });
+  assert.equal(deleted.status, 200, JSON.stringify(deleted.body));
+  assert.deepEqual(fx.repository.listUnlocksByPrefix('right:'), []);
+});
+
 test('an agent\'s bootstrap with a Copilot model the catalogue lacks is refused; the user\'s falls back as before', async () => {
   const fx = setup();
   const refused = await fx.bootstrap({ origin: ORIGIN, model: 'gpt-5-4-mini' }, agentHeaders);

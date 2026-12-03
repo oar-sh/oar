@@ -233,6 +233,8 @@ export function createConversationCompactionService({
     try { getRelayAskService()?.carryToCompacted(sourceConversationId, targetConversationId); } catch {}
     // And an "Allow for this session" on the loop guard.
     try { getRemoteRelayRegistry()?.carryLoopGuardOff(sourceConversationId, targetConversationId, { title: nextTitle }); } catch {}
+    // And the agent rights' "Allow for this session" grants.
+    try { getRemoteRelayRegistry()?.agentRights?.carryGrants(sourceConversationId, targetConversationId); } catch {}
 
     return {
       sourceConversationId,

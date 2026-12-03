@@ -18,6 +18,7 @@ import {
   settleRemoteReply,
 } from './remote-relay-dispatcher.mjs';
 import { createRemoteRelayRegistry } from './remote-relay-registry-service.mjs';
+import { createAgentRightsService } from './agent-rights-service.mjs';
 
 // ─── Fixtures ────────────────────────────────────────────────────────────────
 
@@ -234,7 +235,23 @@ function createFakeRemote() {
         cwd: conv.cwd,
       };
     },
-    applySettings(relay, conv, body) {
+    // The target's own decision on a group an agent's call makes: 'allowed',
+    // 'ticket' (an "Allow once" ticket, used up by useGroupTicket only when
+    // the group is made), 'refused' (this relay's agent without the right) or
+    // 'older' (no leave stated). `rights`: this relay's own rights service
+    // (the local target); a paired target reads the calling relay's flag.
+    groupCreateAllowed(body, caller) {
+      if (!remote.rights) return body?.groupCreateAllowed === true ? 'allowed' : 'older';
+      const conversationId = caller?.principal?.conversationId || caller?.conversationId || '';
+      if (remote.rights.isAllowed({ right: 'groups', conversationId })) return 'allowed';
+      return remote.rights.hasOnceTicket({ conversationId, right: 'groups', subject: remote.groupSubject(body) }) ? 'ticket' : 'refused';
+    },
+    groupSubject: (body) => String(body?.settings?.group ?? body?.group ?? ''),
+    useGroupTicket(body, caller) {
+      const conversationId = caller?.principal?.conversationId || caller?.conversationId || '';
+      return remote.rights.consumeOnceTicket({ conversationId, right: 'groups', subject: remote.groupSubject(body) });
+    },
+    applySettings(relay, conv, body, callerAuth = null) {
       const settings = body?.settings || {};
       const ownerStarted = !conv.origin;
       const caller = body?.origin || null;
@@ -258,6 +275,11 @@ function createFakeRemote() {
             throw remoteError(`${CODES.httpPrefix}400`, `Relay "${relay.name}" answered HTTP 400`, 400, {
               ok: false, code: 'SESSION_GROUP_NOT_FOUND', error: `No session group "${value}" here. Nothing was changed.`, groups: groups.map(({ id, name }) => ({ id, name })),
             });
+          } else if (remote.groupsPersonOnly) {
+            // An older relay: only the person made groups there.
+            throw remoteError(`${CODES.httpPrefix}403`, `Relay "${relay.name}" answered HTTP 403`, 403, {
+              ok: false, code: 'AUTH_PERSON_REQUIRED', error: `Only the person makes session groups: there is no group "${value}" here. Nothing was changed.`,
+            });
           } else {
             groupPlan = { action: 'create', name: value };
             changed.push(key);
@@ -272,6 +294,13 @@ function createFakeRemote() {
         throw remoteError(`${CODES.httpPrefix}403`, `Relay "${relay.name}" answered HTTP 403`, 403, {
           ok: false, code: CODES.permission, error: 'This session was started by the relay\'s owner: an agent changes its settings only after the owner allowed that for the calling conversation.',
         });
+      }
+      let makes = groupPlan?.action === 'create' ? remote.groupCreateAllowed(body, callerAuth) : 'none';
+      if (makes === 'ticket' && !remote.useGroupTicket(body, callerAuth)) makes = 'refused';
+      if (makes === 'refused' || makes === 'older') {
+        throw remoteError(`${CODES.httpPrefix}403`, `Relay "${relay.name}" answered HTTP 403`, 403, makes === 'refused'
+          ? { ok: false, code: CODES.agentRightRequired, error: `The owner has not allowed this agent to make session groups: there is no group "${groupPlan.name}" here. Nothing was changed.` }
+          : { ok: false, code: 'AUTH_PERSON_REQUIRED', error: `Only the person makes session groups: there is no group "${groupPlan.name}" here. Nothing was changed.` });
       }
       const fields = { model: 'model', effort: 'effort', mode: 'mode', auto_compact_window: 'window', title: 'title', thinking_enabled: 'thinkingEnabled', thinking_display: 'thinkingDisplay', cwd: 'cwd' };
       for (const [key, field] of Object.entries(fields)) {
@@ -298,7 +327,7 @@ function createFakeRemote() {
       return remote.calls.filter((entry) => entry.method === method && entry.path === path);
     },
 
-    async request(relay, method, path, { body, query = {}, hops } = {}) {
+    async request(relay, method, path, { body, query = {}, hops, caller = null } = {}) {
       remote.calls.push({ relay: relay.name, method, path, body, query, hops });
       const failure = remote.failures.get(`${method} ${path}`);
       if (failure) throw failure;
@@ -419,7 +448,7 @@ function createFakeRemote() {
           // A relay that predates update_session: a 404 without the route's code.
           if (remote.settingsRouteMissing) throw notFound();
           if (remote.settingsFailure) throw remote.settingsFailure;
-          return remote.applySettings(relay, conv, body);
+          return remote.applySettings(relay, conv, body, caller);
         }
       }
 
@@ -427,14 +456,29 @@ function createFakeRemote() {
         const takesGroup = !!remote.groupList && !remote.bootstrapIgnoresGroup;
         let group = null;
         let groupNote = '';
+        let makes = 'none';
         if (takesGroup && body.group) {
           const groups = remote.groupsAtBootstrap || remote.groupList;
           const wanted = String(body.group).toLowerCase();
           group = groups.find((candidate) => candidate.id === body.group)
             || groups.find((candidate) => candidate.name.toLowerCase() === wanted);
-          // This version: an agent's unknown group starts the session in no
-          // group, said in groupNote. An earlier one refused it.
-          if (!group && !remote.bootstrapRefusesUnknownGroup) {
+          // This version: a new name is made with the owner's leave (the
+          // flag from a paired relay, the rights for this relay's own agent;
+          // without it this relay's agent is refused); a caller that states
+          // no leave starts the session in no group, said in groupNote. One
+          // that makes no groups for agents (bootstrapMakesNoGroups) says
+          // that too; an earlier one refused it.
+          makes = !group && !/^grp_/.test(body.group) && !remote.bootstrapMakesNoGroups && !remote.bootstrapRefusesUnknownGroup
+            ? remote.groupCreateAllowed(body, caller) : 'older';
+          if (makes === 'refused') {
+            throw remoteError(`${CODES.httpPrefix}403`, `Relay "${relay.name}" answered HTTP 403`, 403, {
+              ok: false, code: CODES.agentRightRequired, error: `The owner has not allowed this agent to make session groups: there is no group "${body.group}" here. No conversation was created.`,
+            });
+          }
+          if (makes === 'allowed' || makes === 'ticket') {
+            // Made below, after the effort check: as the real route, a refusal
+            // on the way leaves the ticket.
+          } else if (!group && !remote.bootstrapRefusesUnknownGroup) {
             groupNote = `No session group "${body.group}" here, and only the person makes groups: the session was started in no group.`;
           } else if (!group) {
             const error = `No session group "${body.group}" here. No conversation was created.`;
@@ -449,6 +493,16 @@ function createFakeRemote() {
           }
         }
         const effort = remote.resolveEffort(relay, body.reasoningEffort, { strict: remote.efforts.strictBootstrap, withCode: true });
+        if (makes === 'ticket' && !remote.useGroupTicket(body, caller)) {
+          throw remoteError(`${CODES.httpPrefix}403`, `Relay "${relay.name}" answered HTTP 403`, 403, {
+            ok: false, code: CODES.agentRightRequired, error: `The owner has not allowed this agent to make session groups: there is no group "${body.group}" here. No conversation was created.`,
+          });
+        }
+        if (makes === 'allowed' || makes === 'ticket') {
+          const groups = remote.groupsAtBootstrap || remote.groupList;
+          group = { id: `grp_made${groups.length + 1}`, name: String(body.group).trim(), memberCount: 0 };
+          remote.groupList = [...groups, group];
+        }
         const id = `conv-new-${remote.conversations.size + 1}`;
         remote.addConversation({
           id,
@@ -471,7 +525,8 @@ function createFakeRemote() {
           preferredRelayMode: body.relayMode,
           preferredReasoningEffort: effort,
           ...(takesGroup ? {
-            group: group
+            // `bootstrapPlacesNoGroup`: this version, failing to make or join it.
+            group: group && !remote.bootstrapPlacesNoGroup
               ? { id: group.id, name: group.name, role: 'member' }
               : (body.origin?.local === true && !groupNote ? remote.creatorGroup : null),
             ...(groupNote ? { groupNote } : {}),
@@ -602,6 +657,10 @@ function setup({
   relayEvents = null,
   // The loop guard's off-list (the registry's isLoopGuardOff / setLoopGuardOff), or null.
   loopGuard = null,
+  // The owner's answer on an agent right's card (a value, or a function of
+  // the request), and the stored levels (`{ groups: 'always' }`).
+  rightAnswer = { approved: true, scope: 'once' },
+  rightLevels = {},
 } = {}) {
   const unlocks = new Set(unlocked.map((relayId) => `c-1:${relayId}`));
   const approvedLocal = new Set(localApproved);
@@ -641,8 +700,28 @@ function setup({
   const sleeps = [];
   const clock = { now: Date.parse('2026-09-20T10:00:00.000Z') };
   let uuidCounter = 0;
+  // This relay's agent rights (the registry's): the cards they raise, their
+  // session grants; the local target's routes decide with the same service.
+  const rightCards = [];
+  const rightGrants = new Set();
+  let storedLevels = { ...rightLevels };
+  const agentRights = createAgentRightsService({
+    readLevels: () => storedLevels,
+    writeLevels: (levels) => { storedLevels = levels; },
+    repository: {
+      hasUnlock: (conversationId, key) => rightGrants.has(`${conversationId}\n${key}`),
+      recordUnlock: (conversationId, key) => { rightGrants.add(`${conversationId}\n${key}`); return true; },
+      deleteUnlock: (conversationId, key) => rightGrants.delete(`${conversationId}\n${key}`),
+    },
+    requestApproval: async (request) => {
+      rightCards.push(request);
+      return typeof rightAnswer === 'function' ? rightAnswer(request) : rightAnswer;
+    },
+    now: () => new Date(clock.now),
+  });
+  local.rights = agentRights;
   const dispatcher = createRemoteRelayDispatcher({
-    registry: createRegistry(relays),
+    registry: Object.assign(createRegistry(relays), { agentRights }),
     client: { request: (...args) => remote.request(...args) },
     ...(withLocalClient ? { localClient: { request: (...args) => local.request(...args) } } : {}),
     getAgentSessionsSettings: () => agentSessions,
@@ -684,7 +763,7 @@ function setup({
     loopGuard,
   });
   const run = (action, args = {}, conversationId = 'c-1') => dispatcher.dispatch({ conversationId, action, args });
-  return { remote, local, dispatcher, run, logs, events, approvals, sleeps, clock, unlocks, approvedLocal };
+  return { remote, local, dispatcher, run, logs, events, approvals, sleeps, clock, unlocks, approvedLocal, agentRights, rightCards, rightGrants };
 }
 
 function withSession(remote, overrides = {}) {
@@ -4628,17 +4707,108 @@ test('create_session with group resolves it before the approval card, and the ca
   assert.ok(lookup >= 0 && lookup < remote.calls.findIndex((entry) => entry.path === '/api/conversation/bootstrap'));
 });
 
-test('create_session with an unknown group starts the session in no group, with a warning (agents make no groups)', async () => {
-  const { run, remote, approvals } = setup({ caller: { mode: 'ask' } });
+test('create_session with a new group name asks the owner, then the paired target makes it (the flag only after the gate)', async () => {
+  const { run, remote, approvals, rightCards, agentRights } = setup({ caller: { mode: 'ask' } });
   remote.groupList = [DOCS_GROUP, QA_GROUP];
+  const result = await run('create_session', { relay: 'linux-test', text: PROMPT, group: '  Release ', wait_seconds: 0 });
+  assert.equal(result.status, 200, JSON.stringify(result.body));
+  assert.equal(result.body.group.name, 'Release');
+  assert.equal('groupWarning' in result.body, false);
+  // The write card names the group to make; the right's card comes after it.
+  assert.equal(approvals[0].group.name, 'Release');
+  assert.equal(rightCards.length, 1);
+  assert.equal(rightCards[0].agentRight.right, 'groups');
+  assert.equal(rightCards[0].agentRight.detail, 'the new group "Release"');
+  assert.equal(rightCards[0].relay.name, 'linux-test');
+  const [bootstrap] = remote.callsTo('POST', '/api/conversation/bootstrap');
+  assert.equal(bootstrap.body.group, 'Release');
+  assert.equal(bootstrap.body.groupCreateAllowed, true);
+  // A paired target's call mints no once-ticket here.
+  assert.equal(agentRights.consumeOnceTicket({ conversationId: 'c-1', right: 'groups', subject: 'Release' }), false);
+});
+
+test('create_session with a new group name: the level and a session grant need no card; each answer of the card', async () => {
+  const always = setup({ rightLevels: { groups: 'always' } });
+  always.remote.groupList = [];
+  const made = await always.run('create_session', { relay: 'linux-test', text: PROMPT, group: 'Release', wait_seconds: 0 });
+  assert.equal(made.status, 200, JSON.stringify(made.body));
+  assert.equal(made.body.group.name, 'Release');
+  assert.equal(always.rightCards.length, 0);
+
+  const granted = setup();
+  granted.rightGrants.add('c-1\nright:groups');
+  granted.remote.groupList = [];
+  assert.equal((await granted.run('create_session', { relay: 'linux-test', text: PROMPT, group: 'Release', wait_seconds: 0 })).status, 200);
+  assert.equal(granted.rightCards.length, 0);
+  assert.equal(granted.remote.groupList.length, 1);
+
+  for (const scope of ['once', 'session', 'always']) {
+    const asked = setup({ rightAnswer: { approved: true, scope } });
+    asked.remote.groupList = [];
+    const result = await asked.run('create_session', { relay: 'linux-test', text: PROMPT, group: 'Release', wait_seconds: 0 });
+    assert.equal(result.status, 200, scope);
+    assert.equal(result.body.group.name, 'Release', scope);
+    assert.equal(asked.agentRights.hasGrant('c-1', 'groups'), scope === 'session', scope);
+    assert.equal(asked.agentRights.levelOf('groups'), scope === 'always' ? 'always' : 'ask', scope);
+  }
+});
+
+test('create_session with a new group name the owner refuses, or with no turn to ask on: nothing created or started', async () => {
+  const cases = [
+    [{ approved: false }, CODES.agentRightRequired, /^The owner did not allow this agent to create session groups and place sessions in them\. Go on without it, or ask the user\. No session was created\.$/],
+    [{ approved: false, code: CODES.noTurn, error: 'This needs the owner\'s approval, but the conversation has no running turn to ask on.' }, CODES.noTurn,
+      /^This needs the owner's approval, but the conversation has no running turn to ask on\. The agent may not create session groups and place sessions in them without it\. No session was created\.$/],
+  ];
+  for (const [rightAnswer, code, text] of cases) {
+    const { run, remote } = setup({ rightAnswer });
+    remote.groupList = [DOCS_GROUP];
+    const refused = await run('create_session', { relay: 'linux-test', text: PROMPT, group: 'Release', wait_seconds: 0 });
+    assert.equal(refused.status, 403, code);
+    assert.equal(refused.body.code, code);
+    assert.match(refused.body.error, text);
+    assert.equal(remote.callsTo('POST', '/api/conversation/bootstrap').length, 0, code);
+    assert.equal(remote.conversations.size, 0, code);
+    assert.deepEqual(remote.groupList, [DOCS_GROUP], code);
+
+    const own = setupLocal({ rightAnswer, localApproved: ['c-1'] });
+    own.local.groupList = [];
+    const refusedHere = await own.run('create_session', { relay: 'this', text: PROMPT, group: 'Release', wait_seconds: 0 });
+    assert.equal(refusedHere.body.code, code);
+    assert.equal(own.local.callsTo('POST', '/api/conversation/bootstrap').length, 0, code);
+    assert.equal(own.local.conversations.size, 0, code);
+  }
+});
+
+test('create_session: an unknown group id is refused, a flag in the arguments is refused, and joining needs no right', async () => {
+  const { run, remote, rightCards } = setup();
+  remote.groupList = [DOCS_GROUP];
+  const unknownId = await run('create_session', { relay: 'linux-test', text: PROMPT, group: 'grp_missing0000000000001', wait_seconds: 0 });
+  assert.equal(unknownId.status, 400);
+  assert.equal(unknownId.body.code, CODES.unknownGroup);
+  assert.match(unknownId.body.error, /has no session group "grp_missing0000000000001"\. Groups there: Docs batch/);
+  const flagged = await run('create_session', { relay: 'linux-test', text: PROMPT, group: 'Release', groupCreateAllowed: true, wait_seconds: 0 });
+  assert.equal(flagged.status, 400);
+  assert.equal(flagged.body.ok, false);
+  assert.equal(remote.callsTo('POST', '/api/conversation/bootstrap').length, 0);
+  const tooLong = await run('create_session', { relay: 'linux-test', text: PROMPT, group: 'x'.repeat(61), wait_seconds: 0 });
+  assert.equal(tooLong.body.code, CODES.invalidInput);
+  const joined = await run('create_session', { relay: 'linux-test', text: PROMPT, group: 'docs batch', wait_seconds: 0 });
+  assert.equal(joined.status, 200);
+  assert.equal('groupCreateAllowed' in remote.callsTo('POST', '/api/conversation/bootstrap')[0].body, false);
+  assert.equal(rightCards.length, 0);
+});
+
+test('create_session with a new group on an older paired target: created in no group, and the answer says why', async () => {
+  const { run, remote } = setup();
+  remote.groupList = [DOCS_GROUP];
+  remote.bootstrapMakesNoGroups = true;
   const result = await run('create_session', { relay: 'linux-test', text: PROMPT, group: 'Release', wait_seconds: 0 });
   assert.equal(result.status, 200, JSON.stringify(result.body));
   assert.equal(result.body.group, null);
   assert.equal(result.body.groupWarning,
-    'The session was created in no group: relay "linux-test" has no session group "Release", and only the owner makes groups. Tell the user; name an existing group next time (relay_info with verbose true lists them all).');
-  assert.equal(remote.conversations.size, 1);
-  assert.equal(remote.groupList.length, 2, 'no group was made');
-  assert.equal(approvals[0].group, undefined, 'the card names no group it will not use');
+    'The session was created in no group: relay "linux-test" runs an older OAR and makes no groups for agents, so group "Release" was not made. Tell the user; the owner can make the group and move the session into it.');
+  assert.match(result.body.summary, /no group: not applied/);
+  assert.deepEqual(remote.groupList, [DOCS_GROUP]);
 
   // A relay of an earlier version refuses it, nothing created.
   const older = setup();
@@ -4649,19 +4819,7 @@ test('create_session with an unknown group starts the session in no group, with 
   assert.equal(refused.body.code, CODES.unknownGroup);
   assert.equal(refused.body.error,
     `Relay "linux-test" has no session group "Release". Groups there: Docs batch (${DOCS_GROUP.id}), QA (${QA_GROUP.id}). No session was created.`);
-  assert.match(refused.body.note, /Agents name existing groups only; making, renaming and dissolving groups is the owner's\./);
   assert.equal(older.remote.conversations.size, 0);
-});
-
-test('create_session on a relay without any group starts the session in no group', async () => {
-  const { run, remote } = setup();
-  // A relay that lists groups, and has none.
-  remote.groupList = [];
-  const result = await run('create_session', { relay: 'linux-test', text: PROMPT, group: 'Release', wait_seconds: 0 });
-  assert.equal(result.status, 200, JSON.stringify(result.body));
-  assert.equal(result.body.group, null);
-  assert.match(result.body.groupWarning, /has no session group "Release", and only the owner makes groups/);
-  assert.deepEqual(remote.groupList, []);
 });
 
 test('create_session with an ambiguous group name is refused, asking for the id', async () => {
@@ -4694,7 +4852,7 @@ test('create_session with group on a paired relay sends the resolved id and retu
 });
 
 test('create_session with group on the local target wins over the creator\'s group', async () => {
-  const { run, local, approvals } = setupLocal();
+  const { run, local, approvals, rightCards, agentRights } = setupLocal();
   local.groupList = [DOCS_GROUP];
   local.creatorGroup = { id: 'grp_creator0000000000001', name: 'report builder', role: 'member' };
   const result = await run('create_session', { relay: 'this', text: PROMPT, group: DOCS_GROUP.id, wait_seconds: 0 });
@@ -4704,12 +4862,19 @@ test('create_session with group on the local target wins over the creator\'s gro
   // The once-per-conversation card names it too.
   assert.equal(approvals[0].localSessions, true);
   assert.deepEqual(approvals[0].group, { id: DOCS_GROUP.id, name: 'Docs batch' });
-  // An unknown group here: the session starts in no group (not the
-  // creator's either), with the warning.
-  const unknown = await run('create_session', { relay: 'this', text: PROMPT, group: 'Nope', wait_seconds: 0 });
-  assert.equal(unknown.status, 200, JSON.stringify(unknown.body));
-  assert.equal(unknown.body.group, null);
-  assert.match(unknown.body.groupWarning, /^The session was created in no group: this relay has no session group "Nope"/);
+  // A new name here: made after the owner's "Allow once" (a once-ticket the
+  // route uses up), not the creator's group; no flag goes in the body.
+  const made = await run('create_session', { relay: 'this', text: PROMPT, group: 'Nope', wait_seconds: 0 });
+  assert.equal(made.status, 200, JSON.stringify(made.body));
+  assert.equal(made.body.group.name, 'Nope');
+  assert.equal('groupWarning' in made.body, false);
+  assert.equal('groupCreateAllowed' in local.callsTo('POST', '/api/conversation/bootstrap')[1].body, false);
+  assert.equal(rightCards.length, 1);
+  assert.equal(rightCards[0].relay.local, true);
+  assert.equal(agentRights.consumeOnceTicket({ conversationId: 'c-1', right: 'groups', subject: 'Nope' }), false, 'used up');
+  // Now there: joined, no card.
+  assert.equal((await run('create_session', { relay: 'this', text: PROMPT, group: 'nope', wait_seconds: 0 })).body.group.name, 'Nope');
+  assert.equal(rightCards.length, 1);
 });
 
 test('create_session without group on the local target returns the creator\'s group', async () => {
@@ -4981,6 +5146,129 @@ test('update_session groups: by id, by name, a new name makes one, null takes th
   assert.equal(unknown.status, 400);
   assert.equal(unknown.body.code, CODES.unknownGroup);
   assert.ok(unknown.body.groups.some((group) => group.id === BATCH_GROUP.id));
+});
+
+test('update_session with a new group name: the owner is asked after the dry run, the flag rides on the change only', async () => {
+  const { run, remote, rightCards } = setup();
+  withSession(remote, { origin: AGENT_ORIGIN });
+  remote.groupList = [BATCH_GROUP];
+  const made = await run('update_session', { relay: 'linux-test', session: 'conv-1', group: 'Release prep' });
+  assert.equal(made.status, 200, JSON.stringify(made.body));
+  assert.equal(made.body.groupCreated.name, 'Release prep');
+  const [dry, change] = settingsCalls(remote);
+  assert.equal(dry.body.dry_run, true);
+  assert.equal('groupCreateAllowed' in dry.body, false, 'a dry run never carries the leave');
+  assert.equal(change.body.groupCreateAllowed, true);
+  assert.equal('groupCreateAllowed' in change.body.settings, false);
+  assert.equal(rightCards.length, 1);
+  assert.equal(rightCards[0].agentRight.detail, 'the new group "Release prep"');
+
+  const refused = setup({ rightAnswer: { approved: false } });
+  withSession(refused.remote, { origin: AGENT_ORIGIN });
+  refused.remote.groupList = [BATCH_GROUP];
+  const no = await refused.run('update_session', { relay: 'linux-test', session: 'conv-1', group: 'Release prep' });
+  assert.equal(no.status, 403);
+  assert.equal(no.body.code, CODES.agentRightRequired);
+  assert.match(no.body.error, /^The owner did not allow this agent to create session groups.*Nothing was changed\.$/);
+  assert.equal(settingsCalls(refused.remote).length, 1, 'the dry run only');
+  assert.deepEqual(refused.remote.groupList, [BATCH_GROUP]);
+
+  // An older target: only the person made groups there; no card for it.
+  const older = setup();
+  withSession(older.remote, { origin: AGENT_ORIGIN });
+  older.remote.groupList = [BATCH_GROUP];
+  older.remote.groupsPersonOnly = true;
+  const old = await older.run('update_session', { relay: 'linux-test', session: 'conv-1', group: 'Release prep' });
+  assert.equal(old.status, 400);
+  assert.equal(old.body.code, CODES.unsupported);
+  assert.equal(old.body.error, 'Relay "linux-test" runs an older OAR and makes no groups for agents: it has no group "Release prep". Nothing was changed.');
+  assert.equal(older.rightCards.length, 0);
+  // Joining an existing group there needs no right.
+  const joined = await older.run('update_session', { relay: 'linux-test', session: 'conv-1', group: 'docs batch' });
+  assert.equal(joined.status, 200);
+  assert.equal(older.rightCards.length, 0);
+});
+
+test('update_session with a new group name on this relay: an "Allow once" ticket the route uses up, no flag', async () => {
+  const { run, local, rightCards, agentRights } = setupLocal();
+  local.addConversation({ id: 'c-1', title: 'report builder' });
+  withLocalSession(local, { origin: { relayId: 'relay-self-id', relayName: 'win-test', conversationId: 'c-1', hops: 0, local: true } });
+  local.groupList = [];
+  const made = await run('update_session', { relay: 'this', session: 'conv-1', group: 'Release prep' });
+  assert.equal(made.status, 200, JSON.stringify(made.body));
+  assert.equal(made.body.groupCreated.name, 'Release prep');
+  const change = settingsCalls(local)[1];
+  assert.equal('groupCreateAllowed' in change.body, false);
+  assert.equal(rightCards.length, 1);
+  assert.equal(agentRights.consumeOnceTicket({ conversationId: 'c-1', right: 'groups', subject: 'Release prep' }), false, 'used up');
+});
+
+test('a refused earlier card raises no right card and mints no ticket', async () => {
+  const { run, local, rightCards, agentRights } = setupLocal({ requestApproval: async () => false });
+  local.groupList = [];
+  const refused = await run('create_session', { relay: 'this', text: PROMPT, group: 'Release', wait_seconds: 0 });
+  assert.equal(refused.status, 403);
+  assert.equal(rightCards.length, 0);
+  assert.equal(agentRights.consumeOnceTicket({ conversationId: 'c-1', right: 'groups', subject: 'Release' }), false);
+  assert.equal(local.callsTo('POST', '/api/conversation/bootstrap').length, 0);
+
+  // The owner's session, its card refused: the dry run only, no right card.
+  const paired = setup({ requestApproval: async () => false });
+  withSession(paired.remote);
+  paired.remote.groupList = [];
+  const no = await paired.run('update_session', { relay: 'linux-test', session: 'conv-1', group: 'Release' });
+  assert.equal(no.status, 403);
+  assert.equal(paired.rightCards.length, 0);
+  assert.equal(settingsCalls(paired.remote).length, 1);
+});
+
+test('this relay as target: "Allow once" outlives a refused mirrored effort, and the retry makes the group and uses it up', async () => {
+  const { run, local, rightCards, agentRights } = setupLocal({ caller: { provider: 'openai', model: 'gpt-4o', effort: 'xhigh' } });
+  local.groupList = [];
+  local.efforts = { supported: ['low', 'medium', 'high'], strictBootstrap: true, strictMessage: true };
+  const made = await run('create_session', { relay: 'this', text: PROMPT, group: 'Effort batch', wait_seconds: 0 });
+  assert.equal(made.status, 200, JSON.stringify(made.body));
+  assert.deepEqual(effortsSent(local).bootstrap, ['xhigh', undefined], 'asked again once, without the effort');
+  assert.equal(made.body.group.name, 'Effort batch');
+  assert.equal(rightCards.length, 1);
+  assert.equal(agentRights.hasOnceTicket({ conversationId: 'c-1', right: 'groups', subject: 'Effort batch' }), false, 'used up');
+});
+
+test('create_session on a current target that could not make or join the group: the warning says so, not "older OAR"', async () => {
+  const { run, remote } = setup();
+  remote.groupList = [DOCS_GROUP];
+  remote.bootstrapPlacesNoGroup = true;
+  const made = await run('create_session', { relay: 'linux-test', text: PROMPT, group: 'Release', wait_seconds: 0 });
+  assert.equal(made.status, 200, JSON.stringify(made.body));
+  assert.equal(made.body.group, null);
+  assert.equal(made.body.groupWarning,
+    'The session was created in no group: group "Release" could not be made on relay "linux-test". Tell the user; the owner can move the session into a group by hand.');
+  const joined = await run('create_session', { relay: 'linux-test', text: PROMPT, group: 'Docs batch', wait_seconds: 0 });
+  assert.equal(joined.status, 200, JSON.stringify(joined.body));
+  assert.equal(joined.body.groupWarning,
+    'The session was created in no group: group "Docs batch" could not be joined on relay "linux-test". Tell the user; the owner can move the session into a group by hand.');
+});
+
+test('update_session on a current target whose join failed: its refusal, not "older OAR"; an older one\'s 403 still reads as older', async () => {
+  const { run, remote } = setup();
+  withSession(remote, { origin: AGENT_ORIGIN });
+  remote.groupList = [DOCS_GROUP];
+  remote.settingsFailure = remoteError(`${CODES.httpPrefix}400`, 'Relay "linux-test" answered HTTP 400', 400, {
+    ok: false, code: 'SESSION_GROUP_NOT_FOUND', error: 'The session group "Docs batch" could not be joined here: it is gone. Nothing was changed.', changed: [],
+  });
+  const gone = await run('update_session', { relay: 'linux-test', session: 'conv-1', group: 'Docs batch' });
+  assert.equal(gone.status, 400);
+  assert.equal(gone.body.code, CODES.unknownGroup);
+  assert.match(gone.body.error, /could not be joined here: it is gone/);
+  assert.doesNotMatch(gone.body.error, /older OAR/);
+
+  const older = setup();
+  withSession(older.remote, { origin: AGENT_ORIGIN });
+  older.remote.groupList = [DOCS_GROUP];
+  older.remote.groupsPersonOnly = true;
+  const old = await older.run('update_session', { relay: 'linux-test', session: 'conv-1', group: 'Release' });
+  assert.equal(old.body.code, CODES.unsupported);
+  assert.match(old.body.error, /runs an older OAR and makes no groups for agents/);
 });
 
 test('update_session: a busy session, an older relay, a missing session and a relay without full permission', async () => {

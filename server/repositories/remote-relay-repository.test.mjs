@@ -220,3 +220,35 @@ test('active local sessions: created by that conversation here, with a turn queu
   assert.deepEqual(repo.listActiveLocalSessions('c-3'), []);
   assert.deepEqual(repo.listActiveLocalSessions(''), []);
 });
+
+test('keys under a prefix: listed across conversations, deleted one by one, moved to a successor; a relay\'s removal leaves them', () => {
+  const { repo } = setup();
+  repo.recordUnlock('c-1', 'right:groups', 'm-1', '2026-09-20T10:00:01.000Z');
+  repo.recordUnlock('c-2', 'right:groups', null, '2026-09-20T10:00:03.000Z');
+  repo.recordUnlock('c-1', 'right:projects', null, '2026-09-20T10:00:02.000Z');
+  repo.recordUnlock('c-1', 'rr_a:watch', 'm-1', '2026-09-20T10:00:04.000Z');
+  repo.recordUnlock('c-1', 'rightish', null, '2026-09-20T10:00:05.000Z');
+  assert.deepEqual(repo.listUnlocksByPrefix('right:').map((row) => [row.conversationId, row.key, row.createdAt]), [
+    ['c-2', 'right:groups', '2026-09-20T10:00:03.000Z'],
+    ['c-1', 'right:projects', '2026-09-20T10:00:02.000Z'],
+    ['c-1', 'right:groups', '2026-09-20T10:00:01.000Z'],
+  ], 'newest first, the prefix taken literally');
+  assert.deepEqual(repo.listUnlocksByPrefix(''), []);
+
+  assert.equal(repo.forgetRelay('rr_a'), 1);
+  assert.equal(repo.forgetRelay('right'), 0, 'even an entry named "right" never takes the grants along');
+  assert.equal(repo.listUnlocksByPrefix('right:').length, 3);
+
+  assert.equal(repo.moveUnlocksByPrefix('c-1', 'c-1b', 'right:'), 2);
+  assert.deepEqual(repo.listUnlocks('c-1b').map((row) => [row.remoteRelayId, row.messageId, row.createdAt]), [
+    ['right:groups', 'm-1', '2026-09-20T10:00:01.000Z'],
+    ['right:projects', null, '2026-09-20T10:00:02.000Z'],
+  ]);
+  assert.deepEqual(repo.listUnlocks('c-1').map((row) => row.remoteRelayId), ['rightish']);
+  assert.equal(repo.moveUnlocksByPrefix('c-1', 'c-1', 'right:'), 0);
+  assert.equal(repo.moveUnlocksByPrefix('c-1', 'c-1b', ''), 0);
+
+  assert.equal(repo.deleteUnlock('c-1b', 'right:groups'), true);
+  assert.equal(repo.deleteUnlock('c-1b', 'right:groups'), false);
+  assert.equal(repo.hasUnlock('c-1b', 'right:projects'), true);
+});

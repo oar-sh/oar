@@ -7615,11 +7615,9 @@ const remoteRelayRegistry = createRemoteRelayRegistry({
     void relayEventLinkService?.noteRelayRemoved(entry);
     try { relayAskService.noteRelayRemoved(entry?.id); } catch {}
   },
-  // The loop guard's off-list drops archived and deleted conversations.
-  isLiveConversation: (id) => {
-    const conversation = stmts.getConv.get(id);
-    return !!conversation && Number(conversation.archived || 0) !== 1;
-  },
+  // Live conversations and titles for the loop guard and agent rights; the rights' card.
+  getConversation: (id) => stmts.getConv.get(id),
+  requestApproval: (request) => remoteRelayCallerContext.requestApproval(request),
   logger: console,
 });
 relayEventLinkService = createRelayEventLinkService({
@@ -7708,7 +7706,7 @@ const remoteRelayInbound = {
     const relay = remoteRelayRegistry.get(id);
     return relay ? { id: relay.id, relayId: relay.relayId, name: relay.name, epoch: relay.epoch, identityHold: !!relay.identityHold } : null;
   },
-  repository: remoteRelayRepository,
+  repository: remoteRelayRepository, agentRights: remoteRelayRegistry.agentRights,
 };
 // The relay_tool: who is calling (live turn, provider, model, mode,
 // hops) and the Allow / Deny card write actions need in ask/plan mode.

@@ -30,7 +30,8 @@ const CEILINGS = new Map([
   // -62 compacting a conversation moved to conversation-compaction-service.mjs.
   // -54: the PWA shell version moved to pwa-shell-version.mjs (-57); the
   // Copilot switch's checks at the worker launch and the worker replacement (+3).
-  ['server/server-runtime.mjs', 9291],
+  // -2: the registry reads conversation rows itself (liveness, titles).
+  ['server/server-runtime.mjs', 9289],
   ['server/public/app/bootstrap.js', 6490],
   ['server/public/app/conversation-view.js', 5272],
   // -9: the BYOK session options and the switch's rebuild decision moved to
@@ -41,7 +42,9 @@ const CEILINGS = new Map([
   // +6 for the local-relay branch of mapRemoteError.
   // -346: relay_info and its catalogue shaping moved to remote-relay-info.mjs
   // (after relay_info's summary had taken it to 4697).
-  ['server/services/remote-relay-dispatcher.mjs', 4351],
+  // -155: the session groups (lookup, refusals, the groups right) moved
+  // to remote-relay-group-gate.mjs.
+  ['server/services/remote-relay-dispatcher.mjs', 4196],
   // -9: the quiet-turn watchdog went to claude-quiet-turn.mjs with what it grew
   // by (ending a silent turn, the bound on an interrupt the CLI ignores);
   // what is left here is its wiring.

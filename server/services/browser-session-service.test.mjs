@@ -37,7 +37,7 @@ function makeService({ clock = { now: Date.parse('2026-11-01T00:00:00.000Z') }, 
 }
 
 test('create: an oars1_ secret, only its hash stored; the row resolves from memory', () => {
-  const { service, db } = makeService();
+  const { service, clock, db } = makeService();
   const { secret, row } = service.create({ authMethod: 'token', userAgent: PHONE_UA, deviceId: 'dev-1', ip: '::ffff:192.0.2.4' });
   matchSecret(secret, /^oars1_[A-Za-z0-9_-]{43}$/);
   assert.match(row.id, /^bs_[A-Za-z0-9_-]{12}$/);
@@ -50,7 +50,7 @@ test('create: an oars1_ secret, only its hash stored; the row resolves from memo
   assert.equal(service.resolve(`${secret.slice(0, -1)}${secret.at(-1) === 'A' ? 'B' : 'A'}`), null);
   assert.equal(service.resolve('not-a-session'), null);
   // A new service (a restart) loads the rows into its map.
-  const again = createBrowserSessionService({ db, logger: quiet });
+  const again = createBrowserSessionService({ db, now: () => clock.now, logger: quiet });
   assert.equal(again.resolve(secret).id, row.id);
 });
 
@@ -236,7 +236,7 @@ test('sign-in codes: terminal codes are limited to 3 in 10 minutes; Settings cod
 });
 
 test('the proof key: made once with the session, only its hash stored; a row without one never matches', () => {
-  const { service, db } = makeService();
+  const { service, clock, db } = makeService();
   const { secret, proof, row } = service.create({ authMethod: 'token' });
   matchSecret(proof, /^oark1_[A-Za-z0-9_-]{43}$/);
   assert.notEqual(proof, secret);
@@ -251,8 +251,10 @@ test('the proof key: made once with the session, only its hash stored; a row wit
   assert.ok(!('proof_hash' in service.formatRow(row)) && !('proofHash' in service.formatRow(row)), 'no hash in the API shape');
   // A row from before keys: '' matches nothing, and nothing makes one for it.
   db.prepare(`UPDATE browser_sessions SET proof_hash = '' WHERE id = ?`).run(row.id);
-  const reloaded = createBrowserSessionService({ db, logger: quiet });
-  assert.equal(reloaded.proofMatches(reloaded.resolve(secret), proof), false);
+  const reloaded = createBrowserSessionService({ db, now: () => clock.now, logger: quiet });
+  const reloadedRow = reloaded.resolve(secret);
+  assert.ok(reloadedRow, 'the row resolves after the restart (else proofMatches is false for nothing)');
+  assert.equal(reloaded.proofMatches(reloadedRow, proof), false);
   assert.equal(typeof reloaded.issueProof, 'undefined');
 });
 

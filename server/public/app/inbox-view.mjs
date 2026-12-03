@@ -50,6 +50,7 @@ export const INBOX_APPROVAL_VARIANT_LABELS = Object.freeze({
   session_settings: 'Session settings',
   watch: 'Watch',
   local_sessions: 'Start sessions',
+  agent_right: 'Agent right',
 });
 
 function toText(value) {

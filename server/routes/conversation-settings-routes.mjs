@@ -13,6 +13,7 @@ import { workspaceRootDisplayName } from '../workspace-root.mjs';
 import { sessionLaunchMutex } from '../services/session-launch-mutex-service.mjs';
 import { parseRemoteRelayOriginJson } from '../repositories/remote-relay-repository.mjs';
 import { GROUP_NAME_MAX } from '../repositories/conversation-group-repository.mjs';
+import { agentGroupCreateDecision, agentGroupRefusal, useGroupTicket } from '../services/remote-relay-group-gate.mjs';
 import { admitRemoteRelayRequest, isRemoteRelayLoopbackRequest, originCarriesWeight, readRemoteRelayRequest } from '../services/remote-relay-inbound.mjs';
 import { isPerson, notPerson, principalOf } from '../services/relay-principal.mjs';
 import { AUTH_ERROR_CODES } from '../../shared/relay-route-policy.mjs';
@@ -614,14 +615,6 @@ export function registerConversationSettingsRoutes(app, deps, shared) {
           // An id that is not there names no group to make.
           const refusal = bootstrapGroupRefusal(found, wanted.group, groups);
           return fail(400, refusal.error.replace('No conversation was created.', 'Nothing was changed.'), { code: refusal.code, groups: refusal.groups, ...(refusal.groupsTotal ? { groupsTotal: refusal.groupsTotal } : {}) });
-        } else if (remote) {
-          // Making a group is the person's (agent auth §0.2): an agent moves
-          // a session into an existing group or out of one.
-          const asked = String(wanted.group).replace(/["\r\n]+/g, ' ').slice(0, 80);
-          return fail(403, `Only the person makes session groups: there is no group "${asked}" here${groups.length ? ` (groups: ${formatSessionGroupList(groups)})` : ''}. Name an existing group (relay_info with verbose true lists them all), or ask the user to make it. Nothing was changed.`, {
-            code: AUTH_ERROR_CODES.personRequired,
-            groups: groups.slice(0, REMOTE_RELAY_GROUP_LIMITS.refusalMax).map((group) => ({ id: group.id, name: group.name })),
-          });
         } else if (wanted.group.replace(/\s+/g, ' ').length > GROUP_NAME_MAX) {
           return fail(400, `A group name has at most ${GROUP_NAME_MAX} characters. Nothing was changed.`, { code: SESSION_SETTINGS_INVALID });
         } else {
@@ -828,6 +821,26 @@ export function registerConversationSettingsRoutes(app, deps, shared) {
         error: 'This session was not started by the calling conversation: an agent changes its settings only after the relay\'s owner allowed that for the calling conversation.',
       });
     }
+    // A group an agent's call makes: only with the owner's `groups` right
+    // (agentGroupCreateDecision); an "Allow once" ticket is used up only when
+    // the group is made. A caller that states no leave (an older OAR) hears
+    // what it always heard: only the person makes groups.
+    let groupTicket = false;
+    if (byAgent && plan.group?.action === 'create') {
+      const decision = agentGroupCreateDecision(req, body, remoteRelayInbound?.agentRights, plan.group.name);
+      groupTicket = decision === 'ticket';
+      if (decision === 'refused') return res.status(403).json(agentGroupRefusal(plan.group.name, 'Nothing was changed.'));
+      if (decision === 'older') {
+        const groups = listGroupsForAgents();
+        const asked = String(plan.group.name).replace(/["\r\n]+/g, ' ').slice(0, 80);
+        return res.status(403).json({
+          ok: false,
+          code: AUTH_ERROR_CODES.personRequired,
+          error: `Only the person makes session groups: there is no group "${asked}" here${groups.length ? ` (groups: ${formatSessionGroupList(groups)})` : ''}. Name an existing group (relay_info with verbose true lists them all), or ask the user to make it. Nothing was changed.`,
+          groups: groups.slice(0, REMOTE_RELAY_GROUP_LIMITS.refusalMax).map((group) => ({ id: group.id, name: group.name })),
+        });
+      }
+    }
     if (!plan.changed.length) {
       return res.json({ ok: true, ...facts, settings: plan.current, changed: [], ...(plan.notes.length ? { notes: plan.notes } : {}) });
     }
@@ -900,16 +913,19 @@ export function registerConversationSettingsRoutes(app, deps, shared) {
     } else if (groupPlan?.action === 'join') {
       const joined = conversationGroups.setMembership(conversationId, groupPlan.id, undefined, groupOptions);
       if (!joined.ok) {
-        return failAfter(400, { code: 'SESSION_GROUP_NOT_FOUND', error: `The session group ${groupPlan.id} is gone.` });
+        return failAfter(400, { code: 'SESSION_GROUP_NOT_FOUND', error: `The session group "${groupPlan.name || groupPlan.id}" could not be joined here: it is gone.` });
       }
       if (joined.changed) {
         emitGroupChanged(groupPlan.id, [conversationId]);
         if (joined.previousGroupId && joined.previousGroupId !== groupPlan.id) emitGroupChanged(joined.previousGroupId, [conversationId]);
       }
     } else if (groupPlan?.action === 'create') {
+      // The ticket goes only now: taken meanwhile by a call beside this one, nothing is made.
+      if (groupTicket && !useGroupTicket(req, remoteRelayInbound?.agentRights, groupPlan.name)) return failAfter(403, agentGroupRefusal(groupPlan.name));
       const previousGroupId = conversationGroups.groupOfConversation(conversationId)?.id || null;
       const group = conversationGroups.createGroup({ name: groupPlan.name, conversationIds: [conversationId], agentMade: byAgent, ...groupOptions });
-      groupCreated = group ? { id: group.id, name: group.name } : null;
+      if (!group) return failAfter(503, { code: 'SESSION_GROUPS_UNAVAILABLE', error: `The session group "${groupPlan.name}" could not be made here.` });
+      groupCreated = { id: group.id, name: group.name };
       if (group) emitGroupChanged(group.id, [conversationId]);
       if (previousGroupId) emitGroupChanged(previousGroupId, [conversationId]);
     }

@@ -189,17 +189,24 @@ Copilot and Grok where they are tracked, OpenAI images against the daily cap; ne
 addresses or tokens), and
 `list_sessions` / `read_session` give each session's `state` (`running_turn`, `background_only` or
 `idle`) with its background agents and shell tasks, and the [session group](web-ui.md#session-groups)
-it is in. An agent can name an existing group (`group`, an id or name `relay_info` lists: the summary has the 15 with
+it is in. An agent can name a group (`group`, an id or name `relay_info` lists: the summary has the 15 with
 the latest activity, `verbose: true` lists them all) when it
-creates a session, here or on a paired relay; for a group that is not there the session starts in no
-group and the agent is told so. Making, renaming, dissolving and rearranging groups stays yours.
+creates a session, here or on a paired relay. Joining a group that is there needs nothing more. A
+name that is not a group there makes one only when you allow agents to make session groups: the
+setting **Create session groups** at **Always allow** (Settings → Relays → Agent sessions), an earlier **Allow for this session** in that conversation, or a card on the agent's turn
+with **Allow once**, **Allow for this session**, **Always allow** and **No**. Your answer is given on
+the relay the agent runs on, also for a group on a paired relay. Without it nothing is created or
+started. An id that is not there, or a name several groups share, is refused. A paired relay that
+runs an older OAR makes no groups for agents: the session starts in no group, and the agent is told
+so. A group an agent made goes once its last session leaves it. Renaming, dissolving and rearranging
+groups stays yours.
 
 **Changing another session's settings.** With `update_session` an agent sets another session's
 model, reasoning effort, relay mode, auto-compact window, title, group, thinking, working folder or, on
 an image session, image defaults (see [below](#images-in-prompts-and-replies)) for its next turns, without prompting it, and gets back the settings and what changed. The checks are those
-of `send` (an unknown model is refused with the close matches); a group must exist already (a new name
-is refused with 403 `AUTH_PERSON_REQUIRED`: only you make groups), and `"none"` takes the session out of
-its group. A group you made is never removed this way: when an agent takes out its last session, the
+of `send` (an unknown model is refused with the close matches); an existing group is joined freely, a
+new name makes a group only with your leave, as for `create_session` (without it nothing is changed:
+403 `AGENT_RIGHT_REQUIRED`), and `"none"` takes the session out of its group. A group you made is never removed this way: when an agent takes out its last session, the
 group stays, shown empty in your sidebar (rename or dissolve it from its menu; nothing removes it by
 itself), and agents can name it again. A group that formed when an agent started sessions goes once it
 is empty. A new folder restarts the session's CLI there and is

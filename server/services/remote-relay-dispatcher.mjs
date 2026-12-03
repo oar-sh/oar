@@ -2,6 +2,7 @@
 
 import { originWeightedFor } from './remote-relay-inbound.mjs';
 import { createReadWorkerLog, plainTail, refuseWorkerLogElsewhere } from './remote-relay-worker-log.mjs';
+import { GROUP_CREATE_ALLOWED_FIELD, createRemoteRelayGroupGate } from './remote-relay-group-gate.mjs';
 import {
   buildProviders,
   catalogEffortsFor,
@@ -31,7 +32,6 @@ import {
   REMOTE_RELAY_PROVIDERS,
   REMOTE_RELAY_SEND_PROVIDERS,
   REMOTE_RELAY_SESSION_SETTINGS,
-  formatSessionGroupList,
   isRemoteRelayApprovalQuestion,
   isRemoteRelayPromptAction,
   isRemoteRelayWriteAction,
@@ -42,7 +42,6 @@ import {
   remoteRelayPermissionAllows,
   remoteRelayOneWayAdvice,
   remoteRelayReAddAdvice,
-  resolveSessionGroupReference,
   stripRemotePromptHeader,
   summarizeRemoteRelayCall,
   validateRemoteRelayToolInput,
@@ -1203,167 +1202,17 @@ export function createRemoteRelayDispatcher({
     return { outcomes, archived: page?.archived === true, title: toText(page?.title) || null, relayName: toText(relay.name) || null };
   }
 
+  // ─── Session groups (relay_info, create_session and update_session `group`) ─
+
+  const refuse = (status, code, message, extra) => new DispatchFailure(status, code, message, extra);
+  const {
+    groupWhere, sentence, mapGroupList, settleRequestedGroup, gateNewGroup, olderGroupTargetFailure,
+    bootstrapGroupFailure, bootstrapGroupField, createGroupWarning, relayGroups,
+  } = createRemoteRelayGroupGate({ call, agentRights: () => registry.agentRights || null, refuse, isRemoteRelayError });
+
   // ─── Remote catalogue (relay_info, create_session) ─────────────────────────
 
-  const { loadCatalog, relayInfo } = createRemoteRelayInfo({
-    call,
-    relayGroups,
-    refuse: (status, code, message, extra) => new DispatchFailure(status, code, message, extra),
-  });
-
-  // ─── Session groups (relay_info, create_session `group`) ───────────────────
-
-  // The target's read-only group list: id, name and member count only.
-  const GROUPS_PATH = '/api/conversation-groups';
-  // The target's bootstrap refuses a group with these codes.
-  const BOOTSTRAP_GROUP_CODES = Object.freeze({
-    notFound: 'SESSION_GROUP_NOT_FOUND',
-    ambiguous: 'SESSION_GROUP_AMBIGUOUS',
-    unavailable: 'SESSION_GROUPS_UNAVAILABLE',
-    invalid: 'SESSION_GROUP_INVALID',
-  });
-
-  function groupWhere(ctx) {
-    return ctx.relay.local ? 'this relay' : `relay "${ctx.relay.name}"`;
-  }
-
-  /** A text that starts with groupWhere(), as the start of a sentence. */
-  function sentence(text) {
-    return `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
-  }
-
-  function mapGroupList(response) {
-    return (Array.isArray(response?.groups) ? response.groups : [])
-      .filter(isPlainObject)
-      .map((group) => ({ id: toText(group.id), name: clipLine(group.name, 80) || 'Group', memberCount: nonNegativeInt(group.memberCount) }))
-      .filter((group) => group.id);
-  }
-
-  /**
-   * Why the target's group list could not be read: `{ status, code, text }`.
-   * A relay without the list (404) predates groups on create_session.
-   */
-  function groupListProblem(ctx, error) {
-    const C = REMOTE_RELAY_ERROR_CODES;
-    const where = groupWhere(ctx);
-    const code = toText(error?.code);
-    const status = Number(error?.status) || 0;
-    if (code === C.notFound || status === 404) {
-      return { status: 400, code: C.unsupported, text: `The target relay doesn't support groups on create_session yet: ${where} runs an older OAR (its group list answered 404).` };
-    }
-    if (code === C.unauthorized || status === 401) {
-      return { status: 502, code: C.unauthorized, text: `${where} rejected this relay's token when asked for its session groups (401).` };
-    }
-    if (status === 403 || code === C.inboundDisabled) {
-      return { status: 403, code: code || `${C.httpPrefix}403`, text: `${where} refused to list its session groups (403).` };
-    }
-    if (status === 503 && toText(error?.remoteBody?.error).includes('Session groups are not available')) {
-      return { status: 400, code: C.unsupported, text: `Session groups are not available on ${where} (its storage for them is missing).` };
-    }
-    if (code === C.offline) {
-      const detail = toText(error?.detail) || 'no answer';
-      return { status: 502, code: C.offline, text: `${where} did not answer when asked for its session groups (${detail}).` };
-    }
-    if (status >= 500) {
-      return { status: 502, code: code || `${C.httpPrefix}${status}`, text: `${where} failed to list its session groups (HTTP ${status}).` };
-    }
-    return { status: 502, code: code || `${C.httpPrefix}502`, text: `${where} could not list its session groups (${toText(error?.message) || 'unexpected answer'}).` };
-  }
-
-  /**
-   * The refusal for a group the target does not have, or has several of by
-   * that name. `total` is how many there are when `groups` came capped (the
-   * target's own refusal).
-   */
-  function unknownGroupFailure(ctx, requested, found, groups, total = null) {
-    const where = groupWhere(ctx);
-    const asked = clipLine(requested, 80).replace(/"/g, "'");
-    const ambiguous = found.status === 'ambiguous';
-    const listed = ambiguous ? found.matches : groups;
-    const max = REMOTE_RELAY_GROUP_LIMITS.refusalMax;
-    const count = Number.isInteger(total) && total > listed.length ? total : listed.length;
-    const names = formatSessionGroupList(listed, max, count);
-    let text;
-    if (ambiguous) text = `"${asked}" names several session groups on ${where}: ${names}. Pass the id.`;
-    else if (groups.length) text = sentence(`${where} has no session group "${asked}". Groups there: ${names}.`);
-    else text = sentence(`${where} has no session groups.`);
-    return new DispatchFailure(400, REMOTE_RELAY_ERROR_CODES.unknownGroup, `${text} No session was created.`, {
-      group: requested,
-      groups: listed.slice(0, max).map((group) => ({ id: group.id, name: group.name })),
-      ...(count > max ? { groupsTotal: count } : {}),
-      note: groups.length
-        ? 'Pass one of these ids or names (relay_info with verbose true lists them all), or leave group out. Agents name existing groups only; making, renaming and dissolving groups is the owner\'s.'
-        : 'Leave group out; only the owner makes session groups.',
-    });
-  }
-
-  /**
-   * The group a create_session names, looked up on the target before anyone
-   * is asked: `{ id, name }`. Any failure to read the target's groups refuses
-   * the call (a DispatchFailure), as an ambiguous name does. A name that is
-   * not a group there is null: agents make no groups (only the owner does),
-   * so the session starts in no group and the answer warns.
-   */
-  async function settleRequestedGroup(ctx, requested) {
-    let response;
-    try {
-      response = await call(ctx, 'GET', GROUPS_PATH);
-    } catch (error) {
-      if (!isRemoteRelayError(error)) throw error;
-      const problem = groupListProblem(ctx, error);
-      throw new DispatchFailure(problem.status, problem.code, `${sentence(problem.text)} No session was created.`, {
-        group: requested,
-        note: 'Leave group out (the owner can group the session by hand), or try again once that relay lists its groups.',
-      });
-    }
-    const groups = mapGroupList(response);
-    const found = resolveSessionGroupReference(groups, requested);
-    if (found.status === 'found') return { id: found.group.id, name: found.group.name };
-    if (found.status === 'unknown') return null;
-    throw unknownGroupFailure(ctx, requested, found, groups);
-  }
-
-  /** A bootstrap refusal of the group (it vanished after the lookup), as the agent reads it; else null. */
-  function bootstrapGroupFailure(ctx, error, requested) {
-    if (!requested || !isRemoteRelayError(error)) return null;
-    const body = isPlainObject(error.remoteBody) ? error.remoteBody : null;
-    const remoteCode = toText(body?.code);
-    if (remoteCode === BOOTSTRAP_GROUP_CODES.notFound || remoteCode === BOOTSTRAP_GROUP_CODES.ambiguous) {
-      const groups = mapGroupList(body);
-      const found = remoteCode === BOOTSTRAP_GROUP_CODES.ambiguous ? { status: 'ambiguous', matches: groups } : { status: 'unknown' };
-      const total = Number.isInteger(body?.groupsTotal) ? body.groupsTotal : null;
-      return unknownGroupFailure(ctx, requested, found, groups, total);
-    }
-    if (remoteCode === BOOTSTRAP_GROUP_CODES.unavailable) {
-      return new DispatchFailure(400, REMOTE_RELAY_ERROR_CODES.unsupported,
-        `Session groups are not available on ${groupWhere(ctx)} (its storage for them is missing). No session was created.`, { group: requested });
-    }
-    if (remoteCode === BOOTSTRAP_GROUP_CODES.invalid) {
-      return new DispatchFailure(400, REMOTE_RELAY_ERROR_CODES.invalidInput, `${toText(body?.error) || 'group is not valid'}. No session was created.`, { group: requested });
-    }
-    return null;
-  }
-
-  /** The `group` of a bootstrap answer in list_sessions' shape, or null. */
-  function bootstrapGroupField(value) {
-    if (!isPlainObject(value) || !toText(value.id)) return null;
-    return { id: toText(value.id), name: toText(value.name) || null, role: toText(value.role) === 'head' ? 'head' : 'member' };
-  }
-
-  /** relay_info's `groups` (latest activity first, capped), or a note why there are none. */
-  async function relayGroups(ctx) {
-    try {
-      const groups = mapGroupList(await call(ctx, 'GET', GROUPS_PATH));
-      const max = REMOTE_RELAY_GROUP_LIMITS.listMax;
-      return {
-        groups: groups.slice(0, max),
-        ...(groups.length > max ? { groupsTotal: groups.length } : {}),
-      };
-    } catch (error) {
-      if (!isRemoteRelayError(error)) throw error;
-      return { groups: null, groupsNote: `${sentence(groupListProblem(ctx, error).text)} create_session cannot take group there.` };
-    }
-  }
+  const { loadCatalog, relayInfo } = createRemoteRelayInfo({ call, relayGroups, refuse });
 
   // ─── Actions ───────────────────────────────────────────────────────────────
 
@@ -2533,10 +2382,11 @@ export function createRemoteRelayDispatcher({
         // What New Chat sends for a Claude Cloud conversation; the bootstrap
         // validates it and refuses with its own codes.
         ...(cloud ? { cloudSource: { repoUrl: args.repo, ...(args.branch ? { branch: args.branch } : {}) } } : {}),
-        // The group the lookup found (its id), else the agent's words; the
-        // target resolves it again: an ambiguous one is refused before
-        // anything is created, an unknown one leaves the session in no group.
-        ...(args.group ? { group: ctx.group?.id || args.group } : {}),
+        // The group the lookup found (its id), else the name to make, with
+        // the owner's leave for a paired target (gateNewGroup); the target
+        // resolves it again: an ambiguous one is refused before anything is created.
+        ...(args.group ? { group: ctx.group?.id || ctx.group?.name || args.group } : {}),
+        ...(ctx.groupCreateAllowed ? { [GROUP_CREATE_ALLOWED_FIELD]: true } : {}),
         origin,
       },
     }).catch((error) => {
@@ -2567,14 +2417,7 @@ export function createRemoteRelayDispatcher({
     // that predates it created the session and passed group over.
     const groupReported = isPlainObject(bootstrap) && Object.prototype.hasOwnProperty.call(bootstrap, 'group');
     const group = groupReported ? bootstrapGroupField(bootstrap.group) : null;
-    let groupWarning = null;
-    if (args.group && !ctx.group && groupReported && !group) {
-      groupWarning = `The session was created in no group: ${groupWhere(ctx)} has no session group "${clipLine(args.group, 80)}", and only the owner makes groups. Tell the user; name an existing group next time (relay_info with verbose true lists them all).`;
-    } else if (args.group && !groupReported) {
-      groupWarning = `The session was created WITHOUT a group: ${groupWhere(ctx)} ignored group "${clipLine(args.group, 80)}" (its OAR is older and does not take group on create_session). Tell the user; the owner can move the session into the group by hand.`;
-    } else if (args.group && (!group || (ctx.group?.id && group.id !== ctx.group.id))) {
-      groupWarning = `The session was created, but not in group "${clipLine(args.group, 80)}": ${groupWhere(ctx)} put it ${group ? `in "${group.name || group.id}" (${group.id})` : 'in no group'}. Tell the user.`;
-    }
+    const groupWarning = createGroupWarning(ctx, args.group, ctx.group, groupReported, group, bootstrap?.groupNote);
     // A relay that knows planOnly echoes it; an older one created the session
     // without the lock (in the mode asked for).
     const planOnlyWarning = planOnly && bootstrap?.planOnly !== true
@@ -2803,7 +2646,7 @@ export function createRemoteRelayDispatcher({
       return failed(400, C.unknownGroup, text, {
         groups: mapGroupList(body).slice(0, REMOTE_RELAY_GROUP_LIMITS.refusalMax).map((group) => ({ id: group.id, name: group.name })),
         ...(Number.isInteger(body.groupsTotal) ? { groupsTotal: body.groupsTotal } : {}),
-        note: 'Pass one of these ids or names, or "none". Only the owner makes new groups.',
+        note: 'Pass one of these ids or names, a new name (the owner is asked), or "none".',
       });
     }
     // Refused for want of a key: mapRemoteError says what fixes it here.
@@ -2883,7 +2726,7 @@ export function createRemoteRelayDispatcher({
       }
       if (!offered) notes.push(`Effort "${settings.effort}" could not be checked against ${model || provider} ${where} (no list of its efforts); it was set as asked.`);
     }
-    const dry = await sessionSettingsCall(ctx, session, { settings, dry_run: true });
+    const dry = await sessionSettingsCall(ctx, session, { settings, dry_run: true }).catch((error) => { throw olderGroupTargetFailure(ctx, error, settings.group) || error; });
     if (!Array.isArray(dry?.changed)) {
       throw new DispatchFailure(502, `${REMOTE_RELAY_ERROR_CODES.httpPrefix}502`, `Relay "${ctx.relay.name}" did not answer the check of the change as expected. Nothing was changed.`, { session });
     }
@@ -2937,7 +2780,7 @@ export function createRemoteRelayDispatcher({
         note: [...plan.notes, 'The session already has these settings; nothing was changed.'].join(' '),
       };
     }
-    const answer = await sessionSettingsCall(ctx, plan.session, { settings: plan.settings, owner_approved: plan.approvalNeeded });
+    const answer = await sessionSettingsCall(ctx, plan.session, { settings: plan.settings, owner_approved: plan.approvalNeeded, ...(ctx.groupCreateAllowed ? { [GROUP_CREATE_ALLOWED_FIELD]: true } : {}) });
     const changed = Array.isArray(answer?.changed) ? answer.changed.map(toText).filter(Boolean) : plan.changed;
     const notes = [...plan.notes.filter((note) => !(answer?.notes || []).includes(note)), ...(Array.isArray(answer?.notes) ? answer.notes.map(toText).filter(Boolean) : [])];
     if (changed.includes('mode')) {
@@ -4056,8 +3899,8 @@ export function createRemoteRelayDispatcher({
       }
     }
     // The group a create_session names, looked up on the target before anyone
-    // is asked, like the model: the card names it, and an unknown group (or a
-    // target whose groups cannot be read) refuses the call, nothing created.
+    // is asked, like the model: the card names it; an unknown id, an ambiguous
+    // name or a target whose groups cannot be read refuses the call.
     let group = null;
     if (action === 'create_session' && args.group) {
       try {
@@ -4216,7 +4059,9 @@ export function createRemoteRelayDispatcher({
         }
       }
 
-      const ctx = { relay, caller, hops, conversationId, signal, callerAuth, onPromptQueued: releaseLocalCreate, ...(catalog ? { catalog } : {}), ...(settledModel ? { settledModel } : {}), ...(group ? { group } : {}), ...(updatePlan ? { updatePlan } : {}) };
+      // A group the call makes: the owner's `groups` right, after every other card, so a refused one leaves no ticket.
+      const groupCreateAllowed = await gateNewGroup({ relay, caller, conversationId, signal }, group?.create ? group.name : (updatePlan?.group?.action === 'create' ? updatePlan.group.name : ''), action);
+      const ctx = { relay, caller, hops, conversationId, signal, callerAuth, onPromptQueued: releaseLocalCreate, ...(catalog ? { catalog } : {}), ...(settledModel ? { settledModel } : {}), ...(group ? { group } : {}), ...(updatePlan ? { updatePlan } : {}), ...(groupCreateAllowed ? { groupCreateAllowed } : {}) };
       const body = await ACTIONS[action](ctx, args);
       if (prompting) agentPrompts(conversationId).count += 1;
       const { summary, ...rest } = body;
