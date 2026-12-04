@@ -50,6 +50,7 @@ ui.initSessionHistory({
   closeNewConversationModelModal: hide('new-conversation-model-modal'),
   closeInboxView: (options) => { closed.push('inbox'); viewCloses.push(['inbox', options]); document.body.classList.remove('inbox-view-active'); },
   closeStatusView: (options) => { closed.push('status'); viewCloses.push(['status', options]); document.body.classList.remove('status-view-active'); },
+  closeProjectsView: (options) => { closed.push('projects'); viewCloses.push(['projects', options]); document.body.classList.remove('projects-view-active'); },
   closeChangeCwdMenu: unshow('change-cwd-menu'),
   closeGitChangesModal: hide('git-changes-modal'),
   closeGitDiffViewer: hide('git-diff-modal'),
@@ -102,6 +103,7 @@ test('each watched overlay takes an entry, and back closes it', async () => {
     ['emoji-popup', () => el('emoji-popup').classList.add('visible')],
     ['inbox', () => document.body.classList.add('inbox-view-active')],
     ['status', () => document.body.classList.add('status-view-active')],
+    ['projects', () => document.body.classList.add('projects-view-active')],
   ];
   const length = window.history.length;
   for (const [name, show] of overlays) {

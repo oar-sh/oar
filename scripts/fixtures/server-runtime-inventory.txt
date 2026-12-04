@@ -107,14 +107,16 @@ register registerDeepSeekUsageImportRoutes arg0 app
 register registerDeepSeekUsageImportRoutes arg1 object keyset=K8
 register registerRelayAskRoutes arg0 app
 register registerRelayAskRoutes arg1 object keyset=K9
+register registerProjectRoutes arg0 app
+register registerProjectRoutes arg1 object keyset=K10
 register registerRelayRestartRoutes arg0 app
-register registerRelayRestartRoutes arg1 object keyset=K10
+register registerRelayRestartRoutes arg1 object keyset=K11
 register registerAboutRoutes arg0 app
-register registerAboutRoutes arg1 object keyset=K11
+register registerAboutRoutes arg1 object keyset=K12
 register registerAuthRoutes arg0 app
-register registerAuthRoutes arg1 object keyset=K12
+register registerAuthRoutes arg1 object keyset=K13
 register registerPreviewRoutes arg0 app
-register registerPreviewRoutes arg1 object keyset=K13
+register registerPreviewRoutes arg1 object keyset=K14
 keyset K1 DEFAULT_CONVERSATION_SESSION_MODE
 keyset K1 DEFAULT_MODEL
 keyset K1 DEFAULT_QUESTION_TIMEOUT_MS
@@ -274,6 +276,7 @@ keyset K1 pokeTaskHealth
 keyset K1 previewCardsForResponse
 keyset K1 previewLanguageForWorkspaceFile
 keyset K1 processingTimeoutMs
+keyset K1 projectHint
 keyset K1 protectedRelayFiles
 keyset K1 pushDispatchService
 keyset K1 questionExpiresAt
@@ -406,6 +409,7 @@ keyset K9 conversationGroups
 keyset K9 db
 keyset K9 formatQuestionRow
 keyset K9 formatRelayBoardRow
+keyset K9 projects
 keyset K9 questionNotice
 keyset K9 relayAskLinkService
 keyset K9 relayAskService
@@ -415,35 +419,42 @@ keyset K9 remoteRelayInbound
 keyset K9 remoteRelayRegistry
 keyset K9 stmts
 keyset K10 auth
-keyset K10 collectRestartPicture
-keyset K10 getMaxWaitMinutes
-keyset K10 getState
-keyset K10 keepWaiting
-keyset K10 maxWaitOverrideMs
-keyset K10 setMaxWaitMinutes
-keyset K11 aboutService
+keyset K10 conversationGroups
+keyset K10 db
+keyset K10 parts
+keyset K10 remoteRelayClient
+keyset K10 remoteRelayInbound
+keyset K10 remoteRelayRegistry
 keyset K11 auth
+keyset K11 collectRestartPicture
+keyset K11 getMaxWaitMinutes
+keyset K11 getState
+keyset K11 keepWaiting
+keyset K11 maxWaitOverrideMs
+keyset K11 setMaxWaitMinutes
+keyset K12 aboutService
 keyset K12 auth
-keyset K12 browserSessions
-keyset K12 isTrulyLocalRequest
-keyset K12 logger
-keyset K12 onSessionsRevoked
-keyset K12 ownerSecretStore
-keyset K12 ownerTokenUse
-keyset K12 publicBaseUrl
-keyset K12 qrMatrix
-keyset K12 readSetting
-keyset K12 relayAuth
-keyset K12 remoteRelayRegistry
-keyset K12 signInCodes
-keyset K12 signInNotices
-keyset K12 writeSetting
 keyset K13 auth
-keyset K13 previewHealthProbe
-keyset K13 previewRegistry
-keyset K13 recordPreviewCard
-keyset K13 resolveConversationScope
-keyset K13 resolvePreviewWorkspaceRoot
+keyset K13 browserSessions
+keyset K13 isTrulyLocalRequest
+keyset K13 logger
+keyset K13 onSessionsRevoked
+keyset K13 ownerSecretStore
+keyset K13 ownerTokenUse
+keyset K13 publicBaseUrl
+keyset K13 qrMatrix
+keyset K13 readSetting
+keyset K13 relayAuth
+keyset K13 remoteRelayRegistry
+keyset K13 signInCodes
+keyset K13 signInNotices
+keyset K13 writeSetting
+keyset K14 auth
+keyset K14 previewHealthProbe
+keyset K14 previewRegistry
+keyset K14 recordPreviewCard
+keyset K14 resolveConversationScope
+keyset K14 resolvePreviewWorkspaceRoot
 route USE / [requestMiddleware]
 route USE / [jsonParser]
 route USE / [anonymous]
@@ -695,6 +706,16 @@ route POST /api/remote-relays/peer-key/request
 route POST /api/remote-relays/peer-key/inbound
 route POST /api/remote-relays/pair
 route POST /api/remote-relays/tool
+route POST /api/remote-projects/list
+route POST /api/remote-projects/read
+route POST /api/remote-projects/next-slice
+route POST /api/remote-projects/update-project
+route POST /api/remote-projects/update-slice
+route POST /api/remote-projects/activity
+route POST /api/remote-projects/commit-check-result
+route POST /api/remote-projects/check-commit
+route POST /api/remote-projects/import
+route POST /api/remote-projects/move-status
 route GET /api/settings/remote-relays
 route POST /api/settings/remote-relays
 route GET /api/settings/agent-sessions
@@ -718,12 +739,23 @@ route GET /api/relay-asks
 route GET /api/inbox
 route POST /api/inbox/relays/:relayId/asks/:id/answer
 route POST /api/inbox/relays/:relayId/asks/:id/dismiss
+route POST /api/projects/:projectId/verifications/:verificationId/answer
 route POST /api/relay-asks/remote/ask
 route POST /api/relay-asks/remote/status
 route POST /api/relay-asks/remote/withdraw
 route POST /api/relay-asks/remote/answer
 route POST /api/relay-asks/remote/dismiss
 route GET /api/relay-asks/remote/inbox
+route GET /api/projects
+route POST /api/projects/:projectId/groups
+route DELETE /api/projects/:projectId/groups/:groupId
+route GET /api/projects/:projectId
+route GET /api/projects/:projectId/history
+route POST /api/projects/:projectId/slices/:sliceId/check-again
+route PATCH /api/projects/:projectId
+route GET /api/projects/:projectId/move-targets
+route POST /api/projects/:projectId/move
+route POST /api/projects/:projectId/move/resolve
 route GET /api/relay/shutdown
 route POST /api/relay/shutdown/keep-waiting
 route GET /api/settings/relay-restart-max-wait

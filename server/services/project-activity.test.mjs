@@ -1,0 +1,250 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import Database from 'better-sqlite3';
+
+import { REMOTE_RELAY_ERROR_CODES as CODES, REMOTE_RELAY_PROJECT_PEER_PATHS } from '../../shared/remote-relay-contract.mjs';
+import { applySchema } from '../db-schema.mjs';
+import { PROJECT_REF_COLUMN } from '../migrations/0045-session-project-ref.mjs';
+import { createRelayAskService } from './relay-ask-service.mjs';
+import { PROJECT_ERRORS as E } from './project-service.mjs';
+import { createProjectParts, createProjectTool } from './project-tool.mjs';
+import { TOO_OLD } from './project-remote.mjs';
+import { tagPrincipal } from './relay-principal.mjs';
+import { peerPrincipal } from './relay-principal-test-harness.mjs';
+import {
+  PROJECT_ACTIVITY_ACTION,
+  PROJECT_ACTIVITY_ASK_EVERY_MS,
+  PROJECT_ACTIVITY_TIMEOUT_MS,
+  PROJECT_ACTIVITY_TITLE_MAX,
+  cleanActivity,
+  createProjectActivityGather,
+} from './project-activity.mjs';
+
+// What a paired relay answers of a project's sessions and cards, and how the
+// project's relay asks for it and keeps it.
+
+const AT = '2026-12-01T08:00:00.000Z';
+const SELF = 'instance-lab';
+const HOME = 'instance-bench';
+const OTHER = 'instance-shed';
+const quiet = { log() {}, warn() {} };
+const MARKER = 'MARKER-card-text-7f3a';
+const HOME_ENTRY = { id: 'r-bench', relayId: HOME, name: 'bench-relay', url: 'https://relay-a.example.test', epoch: 0 };
+const OTHER_ENTRY = { id: 'r-shed', relayId: OTHER, name: 'shed-relay', url: 'https://relay-c.example.test', epoch: 0 };
+
+/** The paired relay: sessions filed under the bench relay's project `prj_walnut`. */
+function pairedRelay() {
+  const db = new Database(':memory:');
+  applySchema(db);
+  const asks = createRelayAskService({ db, logger: quiet });
+  const session = (id, { title = id, ref = { homeRelayId: HOME, projectId: 'prj_walnut', sliceId: 'slc_soil', setAt: AT }, archived = 0 } = {}) => {
+    db.prepare(`INSERT INTO conversations (id, title, archived, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`).run(id, title, archived, AT, AT);
+    db.prepare(`UPDATE conversations SET ${PROJECT_REF_COLUMN} = ? WHERE id = ?`).run(JSON.stringify(ref), id);
+  };
+  const parts = createProjectParts({ db, selfRelayId: () => SELF, logger: quiet });
+  const registry = { list: () => [HOME_ENTRY, OTHER_ENTRY], get: (id) => [HOME_ENTRY, OTHER_ENTRY].find((entry) => entry.id === id) || null, selfName: () => 'lab-relay' };
+  const tool = createProjectTool({ parts, registry, client: { request: async () => { throw new Error('not asked here'); } }, logger: quiet });
+  tool.outbox?.stop?.();
+  parts.outbox?.()?.stop?.();
+  const call = (entry, args, { inbound = true, principal = peerPrincipal(entry) } = {}) => tool.peer({
+    action: PROJECT_ACTIVITY_ACTION,
+    req: tagPrincipal({ headers: {}, body: { args } }, principal),
+    inbound: { inboundEnabled: () => inbound },
+  });
+  return { db, asks, session, call };
+}
+
+test('the activity route is a project peer path and its peer route', async () => {
+  const { REMOTE_RELAY_PEER_ROUTES } = await import('../../shared/remote-relay-contract.mjs');
+  assert.equal(REMOTE_RELAY_PROJECT_PEER_PATHS.project_activity, '/api/remote-projects/activity');
+  assert.ok(REMOTE_RELAY_PEER_ROUTES.includes('POST /api/remote-projects/activity'));
+});
+
+test('a paired relay answers only with a current pairing\'s key, inbound on, and for the caller\'s own projects', async () => {
+  const r = pairedRelay();
+  r.session('c-soil');
+  const args = { projectId: 'prj_walnut', homeRelayId: HOME };
+  const stranger = await r.call({ id: 'r-gone', relayId: 'instance-gone', name: 'gone' }, args);
+  assert.equal(stranger.status, 403);
+  assert.equal(stranger.body.code, CODES.peerKeyRequired);
+  const off = await r.call(HOME_ENTRY, args, { inbound: false });
+  assert.equal(off.status, 403);
+  assert.equal(off.body.code, CODES.inboundDisabled);
+  // Another relay may not read the bench relay's project here.
+  const other = await r.call(OTHER_ENTRY, args);
+  assert.equal(other.status, 403);
+  assert.equal(other.body.code, E.ownerOnly);
+  assert.ok(!JSON.stringify(other.body).includes('c-soil'));
+  const bad = await r.call(HOME_ENTRY, { projectId: 'walnut; drop', homeRelayId: HOME });
+  assert.equal(bad.status, 400);
+  const ok = await r.call(HOME_ENTRY, args);
+  assert.equal(ok.status, 200, JSON.stringify(ok.body));
+  assert.deepEqual(ok.body.sessions.map((row) => row.id), ['c-soil']);
+});
+
+test('the answer: ids, kinds, states and times, a title cleaned and clipped; never a card\'s text', async () => {
+  const r = pairedRelay();
+  const hostile = `‮evil\u0007 <img src=x onerror=alert(1)> ${'long title '.repeat(20)}`;
+  r.session('c-soil', { title: hostile });
+  r.session('c-old', { archived: 1 });
+  r.session('c-hazel', { ref: { homeRelayId: HOME, projectId: 'prj_hazel', setAt: AT } });
+  const open = r.asks.create({ conversationId: 'c-soil', createdBy: 'c-soil', question: `${MARKER} which colour?` }).id;
+  const done = r.asks.create({ conversationId: 'c-soil', createdBy: 'c-soil', question: `${MARKER} done?` }).id;
+  r.db.prepare(`UPDATE relay_asks SET status = 'answered' WHERE id = ?`).run(done);
+  r.db.prepare(`INSERT INTO queue (id, conversation_id, text, timestamp, status) VALUES ('q-1', 'c-soil', ?, ?, 'processing')`).run(MARKER, AT);
+  const { status, body } = await r.call(HOME_ENTRY, { projectId: 'prj_walnut', homeRelayId: HOME });
+  assert.equal(status, 200);
+  assert.ok(!JSON.stringify(body).includes(MARKER), 'no card text, no prompt');
+  const [session] = body.sessions;
+  assert.deepEqual(Object.keys(session).sort(), ['id', 'lastActivityAt', 'sliceId', 'title', 'working']);
+  assert.equal(session.working, true);
+  assert.equal(session.sliceId, 'slc_soil');
+  assert.ok(session.title.length <= PROJECT_ACTIVITY_TITLE_MAX);
+  assert.doesNotMatch(session.title, /[‮\u0007<>]/u);
+  assert.ok(session.title.startsWith('evil img src=x onerror=alert(1)'), session.title);
+  assert.deepEqual(body.sessions.map((row) => row.id), ['c-soil'], 'no archived session, no other project');
+  assert.deepEqual(body.cards, [{ kind: 'ask', id: open, conversationId: 'c-soil', sliceId: 'slc_soil', status: 'pending', filedAt: body.cards[0].filedAt }]);
+  assert.ok(!Number.isNaN(Date.parse(body.cards[0].filedAt)));
+});
+
+test('cleanActivity keeps the listed fields only, open cards only, 200 of each at most', () => {
+  const sessions = Array.from({ length: 250 }, (_, i) => ({ id: `c-${i}`, title: 't', secret: MARKER, working: 'yes' }));
+  const cards = [
+    { kind: 'ask', id: 'a-1', status: 'pending', title: MARKER, question: MARKER, filedAt: AT },
+    { kind: 'ask', id: 'a-2', status: 'answered', filedAt: AT },
+    { kind: 'script', id: 'x-1', status: 'pending' },
+    ...Array.from({ length: 205 }, (_, i) => ({ kind: 'board', id: `b-${i}`, status: 'pending', filedAt: 'not a time' })),
+  ];
+  const out = cleanActivity({ sessions, cards, extra: MARKER });
+  assert.equal(out.sessions.length, 200);
+  assert.equal(out.cards.length, 200);
+  assert.ok(!JSON.stringify(out).includes(MARKER));
+  assert.equal(out.sessions[0].working, false, 'only true is working');
+  assert.deepEqual(out.cards[0], { kind: 'ask', id: 'a-1', conversationId: null, sliceId: null, status: 'pending', filedAt: AT });
+  assert.equal(out.cards[1].filedAt, null);
+  assert.deepEqual(cleanActivity(null), { sessions: [], cards: [] });
+});
+
+// ─── The home side ───────────────────────────────────────────────────────────
+
+function home({ relays, answer }) {
+  const clock = { now: Date.parse('2026-12-01T10:00:00.000Z') };
+  const calls = [];
+  let running = 0;
+  let most = 0;
+  const client = {
+    async request(relay, method, path, options) {
+      calls.push({ relay: relay.id, method, path, body: options.body, timeoutMs: options.timeoutMs });
+      running += 1;
+      most = Math.max(most, running);
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 1));
+        return await answer(relay);
+      } finally {
+        running -= 1;
+      }
+    },
+  };
+  const gather = createProjectActivityGather({ registry: { list: () => relays }, client, selfRelayId: () => HOME, now: () => clock.now });
+  return { clock, calls, gather, most: () => most };
+}
+
+const lab = { id: 'r-lab', relayId: SELF, name: 'lab-relay', url: 'https://relay-b.example.test', lastStatus: 'online' };
+const reply = (extra = {}) => ({
+  ok: true,
+  relay: 'lab-relay',
+  projectId: 'prj_walnut',
+  sessions: [{ id: 'c-soil', title: 'Soil', sliceId: 'slc_soil', working: true, lastActivityAt: AT, prompt: MARKER }],
+  cards: [{ kind: 'ask', id: 'a-1', conversationId: 'c-soil', sliceId: 'slc_soil', status: 'pending', filedAt: AT, question: MARKER }],
+  ...extra,
+});
+
+test('a live refresh asks no relay; the page opening asks each, once per 30 s, and keeps only the listed fields', async () => {
+  let fail = null;
+  const h = home({ relays: [lab], answer: async () => { if (fail) throw fail; return reply(); } });
+  const live = await h.gather.gather('prj_walnut');
+  assert.equal(h.calls.length, 0);
+  assert.deepEqual(live.map((row) => ({ reachable: row.reachable, seenAt: row.seenAt, sessions: row.sessions })), [{ reachable: true, seenAt: null, sessions: [] }]);
+  const [first] = await h.gather.gather('prj_walnut', { ask: true });
+  assert.deepEqual(h.calls, [{ relay: 'r-lab', method: 'POST', path: REMOTE_RELAY_PROJECT_PEER_PATHS.project_activity, body: { args: { projectId: 'prj_walnut', homeRelayId: HOME } }, timeoutMs: PROJECT_ACTIVITY_TIMEOUT_MS }]);
+  assert.equal(first.seenAt, new Date(h.clock.now).toISOString());
+  assert.ok(!JSON.stringify(first).includes(MARKER), 'the kept answer is whitelisted');
+  assert.deepEqual(first.sessions, cleanActivity(reply()).sessions);
+  // Within 30 s: the kept answer, no call.
+  h.clock.now += PROJECT_ACTIVITY_ASK_EVERY_MS - 1;
+  const again = await h.gather.gather('prj_walnut', { ask: true });
+  assert.equal(h.calls.length, 1);
+  assert.deepEqual(again[0].cards, first.cards);
+  // Later, the relay times out: what it said last, and when.
+  h.clock.now += 1;
+  fail = Object.assign(new Error('The relay did not answer in 5 s.'), { code: CODES.timeout || 'REMOTE_RELAY_TIMEOUT' });
+  const [late] = await h.gather.gather('prj_walnut', { ask: true });
+  assert.equal(h.calls.length, 2);
+  assert.equal(late.reachable, false);
+  assert.equal(late.error, 'The relay did not answer in 5 s.');
+  assert.equal(late.seenAt, first.seenAt);
+  assert.deepEqual(late.sessions, first.sessions);
+});
+
+test('a second page opened while the relays are asked waits for their answers; no relay is asked twice', async () => {
+  let release = null;
+  const held = new Promise((resolve) => { release = resolve; });
+  const h = home({ relays: [lab], answer: async () => { await held; return reply(); } });
+  const first = h.gather.gather('prj_walnut', { ask: true });
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  const second = h.gather.gather('prj_walnut', { ask: true });
+  const live = h.gather.gather('prj_walnut');
+  release();
+  const [a, b, c] = await Promise.all([first, second, live]);
+  assert.equal(h.calls.length, 1);
+  for (const [row] of [b, c]) {
+    assert.equal(row.seenAt, a[0].seenAt);
+    assert.deepEqual(row.sessions, cleanActivity(reply()).sessions);
+  }
+  // Done: the next opening within 30 s takes the kept answers, with no call.
+  const [kept] = await h.gather.gather('prj_walnut', { ask: true });
+  assert.equal(h.calls.length, 1);
+  assert.deepEqual(kept.sessions, a[0].sessions);
+});
+
+test('two pages opened in the same tick share one asking: both get the answers, the relay is asked once', async () => {
+  const h = home({ relays: [lab], answer: async () => reply() });
+  const [a, b] = await Promise.all([h.gather.gather('prj_walnut', { ask: true }), h.gather.gather('prj_walnut', { ask: true })]);
+  assert.equal(h.calls.length, 1);
+  assert.deepEqual(b, a);
+  assert.deepEqual(b[0].sessions, cleanActivity(reply()).sessions, 'not the empty kept answers');
+});
+
+test('a relay without the route is too old; one that takes no calls says so; offline and one-way relays are not asked', async () => {
+  const old = { ...lab, id: 'r-old', relayId: 'instance-old' };
+  const closed = { ...lab, id: 'r-closed', relayId: 'instance-closed' };
+  const offline = { ...lab, id: 'r-off', relayId: 'instance-off', lastStatus: 'offline', lastError: 'connection refused' };
+  const oneWay = { ...lab, id: 'r-one', relayId: 'instance-one', name: 'one-relay', peerTokenState: 'unlisted' };
+  const h = home({
+    relays: [old, closed, offline, oneWay],
+    answer: async (relay) => {
+      if (relay.id === 'r-old') throw Object.assign(new Error('no route'), { status: 404 });
+      throw Object.assign(new Error('refused'), { remoteBody: { code: CODES.inboundDisabled } });
+    },
+  });
+  const rows = await h.gather.gather('prj_walnut', { ask: true });
+  assert.deepEqual(h.calls.map((call) => call.relay), ['r-old', 'r-closed']);
+  const by = Object.fromEntries(rows.map((row) => [row.id, row]));
+  assert.equal(by['r-old'].error, TOO_OLD);
+  assert.equal(by['r-closed'].error, 'it takes no calls from other relays now');
+  assert.equal(by['r-off'].reachable, false);
+  assert.equal(by['r-off'].error, 'connection refused');
+  assert.match(by['r-one'].note, /^Added one way/);
+  assert.equal(by['r-one'].reachable, true);
+});
+
+test('at most four relays are asked at once; the kept answers stay at 200', async () => {
+  const relays = Array.from({ length: 9 }, (_, i) => ({ ...lab, id: `r-${i}`, relayId: `instance-${i}` }));
+  const h = home({ relays, answer: async () => reply() });
+  await h.gather.gather('prj_walnut', { ask: true });
+  assert.equal(h.calls.length, 9);
+  assert.ok(h.most() <= 4, `${h.most()} at once`);
+  const one = home({ relays: [lab], answer: async () => reply() });
+  for (let i = 0; i < 220; i += 1) await one.gather.gather(`prj_p${i}`, { ask: true });
+  assert.equal(one.gather.keptSize(), 200);
+});

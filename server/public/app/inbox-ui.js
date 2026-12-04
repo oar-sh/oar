@@ -390,16 +390,41 @@ export async function toggleInboxView({ returnTo = '' } = {}) {
 
 async function postJson(url, body) {
   let refusal = '';
+  let code = '';
   const response = await apiFetch(url, {
     method: 'POST',
     body: JSON.stringify(body || {}),
     onErrorResponse: async (res) => {
       try {
-        refusal = String((await res.json())?.error || '');
+        const answer = await res.json();
+        refusal = String(answer?.error || '');
+        code = String(answer?.code || '');
       } catch {}
     },
   });
-  return { ok: !!response, response, refusal };
+  return { ok: !!response, response, refusal, code };
+}
+
+// Answers that mean the card is not what the Inbox shows any more.
+const VERIFY_STALE_CODES = new Set(['PROJECT_CONFLICT', 'PROJECT_ALREADY_DECIDED']);
+
+// Verify or Reject on a verification card, with the slice version it shows.
+async function answerVerification(card, data, decision) {
+  const note = fieldText(card);
+  if (decision === 'reject' && !note) {
+    showTransientRelayNotice('Say in the note why you reject it.');
+    return false;
+  }
+  const url = `/api/projects/${encodeURIComponent(data.projectId || '')}/verifications/${encodeURIComponent(data.itemId || '')}/answer`;
+  const result = await postJson(url, { decision, note, version: data.version === undefined ? null : Number(data.version) });
+  if (!result.ok) {
+    showTransientRelayNotice(result.refusal || 'The answer did not go through. Try again.');
+    // Decided meanwhile, or the slice changed: show it as it is now.
+    if (VERIFY_STALE_CODES.has(result.code)) void refreshInbox();
+    return false;
+  }
+  drafts.delete(`self:${data.itemId}`);
+  return true;
 }
 
 function fieldText(card) {
@@ -546,6 +571,7 @@ async function handleAction(target) {
     else if (data.inboxAction === 'card-choice') done = await answerCard(card, data, { choice: data.choice });
     else if (data.inboxAction === 'card-answer') done = await answerCard(card, data);
     else if (data.inboxAction === 'plan-action') done = await actOnPlanItem(data);
+    else if (data.inboxAction === 'verify' || data.inboxAction === 'reject') done = await answerVerification(card, data, data.inboxAction);
   } finally {
     if (!done) for (const node of buttons) node.disabled = false;
   }

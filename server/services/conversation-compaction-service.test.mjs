@@ -7,6 +7,7 @@ import { createConversationGroupRepository } from '../repositories/conversation-
 import { createMessageRepository } from '../repositories/message-repository.mjs';
 import { createSessionRepository } from '../repositories/session-repository.mjs';
 import { buildCompactSummary, createConversationCompactionService } from './conversation-compaction-service.mjs';
+import { createProjectService } from './project-service.mjs';
 
 const NOW = '2026-11-17T09:00:00.000Z';
 const SOURCE = 'conv-fixture-source';
@@ -322,6 +323,36 @@ test('plan-only and the session group go along; the relay mode is not reset', ()
   assert.equal(created.preferred_model, 'model-fixture-pref');
   assert.equal(created.group_id, group.id);
   assert.deepEqual(ctx.conversationGroups.membersOf(group.id).map((member) => member.id).sort(), [SOURCE, TARGET].sort());
+});
+
+test('the project slice goes along; a chat without one leaves none', () => {
+  const ref = JSON.stringify({ homeRelayId: 'relay-fixture-instance', projectId: 'prj-fixture', sliceId: 'slc-fixture', setAt: NOW });
+  const ctx = setup();
+  seedSource(ctx);
+  ctx.db.prepare('UPDATE conversations SET project_ref_json = ? WHERE id = ?').run(ref, SOURCE);
+  ctx.service.createCompactedConversation(SOURCE);
+  assert.equal(conversation(ctx, TARGET).project_ref_json, ref);
+  assert.equal(conversation(ctx, SOURCE).project_ref_json, ref);
+
+  const plain = setup();
+  seedSource(plain);
+  plain.service.createCompactedConversation(SOURCE);
+  assert.equal(conversation(plain, TARGET).project_ref_json, null);
+});
+
+test('a paused project does not hold the successor: compaction carries its slice without asking', () => {
+  const ctx = setup();
+  seedSource(ctx);
+  const projects = createProjectService({ db: ctx.db, selfRelayId: 'relay-fixture-instance' });
+  const person = { kind: 'person' };
+  projects.createProject(person, { key: 'orchard', name: 'Orchard' });
+  projects.updateProject(person, 'orchard', { state: 'paused', pausedUntil: '2026-12-20' });
+  const id = projects.readProject('orchard').project.id;
+  const ref = JSON.stringify({ homeRelayId: 'relay-fixture-instance', projectId: id, sliceId: null, setAt: NOW });
+  ctx.db.prepare('UPDATE conversations SET project_ref_json = ? WHERE id = ?').run(ref, SOURCE);
+  const created = ctx.service.createCompactedConversation(SOURCE);
+  assert.ok(created, 'the successor is made');
+  assert.equal(conversation(ctx, TARGET).project_ref_json, ref);
 });
 
 test('a binding that throws inside the transaction rolls everything back', () => {

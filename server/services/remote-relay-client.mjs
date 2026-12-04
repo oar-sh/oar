@@ -37,9 +37,10 @@ export class RemoteRelayError extends Error {
    * `code` is one of REMOTE_RELAY_ERROR_CODES (or REMOTE_RELAY_HTTP_<status>).
    * `status` is the remote's HTTP status when it answered, `detail` a short
    * technical reason (a socket error code, the remote's own error code),
-   * `remoteError` the remote's `error` text and `remoteBody` its parsed JSON.
+   * `remoteError` the remote's `error` text and `remoteBody` its parsed JSON;
+   * `remoteText` the start of an answer that was not JSON (an HTML error page).
    */
-  constructor(code, message, { status = null, detail = null, remoteError = null, remoteBody = null } = {}) {
+  constructor(code, message, { status = null, detail = null, remoteError = null, remoteBody = null, remoteText = null } = {}) {
     super(message);
     this.name = 'RemoteRelayError';
     this.code = code;
@@ -47,6 +48,7 @@ export class RemoteRelayError extends Error {
     this.detail = detail;
     this.remoteError = remoteError;
     this.remoteBody = remoteBody;
+    this.remoteText = remoteText;
   }
 }
 
@@ -148,10 +150,11 @@ export function remoteRelayHttpError(relay, status, body) {
 // `credential` is what the refused request carried: 'key' (the key that
 // relay gave this one, `oarp1_…`) or 'token' (a relay token). A 401 says
 // which, so the row and the agent read what to fix.
-function httpError(relay, status, body, { credential = 'token' } = {}) {
+function httpError(relay, status, body, { credential = 'token', text = '' } = {}) {
   const remoteError = isPlainObject(body) && toText(body.error) ? toText(body.error).slice(0, REMOTE_ERROR_TEXT_MAX) : null;
   const remoteCode = isPlainObject(body) && toText(body.code) ? toText(body.code).slice(0, 100) : null;
-  const extras = { status, detail: remoteCode, remoteError, remoteBody: isPlainObject(body) ? body : null };
+  const remoteText = body == null && toText(text) ? toText(text).slice(0, REMOTE_ERROR_TEXT_MAX) : null;
+  const extras = { status, detail: remoteCode, remoteError, remoteBody: isPlainObject(body) ? body : null, remoteText };
   const label = relayLabel(relay);
   if (status === 401) {
     const refused = credential === 'key' ? 'the key it gave this relay' : 'the token';
@@ -372,7 +375,7 @@ export function createRemoteRelayClient({
     const parsed = parseJson(text);
 
     if (status < 200 || status >= 300) {
-      throw httpError(relay, status, parsed.value, { credential: token.startsWith(PEER_KEY_PREFIX) ? 'key' : 'token' });
+      throw httpError(relay, status, parsed.value, { credential: token.startsWith(PEER_KEY_PREFIX) ? 'key' : 'token', text });
     }
     if (!parsed.ok) {
       throw new RemoteRelayError(

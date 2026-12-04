@@ -1,0 +1,677 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import Database from 'better-sqlite3';
+
+import { AGENT_TOKEN_KINDS } from '../../shared/relay-credentials.mjs';
+import {
+  REMOTE_RELAY_COMMIT_CHECK_LIMIT,
+  REMOTE_RELAY_ERROR_CODES as CODES,
+  REMOTE_RELAY_LIMITS,
+  REMOTE_RELAY_PROJECT_ERROR_CODES,
+  REMOTE_RELAY_PROJECT_LINK_KINDS,
+  REMOTE_RELAY_SLICE_STATES,
+  REMOTE_RELAY_TOOL_DESCRIPTION,
+} from '../../shared/remote-relay-contract.mjs';
+import { applySchema } from '../db-schema.mjs';
+import { createAgentRightsService } from './agent-rights-service.mjs';
+import { COMMIT_CHECK_LIMIT } from './project-commit-check.mjs';
+import { LINK_KINDS, PROJECT_ERRORS as E, SLICE_STATES } from './project-service.mjs';
+import { createProjectParts, createProjectTool } from './project-tool.mjs';
+import { tagPrincipal } from './relay-principal.mjs';
+import { createRemoteRelayDispatcher } from './remote-relay-dispatcher.mjs';
+
+// ─── Fixtures ────────────────────────────────────────────────────────────────
+
+const SELF = 'relay-self-id';
+const NAME = 'win-test';
+const COMMIT = 'c'.repeat(40);
+const REPO = { url: 'https://example.com/demo.git', branch: 'main' };
+const CHECKED_AT = '2026-12-01T09:00:00.000Z';
+const WORKSPACE = '/home/dev/garden-checkout-q7z';
+const owner = { kind: 'person' };
+
+function fakeChecker(answer = { result: 'ok', ref: 'refs/remotes/origin/main', checkedAt: CHECKED_AT }) {
+  const calls = [];
+  return {
+    calls,
+    async checkCommit(input) {
+      calls.push(input);
+      if (answer instanceof Error) throw answer;
+      return typeof answer === 'function' ? answer(input) : answer;
+    },
+  };
+}
+
+function addConversation(db, id, { origin = null, workspace = null, provider = null } = {}) {
+  const at = '2026-12-01T08:00:00.000Z';
+  db.prepare(`INSERT INTO conversations (id, title, created_at, updated_at, origin_json, runtime_workspace_root_path)
+    VALUES (?, ?, ?, ?, ?, ?)`).run(id, id, at, at, origin ? JSON.stringify(origin) : null, workspace);
+  if (provider) {
+    db.prepare(`INSERT INTO runtime_sessions (id, conversation_id, runtime_key, provider_type, created_at, last_used_at)
+      VALUES (?, ?, ?, ?, ?, ?)`).run(`rs-${id}`, id, `key-${id}`, provider, at, at);
+  }
+}
+
+/**
+ * This relay with its database: a person's session c-root, and two sessions
+ * it started (c-1, the caller; c-impl, another worker). Project "garden"
+ * (milestone m1: s1 planned, s2 ready), a draft "sketch" and an archived
+ * "shed". The dispatcher is the real one; the project parts are real.
+ */
+function setup({
+  rightLevels = {},
+  rightAnswer = { approved: true, scope: 'once' },
+  caller = {},
+  checker = fakeChecker(),
+  repo = null,
+  callerProvider = null,
+  wrapParts = null,
+} = {}) {
+  const db = new Database(':memory:');
+  applySchema(db);
+  const fromRoot = { local: true, relayId: SELF, conversationId: 'c-root' };
+  addConversation(db, 'c-root');
+  addConversation(db, 'c-1', { origin: fromRoot, workspace: WORKSPACE, provider: callerProvider });
+  addConversation(db, 'c-impl', { origin: fromRoot, workspace: WORKSPACE });
+  const parts = createProjectParts({ db, selfRelayId: () => SELF, checker, logger: { log() {}, warn() {} } });
+  const service = parts.service();
+  service.createProject(owner, { key: 'garden', name: 'Garden', goal: 'A quiet garden', ...(repo ? { repo } : {}) });
+  service.addMilestone(owner, 'garden', { key: 'm1', title: 'Beds' });
+  service.addSlice(owner, 'garden', { milestone: 'm1', key: 's1', title: 'Soil' });
+  service.addSlice(owner, 'garden', { milestone: 'm1', key: 's2', title: 'Seeds', state: 'ready' });
+  service.createProject(owner, { key: 'sketch', name: 'Sketch', state: 'draft' });
+  service.createProject(owner, { key: 'shed', name: 'Shed' });
+  service.updateProject(owner, 'shed', { archived: true });
+
+  const rightCards = [];
+  const approvals = [];
+  const logs = [];
+  const events = [];
+  const grants = new Set();
+  let storedLevels = { ...rightLevels };
+  const agentRights = createAgentRightsService({
+    readLevels: () => storedLevels,
+    writeLevels: (levels) => { storedLevels = levels; },
+    repository: {
+      hasUnlock: (conversationId, key) => grants.has(`${conversationId}\n${key}`),
+      recordUnlock: (conversationId, key) => { grants.add(`${conversationId}\n${key}`); return true; },
+      deleteUnlock: (conversationId, key) => grants.delete(`${conversationId}\n${key}`),
+    },
+    requestApproval: async (request) => {
+      rightCards.push(request.agentRight.right);
+      return typeof rightAnswer === 'function' ? rightAnswer(request) : rightAnswer;
+    },
+  });
+  let uuid = 0;
+  const clock = { now: Date.parse('2026-12-01T10:00:00.000Z') };
+  const dispatcher = createRemoteRelayDispatcher({
+    registry: {
+      list: () => [],
+      resolve: () => ({ error: 'unknown', names: [] }),
+      selfIdentity: () => ({ relayId: SELF, name: NAME, version: '0.9.4', remoteRelays: { protocol: 1, inbound: true } }),
+      selfName: () => NAME,
+      instanceId: () => SELF,
+      agentRights,
+    },
+    client: { request: async () => { throw new Error('no paired relay in this test'); } },
+    localClient: { request: async () => { throw new Error('no route of this relay in this test'); } },
+    getAgentSessionsSettings: () => null,
+    repository: {},
+    getCallerContext: async (conversationId) => ({
+      conversationId, title: 'planner', provider: 'claude', mode: 'agent', processingRowId: 'q-1', userMessageId: 'q-1', hops: 0, origins: [], ...caller,
+    }),
+    requestApproval: async (request) => { approvals.push(request); return true; },
+    now: () => clock.now,
+    logger: { log: (line) => logs.push(String(line)), warn: (line) => logs.push(String(line)) },
+    emitStatusEvent: (event) => events.push(event),
+    randomUUID: () => `uuid-${++uuid}`,
+    projects: wrapParts ? wrapParts(parts) : parts,
+  });
+  // A call carries the calling session's own agent token unless `req` is given.
+  const run = (action, args = {}, { conversationId = 'c-1', ...opts } = {}) => dispatcher.dispatch({
+    conversationId, action, args, req: 'req' in opts ? opts.req : sessionToken(conversationId),
+  });
+  const history = () => db.prepare('SELECT COUNT(*) AS n FROM project_history').get().n;
+  const writeIds = () => db.prepare('SELECT write_id FROM project_write_results ORDER BY rowid').all().map((row) => row.write_id);
+  const slice = (key) => db.prepare('SELECT * FROM project_slices WHERE key = ?').get(key);
+  const project = (key) => db.prepare('SELECT * FROM projects WHERE key = ?').get(key);
+  const audits = () => events.filter((event) => event.type === 'remote_relay');
+  return {
+    db, parts, service, dispatcher, run, rightCards, approvals, logs, events, audits, history, writeIds, slice, project, clock,
+    levels: () => storedLevels, grants,
+  };
+}
+
+// An implementer's own `implemented` of s2 in a project with a repo.
+function implementedByWorker(ctx) {
+  const actor = { kind: 'agent', relayId: SELF, relayName: NAME, rights: [], ...ctx.parts.verifier().verifierContext('c-impl') };
+  ctx.service.setSliceState(actor, 'garden', 's2', { state: 'in_progress' });
+  ctx.service.setSliceState(actor, 'garden', 's2', { state: 'implemented', commit: COMMIT, branch: 'feat/seeds' });
+}
+
+const ownerToken = () => tagPrincipal({}, { kind: 'owner' });
+const cliToken = () => tagPrincipal({}, { kind: 'agent', agentKind: AGENT_TOKEN_KINDS.cli });
+function sessionToken(conversationId) {
+  return tagPrincipal({}, { kind: 'agent', agentKind: AGENT_TOKEN_KINDS.session, conversationId });
+}
+
+// ─── The contract mirrors the service ────────────────────────────────────────
+
+test('the contract names the service\'s states, link kinds, codes and commit check limit', () => {
+  assert.deepEqual([...REMOTE_RELAY_SLICE_STATES], [...SLICE_STATES]);
+  assert.deepEqual([...REMOTE_RELAY_PROJECT_LINK_KINDS], [...LINK_KINDS]);
+  assert.deepEqual([...REMOTE_RELAY_PROJECT_ERROR_CODES].sort(), [...new Set(Object.values(E))].sort());
+  assert.equal(REMOTE_RELAY_COMMIT_CHECK_LIMIT, COMMIT_CHECK_LIMIT);
+  assert.ok(REMOTE_RELAY_TOOL_DESCRIPTION.includes(COMMIT_CHECK_LIMIT));
+});
+
+// ─── Reads ───────────────────────────────────────────────────────────────────
+
+test('list_projects leaves out drafts and archived projects; read_project and next_slice refuse a draft', async () => {
+  const ctx = setup();
+  const listed = await ctx.run('list_projects');
+  assert.equal(listed.status, 200);
+  assert.equal(listed.body.relay, NAME);
+  assert.deepEqual(listed.body.projects.map((row) => row.key), ['garden']);
+  assert.equal('archived' in listed.body.projects[0], false);
+  const read = await ctx.run('read_project', { project: 'garden' });
+  assert.equal(read.status, 200);
+  assert.equal(read.body.project.key, 'garden');
+  assert.deepEqual(read.body.milestones[0].slices.map((row) => row.key), ['s1', 's2']);
+  assert.deepEqual(read.body.pendingVerifications, []);
+  const next = await ctx.run('next_slice', { project: 'garden', relay: NAME });
+  assert.equal(next.status, 200);
+  assert.equal(next.body.slice.key, 's2');
+  for (const action of ['read_project', 'next_slice']) {
+    const draft = await ctx.run(action, { project: 'sketch' });
+    assert.equal(draft.status, 409, action);
+    assert.equal(draft.body.code, E.draft);
+  }
+  const missing = await ctx.run('read_project', { project: 'nowhere' });
+  assert.equal(missing.body.code, E.notFound);
+  assert.equal(ctx.audits().length, 0, 'reads get no audit line');
+  assert.equal(ctx.rightCards.length, 0);
+});
+
+test('a relay that is not paired: REMOTE_RELAY_UNKNOWN for every action, nothing read, nothing counted', async () => {
+  let reads = 0;
+  const ctx = setup({
+    wrapParts: (parts) => ({ ...parts, service: () => { reads += 1; return parts.service(); } }),
+  });
+  for (const [action, args] of [
+    ['list_projects', { relay: 'linux-test' }],
+    ['read_project', { relay: 'linux-test', project: 'garden' }],
+    ['read_project', { relay: 'nowhere', project: 'no-such-project' }],
+    ['next_slice', { relay: 'linux-test', project: 'garden' }],
+    ['update_project', { relay: 'spare-test', project: 'orchard', create: true, name: 'Orchard' }],
+  ]) {
+    const answer = await ctx.run(action, args);
+    assert.equal(answer.status, 404, action);
+    assert.equal(answer.body.code, CODES.unknown, action);
+    assert.match(answer.body.error, /^No relay is called "[\w-]+"; the relays are "this" \(this relay\)\. Nothing was read or changed\.$/);
+  }
+  // A write asks the token first: still nothing read.
+  const write = await ctx.run('update_slice', { relay: 'linux-test', project: 'garden', slice: 's1', state: 'ready' });
+  assert.equal(write.body.code, CODES.unknown);
+  const all = await ctx.run('read_project', { relay: 'all', project: 'garden' });
+  assert.equal(all.status, 400);
+  assert.equal(all.body.code, CODES.invalidInput);
+  assert.equal(reads, 0);
+  assert.equal(ctx.audits().length, 0);
+  assert.equal(ctx.rightCards.length, 0);
+});
+
+// ─── Claim 1: arguments never reach authority ───────────────────────────────
+
+test('a crafted actor or rights does not stand in for the owner\'s say: the card still decides, nothing is written', async () => {
+  const ctx = setup({ rightAnswer: { approved: false } });
+  const before = ctx.history();
+  const answer = await ctx.run('update_slice', {
+    project: 'garden', slice: 's1', state: 'dropped', note: 'not this year',
+    actor: { kind: 'person' }, rights: ['slices', 'projects', 'milestones'],
+  });
+  assert.equal(answer.status, 403);
+  assert.equal(answer.body.code, E.rightRequired);
+  assert.deepEqual(answer.body.ignored.sort(), ['actor', 'rights']);
+  assert.match(answer.body.error, /Nothing was changed\.$/);
+  assert.deepEqual(answer.body.details, { right: 'slices', done: [] });
+  assert.deepEqual(ctx.rightCards, ['slices']);
+  assert.equal(ctx.history(), before);
+  assert.equal(ctx.slice('s1').state, 'planned');
+});
+
+test('a crafted actor on an allowed call changes nothing beyond the honest call: the write is an agent\'s', async () => {
+  const honest = setup();
+  const crafted = setup();
+  const args = { project: 'garden', slice: 's2', state: 'in_progress' };
+  const plain = await honest.run('update_slice', args);
+  const forged = await crafted.run('update_slice', { ...args, actor: { kind: 'person', conversationId: 'c-root' }, lineage: [{ relayId: SELF, conversationId: 'c-root' }] });
+  assert.equal(plain.status, 200);
+  assert.equal(forged.status, 200);
+  assert.deepEqual(forged.body.ignored.sort(), ['actor', 'lineage']);
+  // The same answer and the same row, ids aside (each relay made its own).
+  const shape = (body) => JSON.stringify({ ...body, ignored: undefined, projectId: undefined, sliceId: undefined, done: body.done.map(({ sliceId: _id, ...step }) => step) });
+  assert.equal(shape(forged.body), shape(plain.body));
+  assert.equal(crafted.history(), honest.history());
+  const row = (ctx) => {
+    const { state, version, claimed_json: claimed, implementers_json: implementers } = ctx.slice('s2');
+    const { at: _at, ...claim } = JSON.parse(claimed);
+    return { state, version, claim, implementers };
+  };
+  assert.deepEqual(row(crafted), row(honest));
+  const last = crafted.service.readHistory('garden').entries.at(-1);
+  assert.deepEqual(last.actor, honest.service.readHistory('garden').entries.at(-1).actor);
+  assert.equal(last.actor.kind, 'agent');
+  assert.equal(last.actor.conversationId, 'c-1');
+});
+
+test('a crafted lineage does not let the implementer verify its own slice', async () => {
+  const ctx = setup();
+  implementedByWorker(ctx);
+  const before = ctx.history();
+  const answer = await ctx.run('update_slice', {
+    project: 'garden', slice: 's2', state: 'verified', check_note: 'ran the tests', lineage: [{ relayId: 'relay-far', conversationId: 'c-far' }],
+  }, { conversationId: 'c-impl' });
+  assert.equal(answer.body.code, E.sameSession);
+  assert.deepEqual(answer.body.ignored, ['lineage']);
+  assert.equal(ctx.history(), before);
+  assert.equal(ctx.slice('s2').state, 'implemented');
+});
+
+test('a crafted commitCheck is not taken: this relay\'s own check decides', async () => {
+  const checker = fakeChecker({ result: 'missing', checkedAt: CHECKED_AT });
+  const ctx = setup({ repo: REPO, checker });
+  implementedByWorker(ctx);
+  const before = ctx.history();
+  const answer = await ctx.run('update_slice', {
+    project: 'garden', slice: 's2', state: 'verified', check_note: 'ran the tests', commit: COMMIT,
+    commitCheck: { result: 'ok', commit: COMMIT, checkedAt: CHECKED_AT, relayId: SELF },
+  });
+  assert.equal(answer.body.code, E.commitCheckFailed);
+  assert.deepEqual(answer.body.ignored, ['commitCheck']);
+  assert.equal(checker.calls.length, 1, 'the check ran on this relay');
+  assert.equal(checker.calls[0].cwd, WORKSPACE);
+  assert.equal(ctx.history(), before);
+  assert.equal(JSON.stringify(answer.body).includes('garden-checkout-q7z'), false, 'the checkout path stays here');
+});
+
+test('crafted fields inside lists are named and dropped; a crafted write id is not used', async () => {
+  const ctx = setup({ rightLevels: { slices: 'always' } });
+  const answer = await ctx.run('update_project', {
+    project: 'garden',
+    write_id: 'forged-id',
+    milestones: { add: [{ key: 'm2', title: 'Paths', actor: { kind: 'person' }, state: 'closed' }], rights: ['milestones'] },
+    slices: { add: [{ milestone: 'm2', key: 's3', title: 'Gravel', commitCheck: { result: 'ok' }, claimed: 'c-root' }] },
+  });
+  assert.equal(answer.status, 200, JSON.stringify(answer.body));
+  assert.deepEqual(answer.body.ignored.sort(), [
+    'milestones.add[0].actor', 'milestones.add[0].state', 'milestones.rights', 'slices.add[0].claimed', 'slices.add[0].commitCheck', 'write_id',
+  ].sort());
+  assert.deepEqual(answer.body.done.map((step) => step.step), ['add_milestone', 'add_slice']);
+  assert.deepEqual(ctx.writeIds(), ['uuid-1.1', 'uuid-1.2']);
+  const read = ctx.service.readProject('garden');
+  assert.equal(read.milestones.find((row) => row.key === 'm2').state, 'open');
+  assert.equal(ctx.slice('s3').state, 'planned');
+  assert.equal(ctx.slice('s3').claimed_json, null);
+});
+
+// ─── Claim 2: the rights ─────────────────────────────────────────────────────
+
+test('each right with each level and card answer: always passes without a card, once and session pass, no stops', async () => {
+  const cases = [
+    { right: 'projects', args: { project: 'orchard', create: true, name: 'Orchard' }, written: (ctx) => !!ctx.project('orchard') },
+    { right: 'slices', args: { project: 'garden', milestones: { add: [{ key: 'm2', title: 'Paths' }] } }, written: (ctx) => ctx.service.readProject('garden').milestones.length === 2 },
+    { right: 'milestones', args: { project: 'garden', close_milestone: 'm1' }, setup: (ctx) => {
+      ctx.service.setSliceState(owner, 'garden', 's1', { state: 'dropped', note: 'later' });
+      ctx.service.setSliceState(owner, 'garden', 's2', { state: 'dropped', note: 'later' });
+    }, written: (ctx) => ctx.service.readProject('garden').milestones[0].state === 'closed' },
+  ];
+  for (const item of cases) {
+    for (const [label, options, cards, allowed] of [
+      ['always', { rightLevels: { [item.right]: 'always' } }, [], true],
+      ['ask, once', { rightAnswer: { approved: true, scope: 'once' } }, [item.right], true],
+      ['ask, session', { rightAnswer: { approved: true, scope: 'session' } }, [item.right], true],
+      ['ask, no', { rightAnswer: { approved: false } }, [item.right], false],
+    ]) {
+      const ctx = setup(options);
+      item.setup?.(ctx);
+      const before = ctx.history();
+      const answer = await ctx.run('update_project', item.args);
+      const where = `${item.right} ${label}`;
+      assert.deepEqual(ctx.rightCards, cards, where);
+      assert.equal(answer.status, allowed ? 200 : 403, `${where}: ${JSON.stringify(answer.body)}`);
+      assert.equal(item.written(ctx), allowed, where);
+      if (!allowed) {
+        assert.equal(answer.body.code, E.rightRequired, where);
+        assert.equal(ctx.history(), before, where);
+      }
+      if (label === 'ask, session') {
+        assert.equal(ctx.grants.has(`c-1\nright:${item.right}`), true, `${where}: the session grant is kept`);
+      }
+    }
+  }
+});
+
+test('dropping a slice and taking it back need the slices right; a planning move does not', async () => {
+  const ctx = setup({ rightAnswer: { approved: false } });
+  assert.equal((await ctx.run('update_slice', { project: 'garden', slice: 's2', state: 'planned' })).status, 200);
+  assert.deepEqual(ctx.rightCards, []);
+  assert.equal((await ctx.run('update_slice', { project: 'garden', slice: 's1', state: 'dropped', note: 'no' })).body.code, E.rightRequired);
+  ctx.service.setSliceState(owner, 'garden', 's1', { state: 'dropped', note: 'owner dropped it' });
+  assert.equal((await ctx.run('update_slice', { project: 'garden', slice: 's1', state: 'planned' })).body.code, E.rightRequired);
+  assert.equal((await ctx.run('update_slice', { project: 'garden', slice: 's2', notes: 'Heirloom' })).body.code, E.rightRequired);
+  assert.deepEqual(ctx.rightCards, ['slices', 'slices', 'slices']);
+  assert.equal(ctx.slice('s1').state, 'dropped');
+  // A link needs no right.
+  const linked = await ctx.run('update_slice', { project: 'garden', slice: 's2', link: { kind: 'url', ref: 'https://example.com/seeds' } });
+  assert.equal(linked.status, 200);
+  assert.deepEqual(linked.body.done.map((step) => step.step), ['link']);
+});
+
+test('several rights are asked one after another before any write; the first No stops the call', async () => {
+  const setupDone = (ctx) => {
+    ctx.service.setSliceState(owner, 'garden', 's1', { state: 'dropped', note: 'later' });
+    ctx.service.setSliceState(owner, 'garden', 's2', { state: 'dropped', note: 'later' });
+  };
+  const args = { project: 'garden', name: 'Garden 2', milestones: { add: [{ key: 'm2', title: 'Paths' }] }, close_milestone: 'm1' };
+  const firstNo = setup({ rightAnswer: { approved: false } });
+  setupDone(firstNo);
+  let before = firstNo.history();
+  assert.equal((await firstNo.run('update_project', args)).body.code, E.rightRequired);
+  assert.deepEqual(firstNo.rightCards, ['slices'], 'the milestones card is not shown');
+  assert.equal(firstNo.history(), before);
+
+  const secondNo = setup({ rightAnswer: (request) => ({ approved: request.agentRight.right === 'slices', scope: 'once' }) });
+  setupDone(secondNo);
+  before = secondNo.history();
+  const answer = await secondNo.run('update_project', args);
+  assert.equal(answer.body.code, E.rightRequired);
+  assert.deepEqual(answer.body.details, { right: 'milestones', done: [] });
+  assert.deepEqual(secondNo.rightCards, ['slices', 'milestones']);
+  assert.equal(secondNo.history(), before, 'nothing is written before every right is given');
+  assert.equal(secondNo.project('garden').name, 'Garden');
+});
+
+test('the right is worked out from the state read before the write, and the service checks it again', async () => {
+  let armed = true;
+  const ctx = setup({
+    rightAnswer: { approved: false },
+    wrapParts: (parts) => ({
+      ...parts,
+      service: () => {
+        const real = parts.service();
+        return {
+          ...real,
+          readProject: (...args) => {
+            const view = real.readProject(...args);
+            if (armed) {
+              armed = false;
+              // The owner drops s2 between the tool's read and its write.
+              real.setSliceState(owner, 'garden', 's2', { state: 'dropped', note: 'not now' });
+            }
+            return view;
+          },
+        };
+      },
+    }),
+  });
+  const before = ctx.history() + 1;
+  const answer = await ctx.run('update_slice', { project: 'garden', slice: 's2', state: 'planned' });
+  assert.equal(ctx.history(), before, 'only the owner\'s drop is written');
+  assert.equal(answer.status, 403);
+  assert.equal(answer.body.code, E.rightRequired);
+  assert.deepEqual(ctx.rightCards, [], 'ready → planned needed no card when read');
+  assert.equal(ctx.slice('s2').state, 'dropped');
+});
+
+test('an agent cannot change levels, grants, pause, rules, home, repo, archive or delete through the tool', async () => {
+  const ctx = setup({ rightLevels: { slices: 'always' } });
+  const answer = await ctx.run('update_project', {
+    project: 'garden',
+    name: 'Garden plot',
+    state: 'paused', paused_until: '2027-01-01', repo: 'https://example.com/other.git', archived: true, delete: true,
+    levels: { projects: 'always' }, grants: [{ conversationId: 'c-1', right: 'projects' }], rules: 'anything goes', home: 'relay-far',
+  });
+  assert.equal(answer.status, 200, JSON.stringify(answer.body));
+  assert.deepEqual(answer.body.ignored.sort(), ['archived', 'delete', 'grants', 'home', 'levels', 'paused_until', 'repo', 'rules', 'state'].sort());
+  const row = ctx.project('garden');
+  assert.equal(row.name, 'Garden plot');
+  assert.equal(row.state, 'active');
+  assert.equal(row.archived_at, null);
+  assert.equal(row.paused_until, null);
+  assert.equal(ctx.service.readProject('garden').project.repo, null);
+  assert.deepEqual(ctx.levels(), { slices: 'always' });
+  assert.equal(ctx.grants.size, 0);
+});
+
+test('the cli token and the person read; only the calling session with its own token writes', async () => {
+  const ctx = setup({ rightLevels: { slices: 'always', projects: 'always' } });
+  for (const req of [cliToken(), ownerToken(), tagPrincipal({}, { kind: 'browser', sessionId: 'bs-1' })]) {
+    assert.equal((await ctx.run('read_project', { project: 'garden' }, { req })).status, 200);
+    assert.equal((await ctx.run('list_projects', {}, { req })).status, 200);
+    assert.equal((await ctx.run('next_slice', { project: 'garden' }, { req })).status, 200);
+  }
+  assert.equal((await ctx.run('update_slice', { project: 'garden', slice: 's2', state: 'in_progress' })).status, 200);
+  assert.equal(ctx.service.readHistory('garden').entries.at(-1).actor.kind, 'agent');
+});
+
+test('every caller but the session with its own token is refused a write before any card, count or read', async () => {
+  let reads = 0;
+  const ctx = setup({
+    rightAnswer: { approved: true, scope: 'once' },
+    wrapParts: (parts) => ({ ...parts, service: () => { reads += 1; return parts.service(); } }),
+  });
+  const callers = {
+    owner: ownerToken(),
+    browser: tagPrincipal({}, { kind: 'browser', sessionId: 'bs-1' }),
+    internal: tagPrincipal({}, { kind: 'internal' }),
+    peer: tagPrincipal({}, { kind: 'peer', entryId: 'rr-1', relayId: 'relay-other', epoch: 1 }),
+    cli: cliToken(),
+    none: null,
+    'the token of another session': sessionToken('c-impl'),
+  };
+  const before = ctx.history();
+  const calls = [
+    ['update_slice', { project: 'garden', slice: 's1', state: 'dropped', note: 'not now' }],
+    ['update_project', { project: 'orchard', create: true, name: 'Orchard' }],
+  ];
+  for (let round = 0; round <= REMOTE_RELAY_LIMITS.writesPerMinute; round += 1) {
+    for (const [name, req] of Object.entries(callers)) {
+      for (const [action, args] of calls) {
+        const refused = await ctx.run(action, args, { req });
+        assert.equal(refused.status, 403, `${name} ${action}`);
+        assert.equal(refused.body.code, E.readOnlyCaller, `${name} ${action}`);
+        assert.match(refused.body.error, /^Only a session's own agent token changes projects.*Nothing was changed\.$/, name);
+      }
+    }
+  }
+  // A token whose conversation is gone: its own conversation, but not here.
+  const gone = await ctx.run('update_slice', { project: 'garden', slice: 's1', state: 'ready' }, { conversationId: 'c-gone' });
+  assert.equal(gone.status, 403);
+  assert.equal(gone.body.code, E.readOnlyCaller);
+  assert.match(gone.body.error, /no longer on this relay/);
+  assert.equal(ctx.history(), before);
+  assert.deepEqual(ctx.rightCards, []);
+  assert.deepEqual(ctx.approvals, []);
+  assert.equal(ctx.audits().length, 0);
+  assert.equal(reads, 0, 'no project was read');
+  assert.equal(ctx.project('orchard'), undefined);
+  // None of them counted toward the write limit: the session still writes.
+  assert.equal((await ctx.run('update_slice', { project: 'garden', slice: 's1', state: 'ready' })).status, 200);
+});
+
+// ─── Claim 3: no card in ask or plan mode, the write limit and the audit ────
+
+test('ask and plan sessions update with no approval card and no hop limit; a create still gets the projects card', async () => {
+  for (const mode of ['ask', 'plan']) {
+    const ctx = setup({ caller: { mode, hops: 99 } });
+    const moved = await ctx.run('update_slice', { project: 'garden', slice: 's1', state: 'ready' });
+    assert.equal(moved.status, 200, `${mode}: ${JSON.stringify(moved.body)}`);
+    assert.deepEqual(ctx.approvals, [], mode);
+    assert.deepEqual(ctx.rightCards, [], mode);
+    const created = await ctx.run('update_project', { project: 'orchard', create: true, name: 'Orchard' });
+    assert.equal(created.status, 200, mode);
+    assert.deepEqual(ctx.rightCards, ['projects'], mode);
+    assert.deepEqual(ctx.approvals, [], mode);
+  }
+});
+
+test('a tracker write counts toward the write limit and gets an audit line; a read counts as a call only', async () => {
+  const ctx = setup();
+  const states = ['ready', 'planned'];
+  for (let index = 0; index < REMOTE_RELAY_LIMITS.writesPerMinute; index += 1) {
+    const answer = await ctx.run('update_slice', { project: 'garden', slice: 's1', state: states[index % 2] });
+    assert.equal(answer.status, 200, `write ${index + 1}`);
+  }
+  const limited = await ctx.run('update_slice', { project: 'garden', slice: 's1', state: 'ready' });
+  assert.equal(limited.status, 429);
+  assert.equal(limited.body.code, CODES.rateLimited);
+  assert.ok(limited.body.retryAfterSeconds >= 1);
+  assert.equal((await ctx.run('read_project', { project: 'garden' })).status, 200, 'a read is not a write');
+  const audits = ctx.audits();
+  assert.equal(audits.length, REMOTE_RELAY_LIMITS.writesPerMinute + 1, 'the limited call gets an audit line, the read none');
+  assert.equal(audits.at(-1).result, CODES.rateLimited);
+  assert.equal(audits.at(-1).ok, false);
+  assert.deepEqual(audits[0], {
+    type: 'remote_relay', action: 'update_slice', relay: NAME, relayId: 'self', session: null, result: 'ok', ok: true, conversationId: 'c-1',
+  });
+  ctx.clock.now += 61_000;
+  const refused = await ctx.run('update_slice', { project: 'garden', slice: 's1', state: 'verified', check_note: 'x' });
+  assert.equal(refused.status, 409);
+  assert.equal(ctx.audits().at(-1).result, refused.body.code);
+  assert.equal(ctx.audits().at(-1).ok, false);
+  assert.ok(ctx.logs.some((line) => line.startsWith(`[remote-relays] update_slice ${NAME} `) && line.includes('→ ok conv=')));
+});
+
+test('a project call is in flight while its rights card is open, and not after', async () => {
+  const seen = [];
+  const ctx = setup({
+    rightAnswer: () => {
+      seen.push(ctx.dispatcher.inflight('c-1'));
+      return { approved: true, scope: 'once' };
+    },
+  });
+  assert.equal(ctx.dispatcher.inflight('c-1'), 0);
+  const created = await ctx.run('update_project', { project: 'orchard', create: true, name: 'Orchard' });
+  assert.equal(created.status, 200, JSON.stringify(created.body));
+  assert.deepEqual(seen, [1]);
+  assert.equal(ctx.dispatcher.inflight('c-1'), 0);
+  const failing = setup({ wrapParts: (parts) => ({ ...parts, service: () => { throw new Error('broken'); } }) });
+  assert.equal((await failing.run('read_project', { project: 'garden' })).status, 500);
+  assert.equal(failing.dispatcher.inflight('c-1'), 0, 'released after an error too');
+});
+
+test('"@this" and "@" with this relay\'s name are this relay', async () => {
+  const ctx = setup();
+  for (const relay of ['@this', `@${NAME}`, '@THIS', NAME.toUpperCase()]) {
+    assert.equal((await ctx.run('read_project', { relay, project: 'garden' })).status, 200, relay);
+  }
+  assert.equal((await ctx.run('read_project', { relay: '@linux-test', project: 'garden' })).body.code, CODES.unknown);
+});
+
+test('a url link through the tool is an http or https address; anything else changes nothing', async () => {
+  const ctx = setup();
+  const before = ctx.history();
+  for (const ref of ['javascript:alert(1)', 'data:text/html,hi', 'file:///home/dev/notes.txt']) {
+    const refused = await ctx.run('update_slice', { project: 'garden', slice: 's2', link: { kind: 'url', ref } });
+    assert.equal(refused.status, 400, ref);
+    assert.equal(refused.body.code, E.invalid, ref);
+  }
+  assert.equal(ctx.history(), before);
+  assert.equal((await ctx.run('update_slice', { project: 'garden', slice: 's2', link: { kind: 'url', ref: 'HTTPS://example.com/seeds' } })).status, 200);
+});
+
+// ─── Writes, ids and refusals ───────────────────────────────────────────────
+
+test('update_project: each step its own write with its own id; a refusal partway names the steps done', async () => {
+  const ctx = setup({ rightLevels: { projects: 'always', slices: 'always' } });
+  const created = await ctx.run('update_project', {
+    project: 'Orchard', create: true, name: 'Orchard', goal: 'Apples',
+    milestones: { add: [{ key: 'm1', title: 'Trees' }] },
+    slices: { add: [{ milestone: 'm1', key: 's1', title: 'Plant' }] },
+  });
+  assert.equal(created.status, 200, JSON.stringify(created.body));
+  assert.deepEqual(created.body.done.map((step) => step.step), ['create', 'add_milestone', 'add_slice']);
+  assert.equal(created.body.projectId, ctx.project('orchard').id);
+  assert.deepEqual(ctx.writeIds(), ['uuid-1.1', 'uuid-1.2', 'uuid-1.3']);
+  assert.equal(ctx.project('orchard').state, 'active');
+
+  const taken = await ctx.run('update_project', { project: 'orchard', create: true, name: 'Orchard again' });
+  assert.equal(taken.body.code, E.keyTaken);
+  assert.deepEqual(taken.body.details.done, []);
+
+  const before = ctx.history();
+  const partway = await ctx.run('update_project', {
+    project: 'orchard', milestones: { add: [{ key: 'm2', title: 'Fence' }, { key: 'm2', title: 'Fence again' }] },
+  });
+  assert.equal(partway.status >= 400, true);
+  assert.equal(typeof partway.body.code, 'string');
+  assert.deepEqual(partway.body.details.done.map((step) => step.step), ['add_milestone']);
+  assert.match(partway.body.error, /The step before it stays? done \(details\.done\); nothing after it was changed\./);
+  assert.equal(ctx.history(), before + 1);
+});
+
+test('an agent\'s verified runs this relay\'s check from the caller\'s checkout; a cloud session gets no checkout', async () => {
+  const ctx = setup({ repo: REPO });
+  implementedByWorker(ctx);
+  const verified = await ctx.run('update_slice', { project: 'garden', slice: 's2', state: 'verified', check_note: 'ran the tests', commit: COMMIT });
+  assert.equal(verified.status, 200, JSON.stringify(verified.body));
+  assert.equal(ctx.slice('s2').state, 'verified');
+  assert.equal(ctx.slice('s2').commit_check, 'ok');
+
+  const checker = fakeChecker();
+  const cloud = setup({ repo: REPO, checker, callerProvider: 'claude-cloud' });
+  implementedByWorker(cloud);
+  const pending = await cloud.run('update_slice', { project: 'garden', slice: 's2', state: 'verified', check_note: 'read the diff', commit: COMMIT });
+  assert.equal(checker.calls.length, 0, 'no checkout is read');
+  assert.equal(pending.status, 200, JSON.stringify(pending.body));
+  assert.equal(cloud.slice('s2').state, 'verified');
+  assert.equal(cloud.slice('s2').commit_check, 'pending', 'verified with the check still to come');
+  assert.equal(JSON.parse(cloud.slice('s2').verified_json).check.reason, 'no_checkout');
+});
+
+test('update_slice: a slice by id or key, an archived project refused before any card', async () => {
+  const ctx = setup({ rightAnswer: { approved: false } });
+  const id = ctx.slice('s2').id;
+  const byId = await ctx.run('update_slice', { project: 'garden', slice: id.toUpperCase(), state: 'in_progress' });
+  assert.equal(byId.status, 200, JSON.stringify(byId.body));
+  assert.equal(byId.body.sliceId, id);
+  assert.equal((await ctx.run('update_slice', { project: 'garden', slice: 'S2', state: 'ready', note: 'x' })).body.code, E.sliceNotFound);
+  const archived = await ctx.run('update_project', { project: 'shed', name: 'Big shed' });
+  assert.equal(archived.body.code, E.archived);
+  assert.match(archived.body.error, /Nothing was changed\.$/);
+  assert.deepEqual(ctx.rightCards, []);
+});
+
+// ─── It never throws ─────────────────────────────────────────────────────────
+
+test('an unexpected error answers 500 and logs the action, the conversation and the error\'s name only', async () => {
+  const secret = 'ghp_fake0token0q9z';
+  const failing = new Error(`git failed in /home/dev/opaque-q9z/checkout with ${secret}`);
+  const ctx = setup({ repo: REPO, checker: fakeChecker(failing) });
+  implementedByWorker(ctx);
+  const before = ctx.history();
+  const answer = await ctx.run('update_slice', { project: 'garden', slice: 's2', state: 'verified', check_note: 'ran it', commit: COMMIT });
+  assert.equal(answer.status, 500);
+  assert.equal(answer.body.code, CODES.internal);
+  assert.deepEqual(answer.body.details, { done: [] });
+  assert.equal(ctx.history(), before);
+  const everything = JSON.stringify([answer, ctx.logs, ctx.events]);
+  for (const detail of [secret, 'opaque-q9z', 'git failed']) assert.equal(everything.includes(detail), false, detail);
+  assert.ok(ctx.logs.includes('[remote-relays] update_slice failed conv=c-1: Error'), ctx.logs.join('\n'));
+  assert.equal(ctx.audits().at(-1).result, CODES.internal);
+});
+
+test('the tool on its own: no project parts answer 500, and run never throws', async () => {
+  const logs = [];
+  const tool = createProjectTool({ parts: null, logger: { warn: (line) => logs.push(line) } });
+  assert.equal(tool.handles('read_project'), true);
+  assert.equal(tool.handles('read_session'), false);
+  const answer = await tool.run({ conversationId: 'c-1', action: 'list_projects', args: {} });
+  assert.equal(answer.status, 500);
+  assert.equal(answer.body.code, CODES.internal);
+  assert.deepEqual(logs, ['[remote-relays] list_projects failed conv=c-1: TypeError']);
+  const parts = createProjectParts({ db: null, selfRelayId: SELF });
+  const noDb = await createProjectTool({ parts, logger: { warn() {} } }).run({ conversationId: 'c-1', action: 'read_project', args: { project: 'garden' } });
+  assert.equal(noDb.status, 500);
+});

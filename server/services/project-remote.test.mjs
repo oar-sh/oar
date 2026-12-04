@@ -1,0 +1,971 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import Database from 'better-sqlite3';
+
+import { AGENT_TOKEN_KINDS } from '../../shared/relay-credentials.mjs';
+import {
+  REMOTE_RELAY_ERROR_CODES as CODES,
+  REMOTE_RELAY_LIMITS,
+  REMOTE_RELAY_PROJECT_PEER_PATHS as PEER_PATHS,
+} from '../../shared/remote-relay-contract.mjs';
+import { applySchema } from '../db-schema.mjs';
+import { createAgentRightsService } from './agent-rights-service.mjs';
+import { PROJECT_ERRORS as E } from './project-service.mjs';
+import { pausedBootstrapRefusal } from './project-pause-hold.mjs';
+import { createProjectPeer } from './project-peer.mjs';
+import { createProjectParts } from './project-tool.mjs';
+import { PROJECTS_CAPABILITY } from './project-remote.mjs';
+import { tagPrincipal } from './relay-principal.mjs';
+import { peerPrincipal } from './relay-principal-test-harness.mjs';
+import { RemoteRelayError, remoteRelayHttpError } from './remote-relay-client.mjs';
+import { createRemoteRelayDispatcher } from './remote-relay-dispatcher.mjs';
+import { markRemoteRelayLoopbackRequest } from './remote-relay-inbound.mjs';
+
+// ─── Fixtures: four relays in one process ───────────────────────────────────
+//
+// tin-test keeps the projects, oak-test's sessions call it, elm-test is where
+// a project moves, pine-test runs an OAR without the tracker. Every relay is
+// paired with every other one; a call between them goes through the real
+// dispatcher on both sides, the home's side with the caller's peer key.
+
+const NAMES = ['tin', 'oak', 'elm', 'pine'];
+const IDS = Object.fromEntries(NAMES.map((name) => [name, `relay-${name}-id`]));
+const AT = '2026-12-01T08:00:00.000Z';
+const owner = { kind: 'person' };
+const quiet = { log() {}, warn() {} };
+const PROJECT_NAME = 'Quince Orchard';
+
+function addConversation(db, id) {
+  db.prepare('INSERT INTO conversations (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)').run(id, id, AT, AT);
+}
+
+function sessionToken(conversationId) {
+  return tagPrincipal({}, { kind: 'agent', agentKind: AGENT_TOKEN_KINDS.session, conversationId });
+}
+
+function makeRelay(w, name) {
+  const db = new Database(':memory:');
+  applySchema(db);
+  const parts = createProjectParts({
+    db,
+    selfRelayId: () => IDS[name],
+    checker: { async checkCommit() { return { result: 'ok', ref: 'refs/remotes/origin/main', checkedAt: AT }; } },
+    logger: quiet,
+  });
+  const relay = {
+    name,
+    db,
+    parts,
+    logs: [],
+    events: [],
+    approvals: [],
+    rightCards: [],
+    localCalls: [],
+    unlocks: new Set(),
+    callers: new Map(),
+    inbound: true,
+    old: name === 'pine',
+  };
+  const grants = new Set();
+  let levels = { ...(w.options.levels?.[name] || {}) };
+  const rightAnswer = w.options.rightAnswer?.[name] || { approved: true, scope: 'once' };
+  const agentRights = createAgentRightsService({
+    readLevels: () => levels,
+    writeLevels: (next) => { levels = next; },
+    repository: {
+      hasUnlock: (conversationId, key) => grants.has(`${conversationId}\n${key}`),
+      recordUnlock: (conversationId, key) => { grants.add(`${conversationId}\n${key}`); return true; },
+      deleteUnlock: (conversationId, key) => grants.delete(`${conversationId}\n${key}`),
+    },
+    requestApproval: async (request) => {
+      relay.rightCards.push(request.agentRight.right);
+      return rightAnswer;
+    },
+  });
+  relay.entries = NAMES.filter((other) => other !== name).map((other) => ({
+    id: `r-${other}`,
+    relayId: IDS[other],
+    name: `${other}-test`,
+    url: `https://${other}.example.test`,
+    permission: w.options.permissions?.[`${name}>${other}`] || 'full',
+    epoch: 0,
+  }));
+  relay.entry = (other) => relay.entries.find((entry) => entry.relayId === IDS[other]);
+  relay.registry = {
+    list: () => relay.entries,
+    get: (id) => relay.entries.find((entry) => entry.id === id) || null,
+    resolve: (query) => {
+      const wanted = String(query || '').replace(/^@/, '').toLowerCase();
+      const found = relay.entries.find((entry) => entry.name.toLowerCase() === wanted);
+      return found ? { relay: found } : { error: 'unknown', names: relay.entries.map((entry) => entry.name) };
+    },
+    selfIdentity: () => ({
+      relayId: IDS[name],
+      name: `${name}-test`,
+      version: '0.9.40',
+      remoteRelays: { protocol: 1, inbound: true, ...(relay.old ? {} : { projects: 1 }) },
+    }),
+    selfName: () => `${name}-test`,
+    instanceId: () => IDS[name],
+    agentRights,
+  };
+  let uuid = 0;
+  relay.dispatcher = createRemoteRelayDispatcher({
+    registry: relay.registry,
+    client: { request: (entry, method, path, opts = {}) => w.route(name, entry, method, path, opts) },
+    // This relay's own routes: a catalogue to read, and every write recorded
+    // and left unanswered.
+    localClient: {
+      request: async (target, method, path, opts = {}) => {
+        if (method === 'GET' && path === '/api/status') return { version: '0.9.40', platform: 'linux', supportedRelayModes: ['agent'], defaultRelayMode: 'agent', workspaceRootPath: '/home/dev/work' };
+        if (method === 'GET' && path === '/api/models') return { models: ['claude-sonnet-5'], defaultModel: 'claude-sonnet-5', providersByModel: { 'claude-sonnet-5': ['claude'] } };
+        if (method === 'GET' && path === '/api/settings/claude') return { configured: true, enabled: true, model: 'claude-sonnet-5', models: ['claude-sonnet-5'], availableModels: [] };
+        if (method === 'GET') throw remoteRelayHttpError(target, 404, { ok: false, error: 'Not found' });
+        relay.localCalls.push({ method, path, body: opts.body ?? null });
+        if (relay.localBootstrap && method === 'POST' && path === '/api/conversation/bootstrap') return relay.localBootstrap(target, opts.body ?? {});
+        throw new RemoteRelayError(CODES.offline, 'this relay\'s own routes are not part of this test');
+      },
+    },
+    getAgentSessionsSettings: () => ({ enabled: true }),
+    repository: {
+      hasUnlock: (conversationId, entryId) => relay.unlocks.has(`${conversationId}\n${entryId}`),
+      hasContactFrom: () => false,
+      getConversationOrigin: () => null,
+      listActiveLocalSessions: () => [],
+    },
+    db,
+    getCallerContext: async (conversationId) => ({
+      conversationId, title: 'planner', provider: 'claude', mode: 'agent', processingRowId: 'q-1', userMessageId: 'q-1', hops: 0, origins: [],
+      ...(relay.callers.get(conversationId) || {}),
+    }),
+    requestApproval: async (request) => { relay.approvals.push(request); return true; },
+    now: () => w.clock.now,
+    logger: { log: (line) => relay.logs.push(String(line)), warn: (line) => relay.logs.push(String(line)) },
+    emitStatusEvent: (event) => relay.events.push(event),
+    randomUUID: () => `${name}-write-${++uuid}`,
+    projects: parts,
+  });
+  relay.unlock = (conversationId, other) => relay.unlocks.add(`${conversationId}\n${relay.entry(other).id}`);
+  relay.run = (action, args = {}, { conversationId = 'c-b', req } = {}) => relay.dispatcher.dispatch({
+    conversationId, action, args, req: req === undefined ? sessionToken(conversationId) : req,
+  });
+  relay.setRef = (conversationId, ref) => db.prepare('UPDATE conversations SET project_ref_json = ? WHERE id = ?')
+    .run(ref ? JSON.stringify({ setAt: AT, sliceId: null, ...ref }) : null, conversationId);
+  relay.ref = (conversationId) => {
+    const raw = db.prepare('SELECT project_ref_json AS ref FROM conversations WHERE id = ?').get(conversationId)?.ref;
+    if (!raw) return null;
+    const { setAt: _setAt, ...ref } = JSON.parse(raw);
+    return ref;
+  };
+  relay.history = () => db.prepare('SELECT COUNT(*) AS n FROM project_history').get().n;
+  relay.lastActor = () => JSON.parse(db.prepare('SELECT actor_json FROM project_history ORDER BY rowid DESC LIMIT 1').get().actor_json);
+  relay.project = (key) => db.prepare('SELECT * FROM projects WHERE key = ?').get(key);
+  relay.slice = (projectId, key) => db.prepare('SELECT * FROM project_slices WHERE project_id = ? AND key = ?').get(projectId, key);
+  relay.conversations = () => db.prepare('SELECT COUNT(*) AS n FROM conversations').get().n;
+  // A peer call straight to this relay's tracker routes, as `from` with its key.
+  relay.peer = (action, body, { from = 'oak', principal } = {}) => relay.dispatcher.projectPeer({
+    action,
+    req: tagPrincipal({ headers: {}, body: structuredClone(body) }, principal || peerPrincipal(relay.entry(from))),
+    inbound: { inboundEnabled: () => relay.inbound },
+  });
+  return relay;
+}
+
+/**
+ * The world: `tin` keeps "quince" (milestone m1: s1 planned, s2 ready) and
+ * "plum"; `elm` keeps "larch". oak has sessions c-b, c-none, c-all and
+ * c-other. Every call between relays is in `log`.
+ */
+function world(options = {}) {
+  const w = {
+    options,
+    clock: { now: Date.parse('2026-12-01T10:00:00.000Z') },
+    log: [],
+    offline: new Set(),
+    before: [],
+    after: [],
+    // The homes never call out in these tests.
+    noOutbound: new Set(['tin', 'elm', 'pine']),
+  };
+  w.route = async (from, entry, method, path, opts) => {
+    const to = NAMES.find((name) => IDS[name] === entry?.relayId);
+    const record = { from, to, method, path, body: opts.body ?? null, hops: opts.hops, timeoutMs: opts.timeoutMs ?? null };
+    w.log.push(record);
+    if (w.noOutbound.has(from)) throw new Error(`${from} must not call another relay`);
+    for (const hook of w.before) await hook(record);
+    if (!to || w.offline.has(to)) throw new RemoteRelayError(CODES.offline, `relay ${entry?.name} did not answer`);
+    const target = w[to];
+    if (method === 'GET' && path === '/api/relay/identity') return target.registry.selfIdentity();
+    const action = Object.keys(PEER_PATHS).find((key) => PEER_PATHS[key] === path);
+    if (method !== 'POST' || !action || target.old) throw remoteRelayHttpError(entry, 404, { ok: false, error: 'Not found' });
+    const calling = target.entry(from) || { id: `r-ghost-${from}`, relayId: IDS[from], name: `${from}-test`, epoch: 0 };
+    const reply = await target.dispatcher.projectPeer({
+      action,
+      req: tagPrincipal({ headers: {}, body: structuredClone(opts.body ?? {}) }, peerPrincipal(calling)),
+      inbound: { inboundEnabled: () => target.inbound },
+    });
+    for (const hook of w.after) await hook(record, reply);
+    if (reply.status !== 200) throw remoteRelayHttpError(entry, reply.status, reply.body);
+    return reply.body;
+  };
+  for (const name of NAMES) w[name] = makeRelay(w, name);
+  const tinService = w.tin.parts.service();
+  tinService.createProject(owner, { key: 'quince', name: PROJECT_NAME, goal: 'Fruit by the wall' });
+  tinService.addMilestone(owner, 'quince', { key: 'm1', title: 'Planting' });
+  tinService.addSlice(owner, 'quince', { milestone: 'm1', key: 's1', title: 'Holes' });
+  tinService.addSlice(owner, 'quince', { milestone: 'm1', key: 's2', title: 'Saplings', state: 'ready' });
+  tinService.createProject(owner, { key: 'plum', name: 'Plum Row' });
+  tinService.addMilestone(owner, 'plum', { key: 'm1', title: 'Rows' });
+  tinService.addSlice(owner, 'plum', { milestone: 'm1', key: 's1', title: 'Stakes' });
+  w.elm.parts.service().createProject(owner, { key: 'larch', name: 'Larch Hedge' });
+  for (const id of ['c-b', 'c-none', 'c-all', 'c-other']) addConversation(w.oak.db, id);
+  w.quince = w.tin.project('quince');
+  w.plum = w.tin.project('plum');
+  w.s1 = w.tin.slice(w.quince.id, 's1');
+  w.s2 = w.tin.slice(w.quince.id, 's2');
+  w.sent = (filter = {}) => w.log.filter((row) => Object.entries(filter).every(([key, value]) => row[key] === value));
+  return w;
+}
+
+// c-b's own project: quince on tin (slice s1).
+function ownQuince(w, conversationId = 'c-b') {
+  w.oak.setRef(conversationId, { homeRelayId: IDS.tin, projectId: w.quince.id, sliceId: w.s1.id });
+}
+
+const PROJECT_TABLES = ['projects', 'project_milestones', 'project_slices', 'project_links', 'project_groups'];
+
+// The project `key` leaves `from` for `to`: `from` keeps a redirect; `to`
+// gets the rows with the same ids (none with copy: false).
+function moveProject(w, key, from, to, { copy = true, toId = IDS[to] } = {}) {
+  const src = w[from].db;
+  const project = src.prepare('SELECT * FROM projects WHERE key = ?').get(key);
+  const column = (table) => (table === 'projects' ? 'id' : 'project_id');
+  if (copy) {
+    for (const table of PROJECT_TABLES) {
+      for (const row of src.prepare(`SELECT * FROM ${table} WHERE ${column(table)} = ?`).all(project.id)) {
+        const names = Object.keys(row);
+        w[to].db.prepare(`INSERT INTO ${table} (${names.join(', ')}) VALUES (${names.map(() => '?').join(', ')})`).run(...names.map((name) => row[name]));
+      }
+    }
+  }
+  src.pragma('foreign_keys = OFF');
+  for (const table of [...PROJECT_TABLES, 'project_history', 'project_write_results', 'project_verifications'].reverse()) {
+    src.prepare(`DELETE FROM ${table} WHERE ${column(table)} = ?`).run(project.id);
+  }
+  src.pragma('foreign_keys = ON');
+  src.prepare('INSERT INTO project_redirects (id, key, home_relay_id, moved_at) VALUES (?, ?, ?, ?)').run(project.id, project.key, toId, AT);
+  return project;
+}
+
+function peerWrite(w, overrides = {}) {
+  return {
+    args: { project: w.quince.id, slice: 's1', notes: 'dig deeper' },
+    writeId: 'w-1',
+    projectRightsAllowed: ['slices'],
+    origin: { relayId: IDS.oak, relayName: 'oak-test', conversationId: 'c-b', lineage: [{ relayId: IDS.oak, conversationId: 'c-b' }] },
+    ...overrides,
+  };
+}
+
+// ─── The home: a current pairing's key before anything is looked up ─────────
+
+test('the home refuses every key but a current pairing\'s, and a closed inbound switch, before any lookup', async () => {
+  const w = world();
+  let lookups = 0;
+  const service = w.tin.parts.service;
+  w.tin.parts.service = () => { lookups += 1; return service(); };
+  const oakEntry = w.tin.entry('oak');
+  const cases = [
+    ['an unpaired relay', peerPrincipal({ id: 'r-ghost', relayId: 'relay-ghost-id', name: 'ghost-test', epoch: 0 })],
+    ['a stale key epoch', peerPrincipal({ ...oakEntry, epoch: 1 })],
+    ['a key naming another relay id', peerPrincipal({ ...oakEntry, relayId: IDS.elm })],
+    ['a retired key', { ...peerPrincipal(oakEntry), retired: true }],
+    ['an agent token', { kind: 'agent', agentKind: AGENT_TOKEN_KINDS.session, conversationId: 'c-b' }],
+    ['the owner token', { kind: 'owner' }],
+  ];
+  for (const action of ['read_project', 'update_slice']) {
+    for (const [what, principal] of cases) {
+      const answer = await w.tin.peer(action, peerWrite(w), { principal });
+      assert.equal(answer.status, 403, `${action}: ${what}`);
+      assert.equal(answer.body.code, CODES.peerKeyRequired, `${action}: ${what}`);
+    }
+  }
+  oakEntry.identityHold = { reason: 'changed' };
+  assert.equal((await w.tin.peer('read_project', peerWrite(w))).body.code, CODES.peerKeyRequired, 'a held pairing');
+  delete oakEntry.identityHold;
+  const gone = w.tin.entries.splice(w.tin.entries.indexOf(oakEntry), 1);
+  assert.equal((await w.tin.peer('read_project', peerWrite(w), { principal: peerPrincipal(oakEntry) })).body.code, CODES.peerKeyRequired, 'a gone pairing');
+  w.tin.entries.push(...gone);
+  w.tin.inbound = false;
+  const closed = await w.tin.peer('update_slice', peerWrite(w));
+  assert.equal(closed.status, 403);
+  assert.equal(closed.body.code, CODES.inboundDisabled);
+  assert.equal(lookups, 0);
+  w.tin.inbound = true;
+  const open = await w.tin.peer('read_project', peerWrite(w));
+  assert.equal(open.status, 200);
+  assert.equal(lookups, 1);
+});
+
+test('the home checks the arguments again, and a write needs its write id, a list of rights and the calling session', async () => {
+  const w = world();
+  const before = w.tin.history();
+  const cases = [
+    [{ args: { project: w.quince.id, slice: 's1', state: 'nowhere' } }, CODES.invalidInput],
+    [{ writeId: undefined }, E.invalid],
+    [{ writeId: 'has space' }, E.invalid],
+    [{ writeId: 'x'.repeat(121) }, E.invalid],
+    [{ projectRightsAllowed: 'slices' }, E.invalid],
+    [{ projectRightsAllowed: { slices: true } }, E.invalid],
+    [{ origin: { relayId: IDS.oak } }, E.invalid],
+  ];
+  for (const [overrides, code] of cases) {
+    const answer = await w.tin.peer('update_slice', peerWrite(w, overrides));
+    assert.equal(answer.body.code, code, JSON.stringify(overrides));
+  }
+  // Only the three rights count: anything else in the list grants nothing.
+  const filtered = await w.tin.peer('update_slice', peerWrite(w, { projectRightsAllowed: ['projects', 'slices-all', 'owner'] }));
+  assert.equal(filtered.status, 403);
+  assert.equal(filtered.body.code, E.rightRequired);
+  assert.match(filtered.body.error, /calling relay did not grant the agent right "slices"/);
+  assert.equal(w.tin.history(), before);
+});
+
+test('write ids: the same id twice is one write; another relay\'s copy of an id is its own write', async () => {
+  const w = world();
+  const before = w.tin.history();
+  const first = await w.tin.peer('update_slice', peerWrite(w, { writeId: 'w-twice' }));
+  assert.equal(first.status, 200);
+  const again = await w.tin.peer('update_slice', peerWrite(w, { writeId: 'w-twice', args: { project: w.quince.id, slice: 's1', notes: 'something else' } }));
+  assert.equal(again.status, 200);
+  assert.equal(again.body.done[0].duplicate, true);
+  assert.equal(w.tin.history(), before + 1);
+  assert.equal(w.tin.slice(w.quince.id, 's1').notes_md, 'dig deeper');
+  const stored = w.tin.db.prepare('SELECT write_id FROM project_write_results').all().map((row) => row.write_id);
+  assert.deepEqual(stored, [`${IDS.oak}:w-twice.1`]);
+
+  // elm sends oak's write id for the same project: elm's own write.
+  const fromElm = await w.tin.peer('update_slice', peerWrite(w, {
+    writeId: 'w-twice',
+    args: { project: w.quince.id, slice: 's1', notes: 'from the other relay' },
+    origin: { relayId: IDS.elm, conversationId: 'c-e' },
+  }), { from: 'elm' });
+  assert.equal(fromElm.status, 200);
+  assert.notEqual(fromElm.body.done[0].duplicate, true);
+  assert.equal(w.tin.history(), before + 2);
+  assert.equal(w.tin.slice(w.quince.id, 's1').notes_md, 'from the other relay');
+  assert.equal(w.tin.lastActor().relayId, IDS.elm);
+});
+
+test('the writer is the key\'s relay; the lineage root counts only when it names that relay', async () => {
+  const w = world();
+  // A body that claims elm: recorded as oak, the key's relay.
+  const claimed = await w.tin.peer('update_slice', peerWrite(w, {
+    writeId: 'w-a',
+    origin: { relayId: IDS.elm, relayName: 'elm-test', conversationId: 'c-b', lineage: [{ relayId: IDS.elm, conversationId: 'c-elsewhere' }] },
+  }));
+  assert.equal(claimed.status, 200);
+  let actor = w.tin.lastActor();
+  assert.equal(actor.relayId, IDS.oak);
+  assert.equal(actor.conversationId, 'c-b', 'a lineage starting elsewhere: the calling session itself');
+  assert.equal(actor.relayName, 'oak-test');
+  const rooted = await w.tin.peer('update_slice', peerWrite(w, {
+    writeId: 'w-b',
+    args: { project: w.quince.id, slice: 's1', notes: 'second pass' },
+    origin: { relayId: IDS.oak, conversationId: 'c-child', lineage: [{ relayId: IDS.oak, conversationId: 'c-root' }, { relayId: IDS.oak, conversationId: 'c-child' }] },
+  }));
+  assert.equal(rooted.status, 200);
+  actor = w.tin.lastActor();
+  assert.equal(actor.conversationId, 'c-root');
+  assert.equal(actor.calledAs, 'c-child');
+});
+
+// ─── The caller: reach, permission, rate limit, before anything is sent ─────
+
+test('a read-only pairing refuses update_slice with no card, no count and no request', async () => {
+  const w = world({ permissions: { 'oak>tin': 'read' } });
+  w.oak.unlock('c-b', 'tin');
+  for (let index = 0; index <= REMOTE_RELAY_LIMITS.writesPerMinute; index += 1) {
+    const answer = await w.oak.run('update_slice', { relay: 'tin-test', project: 'quince', slice: 's1', state: 'ready' });
+    assert.equal(answer.status, 403);
+    assert.equal(answer.body.code, CODES.forbidden);
+  }
+  assert.equal(w.log.length, 0);
+  assert.equal(w.oak.rightCards.length, 0);
+  assert.equal(w.oak.approvals.length, 0);
+  const read = await w.oak.run('read_project', { relay: 'tin-test', project: 'quince' });
+  assert.equal(read.status, 200);
+  // None of the refusals was counted: a write the pairing allows goes through.
+  w.oak.entry('tin').permission = 'prompt';
+  const allowed = await w.oak.run('update_slice', { relay: 'tin-test', project: 'quince', slice: 's1', state: 'ready' });
+  assert.equal(allowed.status, 200, JSON.stringify(allowed.body));
+  w.oak.entry('tin').permission = 'prompt';
+  const project = await w.oak.run('update_project', { relay: 'tin-test', project: 'quince', goal: 'More fruit' });
+  assert.equal(project.body.code, CODES.forbidden, 'update_project needs full');
+});
+
+for (const action of ['create_session', 'update_session']) {
+  test(`${action} with project_relay naming a locked relay: the lock, nothing sent, nothing created or stored`, async () => {
+    const w = world();
+    const base = action === 'create_session' ? { relay: 'this', text: 'start the beds' } : { relay: 'this', session: 'c-other' };
+    const variants = [
+      ['a key', { project: 'quince' }],
+      ['an id', { project: w.quince.id, slice: w.s1.id }],
+    ];
+    for (const offline of [false, true]) {
+      if (offline) w.offline.add('tin');
+      for (const [what, project] of variants) {
+        const conversations = w.oak.conversations();
+        const answer = await w.oak.run(action, { ...base, ...project, project_relay: 'tin-test' });
+        assert.equal(answer.status, 403, `${what}${offline ? ' (offline)' : ''}`);
+        assert.equal(answer.body.code, CODES.locked);
+        assert.equal(w.oak.conversations(), conversations);
+      }
+    }
+    // The session's own project is quince: plum by its id is still locked.
+    ownQuince(w);
+    w.offline.clear();
+    const other = await w.oak.run(action, { ...base, project: w.plum.id, project_relay: 'tin-test' });
+    assert.equal(other.body.code, CODES.locked);
+    assert.match(other.body.error, /only its own project there/);
+    assert.equal(w.log.length, 0);
+    assert.equal(w.oak.localCalls.length, 0);
+    assert.equal(w.oak.ref('c-other'), null);
+    // By key, the one read of the own project answers which it is: still locked.
+    const byKey = await w.oak.run(action, { ...base, project: 'plum', project_relay: 'tin-test' });
+    assert.equal(byKey.body.code, CODES.locked);
+    assert.equal(w.sent({ to: 'tin', method: 'POST' }).every((row) => row.body.args.project === w.quince.id), true);
+    assert.equal(w.oak.localCalls.length, 0);
+  });
+}
+
+test('create_session settles a paired relay\'s project there and hands the bootstrap the checked ref; offline only by ids', async () => {
+  const w = world();
+  w.oak.unlock('c-b', 'tin');
+  const created = await w.oak.run('create_session', { relay: 'this', text: 'start the beds', project: 'quince', slice: 's1', project_relay: 'tin-test' });
+  const sent = JSON.stringify(w.oak.localCalls);
+  assert.ok(sent.includes(JSON.stringify({ homeRelayId: IDS.tin, projectId: w.quince.id, sliceId: w.s1.id }).slice(1, -1)), sent + JSON.stringify(created.body));
+  w.oak.localCalls.length = 0;
+  w.offline.add('tin');
+  const byKey = await w.oak.run('create_session', { relay: 'this', text: 'start', project: 'quince', project_relay: 'tin-test' });
+  assert.equal(byKey.body.code, CODES.offline);
+  assert.equal(w.oak.localCalls.length, 0);
+  await w.oak.run('create_session', { relay: 'this', text: 'start', project: w.quince.id, slice: w.s1.id, project_relay: 'tin-test' });
+  assert.match(JSON.stringify(w.oak.localCalls), /"unverified":true/);
+  // project_relay is for a session on this relay only.
+  w.offline.clear();
+  w.log.length = 0;
+  const elsewhere = await w.oak.run('create_session', { relay: 'tin-test', text: 'start', project: 'quince', project_relay: 'elm-test' });
+  assert.equal(elsewhere.status, 400);
+  assert.equal(elsewhere.body.code, CODES.invalidInput);
+  assert.equal(w.log.length, 0);
+});
+
+test('create_session with a paired relay\'s paused project: the checked ref carries the pause, this relay\'s bootstrap holds it until the owner allows', async () => {
+  const w = world();
+  w.tin.parts.service().updateProject(owner, 'quince', { state: 'paused', pausedUntil: '2026-12-24', pauseNote: 'Frost on the beds' });
+  w.oak.unlock('c-b', 'tin');
+  // oak's own bootstrap route, as it answers its relay_tool: held unless the Allow came along.
+  w.oak.localBootstrap = (target, body) => {
+    const held = pausedBootstrapRefusal(markRemoteRelayLoopbackRequest({ headers: {}, body }), { remote: true, local: true }, body.settledProjectRef, { settled: true });
+    if (held) throw remoteRelayHttpError(target, held.status, held.body);
+    return { ok: true, conversationId: 'c-new' };
+  };
+  await w.oak.run('create_session', { relay: 'this', text: 'start the beds', project: 'quince', slice: 's1', project_relay: 'tin-test' });
+  const boots = w.oak.localCalls.filter((call) => call.path === '/api/conversation/bootstrap');
+  assert.equal(boots.length, 2, JSON.stringify(w.oak.localCalls));
+  assert.deepEqual(boots[0].body.settledProjectRef.paused, { key: 'quince', pausedUntil: '2026-12-24T00:00:00.000Z' });
+  assert.equal('pausedProjectAllowed' in boots[0].body, false);
+  assert.equal(boots[1].body.pausedProjectAllowed, true);
+  const cards = w.oak.approvals.filter((request) => request.pausedProject);
+  assert.equal(cards.length, 1);
+  assert.deepEqual(cards[0].pausedProject, { key: 'quince', pausedUntil: '2026-12-24T00:00:00.000Z' });
+  const shown = JSON.stringify([boots, cards]);
+  assert.equal(shown.includes('Frost') || shown.includes(PROJECT_NAME), false, 'never the note or the name');
+});
+
+// ─── Without a mention: the session's own project ───────────────────────────
+
+test('without a mention a session reaches its own project on the home, and nothing else there', async () => {
+  const w = world();
+  ownQuince(w);
+  // (a) its own project, with or without relay, by key or id.
+  const ready = await w.oak.run('update_slice', { project: 'quince', slice: 's1', state: 'ready' });
+  assert.equal(ready.status, 200, JSON.stringify(ready.body));
+  assert.equal(ready.body.relay, 'tin-test');
+  assert.equal(w.tin.slice(w.quince.id, 's1').state, 'ready');
+  const read = await w.oak.run('read_project', { relay: 'tin-test', project: w.quince.id });
+  assert.equal(read.status, 200);
+  assert.equal(read.body.project.id, w.quince.id);
+  const listed = await w.oak.run('list_projects', { relay: 'tin-test' });
+  assert.deepEqual(listed.body.projects.map((row) => row.key), ['quince']);
+  assert.equal('totals' in listed.body, false);
+  // (b) another project, the home's sessions, a new project: locked.
+  const sentBefore = w.log.length;
+  for (const [action, args] of [
+    ['read_project', { relay: 'tin-test', project: w.plum.id }],
+    ['update_slice', { relay: 'tin-test', project: w.plum.id, slice: 's1', state: 'ready' }],
+    ['update_project', { relay: 'tin-test', project: 'pear', create: true, name: 'Pear' }],
+    ['list_sessions', { relay: 'tin-test' }],
+    ['read_session', { relay: 'tin-test', session: 'c-somewhere' }],
+  ]) {
+    const answer = await w.oak.run(action, args);
+    assert.equal(answer.status, 403, action);
+    assert.equal(answer.body.code, CODES.locked, action);
+  }
+  assert.equal(w.log.length, sentBefore, 'nothing was sent for those');
+  const byKey = await w.oak.run('next_slice', { relay: 'tin-test', project: 'plum' });
+  assert.equal(byKey.body.code, CODES.locked);
+  // (c) a session without a project ref: locked, nothing sent.
+  const count = w.log.length;
+  const none = await w.oak.run('update_slice', { relay: 'tin-test', project: 'quince', slice: 's2', state: 'in_progress' }, { conversationId: 'c-none' });
+  assert.equal(none.body.code, CODES.locked);
+  assert.equal(w.log.length, count);
+});
+
+test('at hop 2 a session still updates its own slice on the home, and the home calls nobody', async () => {
+  const w = world();
+  ownQuince(w);
+  w.oak.callers.set('c-b', { hops: 2, origins: [{ relayId: IDS.elm, verified: true }] });
+  const answer = await w.oak.run('update_slice', { project: 'quince', slice: 's1', state: 'ready' });
+  assert.equal(answer.status, 200, JSON.stringify(answer.body));
+  assert.equal(w.sent({ from: 'tin' }).length, 0);
+  assert.equal(w.sent({ from: 'oak', to: 'tin', method: 'POST' }).at(-1).hops, 3);
+});
+
+test('a session whose project lives on a relay no longer paired gets PROJECT_HOME_UNPAIRED', async () => {
+  const w = world();
+  w.oak.setRef('c-b', { homeRelayId: 'relay-far-id', projectId: 'prj_far' });
+  const answer = await w.oak.run('read_project', { project: 'prj_far' });
+  assert.equal(answer.status, 409);
+  assert.equal(answer.body.code, CODES.projectHomeUnpaired);
+  assert.equal(w.log.length, 0);
+});
+
+// ─── Agent rights: the caller's ──────────────────────────────────────────────
+
+test('the caller\'s "always allow slices" reorders slices on the home with no grant there', async () => {
+  const w = world({ levels: { oak: { slices: 'always' } } });
+  w.oak.unlock('c-b', 'tin');
+  const answer = await w.oak.run('update_project', { relay: 'tin-test', project: 'quince', slices: { milestone: 'm1', order: ['s2', 's1'] } });
+  assert.equal(answer.status, 200, JSON.stringify(answer.body));
+  assert.deepEqual(answer.body.done.map((step) => step.step), ['order_slices']);
+  assert.equal(w.oak.rightCards.length, 0);
+  assert.equal(w.tin.rightCards.length, 0);
+  const sentWrite = w.sent({ to: 'tin', path: PEER_PATHS.update_project })[0];
+  assert.deepEqual(sentWrite.body.projectRightsAllowed, ['slices']);
+  assert.equal(w.tin.lastActor().relayId, IDS.oak);
+});
+
+test('a rights-gated write: the card is the caller\'s; refused there, nothing is sent; the home offline, no card at all', async () => {
+  const refusing = world({ rightAnswer: { oak: { approved: false } } });
+  refusing.oak.unlock('c-b', 'tin');
+  const refused = await refusing.oak.run('update_slice', { relay: 'tin-test', project: 'quince', slice: 's1', notes: 'later' });
+  assert.equal(refused.status, 403);
+  assert.equal(refused.body.code, E.rightRequired);
+  assert.deepEqual(refusing.oak.rightCards, ['slices']);
+  assert.equal(refusing.sent({ path: PEER_PATHS.update_slice }).length, 0);
+
+  const w = world();
+  w.oak.unlock('c-b', 'tin');
+  w.offline.add('tin');
+  const offline = await w.oak.run('update_slice', { relay: 'tin-test', project: 'quince', slice: 's1', notes: 'later' });
+  assert.equal(offline.body.code, CODES.offline);
+  assert.equal(w.oak.rightCards.length, 0);
+});
+
+test('the cli token only reads a paired relay\'s projects', async () => {
+  const w = world();
+  w.oak.unlock('c-b', 'tin');
+  const cli = tagPrincipal({}, { kind: 'agent', agentKind: AGENT_TOKEN_KINDS.cli });
+  const write = await w.oak.run('update_slice', { relay: 'tin-test', project: 'quince', slice: 's1', state: 'ready' }, { req: cli });
+  assert.equal(write.body.code, E.readOnlyCaller);
+  assert.equal(w.log.length, 0);
+  const read = await w.oak.run('read_project', { relay: 'tin-test', project: 'quince' }, { req: cli });
+  assert.equal(read.status, 200);
+});
+
+// ─── A write sent once more ──────────────────────────────────────────────────
+
+test('a write the home applied but whose answer was lost is sent again with the same id: one write', async () => {
+  const w = world({ levels: { oak: { slices: 'always' } } });
+  w.oak.unlock('c-b', 'tin');
+  let dropped = 0;
+  w.after.push((record) => {
+    if (record.path === PEER_PATHS.update_slice && !dropped) {
+      dropped += 1;
+      throw new RemoteRelayError(CODES.offline, 'the answer was lost');
+    }
+  });
+  const before = w.tin.history();
+  const answer = await w.oak.run('update_slice', { relay: 'tin-test', project: 'quince', slice: 's1', notes: 'once' });
+  assert.equal(answer.status, 200, JSON.stringify(answer.body));
+  assert.equal(answer.body.done[0].duplicate, true);
+  assert.equal(w.tin.history(), before + 1);
+  const writes = w.sent({ path: PEER_PATHS.update_slice });
+  assert.equal(writes.length, 2);
+  assert.equal(writes[0].body.writeId, writes[1].body.writeId);
+});
+
+// ─── A project that moved ────────────────────────────────────────────────────
+
+test('a project that moves during the write: sent once more to its new home with the same id; the refs follow', async () => {
+  const w = world();
+  w.oak.unlock('c-b', 'tin');
+  w.oak.unlock('c-b', 'elm');
+  ownQuince(w, 'c-other');
+  w.oak.setRef('c-other', { ...w.oak.ref('c-other'), unverified: true });
+  let moved = false;
+  w.before.push((record) => {
+    if (record.to === 'tin' && record.path === PEER_PATHS.update_slice && !moved) {
+      moved = true;
+      moveProject(w, 'quince', 'tin', 'elm');
+    }
+  });
+  const answer = await w.oak.run('update_slice', { relay: 'tin-test', project: 'quince', slice: 's1', state: 'ready' });
+  assert.equal(answer.status, 200, JSON.stringify(answer.body));
+  assert.equal(answer.body.relay, 'elm-test');
+  const writes = w.sent({ path: PEER_PATHS.update_slice });
+  assert.deepEqual(writes.map((row) => row.to), ['tin', 'elm']);
+  assert.equal(writes[0].body.writeId, writes[1].body.writeId);
+  assert.equal(w.elm.slice(w.quince.id, 's1').state, 'ready');
+  const actor = w.elm.lastActor();
+  assert.equal(actor.relayId, IDS.oak);
+  assert.equal(actor.conversationId, 'c-b');
+  assert.equal(w.oak.ref('c-other').homeRelayId, IDS.elm);
+  assert.equal(w.oak.ref('c-other').unverified, true, 'the write\'s answer did not show its slice');
+  assert.equal(w.sent({ from: 'tin' }).length, 0, 'the old home passed nothing on');
+  assert.equal(w.sent({ from: 'elm' }).length, 0);
+});
+
+test('a project that moved before the call is read and written on its new home', async () => {
+  const w = world();
+  ownQuince(w);
+  w.oak.unlock('c-b', 'tin');
+  moveProject(w, 'quince', 'tin', 'elm');
+  // elm is not opened here: the session's own project there is in reach.
+  const answer = await w.oak.run('update_slice', { relay: 'tin-test', project: 'quince', slice: 's1', state: 'ready' });
+  assert.equal(answer.status, 200, JSON.stringify(answer.body));
+  assert.equal(w.oak.ref('c-b').homeRelayId, IDS.elm);
+  assert.equal(w.elm.slice(w.quince.id, 's1').state, 'ready');
+
+  // A read by key goes to the new home by the project's id.
+  const r = world();
+  ownQuince(r);
+  ownQuince(r, 'c-other');
+  r.oak.setRef('c-other', { ...r.oak.ref('c-other'), unverified: true });
+  r.oak.unlock('c-b', 'tin');
+  moveProject(r, 'quince', 'tin', 'elm');
+  const read = await r.oak.run('read_project', { relay: 'tin-test', project: 'quince' });
+  assert.equal(read.status, 200, JSON.stringify(read.body));
+  assert.deepEqual(r.sent({ to: 'elm', path: PEER_PATHS.read_project }).map((row) => row.body.args.project), [r.quince.id]);
+  assert.equal(r.oak.ref('c-b').homeRelayId, IDS.elm);
+  // The new home's view showed the slice: checked now.
+  assert.deepEqual(r.oak.ref('c-other'), { homeRelayId: IDS.elm, projectId: r.quince.id, sliceId: r.s1.id });
+});
+
+test('a move the new home does not answer for changes no ref; a move to an unpaired relay answers PROJECT_HOME_UNPAIRED', async () => {
+  const w = world();
+  ownQuince(w);
+  w.oak.unlock('c-b', 'tin');
+  w.oak.unlock('c-b', 'elm');
+  moveProject(w, 'quince', 'tin', 'elm', { copy: false });
+  const lost = await w.oak.run('update_slice', { relay: 'tin-test', project: 'quince', slice: 's1', state: 'ready' });
+  assert.equal(lost.body.code, E.notFound);
+  assert.equal(w.oak.ref('c-b').homeRelayId, IDS.tin);
+
+  // A new home that only refuses the call's input has not looked the
+  // project up: no ref follows.
+  const bad = world();
+  ownQuince(bad);
+  moveProject(bad, 'quince', 'tin', 'elm');
+  bad.after.push((record, reply) => {
+    if (record.to === 'elm' && record.method === 'POST') Object.assign(reply, { status: 400, body: { ok: false, code: CODES.invalidInput, error: 'bad input' } });
+  });
+  const invalid = await bad.oak.run('read_project', { relay: 'tin-test', project: bad.quince.id });
+  assert.equal(invalid.body.code, CODES.invalidInput);
+  assert.equal(bad.oak.ref('c-b').homeRelayId, IDS.tin);
+
+  const far = world();
+  ownQuince(far);
+  far.oak.unlock('c-b', 'tin');
+  moveProject(far, 'quince', 'tin', 'elm', { copy: false, toId: 'relay-far-id' });
+  const refused = await far.oak.run('read_project', { relay: 'tin-test', project: far.quince.id });
+  assert.equal(refused.status, 409);
+  assert.equal(refused.body.code, CODES.projectHomeUnpaired);
+  assert.equal(refused.body.details.homeRelayId, 'relay-far-id');
+  assert.equal(far.oak.ref('c-b').homeRelayId, IDS.tin);
+  assert.equal(far.sent({ to: 'elm' }).length, 0);
+});
+
+test('after a move the new home\'s read-only pairing refuses update_slice and update_project: nothing sent there', async () => {
+  for (const [action, args] of [
+    ['update_slice', { relay: 'tin-test', project: 'quince', slice: 's1', state: 'ready' }],
+    ['update_project', { relay: 'tin-test', project: 'quince', goal: 'More fruit' }],
+  ]) {
+    const w = world({ permissions: { 'oak>elm': 'read' }, levels: { oak: { slices: 'always' } } });
+    ownQuince(w);
+    w.oak.unlock('c-b', 'tin');
+    w.oak.unlock('c-b', 'elm');
+    moveProject(w, 'quince', 'tin', 'elm');
+    const answer = await w.oak.run(action, args);
+    assert.equal(answer.status, 403, `${action}: ${JSON.stringify(answer.body)}`);
+    assert.equal(answer.body.code, CODES.forbidden, action);
+    assert.equal(answer.body.relay, 'elm-test', action);
+    assert.equal(w.sent({ to: 'elm' }).length, 0, action);
+    assert.equal(w.oak.ref('c-b').homeRelayId, IDS.tin, action);
+    assert.equal(w.oak.rightCards.length, 0, action);
+  }
+});
+
+test('a move that names another project is not followed: no request to that relay, no ref changed', async () => {
+  for (const [action, args] of [
+    ['read_project', { relay: 'tin-test', project: 'quince' }],
+    ['update_slice', { relay: 'tin-test', project: 'quince', slice: 's1', state: 'ready' }],
+  ]) {
+    const w = world();
+    ownQuince(w);
+    w.after.push((record, reply) => {
+      if (record.to === 'tin' && record.method === 'POST') {
+        Object.assign(reply, { status: 409, body: { ok: false, code: E.moved, error: 'the project moved', details: { projectId: w.plum.id, homeRelayId: IDS.elm } } });
+      }
+    });
+    const answer = await w.oak.run(action, args);
+    assert.equal(answer.status, 409, action);
+    assert.equal(answer.body.code, E.moved, action);
+    assert.equal(w.sent({ to: 'elm' }).length, 0, action);
+    assert.equal(w.oak.ref('c-b').homeRelayId, IDS.tin, action);
+  }
+});
+
+test('a move that names the session\'s own project is not followed for a call that named another one', async () => {
+  const w = world({ levels: { oak: { slices: 'always' } } });
+  ownQuince(w);
+  w.oak.unlock('c-b', 'tin');
+  const before = w.oak.ref('c-b');
+  w.after.push((record, reply) => {
+    if (record.to === 'tin' && record.method === 'POST') {
+      Object.assign(reply, { status: 409, body: { ok: false, code: E.moved, error: 'the project moved', details: { projectId: w.quince.id, homeRelayId: IDS.elm } } });
+    }
+  });
+  const answer = await w.oak.run('update_slice', { relay: 'tin-test', project: w.plum.id, slice: 's1', state: 'ready' });
+  assert.equal(answer.status, 409, JSON.stringify(answer.body));
+  assert.equal(answer.body.code, E.moved);
+  assert.equal(w.sent({ to: 'elm' }).length, 0);
+  assert.deepEqual(w.oak.ref('c-b'), before);
+  assert.equal(w.oak.rightCards.length, 0);
+});
+
+test('a move to a relay that is locked here and holds no project of this session is not followed', async () => {
+  const w = world();
+  w.oak.unlock('c-b', 'tin');
+  ownQuince(w, 'c-other');
+  moveProject(w, 'quince', 'tin', 'elm');
+  const answer = await w.oak.run('read_project', { relay: 'tin-test', project: 'quince' });
+  assert.equal(answer.body.code, E.moved);
+  assert.equal(w.sent({ to: 'elm' }).length, 0);
+  assert.equal(w.oak.ref('c-other').homeRelayId, IDS.tin);
+});
+
+test('a move of the project the call named by id stops at the new relay\'s lock: nothing sent there, no ref changed', async () => {
+  // Only the session's own project there carries the reach over; c-b's is
+  // plum, the call names quince.
+  const w = world();
+  w.oak.setRef('c-b', { homeRelayId: IDS.tin, projectId: w.plum.id });
+  w.oak.unlock('c-b', 'tin');
+  ownQuince(w, 'c-other');
+  moveProject(w, 'quince', 'tin', 'elm');
+  const locked = await w.oak.run('read_project', { relay: 'tin-test', project: w.quince.id });
+  assert.equal(locked.status, 403, JSON.stringify(locked.body));
+  assert.equal(locked.body.code, CODES.locked);
+  assert.equal(w.sent({ to: 'elm' }).length, 0);
+  assert.equal(w.oak.ref('c-other').homeRelayId, IDS.tin);
+
+  // The same call once that relay is open here goes on to it.
+  w.oak.unlock('c-b', 'elm');
+  const open = await w.oak.run('read_project', { relay: 'tin-test', project: w.quince.id });
+  assert.equal(open.status, 200, JSON.stringify(open.body));
+  assert.equal(open.body.relay, 'elm-test');
+  assert.equal(w.oak.ref('c-other').homeRelayId, IDS.elm);
+});
+
+test('PROJECT_INVALID from the new relay after a move changes no ref', async () => {
+  for (const action of ['read_project', 'update_slice']) {
+    const w = world();
+    ownQuince(w);
+    w.oak.setRef('c-other', { homeRelayId: IDS.tin, projectId: w.quince.id, sliceId: w.s1.id, unverified: true });
+    moveProject(w, 'quince', 'tin', 'elm');
+    w.after.push((record, reply) => {
+      if (record.to === 'elm' && record.method === 'POST') Object.assign(reply, { status: 400, body: { ok: false, code: E.invalid, error: 'bad field' } });
+    });
+    const args = action === 'read_project' ? { relay: 'tin-test', project: w.quince.id } : { relay: 'tin-test', project: w.quince.id, slice: 's1', state: 'ready' };
+    const answer = await w.oak.run(action, args);
+    assert.equal(answer.body.code, E.invalid, `${action} ${JSON.stringify(answer.body)}`);
+    assert.ok(w.sent({ to: 'elm', method: 'POST' }).length > 0, action);
+    assert.equal(w.oak.ref('c-b').homeRelayId, IDS.tin, action);
+    assert.deepEqual(w.oak.ref('c-other'), { homeRelayId: IDS.tin, projectId: w.quince.id, sliceId: w.s1.id, unverified: true }, action);
+  }
+});
+
+test('list_projects "all": the list request gets only what is left of one 5 s deadline after the identity', async () => {
+  const realNow = Date.now;
+  try {
+    for (const [spent, asked] of [[4000, true], [6000, false]]) {
+      const w = world();
+      w.oak.unlock('c-all', 'elm');
+      let shift = 0;
+      Date.now = () => realNow() + shift;
+      w.before.push((record) => {
+        if (record.to === 'elm' && record.method === 'GET') shift = spent;
+      });
+      const answer = await w.oak.run('list_projects', { relay: 'all' }, { conversationId: 'c-all' });
+      Date.now = realNow;
+      const elm = answer.body.relays.find((row) => row.relay === 'elm-test');
+      const identity = w.sent({ to: 'elm', method: 'GET' });
+      const lists = w.sent({ to: 'elm', method: 'POST' });
+      assert.equal(identity.length, 1, `${spent}`);
+      assert.equal(identity[0].timeoutMs, 5000, `${spent}`);
+      if (asked) {
+        assert.equal(lists.length, 1);
+        assert.ok(lists[0].timeoutMs > 0 && lists[0].timeoutMs <= 1000, `the time left: ${lists[0].timeoutMs}`);
+        assert.deepEqual(elm.projects.map((row) => row.key), ['larch']);
+      } else {
+        assert.equal(lists.length, 0, 'no time left: not asked');
+        assert.equal(elm.unavailable, 'unavailable');
+      }
+    }
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+// ─── list_projects "all", an older relay ─────────────────────────────────────
+
+test('list_projects "all": this relay, the open ones and the own project; a locked relay is neither asked nor named', async () => {
+  const w = world();
+  w.oak.unlock('c-all', 'elm');
+  w.oak.unlock('c-all', 'pine');
+  const answer = await w.oak.run('list_projects', { relay: 'all' }, { conversationId: 'c-all' });
+  assert.equal(answer.status, 200);
+  assert.deepEqual(answer.body.relays.map((row) => row.relay), ['oak-test', 'elm-test', 'pine-test']);
+  assert.equal(answer.body.relays[0].self, true);
+  assert.deepEqual(answer.body.relays[1].projects.map((row) => row.key), ['larch']);
+  assert.equal(answer.body.relays[2].unavailable, 'unavailable (OAR too old)');
+  assert.equal(w.sent({ to: 'tin' }).length, 0);
+  assert.ok(!JSON.stringify(answer.body).includes('tin-test'));
+  assert.ok(!JSON.stringify(answer.body).includes(IDS.tin));
+
+  ownQuince(w, 'c-all');
+  const own = await w.oak.run('list_projects', { relay: 'all' }, { conversationId: 'c-all' });
+  const tin = own.body.relays.find((row) => row.relay === 'tin-test');
+  assert.deepEqual(tin.projects.map((row) => row.key), ['quince']);
+  assert.equal('totals' in tin, false);
+  w.offline.add('elm');
+  const later = await w.oak.run('list_projects', { relay: 'all' }, { conversationId: 'c-all' });
+  const elm = later.body.relays.find((row) => row.relay === 'elm-test');
+  assert.equal(elm.unavailable, 'unavailable');
+  assert.deepEqual(elm.projects.map((row) => row.key), ['larch'], 'the last list it answered');
+});
+
+test('the kept list of a relay that does not answer shows a conversation only what a live answer would', async () => {
+  const w = world();
+  w.elm.parts.service().createProject(owner, { key: 'birch', name: 'Birch Copse' });
+  const larch = w.elm.project('larch');
+  w.oak.entry('elm').lastSeenAt = '2020-01-01T00:00:00.000Z';
+  w.oak.unlock('c-all', 'elm');
+  const live = await w.oak.run('list_projects', { relay: 'all' }, { conversationId: 'c-all' });
+  assert.deepEqual(live.body.relays.find((row) => row.relay === 'elm-test').projects.map((row) => row.key).sort(), ['birch', 'larch']);
+  w.offline.add('elm');
+  w.oak.setRef('c-b', { homeRelayId: IDS.elm, projectId: larch.id });
+  const own = await w.oak.run('list_projects', { relay: 'all' }, { conversationId: 'c-b' });
+  const kept = own.body.relays.find((row) => row.relay === 'elm-test');
+  assert.equal(kept.unavailable, 'unavailable');
+  assert.deepEqual(kept.projects.map((row) => row.key), ['larch'], 'the own project only');
+  assert.notEqual(kept.lastSeen, '2020-01-01T00:00:00.000Z');
+  assert.ok(Date.parse(kept.lastSeen) > Date.parse('2025-01-01T00:00:00.000Z'), 'when the kept list was read');
+  const none = await w.oak.run('list_projects', { relay: 'all' }, { conversationId: 'c-none' });
+  assert.ok(!JSON.stringify(none.body).includes('elm-test'), 'a locked relay is not named');
+  const open = await w.oak.run('list_projects', { relay: 'all' }, { conversationId: 'c-all' });
+  assert.deepEqual(open.body.relays.find((row) => row.relay === 'elm-test').projects.map((row) => row.key).sort(), ['birch', 'larch']);
+});
+
+test('a ref stored unchecked is checked by an answer of its home that covers its slice', async () => {
+  // [action, args, the ref's slice ('s1', 's2', none or one not in the project), checked]
+  const GONE = 'slc_gone_from_quince';
+  const cases = [
+    ['read_project', { project: 'quince' }, 's1', true],
+    ['next_slice', { project: 'quince' }, 's2', true],
+    ['next_slice', { project: 'quince' }, null, true],
+    ['list_projects', { relay: 'tin-test' }, null, true],
+    ['list_projects', { relay: 'all' }, null, true],
+    ['next_slice', { project: 'quince' }, 's1', false],
+    ['list_projects', { relay: 'tin-test' }, 's1', false],
+    ['list_projects', { relay: 'all' }, 's1', false],
+    ['read_project', { project: 'quince' }, GONE, false],
+    ['next_slice', { project: 'quince' }, GONE, false],
+    ['list_projects', { relay: 'tin-test' }, GONE, false],
+    ['list_projects', { relay: 'all' }, GONE, false],
+  ];
+  for (const [action, args, slice, checked] of cases) {
+    const w = world();
+    const sliceId = slice === GONE ? GONE : slice ? w[slice].id : null;
+    w.oak.setRef('c-b', { homeRelayId: IDS.tin, projectId: w.quince.id, sliceId, unverified: true });
+    const label = `${action} ${args.relay || ''} ${slice || 'no slice'}`;
+    const answer = await w.oak.run(action, args);
+    assert.equal(answer.status, 200, `${label} ${JSON.stringify(answer.body)}`);
+    const after = w.oak.ref('c-b');
+    assert.deepEqual([after.homeRelayId, after.projectId, after.sliceId ?? null], [IDS.tin, w.quince.id, sliceId], label);
+    assert.equal(after.unverified === true, !checked, label);
+  }
+});
+
+test('after a move, the refs follow checked when next_slice on the new home names their slice', async () => {
+  const w = world();
+  for (const id of ['c-b', 'c-other']) w.oak.setRef(id, { homeRelayId: IDS.tin, projectId: w.quince.id, sliceId: w.s2.id, unverified: true });
+  moveProject(w, 'quince', 'tin', 'elm');
+  const answer = await w.oak.run('next_slice', { project: 'quince' });
+  assert.equal(answer.status, 200, JSON.stringify(answer.body));
+  assert.equal(answer.body.slice.id, w.s2.id);
+  for (const id of ['c-b', 'c-other']) {
+    assert.deepEqual(w.oak.ref(id), { homeRelayId: IDS.elm, projectId: w.quince.id, sliceId: w.s2.id }, id);
+  }
+});
+
+test('a write checks a ref stored unchecked through the slices its pre-read showed', async () => {
+  const w = world();
+  w.oak.setRef('c-b', { homeRelayId: IDS.tin, projectId: w.quince.id, sliceId: w.s1.id, unverified: true });
+  const answer = await w.oak.run('update_slice', { project: 'quince', slice: 's2', state: 'in_progress' });
+  assert.equal(answer.status, 200, JSON.stringify(answer.body));
+  assert.equal(w.sent({ to: 'tin', path: PEER_PATHS.read_project }).length, 2, 'the key\'s read and the pre-read; no read_project of the agent');
+  assert.deepEqual(w.oak.ref('c-b'), { homeRelayId: IDS.tin, projectId: w.quince.id, sliceId: w.s1.id });
+});
+
+test('the home\'s handler records the key\'s relay, whatever relay the body\'s origin names', async () => {
+  const w = world();
+  const peer = createProjectPeer({ parts: w.tin.parts, registry: w.tin.registry, selfName: async () => 'tin-test', logger: quiet });
+  const answer = await peer.handle({
+    action: 'update_slice',
+    req: tagPrincipal({ headers: {}, body: peerWrite(w, { writeId: 'w-direct', origin: { relayId: IDS.elm, relayName: 'elm-test', conversationId: 'c-b' } }) }, peerPrincipal(w.tin.entry('oak'))),
+    inbound: { inboundEnabled: () => true },
+  });
+  assert.equal(answer.status, 200, JSON.stringify(answer.body));
+  const actor = w.tin.lastActor();
+  assert.equal(actor.relayId, IDS.oak);
+  assert.equal(actor.relayName, 'oak-test');
+  assert.deepEqual(w.tin.db.prepare('SELECT write_id FROM project_write_results').all().map((row) => row.write_id), [`${IDS.oak}:w-direct.1`]);
+});
+
+test('a relay without the tracker: REMOTE_RELAY_UNSUPPORTED naming the capability, nothing else sent', async () => {
+  const w = world();
+  w.oak.unlock('c-b', 'pine');
+  for (const [action, args] of [
+    ['read_project', { relay: 'pine-test', project: 'quince' }],
+    ['update_slice', { relay: 'pine-test', project: 'quince', slice: 's1', state: 'ready' }],
+  ]) {
+    const answer = await w.oak.run(action, args);
+    assert.equal(answer.status, 409, action);
+    assert.equal(answer.body.code, CODES.unsupported);
+    assert.equal(answer.body.capability, PROJECTS_CAPABILITY);
+  }
+  assert.deepEqual([...new Set(w.sent({ to: 'pine' }).map((row) => row.path))], ['/api/relay/identity']);
+});

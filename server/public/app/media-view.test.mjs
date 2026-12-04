@@ -11,6 +11,7 @@ const indexHtml = await read('../index.html');
 const bootstrapSource = await read('./bootstrap.js');
 const journalSource = await read('./journal-view.js');
 const historySource = await read('./session-history-ui.js');
+const mainViewsSource = await read('./main-views.js');
 const dom = new JSDOM(indexHtml, { url: 'http://localhost/' });
 globalThis.window = dom.window;
 globalThis.document = dom.window.document;
@@ -53,7 +54,8 @@ test('opening a session leaves the view; leaving twice is harmless', async () =>
   assert.equal(leaveMediaView(), true);
   assert.equal(leaveMediaView(), false);
   assert.equal(document.getElementById('input-area').hasAttribute('hidden'), false);
-  assert.match(journalSource, /export async function openConversation\(id, options = \{\}\) \{[\s\S]{0,200}const didLeaveMediaView = leaveMediaView\(\);/);
+  assert.match(journalSource, /export async function openConversation\(id, options = \{\}\) \{[\s\S]{0,200}const didLeaveStatusView = leaveViewsForTranscript\(\);/);
+  assert.match(mainViewsSource, /export function leaveViewsForTranscript\(\) \{\s*const didLeaveMediaView = leaveMediaView\(\);/);
 });
 
 test('🖼️ Media is a menu entry next to Settings, shown with or without a session, never in a shared view', () => {
@@ -71,7 +73,7 @@ test('🖼️ Media is a menu entry next to Settings, shown with or without a se
 test('wiring: the menu entry, back, and the Inbox and Status leave each other', () => {
   assert.match(bootstrapSource, /bindMenuAction\(document\.getElementById\('chat-menu-media'\), \(event\) => \{[\s\S]*?closeChatActionsMenu\(\);\s*void window\.toggleMediaView\(\);/);
   assert.match(bootstrapSource, /closeMediaView: \(\{ returnTo = '' \} = \{\}\) => \{ if \(isMediaViewActive\(\)\) void toggleMediaView\(\{ returnTo \}\); \},/);
-  assert.match(bootstrapSource, /window\.toggleInboxView = \(\) => \{\s*leaveMediaView\(\);/);
-  assert.match(bootstrapSource, /window\.toggleStatusView = \(\) => \{\s*leaveInboxView\(\);\s*leaveMediaView\(\);/);
+  assert.match(bootstrapSource, /window\.toggleInboxView = \(\) => \{\s*leaveViews\('media', 'projects'\);/);
+  assert.match(bootstrapSource, /window\.toggleStatusView = \(\) => \{\s*leaveViews\('inbox', 'media', 'projects'\);/);
   assert.match(historySource, /name: 'media', find: \(\) => document\.body, isOpen: \(el\) => !!el\?\.classList\?\.contains\('media-view-active'\), close: backToSession\(closers\.closeMediaView\)/);
 });

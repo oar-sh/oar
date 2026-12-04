@@ -375,6 +375,28 @@ test('an agent\'s prompt that opens a new conversation is not titled after its h
   assert.equal(fx.messageRow(body.messageId).text, text);
 });
 
+test('a conversation an agent\'s prompt opens keeps who started it, with the lineage its key bound', async () => {
+  const fx = boot();
+  const lineage = [{ relayId: ORIGIN.relayId, conversationId: ORIGIN.conversationId }];
+  const { status, body } = await fx.post('/api/message', {
+    text: withRemotePromptHeader('Start the docs pass', ORIGIN),
+    model: 'gpt-5.4-mini',
+    relayMode: 'agent',
+    origin: { ...ORIGIN, lineage },
+  }, { headers: agentHeaders, principal: AS_WIN });
+  assert.equal(status, 200, JSON.stringify(body));
+  assert.notEqual(body.conversationId, CONV);
+  const started = fx.repository.getConversationOrigin(body.conversationId);
+  assert.equal(started.conversationId, ORIGIN.conversationId);
+  assert.equal(started.verified, true);
+  assert.deepEqual(started.lineage, lineage);
+  // A prompt into a conversation that exists leaves its origin alone.
+  const before = fx.repository.getConversationOrigin(CONV);
+  const into = await fx.send('look again', { origin: { ...ORIGIN, lineage } }, { headers: agentHeaders });
+  assert.equal(into.status, 200, JSON.stringify(into.body));
+  assert.deepEqual(fx.repository.getConversationOrigin(CONV), before);
+});
+
 test('without the remote relay deps every step is a no-op: no origin, no unlock, no hint, draft wiped', async () => {
   const fx = boot({ withRemoteRelays: false });
   // Without the feature there is no peer key either: the owner token.

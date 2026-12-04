@@ -20,7 +20,7 @@ start marker a helper asserts. "other" is an assertion on the text that is neith
 a count, a value read out of it). Sections are the runtime's own `// ─── … ───` markers, each
 running to the next one, so they are coarse ("Web Push" also holds the worker launch code).
 
-Readers: 33 files, 535 assertions: 409 presence, 34 absence (6 without an anchor), 92 other.
+Readers: 34 files, 539 assertions: 410 presence, 34 absence (6 without an anchor), 95 other.
 
 ## Absence assertions without a positive anchor
 
@@ -51,7 +51,7 @@ Readers: 33 files, 535 assertions: 409 presence, 34 absence (6 without an anchor
 | Express + Socket.io Setup | 8 | 31 | 1 | 2 |
 | Dead-worker detection | 12 | 114 | 3 | 6 |
 | CLI Status Tracking | 4 | 5 | 0 | 0 |
-| Remote Relays | 18 | 42 | 1 | 5 |
+| Remote Relays | 19 | 43 | 1 | 5 |
 | Auth Middleware | 2 | 4 | 0 | 0 |
 | Helpers | 5 | 10 | 0 | 0 |
 | CLI Routes | 2 | 2 | 0 | 4 |
@@ -60,7 +60,7 @@ Readers: 33 files, 535 assertions: 409 presence, 34 absence (6 without an anchor
 | Cloudflare Tunnel | 1 | 1 | 0 | 0 |
 | Preview Lane | 5 | 7 | 0 | 1 |
 | Start | 3 | 5 | 0 | 2 |
-| (whole file) | 17 | 7 | 21 | 23 |
+| (whole file) | 18 | 7 | 21 | 26 |
 
 ## Every assertion, by file
 
@@ -551,6 +551,15 @@ Readers: 33 files, 535 assertions: 409 presence, 34 absence (6 without an anchor
 | 36 | presence | block (slice) | `catch \(error\) \{ console\.warn\('\$\{runtimeLogPrefix\(\)\}parked q…` | Remote Relays |  |
 | 41 | presence | from (slice) |  | Prepared Statements |  |
 | 43 | presence | block (slice) | `\.\.\.createMessageRepository\(db\),` | Prepared Statements |  |
+
+### server/server-runtime-project-parts.test.mjs
+
+| Line | Kind | Reads | Pattern | Section | Anchor |
+| ---: | --- | --- | --- | --- | --- |
+| 26 | other | calls (slice) |  | (whole file) |  |
+| 27 | presence | source (file) | `const projectParts = createProjectParts\(\{[^\n]*\bemit: \(\.\.\.a\) …` | Remote Relays |  |
+| 33 | other | block (slice) |  | (whole file) |  |
+| 35 | other | source (file) |  | (whole file) |  |
 
 ### server/server-runtime-provider-model-state.test.mjs
 

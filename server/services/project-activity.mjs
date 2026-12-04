@@ -1,0 +1,241 @@
+'use strict';
+
+// What runs now under a project, and what waits on its owner, on the paired
+// relays: the parts of a project page that live on other relays.
+//
+// - The peer side: `project_activity { projectId, homeRelayId }`, asked by
+//   the project's home with its pairing key (project-peer.mjs gates it like
+//   the tracker's own calls: a current pairing's key, then the inbound
+//   switch). It answers this relay's sessions that carry the project and
+//   their open cards, filed under it, for the asking relay's project only:
+//   ids, kinds, states, times and a session's title cleaned and clipped;
+//   never a card's question, prompt or note.
+// - The home side: each paired relay asked the Inbox's way (5 s, four at a
+//   time), with the last answer kept, so a relay that sleeps shows what it
+//   said last and when. The answers pass only the listed fields.
+
+import { REMOTE_RELAY_ERROR_CODES, REMOTE_RELAY_PROJECT_PEER_PATHS, remoteRelayOneWayAdvice } from '../../shared/remote-relay-contract.mjs';
+import { PROJECT_ERRORS, ProjectError } from './project-service.mjs';
+import { cleanHintValue } from './project-session-hint.mjs';
+import { TOO_OLD } from './project-remote.mjs';
+import { isMissingRemoteRoute } from './remote-relay-replies.mjs';
+
+export const PROJECT_ACTIVITY_ACTION = 'project_activity';
+// Sessions and cards one relay answers at most.
+export const PROJECT_ACTIVITY_ROWS_MAX = 200;
+export const PROJECT_ACTIVITY_TITLE_MAX = 80;
+export const PROJECT_ACTIVITY_TIMEOUT_MS = 5_000;
+export const PROJECT_ACTIVITY_CONCURRENCY = 4;
+// A project's paired relays are asked at most this often.
+export const PROJECT_ACTIVITY_ASK_EVERY_MS = 30_000;
+// Answers kept (a project on one relay each), the oldest dropped first.
+export const PROJECT_ACTIVITY_KEPT_MAX = 200;
+
+const ID_MAX = 200;
+const TIME_MAX = 40;
+const ERROR_MAX = 200;
+const PROJECT_ID_RE = /^prj_[A-Za-z0-9_-]{1,190}$/;
+const CARD_KINDS = new Set(['ask', 'question', 'board']);
+// The registry states that mean "do not even try" (the Inbox's).
+const UNREACHABLE_STATES = new Set(['offline', 'unauthorized']);
+
+function text(value) {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function clip(value, max) {
+  const out = text(value);
+  return out.length > max ? out.slice(0, max) : out;
+}
+
+function isPlainObject(value) {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+function time(value) {
+  const out = clip(value, TIME_MAX);
+  return out && !Number.isNaN(Date.parse(out)) ? out : null;
+}
+
+function cleanSession(row) {
+  const id = clip(row?.id, ID_MAX);
+  if (!id) return null;
+  return {
+    id,
+    title: cleanHintValue(row?.title, PROJECT_ACTIVITY_TITLE_MAX) || null,
+    sliceId: clip(row?.sliceId, ID_MAX) || null,
+    working: row?.working === true,
+    lastActivityAt: time(row?.lastActivityAt),
+  };
+}
+
+function cleanCard(row) {
+  const id = clip(row?.id, ID_MAX);
+  if (!id || !CARD_KINDS.has(row?.kind)) return null;
+  return {
+    kind: row.kind,
+    id,
+    conversationId: clip(row?.conversationId, ID_MAX) || null,
+    sliceId: clip(row?.sliceId, ID_MAX) || null,
+    status: 'pending',
+    filedAt: time(row?.filedAt),
+  };
+}
+
+function cleanRows(rows, clean, keep = () => true) {
+  const out = [];
+  for (const row of Array.isArray(rows) ? rows : []) {
+    if (out.length >= PROJECT_ACTIVITY_ROWS_MAX) break;
+    if (!keep(row)) continue;
+    const made = clean(row);
+    if (made) out.push(made);
+  }
+  return out;
+}
+
+/**
+ * One relay's activity under a project, only the listed fields: the
+ * sessions (not archived) and the open cards. What a relay answers, and
+ * all the home keeps of an answer.
+ */
+export function cleanActivity(value) {
+  const body = isPlainObject(value) ? value : {};
+  return {
+    sessions: cleanRows(body.sessions, cleanSession, (row) => row?.archived !== true),
+    cards: cleanRows(body.cards, cleanCard, (row) => row?.status === 'pending'),
+  };
+}
+
+/**
+ * The peer side: `handlers` for createProjectPeer. `parts` from
+ * createProjectParts (its filings read this relay's sessions and cards).
+ */
+export function createProjectActivityHandlers({ parts }) {
+  return {
+    async [PROJECT_ACTIVITY_ACTION]({ relayId, body }) {
+      const args = isPlainObject(body?.args) ? body.args : {};
+      const projectId = text(args.projectId);
+      if (!PROJECT_ID_RE.test(projectId)) throw new ProjectError(PROJECT_ERRORS.invalid, 'project_activity names the project id', { field: 'projectId' });
+      // A relay asks about its own projects only.
+      if (text(args.homeRelayId) !== text(relayId)) {
+        throw new ProjectError(PROJECT_ERRORS.ownerOnly, 'a relay asks only about the projects it keeps', { field: 'homeRelayId' });
+      }
+      const filed = parts.filings().ofProject({ homeRelayId: relayId, projectId, withActivity: true });
+      return { projectId, ...cleanActivity(filed) };
+    },
+  };
+}
+
+/**
+ * The home side. `registry` lists the paired relays, `client` asks them;
+ * `selfRelayId()` this relay's id.
+ */
+export function createProjectActivityGather({
+  registry,
+  client,
+  selfRelayId,
+  now = () => Date.now(),
+  timeoutMs = PROJECT_ACTIVITY_TIMEOUT_MS,
+  concurrency = PROJECT_ACTIVITY_CONCURRENCY,
+  askEveryMs = PROJECT_ACTIVITY_ASK_EVERY_MS,
+} = {}) {
+  // `${projectId} ${relayId}` → { at, sessions, cards }: the last answer.
+  const kept = new Map();
+  // projectId → when its paired relays were last asked.
+  const asked = new Map();
+  // projectId → the asking under way: a second page of the project (another
+  // tab) waits for its answers rather than showing none.
+  const running = new Map();
+
+  function remember(map, key, value) {
+    map.delete(key);
+    map.set(key, value);
+    while (map.size > PROJECT_ACTIVITY_KEPT_MAX) map.delete(map.keys().next().value);
+  }
+
+  function entryOf(relay) {
+    return { id: text(relay?.id), relayId: text(relay?.relayId) || null, name: text(relay?.name) || text(relay?.id), url: text(relay?.url) || null, self: false };
+  }
+
+  function fromKept(projectId, relay, extra = {}) {
+    const last = kept.get(`${projectId} ${text(relay?.relayId) || text(relay?.id)}`);
+    return {
+      ...entryOf(relay),
+      reachable: true,
+      seenAt: last ? new Date(last.at).toISOString() : null,
+      sessions: last ? last.sessions : [],
+      cards: last ? last.cards : [],
+      ...extra,
+    };
+  }
+
+  async function ask(projectId, relay) {
+    const state = text(relay?.lastStatus).toLowerCase();
+    if (UNREACHABLE_STATES.has(state)) {
+      return fromKept(projectId, relay, { reachable: false, error: clip(relay?.lastError, ERROR_MAX) || state });
+    }
+    // Added one way: that relay answers only a relay it lists.
+    if (relay?.peerTokenState === 'unlisted') {
+      return fromKept(projectId, relay, { note: `Added one way: to see its sessions here, ${remoteRelayOneWayAdvice(entryOf(relay).name)}.` });
+    }
+    try {
+      const body = await client.request(relay, 'POST', REMOTE_RELAY_PROJECT_PEER_PATHS[PROJECT_ACTIVITY_ACTION], {
+        body: { args: { projectId, homeRelayId: selfRelayId() } },
+        timeoutMs,
+      });
+      const answer = { at: now(), ...cleanActivity(body) };
+      remember(kept, `${projectId} ${text(relay?.relayId) || text(relay?.id)}`, answer);
+      return fromKept(projectId, relay);
+    } catch (error) {
+      if (isMissingRemoteRoute(error)) return fromKept(projectId, relay, { error: TOO_OLD });
+      const code = text(error?.code) || text(error?.remoteBody?.code);
+      const message = code === REMOTE_RELAY_ERROR_CODES.inboundDisabled
+        ? 'it takes no calls from other relays now'
+        : clip(error?.message || String(error), ERROR_MAX);
+      return fromKept(projectId, relay, { reachable: false, error: message });
+    }
+  }
+
+  async function pool(items, run) {
+    const out = new Array(items.length);
+    let next = 0;
+    const worker = async () => {
+      while (next < items.length) {
+        const index = next;
+        next += 1;
+        out[index] = await run(items[index]);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, worker));
+    return out;
+  }
+
+  /**
+   * Each paired relay's part of a project's page. `ask`: the page opened or
+   * was refreshed by hand: the relays are asked, unless they were less than
+   * `askEveryMs` ago; otherwise (a live refresh) none is asked and the kept
+   * answers are given.
+   */
+  async function gather(projectId, { ask: wantAsk = false } = {}) {
+    const pending = running.get(projectId);
+    if (pending) return pending;
+    let relays = [];
+    try {
+      relays = client && registry?.list ? ((await registry.list()) || []) : [];
+    } catch {
+      relays = [];
+    }
+    // A gather started in the same tick may have begun asking meanwhile.
+    const started = running.get(projectId);
+    if (started) return started;
+    const last = asked.get(projectId);
+    const due = wantAsk && (last == null || now() - last >= askEveryMs);
+    if (!due) return relays.map((relay) => fromKept(projectId, relay));
+    remember(asked, projectId, now());
+    const run = pool(relays, (relay) => ask(projectId, relay)).finally(() => running.delete(projectId));
+    running.set(projectId, run);
+    return run;
+  }
+
+  return { gather, keptSize: () => kept.size };
+}

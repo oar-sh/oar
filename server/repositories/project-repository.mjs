@@ -1,0 +1,290 @@
+'use strict';
+
+// Projects on their home relay (migration 0044): plain statements, no rules.
+// The rules (who may write what, the slice states, versions, history) are in
+// services/project-service.mjs, which runs every write through one
+// transaction of its own and calls only these.
+//
+// History is append-only: this file has an INSERT for it and one DELETE,
+// the one that removes a whole project. `PROJECT_SQL` is the full statement
+// list (a test reads it); the row updates below build their SET clause from
+// `UPDATABLE_COLUMNS`, which has no history table.
+
+const DAY_MS = 24 * 60 * 60_000;
+export const WRITE_RESULT_KEEP_MS = 30 * DAY_MS;
+
+export const PROJECT_SQL = Object.freeze({
+  projectById: `SELECT * FROM projects WHERE id = ?`,
+  projectByKey: `SELECT * FROM projects WHERE key = ? COLLATE NOCASE`,
+  listProjects: `SELECT * FROM projects ORDER BY created_at, id`,
+  insertProject: `
+    INSERT INTO projects (id, key, name, goal, state, paused_until, pause_note, rules_md, repo_json,
+      stale_days, created_by_json, created_at, updated_at, archived_at, moving_at, version)
+    VALUES (@id, @key, @name, @goal, @state, @paused_until, @pause_note, @rules_md, @repo_json,
+      @stale_days, @created_by_json, @created_at, @updated_at, NULL, NULL, 1)`,
+
+  tombstoneById: `SELECT * FROM project_tombstones WHERE id = ?`,
+  tombstoneByKey: `SELECT * FROM project_tombstones WHERE key = ? COLLATE NOCASE ORDER BY deleted_at DESC LIMIT 1`,
+  insertTombstone: `INSERT OR REPLACE INTO project_tombstones (id, key, deleted_at) VALUES (?, ?, ?)`,
+  redirectById: `SELECT * FROM project_redirects WHERE id = ?`,
+  redirectByKey: `SELECT * FROM project_redirects WHERE key = ? COLLATE NOCASE ORDER BY moved_at DESC LIMIT 1`,
+
+  milestonesOf: `SELECT * FROM project_milestones WHERE project_id = ? ORDER BY position, created_at, id`,
+  milestoneById: `SELECT * FROM project_milestones WHERE id = ? AND project_id = ?`,
+  milestoneByKey: `SELECT * FROM project_milestones WHERE project_id = ? AND key = ? COLLATE NOCASE`,
+  insertMilestone: `
+    INSERT INTO project_milestones (id, project_id, position, key, title, goal, state, closed_by_json,
+      closed_at, version, created_at, updated_at)
+    VALUES (@id, @project_id, @position, @key, @title, @goal, 'open', NULL, NULL, 1, @created_at, @updated_at)`,
+  setMilestonePosition: `UPDATE project_milestones SET position = ? WHERE id = ?`,
+
+  slicesOfProject: `
+    SELECT s.* FROM project_slices s JOIN project_milestones m ON m.id = s.milestone_id
+    WHERE s.project_id = ? ORDER BY m.position, s.position, s.created_at, s.id`,
+  slicesOfMilestone: `SELECT * FROM project_slices WHERE milestone_id = ? ORDER BY position, created_at, id`,
+  sliceById: `SELECT * FROM project_slices WHERE id = ? AND project_id = ?`,
+  sliceByKey: `SELECT * FROM project_slices WHERE project_id = ? AND key = ? COLLATE NOCASE`,
+  insertSlice: `
+    INSERT INTO project_slices (id, project_id, milestone_id, position, key, title, state, owner_verifies,
+      depends_on_json, notes_md, spec_ref, implemented_json, verified_json, commit_check, commit_checked_at,
+      claimed_json, implementers_json, version, created_at, updated_at)
+    VALUES (@id, @project_id, @milestone_id, @position, @key, @title, @state, @owner_verifies,
+      @depends_on_json, @notes_md, @spec_ref, NULL, NULL, 'none', NULL, NULL, '[]', 1, @created_at, @updated_at)`,
+  setSlicePosition: `UPDATE project_slices SET position = ? WHERE id = ?`,
+
+  linksOf: `SELECT * FROM project_links WHERE project_id = ? ORDER BY id`,
+  linkById: `SELECT * FROM project_links WHERE id = ? AND project_id = ?`,
+  insertLink: `
+    INSERT INTO project_links (project_id, slice_id, kind, relay_id, ref, title, added_by_json, added_at)
+    VALUES (@project_id, @slice_id, @kind, @relay_id, @ref, @title, @added_by_json, @added_at)`,
+  deleteLink: `DELETE FROM project_links WHERE id = ? AND project_id = ?`,
+
+  groupsOf: `SELECT * FROM project_groups WHERE project_id = ? ORDER BY added_at, relay_id, group_id`,
+  insertGroup: `
+    INSERT OR IGNORE INTO project_groups (project_id, relay_id, group_id, added_by_json, added_at)
+    VALUES (?, ?, ?, ?, ?)`,
+  deleteGroup: `DELETE FROM project_groups WHERE project_id = ? AND relay_id = ? AND group_id = ?`,
+
+  insertHistory: `
+    INSERT INTO project_history (project_id, at, actor_json, action, milestone_id, slice_id, before_json,
+      after_json, write_id, queued_at)
+    VALUES (@project_id, @at, @actor_json, @action, @milestone_id, @slice_id, @before_json, @after_json,
+      @write_id, @queued_at)`,
+  historyLatest: `SELECT * FROM project_history WHERE project_id = ? ORDER BY seq DESC LIMIT ?`,
+  historyBefore: `SELECT * FROM project_history WHERE project_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?`,
+  historyAfter: `SELECT * FROM project_history WHERE project_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?`,
+  lastHistoryOfProject: `SELECT * FROM project_history WHERE project_id = ? ORDER BY seq DESC LIMIT 1`,
+  lastHistoryOfMilestone: `SELECT * FROM project_history WHERE project_id = ? AND milestone_id = ? ORDER BY seq DESC LIMIT 1`,
+  lastHistoryOfSlice: `SELECT * FROM project_history WHERE project_id = ? AND slice_id = ? ORDER BY seq DESC LIMIT 1`,
+
+  writeResult: `SELECT * FROM project_write_results WHERE project_id = ? AND write_id = ?`,
+  writeResultsByWriteId: `SELECT * FROM project_write_results WHERE write_id = ? ORDER BY at, project_id`,
+  insertWriteResult: `
+    INSERT OR IGNORE INTO project_write_results (project_id, write_id, outcome_json, at) VALUES (?, ?, ?, ?)`,
+  pruneWriteResults: `DELETE FROM project_write_results WHERE at < ?`,
+
+  pendingVerificationsOfProject: `
+    SELECT * FROM project_verifications WHERE project_id = ? AND state = 'pending' ORDER BY created_at, id`,
+  pendingVerificationsForInbox: `
+    SELECT v.*, p.key AS project_key, p.name AS project_name, s.key AS slice_key, s.title AS slice_title,
+      s.version AS slice_current_version
+    FROM project_verifications v
+    JOIN projects p ON p.id = v.project_id
+    JOIN project_slices s ON s.id = v.slice_id
+    WHERE v.state = 'pending' AND p.archived_at IS NULL
+    ORDER BY v.created_at DESC, v.id LIMIT ?`,
+  withdrawVerifications: `
+    UPDATE project_verifications SET state = 'withdrawn', decided_at = ?
+    WHERE project_id = ? AND slice_id = ? AND state = 'pending'`,
+  withdrawProjectVerifications: `
+    UPDATE project_verifications SET state = 'withdrawn', decided_at = ?
+    WHERE project_id = ? AND state = 'pending'`,
+  verificationById: `SELECT * FROM project_verifications WHERE id = ? AND project_id = ?`,
+  verificationExists: `SELECT 1 AS found FROM project_verifications WHERE id = ?`,
+  insertVerification: `
+    INSERT INTO project_verifications (id, project_id, slice_id, slice_version, evidence_json, requested_by_json,
+      state, created_at)
+    VALUES (@id, @project_id, @slice_id, @slice_version, @evidence_json, @requested_by_json, 'pending', @created_at)`,
+  decideVerification: `
+    UPDATE project_verifications SET state = ?, decided_at = ?, decided_by_json = ?
+    WHERE id = ? AND project_id = ? AND state = 'pending'`,
+  updateVerificationEvidence: `
+    UPDATE project_verifications SET evidence_json = ?
+    WHERE id = ? AND project_id = ? AND state = 'pending'`,
+
+  // A move to another relay (services/project-move.mjs): every row out, in
+  // order; every row in as it was, but history renumbered and link ids new.
+  historyOfProject: `SELECT * FROM project_history WHERE project_id = ? ORDER BY seq`,
+  writeResultsOfProject: `SELECT * FROM project_write_results WHERE project_id = ? ORDER BY at, write_id`,
+  verificationsOfProject: `SELECT * FROM project_verifications WHERE project_id = ? ORDER BY created_at, id`,
+  importProject: `
+    INSERT INTO projects (id, key, name, goal, state, paused_until, pause_note, rules_md, repo_json,
+      stale_days, created_by_json, created_at, updated_at, archived_at, moving_at, version)
+    VALUES (@id, @key, @name, @goal, @state, @paused_until, @pause_note, @rules_md, @repo_json,
+      @stale_days, @created_by_json, @created_at, @updated_at, @archived_at, NULL, @version)`,
+  importMilestone: `
+    INSERT INTO project_milestones (id, project_id, position, key, title, goal, state, closed_by_json,
+      closed_at, version, created_at, updated_at)
+    VALUES (@id, @project_id, @position, @key, @title, @goal, @state, @closed_by_json, @closed_at, @version,
+      @created_at, @updated_at)`,
+  importSlice: `
+    INSERT INTO project_slices (id, project_id, milestone_id, position, key, title, state, owner_verifies,
+      depends_on_json, notes_md, spec_ref, implemented_json, verified_json, commit_check, commit_checked_at,
+      claimed_json, implementers_json, version, created_at, updated_at)
+    VALUES (@id, @project_id, @milestone_id, @position, @key, @title, @state, @owner_verifies,
+      @depends_on_json, @notes_md, @spec_ref, @implemented_json, @verified_json, @commit_check, @commit_checked_at,
+      @claimed_json, @implementers_json, @version, @created_at, @updated_at)`,
+  importVerification: `
+    INSERT INTO project_verifications (id, project_id, slice_id, slice_version, evidence_json, requested_by_json,
+      state, created_at, decided_at, decided_by_json)
+    VALUES (@id, @project_id, @slice_id, @slice_version, @evidence_json, @requested_by_json, @state, @created_at,
+      @decided_at, @decided_by_json)`,
+  milestoneIdTaken: `SELECT 1 AS found FROM project_milestones WHERE id = ?`,
+  sliceIdTaken: `SELECT 1 AS found FROM project_slices WHERE id = ?`,
+  insertRedirect: `INSERT OR REPLACE INTO project_redirects (id, key, home_relay_id, moved_at) VALUES (?, ?, ?, ?)`,
+  deleteRedirect: `DELETE FROM project_redirects WHERE id = ?`,
+  deleteTombstone: `DELETE FROM project_tombstones WHERE id = ?`,
+
+  deleteProjectVerifications: `DELETE FROM project_verifications WHERE project_id = ?`,
+  deleteProjectWriteResults: `DELETE FROM project_write_results WHERE project_id = ?`,
+  deleteProjectHistory: `DELETE FROM project_history WHERE project_id = ?`,
+  deleteProjectGroups: `DELETE FROM project_groups WHERE project_id = ?`,
+  deleteProjectLinks: `DELETE FROM project_links WHERE project_id = ?`,
+  deleteProjectSlices: `DELETE FROM project_slices WHERE project_id = ?`,
+  deleteProjectMilestones: `DELETE FROM project_milestones WHERE project_id = ?`,
+  deleteProject: `DELETE FROM projects WHERE id = ?`,
+});
+
+// The columns a write may set, per table. The history table is not here.
+export const UPDATABLE_COLUMNS = Object.freeze({
+  projects: Object.freeze(['key', 'name', 'goal', 'state', 'paused_until', 'pause_note', 'rules_md', 'repo_json',
+    'stale_days', 'updated_at', 'archived_at', 'moving_at', 'version']),
+  project_milestones: Object.freeze(['key', 'title', 'goal', 'state', 'closed_by_json', 'closed_at', 'version',
+    'updated_at']),
+  project_slices: Object.freeze(['milestone_id', 'key', 'title', 'state', 'owner_verifies', 'depends_on_json',
+    'notes_md', 'spec_ref', 'implemented_json', 'verified_json', 'commit_check', 'commit_checked_at',
+    'claimed_json', 'implementers_json', 'version', 'updated_at']),
+});
+
+export function createProjectRepository(db) {
+  const prepared = new Map();
+  const stmt = (name) => {
+    let found = prepared.get(name);
+    if (!found) {
+      found = db.prepare(PROJECT_SQL[name]);
+      prepared.set(name, found);
+    }
+    return found;
+  };
+  const updates = new Map();
+  const updateRow = (table, id, fields) => {
+    const allowed = UPDATABLE_COLUMNS[table];
+    if (!allowed) throw new Error(`no updates on ${table}`);
+    const names = Object.keys(fields);
+    if (!names.length) return 0;
+    for (const name of names) {
+      if (!allowed.includes(name)) throw new Error(`${table}.${name} is not updatable`);
+    }
+    const sql = `UPDATE ${table} SET ${names.map((name) => `${name} = @${name}`).join(', ')} WHERE id = @__id`;
+    let found = updates.get(sql);
+    if (!found) {
+      found = db.prepare(sql);
+      updates.set(sql, found);
+    }
+    return found.run({ ...fields, __id: id }).changes;
+  };
+
+  return {
+    projectById: (id) => stmt('projectById').get(id) || null,
+    projectByKey: (key) => stmt('projectByKey').get(key) || null,
+    listProjects: () => stmt('listProjects').all(),
+    insertProject: (row) => stmt('insertProject').run(row),
+    updateProject: (id, fields) => updateRow('projects', id, fields),
+
+    tombstoneById: (id) => stmt('tombstoneById').get(id) || null,
+    tombstoneByKey: (key) => stmt('tombstoneByKey').get(key) || null,
+    redirectById: (id) => stmt('redirectById').get(id) || null,
+    redirectByKey: (key) => stmt('redirectByKey').get(key) || null,
+
+    milestonesOf: (projectId) => stmt('milestonesOf').all(projectId),
+    milestoneById: (projectId, id) => stmt('milestoneById').get(id, projectId) || null,
+    milestoneByKey: (projectId, key) => stmt('milestoneByKey').get(projectId, key) || null,
+    insertMilestone: (row) => stmt('insertMilestone').run(row),
+    updateMilestone: (id, fields) => updateRow('project_milestones', id, fields),
+    setMilestonePosition: (id, position) => stmt('setMilestonePosition').run(position, id),
+
+    slicesOfProject: (projectId) => stmt('slicesOfProject').all(projectId),
+    slicesOfMilestone: (milestoneId) => stmt('slicesOfMilestone').all(milestoneId),
+    sliceById: (projectId, id) => stmt('sliceById').get(id, projectId) || null,
+    sliceByKey: (projectId, key) => stmt('sliceByKey').get(projectId, key) || null,
+    insertSlice: (row) => stmt('insertSlice').run(row),
+    updateSlice: (id, fields) => updateRow('project_slices', id, fields),
+    setSlicePosition: (id, position) => stmt('setSlicePosition').run(position, id),
+
+    linksOf: (projectId) => stmt('linksOf').all(projectId),
+    linkById: (projectId, id) => stmt('linkById').get(id, projectId) || null,
+    insertLink: (row) => Number(stmt('insertLink').run(row).lastInsertRowid),
+    deleteLink: (projectId, id) => stmt('deleteLink').run(id, projectId).changes,
+
+    groupsOf: (projectId) => stmt('groupsOf').all(projectId),
+    insertGroup: (projectId, relayId, groupId, addedByJson, addedAt) =>
+      stmt('insertGroup').run(projectId, relayId, groupId, addedByJson, addedAt).changes,
+    deleteGroup: (projectId, relayId, groupId) => stmt('deleteGroup').run(projectId, relayId, groupId).changes,
+
+    insertHistory: (row) => Number(stmt('insertHistory').run(row).lastInsertRowid),
+    historyLatest: (projectId, limit) => stmt('historyLatest').all(projectId, limit),
+    historyBefore: (projectId, beforeSeq, limit) => stmt('historyBefore').all(projectId, beforeSeq, limit),
+    historyAfter: (projectId, afterSeq, limit) => stmt('historyAfter').all(projectId, afterSeq, limit),
+    lastHistoryOfProject: (projectId) => stmt('lastHistoryOfProject').get(projectId) || null,
+    lastHistoryOfMilestone: (projectId, milestoneId) => stmt('lastHistoryOfMilestone').get(projectId, milestoneId) || null,
+    lastHistoryOfSlice: (projectId, sliceId) => stmt('lastHistoryOfSlice').get(projectId, sliceId) || null,
+
+    writeResult: (projectId, writeId) => stmt('writeResult').get(projectId, writeId) || null,
+    /** Every stored outcome under `writeId`, whatever the project (a create has no project yet). */
+    writeResultsByWriteId: (writeId) => stmt('writeResultsByWriteId').all(writeId),
+    insertWriteResult: (projectId, writeId, outcomeJson, at) =>
+      stmt('insertWriteResult').run(projectId, writeId, outcomeJson, at).changes,
+    /** Drops write outcomes older than `olderThanMs` (default 30 days); answers how many went. */
+    pruneWriteResults: (olderThanMs = WRITE_RESULT_KEEP_MS, nowMs = Date.now()) =>
+      stmt('pruneWriteResults').run(new Date(nowMs - olderThanMs).toISOString()).changes,
+
+    pendingVerificationsOfProject: (projectId) => stmt('pendingVerificationsOfProject').all(projectId),
+    /** Pending verifications of every project not archived, newest first, with names. */
+    pendingVerificationsForInbox: (limit) => stmt('pendingVerificationsForInbox').all(limit),
+    withdrawVerifications: (projectId, sliceId, at) => stmt('withdrawVerifications').run(at, projectId, sliceId).changes,
+    withdrawProjectVerifications: (projectId, at) => stmt('withdrawProjectVerifications').run(at, projectId).changes,
+    verificationById: (projectId, id) => stmt('verificationById').get(id, projectId) || null,
+    verificationExists: (id) => !!stmt('verificationExists').get(id),
+    insertVerification: (row) => stmt('insertVerification').run(row),
+    /** Ends one pending verification as `state` (verified, rejected, withdrawn); answers whether it was pending. */
+    decideVerification: (projectId, id, state, at, decidedByJson = null) =>
+      stmt('decideVerification').run(state, at, decidedByJson, id, projectId).changes,
+    /** A pending verification's evidence (a later commit check); its slice version stays. */
+    updateVerificationEvidence: (projectId, id, evidenceJson) =>
+      stmt('updateVerificationEvidence').run(evidenceJson, id, projectId).changes,
+
+    historyOfProject: (projectId) => stmt('historyOfProject').all(projectId),
+    writeResultsOfProject: (projectId) => stmt('writeResultsOfProject').all(projectId),
+    verificationsOfProject: (projectId) => stmt('verificationsOfProject').all(projectId),
+    importProject: (row) => stmt('importProject').run(row),
+    importMilestone: (row) => stmt('importMilestone').run(row),
+    importSlice: (row) => stmt('importSlice').run(row),
+    importVerification: (row) => stmt('importVerification').run(row),
+    milestoneIdTaken: (id) => !!stmt('milestoneIdTaken').get(id),
+    sliceIdTaken: (id) => !!stmt('sliceIdTaken').get(id),
+    /** The project lives on `homeRelayId` now; a later move replaces the row. */
+    insertRedirect: (id, key, homeRelayId, movedAt) => stmt('insertRedirect').run(id, key, homeRelayId, movedAt),
+    deleteRedirect: (id) => stmt('deleteRedirect').run(id).changes,
+    deleteTombstone: (id) => stmt('deleteTombstone').run(id).changes,
+
+    /** Every row of the project, its history included; the caller runs it in its transaction. */
+    deleteProjectRows: (projectId) => {
+      for (const name of ['deleteProjectVerifications', 'deleteProjectWriteResults', 'deleteProjectHistory',
+        'deleteProjectGroups', 'deleteProjectLinks', 'deleteProjectSlices', 'deleteProjectMilestones']) {
+        stmt(name).run(projectId);
+      }
+      return stmt('deleteProject').run(projectId).changes;
+    },
+    insertTombstone: (id, key, deletedAt) => stmt('insertTombstone').run(id, key, deletedAt),
+  };
+}

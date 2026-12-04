@@ -57,7 +57,7 @@ test('a card claimed just now is pushed once; the same card claimed before is no
   const fx = setup({ inbox: { 'r-b': [card('c1')] } });
   await fx.service.sweep();
   assert.deepEqual(fx.pushes, ['r-b:c1']);
-  assert.deepEqual(fx.calls, [{ relay: 'r-b', method: 'GET', path: `${RELAY_ASK_REMOTE_PATHS.inbox}?push=1`, timeoutMs: 5000 }]);
+  assert.deepEqual(fx.calls, [{ relay: 'r-b', method: 'GET', path: `${RELAY_ASK_REMOTE_PATHS.inbox}?kinds=owner_verify&push=1`, timeoutMs: 5000 }]);
   fx.state.inbox['r-b'] = [card('c1', { claimed: 'before' })];
   await fx.service.sweep();
   // Even if the card relay said `now` again (it restarted), this relay remembers it pushed.
@@ -126,7 +126,7 @@ test('with no question subscribers and no browser, a sweep does nothing; with a 
   assert.equal(fx.calls.length, 0);
   fx.state.sockets = true;
   await fx.service.sweep();
-  assert.deepEqual(fx.calls.map((call) => call.path), [RELAY_ASK_REMOTE_PATHS.inbox]);
+  assert.deepEqual(fx.calls.map((call) => call.path), [`${RELAY_ASK_REMOTE_PATHS.inbox}?kinds=owner_verify`], 'the badge counts verifications too');
   assert.deepEqual(fx.pushes, [], 'nothing pushed without a device to push to');
   assert.deepEqual(fx.emitted, [REMOTE_INBOX_CHANGED_EVENT]);
 });

@@ -79,6 +79,8 @@ function overlayDescriptors(closers) {
     { name: 'status', find: () => document.body, isOpen: (el) => !!el?.classList?.contains('status-view-active'), close: backToSession(closers.closeStatusView) },
     // And the global Media view.
     { name: 'media', find: () => document.body, isOpen: (el) => !!el?.classList?.contains('media-view-active'), close: backToSession(closers.closeMediaView) },
+    // And Projects.
+    { name: 'projects', find: () => document.body, isOpen: (el) => !!el?.classList?.contains('projects-view-active'), close: backToSession(closers.closeProjectsView) },
     { name: 'composer-settings', find: byId('composer-settings'), isOpen: isShown, close: closers.closeComposerSettings },
     { name: 'chat-actions-menu', find: byId('chat-actions-menu'), isOpen: isShown, close: closers.closeChatActionsMenu },
     { name: 'summary-modal', find: byId('summary-modal'), isOpen: isVisible, close: closers.closeSummaryModal },

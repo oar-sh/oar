@@ -124,7 +124,7 @@ test('selfIdentity reports the injected platform and version, the protocol and t
     version: '0.9.4',
     platform: 'win32',
     publicUrl: 'https://relay-a.example.test',
-    remoteRelays: { protocol: 2, inbound: true, imageInputs: true, peerKeys: true, inboundKeys: true },
+    remoteRelays: { protocol: 2, inbound: true, imageInputs: true, peerKeys: true, inboundKeys: true, projects: 1 },
     capabilities: { answerLink: true },
   });
 });
@@ -485,7 +485,7 @@ test('agent sessions are off by default, wait 600 s at most, and say so in one s
     maxWaitSeconds: 600,
     agentPromptsBeforeAsking: 30,
     loopGuard: { off: [] },
-    rights: { levels: { groups: 'ask' }, grants: [] },
+    rights: { levels: { groups: 'ask', projects: 'ask', slices: 'ask', milestones: 'ask' }, grants: [] },
     limits: { minWaitSeconds: 120, maxWaitSeconds: 3600, stepSeconds: 60, minAgentPrompts: 10, maxAgentPrompts: 500, agentPromptsStep: 10 },
     maxActiveSessions: 4,
   });
@@ -888,7 +888,7 @@ test('rights in the settings: GET lists levels and live grants with titles, POST
   const before = events.length;
   const saved = registry.setAgentSessionsSettings({ rights: { levels: { groups: 'always' }, revoke: [{ conversationId: 'c-1', right: 'groups' }] } });
   assert.equal(saved.ok, true);
-  assert.deepEqual(saved.rights.levels, { groups: 'always' });
+  assert.deepEqual(saved.rights.levels, { groups: 'always', projects: 'ask', slices: 'ask', milestones: 'ask' });
   assert.deepEqual(saved.rights.grants.map((grant) => grant.conversationId), ['c-2']);
   assert.equal(events.length, before + 1, 'one event for the whole patch');
   assert.deepEqual(events.at(-1).payload.rights, saved.rights);
@@ -903,7 +903,7 @@ test('rights in the settings: GET lists levels and live grants with titles, POST
 
 test('rights in the settings: invalid input or a right Settings does not list is refused, and nothing is stored', () => {
   const { registry, store, events } = rightsSetup();
-  for (const rights of [null, 'groups', { levels: { groups: 'never' } }, { levels: { projects: 'always' } }, { revoke: [{ conversationId: 'c-1', right: 'slices' }] }, { revoke: 'c-1' }, { other: true }]) {
+  for (const rights of [null, 'groups', { levels: { groups: 'never' } }, { levels: { later_right: 'always' } }, { revoke: [{ conversationId: 'c-1', right: 'later_right' }] }, { revoke: 'c-1' }, { other: true }]) {
     const refused = registry.setAgentSessionsSettings({ enabled: true, rights });
     assert.equal(refused.ok, false, JSON.stringify(rights));
     assert.equal(refused.status, 400);

@@ -45,6 +45,8 @@ import { applyRelayEventSubscriptions, loadRelayEventSubscriptions } from './rel
 import { applyRelaySchedules, loadRelaySchedules } from './relay-schedules-ui.js';
 import { noteInboxGroupsChanged, noteInboxQuestionsChanged, noteRelayAskUpdated, refreshInbox } from './inbox-ui.js';
 import { INBOX_REMOTE_CHANGED_EVENT, RELAY_ASK_SOCKET_EVENT } from './inbox-view.mjs';
+import { noteProjectPageCards, noteProjectsChanged, refreshProjects } from './projects-ui.js';
+import { PROJECTS_CHANGED_EVENT } from './projects-view.mjs';
 import {
   upsertRelayQuestion,
   loadRelayQuestions,
@@ -421,6 +423,8 @@ export async function connectSocket(overrideDeps) {
     // conversation's 📓.
     void refreshInbox();
     void refreshQuestions();
+    // Projects changed while away: the sidebar's lines and the Projects view.
+    void refreshProjects();
     // Shares made or stopped while away.
     void refreshShares().catch(() => {});
   });
@@ -735,11 +739,13 @@ export async function connectSocket(overrideDeps) {
     noteInboxQuestionsChanged();
   });
   // A paired relay's pending cards changed (this relay checks them every ~20 s).
-  socket.on(INBOX_REMOTE_CHANGED_EVENT, () => noteInboxQuestionsChanged());
+  socket.on(INBOX_REMOTE_CHANGED_EVENT, () => { noteInboxQuestionsChanged(); noteProjectPageCards(); });
+  // A project of this relay changed: the Projects view and the sidebar's lines reload.
+  socket.on(PROJECTS_CHANGED_EVENT, (detail) => noteProjectsChanged(detail));
   // Questions that don't block: one ask, after every change of it.
   socket.on(RELAY_ASK_SOCKET_EVENT, (payload) => {
     noteRelayAskUpdated(payload);
-    noteQuestionAskUpdated(payload?.ask);
+    noteQuestionAskUpdated(payload?.ask); noteProjectPageCards();
   });
   socket.on('relay_board', ({ board }) => upsertRelayBoard(board));
   socket.on('relay_board_updated', ({ board }) => upsertRelayBoard(board));

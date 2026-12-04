@@ -51,6 +51,22 @@ const LINK_EVENT_TYPES = Object.freeze([RELAY_EVENT_LINK_LOST_TYPE, RELAY_EVENT_
 // names nothing else needs no sessions.
 export const RELAY_EVENT_RELAY_RESTARTED_TYPE = 'relay_restarted';
 export const RELAY_EVENT_RELAY_LEVEL_TYPES = Object.freeze([RELAY_EVENT_RELAY_RESTARTED_TYPE]);
+// An event of a project on this relay (services/project-changed-events.mjs):
+// a slice changed state, a milestone closed, the project paused or resumed.
+// Only a subscription that names it with its `project` gets it (never the
+// default); it names nothing else and watches no sessions.
+export const RELAY_EVENT_PROJECT_CHANGED_TYPE = 'project_changed';
+export const RELAY_EVENT_PROJECT_LEVEL_TYPES = Object.freeze([RELAY_EVENT_PROJECT_CHANGED_TYPE]);
+// What a project_changed event says changed. `deleted` and `moved` (to
+// another relay, named by its id in `toRelayId`) are a subscription's last
+// event (it ends with it). `warning` is kept for project warnings; nothing
+// sends it yet.
+export const PROJECT_CHANGED_KINDS = Object.freeze(['slice_state', 'milestone_closed', 'paused', 'resumed', 'deleted', 'moved', 'warning']);
+// The kinds after which the subscription has ended.
+export const PROJECT_CHANGED_LAST_KINDS = Object.freeze(['deleted', 'moved']);
+// Who made the change, as a class: the owner, an agent of the project's home
+// relay, an agent of a paired relay. Never a name or a title.
+export const PROJECT_CHANGED_ACTORS = Object.freeze(['owner', 'home_agent', 'paired_agent']);
 // Not subscribable, and never taken from a paired relay: the reply to a
 // prompt the conversation sent and no longer waited for
 // (services/relay-late-reply-service.mjs), and the replier's word that its
@@ -58,8 +74,19 @@ export const RELAY_EVENT_RELAY_LEVEL_TYPES = Object.freeze([RELAY_EVENT_RELAY_RE
 // either.
 export const RELAY_EVENT_LATE_REPLY_TYPE = 'late_reply';
 export const RELAY_EVENT_REPLY_UNDELIVERED_TYPE = 'reply_undelivered';
-export const RELAY_EVENT_DELIVERY_TYPES = Object.freeze([RELAY_EVENT_LATE_REPLY_TYPE, RELAY_EVENT_REPLY_UNDELIVERED_TYPE]);
-const ALL_EVENT_TYPES = Object.freeze([...RELAY_EVENT_TYPES, RELAY_EVENT_HEARTBEAT_TYPE, ...LINK_EVENT_TYPES, ...RELAY_EVENT_RELAY_LEVEL_TYPES, ...RELAY_EVENT_DELIVERY_TYPES]);
+// Not subscribable either: how the project updates a session queued for a
+// paired relay that did not answer ended once that relay answered again
+// (services/project-outbox.mjs), told when one was refused or expired.
+export const RELAY_EVENT_PROJECT_OUTBOX_TYPE = 'project_outbox';
+// Nor this: the owner's answer to the verification a session of this relay
+// asked for on an "owner verifies" slice (services/project-owner-card.mjs).
+export const RELAY_EVENT_PROJECT_VERIFICATION_TYPE = 'project_verification';
+// The owner's note as that line quotes it.
+export const PROJECT_VERIFICATION_NOTE_CHARS = 200;
+export const RELAY_EVENT_DELIVERY_TYPES = Object.freeze([RELAY_EVENT_LATE_REPLY_TYPE, RELAY_EVENT_REPLY_UNDELIVERED_TYPE,
+  RELAY_EVENT_PROJECT_OUTBOX_TYPE, RELAY_EVENT_PROJECT_VERIFICATION_TYPE]);
+const ALL_EVENT_TYPES = Object.freeze([...RELAY_EVENT_TYPES, RELAY_EVENT_HEARTBEAT_TYPE, ...LINK_EVENT_TYPES, ...RELAY_EVENT_RELAY_LEVEL_TYPES,
+  ...RELAY_EVENT_PROJECT_LEVEL_TYPES, ...RELAY_EVENT_DELIVERY_TYPES]);
 
 // Not an event of its own but a narrower task_finished a subscription can
 // name: the end of a task other than a shell command (a sub-agent's). Its
@@ -72,27 +99,41 @@ export const RELAY_EVENT_SUBAGENT_FINISHED_TYPE = 'subagent_finished';
 export const RELAY_EVENT_QUESTION_ANSWERED_TYPE = 'question_answered';
 const NAMED_EVENT_TYPES = RELAY_EVENT_TYPES.filter((type) => type !== RELAY_EVENT_QUESTION_ANSWERED_TYPE);
 
-// What `events` may name: the event types, the narrower subagent_finished
-// and the relay's own relay_restarted.
+// What `events` may name: the event types, the narrower subagent_finished,
+// the relay's own relay_restarted and a project's project_changed.
 export const RELAY_EVENT_SUBSCRIBABLE_TYPES = Object.freeze([
   ...NAMED_EVENT_TYPES.slice(0, NAMED_EVENT_TYPES.indexOf('task_finished') + 1),
   RELAY_EVENT_SUBAGENT_FINISHED_TYPE,
   ...NAMED_EVENT_TYPES.slice(NAMED_EVENT_TYPES.indexOf('task_finished') + 1),
   ...RELAY_EVENT_RELAY_LEVEL_TYPES,
+  ...RELAY_EVENT_PROJECT_LEVEL_TYPES,
 ]);
 
 // What a subscription gets when it names no events: everything but the
 // start of a task, and of the task ends that went well only a sub-agent's
 // (subagent_finished, not task_finished): the start of a task and every
 // shell command's end a watcher asks for explicitly. relay_restarted is
-// never a default: a wake-up after each restart is asked for by name.
+// never a default: a wake-up after each restart is asked for by name, and
+// project_changed too.
 export const RELAY_EVENT_DEFAULT_TYPES = Object.freeze(RELAY_EVENT_SUBSCRIBABLE_TYPES
-  .filter((type) => type !== 'task_started' && type !== 'task_finished' && !RELAY_EVENT_RELAY_LEVEL_TYPES.includes(type)));
+  .filter((type) => type !== 'task_started' && type !== 'task_finished' && !RELAY_EVENT_RELAY_LEVEL_TYPES.includes(type)
+    && !RELAY_EVENT_PROJECT_LEVEL_TYPES.includes(type)));
 
 /** Whether `events` names relay-level events only (then no sessions are needed). */
 export function isRelayLevelOnly(types) {
   const list = (Array.isArray(types) ? types : []).map(toText).filter(Boolean);
   return list.length > 0 && list.every((type) => RELAY_EVENT_RELAY_LEVEL_TYPES.includes(type));
+}
+
+/** Whether `events` names project-level events only (a project's subscription: no sessions). */
+export function isProjectLevelOnly(types) {
+  const list = (Array.isArray(types) ? types : []).map(toText).filter(Boolean);
+  return list.length > 0 && list.every((type) => RELAY_EVENT_PROJECT_LEVEL_TYPES.includes(type));
+}
+
+/** Whether `events` needs no sessions: relay-level only, or project-level only. */
+export function needsNoSessions(types) {
+  return isRelayLevelOnly(types) || isProjectLevelOnly(types);
 }
 
 // The default before subagent_finished: every type of then but task_started.
@@ -618,6 +659,89 @@ function lateReplyLines(event, detail) {
   return lines.join('\n');
 }
 
+/**
+ * The queued project updates of one drained queue (relay-event-service.mjs
+ * recordProjectOutbox): ids, keys, states, codes and the outbox's fixed
+ * reasons only.
+ */
+function projectOutboxLine(event, detail) {
+  // A new project's queue (`key:<key>`) has a key and no id.
+  const queue = oneLine(detail.projectId, 80).replace(/[()]/g, '');
+  const byKey = queue.startsWith('key:') ? queue.slice(4) : '';
+  const key = oneLine(detail.projectKey, 80) || byKey;
+  const id = byKey ? '' : queue;
+  const project = key ? `project ${quote(key, 80)}${id ? ` (${id})` : ''}` : `project ${id || 'unknown'}`;
+  const rows = (Array.isArray(detail.rows) ? detail.rows : []).slice(0, 20).map((row) => {
+    const sliceKey = oneLine(row?.sliceKey, 80);
+    const sliceId = oneLine(row?.sliceId, 80).replace(/[()]/g, '');
+    const slice = sliceKey ? ` slice ${sliceKey}${sliceId ? ` (${sliceId})` : ''}` : (sliceId ? ` slice ${sliceId}` : '');
+    const state = oneLine(row?.state, 20);
+    const outcome = oneLine(row?.outcome, 20) || 'settled';
+    const code = oneLine(row?.code, 60);
+    const reason = oneLine(row?.reason, 120);
+    const how = outcome === 'applied'
+      ? `applied${row?.duplicate ? ' (it had been applied already)' : ''}`
+      : `${outcome}${code ? ` ${code}` : ''}${reason ? ` (${reason})` : ''}`;
+    return `${oneLine(row?.action, 40) || 'update'}${slice}${state ? ` to ${state}` : ''} (write ${oneLine(row?.writeId, 80) || '?'}) → ${how}`;
+  });
+  return `${RELAY_EVENT_LINE_PREFIX} ${RELAY_EVENT_PROJECT_OUTBOX_TYPE}: the updates this session queued for ${project} on relay ${quote(relayDisplayName(event), 60)} while it did not answer: ${rows.join('; ') || 'none'}.`;
+}
+
+/**
+ * The owner's answer to a session's verification (relay-event-service.mjs
+ * recordProjectVerification): ids, keys, the decision, the slice's state and
+ * version, and the owner's note clipped; never the agent's own note.
+ */
+function projectVerificationLine(detail) {
+  const id = (value) => oneLine(value, 80).replace(/[()]/g, '');
+  const sliceKey = oneLine(detail.sliceKey, 80);
+  const slice = `slice ${sliceKey ? `${quote(sliceKey, 80)} (${id(detail.sliceId)})` : id(detail.sliceId) || 'unknown'}`;
+  const projectKey = oneLine(detail.projectKey, 80);
+  const project = `project ${projectKey ? `${quote(projectKey, 80)} (${id(detail.projectId)})` : id(detail.projectId) || 'unknown'}`;
+  const verified = oneLine(detail.decision, 20) === 'verify';
+  const version = Number.isInteger(detail.version) ? ` (version ${detail.version})` : '';
+  const state = oneLine(detail.state, 20) || (verified ? 'verified' : 'in_progress');
+  const note = oneLine(detail.ownerNote, PROJECT_VERIFICATION_NOTE_CHARS);
+  return `${RELAY_EVENT_LINE_PREFIX} ${RELAY_EVENT_PROJECT_VERIFICATION_TYPE}: the owner ${verified ? 'verified' : 'rejected'} `
+    + `the verification ${id(detail.verificationId) || '?'} this session asked for on ${slice} of ${project}; the slice is now ${state}${version}.`
+    + `${note ? ` The owner's note: ${quote(note, PROJECT_VERIFICATION_NOTE_CHARS)}` : ''}`;
+}
+
+const PROJECT_CHANGED_BY = Object.freeze({
+  owner: 'by the owner',
+  home_agent: 'by an agent on the project\'s home relay',
+  paired_agent: 'by an agent on a paired relay',
+});
+
+/**
+ * A change of a project (services/project-changed-events.mjs): keys, ids,
+ * the old and the new state and the actor class only; no title, note or name.
+ */
+// Bidi controls and zero-width characters too: a paired relay's detail must
+// not reorder or hide what the line says.
+const FORMAT_CHARS = /[\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g;
+
+function projectChangedLine(prefix, detail) {
+  const plain = (value) => String(value ?? '').replace(FORMAT_CHARS, ' ');
+  const id = (value) => oneLine(plain(value), 80).replace(/[()]/g, '');
+  const named = (what, key, value) => {
+    const shown = oneLine(plain(key), 80);
+    return `${what} ${shown ? `${quote(shown, 80)}${id(value) ? ` (${id(value)})` : ''}` : id(value) || 'unknown'}`;
+  };
+  const state = (value) => oneLine(value, 20).replace(/[^a-z_]/g, '') || '?';
+  const change = oneLine(detail.change, 20);
+  let what;
+  if (change === 'slice_state') what = `${named('slice', detail.sliceKey, detail.sliceId)} ${state(detail.from)} → ${state(detail.to)}`;
+  else if (change === 'milestone_closed') what = `${named('milestone', detail.milestoneKey, detail.milestoneId)} closed`;
+  else if (change === 'paused' || change === 'resumed') what = `${change} (${state(detail.from)} → ${state(detail.to)})`;
+  else if (change === 'deleted') what = 'deleted';
+  else if (change === 'moved') what = `moved to relay ${id(detail.toRelayId) || 'unknown'}`;
+  else what = 'warning';
+  const by = PROJECT_CHANGED_BY[oneLine(detail.actor, 20)] || 'by someone';
+  const ended = PROJECT_CHANGED_LAST_KINDS.includes(change) ? '; this subscription has ended' : '';
+  return `${prefix}${RELAY_EVENT_PROJECT_CHANGED_TYPE}: ${named('project', detail.projectKey, detail.projectId)} ${what}, ${by}${ended}`;
+}
+
 /** One line of the event message, the watcher's to read (a late reply: several). */
 export function formatRelayEventLine(event) {
   const type = oneLine(event?.type, 40);
@@ -630,7 +754,10 @@ export function formatRelayEventLine(event) {
     const reason = oneLine(detail.reason, 20) === 'deleted' ? 'deleted' : 'archived';
     return `${RELAY_EVENT_LINE_PREFIX} ${type}: your reply to session ${quote(detail.watcherTitle || 'untitled', 80)} (${id})${sent ? ` of ${sent}` : ''} reached nobody: that session was ${reason}.`;
   }
+  if (type === RELAY_EVENT_PROJECT_OUTBOX_TYPE) return projectOutboxLine(event, detail);
+  if (type === RELAY_EVENT_PROJECT_VERIFICATION_TYPE) return projectVerificationLine(detail);
   if (type === RELAY_EVENT_RELAY_RESTARTED_TYPE) return relayRestartedLine(prefix, detail);
+  if (type === RELAY_EVENT_PROJECT_CHANGED_TYPE) return projectChangedLine(prefix, detail);
   if (type === RELAY_EVENT_LINK_LOST_TYPE) {
     const since = oneLine(detail.since, 40);
     return `${prefix}${type}: no answer from relay ${quote(relayDisplayName(event), 60)}${since ? ` since ${since}` : ''}; your subscriptions there saw nothing meanwhile`;

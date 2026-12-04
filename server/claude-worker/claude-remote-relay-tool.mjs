@@ -11,7 +11,9 @@ import {
   REMOTE_RELAY_ACTIONS,
   REMOTE_RELAY_IF_BUSY,
   REMOTE_RELAY_MODES,
+  REMOTE_RELAY_PROJECT_LINK_KINDS,
   REMOTE_RELAY_SESSION_SCOPES,
+  REMOTE_RELAY_SLICE_STATES,
   REMOTE_RELAY_THINKING_DISPLAYS,
 } from '../../shared/remote-relay-contract.mjs';
 import { RELAY_ASK_URGENCIES } from '../../shared/relay-asks.mjs';
@@ -29,6 +31,8 @@ import {
 const { z } = await loadAgentSdk('claude');
 
 const FIELDS = REMOTE_RELAY_TOOL_INPUT_SCHEMA.properties;
+const MILESTONE_ITEM = FIELDS.milestones.properties.add.items.properties;
+const SLICE_ITEM = FIELDS.slices.properties.add.items.properties;
 
 function text(field) {
   return z.string().optional().describe(FIELDS[field].description);
@@ -74,12 +78,15 @@ export const REMOTE_RELAY_TOOL_ZOD_SHAPE = {
   mode: choice('mode', REMOTE_RELAY_MODES),
   effort: text('effort'),
   title: text('title'),
-  // The one exception to the parity with the JSON schema: Claude may send
-  // null for update_session's group (out of the group), as "none" does on
-  // the providers whose strict schemas take a string only.
+  // The exceptions to the parity with the JSON schema: Claude may send null
+  // for update_session's group (out of the group) and project (no project),
+  // as "none" does on the providers whose strict schemas take a string only.
   group: z.string().nullable().optional().describe(FIELDS.group.description),
   auto_compact_window: number('auto_compact_window'),
   thinking_enabled: z.boolean().optional().describe(FIELDS.thinking_enabled.description),
+  project: z.string().nullable().optional().describe(FIELDS.project.description),
+  project_relay: text('project_relay'),
+  slice: text('slice'),
   planOnly: z.boolean().optional().describe(FIELDS.planOnly.description),
   thinking_display: choice('thinking_display', REMOTE_RELAY_THINKING_DISPLAYS),
   // A list, or one path as text, which the contract takes as well.
@@ -132,6 +139,46 @@ export const REMOTE_RELAY_TOOL_ZOD_SHAPE = {
   schedule_id: text('schedule_id'),
   task_id: text('task_id'),
   lines: number('lines'),
+  milestone: text('milestone'),
+  create: z.boolean().optional().describe(FIELDS.create.description),
+  name: text('name'),
+  goal: text('goal'),
+  // Loose like image: the contract's validator checks each item and names
+  // the keys it does not take in `ignored`.
+  milestones: z.looseObject({
+    add: z.array(z.looseObject({
+      key: z.string().optional().describe(MILESTONE_ITEM.key.description),
+      title: z.string().optional().describe(MILESTONE_ITEM.title.description),
+      goal: z.string().optional().describe(MILESTONE_ITEM.goal.description),
+      after: z.string().optional().describe(MILESTONE_ITEM.after.description),
+    })).optional().describe(FIELDS.milestones.properties.add.description),
+    order: z.array(z.string()).optional().describe(FIELDS.milestones.properties.order.description),
+  }).optional().describe(FIELDS.milestones.description),
+  slices: z.looseObject({
+    add: z.array(z.looseObject({
+      milestone: z.string().optional().describe(SLICE_ITEM.milestone.description),
+      key: z.string().optional().describe(SLICE_ITEM.key.description),
+      title: z.string().optional().describe(SLICE_ITEM.title.description),
+      notes: z.string().optional().describe(SLICE_ITEM.notes.description),
+      spec_ref: z.string().optional().describe(SLICE_ITEM.spec_ref.description),
+      depends_on: z.array(z.string()).optional().describe(SLICE_ITEM.depends_on.description),
+      after: z.string().optional().describe(SLICE_ITEM.after.description),
+      state: z.enum([...SLICE_ITEM.state.enum]).optional().describe(SLICE_ITEM.state.description),
+    })).optional().describe(FIELDS.slices.properties.add.description),
+    milestone: z.string().optional().describe(FIELDS.slices.properties.milestone.description),
+    order: z.array(z.string()).optional().describe(FIELDS.slices.properties.order.description),
+  }).optional().describe(FIELDS.slices.description),
+  close_milestone: text('close_milestone'),
+  state: choice('state', REMOTE_RELAY_SLICE_STATES),
+  note: text('note'),
+  notes: text('notes'),
+  link: z.looseObject({
+    kind: z.enum([...REMOTE_RELAY_PROJECT_LINK_KINDS]).optional().describe(FIELDS.link.properties.kind.description),
+    ref: z.string().optional().describe(FIELDS.link.properties.ref.description),
+    title: z.string().optional().describe(FIELDS.link.properties.title.description),
+  }).optional().describe(FIELDS.link.description),
+  commit: text('commit'),
+  check_note: text('check_note'),
 };
 
 // What the tool registers: the shape as a loose object. A raw shape becomes a

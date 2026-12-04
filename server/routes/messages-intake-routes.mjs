@@ -1555,6 +1555,8 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
         requestedModelOrigin,
       );
       if (remoteRequest.origin) remoteRelayInbound?.repository?.setMessageOrigin?.(msgId, remoteRequest.origin);
+      // A conversation an agent's message opens keeps who started it, as a bootstrap does.
+      if (shouldCreateConversation && remoteRequest.origin) remoteRelayInbound?.repository?.setConversationOrigin?.(convId, remoteRequest.origin);
       linkUploadReferences(convId, msgId, attachments);
       stmts.updateConvTime.run(now, convId);
       if (resendOriginId) stmts.setMessageResendOf?.run(resendOriginId, msgId);

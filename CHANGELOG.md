@@ -5,6 +5,79 @@ All notable changes to OAR are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.9.35] — 2026-12-04
+
+Highlights: projects. A project holds milestones and slices, and the
+sessions that work on it. Agents read it, take the next slice, and mark
+their work implemented and verified, with the commit checked. You see it
+all in **Projects** in the sidebar, and on each project's page. A project
+can move to a paired relay, and a paused project holds new agent sessions
+until you allow them. Your own messages now get dots beside the
+scrollbar.
+
+### Added
+
+- **Your messages beside the scrollbar.** Each message you sent gets a dark green dot beside the scrollbar, next to the day and compaction dots; hovering a dot shows how the message starts, and messages close together share one dot. The dots now also move while a reply is being written, instead of only when the turn ends.
+- **Agents can work with projects, on this relay and on paired relays.** With `relay_tool` an agent lists and reads the projects, picks the next ready slice, and moves slices through the plan: claim, implement, and verify another session's work, with the commit checked in its own checkout when the project has a repo. These steps show no approval card, also in ask or plan mode; drafts stay out of its view and archived projects out of its list. A paired relay's projects are open to a session once you mention that relay in it (`@name`); a session that works on a project of a paired relay reaches that project without a mention. A paired relay set to **read** in Settings → Relays lets this relay's agents read its projects, not change them. An update for a paired relay that is not reachable waits on this relay and is delivered there in order when that relay is back; until then it is not counted as done, and the agent hears if it was refused there.
+- **A commit check that could not answer yet is run again.** When a verified slice's commit could not be checked at the time (the verifying session had no checkout, or had not fetched the branch yet), the verifying session's relay checks it again in the same checkout every hour, for a week counted from when the project's relay took the verify, and the project shows the first real result. A failed result keeps the slice verified but no longer counts it in the progress.
+- **A Projects view.** **Projects** in the sidebar lists this relay's projects and each paired relay's, with state, current milestone, progress and pending commit checks; a paired relay's are read-only, with **Open there**. A session group can be attached to a project of this relay from its menu, and the group then shows the project's progress under its name.
+- **Three new agent rights for projects.** **Create projects**, **Plan milestones and slices** and **Close milestones** sit next to **Create session groups** in Settings → Relays → Agent sessions, each **Ask** (a card on the agent's turn) or **Always allow**. Without your leave nothing is written. Pausing, archiving, deleting, the repo and the rights themselves stay yours.
+- **Slices you verify yourself.** On a slice marked "owner verifies", an agent's "verified" now puts a **Verify · waits on you** card into your Inbox, with the agent's note, commit and commit check shown as plain text. **Verify** sets the slice verified by you; **Reject** asks for a note and sends it back to in progress. Only you can answer it, and the agent that asked is told your decision when it runs on that relay. A paired relay's Inbox shows the card read-only, with **Open there**.
+- **Agents can watch a project.** An agent subscribes to `project_changed` for one project and is woken when a slice changes state, a milestone is closed, or the project is paused or resumed, here or from a paired relay. The message names keys, ids, the old and new state and who made the change, never a title or a note. Deleting the project ends the subscription, with a last message saying so.
+- **A project session knows its slice from the start.** A session that works on a project gets a short note with its first prompt, for the model only: the project, milestone, slice and state, and the project's relay. It is not stored, so the conversation shows the prompt as you wrote it.
+- **Cards filed under their slice.** Asks, questions and plan cards a session makes while it works on a project are filed under that slice when they are made, and stay there when the session moves on.
+- **A project can move to a paired relay.** It goes over whole, in one step, history and verifications included, and only at your request. While it moves, agents still read it; an update an agent makes then waits and lands once where the project ends up, and other writes are refused until the move settles. Afterwards the old relay points to the new one, and sessions that work on the project follow it there, with the cards they filed under it. Agents that watched the project get a last message naming the new relay. When the other relay refuses it, or cannot be reached when the move starts, the project stays where it was. A move is at most 16 MiB.
+- **A page for each project.** A project's name in the Projects view, or its line under a session group, opens its page: the milestones with each slice's state, owner session, commit and commit check (with **Check again** while it could not answer), what waits on you (Verify and Reject, and the sessions' cards), the sessions that carry the project here and on paired relays, and the changes since your last visit.
+- **Project settings on its page.** A project's page has a **Settings** fold: name, goal, key, state (with a pause date and note), repository and branch, and when it counts as stale. A save sends only what you changed, and when the project changed meanwhile the page shows the new values instead of overwriting them. A new repository or branch withdraws the Verify cards waiting on you, and the page asks first. **Archive** and **Unarchive** sit there too.
+- **Moving a project from its page.** **Settings → Home relay** lists the paired relays that can take the project and says why the others cannot; **Move** asks first. While it moves, the page says where to and since when, and why it waits once the other relay has not answered for an hour. **Resolve now** asks the other relay what became of the move, and cancels it when the project never arrived there.
+- **A paused project holds new agent sessions.** An agent's new session on a paused project waits for your **Allow** on a card on its turn; **Deny** refuses it and creates nothing. Your own New Chat, sessions continued after a compaction or restart, and moving a session to the project are not held. The pause is a hold for your agents, not a security boundary.
+
+### Fixed
+
+- **The Empty queue menu item is easier to tap.** It is now full size on a phone.
+
+### Upgrade notes
+
+- **Five database updates run at the first start** (migrations 0044 to
+  0048). They only add things: the project tables, the cards filed under a
+  slice, the queue of updates for paired relays, and the moves. They add one
+  column to the conversations (the project a session works on) and one to
+  the event subscriptions (the project a subscription watches). Nothing
+  that is there already is changed. Runtime dependencies are unchanged.
+- **The update into 0.9.35 is run by 0.9.34's updater**, the **Update**
+  button and `oar update` alike: `npm install -g --ignore-scripts
+  @oar-sh/oar@0.9.35` with the npm the relay finds, then a relay restart, as
+  before.
+- **A paired relay that still runs 0.9.34 has no projects.** Its line in
+  **Projects** reads *unavailable (OAR too old)*, **Settings → Home relay**
+  says it cannot take the project (a move to it is refused, and the project
+  stays where it is), and an agent's project actions on it are refused, saying that
+  relay runs an older OAR. Sessions, groups and everything else between the
+  two relays work as before.
+
+### Downgrade notes
+
+Going back to 0.9.34 is safe: `oar update --to 0.9.34` or `npm install -g
+@oar-sh/oar@0.9.34` (in a git checkout: `git checkout v0.9.34`, `npm ci`,
+then a relay restart). 0.9.34 starts on the updated database as it is: it
+ignores the new tables and columns and leaves them alone. What changes back:
+
+- **Projects are out of sight, not gone.** 0.9.34 has no Projects view, no
+  project page and no project actions in `relay_tool`. The projects, their
+  history, the sessions' project and the filed cards stay in the database.
+  A card made under 0.9.34 in a session that works on a project is still
+  filed under its slice. Back on 0.9.35, they are there again.
+- **Updates waiting for a paired relay stay waiting.** 0.9.34 does not
+  deliver them. Back on 0.9.35 they go out at its start, in order; one that
+  has waited more than 14 days is dropped instead, and the session that made
+  it is told.
+- **Settle a move before going back.** A move that has not settled stays
+  open under 0.9.34, and nothing asks the other relay about it. Back on
+  0.9.35 the move is taken up again at its start and settled as usual.
+  Resolve or finish a move first if you can.
+- **A paused project no longer holds agent sessions** under 0.9.34; there
+  is no card, and the session starts.
+
 ## [0.9.34] — 2026-12-03
 
 Highlights: agents can make session groups when you allow it. When an agent

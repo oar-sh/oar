@@ -1,0 +1,400 @@
+'use strict';
+
+// A project write as steps, and this relay's project tracker for the agents
+// of a paired relay.
+//
+// planProjectWrite turns update_project or update_slice into steps from the
+// project as read (`view`); executeSteps runs them, one write id each. This
+// relay's own relay_tool (project-tool.mjs) plans and runs them here. For a
+// project on a paired relay the caller plans them only to ask its own rights
+// (project-remote.mjs); that relay reads the project again, plans again and
+// runs them (createProjectPeer).
+//
+// createProjectPeer answers POST /api/remote-projects/…: only for a current
+// pairing's key, and only while the inbound switch is on, both before
+// anything is looked up. Who writes comes from the key (its relay) and the
+// bound origin (the session there); the arguments are checked again here.
+// The rights the caller's relay granted come as `projectRightsAllowed`, its
+// commit check as `commitCheck`, and its write id is kept apart from every
+// other relay's. It never calls another relay. Its log lines carry ids, the
+// action and the outcome only.
+
+import {
+  REMOTE_RELAY_ERROR_CODES,
+  isRemoteRelayTrackerWriteAction,
+  validateRemoteRelayToolInput,
+} from '../../shared/remote-relay-contract.mjs';
+import { failure, shortId } from './remote-relay-replies.mjs';
+import {
+  PROJECT_ERRORS,
+  PROJECT_LIMITS,
+  PROJECT_RIGHTS,
+  ProjectError,
+  normalizeProjectKey,
+  sliceTransitionRule,
+} from './project-service.mjs';
+import { principalOf } from './relay-principal.mjs';
+import {
+  REMOTE_INBOUND_DISABLED_RESPONSE,
+  readRemoteRelayRequest,
+  remoteRelayInboundEnabled,
+} from './remote-relay-inbound.mjs';
+
+const LOG_PREFIX = '[remote-relays]';
+const HISTORY_SHOWN = 20;
+const SLICE_ID_PREFIX = 'slc_';
+const LOG_CODE_RE = /^[A-Za-z0-9_.-]{1,60}$/;
+const RIGHT_ORDER = [PROJECT_RIGHTS.projects, PROJECT_RIGHTS.slices, PROJECT_RIGHTS.milestones];
+// A paired relay's write id: a UUID, or short printable text.
+const PEER_WRITE_ID_RE = /^[\x21-\x7e]{1,120}$/;
+const INTERNAL_TEXT = 'The project action failed on this relay; see its server log. Steps it reports as done stay done.';
+
+function text(value) {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function isPlainObject(value) {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+export function clip(value, max = 80) {
+  const out = text(value);
+  return out.length > max ? `${out.slice(0, max - 1)}…` : out;
+}
+
+function sentence(message) {
+  const out = text(message) || 'refused';
+  return `${out.charAt(0).toUpperCase()}${out.slice(1)}${/[.!?]$/.test(out) ? '' : '.'}`;
+}
+
+export function refused(code, message, details = {}) {
+  return new ProjectError(code, message, details);
+}
+
+export function logCode(error) {
+  const code = typeof error?.code === 'string' ? error.code : '';
+  if (LOG_CODE_RE.test(code)) return code;
+  const name = typeof error?.name === 'string' ? error.name : '';
+  return LOG_CODE_RE.test(name) ? name : 'error';
+}
+
+// A project the caller may not write to now, as the service would refuse it.
+export function writable(project) {
+  const where = { projectId: project.id };
+  if (project.moving) throw refused(PROJECT_ERRORS.moving, 'the project is moving to another relay; try again later', where);
+  if (project.archived) throw refused(PROJECT_ERRORS.archived, 'the project is archived (read-only)', where);
+  if (project.state === 'draft') throw refused(PROJECT_ERRORS.draft, 'the project is a draft the owner has not confirmed', where);
+  if (project.state === 'done') throw refused(PROJECT_ERRORS.done, 'the project is done', where);
+}
+
+function readable(view) {
+  if (view.project.state === 'draft') {
+    throw refused(PROJECT_ERRORS.draft, 'the project is a draft the owner has not confirmed', { projectId: view.project.id });
+  }
+}
+
+export function findSliceIn(view, ref) {
+  const wanted = text(ref);
+  const byId = wanted.toLowerCase().startsWith(SLICE_ID_PREFIX);
+  for (const milestone of view.milestones) {
+    for (const slice of milestone.slices) {
+      if (byId ? slice.id.toLowerCase() === wanted.toLowerCase() : slice.key === wanted) return slice;
+    }
+  }
+  throw refused(PROJECT_ERRORS.sliceNotFound, 'no such slice in this project', { slice: wanted });
+}
+
+/** The rights a plan's steps need, in a fixed order: [{ right, detail }]. */
+export function neededRights(plan) {
+  const byRight = new Map();
+  for (const step of plan.steps) {
+    if (!step.right) continue;
+    const list = byRight.get(step.right) || [];
+    if (!list.includes(step.what)) list.push(step.what);
+    byRight.set(step.right, list);
+  }
+  return RIGHT_ORDER
+    .filter((right) => byRight.has(right))
+    .map((right) => ({ right, detail: clip(`${plan.where}: ${byRight.get(right).join(', ')}`, 200) }));
+}
+
+/** A read action's answer from `service`, without `ok` and `relay`. */
+export function readAction(service, action, args) {
+  if (action === 'list_projects') {
+    const { projects, totals } = service.listProjects();
+    return {
+      projects: projects.filter((row) => row.state !== 'draft' && !row.archived).map(({ archived: _archived, ...row }) => row),
+      totals,
+    };
+  }
+  if (action === 'read_project') {
+    const view = service.readProject(args.project, { historyLimit: HISTORY_SHOWN, ...(args.milestone ? { milestone: args.milestone } : {}) });
+    readable(view);
+    return { ...view, pendingVerifications: service.pendingVerifications(view.project.id).verifications };
+  }
+  const found = service.nextSlice(args.project);
+  if (found.draft) throw refused(PROJECT_ERRORS.draft, 'the project is a draft the owner has not confirmed', { projectId: found.projectId });
+  return { projectId: found.projectId, slice: found.slice, blocked: found.blocked };
+}
+
+/**
+ * update_project or update_slice as steps, from `view` (the project as
+ * read; null for a new project): { where, steps, state, sliceId, verify }.
+ * Each step is { step, right, what, apply(service, actor, opts, extra) };
+ * `verify` ({ repo, commit }) when an agent's `verified` needs the commit
+ * check of its relay. Throws the ProjectError the service would.
+ */
+export function planProjectWrite(action, args, view) {
+  const state = { projectId: view?.project?.id || null };
+  const target = () => state.projectId;
+  const steps = [];
+  if (action === 'update_slice') {
+    const project = view.project;
+    writable(project);
+    const slice = findSliceIn(view, args.slice);
+    if (args.state) {
+      // The right is read from the state seen now; the service checks it
+      // again against the state it finds when it writes.
+      const rule = args.state === slice.state ? null : sliceTransitionRule(slice.state, args.state);
+      steps.push({
+        step: 'state',
+        right: rule?.who === 'slices' ? PROJECT_RIGHTS.slices : null,
+        what: args.state === 'dropped' ? 'drop it' : 'take it back',
+        apply: (service, actor, opts, { commitCheck = null } = {}) => service.setSliceState(actor, project.id, slice.id, {
+          state: args.state,
+          note: args.note,
+          commit: args.commit,
+          branch: args.branch,
+          checkNote: args.check_note,
+        }, { ...opts, ...(commitCheck ? { commitCheck } : {}) }),
+      });
+    }
+    if (args.notes !== undefined) {
+      steps.push({ step: 'notes', right: PROJECT_RIGHTS.slices, what: 'change its notes', apply: (service, actor, opts) => service.editSlice(actor, project.id, slice.id, { notes: args.notes }, opts) });
+    }
+    if (args.link) {
+      steps.push({
+        step: 'link',
+        right: null,
+        apply: (service, actor, opts) => service.addLink(actor, project.id, { kind: args.link.kind, ref: args.link.ref, title: args.link.title, slice: slice.id }, opts),
+      });
+    }
+    const verifies = args.state === 'verified' && slice.state === 'implemented' && !!project.repo && !!text(args.commit);
+    return {
+      where: `slice "${clip(slice.key)}" of project "${clip(project.key)}"`,
+      steps,
+      state,
+      sliceId: slice.id,
+      verify: verifies ? { repo: project.repo, commit: args.commit } : null,
+    };
+  }
+  let where = `project "${clip(args.project)}"`;
+  if (args.create) {
+    const key = normalizeProjectKey(text(args.project));
+    where = `the new project "${clip(key)}"`;
+    steps.push({
+      step: 'create',
+      right: PROJECT_RIGHTS.projects,
+      what: 'create it',
+      apply: (service, actor, opts) => {
+        const answer = service.createProject(actor, { key, name: args.name, ...(args.goal !== undefined ? { goal: args.goal } : {}) }, opts);
+        state.projectId = answer.projectId;
+        return answer;
+      },
+    });
+  } else {
+    writable(view.project);
+    const changes = {
+      ...(args.name !== undefined ? { name: args.name } : {}),
+      ...(args.goal !== undefined ? { goal: args.goal } : {}),
+    };
+    if (Object.keys(changes).length) {
+      steps.push({ step: 'update', right: PROJECT_RIGHTS.slices, what: 'change its name or goal', apply: (service, actor, opts) => service.updateProject(actor, target(), changes, opts) });
+    }
+  }
+  for (const item of args.milestones?.add || []) {
+    steps.push({
+      step: 'add_milestone',
+      right: PROJECT_RIGHTS.slices,
+      what: 'add milestones',
+      apply: (service, actor, opts) => service.addMilestone(actor, target(), { key: item.key, title: item.title, goal: item.goal, after: item.after }, opts),
+    });
+  }
+  if (args.milestones?.order) {
+    steps.push({ step: 'order_milestones', right: PROJECT_RIGHTS.slices, what: 'reorder its milestones', apply: (service, actor, opts) => service.reorderMilestones(actor, target(), args.milestones.order, opts) });
+  }
+  for (const item of args.slices?.add || []) {
+    steps.push({
+      step: 'add_slice',
+      right: PROJECT_RIGHTS.slices,
+      what: 'add slices',
+      apply: (service, actor, opts) => service.addSlice(actor, target(), {
+        milestone: item.milestone,
+        key: item.key,
+        title: item.title,
+        notes: item.notes,
+        specRef: item.spec_ref,
+        dependsOn: item.depends_on,
+        after: item.after,
+        state: item.state,
+      }, opts),
+    });
+  }
+  if (args.slices?.order) {
+    steps.push({ step: 'order_slices', right: PROJECT_RIGHTS.slices, what: 'reorder slices', apply: (service, actor, opts) => service.reorderSlices(actor, target(), args.slices.milestone, args.slices.order, opts) });
+  }
+  if (args.close_milestone) {
+    steps.push({ step: 'close_milestone', right: PROJECT_RIGHTS.milestones, what: `close milestone "${clip(args.close_milestone)}"`, apply: (service, actor, opts) => service.closeMilestone(actor, target(), args.close_milestone, opts) });
+  }
+  return { where, steps, state, sliceId: null, verify: null };
+}
+
+/** Runs a plan's steps in order, `writeId`.1, .2, …; each answer goes to `done`. */
+export function executeSteps(service, plan, actor, { writeId, commitCheck = null }, done) {
+  for (const [index, step] of plan.steps.entries()) {
+    const { ok: _ok, ...answer } = step.apply(service, actor, { writeId: `${writeId}.${index + 1}` }, { commitCheck });
+    done.push({ step: step.step, ...answer });
+  }
+}
+
+export function writeAnswer(relayName, action, plan, done) {
+  return { ok: true, relay: relayName, projectId: plan.state.projectId, ...(action === 'update_slice' ? { sliceId: plan.sliceId } : {}), done };
+}
+
+/** A ProjectError as relay_tool's refusal; a write's `done` steps go with it. */
+export function projectRefusal(relayName, error, write, done) {
+  const count = done.length;
+  const tail = !write ? '' : count
+    ? ` The ${count === 1 ? 'step' : `${count} steps`} before it stay done (details.done); nothing after it was changed.`
+    : ' Nothing was changed.';
+  const details = { ...(error.details || {}), ...(write ? { done } : {}) };
+  return failure(error.status, error.code, `${sentence(error.message)}${tail}`, {
+    relay: relayName,
+    ...(Object.keys(details).length ? { details } : {}),
+  });
+}
+
+/**
+ * The routes' side. `registry` reads the pairing a key names; `inbound` is
+ * the runtime's remoteRelayInbound (the switch); `selfName()` this relay's.
+ * `handlers` answers actions beyond the tracker's own (the re-check's), past
+ * the same gates: `handlers[action]({ relayId, relayName, body, origin })`
+ * resolves the answer's fields or throws a ProjectError.
+ */
+export function createProjectPeer({ parts, registry, selfName = async () => '', handlers = {}, logger = console } = {}) {
+  // The pairing behind a peer key, while it is current (not gone, held or
+  // re-keyed since); null otherwise.
+  function currentPairing(principal) {
+    if (principal?.kind !== 'peer' || principal.retired) return null;
+    let entry = null;
+    try {
+      entry = registry?.get?.(text(principal.entryId)) || null;
+    } catch {
+      entry = null;
+    }
+    if (!entry || entry.identityHold) return null;
+    if ((Number(entry.epoch) || 0) !== (Number(principal.epoch) || 0)) return null;
+    const relayId = text(entry.relayId);
+    if (!relayId || (text(principal.relayId) && text(principal.relayId) !== relayId)) return null;
+    return { entry, relayId };
+  }
+
+  function invalid(message, details = {}) {
+    return refused(PROJECT_ERRORS.invalid, message, details);
+  }
+
+  // The writing session: the key's relay, and the root of the session's
+  // lineage when that lineage starts on the key's relay; else the calling
+  // session itself, its lineage unknown.
+  function actorFor(pairing, origin, rights) {
+    const calledAs = text(origin?.conversationId);
+    const lineage = Array.isArray(origin?.lineage) ? origin.lineage : null;
+    const rooted = !!lineage?.length && text(lineage[0]?.relayId) === pairing.relayId && !!text(lineage[0]?.conversationId);
+    return {
+      kind: 'peer',
+      relayId: pairing.relayId,
+      conversationId: rooted ? text(lineage[0].conversationId) : calledAs,
+      calledAs,
+      relayName: text(pairing.entry.name),
+      rights,
+      lineage: rooted ? lineage : null,
+      lineageUnknown: !rooted,
+    };
+  }
+
+  function writeIdOf(body, pairing, plan) {
+    const sent = text(body.writeId);
+    if (!PEER_WRITE_ID_RE.test(sent)) throw invalid('a write from a paired relay needs its write id (a UUID or up to 120 printable characters)', { field: 'writeId' });
+    const writeId = `${pairing.relayId}:${sent}`;
+    if (writeId.length + 1 + String(plan.steps.length).length > PROJECT_LIMITS.writeId) throw invalid('the write id is too long', { field: 'writeId' });
+    return writeId;
+  }
+
+  function grantedRights(body) {
+    if (!Array.isArray(body.projectRightsAllowed)) throw invalid('projectRightsAllowed must be a list of agent rights', { field: 'projectRightsAllowed' });
+    return RIGHT_ORDER.filter((right) => body.projectRightsAllowed.includes(right));
+  }
+
+  /** One call of a paired relay's agent: resolves `{ status, body }`, never throws. */
+  async function handle({ action, req, inbound = null } = {}) {
+    const pairing = currentPairing(principalOf(req));
+    if (!pairing) {
+      return failure(403, REMOTE_RELAY_ERROR_CODES.peerKeyRequired,
+        'This route takes calls only with the key of a current pairing with this relay. Nothing was read or changed.');
+    }
+    if (!remoteRelayInboundEnabled(inbound)) return { status: 403, body: { ok: false, ...REMOTE_INBOUND_DISABLED_RESPONSE } };
+    const write = isRemoteRelayTrackerWriteAction(action);
+    const body = isPlainObject(req.body) ? req.body : {};
+    const { origin } = readRemoteRelayRequest(req, inbound || {});
+    const { relay: _relay, ...sent } = isPlainObject(body.args) ? body.args : {};
+    const validation = validateRemoteRelayToolInput({ ...sent, action });
+    let relayName = '';
+    const done = [];
+    let reply;
+    const extra = Object.prototype.hasOwnProperty.call(handlers, action) ? handlers[action] : null;
+    try {
+      relayName = text(await selfName());
+      if (extra) {
+        const answer = await extra({ relayId: pairing.relayId, relayName: text(pairing.entry.name), body, origin });
+        reply = { status: 200, body: { ok: true, relay: relayName, ...answer } };
+      } else if (!validation.ok) {
+        reply = failure(400, validation.code, validation.error, { relay: relayName });
+      } else if (!write) {
+        reply = { status: 200, body: { ok: true, relay: relayName, ...readAction(parts.service(), action, validation.args) } };
+      } else {
+        const args = validation.args;
+        if (!text(origin?.conversationId)) throw invalid('a write from a paired relay names its calling session (origin.conversationId)', { field: 'origin' });
+        const service = parts.service();
+        // A new project is not looked up first: the service answers a key
+        // that is taken, and a repeated write id with its first answer.
+        const view = action === 'update_project' && args.create ? null : service.readProject(args.project, { historyLimit: 0 });
+        const plan = planProjectWrite(action, args, view);
+        const writeId = writeIdOf(body, pairing, plan);
+        const rights = grantedRights(body);
+        for (const { right } of neededRights(plan)) {
+          if (!rights.includes(right)) throw refused(PROJECT_ERRORS.rightRequired, `the calling relay did not grant the agent right "${right}" for this write`, { right });
+        }
+        const commitCheck = isPlainObject(body.commitCheck) ? body.commitCheck : null;
+        executeSteps(service, plan, actorFor(pairing, origin, rights), { writeId, commitCheck }, done);
+        reply = { status: 200, body: writeAnswer(relayName, action, plan, done) };
+      }
+    } catch (error) {
+      if (error instanceof ProjectError) {
+        reply = projectRefusal(relayName, error, write, done);
+      } else {
+        try {
+          logger?.warn?.(`${LOG_PREFIX} peer ${action} failed relay=${shortId(pairing.relayId)}: ${logCode(error)}`);
+        } catch {}
+        reply = failure(500, REMOTE_RELAY_ERROR_CODES.internal, INTERNAL_TEXT, { relay: relayName, ...(write ? { details: { done } } : {}) });
+      }
+    }
+    if (write) {
+      try {
+        logger?.log?.(`${LOG_PREFIX} peer ${action} relay=${shortId(pairing.relayId)} conv=${shortId(origin?.conversationId)} → ${reply.status === 200 ? 'ok' : logCode({ code: reply.body?.code })}`);
+      } catch {}
+    }
+    return reply;
+  }
+
+  return { handle };
+}

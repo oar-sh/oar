@@ -182,6 +182,11 @@ test('HTTP errors map to the contract codes and keep the remote error text', asy
   const htmlError = await rejection(html);
   assert.equal(htmlError.code, 'REMOTE_RELAY_HTTP_502');
   assert.equal(htmlError.remoteError, null, 'a non-JSON error page has no remote error text');
+  assert.equal(htmlError.remoteText, '<html>Bad gateway</html>', 'its start is kept apart');
+  assert.equal(htmlError.remoteBody, null);
+  const long = await rejection(createClient(async () => new Response(`<pre>${'x'.repeat(2000)}</pre>`, { status: 404 })));
+  assert.equal(long.remoteText.length, 500, 'clipped');
+  assert.equal((await rejection(createClient(async () => jsonResponse({ error: 'no' }, { status: 404 })))).remoteText, null, 'not for JSON');
 });
 
 async function rejection(client) {

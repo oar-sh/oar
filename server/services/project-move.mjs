@@ -1,0 +1,778 @@
+'use strict';
+
+// A project moves to another home relay: the person on this relay (A) moves
+// one of its projects to a paired relay (C). No route and no page call it
+// yet: moveProject is a service function.
+//
+// 1. A marks the project moving (writes answer PROJECT_MOVING, reads answer
+//    with `moving: true`) and writes its journal row (migration 0048) in the
+//    same transaction, with the export made and measured there: an export
+//    over maxBytes rolls back and nothing is marked.
+// 2. A sends the export, once, to C's import path (a project peer path: a
+//    current pairing key and C's inbound switch; C checks that the export's
+//    home is the key's relay and that the move is meant for it).
+// 3. C imports every row in one IMMEDIATE transaction, or refuses (a key or
+//    id it holds, a shape it does not take, more than maxBytes) and records
+//    the refusal: that move id is refused for good.
+// 4. On C's answer A, in one transaction, deletes the project's rows,
+//    leaves a redirect to C, points its sessions' refs and its outbox rows
+//    for the project at C. Another relay learns of the move when it next
+//    asks A (the redirect answers PROJECT_MOVED); a move back replaces it.
+//
+// What A clears on: only an answer C's project peer path or its peer auth
+// gave (a 4xx whose JSON body carries an OAR error code), the 404 an older
+// OAR answers for the import path it lacks (Express's "Cannot POST <path>"
+// page: nothing ran), or a request that never left A. Anything else is
+// unsure: a proxy's 408, 413 or 499, a bare 404, an HTML error page, a
+// timeout, a 5xx, and that older OAR's page for the move-status path (C may
+// have imported before it went back to that release). A then asks C's
+// move-status path; C answers what it holds and, holding nothing, records
+// the move id as refused in the same IMMEDIATE transaction, so a late
+// import of it can never land. Until C answers, the project stays moving
+// and A asks again with a growing pause; a move unresolved for stuckMs
+// shows `moveStuck` on reads.
+//
+// History names ids and relay ids only. The import is no agent write: no
+// per-conversation write limit counts it. A keeps an audit line, C a log
+// line with the code only.
+
+import { randomBytes } from 'crypto';
+import { REMOTE_RELAY_ERROR_CODES, REMOTE_RELAY_PROJECT_MOVE_PATHS } from '../../shared/remote-relay-contract.mjs';
+import { PROJECT_MOVES_TABLE } from '../migrations/0048-project-moves.mjs';
+import {
+  LINK_KINDS,
+  MILESTONE_STATES,
+  MILESTONE_ID_PREFIX,
+  PROJECT_ERRORS,
+  PROJECT_ID_PREFIX,
+  PROJECT_STATES,
+  ProjectError,
+  SLICE_ID_PREFIX,
+  SLICE_STATES,
+  VERIFICATION_ID_PREFIX,
+  normalizeProjectKey,
+} from './project-service.mjs';
+import { outboxFailure } from './project-outbox.mjs';
+import { isRemoteRelayError, shortId } from './remote-relay-replies.mjs';
+
+const LOG_PREFIX = '[remote-relays]';
+const MINUTE_MS = 60_000;
+
+export const PROJECT_MOVE_PATHS = REMOTE_RELAY_PROJECT_MOVE_PATHS;
+
+export const PROJECT_MOVE_ERRORS = Object.freeze({
+  // C would not take the move (its reason in details), or A cannot start it.
+  refused: 'PROJECT_MOVE_REFUSED',
+  // C did not answer what became of the move: the project stays moving.
+  unresolved: 'PROJECT_MOVE_UNRESOLVED',
+});
+
+// Why a long-open move waits, as reads show it in `moveStuck.why`.
+export const MOVE_WAIT_CASES = Object.freeze({
+  // No current pairing or key for the other relay, or a key it refused.
+  unpaired: 'unpaired',
+  // The other relay runs an OAR without the move-status path.
+  tooOld: 'too_old',
+  // Anything else: no answer, or one that settles nothing.
+  noAnswer: 'no_answer',
+});
+
+export const PROJECT_MOVE_LIMITS = Object.freeze({
+  // The whole import request, as JSON, below the server's 20 MB body limit.
+  // A project with 50 slices, 5,000 history rows and 200 verifications is
+  // about 5 MB; with every history row at its 2,000-character text, about
+  // 12.5 MB. Rows with that text both before and after reach the cap at
+  // about 3,600 of them: a larger project is refused before it is marked.
+  maxBytes: 16 * 1024 * 1024,
+  importTimeoutMs: 60_000,
+  statusTimeoutMs: 15_000,
+  stuckMs: 60 * MINUTE_MS,
+  retryMs: Object.freeze([MINUTE_MS, 2 * MINUTE_MS, 4 * MINUTE_MS, 8 * MINUTE_MS, 15 * MINUTE_MS]),
+});
+
+export const PROJECT_MOVE_FORMAT = 1;
+const MOVE_ID_RE = /^mov_[A-Za-z0-9_-]{24}$/;
+const VERIFICATION_STATES = new Set(['pending', 'verified', 'rejected', 'withdrawn']);
+const COMMIT_CHECKS = new Set(['ok', 'pending', 'missing', 'not_on_target', 'none']);
+const idRe = (prefix) => new RegExp(`^${prefix}[A-Za-z0-9_-]{1,190}$`);
+const ID_RE = Object.freeze({
+  project: idRe(PROJECT_ID_PREFIX),
+  milestone: idRe(MILESTONE_ID_PREFIX),
+  slice: idRe(SLICE_ID_PREFIX),
+  verification: idRe(VERIFICATION_ID_PREFIX),
+});
+// Codes only an OAR handler (the project peer path, its peer auth) answers.
+const OAR_CODES = new Set([
+  ...Object.values(PROJECT_ERRORS),
+  ...Object.values(PROJECT_MOVE_ERRORS),
+  ...Object.values(REMOTE_RELAY_ERROR_CODES),
+]);
+
+// The columns each table takes, as an export carries them.
+const COLUMNS = Object.freeze({
+  project: ['id', 'key', 'name', 'goal', 'state', 'paused_until', 'pause_note', 'rules_md', 'repo_json', 'stale_days',
+    'created_by_json', 'created_at', 'updated_at', 'archived_at', 'version'],
+  milestone: ['id', 'project_id', 'position', 'key', 'title', 'goal', 'state', 'closed_by_json', 'closed_at', 'version',
+    'created_at', 'updated_at'],
+  slice: ['id', 'project_id', 'milestone_id', 'position', 'key', 'title', 'state', 'owner_verifies', 'depends_on_json',
+    'notes_md', 'spec_ref', 'implemented_json', 'verified_json', 'commit_check', 'commit_checked_at', 'claimed_json',
+    'implementers_json', 'version', 'created_at', 'updated_at'],
+  link: ['project_id', 'slice_id', 'kind', 'relay_id', 'ref', 'title', 'added_by_json', 'added_at'],
+  group: ['relay_id', 'group_id', 'added_by_json', 'added_at'],
+  history: ['project_id', 'at', 'actor_json', 'action', 'milestone_id', 'slice_id', 'before_json', 'after_json',
+    'write_id', 'queued_at'],
+  writeResult: ['write_id', 'outcome_json', 'at'],
+  verification: ['id', 'project_id', 'slice_id', 'slice_version', 'evidence_json', 'requested_by_json', 'state',
+    'created_at', 'decided_at', 'decided_by_json'],
+});
+// Columns the tables hold NOT NULL that may be empty: a null there is
+// refused before the import's transaction, never left to SQLite.
+const NOT_NULL = Object.freeze({
+  project: ['goal', 'pause_note', 'rules_md', 'stale_days'],
+  milestone: ['position', 'key', 'title', 'goal'],
+  slice: ['position', 'key', 'title', 'owner_verifies', 'depends_on_json', 'notes_md', 'spec_ref', 'commit_check', 'implementers_json'],
+});
+const JSON_COLUMNS = new Set(['repo_json', 'created_by_json', 'closed_by_json', 'depends_on_json', 'implemented_json',
+  'verified_json', 'claimed_json', 'implementers_json', 'added_by_json', 'actor_json', 'before_json', 'after_json',
+  'outcome_json', 'evidence_json', 'requested_by_json', 'decided_by_json']);
+
+function text(value) {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function isPlainObject(value) {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+function moveError(code, status, message, details = {}) {
+  const error = new ProjectError(code, message, details);
+  error.status = status;
+  return error;
+}
+
+function refusedMove(reason, message, details = {}) {
+  return moveError(PROJECT_MOVE_ERRORS.refused, 409, message, { reason, ...details });
+}
+
+function invalidExport(message, details = {}) {
+  return refusedMove('invalid_export', `the export is not one this relay takes: ${message}`, details);
+}
+
+function escapeRe(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** A move id: `mov_` and 24 random characters. */
+export function newMoveId() {
+  return `mov_${randomBytes(18).toString('base64url')}`;
+}
+
+/** The size of an import request as sent, in bytes. */
+export function moveBytes(payload) {
+  return Buffer.byteLength(JSON.stringify(payload), 'utf8');
+}
+
+/**
+ * The 404 an older OAR answers for a path it does not have: no JSON body,
+ * and Express's page naming the path. A bare 404 (a proxy's, an empty
+ * one) is not it.
+ */
+export function isRouteMissing(error, path) {
+  if (!isRemoteRelayError(error) || Number(error.status) !== 404 || isPlainObject(error.remoteBody)) return false;
+  return new RegExp(`Cannot POST [^<\\n]*${escapeRe(path)}(?![\\w/-])`).test(String(error.remoteText || ''));
+}
+
+/** A refusal C's handler (or its peer auth) gave: a 4xx with an OAR code in its JSON body. */
+export function isDefiniteRefusal(error) {
+  if (!isRemoteRelayError(error)) return false;
+  const status = Number(error.status);
+  if (!(status >= 400 && status < 500) || status === 408 || status === 429) return false;
+  return OAR_CODES.has(text(error.remoteBody?.code));
+}
+
+// The request never left this relay: no key or pairing to send it with, or
+// a connection that never opened.
+function neverSent(error) {
+  if (!isRemoteRelayError(error)) return false;
+  if (outboxFailure(error) === 'unsent') return true;
+  return text(error.code) === REMOTE_RELAY_ERROR_CODES.unauthorized && !Number(error.status);
+}
+
+// A JSON column's value with every relayName in it blanked; the same text
+// when it names none.
+function idsOnly(value) {
+  if (typeof value !== 'string' || !value.includes('"relayName"')) return value;
+  let changed = false;
+  const blank = (node) => {
+    if (Array.isArray(node)) return node.map(blank);
+    if (!isPlainObject(node)) return node;
+    return Object.fromEntries(Object.entries(node).map(([key, inner]) => {
+      if (key === 'relayName' && typeof inner === 'string' && inner) {
+        changed = true;
+        return [key, ''];
+      }
+      return [key, blank(inner)];
+    }));
+  };
+  try {
+    const out = blank(JSON.parse(value));
+    return changed ? JSON.stringify(out) : value;
+  } catch {
+    return value;
+  }
+}
+
+/** A's rows as they go to C: actors by ids only (no relay names this relay gave), no local numbering. */
+export function exportOf(rows, selfRelayId) {
+  // A write id of this relay's own sessions has no relay prefix; on C it
+  // carries this relay's, as a write this relay sends there would.
+  const asPeer = (id) => (typeof id === 'string' && id && !id.includes(':') ? `${selfRelayId}:${id}` : id ?? null);
+  const pick = (row, columns) => Object.fromEntries(columns.map((column) => [column, JSON_COLUMNS.has(column) ? idsOnly(row[column] ?? null) : row[column] ?? null]));
+  return {
+    format: PROJECT_MOVE_FORMAT,
+    homeRelayId: selfRelayId,
+    project: pick(rows.project, COLUMNS.project),
+    milestones: rows.milestones.map((row) => pick(row, COLUMNS.milestone)),
+    slices: rows.slices.map((row) => pick(row, COLUMNS.slice)),
+    links: rows.links.map((row) => pick(row, COLUMNS.link)),
+    groups: rows.groups.map((row) => pick(row, COLUMNS.group)),
+    history: rows.history.map((row) => ({ ...pick(row, COLUMNS.history), write_id: asPeer(row.write_id) })),
+    writeResults: rows.writeResults.map((row) => ({ ...pick(row, COLUMNS.writeResult), write_id: asPeer(row.write_id) })),
+    verifications: rows.verifications.map((row) => pick(row, COLUMNS.verification)),
+  };
+}
+
+// One exported row: only its table's columns, each a string, a number or
+// null, JSON columns parsed once, required ones present.
+function checkRow(row, columns, table, required = []) {
+  if (!isPlainObject(row)) throw invalidExport(`a ${table} row is not an object`, { table });
+  const out = {};
+  for (const column of columns) {
+    const value = row[column] ?? null;
+    if (value !== null && typeof value !== 'string' && !(typeof value === 'number' && Number.isFinite(value))) {
+      throw invalidExport(`${table}.${column} has a value of the wrong type`, { table, column });
+    }
+    if (value !== null && JSON_COLUMNS.has(column)) {
+      try {
+        JSON.parse(value);
+      } catch {
+        throw invalidExport(`${table}.${column} is not JSON`, { table, column });
+      }
+    }
+    out[column] = value;
+  }
+  for (const column of required) {
+    if (out[column] === null || out[column] === '') throw invalidExport(`${table}.${column} is missing`, { table, column });
+  }
+  for (const column of NOT_NULL[table] || []) {
+    if (out[column] === null) throw invalidExport(`${table}.${column} is missing`, { table, column });
+  }
+  return out;
+}
+
+function listOf(value, name) {
+  if (!Array.isArray(value)) throw invalidExport(`${name} is not a list`, { table: name });
+  return value;
+}
+
+function uniqueIds(rows, table) {
+  const ids = new Set();
+  for (const row of rows) {
+    if (ids.has(row.id)) throw invalidExport(`${table} ${row.id} is there twice`, { table, id: row.id });
+    ids.add(row.id);
+  }
+  return ids;
+}
+
+/**
+ * C's check of an import's export, before its transaction: every row's
+ * shape, ids and the links between them. Answers the rows to insert, or
+ * throws PROJECT_MOVE_REFUSED (reason invalid_export).
+ */
+export function checkExport(exported) {
+  if (!isPlainObject(exported)) throw invalidExport('it is missing');
+  if (exported.format !== PROJECT_MOVE_FORMAT) throw invalidExport(`format ${String(exported.format)} is not ${PROJECT_MOVE_FORMAT}`, { field: 'format' });
+  const project = checkRow(exported.project, COLUMNS.project, 'project', ['id', 'key', 'name', 'state', 'created_by_json', 'created_at', 'updated_at', 'version']);
+  if (!ID_RE.project.test(project.id)) throw invalidExport('the project id is not one', { table: 'project', column: 'id' });
+  let key = '';
+  try {
+    key = normalizeProjectKey(project.key);
+  } catch {
+    key = '';
+  }
+  if (!key || key !== project.key) throw invalidExport('the project key is not one', { table: 'project', column: 'key' });
+  if (!PROJECT_STATES.includes(project.state)) throw invalidExport('the project state is not one', { table: 'project', column: 'state' });
+  const ofProject = (row, table) => {
+    if (row.project_id !== project.id) throw invalidExport(`a ${table} row names another project`, { table });
+    return row;
+  };
+  const milestones = listOf(exported.milestones, 'milestones').map((row) => ofProject(checkRow(row, COLUMNS.milestone, 'milestone', ['id', 'project_id', 'state', 'created_at', 'updated_at', 'version']), 'milestone'));
+  for (const row of milestones) {
+    if (!ID_RE.milestone.test(row.id) || !MILESTONE_STATES.includes(row.state)) throw invalidExport(`milestone ${row.id} is not one`, { table: 'milestone' });
+  }
+  const milestoneIds = uniqueIds(milestones, 'milestone');
+  const slices = listOf(exported.slices, 'slices').map((row) => ofProject(checkRow(row, COLUMNS.slice, 'slice', ['id', 'project_id', 'milestone_id', 'state', 'created_at', 'updated_at', 'version']), 'slice'));
+  for (const row of slices) {
+    if (!ID_RE.slice.test(row.id) || !SLICE_STATES.includes(row.state)) throw invalidExport(`slice ${row.id} is not one`, { table: 'slice' });
+    if (!milestoneIds.has(row.milestone_id)) throw invalidExport(`slice ${row.id} names a milestone the export lacks`, { table: 'slice' });
+    if (!COMMIT_CHECKS.has(row.commit_check)) throw invalidExport(`slice ${row.id} has an unknown commit check`, { table: 'slice' });
+  }
+  const sliceIds = uniqueIds(slices, 'slice');
+  const sliceOrNone = (row, table) => {
+    if (row.slice_id !== null && !sliceIds.has(row.slice_id)) throw invalidExport(`a ${table} row names a slice the export lacks`, { table });
+    return row;
+  };
+  const links = listOf(exported.links, 'links').map((row) => sliceOrNone(ofProject(checkRow(row, COLUMNS.link, 'link', ['project_id', 'kind', 'ref', 'added_by_json', 'added_at']), 'link'), 'link'));
+  for (const row of links) {
+    if (!LINK_KINDS.includes(row.kind)) throw invalidExport('a link has an unknown kind', { table: 'link' });
+    row.title ??= '';
+  }
+  const groups = listOf(exported.groups, 'groups').map((row) => checkRow(row, COLUMNS.group, 'group', ['relay_id', 'group_id', 'added_by_json', 'added_at']));
+  const history = listOf(exported.history, 'history').map((row) => ofProject(checkRow(row, COLUMNS.history, 'history', ['project_id', 'at', 'actor_json', 'action']), 'history'));
+  const writeResults = listOf(exported.writeResults, 'writeResults').map((row) => checkRow(row, COLUMNS.writeResult, 'writeResult', ['write_id', 'outcome_json', 'at']));
+  const verifications = listOf(exported.verifications, 'verifications').map((row) => ofProject(checkRow(row, COLUMNS.verification, 'verification', ['id', 'project_id', 'slice_id', 'slice_version', 'evidence_json', 'requested_by_json', 'state', 'created_at']), 'verification'));
+  for (const row of verifications) {
+    if (!ID_RE.verification.test(row.id) || !VERIFICATION_STATES.has(row.state)) throw invalidExport(`verification ${row.id} is not one`, { table: 'verification' });
+    if (!sliceIds.has(row.slice_id)) throw invalidExport(`verification ${row.id} names a slice the export lacks`, { table: 'verification' });
+  }
+  uniqueIds(verifications, 'verification');
+  return { project, milestones, slices, links, groups, history, writeResults, verifications };
+}
+
+/**
+ * `parts` from createProjectParts; `registry` and `client` reach the paired
+ * relays; `outbox` the tracker outbox (or null); `projectRefs` the
+ * sessions' refs (or null); `auditWrite(entry)` the dispatcher's.
+ */
+export function createProjectMove({
+  parts,
+  db,
+  registry = null,
+  client = null,
+  outbox = null,
+  projectRefs = null,
+  auditWrite = () => {},
+  logger = console,
+  now = () => Date.now(),
+  limits = PROJECT_MOVE_LIMITS,
+} = {}) {
+  let hasTable = false;
+  let sql = null;
+  // Move ids this relay is resolving now: the sweep leaves them alone.
+  const busy = new Set();
+  // Moves whose long wait was logged once.
+  const told = new Set();
+  // Why an open move's last status ask settled nothing (moveId → a
+  // MOVE_WAIT_CASES value). Kept in memory only: unknown after a restart
+  // until the sweep asks again.
+  const why = new Map();
+  const iso = () => new Date(now()).toISOString();
+
+  function available() {
+    if (hasTable) return true;
+    try {
+      hasTable = !!db?.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`).get(PROJECT_MOVES_TABLE);
+    } catch {
+      hasTable = false;
+    }
+    return hasTable;
+  }
+
+  function stmts() {
+    sql ??= {
+      insert: db.prepare(`INSERT INTO ${PROJECT_MOVES_TABLE}
+        (move_id, direction, project_id, peer_relay_id, state, created_at, updated_at, code)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`),
+      fence: db.prepare(`INSERT OR IGNORE INTO ${PROJECT_MOVES_TABLE}
+        (move_id, direction, project_id, peer_relay_id, state, created_at, updated_at, code)
+        VALUES (?, 'in', ?, ?, 'refused', ?, ?, ?)`),
+      row: db.prepare(`SELECT * FROM ${PROJECT_MOVES_TABLE} WHERE move_id = ? AND direction = ?`),
+      open: db.prepare(`SELECT * FROM ${PROJECT_MOVES_TABLE} WHERE direction = 'out' AND state = 'moving' ORDER BY created_at, move_id`),
+      openOf: db.prepare(`SELECT * FROM ${PROJECT_MOVES_TABLE} WHERE direction = 'out' AND state = 'moving' AND project_id = ? ORDER BY created_at DESC LIMIT 1`),
+      settle: db.prepare(`UPDATE ${PROJECT_MOVES_TABLE} SET state = ?, code = ?, updated_at = ?
+        WHERE move_id = ? AND direction = 'out' AND state = 'moving'`),
+      later: db.prepare(`UPDATE ${PROJECT_MOVES_TABLE} SET attempts = attempts + 1, next_try_at = ?, updated_at = ?
+        WHERE move_id = ? AND direction = 'out' AND state = 'moving'`),
+    };
+    return sql;
+  }
+
+  function warn(line) {
+    try { logger?.warn?.(`${LOG_PREFIX} ${line}`); } catch {}
+  }
+
+  function selfId() {
+    return text(parts.selfRelayId());
+  }
+
+  // The project service, told where a long-open move's note comes from (it
+  // is made again when the instance id changes).
+  let notedService = null;
+  function noted() {
+    const service = parts.service();
+    if (service !== notedService) {
+      service.moves.setNote(stuckNote);
+      notedService = service;
+    }
+    return service;
+  }
+
+  async function pairedEntry(relayId) {
+    const entries = (await registry?.list?.()) || [];
+    return entries.find((entry) => text(entry?.relayId) === relayId && !entry.identityHold) || null;
+  }
+
+  function audit(entry, projectId, outcome, ok) {
+    try {
+      auditWrite({ conversationId: null, action: 'move_project', relay: { name: text(entry?.name), id: entry?.id ?? null }, session: projectId, outcome, ok });
+    } catch {}
+  }
+
+  // ─── A: the move out ───────────────────────────────────────────────────────
+
+  // The other relay holds the project: one transaction drops it here and
+  // points everything this relay keeps for it at the new home.
+  function commit(row) {
+    const service = noted();
+    const self = selfId();
+    const done = service.transact(() => {
+      if (stmts().row.get(row.move_id, 'out')?.state !== 'moving') return false;
+      const rows = service.moves.rowsOf(row.project_id);
+      service.moves.commit(row.project_id, { toRelayId: row.peer_relay_id });
+      projectRefs?.repoint?.({ oldHome: self, projectId: row.project_id, newHome: row.peer_relay_id, answered: true, sliceIds: (rows?.slices || []).map((slice) => slice.id) });
+      parts?.filings?.()?.repoint?.({ oldHome: self, projectId: row.project_id, newHome: row.peer_relay_id });
+      outbox?.retarget?.(self, row.project_id, row.peer_relay_id);
+      stmts().settle.run('committed', null, iso(), row.move_id);
+      return true;
+    }, { immediate: true });
+    if (done) {
+      try { outbox?.kick?.(); } catch {}
+    }
+    return done;
+  }
+
+  // The move did not happen: the project takes writes here again.
+  function clear(row, code) {
+    const service = noted();
+    return service.transact(() => {
+      if (stmts().row.get(row.move_id, 'out')?.state !== 'moving') return false;
+      service.moves.end(row.project_id, { moveId: row.move_id, toRelayId: row.peer_relay_id, code });
+      stmts().settle.run('cancelled', code, iso(), row.move_id);
+      return true;
+    }, { immediate: true });
+  }
+
+  function later(row) {
+    const tries = Number(row.attempts) || 0;
+    const pause = limits.retryMs[Math.min(tries, limits.retryMs.length - 1)];
+    stmts().later.run(new Date(now() + pause).toISOString(), iso(), row.move_id);
+    // The outbox's pass sweeps open moves; a kick keeps its timer going.
+    try { outbox?.kick?.(); } catch {}
+  }
+
+  // { held } | { refused: code } | { unsure }
+  async function sendImport(entry, payload) {
+    try {
+      const answer = await client.request(entry, 'POST', PROJECT_MOVE_PATHS.import_project, { body: payload, hops: 1, timeoutMs: limits.importTimeoutMs });
+      if (answer?.ok === true && answer.imported === true && text(answer.moveId) === payload.moveId) return { held: true };
+      return { unsure: true };
+    } catch (error) {
+      if (isRouteMissing(error, PROJECT_MOVE_PATHS.import_project)) return { refused: REMOTE_RELAY_ERROR_CODES.unsupported };
+      if (isDefiniteRefusal(error)) return { refused: text(error.remoteBody.code), details: error.remoteBody?.details };
+      if (neverSent(error)) return { refused: text(error.code) || REMOTE_RELAY_ERROR_CODES.offline, unsent: true };
+      return { unsure: true };
+    }
+  }
+
+  // What C holds of the move: { held } | { refused: code } | { unsure }.
+  // Only C's own answer settles it. An older OAR's page for a missing
+  // move-status path does not: C may have taken the import before it went
+  // back to that release, and may hold it again after an upgrade.
+  // Each unsure answer notes why (see `why` above).
+  async function askStatus(row) {
+    const unsure = (cause) => {
+      why.set(row.move_id, cause);
+      return { unsure: true };
+    };
+    const entry = await pairedEntry(row.peer_relay_id);
+    if (!entry || !client) return unsure(MOVE_WAIT_CASES.unpaired);
+    try {
+      const answer = await client.request(entry, 'POST', PROJECT_MOVE_PATHS.move_status, { body: { moveId: row.move_id }, hops: 1, timeoutMs: limits.statusTimeoutMs });
+      const state = text(answer?.state);
+      if (answer?.ok !== true || text(answer.moveId) !== row.move_id) return unsure(MOVE_WAIT_CASES.noAnswer);
+      if (state === 'imported') return { held: true, entry };
+      if (state === 'refused') return { refused: text(answer.code) || PROJECT_MOVE_ERRORS.refused, entry };
+      return unsure(MOVE_WAIT_CASES.noAnswer);
+    } catch (error) {
+      if (isRouteMissing(error, PROJECT_MOVE_PATHS.move_status)) return unsure(MOVE_WAIT_CASES.tooOld);
+      // No key, an identity hold, or a key the other relay refused (401).
+      const keyless = isRemoteRelayError(error) && text(error.code) === REMOTE_RELAY_ERROR_CODES.unauthorized;
+      return unsure(keyless ? MOVE_WAIT_CASES.unpaired : MOVE_WAIT_CASES.noAnswer);
+    }
+  }
+
+  // One outcome, settled: the answer moveProject and cancelMove give.
+  function settleWith(row, entry, outcome) {
+    const base = { projectId: row.project_id, moveId: row.move_id, toRelayId: row.peer_relay_id };
+    if (outcome.held || outcome.refused) why.delete(row.move_id);
+    if (outcome.held) {
+      commit(row);
+      audit(entry, row.project_id, 'moved', true);
+      return { ok: true, ...base, state: 'moved', homeRelayId: row.peer_relay_id };
+    }
+    if (outcome.refused) {
+      clear(row, outcome.refused);
+      audit(entry, row.project_id, outcome.refused, false);
+      throw refusedMove('target_refused', `the other relay did not take the project (${outcome.refused}); it stays here and takes writes again`, {
+        ...base,
+        code: outcome.refused,
+        ...(isPlainObject(outcome.details) && text(outcome.details.field) ? { field: text(outcome.details.field) } : {}),
+      });
+    }
+    later(stmts().row.get(row.move_id, 'out') || row);
+    audit(entry, row.project_id, 'unsure', false);
+    return { ok: true, ...base, state: 'moving', unresolved: true };
+  }
+
+  async function resolveRow(row) {
+    if (busy.has(row.move_id)) return { ok: true, projectId: row.project_id, moveId: row.move_id, toRelayId: row.peer_relay_id, state: 'moving', unresolved: true };
+    busy.add(row.move_id);
+    try {
+      const outcome = await askStatus(row);
+      return settleWith(row, outcome.entry || null, outcome);
+    } finally {
+      busy.delete(row.move_id);
+    }
+  }
+
+  /**
+   * The person moves `project` (a key or id of this relay) to the paired
+   * relay `toRelayId`. Resolves { state: 'moved', homeRelayId } once that
+   * relay holds it, or { state: 'moving', unresolved: true } when it did not
+   * answer (the sweep asks it again); throws PROJECT_MOVE_REFUSED when it
+   * refused or nothing started, PROJECT_TOO_LONG for an export over
+   * maxBytes, and the project's own refusals.
+   */
+  async function moveProject(actor, project, { toRelayId } = {}) {
+    if (!available()) throw refusedMove('unavailable', 'moving projects needs a database upgrade on this relay');
+    const to = text(toRelayId);
+    const self = selfId();
+    if (!to || to === self) throw refusedMove('not_paired', 'name the instance id of a paired relay to move the project to');
+    const entry = client ? await pairedEntry(to) : null;
+    if (!entry) throw refusedMove('not_paired', 'the project can move only to a relay paired with this one now');
+    // Nothing is marked before the other relay answers that it keeps projects.
+    let identity = null;
+    try {
+      identity = await client.request(entry, 'GET', '/api/relay/identity', { hops: 1, timeoutMs: limits.statusTimeoutMs });
+    } catch (error) {
+      if (!isRemoteRelayError(error) || Number(error.status) !== 404) {
+        throw refusedMove('unreachable', 'the other relay did not answer; nothing was changed', { code: text(error?.code) || REMOTE_RELAY_ERROR_CODES.offline });
+      }
+    }
+    if (!(Number(identity?.remoteRelays?.projects) >= 1)) {
+      throw refusedMove('too_old', 'the other relay runs an OAR without the project tracker for paired relays; nothing was changed', { code: REMOTE_RELAY_ERROR_CODES.unsupported });
+    }
+    const service = noted();
+    const moveId = newMoveId();
+    let payload = null;
+    let row = null;
+    service.transact(() => {
+      const marked = service.moves.start(actor, project, { moveId, toRelayId: to });
+      const rows = service.moves.rowsOf(marked.id);
+      payload = { moveId, toRelayId: to, export: exportOf(rows, self) };
+      const bytes = moveBytes(payload);
+      if (bytes > limits.maxBytes) {
+        throw new ProjectError(PROJECT_ERRORS.tooLong, `the project is too large to move (${bytes} bytes; at most ${limits.maxBytes})`, { field: 'project', max: limits.maxBytes, bytes });
+      }
+      const at = iso();
+      stmts().insert.run(moveId, 'out', marked.id, to, 'moving', at, at, null);
+      row = stmts().row.get(moveId, 'out');
+    }, { immediate: true });
+    busy.add(moveId);
+    try {
+      const outcome = await sendImport(entry, payload);
+      if (!outcome.unsure) return settleWith(row, entry, outcome);
+      // No answer that settles it: ask what C holds, once now.
+      const status = await askStatus(row);
+      return settleWith(row, status.entry || entry, status);
+    } finally {
+      busy.delete(moveId);
+    }
+  }
+
+  /**
+   * The person asks again about a move still open: resolves as moveProject
+   * does once the other relay answers; throws PROJECT_MOVE_UNRESOLVED (the
+   * project stays moving) while it does not.
+   */
+  async function cancelMove(actor, project) {
+    const service = noted();
+    const view = service.readProject(project, { historyLimit: 0 });
+    if (actor?.kind !== 'person') throw new ProjectError(PROJECT_ERRORS.ownerOnly, 'only the person on this relay may ask about a move', {});
+    const row = available() ? stmts().openOf.get(view.project.id) : null;
+    if (!row) throw refusedMove('not_moving', 'the project is not moving', { projectId: view.project.id });
+    const answer = await resolveRow(row);
+    if (answer.state === 'moving') {
+      throw moveError(PROJECT_MOVE_ERRORS.unresolved, 409, 'the other relay has not answered what became of the move; the project stays moving and this relay asks again', { projectId: row.project_id, moveId: row.move_id, toRelayId: row.peer_relay_id });
+    }
+    return answer;
+  }
+
+  /** The open moves whose next try is due, one at a time. */
+  async function sweep() {
+    if (!available()) return;
+    try { noted(); } catch {}
+    const at = iso();
+    for (const row of stmts().open.all()) {
+      if (busy.has(row.move_id) || (row.next_try_at && row.next_try_at > at)) continue;
+      let answer = null;
+      try {
+        // eslint-disable-next-line no-await-in-loop -- one move at a time
+        answer = await resolveRow(row);
+      } catch (error) {
+        if (!(error instanceof ProjectError)) warn(`move ${shortId(row.move_id)} not resolved: ${text(error?.code) || text(error?.name) || 'error'}`);
+      }
+      // One line, ids only, once a move is open for stuckMs.
+      if (answer?.state === 'moving' && !told.has(row.move_id) && now() - Date.parse(row.created_at) >= limits.stuckMs) {
+        told.add(row.move_id);
+        warn(`move ${shortId(row.move_id)} of project ${shortId(row.project_id)} to relay ${shortId(row.peer_relay_id)} unresolved since ${row.created_at}`);
+      }
+    }
+  }
+
+  function anyOpen() {
+    try {
+      return available() && stmts().open.all().length > 0;
+    } catch {
+      return false;
+    }
+  }
+
+  function noteOf(row) {
+    if (now() - Date.parse(row.created_at) < limits.stuckMs) return null;
+    return { since: row.created_at, toRelayId: row.peer_relay_id, why: why.get(row.move_id) || null };
+  }
+
+  /**
+   * `moveStuck` for reads: { since, toRelayId, why } once a move is open for
+   * stuckMs; `why` is a MOVE_WAIT_CASES value, or null while unknown.
+   */
+  function stuckNote(projectId) {
+    if (!available()) return null;
+    const row = stmts().openOf.get(text(projectId));
+    return row ? noteOf(row) : null;
+  }
+
+  /** The open move of a project: null, or { toRelayId, since, stuck }. */
+  function moveState(projectId) {
+    if (!available()) return null;
+    const row = stmts().openOf.get(text(projectId));
+    if (!row) return null;
+    const note = noteOf(row);
+    return { toRelayId: row.peer_relay_id, since: row.created_at, stuck: note ? { since: note.since, case: note.why } : null };
+  }
+
+  // ─── C: the move in ────────────────────────────────────────────────────────
+
+  function logIn(action, relayId, outcome) {
+    try { logger?.log?.(`${LOG_PREFIX} peer ${action} relay=${shortId(relayId)} → ${outcome}`); } catch {}
+  }
+
+  function moveIdOf(body) {
+    const moveId = text(body?.moveId);
+    if (!MOVE_ID_RE.test(moveId)) throw new ProjectError(PROJECT_ERRORS.invalid, 'a move names its move id', { field: 'moveId' });
+    return moveId;
+  }
+
+  function fence(moveId, projectId, relayId, code) {
+    try {
+      const at = iso();
+      stmts().fence.run(moveId, text(projectId), relayId, at, at, code);
+    } catch (error) {
+      warn(`move ${shortId(moveId)} refusal not kept: ${text(error?.code) || 'error'}`);
+    }
+  }
+
+  async function importProject({ relayId, body }) {
+    let moveId = '';
+    let projectId = '';
+    try {
+      moveId = moveIdOf(body);
+      if (!available()) throw moveError(REMOTE_RELAY_ERROR_CODES.unsupported, 409, 'this relay cannot take a moved project before a database upgrade');
+      const kept = stmts().row.get(moveId, 'in');
+      if (kept?.state === 'imported' && kept.peer_relay_id === relayId) {
+        logIn('import_project', relayId, 'ok');
+        return { moveId, imported: true, projectId: kept.project_id, duplicate: true };
+      }
+      if (kept) throw refusedMove('refused_before', 'this move was refused here already; start a new move', { code: kept.code || null });
+      const self = selfId();
+      if (text(body?.toRelayId) !== self) throw refusedMove('wrong_target', 'the move is meant for another relay');
+      if (text(body?.export?.homeRelayId) !== relayId) throw refusedMove('wrong_home', 'the export does not come from the project\'s home');
+      const bytes = moveBytes(body);
+      if (bytes > limits.maxBytes) {
+        throw new ProjectError(PROJECT_ERRORS.tooLong, `the export is too large (${bytes} bytes; at most ${limits.maxBytes})`, { field: 'project', max: limits.maxBytes, bytes });
+      }
+      const rows = checkExport(body.export);
+      projectId = rows.project.id;
+      const service = noted();
+      const seq = service.transact(() => {
+        if (stmts().row.get(moveId, 'in')) throw refusedMove('refused_before', 'this move was settled here already; start a new move');
+        const clash = service.moves.clash(rows);
+        if (clash?.field === 'key') throw new ProjectError(PROJECT_ERRORS.keyTaken, `a project with the key "${clash.id}" exists here`, { key: clash.id });
+        if (clash) throw refusedMove('id_taken', `this relay holds ${clash.field} ${clash.id} already`, { field: clash.field, id: clash.id });
+        const at = iso();
+        const inserted = service.moves.insert(rows, { moveId, fromRelayId: relayId });
+        stmts().insert.run(moveId, 'in', projectId, relayId, 'imported', at, at, null);
+        projectRefs?.repoint?.({ oldHome: relayId, projectId, newHome: self, answered: true, sliceIds: rows.slices.map((slice) => slice.id) });
+        parts?.filings?.()?.repoint?.({ oldHome: relayId, projectId, newHome: self });
+        return inserted;
+      }, { immediate: true });
+      logIn('import_project', relayId, 'ok');
+      return { moveId, imported: true, projectId, key: rows.project.key, historySeq: seq };
+    } catch (error) {
+      const code = text(error?.code) || 'error';
+      if (moveId) fence(moveId, projectId, relayId, /^[A-Z][A-Z0-9_]{1,60}$/.test(code) ? code : REMOTE_RELAY_ERROR_CODES.internal);
+      logIn('import_project', relayId, /^[A-Z][A-Z0-9_]{1,60}$/.test(code) ? code : 'error');
+      throw error;
+    }
+  }
+
+  // What this relay holds of a move; holding nothing, it refuses the move id
+  // for good in the same transaction, so the import can never land after.
+  async function moveStatus({ relayId, body }) {
+    const moveId = moveIdOf(body);
+    if (!available()) throw moveError(REMOTE_RELAY_ERROR_CODES.unsupported, 409, 'this relay keeps no moves before a database upgrade');
+    const row = db.transaction(() => {
+      const kept = stmts().row.get(moveId, 'in');
+      if (kept) return kept;
+      const at = iso();
+      stmts().fence.run(moveId, '', relayId, at, at, PROJECT_MOVE_ERRORS.unresolved);
+      return stmts().row.get(moveId, 'in');
+    }).immediate();
+    if (row.peer_relay_id !== relayId) return { moveId, state: 'refused', code: PROJECT_MOVE_ERRORS.refused };
+    logIn('move_status', relayId, row.state);
+    return { moveId, state: row.state, ...(row.code ? { code: row.code } : {}) };
+  }
+
+  // The sweep rides on the outbox's pass (no timer here): the outbox runs
+  // it while a move is open, and its stop ends that too.
+  function start() {
+    // Only an open move needs the stuck note on reads; a relay with none
+    // reads nothing here.
+    if (anyOpen()) {
+      try { noted(); } catch {}
+    }
+    outbox?.setMover?.({ open: anyOpen, sweep });
+  }
+
+  return {
+    available,
+    moveProject,
+    cancelMove,
+    sweep,
+    stuckNote,
+    moveState,
+    handlers: Object.freeze({ import_project: importProject, move_status: moveStatus }),
+    start,
+  };
+}

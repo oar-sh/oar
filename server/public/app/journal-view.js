@@ -134,9 +134,9 @@ import {
   conversationProviderIndicatorKey,
   conversationProviderIndicatorLabel,
 } from './conversation-provider-indicator.mjs';
-import { leaveStatusView } from './status-view.mjs';
-import { getInboxWaitingConversationIds, leaveInboxView } from './inbox-ui.js';
-import { leaveMediaView } from './media-view.js';
+import { getInboxWaitingConversationIds } from './inbox-ui.js';
+import { leaveViewsForTranscript } from './main-views.js';
+import { decorateGroupProjectLines, projectGroupMenuItems } from './projects-ui.js';
 import {
   CLAUDE_CLOUD_PROVIDER,
   buildCloudSourceWarnings,
@@ -884,6 +884,7 @@ function paintConvList() {
   bindConversationContextMenu(list);
   bindConversationGroupControls(list);
   bindConversationInfoButtons(list);
+  decorateGroupProjectLines(list);
   window.syncChatTitleControls?.();
   scheduleConversationListBoundaryCheck();
 }
@@ -1414,9 +1415,7 @@ function showConversationUnknown(id, { lastOpenedBefore = '' } = {}) {
 
 export async function openConversation(id, options = {}) {
   // The Inbox owns the transcript like the status view does.
-  const didLeaveMediaView = leaveMediaView();
-  const didLeaveInboxView = leaveInboxView() || didLeaveMediaView;
-  const didLeaveStatusView = leaveStatusView() || didLeaveInboxView;
+  const didLeaveStatusView = leaveViewsForTranscript();
   document.getElementById('input-area')?.removeAttribute('hidden');
   const previousConversationId = String(currentConvId || '').trim();
   const nextConversationId = String(id || '').trim();
@@ -3345,6 +3344,7 @@ function groupMenuItems(groupId) {
     { id: 'group-archive', label: `Archive group (${liveRows.length})`, disabled: !liveRows.length, onSelect: () => { void archiveConversationGroup(id); } },
     { id: 'group-stop', label: `Stop all running (${running})`, disabled: !running, onSelect: () => { void stopConversationGroup(id); } },
     { id: 'group-rename', label: 'Rename group', onSelect: () => { openConversationGroupRename(id); } },
+    ...projectGroupMenuItems(id),
     { id: 'group-dissolve', label: 'Dissolve group', onSelect: () => { void dissolveConversationGroup(id); } },
   ];
 }

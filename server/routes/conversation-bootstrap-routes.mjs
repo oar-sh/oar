@@ -29,8 +29,11 @@ import {
   readWorkspaceRootPathFromBody,
   validateRequestedWorkspaceRoot } from '../services/workspace-root-path-policy.mjs';
 import { parseRemoteRelayOriginJson } from '../repositories/remote-relay-repository.mjs';
-import { admitRemoteRelayRequest, isDirectAgentRequest, remoteOriginAnswerFields } from '../services/remote-relay-inbound.mjs';
+import { admitRemoteRelayRequest, isDirectAgentRequest, isRemoteRelayLoopbackRequest, remoteOriginAnswerFields } from '../services/remote-relay-inbound.mjs';
 import { notPerson } from '../services/relay-principal.mjs';
+import { createSessionProjectRefs, projectRefAnswer, projectRefRefusal, requestedProjectRef, settledProjectRef } from '../services/session-project-ref.mjs';
+import { ProjectError } from '../services/project-service.mjs';
+import { pausedBootstrapRefusal } from '../services/project-pause-hold.mjs';
 import { GROUP_NAME_MAX } from '../repositories/conversation-group-repository.mjs';
 import { agentGroupCreateDecision, agentGroupRefusal, newGroupName, useGroupTicket } from '../services/remote-relay-group-gate.mjs';
 import { AUTH_ERROR_CODES, AUTH_RELAY_TOOL_REQUIRED_MESSAGE } from '../../shared/relay-route-policy.mjs';
@@ -126,6 +129,7 @@ export function registerConversationBootstrapRoutes(app, deps, shared) {
     isCopilotEnabled = () => true,
   } = shared;
   const { emitGroupChanged, listGroupsForAgents, conversationGroupField } = createConversationGroupHelpers({ io, conversationGroups });
+  const projectRefs = db ? createSessionProjectRefs({ db, selfRelayId: () => remoteRelayInbound?.instanceId?.() }) : null;
 
   app.post('/api/conversation/bootstrap', auth, async (req, res) => {
     // An agent of this relay starts sessions through relay_tool only: the
@@ -733,6 +737,15 @@ export function registerConversationBootstrapRoutes(app, deps, shared) {
         supportedReasoningEfforts: bootstrapReasoning.supported,
       });
     }
+    // The project (and slice) of this relay the session works on: one that
+    // cannot take it is refused before anything is created. A paired
+    // relay's project comes settled from this relay's own relay_tool only.
+    const settledProject = projectRefs?.available?.() ? settledProjectRef(req.body, isRemoteRelayLoopbackRequest(req)) : null;
+    const requestedProject = settledProject ? { ref: settledProject } : requestedProjectRef(projectRefs, req.body, 'No conversation was created.');
+    if (requestedProject.refusal) return res.status(requestedProject.refusal.status).json(requestedProject.refusal.body);
+    // A paused project holds an agent's new session until the owner allows it.
+    const pausedHold = pausedBootstrapRefusal(req, remoteRequest, requestedProject.ref, { settled: !!settledProject });
+    if (pausedHold) return res.status(pausedHold.status).json(pausedHold.body);
 
     try {
       // One transaction so a conversation can never exist without its runtime
@@ -743,6 +756,7 @@ export function registerConversationBootstrapRoutes(app, deps, shared) {
       const commitBootstrapState = db.transaction(() => {
         stmts.insertConv.run(conversationId, title, now, now);
         if (remoteRequest.origin) remoteRelayInbound?.repository?.setConversationOrigin?.(conversationId, remoteRequest.origin);
+        if (requestedProject.ref) projectRefs.writeChecked(conversationId, requestedProject.ref);
         if (bootstrapGroupId) {
           // The group named in the request. Dissolved since it was looked up:
           // the whole bootstrap rolls back, and the caller hears it as unknown.
@@ -919,6 +933,8 @@ export function registerConversationBootstrapRoutes(app, deps, shared) {
         preferredReasoningEffort,
         // Echoed so the calling relay can tell this relay knows the flag.
         planOnly: preferences?.planOnly === true,
+        // Always present (null for none), like group.
+        projectRef: projectRefAnswer(requestedProject.ref),
         configuredWorkspaceRootPath: workspaceRootState?.configuredWorkspaceRootPath || null,
         configuredWorkspaceRootName: workspaceRootState?.configuredWorkspaceRootName || null,
         currentWorkspaceRootPath: workspaceRootState?.currentWorkspaceRootPath || null,
@@ -929,6 +945,10 @@ export function registerConversationBootstrapRoutes(app, deps, shared) {
     } catch (error) {
       if (error?.bootstrapGroupRefused) return res.status(400).json(bootstrapGroupRefusal(error.bootstrapGroupRefused, requestedGroup, listGroupsForAgents()));
       if (error?.bootstrapGroupTicketGone) return res.status(403).json(agentGroupRefusal(bootstrapGroupCreate.name, 'No conversation was created.'));
+      if (error instanceof ProjectError) {
+        const refusal = projectRefRefusal(error, 'No conversation was created.');
+        return res.status(refusal.status).json(refusal.body);
+      }
       console.warn(`[bootstrap] conversation bootstrap failed: ${error?.message || error}`);
       return res.status(500).json({
         ok: false,

@@ -11,6 +11,7 @@ import {
   validateRequestedWorkspaceRoot, normalizeWorkspaceRootKey } from '../services/workspace-root-path-policy.mjs';
 import { workspaceRootDisplayName } from '../workspace-root.mjs';
 import { sessionLaunchMutex } from '../services/session-launch-mutex-service.mjs';
+import { createSessionProjectRefs, planProjectRefUpdate, projectRefAnswer, projectRefRefusal, settledProjectRef } from '../services/session-project-ref.mjs';
 import { parseRemoteRelayOriginJson } from '../repositories/remote-relay-repository.mjs';
 import { GROUP_NAME_MAX } from '../repositories/conversation-group-repository.mjs';
 import { agentGroupCreateDecision, agentGroupRefusal, useGroupTicket } from '../services/remote-relay-group-gate.mjs';
@@ -226,6 +227,7 @@ export function registerConversationSettingsRoutes(app, deps, shared) {
     consumeWorkspaceRootRateLimit,
   } = shared;
   const { emitGroupChanged, listGroupsForAgents, conversationGroupField } = createConversationGroupHelpers({ io, conversationGroups });
+  const projectRefs = createSessionProjectRefs({ db, selfRelayId: () => remoteRelayInbound?.instanceId?.() });
 
   /**
    * Drops draft references to the given blobs and reclaims any that no longer
@@ -454,6 +456,8 @@ export function registerConversationSettingsRoutes(app, deps, shared) {
       thinking_display: parseThinkingDisplay(conv.thinking_display),
       cwd: String(workspace?.currentWorkspaceRootPath || workspace?.configuredWorkspaceRootPath || conv.configured_workspace_root_path || '').trim() || null,
       planOnly: readPlanOnly(conv),
+      // The project slice, once the relay has its column: { homeRelayId, projectId, sliceId } or null.
+      ...(Object.prototype.hasOwnProperty.call(conv, 'project_ref_json') ? { project: projectRefAnswer(conv.project_ref_json) } : {}),
       ...(Object.keys(imageDefaults).length ? { image: imageDefaults } : {}),
     };
   }
@@ -501,7 +505,7 @@ export function registerConversationSettingsRoutes(app, deps, shared) {
    * body }`. The plan holds what changes (`changed`, in the order of the
    * contract's settings) and how.
    */
-  function planSessionSettings(conversation, raw, { remote = false } = {}) {
+  function planSessionSettings(conversation, raw, { remote = false, settledRef = null } = {}) {
     const conversationId = String(conversation.id);
     const fail = (status, error, extra = {}) => ({ ok: false, status, body: { ok: false, error, ...extra } });
     const settingsInput = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : null;
@@ -622,6 +626,15 @@ export function registerConversationSettingsRoutes(app, deps, shared) {
           change('group');
         }
       }
+    }
+    // The project slice: checked by this relay's project service before
+    // anything changes (a paired relay's, settled there by this relay's own
+    // relay_tool); project null clears it.
+    const projectPlan = planProjectRefUpdate(projectRefs, wanted, conversation.project_ref_json, settledRef);
+    if (projectPlan.refusal) return { ok: false, ...projectPlan.refusal };
+    if (projectPlan.changed) {
+      plan.projectRef = projectPlan.ref;
+      projectPlan.changed.forEach(change);
     }
     if (wanted.cwd !== undefined) {
       if (provider === 'claude-cloud') {
@@ -775,7 +788,7 @@ export function registerConversationSettingsRoutes(app, deps, shared) {
     // plan-only changes are held, and another's session needs the owner's
     // Allow (agent auth §2.2).
     const byAgent = notPerson(req, remoteRequest);
-    const planned = planSessionSettings(conversation, body.settings, { remote: byAgent });
+    const planned = planSessionSettings(conversation, body.settings, { remote: byAgent, settledRef: settledProjectRef(body, isRemoteRelayLoopbackRequest(req)) });
     if (!planned.ok) return res.status(planned.status).json(planned.body);
     const { plan } = planned;
     const createdBy = parseRemoteRelayOriginJson(conversation.origin_json);
@@ -882,7 +895,16 @@ export function registerConversationSettingsRoutes(app, deps, shared) {
         existing: stmts.getConvAnyStatus.get(conversationId),
         body: plan.preferences,
       });
-      written.push(...plan.changed.filter((key) => !['cwd', 'title', 'group', 'image'].includes(key)));
+      written.push(...plan.changed.filter((key) => !['cwd', 'title', 'group', 'image', 'project', 'slice'].includes(key)));
+    }
+    if (plan.projectRef !== undefined) {
+      try {
+        projectRefs.writeChecked(conversationId, plan.projectRef);
+      } catch (error) {
+        const refusal = projectRefRefusal(error, '');
+        return failAfter(refusal.status, refusal.body);
+      }
+      written.push(...plan.changed.filter((key) => key === 'project' || key === 'slice'));
     }
     // Groups through the agent path: an owner's group the session leaves is
     // never removed (it stays, empty if it was the last member); a group an

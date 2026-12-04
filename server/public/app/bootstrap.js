@@ -297,7 +297,8 @@ import { closeQuestionsPanel, initQuestionsPanel, openQuestionsPanel, setQuestio
 import { questionsTwinLabel } from './questions-view.mjs';
 import { closeRelaySchedulePanel } from './relay-schedules-ui.js';
 import { isInboxViewActive } from './inbox-ui.js';
-import { isMediaViewActive, leaveMediaView, toggleMediaView } from './media-view.js';
+import { isMediaViewActive, toggleMediaView } from './media-view.js';
+import { closeProjectsView, leaveViews, startProjectsView } from './main-views.js';
 import { initScrollbarHover } from './scrollbar-hover.mjs';
 import {
   autoCompactWindowNotes,
@@ -326,7 +327,7 @@ import { renderPlanUsageHtml, renderPlanUsageCardHtml, planUsageSubtitle, normal
 import { revealSelectedTabs, watchTabStripFades } from './tab-strip-fade.mjs';
 import { FONT_SCALE_CHANGE_EVENT, getUiScale, initFontScaling, updateFontScaleFromSelect } from './font-scaling.js';
 import { initClientDiagnostics, recordStatusEvent } from './status-store.mjs';
-import { isStatusViewActive, leaveStatusView, toggleStatusView } from './status-view.mjs';
+import { isStatusViewActive, toggleStatusView } from './status-view.mjs';
 import { installExternalLinkPolicy, openExternalNavigation } from './external-link-policy.mjs';
 import { configureFileCapabilities, installFileCapabilityPolicy } from './file-capability.mjs';
 import {
@@ -519,7 +520,7 @@ import {
   relayScheduleChipText,
   syncRelayScheduleHeader,
 } from './relay-schedules-ui.js';
-import { leaveInboxView, startInbox, toggleInboxView } from './inbox-ui.js';
+import { startInbox, toggleInboxView } from './inbox-ui.js';
 import {
   previewAgentSessionsMaxWait,
   saveAgentSessionsMaxWait,
@@ -6126,6 +6127,7 @@ async function initApp() {
   void loadRelaySchedules();
   // The Inbox's count, and the cards of questions that don't block.
   startInbox();
+  startProjectsView();
   initQuestionsPanel();
   if (pushConversationId) {
     await openConversation(pushConversationId, { history: 'replace' }).catch(() => {});
@@ -6210,6 +6212,8 @@ async function bootstrap() {
     // Opened from Status it stored none: `returnTo` is the session history stands on.
     closeInboxView: ({ returnTo = '' } = {}) => { if (isInboxViewActive()) void toggleInboxView({ returnTo }); },
     closeMediaView: ({ returnTo = '' } = {}) => { if (isMediaViewActive()) void toggleMediaView({ returnTo }); },
+    // Projects likewise (main-views.js installs its button).
+    closeProjectsView,
     closeChangeCwdMenu: () => closeChangeCwdMenu({ focusTrigger: true }),
     closeGitChangesModal,
     closeGitDiffViewer,
@@ -6393,21 +6397,17 @@ window.openOriginConversation = openOriginConversation;
 // Closed by its button, one opened from the other goes back to the session
 // history stands on.
 window.toggleStatusView = () => {
-  leaveInboxView();
-  leaveMediaView();
+  leaveViews('inbox', 'media', 'projects');
   return toggleStatusView({ returnTo: sessionHistoryConversation() });
 };
 window.toggleInboxView = () => {
-  leaveMediaView();
+  leaveViews('media', 'projects');
   return toggleInboxView({ returnTo: sessionHistoryConversation() });
 };
 // The global Media view shares that place too.
 window.toggleMediaView = () => toggleMediaView({
   returnTo: sessionHistoryConversation(),
-  leaveOthers: () => {
-    leaveInboxView();
-    leaveStatusView();
-  },
+  leaveOthers: () => leaveViews('inbox', 'status', 'projects'),
 });
 window.refreshConversations = refreshConversations;
 window.renderConvList = renderConvList;

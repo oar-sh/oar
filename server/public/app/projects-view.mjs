@@ -1,0 +1,316 @@
+// The Projects view (in the transcript's place, like the Inbox) and the
+// project line under a group's head in the sidebar: what they show, from
+// GET /api/projects, without the page. projects-ui.js loads and wires it.
+//
+// A project's name, key, milestone and label are a person's or an agent's
+// text, some from paired relays: they go into the page through textContent
+// only, never as HTML. A paired relay's section is read-only, with "Open
+// there" to that relay's page.
+//
+// The browser cannot import shared/ (only server/public is served): the
+// socket event of shared/relay-asks.mjs is kept here, and
+// projects-view.test.mjs asserts it matches.
+
+export const PROJECTS_CHANGED_EVENT = 'projects_changed';
+
+const STATE_TEXT = Object.freeze({ draft: 'Draft', active: 'Active', paused: 'Paused', done: 'Done' });
+
+function toText(value) {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function count(value) {
+  return Number.isSafeInteger(value) && value >= 0 ? value : 0;
+}
+
+function plural(n, one, many) {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
+/** An http(s) address to open a relay's page at, or ''. */
+export function openThereUrl(url) {
+  const text = toText(url);
+  if (!text) return '';
+  try {
+    const parsed = new URL(text);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.href : '';
+  } catch {
+    return '';
+  }
+}
+
+export function formatPausedUntil(value) {
+  const text = toText(value);
+  const date = new Date(text);
+  if (!text || Number.isNaN(date.getTime())) return text;
+  return date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+}
+
+/** "Paused until …", "Active", …; archived ones say so. */
+export function projectStateText(project, { formatDate = formatPausedUntil } = {}) {
+  const state = toText(project?.state);
+  let text = STATE_TEXT[state] || 'Unknown state';
+  if (state === 'paused' && toText(project?.pausedUntil)) text = `Paused until ${formatDate(project.pausedUntil)}`;
+  return project?.archived === true ? `${text} · archived` : text;
+}
+
+/** The bar and its words, or null (a draft, or none given). */
+export function progressView(progress) {
+  if (!progress || typeof progress !== 'object') return null;
+  const verified = count(progress.verified);
+  const total = count(progress.total);
+  return {
+    verified,
+    total,
+    percent: total > 0 ? Math.min(100, Math.round((verified / total) * 100)) : 0,
+    label: toText(progress.label) || (total === 0 ? 'no slices' : `${verified} of ${total} verified`),
+  };
+}
+
+function rowModel(project, options) {
+  const milestone = project?.currentMilestone;
+  const pending = count(project?.progress?.pendingChecks);
+  return {
+    id: toText(project?.id),
+    key: toText(project?.key),
+    name: toText(project?.name) || toText(project?.key),
+    stateText: projectStateText(project, options),
+    milestone: milestone ? (toText(milestone.title) || toText(milestone.key)) : '',
+    progress: progressView(project?.progress),
+    // The service's count of verified slices whose commit check still runs.
+    pendingText: pending ? plural(pending, 'commit check pending', 'commit checks pending') : '',
+  };
+}
+
+/**
+ * The sections the view shows, in the order the relay lists them (this
+ * relay first): `{ id, name, self, url, rows, totalsText, emptyText,
+ * problem }`. `loading` before the first answer, `failed` when it failed.
+ */
+export function projectsModel({ relays = [], loading = false, failed = '', formatDate } = {}) {
+  if (loading) return { message: 'Loading projects…', sections: [] };
+  if (failed) return { message: `Projects could not be loaded: ${failed}`, sections: [] };
+  const sections = (Array.isArray(relays) ? relays : []).map((relay) => {
+    const self = relay?.self === true;
+    const rows = (Array.isArray(relay?.projects) ? relay.projects : []).map((project) => rowModel(project, { formatDate })).filter((row) => row.id);
+    let problem = '';
+    if (relay?.reachable === false) problem = `Not reachable${toText(relay.error) ? `: ${toText(relay.error)}` : ''}`;
+    else if (toText(relay?.error)) problem = toText(relay.error);
+    else if (toText(relay?.note)) problem = toText(relay.note);
+    const totals = relay?.totals && typeof relay.totals === 'object' ? relay.totals : null;
+    return {
+      id: toText(relay?.id) || (self ? 'self' : ''),
+      name: toText(relay?.name) || (self ? 'This relay' : 'Paired relay'),
+      self,
+      url: self ? '' : openThereUrl(relay?.url),
+      rows,
+      totalsText: totals && count(totals.total) ? `${count(totals.verified)} of ${count(totals.total)} verified` : '',
+      problem,
+      emptyText: problem || rows.length ? '' : (self ? 'No projects on this relay yet.' : 'No projects there.'),
+    };
+  });
+  return { message: '', sections };
+}
+
+function el(doc, tag, className, text) {
+  const node = doc.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function renderRow(doc, row, { readOnly, focusProjectId }) {
+  const item = el(doc, 'li', 'project-row');
+  item.dataset.projectId = row.id;
+  if (readOnly) item.classList.add('is-read-only');
+  if (focusProjectId && focusProjectId === row.id) item.classList.add('is-focused');
+  const head = el(doc, 'div', 'project-row-head');
+  head.append(el(doc, 'span', 'project-name', row.name), el(doc, 'span', 'project-state', row.stateText));
+  item.append(head);
+  if (row.milestone) item.append(el(doc, 'div', 'project-milestone', `Milestone: ${row.milestone}`));
+  if (row.progress) {
+    const line = el(doc, 'div', 'project-progress');
+    const bar = el(doc, 'div', 'project-bar');
+    bar.setAttribute('role', 'progressbar');
+    bar.setAttribute('aria-valuemin', '0');
+    bar.setAttribute('aria-valuemax', String(row.progress.total));
+    bar.setAttribute('aria-valuenow', String(row.progress.verified));
+    bar.setAttribute('aria-label', row.progress.label);
+    const fill = el(doc, 'span', 'project-bar-fill');
+    fill.style.width = `${row.progress.percent}%`;
+    bar.append(fill);
+    line.append(bar, el(doc, 'span', 'project-progress-label', row.progress.label));
+    item.append(line);
+  }
+  if (row.pendingText) item.append(el(doc, 'div', 'project-checks', row.pendingText));
+  // Open cards and warnings go here once the relay gives them.
+  const slot = el(doc, 'div', 'project-row-extra');
+  slot.dataset.slot = 'cards';
+  slot.hidden = true;
+  item.append(slot);
+  return item;
+}
+
+/** The view's DOM. `showArchived` ticks the box; `focusProjectId` marks a row. */
+export function renderProjects(doc, { relays = [], loading = false, failed = '', showArchived = false, focusProjectId = '', formatDate } = {}) {
+  const root = el(doc, 'div', 'projects-view');
+  const bar = el(doc, 'div', 'projects-toolbar');
+  const label = el(doc, 'label', 'projects-archived-toggle');
+  const box = doc.createElement('input');
+  box.type = 'checkbox';
+  box.checked = showArchived === true;
+  box.dataset.projectsArchived = '1';
+  label.append(box, doc.createTextNode(' Show archived (this relay)'));
+  bar.append(label);
+  root.append(bar);
+  const model = projectsModel({ relays, loading, failed, formatDate });
+  if (model.message) {
+    root.append(el(doc, 'p', 'projects-message', model.message));
+    return root;
+  }
+  for (const section of model.sections) {
+    const node = el(doc, 'section', `projects-section${section.self ? ' is-self' : ' is-paired'}`);
+    node.dataset.relayId = section.id;
+    const head = el(doc, 'div', 'projects-section-head');
+    head.append(el(doc, 'h3', 'projects-section-name', section.name));
+    if (section.totalsText) head.append(el(doc, 'span', 'projects-section-totals', section.totalsText));
+    if (section.url) {
+      const link = el(doc, 'a', 'projects-open-there', 'Open there');
+      link.href = section.url;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      head.append(link);
+    }
+    node.append(head);
+    if (section.problem) node.append(el(doc, 'p', 'projects-problem', section.problem));
+    if (section.emptyText) node.append(el(doc, 'p', 'projects-empty', section.emptyText));
+    if (section.rows.length) {
+      const list = el(doc, 'ul', 'projects-list');
+      for (const row of section.rows) list.append(renderRow(doc, row, { readOnly: !section.self, focusProjectId }));
+      node.append(list);
+    }
+    root.append(node);
+  }
+  return root;
+}
+
+// ─── The sidebar ─────────────────────────────────────────────────────────────
+
+/** This relay's entry of GET /api/projects (`?scope=self`), or null. */
+export function selfRelayOf(relays) {
+  return (Array.isArray(relays) ? relays : []).find((relay) => relay?.self === true) || null;
+}
+
+/**
+ * groupId → { projects: [{ id, name }] in the order they were attached,
+ * line: { projectId, text, progress, more } } for this relay's groups. A
+ * draft or archived project is left out.
+ */
+export function groupProjectLines(selfRelay) {
+  const selfId = toText(selfRelay?.relayId);
+  const byGroup = new Map();
+  for (const project of Array.isArray(selfRelay?.projects) ? selfRelay.projects : []) {
+    if (!project || project.archived === true || project.state === 'draft' || !toText(project.id)) continue;
+    for (const group of Array.isArray(project.groups) ? project.groups : []) {
+      const groupId = toText(group?.groupId);
+      if (!groupId || (selfId && toText(group.relayId) !== selfId)) continue;
+      if (!byGroup.has(groupId)) byGroup.set(groupId, []);
+      byGroup.get(groupId).push({ project, addedAt: toText(group.addedAt) });
+    }
+  }
+  const lines = new Map();
+  for (const [groupId, entries] of byGroup) {
+    entries.sort((a, b) => (a.addedAt < b.addedAt ? -1 : a.addedAt > b.addedAt ? 1 : 0));
+    const first = entries[0].project;
+    const progress = progressView(first.progress);
+    const name = toText(first.name) || toText(first.key);
+    lines.set(groupId, {
+      projects: entries.map(({ project }) => ({ id: toText(project.id), name: toText(project.name) || toText(project.key) })),
+      line: {
+        projectId: toText(first.id),
+        name,
+        text: progress ? progress.label : projectStateText(first),
+        progress,
+        more: entries.length - 1,
+      },
+    });
+  }
+  return lines;
+}
+
+/** The projects a group can be attached to: this relay's, not a draft, not archived, not attached yet. */
+export function attachChoices(selfRelay, groupId) {
+  const id = toText(groupId);
+  return (Array.isArray(selfRelay?.projects) ? selfRelay.projects : [])
+    .filter((project) => project && project.archived !== true && project.state !== 'draft' && toText(project.id))
+    .filter((project) => !(Array.isArray(project.groups) ? project.groups : []).some((group) => toText(group?.groupId) === id))
+    .map((project) => ({ id: toText(project.id), name: toText(project.name) || toText(project.key), stateText: projectStateText(project) }));
+}
+
+/** The line under a group's head: name · label, a thin bar, "+n". */
+export function renderGroupProjectLine(doc, groupId, line) {
+  const link = el(doc, 'a', 'conv-project-line');
+  link.href = '#';
+  link.dataset.projectLine = toText(groupId);
+  link.dataset.projectId = line.projectId;
+  link.title = `${line.name} · ${line.text}${line.more ? ` (and ${plural(line.more, 'more project', 'more projects')})` : ''}`;
+  link.append(el(doc, 'span', 'conv-project-name', line.name), el(doc, 'span', 'conv-project-label', line.text));
+  if (line.progress) {
+    const bar = el(doc, 'span', 'conv-project-bar');
+    const fill = el(doc, 'span', 'conv-project-bar-fill');
+    fill.style.width = `${line.progress.percent}%`;
+    bar.append(fill);
+    link.append(bar);
+  }
+  if (line.more) link.append(el(doc, 'span', 'conv-project-more', `+${line.more}`));
+  return link;
+}
+
+// The view's and the line's look; projects-ui.js adds it to the page once.
+export const PROJECTS_CSS = `
+  #projects-btn {
+    flex: 0 0 auto; min-height: calc(28px * var(--ui-scale));
+    padding: calc(5px * var(--ui-scale)) calc(7px * var(--ui-scale));
+    background: var(--bg3); color: var(--text); border: 1px solid var(--border);
+    border-radius: calc(8px * var(--ui-scale)); cursor: pointer; font-weight: 600;
+    font-size: var(--fs-meta-md); white-space: nowrap;
+  }
+  #projects-btn:hover, #projects-btn[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+  body.projects-view-active #input-area, body.projects-view-active #pending-question-banner { display: none; }
+  .projects-view { display: grid; gap: calc(10px * var(--ui-scale)); padding: calc(4px * var(--ui-scale)) 0 calc(12px * var(--ui-scale)); }
+  .projects-toolbar { display: flex; justify-content: flex-end; font-size: var(--fs-meta-sm); color: var(--muted); }
+  .projects-archived-toggle { display: inline-flex; align-items: center; gap: calc(4px * var(--ui-scale)); cursor: pointer; }
+  .projects-section { display: grid; gap: calc(6px * var(--ui-scale)); }
+  .projects-section-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: calc(8px * var(--ui-scale)); }
+  .projects-section-name { margin: 0; font-size: var(--fs-meta-md); overflow-wrap: anywhere; }
+  .projects-section-totals { color: var(--muted); font-size: var(--fs-meta-sm); }
+  .projects-open-there { margin-left: auto; font-size: var(--fs-meta-sm); color: var(--accent); }
+  .projects-problem, .projects-empty, .projects-message { margin: 0; color: var(--muted); font-size: var(--fs-meta-sm); overflow-wrap: anywhere; }
+  .projects-list { list-style: none; margin: 0; padding: 0; display: grid; gap: calc(6px * var(--ui-scale)); }
+  .project-row {
+    display: grid; gap: calc(4px * var(--ui-scale)); padding: calc(8px * var(--ui-scale));
+    border: 1px solid var(--border); border-radius: calc(8px * var(--ui-scale)); background: var(--bg2);
+    min-width: 0; overflow-wrap: anywhere;
+  }
+  .project-row.is-focused { border-color: var(--accent); }
+  .project-row-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: calc(8px * var(--ui-scale)); }
+  .project-name { font-weight: 600; min-width: 0; }
+  .project-state, .project-milestone, .project-checks { color: var(--muted); font-size: var(--fs-meta-sm); }
+  .project-progress { display: flex; align-items: center; gap: calc(8px * var(--ui-scale)); font-size: var(--fs-meta-sm); }
+  .project-bar, .conv-project-bar {
+    position: relative; flex: 1 1 auto; min-width: calc(40px * var(--ui-scale)); max-width: calc(240px * var(--ui-scale));
+    height: calc(4px * var(--ui-scale)); border-radius: 999px; background: var(--bg3); overflow: hidden;
+  }
+  .project-bar-fill, .conv-project-bar-fill { position: absolute; inset: 0 auto 0 0; background: var(--accent); }
+  .conv-project-line {
+    display: flex; align-items: center; gap: calc(5px * var(--ui-scale)); margin-top: calc(2px * var(--ui-scale));
+    color: var(--muted); font-size: var(--fs-meta-xs); text-decoration: none; min-width: 0;
+  }
+  .conv-project-line:hover .conv-project-name, .conv-project-line:focus-visible .conv-project-name { color: var(--accent); }
+  .conv-project-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .conv-project-label { flex: 0 0 auto; white-space: nowrap; }
+  .conv-project-bar { flex: 0 1 calc(48px * var(--ui-scale)); min-width: calc(24px * var(--ui-scale)); height: calc(3px * var(--ui-scale)); }
+  .conv-project-more { flex: 0 0 auto; }
+  .projects-attach-list { list-style: none; margin: 0; padding: 0; display: grid; gap: calc(4px * var(--ui-scale)); }
+  .projects-attach-choice { width: 100%; text-align: left; overflow-wrap: anywhere; }
+`;

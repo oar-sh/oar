@@ -12,6 +12,7 @@ import { randomUUID } from 'node:crypto';
 import { buildCloudSourceRecord, CLAUDE_CLOUD_PROVIDER_TYPE, parseCloudSourceJson } from './claude-cloud-session-service.mjs';
 import { carryPlanOnlyToCompacted } from './conversation-preferences-service.mjs';
 import { isCopilotProviderType } from './copilot-settings-service.mjs';
+import { createSessionProjectRefs } from './session-project-ref.mjs';
 
 export const COMPACT_NOT_SUPPORTED_CODE = 'COMPACT_NOT_SUPPORTED';
 
@@ -85,6 +86,7 @@ export function createConversationCompactionService({
   now = () => new Date().toISOString(),
   newId = randomUUID,
 } = {}) {
+  const projectRefs = db ? createSessionProjectRefs({ db }) : null;
   function refusal(provider, code, error) {
     return { ok: false, status: 409, code, error, provider };
   }
@@ -190,6 +192,8 @@ export function createConversationCompactionService({
       conversationGroups.carryToCompacted(sourceConversationId, targetConversationId, createdAt);
       // A plan-only conversation's lock goes along, with its saved mode.
       carryPlanOnlyToCompacted({ db, stmts, source, targetConversationId, updatedAt: createdAt });
+      // And the project slice it works on.
+      projectRefs?.carryToCompacted(sourceConversationId, targetConversationId);
       // The model and effort the composer shows, as they are; the relay mode
       // is left to the plan-only carry above.
       db.prepare('UPDATE conversations SET preferred_model = ?, preferred_reasoning_effort = ? WHERE id = ?')

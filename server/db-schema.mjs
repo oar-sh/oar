@@ -49,6 +49,11 @@ import { migrateImageSessionDefaults } from './migrations/0040-image-session-def
 import { migrateBrowserSessions } from './migrations/0041-browser-sessions.mjs';
 import { migrateLateReplies } from './migrations/0042-late-replies.mjs';
 import { migrateCopilotEnabled } from './migrations/0043-copilot-enabled.mjs';
+import { migrateProjects } from './migrations/0044-projects.mjs';
+import { migrateSessionProjectRef } from './migrations/0045-session-project-ref.mjs';
+import { migrateProjectOutbox } from './migrations/0046-project-outbox.mjs';
+import { migrateProjectFilings } from './migrations/0047-project-filings.mjs';
+import { migrateProjectMoves } from './migrations/0048-project-moves.mjs';
 import { noteCopilotSwitchMigrationFailed } from './services/copilot-settings-service.mjs';
 import { migrateImageConversationSchema } from './repositories/image-conversation-repository.mjs';
 
@@ -1146,6 +1151,49 @@ try {
 } catch (error) {
   noteCopilotSwitchMigrationFailed();
   console.warn(`[copilot] migration 0043 failed; retrying on next boot. Until then Copilot stays switched off unless it is switched on in Settings → Providers → Copilot: ${error?.message || error}`);
+}
+
+// Projects on their home relay (the tracker's tables). Nothing reads them
+// until a project is made, so a failure is logged and retried next boot.
+try {
+  migrateProjects(db);
+} catch (error) {
+  console.warn(`[projects] migration 0044 failed; retrying on next boot: ${error?.message || error}`);
+}
+
+// The project slice a session works on: one column on conversations. Without
+// it a session takes no project (the routes answer 503 for one), so a failure
+// is logged and retried next boot.
+try {
+  migrateSessionProjectRef(db);
+} catch (error) {
+  console.warn(`[projects] migration 0045 failed; retrying on next boot: ${error?.message || error}`);
+}
+
+// The tracker outbox: updates for a paired relay that did not answer. Without
+// it such an update answers that the relay is offline, as before, so a
+// failure is logged and retried next boot.
+try {
+  migrateProjectOutbox(db);
+} catch (error) {
+  console.warn(`[projects] migration 0046 failed; retrying on next boot: ${error?.message || error}`);
+}
+
+// Cards filed under their session's project slice, and a subscription's
+// project. Without them cards are filed under nothing and project_changed
+// cannot be subscribed to, so a failure is logged and retried next boot.
+try {
+  migrateProjectFilings(db);
+} catch (error) {
+  console.warn(`[projects] migration 0047 failed; retrying on next boot: ${error?.message || error}`);
+}
+
+// Project moves to another home relay. Without it a move is refused (the
+// table is checked first), so a failure is logged and retried next boot.
+try {
+  migrateProjectMoves(db);
+} catch (error) {
+  console.warn(`[projects] migration 0048 failed; retrying on next boot: ${error?.message || error}`);
 }
 
 const conversationColumns = db.prepare(`PRAGMA table_info(conversations)`).all().map((c) => c.name);

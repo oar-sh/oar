@@ -40,6 +40,10 @@ export {
 
 export const RELAY_ASK_SOCKET_EVENT = 'relay_ask_updated';
 export const INBOX_REMOTE_CHANGED_EVENT = 'inbox_remote_changed';
+// A verification waiting on the person (server/services/project-owner-card.mjs).
+export const INBOX_VERIFY_KIND = 'owner_verify';
+const VERIFY_NOTE_CHARS = 4_000;
+const VERIFY_FIELD_CHARS = 200;
 
 // The head label of a paired relay's approval card by its `variant`
 // (REMOTE_RELAY_APPROVAL_VARIANTS of shared/remote-relay-contract.mjs).
@@ -288,7 +292,7 @@ export function canAnswerThere(item, relay) {
   if (toText(item?.status) !== 'pending') return false;
   if (!ANSWER_THERE_QID_PATTERN.test(toText(item?.id))) return false;
   const kind = toText(item?.kind);
-  if (kind === 'plan' || kind === 'relay_notice' || item?.structured || item?.multiSelect) return false;
+  if (kind === 'plan' || kind === 'relay_notice' || kind === INBOX_VERIFY_KIND || item?.structured || item?.multiSelect) return false;
   // A paired relay's approval comes without its choices: one button, the
   // choice is made there.
   if (kind === 'approval') return true;
@@ -507,6 +511,67 @@ export function buildPlanItem(doc, item, { relay = null, now = Date.now() } = {}
 }
 
 /**
+ * A verification an agent asked for on an "owner verifies" slice. Here: the
+ * agent's evidence and Verify / Reject, with a note (Reject needs one); the
+ * buttons carry the slice version the card shows. A paired relay's says what
+ * it is about alone, and "Open there" opens that relay's page, whose Inbox
+ * holds it.
+ */
+export function buildVerificationItem(doc, item, { relay = null, now = Date.now() } = {}) {
+  const card = el(doc, 'article', 'inbox-item inbox-card inbox-verify');
+  card.dataset.itemId = toText(item.id);
+  card.dataset.kind = INBOX_VERIFY_KIND;
+  if (relay?.id) card.dataset.relayId = relay.id;
+  card.dataset.status = toText(item.status) || 'pending';
+  card.append(headLine(doc, item, { relay, now, label: 'Verify · waits on you' }));
+  card.append(el(doc, 'div', 'inbox-item-header', `Project ${toText(item.projectName) || toText(item.projectKey) || '?'}`));
+  card.append(el(doc, 'p', 'inbox-item-question', [toText(item.sliceKey), toText(item.sliceTitle)].filter(Boolean).join(' · ')));
+  const line = el(doc, 'div', 'inbox-item-session');
+  const sessionId = toText(item?.session?.id);
+  const relayName = toText(item?.requestedBy?.relayName);
+  if (relay?.self && sessionId) {
+    line.append(el(doc, 'span', 'inbox-item-asker', 'asked by '));
+    line.append(button(doc, 'inbox-open-session', toText(item.session.title) || 'Untitled session', { inboxAction: 'open', sessionId }));
+  } else {
+    line.append(el(doc, 'span', 'inbox-item-asker', `asked by an agent${relayName ? ` on ${relayName}` : ''}`));
+  }
+  card.append(line);
+  if (!relay?.self) {
+    if (item.status === 'pending') card.append(openThereActions(doc, { ...item, session: { id: '' } }, relay));
+    return card;
+  }
+  const evidence = item.evidence && typeof item.evidence === 'object' ? item.evidence : {};
+  const details = el(doc, 'details', 'inbox-item-detail inbox-verify-evidence');
+  details.append(el(doc, 'summary', '', 'The agent\'s evidence'));
+  // The agent's text: plain, line breaks kept, never parsed as markup.
+  // Clipped as the server clips them (project-owner-card.mjs).
+  details.append(el(doc, 'pre', 'inbox-item-detail-text', String(evidence.note || '').slice(0, VERIFY_NOTE_CHARS) || '(no note)'));
+  const short = (value) => toText(value).slice(0, VERIFY_FIELD_CHARS);
+  if (short(evidence.commit)) details.append(el(doc, 'div', 'inbox-verify-commit', `Commit ${short(evidence.commit)}`));
+  const check = evidence.check && typeof evidence.check === 'object' ? evidence.check : null;
+  if (short(check?.result)) {
+    details.append(el(doc, 'div', 'inbox-verify-check', `Commit check: ${short(check.result)}${short(check.reason) ? ` (${short(check.reason)})` : ''}`));
+  }
+  details.open = true;
+  card.append(details);
+  if (item.status !== 'pending') return card;
+  const data = { relayId: 'self', itemId: item.id, projectId: item.projectId, version: Number.isInteger(item.version) ? item.version : '' };
+  const reply = el(doc, 'div', 'inbox-item-reply');
+  const field = el(doc, 'textarea', 'inbox-answer-text');
+  field.rows = 2;
+  field.placeholder = 'A note (Reject needs one)…';
+  field.setAttribute('aria-label', 'Note');
+  field.dataset.itemId = toText(item.id);
+  reply.append(field);
+  const actions = el(doc, 'div', 'inbox-item-actions');
+  actions.append(button(doc, 'inbox-answer inbox-verify-accept', 'Verify', { ...data, inboxAction: 'verify' }));
+  actions.append(button(doc, 'inbox-dismiss inbox-verify-reject', 'Reject', { ...data, inboxAction: 'reject' }));
+  reply.append(actions);
+  card.append(reply);
+  return card;
+}
+
+/**
  * This relay's own notice of a paired relay's refused claim (origin binding):
  * what happened, a way to the relay's entry in Settings → Relays, Dismiss.
  */
@@ -531,6 +596,7 @@ function buildItem(doc, item, relay, now, pairedAnswers = false) {
     return buildAskCard(doc, item, { relay, now, mode: 'inbox', answerable });
   }
   if (item.kind === 'plan') return buildPlanItem(doc, item, { relay, now });
+  if (item.kind === INBOX_VERIFY_KIND) return buildVerificationItem(doc, item, { relay, now });
   return buildCardItem(doc, item, { relay, now });
 }
 
@@ -558,6 +624,7 @@ function foldedKindLabel(item) {
   const kind = toText(item?.kind);
   if (kind === 'plan') return 'Plan';
   if (kind === 'relay_notice') return 'Relay notice';
+  if (kind === INBOX_VERIFY_KIND) return 'Verify';
   if (kind !== 'approval') return 'Question';
   const variant = toText(item.variant);
   return (toText(item.summary) && Object.hasOwn(INBOX_APPROVAL_VARIANT_LABELS, variant) && INBOX_APPROVAL_VARIANT_LABELS[variant]) || 'Approval';

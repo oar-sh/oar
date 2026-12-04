@@ -35,6 +35,11 @@ async function callRoute(handlers, req = {}, { onResponse = null } = {}) {
     statusCode: 200,
     body: null,
     writableFinished: false,
+    headers: {},
+    setHeader(name, value) {
+      this.headers[name.toLowerCase()] = value;
+      return this;
+    },
     status(code) {
       this.statusCode = code;
       return this;
@@ -142,6 +147,16 @@ test('every route is behind auth and static paths come before /:id', () => {
     'GET /api/settings/agent-sessions',
     'GET /api/settings/remote-relays',
     'PATCH /api/remote-relays/:id',
+    'POST /api/remote-projects/activity',
+    'POST /api/remote-projects/check-commit',
+    'POST /api/remote-projects/commit-check-result',
+    'POST /api/remote-projects/import',
+    'POST /api/remote-projects/list',
+    'POST /api/remote-projects/move-status',
+    'POST /api/remote-projects/next-slice',
+    'POST /api/remote-projects/read',
+    'POST /api/remote-projects/update-project',
+    'POST /api/remote-projects/update-slice',
     'POST /api/remote-relays',
     'POST /api/remote-relays/:id/check',
     'POST /api/remote-relays/:id/confirm-identity',
@@ -165,6 +180,50 @@ test('every route is behind auth and static paths come before /:id', () => {
   }
 });
 
+test('the project routes: 503 without the tracker, else the call and its answer pass through', async () => {
+  const bare = setup();
+  const refused = await callRoute(bare.route('POST /api/remote-projects/read'), { body: { project: 'quince' } });
+  assert.equal(refused.statusCode, 503);
+  assert.equal(refused.body.code, REMOTE_RELAY_ERROR_CODES.unsupported);
+  assert.equal(refused.headers['cache-control'], 'no-store');
+
+  const calls = [];
+  const dispatcher = {
+    async projectPeer(call) {
+      calls.push(call);
+      if (call.action === 'update_slice') throw new Error('disk on fire');
+      return { status: 201, body: { ok: true, action: call.action } };
+    },
+  };
+  const { route } = setup({ dispatcher });
+  const paths = {
+    list_projects: 'POST /api/remote-projects/list',
+    read_project: 'POST /api/remote-projects/read',
+    next_slice: 'POST /api/remote-projects/next-slice',
+    update_project: 'POST /api/remote-projects/update-project',
+    commit_check_result: 'POST /api/remote-projects/commit-check-result',
+    check_commit: 'POST /api/remote-projects/check-commit',
+    import_project: 'POST /api/remote-projects/import',
+    move_status: 'POST /api/remote-projects/move-status',
+    project_activity: 'POST /api/remote-projects/activity',
+  };
+  for (const [action, key] of Object.entries(paths)) {
+    const req = { body: { args: { project: 'quince' } } };
+    const response = await callRoute(route(key), req);
+    assert.equal(response.statusCode, 201, key);
+    assert.deepEqual(response.body, { ok: true, action });
+    assert.equal(response.headers['cache-control'], 'no-store');
+    const call = calls.at(-1);
+    assert.equal(call.action, action);
+    assert.deepEqual(call.req.body, req.body, 'the request reaches the tracker as it came');
+    assert.equal(typeof call.inbound.inboundEnabled, 'function', 'with the inbound switch');
+  }
+  const failed = await callRoute(route('POST /api/remote-projects/update-slice'), { body: {} });
+  assert.equal(failed.statusCode, 500);
+  assert.equal(failed.body.error, 'The project call failed: disk on fire');
+  assert.equal(calls.at(-1).action, 'update_slice');
+});
+
 test('GET /api/relay/identity describes this relay', async () => {
   const { route } = setup();
   const response = await callRoute(route('GET /api/relay/identity'));
@@ -175,7 +234,7 @@ test('GET /api/relay/identity describes this relay', async () => {
     version: '0.9.4',
     platform: 'win32',
     publicUrl: null,
-    remoteRelays: { protocol: 2, inbound: true, imageInputs: true, peerKeys: true, inboundKeys: true },
+    remoteRelays: { protocol: 2, inbound: true, imageInputs: true, peerKeys: true, inboundKeys: true, projects: 1 },
     capabilities: { answerLink: true },
   });
 });
@@ -224,7 +283,7 @@ test('agent sessions settings: off and 600 s by default, with the slider\'s rang
     maxWaitSeconds: 600,
     agentPromptsBeforeAsking: 30,
     loopGuard: { off: [] },
-    rights: { levels: { groups: 'ask' }, grants: [] },
+    rights: { levels: { groups: 'ask', projects: 'ask', slices: 'ask', milestones: 'ask' }, grants: [] },
     limits: { minWaitSeconds: 120, maxWaitSeconds: 3600, stepSeconds: 60, minAgentPrompts: 10, maxAgentPrompts: 500, agentPromptsStep: 10 },
     maxActiveSessions: 4,
   });
@@ -257,8 +316,9 @@ test('agent sessions settings carry the agent rights: levels, grants with titles
   const { route, values } = setup({ repository, getConversation: (id) => (titles[id] ? { id, title: titles[id], archived: 0 } : null) });
   const post = route('POST /api/settings/agent-sessions');
   assert.deepEqual((await callRoute(route('GET /api/settings/agent-sessions'))).body.rights, {
-    levels: { groups: 'ask' },
+    levels: { groups: 'ask', projects: 'ask', slices: 'ask', milestones: 'ask' },
     grants: [
+      { conversationId: 'c-lead', title: 'Lead', right: 'projects', since: '2026-11-20T10:02:00.000Z' },
       { conversationId: 'c-worker', title: 'Worker', right: 'groups', since: '2026-11-20T10:01:00.000Z' },
       { conversationId: 'c-lead', title: 'Lead', right: 'groups', since: '2026-11-20T10:00:00.000Z' },
     ],
@@ -266,13 +326,13 @@ test('agent sessions settings carry the agent rights: levels, grants with titles
   const saved = await callRoute(post, { body: { rights: { levels: { groups: 'always' }, revoke: [{ conversationId: 'c-lead', right: 'groups' }] } } });
   assert.equal(saved.statusCode, 200);
   assert.equal(saved.body.ok, true);
-  assert.deepEqual(saved.body.rights.levels, { groups: 'always' });
-  assert.deepEqual(saved.body.rights.grants.map((grant) => grant.conversationId), ['c-worker']);
+  assert.deepEqual(saved.body.rights.levels, { groups: 'always', projects: 'ask', slices: 'ask', milestones: 'ask' });
+  assert.deepEqual(saved.body.rights.grants.map((grant) => `${grant.conversationId} ${grant.right}`), ['c-lead projects', 'c-worker groups']);
   assert.equal(values.get(REMOTE_RELAY_SETTING_KEYS.agentRightLevels), JSON.stringify({ groups: 'always' }));
   for (const rights of [
     { levels: { groups: 'never' } },
-    { levels: { milestones: 'always' } },
-    { revoke: [{ conversationId: 'c-worker', right: 'projects' }] },
+    { levels: { later_right: 'always' } },
+    { revoke: [{ conversationId: 'c-worker', right: 'later_right' }] },
     { revoke: [{ right: 'groups' }] },
     { levels: { groups: 'ask' }, extra: true },
     [],
@@ -295,7 +355,7 @@ test('agent sessions settings are saved one field at a time and answer the whole
     maxWaitSeconds,
     agentPromptsBeforeAsking: 30,
     loopGuard: { off: [] },
-    rights: { levels: { groups: 'ask' }, grants: [] },
+    rights: { levels: { groups: 'ask', projects: 'ask', slices: 'ask', milestones: 'ask' }, grants: [] },
     limits: { minWaitSeconds: 120, maxWaitSeconds: 3600, stepSeconds: 60, minAgentPrompts: 10, maxAgentPrompts: 500, agentPromptsStep: 10 },
     maxActiveSessions: 4,
   });

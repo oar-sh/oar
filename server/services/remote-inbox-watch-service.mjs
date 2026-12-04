@@ -21,6 +21,7 @@ import { INBOX_REMOTE_CHANGED_EVENT } from '../../shared/relay-asks.mjs';
 import { REMOTE_INBOX_CLAIMS, REMOTE_INBOX_NOTICES } from '../../shared/remote-relay-contract.mjs';
 import { RELAY_ASK_REMOTE_PATHS } from './relay-ask-link-service.mjs';
 import { PUSH_SEND_TIMEOUT_MS } from './push-dispatch-service.mjs';
+import { OWNER_VERIFY_KIND } from './project-owner-card.mjs';
 
 export const REMOTE_INBOX_CHANGED_EVENT = INBOX_REMOTE_CHANGED_EVENT;
 export const REMOTE_INBOX_WATCH_INTERVAL_MS = 20_000;
@@ -85,7 +86,8 @@ export function createRemoteInboxWatchService({
   }
 
   async function readRelay(relay, withPush) {
-    const path = `${RELAY_ASK_REMOTE_PATHS.inbox}${withPush ? '?push=1' : ''}`;
+    // The same items the Inbox lists, verifications too (the badge counts them).
+    const path = `${RELAY_ASK_REMOTE_PATHS.inbox}?kinds=${OWNER_VERIFY_KIND}${withPush ? '&push=1' : ''}`;
     try {
       const response = await client.request(relay, 'GET', path, { timeoutMs: REQUEST_TIMEOUT_MS });
       return Array.isArray(response?.items) ? response.items : [];

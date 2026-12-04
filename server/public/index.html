@@ -310,6 +310,9 @@
     --danger:    #f85149;
     --success:   #3fb950;
     --warn:      #d29922;
+    /* Your own messages beside the scrollbar: a dark green, apart from the
+       muted day dots, the accent compaction dots and the success colour. */
+    --rail-mine: #238636;
     --conversation-title-offline: #f0f6fc;
     --conversation-title-ready: #3fb950;
     --conversation-title-idle: #238636;
@@ -403,6 +406,7 @@
     --danger:    #cf222e;
     --success:   #1a7f37;
     --warn:      #9a6700;
+    --rail-mine: #116329;
     --conversation-title-offline: #1F2328;
     --conversation-title-ready: #1a7f37;
     /* Muted, not darker: a darker green would stand out more on white. */
@@ -1175,6 +1179,9 @@
   .inbox-item-outcome { color: var(--success); font-size: var(--fs-meta-sm); overflow-wrap: anywhere; }
   .inbox-item-options, .inbox-item-actions { display: flex; flex-wrap: wrap; gap: calc(4px * var(--ui-scale)); }
   .inbox-relay-notice { border-left: 3px solid #f85149; }
+  /* A verification waiting on the owner: the agent's evidence, Verify / Reject. */
+  .inbox-verify { border-left: 3px solid var(--accent); }
+  .inbox-verify-commit, .inbox-verify-check { color: var(--muted); font-size: var(--fs-meta-sm); overflow-wrap: anywhere; margin-top: calc(3px * var(--ui-scale)); }
   .inbox-item-reply { display: grid; gap: calc(4px * var(--ui-scale)); }
   .inbox-answer-text {
     width: 100%;
@@ -1927,11 +1934,12 @@
     gap: calc(4px * var(--ui-scale));
     width: 100%;
   }
-  /* "Empty queue": a 28px button that keeps the small type. */
+  /* "Empty queue": a button that keeps the small type. 30px, so its hit box
+     stays 28px when the stacked row lands between pixels. */
   .chat-actions-menu-meta-label {
     display: inline-flex;
     align-items: center;
-    min-height: calc(28px * var(--ui-scale));
+    min-height: calc(30px * var(--ui-scale));
     border: 1px solid transparent;
     border-radius: calc(6px * var(--ui-scale));
     background: transparent;
@@ -2395,7 +2403,7 @@
 
   .transcript-rail-dot {
     position: absolute;
-    right: calc(1px * var(--ui-scale));
+    right: 0;
     width: calc(6px * var(--ui-scale));
     height: calc(6px * var(--ui-scale));
     /* top is the row's share of the scroll height; pull up by half the dot so
@@ -2409,6 +2417,33 @@
   .transcript-rail-dot.is-compact {
     background: var(--accent);
     opacity: 0.9;
+  }
+
+  /* Your own messages: smaller, drawn over a day or compaction dot at the
+     same spot but beside its centre, so both show. The day and compaction
+     dots sit at the rail's right edge to leave the green one room inside the
+     rail's 8 px. From 681 px the rail (2 to 10 px from the edge) stays within
+     the transcript's 10 px side padding. */
+  .transcript-rail-dot.is-mine {
+    right: calc(4px * var(--ui-scale));
+    width: calc(4px * var(--ui-scale));
+    height: calc(4px * var(--ui-scale));
+    margin-top: calc(-2px * var(--ui-scale));
+    background: var(--rail-mine);
+    opacity: 1;
+  }
+
+  /* Up to 680 px the side padding is 6 px: the rail takes exactly that, at
+     the edge, with smaller dots side by side (the green one on the left). */
+  @media (max-width: 680px) {
+    #transcript-separator-rail { right: 0; width: calc(6px * var(--ui-scale)); }
+    .transcript-rail-dot,
+    .transcript-rail-dot.is-mine {
+      width: calc(3px * var(--ui-scale));
+      height: calc(3px * var(--ui-scale));
+      margin-top: calc(-1.5px * var(--ui-scale));
+    }
+    .transcript-rail-dot.is-mine { right: calc(3px * var(--ui-scale)); }
   }
 
   #font-scale-indicator {
@@ -8943,6 +8978,7 @@
       <button id="new-conv-btn" onclick="newConversation()">+ New Chat</button>
       <button id="status-btn" type="button" onclick="window.toggleStatusView()">Status</button>
       <button id="inbox-btn" type="button" onclick="window.toggleInboxView()" aria-label="Inbox" aria-pressed="false">Inbox<span id="inbox-count" class="inbox-count"></span></button>
+      <button id="projects-btn" type="button" onclick="window.toggleProjectsView()" aria-pressed="false">Projects</button>
       <div id="sidebar-actions">
         <button id="install-btn" class="header-icon-btn" onclick="promptInstallApp()" title="Install app to home screen" aria-label="Install app">⬇</button>
       </div>

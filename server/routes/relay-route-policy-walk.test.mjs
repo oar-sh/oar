@@ -15,6 +15,7 @@ import {
   relayRouteKey,
   routePolicyFor,
 } from '../../shared/relay-route-policy.mjs';
+import { REMOTE_RELAY_PEER_ROUTES, REMOTE_RELAY_PROJECT_PEER_PATHS } from '../../shared/remote-relay-contract.mjs';
 import { registerMessagesRoutes } from './messages-routes.mjs';
 import { registerAgentSdkRoutes } from './agent-sdk-routes.mjs';
 import { registerSessionsRoutes } from './sessions-routes.mjs';
@@ -31,6 +32,7 @@ import { registerRelayEventRoutes } from './relay-event-routes.mjs';
 import { registerRelayScheduleRoutes } from './relay-schedule-routes.mjs';
 import { registerDeepSeekUsageImportRoutes } from './deepseek-usage-import-routes.mjs';
 import { registerRelayAskRoutes } from './relay-ask-routes.mjs';
+import { registerProjectRoutes } from './project-routes.mjs';
 import { registerRelayRestartRoutes } from './relay-restart-routes.mjs';
 import { registerAboutRoutes } from './about-routes.mjs';
 import { registerPreviewRoutes } from './preview-routes.mjs';
@@ -58,6 +60,7 @@ const REGISTRARS = [
   registerRelayScheduleRoutes,
   registerDeepSeekUsageImportRoutes,
   registerRelayAskRoutes,
+  registerProjectRoutes,
   registerRelayRestartRoutes,
   registerAboutRoutes,
   registerAuthRoutes,
@@ -202,9 +205,37 @@ test('person-only routes, group moves and the queued restart have the classifica
     { agent: ROUTE_ACCESS.deny, peer: ROUTE_ACCESS.deny, listed: true },
   );
   assert.ok(routes.some((route) => route.key === 'POST /api/remote-relays/peer-key/inbound' && route.authed));
+  // A paired relay's agent works on this relay's projects with its relay's
+  // key; an agent token here has its own project tool and never these.
+  for (const path of Object.values(REMOTE_RELAY_PROJECT_PEER_PATHS)) {
+    const key = `POST ${path}`;
+    const policy = RELAY_ROUTE_POLICY.get(key);
+    assert.deepEqual({ agent: policy?.agent, peer: policy?.peer }, { agent: ROUTE_ACCESS.deny, peer: ROUTE_ACCESS.allow }, key);
+    assert.ok(REMOTE_RELAY_PEER_ROUTES.includes(key), key);
+    assert.ok(routes.some((route) => route.key === key && route.authed), key);
+  }
   // The agent sessions settings (agent rights' levels and grants among them)
   // are the person's: neither an agent token nor a paired relay's key.
   for (const key of ['GET /api/settings/agent-sessions', 'POST /api/settings/agent-sessions']) {
+    const policy = RELAY_ROUTE_POLICY.get(key);
+    assert.deepEqual({ agent: policy?.agent, peer: policy?.peer }, { agent: ROUTE_ACCESS.deny, peer: ROUTE_ACCESS.deny }, key);
+    assert.ok(routes.some((route) => route.key === key && route.authed), key);
+  }
+  // The Projects view, attaching or detaching a group, and a project's page
+  // are the person's: an agent token has its project tool, a paired relay
+  // its peer routes.
+  for (const key of [
+    'GET /api/projects',
+    'POST /api/projects/:projectId/groups',
+    'DELETE /api/projects/:projectId/groups/:groupId',
+    'GET /api/projects/:projectId',
+    'GET /api/projects/:projectId/history',
+    'POST /api/projects/:projectId/slices/:sliceId/check-again',
+    'PATCH /api/projects/:projectId',
+    'GET /api/projects/:projectId/move-targets',
+    'POST /api/projects/:projectId/move',
+    'POST /api/projects/:projectId/move/resolve',
+  ]) {
     const policy = RELAY_ROUTE_POLICY.get(key);
     assert.deepEqual({ agent: policy?.agent, peer: policy?.peer }, { agent: ROUTE_ACCESS.deny, peer: ROUTE_ACCESS.deny }, key);
     assert.ok(routes.some((route) => route.key === key && route.authed), key);

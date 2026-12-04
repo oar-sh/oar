@@ -126,7 +126,7 @@ export function buildGrokUserText(message = {}) {
     if (pathValue) notes.push(`[Attached file: ${pathValue}]`);
     else if (name) notes.push(`[Attached file: ${name}]`);
   }
-  return [text, ...notes].filter(Boolean).join('\n\n');
+  return [text, ...notes, String(message?.projectHint || '').trim()].filter(Boolean).join('\n\n');
 }
 
 /**

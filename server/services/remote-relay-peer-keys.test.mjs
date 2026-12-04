@@ -37,6 +37,7 @@ import {
   REMOTE_RELAY_INBOUND_KEY_PATH,
   REMOTE_RELAY_PEER_KEY_PATHS,
   REMOTE_RELAY_PEER_ROUTES,
+  REMOTE_RELAY_PROJECT_PEER_PATHS,
 } from '../../shared/remote-relay-contract.mjs';
 import { RELAY_ROUTE_POLICY } from '../../shared/relay-route-policy.mjs';
 
@@ -1718,6 +1719,8 @@ test('every path a relay calls on a paired relay is in REMOTE_RELAY_PEER_ROUTES 
     ['GET', '/api/conversation-groups'], ['POST', '/api/relay-events/remote/subscribe'], ['POST', '/api/relay-events/remote/pull'],
     ['POST', '/api/relay-asks/remote/ask'], ['POST', '/api/relay-asks/remote/status'], ['POST', '/api/relay-asks/remote/withdraw'], ['GET', '/api/relay-asks/remote/inbox'],
     ['POST', '/api/remote-relays/peer-key'], ['GET', '/api/remote-relays/peer-key/check'], ['POST', '/api/remote-relays/peer-key/request'],
+    // The project tracker on a paired relay (project-remote.mjs).
+    ...Object.values(REMOTE_RELAY_PROJECT_PEER_PATHS).map((route) => ['POST', route]),
   ];
   const excluded = new Set(['POST /api/conversation/x/billing', 'POST /api/remote-relays/pair', 'GET /api/settings/pwa-app-name']);
   const calls = [...literal, ...session, ...known];

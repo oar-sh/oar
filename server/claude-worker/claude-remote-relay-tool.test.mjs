@@ -40,7 +40,7 @@ function sampleFor(property) {
   if (property.type === 'string') return 'x';
   if (property.type === 'integer') return 5;
   if (property.type === 'boolean') return true;
-  if (property.type === 'array') return ['a'];
+  if (property.type === 'array') return property.items?.type === 'object' ? [sampleFor(property.items)] : ['a'];
   if (property.type === 'object') return Object.fromEntries(Object.entries(property.properties).map(([key, field]) => [key, sampleFor(field)]));
   throw new Error(`no sample for ${property.type}`);
 }
@@ -168,9 +168,10 @@ test('the zod mirror has parity with the contract schema', () => {
     );
     assert.equal(schema.safeParse(sampleFor(property)).success, true, `${field} accepts a ${property.type}`);
     assert.equal(schema.safeParse(wrongTypeFor(property)).success, false, `${field} rejects the wrong type`);
-    // The one documented exception: group takes null on Claude (out of the
-    // group, update_session); the JSON schema keeps a string, "none".
-    assert.equal(schema.safeParse(null).success, field === 'group', `${field} and null`);
+    // The documented exceptions: group and project take null on Claude (out
+    // of the group, no project; update_session); the JSON schema keeps a
+    // string, "none".
+    assert.equal(schema.safeParse(null).success, field === 'group' || field === 'project', `${field} and null`);
     if (Array.isArray(property.enum)) {
       for (const value of property.enum) {
         assert.equal(schema.safeParse(value).success, true, `${field} accepts ${value}`);

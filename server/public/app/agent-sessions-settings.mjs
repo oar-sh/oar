@@ -112,14 +112,14 @@ export function loopGuardOffListHtml(entries = [], { disabled = false } = {}) {
 export const AGENT_RIGHT_LABELS = Object.freeze({
   groups: 'Create session groups',
   projects: 'Create projects',
-  slices: 'Add and reorder slices',
+  slices: 'Plan milestones and slices',
   milestones: 'Close milestones',
 });
 export const AGENT_RIGHT_HELP = Object.freeze({
   groups: 'every agent on this relay may create session groups and place sessions in them without asking',
-  projects: 'every agent on this relay may create projects without asking',
-  slices: 'every agent on this relay may add and reorder slices without asking',
-  milestones: 'every agent on this relay may close milestones without asking',
+  projects: 'every agent on this relay may create a project without asking',
+  slices: 'every agent on this relay may plan a project: add, change, reorder and drop its milestones and slices without asking',
+  milestones: 'every agent on this relay may close a milestone without asking',
 });
 const AGENT_RIGHT_HELP_FALLBACK = 'every agent on this relay may do this without asking';
 const AGENT_RIGHT_LEVEL_VALUES = ['ask', 'always'];

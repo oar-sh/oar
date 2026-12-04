@@ -127,9 +127,9 @@ import {
 import {
   COMPACT_PENDING_STAMP,
   SEPARATOR_CLASS,
-  syncSeparatorRail,
   syncTranscriptSeparators,
 } from './transcript-separators.mjs';
+import { watchTranscriptRail } from './transcript-rail.mjs';
 import { ABSORBED_MSG_CLASS, STEERED_MSG_CLASS, STEER_MARKER_CLASS_BY_KIND, syncSteeredTurnMerge } from './steered-turn-merge.mjs';
 import { resolveSubagentFold, subagentFoldSummary, toggledSubagentFoldChoice } from './subagent-fold.mjs';
 import { deriveComposerControlState, hasComposerDraft, hasUploadingAttachments } from './composer-control-state.mjs';
@@ -182,7 +182,6 @@ const FIRST_TRANSCRIPT_ROW_SELECTOR = `.msg, .${SEPARATOR_CLASS}`;
 // for a single live message but quadratic when a whole page is appended in a
 // loop. Bulk paths suspend it and run one pass at the end.
 let separatorSyncSuspended = 0;
-let transcriptResizeObserved = null;
 
 function syncSeparatorsNow() {
   if (separatorSyncSuspended > 0) return;
@@ -192,18 +191,8 @@ function syncSeparatorsNow() {
   syncSteeredTurnMerge(el);
   // After the merge pass: a steered row's class is one of its inputs.
   syncAgentExchangeFolds(el);
-  observeTranscriptResize(el);
-}
-
-// Render-time offsets go stale whenever the transcript changes height without
-// a message being added — an image finishing, a <details> opening, a font-size
-// change — which would leave the rail's dots pointing at the wrong rows.
-// Re-laying out the dots is cheap and touches no message nodes.
-function observeTranscriptResize(el) {
-  if (transcriptResizeObserved === el || typeof ResizeObserver !== 'function') return;
-  transcriptResizeObserved = el;
-  const observer = new ResizeObserver(() => syncSeparatorRail(el));
-  observer.observe(el);
+  // The rail's dots follow the transcript as it grows (transcript-rail.mjs).
+  watchTranscriptRail(el);
 }
 
 function withSuspendedSeparatorSync(fn) {
@@ -1568,6 +1557,7 @@ function createMessageNode(msg, msgId = null, force = false) {
   // user message. The class feeds syncSteeredTurnMerge, which joins the trio
   // into one visual flow.
   const messageKind = String(msg?.kind || '').trim();
+  if (messageKind) div.dataset.messageKind = messageKind;
   if (msg.role === 'assistant' && messageKind === 'absorbed') {
     div.classList.add(ABSORBED_MSG_CLASS);
   }

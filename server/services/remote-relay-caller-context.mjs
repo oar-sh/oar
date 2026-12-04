@@ -52,6 +52,8 @@ const APPROVAL_ALLOW = 'Allow';
 const APPROVAL_ALLOW_SESSION = 'Allow for this session';
 const APPROVAL_DENY = 'Deny';
 const EXCERPT_MAX = 200;
+// A project key on the paused-project line: a key is at most 40 characters.
+const PAUSED_KEY_MAX = 40;
 
 function toText(value) {
   return String(value ?? '').trim();
@@ -245,7 +247,18 @@ function formatAgentRightPrompt(agentRight, where) {
   ].join('\n\n');
 }
 
-export function formatRemoteRelayApprovalPrompt({ relay, action, args = {}, caller = null, agentPrompts = 0, localSessions = false, watch = null, group = null, sessionSettings = null, agentRight = null } = {}) {
+/**
+ * The create_session card's line for a paused project (`{ key, pausedUntil }`,
+ * cleaned by pausedFacts): its key and date only, never its name, goal or
+ * pause note.
+ */
+function formatPausedProjectLine(pausedProject) {
+  const key = excerpt(pausedProject.key).slice(0, PAUSED_KEY_MAX);
+  const until = /^\d{4}-\d{2}-\d{2}/.test(toText(pausedProject.pausedUntil)) ? ` until ${toText(pausedProject.pausedUntil).slice(0, 10)}` : '';
+  return `The project ${key ? `"${key}" ` : ''}is paused${until}. Allow starts this one session anyway; Deny refuses it.`;
+}
+
+export function formatRemoteRelayApprovalPrompt({ relay, action, args = {}, caller = null, agentPrompts = 0, localSessions = false, watch = null, group = null, sessionSettings = null, agentRight = null, pausedProject = null } = {}) {
   if (watch && typeof watch === 'object') return formatWatchApprovalPrompt(watch);
   const local = relay?.local === true;
   const name = toText(relay?.name) || 'a remote relay';
@@ -276,6 +289,7 @@ export function formatRemoteRelayApprovalPrompt({ relay, action, args = {}, call
   } else {
     lines.push(`Allow the agent to ${verb} on ${where}${target}?`);
   }
+  if (action === 'create_session' && pausedProject && typeof pausedProject === 'object') lines.push(formatPausedProjectLine(pausedProject));
   if (action === 'send' || action === 'create_session') {
     const details = describeRemoteTurn(action, args, caller, group);
     if (details) lines.push(details);
@@ -561,7 +575,7 @@ export function createRemoteRelayCallerContext({
    * 'always' }` or `{ approved:false }` (No); the agent rights service acts on
    * the scope.
    */
-  async function requestApproval({ conversationId, callerContext, relay, action, args = {}, signal, agentPrompts = 0, localSessions = false, watch = null, group = null, sessionSettings = null, agentRight = null } = {}) {
+  async function requestApproval({ conversationId, callerContext, relay, action, args = {}, signal, agentPrompts = 0, localSessions = false, watch = null, group = null, sessionSettings = null, agentRight = null, pausedProject = null } = {}) {
     const rowId = toText(callerContext?.processingRowId);
     const row = rowId ? getQueueRow.get(rowId) : null;
     if (!row || row.status !== 'processing') {
@@ -579,10 +593,12 @@ export function createRemoteRelayCallerContext({
     const loopGuard = agentPrompts > 0;
     const rights = !!agentRight && typeof agentRight === 'object';
     const choices = rights ? AGENT_RIGHT_CHOICES : (loopGuard ? [APPROVAL_ALLOW, APPROVAL_ALLOW_SESSION, APPROVAL_DENY] : [APPROVAL_ALLOW, APPROVAL_DENY]);
-    const prompt = formatRemoteRelayApprovalPrompt({ relay, action, args, caller: callerContext, agentPrompts, localSessions, watch, group, sessionSettings, agentRight });
+    const prompt = formatRemoteRelayApprovalPrompt({ relay, action, args, caller: callerContext, agentPrompts, localSessions, watch, group, sessionSettings, agentRight, pausedProject });
     const local = relay?.local === true;
     let rationale = `Write actions on ${local ? 'other sessions of this relay' : 'other relays'} need approval in ${relayMode} mode.`;
-    if (rights) {
+    if (pausedProject && action === 'create_session') {
+      rationale = 'A paused project takes no new agent session without your Allow, in any relay mode. Allow covers this one session only.';
+    } else if (rights) {
       rationale = 'Settings → Relays → Agent sessions lists what "Allow for this session" granted and revokes it, and sets "Always allow" back to asking.';
     } else if (loopGuard) {
       rationale = `${local

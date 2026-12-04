@@ -50,7 +50,8 @@
  * Late replies (migrations/0042-late-replies.mjs): a prompt no wait handed
  * a final outcome for stays open, and the sweeper
  * (relay-late-reply-service.mjs, reading through the dispatcher's
- * readOwnReplies) finds its reply. recordLateReply writes it into the
+ * readOwnReplies) finds its reply. recordLateReply (built there over this
+ * service's tables, createLateReplyDelivery) writes it into the
  * sender's conversation (followed along its compactions) as an urgent
  * `late_reply` event under the subscription id `reply:<message id>`: no
  * subscription stands behind it, and the turn it starts is a relay-event
@@ -104,10 +105,11 @@ import {
   RELAY_EVENT_LINK_LOST_TYPE,
   RELAY_EVENT_LINK_RESTORED_TYPE,
   RELAY_EVENT_MESSAGE_KIND,
+  RELAY_EVENT_PROJECT_OUTBOX_TYPE,
+  RELAY_EVENT_PROJECT_VERIFICATION_TYPE,
   RELAY_EVENT_QUESTION_ANSWERED_TYPE,
   RELAY_EVENT_RELAY_LEVEL_TYPES,
   RELAY_EVENT_RELAY_RESTARTED_TYPE,
-  RELAY_EVENT_REPLY_UNDELIVERED_TYPE,
   RELAY_EVENT_SUBAGENT_FINISHED_TYPE,
   RELAY_EVENT_SUBSCRIBABLE_TYPES,
   RELAY_EVENT_TYPES,
@@ -115,11 +117,10 @@ import {
   buildRelayEventMessageText,
   compileRelayEventMatch,
   effectiveRelayEventTypes,
-  isLateReplyAck,
   isLegacyDefaultRelayEventTypes,
   isRelayEventType,
-  isRelayLevelOnly,
   isUrgentRelayEventType,
+  needsNoSessions,
   normalizeRelayEventQuietHours,
   relayEventMatchText,
   relayEventQuietWindowEnd,
@@ -130,8 +131,9 @@ import {
   SENSITIVE_FILE_QUESTION_KIND,
   isPersonOnlyQuestion,
 } from '../../shared/relay-asks.mjs';
-import { createLateReplyService } from './relay-late-reply-service.mjs';
+import { createLateReplyDelivery, createLateReplyService } from './relay-late-reply-service.mjs';
 import { queueIntoConversation, unarchivedConversationEvent } from '../repositories/queue-insert.mjs';
+import { PROJECT_CHANGED_DETAIL_FIELDS, createProjectEventHooks } from './project-changed-events.mjs';
 
 export const RELAY_EVENT_SUBSCRIPTIONS_SOCKET_EVENT = 'relay_event_subscriptions';
 export const RELAY_EVENT_SELF_RELAY_ID = 'self';
@@ -216,6 +218,9 @@ const ASK_DELIVERY_PREFIX = 'ask:';
 // word that it reached nobody (`undelivered:<message id>`).
 const REPLY_DELIVERY_PREFIX = 'reply:';
 const UNDELIVERED_PREFIX = 'undelivered:';
+// And for the told fate of queued project updates (`outbox:<queue>:<seq>`),
+// and the owner's answer to a verification (`outbox:verification:<id>`).
+const OUTBOX_DELIVERY_PREFIX = 'outbox:';
 // What an open prompt's turn_end is not recorded for: the late reply brings it.
 const OWED_LATE_STATES = new Set(['delivered', 'ack']);
 
@@ -291,6 +296,7 @@ export function createRelayEventService({
   // Migration 0012: without it subscriptions keep to this relay's sessions.
   const crossAvailable = available && tableExists('relay_event_links') && db
     .prepare(`PRAGMA table_info(relay_event_subscriptions)`).all().some((column) => column.name === 'subscriber_relay_id');
+  const projectHooks = createProjectEventHooks({ db, error: (code, message) => new RelayEventError(code, message) });
 
   const sql = available ? {
     insertSubscription: db.prepare(`
@@ -341,6 +347,7 @@ export function createRelayEventService({
         AND substr(subscription_id, 1, ${ASK_DELIVERY_PREFIX.length}) <> '${ASK_DELIVERY_PREFIX}'
         AND substr(subscription_id, 1, ${REPLY_DELIVERY_PREFIX.length}) <> '${REPLY_DELIVERY_PREFIX}'
         AND substr(subscription_id, 1, ${UNDELIVERED_PREFIX.length}) <> '${UNDELIVERED_PREFIX}'
+        AND substr(subscription_id, 1, ${OUTBOX_DELIVERY_PREFIX.length}) <> '${OUTBOX_DELIVERY_PREFIX}'
     `),
     // Wake-ups: the event messages that carried more than a heartbeat.
     countWakes: db.prepare(`
@@ -663,6 +670,7 @@ export function createRelayEventService({
       ...(options.digest ? { digestMinutes: options.digest } : {}),
       ...(options.quiet ? { quietHours: options.quiet } : {}),
       ...(options.exclude.length ? { exclude: options.exclude } : {}),
+      ...projectHooks.shape(row),
       createdAt: row.created_at,
       ...(row.ended_at ? { endedAt: row.ended_at, endReason: row.end_reason || null } : {}),
       firedCount: Number(row.fired_count || 0),
@@ -793,7 +801,7 @@ export function createRelayEventService({
 
   /**
    * What a subscribe asks for, checked: `{ all, ids, types, matchText,
-   * stalled, heartbeat, options }`. Throws RelayEventError (`invalid`,
+   * stalled, heartbeat, options, projectId }`. Throws RelayEventError (`invalid`,
    * `notFound`). `ownId` is the watcher, never watched by itself.
    * `relayLevel` allows relay_restarted (this relay's own watchers only); a
    * subscription that names nothing else needs no sessions.
@@ -810,15 +818,17 @@ export function createRelayEventService({
     exclude = null,
     ownId = '',
     relayLevel = false,
+    project = null,
   }) {
     const all = scope === 'all';
     const ids = all ? [] : [...new Set((Array.isArray(sessionIds) ? sessionIds : []).map(toText).filter(Boolean))];
     const named = Array.isArray(events) ? events.map(toText).filter(Boolean) : [];
+    const projectId = projectHooks.check({ project, named, all, ids, heartbeatMinutes });
     const relayLevelNamed = named.filter((type) => RELAY_EVENT_RELAY_LEVEL_TYPES.includes(type));
     if (relayLevelNamed.length && !relayLevel) {
       throw new RelayEventError('invalid', `${relayLevelNamed.join(', ')} is about the relay the watcher runs on and cannot be watched on another relay (an outage there shows as link_lost and link_restored).`);
     }
-    if (!all && !ids.length && !isRelayLevelOnly(named)) {
+    if (!all && !ids.length && !needsNoSessions(named)) {
       throw new RelayEventError('invalid', `subscribe needs sessions (ids from list_sessions) or "all"${relayLevel ? ', unless events names only relay_restarted' : ''}.`);
     }
     // No session, no work that could run: a heartbeat would never come.
@@ -853,7 +863,7 @@ export function createRelayEventService({
       ? null
       : Math.min(RELAY_EVENT_LIMITS.heartbeatMinutesMax, Math.max(RELAY_EVENT_LIMITS.heartbeatMinutesMin, Math.trunc(Number(heartbeatMinutes))));
     if (heartbeat !== null && !Number.isFinite(heartbeat)) throw new RelayEventError('invalid', 'heartbeat_minutes must be a number of minutes');
-    return { all, ids, types, matchText: toText(match) ? String(match) : null, stalled, heartbeat, options };
+    return { all, ids, types, matchText: toText(match) ? String(match) : null, stalled, heartbeat, options, projectId };
   }
 
   /**
@@ -874,12 +884,13 @@ export function createRelayEventService({
     digestMinutes = null,
     quietHours = null,
     exclude = null,
+    project = null,
   } = {}) {
     if (!available) throw new RelayEventError('unavailable', 'Event subscriptions are not available on this relay right now (its storage is missing; see the server log).');
     const watcher = toText(watcherConversationId);
     if (!isLive(conversation(watcher))) throw new RelayEventError('notFound', 'The watching conversation was not found or is archived.');
     const prepared = prepareSubscription({
-      scope, sessionIds, events, match, stalledMinutes, heartbeatMinutes, digestMinutes, quietHours, exclude, ownId: watcher, relayLevel: true,
+      scope, sessionIds, events, match, stalledMinutes, heartbeatMinutes, digestMinutes, quietHours, exclude, ownId: watcher, relayLevel: true, project,
     });
     const { all, ids, types } = prepared;
     checkWatcherCapacity(watcher);
@@ -900,6 +911,7 @@ export function createRelayEventService({
         at,
       );
       storeOptions(id, prepared.options);
+      projectHooks.store(id, prepared.projectId);
     })();
     const subscription = shapeSubscription(sql.getSubscription.get(id));
     // The watched set starts from what it is doing now: all_idle fires when
@@ -1584,6 +1596,7 @@ export function createRelayEventService({
     heartbeatMinutes = null,
     exclude = null,
     dryRun = false,
+    project = null,
   } = {}) {
     if (!available) throw new RelayEventError('unavailable', 'Event subscriptions are not available on this relay right now (its storage is missing; see the server log).');
     requireCross();
@@ -1592,7 +1605,7 @@ export function createRelayEventService({
     // Digest and quiet hours are the watching relay's to apply; the sessions
     // an "all" subscription leaves out matter here too (all_idle, stalled,
     // the heartbeat's list).
-    const prepared = prepareSubscription({ scope, sessionIds, events, match, stalledMinutes, heartbeatMinutes, exclude });
+    const prepared = prepareSubscription({ scope, sessionIds, events, match, stalledMinutes, heartbeatMinutes, exclude, project });
     const { all, ids, types } = prepared;
     if (Number(remoteSql.countServedOfWatcher.get(subscriber, watcher)?.n || 0) >= RELAY_EVENT_LIMITS.activeSubscriptionsPerWatcher) {
       throw new RelayEventError('limit', `That conversation already has ${RELAY_EVENT_LIMITS.activeSubscriptionsPerWatcher} subscriptions on this relay; unsubscribe one first.`);
@@ -1611,6 +1624,7 @@ export function createRelayEventService({
         stalledMinutes: prepared.stalled,
         ...(prepared.heartbeat ? { heartbeatMinutes: prepared.heartbeat } : {}),
         ...(prepared.options.exclude.length ? { exclude: prepared.options.exclude } : {}),
+        ...projectHooks.shape({ project_id: prepared.projectId }),
       };
     }
     const id = `sub_${randomBytes(5).toString('hex')}`;
@@ -1635,6 +1649,7 @@ export function createRelayEventService({
         at,
       );
       storeOptions(id, { exclude: prepared.options.exclude });
+      projectHooks.store(id, prepared.projectId);
     })();
     const row = sql.getSubscription.get(id);
     noteBusy(row);
@@ -1804,6 +1819,7 @@ export function createRelayEventService({
         JSON.stringify({ relayName: toText(relayName) || null, sessions }),
       );
       storeOptions(id, options);
+      projectHooks.store(id, remote.project);
     })();
     noteRemoteLinkOk(relay);
     log(`conv=${shortId(watcher)} subscribed ${id} on a paired relay (${remoteId} there)`);
@@ -1892,6 +1908,7 @@ export function createRelayEventService({
     subscriptionId: 'text',
     options: 'textList',
     busy: 'busyList',
+    ...PROJECT_CHANGED_DETAIL_FIELDS,
   });
   const REMOTE_TEXT_MAX = 2000;
 
@@ -2374,114 +2391,45 @@ export function createRelayEventService({
 
   // ─── Late replies ──────────────────────────────────────────────────────────
 
-  /** The conversation `id` continues in (its compactions followed, at most 20) when that one is live, else null. */
-  function liveSuccessor(id) {
-    let current = toText(id);
-    try {
-      for (let step = 0; step < 20; step += 1) {
-        const next = toText(lateSql.getCompactedInto.get(current)?.compacted_into);
-        if (!next || next === current) break;
-        current = next;
-      }
-    } catch {}
-    return isLive(conversation(current)) ? current : null;
-  }
+  // The delivery (relay-late-reply-service.mjs) over this service's tables.
+  const { liveSuccessor, recordLateReply, closeLateReply, promptOf } = createLateReplyDelivery({
+    db,
+    sql,
+    lateSql,
+    conversation,
+    isLive,
+    buildEvent,
+    scheduleFlush,
+    log,
+    isoNow,
+    relayName,
+    selfRelayId: RELAY_EVENT_SELF_RELAY_ID,
+    replyPrefix: REPLY_DELIVERY_PREFIX,
+    undeliveredPrefix: UNDELIVERED_PREFIX,
+  });
 
   /**
-   * The final outcome of an open prompt (a wait's, or `{ status: 'gone' }`
-   * for a target that is gone) goes into the sender's conversation as a late
-   * reply: at once, or riding along with the next event message for an ack,
-   * a cancelled turn or a gone target. Exactly once: the ledger row closes
-   * in the same transaction, and only an open one does. A sender that is
-   * gone makes it undeliverable. Returns the row's new state, or null when
-   * the row was not open.
+   * The told fate of queued project updates (services/project-outbox.mjs):
+   * one urgent `project_outbox` row into the calling session, followed along
+   * its compactions; none when it is archived or gone. Returns who was told.
    */
-  function recordLateReply({ watcher, relayId = RELAY_EVENT_SELF_RELAY_ID, sessionId, messageId, outcome = {}, sentAt = null } = {}) {
-    if (!lateSql) return null;
-    const id = toText(messageId);
-    const prompt = { watcher: toText(watcher), relayId: toText(relayId) || RELAY_EVENT_SELF_RELAY_ID, sessionId: toText(sessionId), messageId: id, sentAt };
-    const to = liveSuccessor(prompt.watcher);
-    if (!to) return closeLateReply(prompt, 'undeliverable', 'the sender is gone');
-    const status = toText(outcome.status) || 'done';
-    const reply = String(outcome.reply?.text ?? '');
-    // A failure note or a stop is never an ack: it always wakes the sender.
-    const ack = status === 'done' && isLateReplyAck(reply);
-    const rides = ack || status === 'cancelled' || status === 'gone';
-    const remote = prompt.relayId !== RELAY_EVENT_SELF_RELAY_ID;
+  function recordProjectOutbox({ conversationId, deliveryId, relay = {}, detail = {}, type = RELAY_EVENT_PROJECT_OUTBOX_TYPE } = {}) {
+    const to = available ? liveSuccessor(conversationId) : null;
+    if (!to) return null;
     const at = isoNow();
-    const images = Array.isArray(outcome.reply?.images) ? outcome.reply.images.slice(0, 8) : [];
-    const event = {
-      v: RELAY_EVENT_VERSION,
-      relay: { id: prompt.relayId, name: (remote ? toText(outcome.relayName) : toText(relayName())) || null },
-      session: { id: prompt.sessionId, title: toText(outcome.sessionTitle) || (remote ? null : toText(conversation(prompt.sessionId)?.title) || null) },
-      type: RELAY_EVENT_LATE_REPLY_TYPE,
-      at,
-      detail: {
-        messageId: id,
-        status,
-        reply: reply.trim() ? reply : null,
-        ...(toText(outcome.note) ? { note: String(outcome.note).slice(0, 1000) } : {}),
-        ...(images.length ? { images } : {}),
-        sentAt: toText(sentAt) || null,
-        ...(ack ? { ack: true } : {}),
-        ...(rides ? { rides: true } : {}),
-      },
-      subscriptionIds: [],
-    };
-    const state = status === 'gone' ? 'target_gone' : (ack ? 'ack' : 'delivered');
-    let closed = false;
-    db.transaction(() => {
-      closed = lateSql.close.run(state, at, id).changes > 0;
-      if (closed) sql.insertEvent.run(`${REPLY_DELIVERY_PREFIX}${id}`, to, prompt.relayId, prompt.sessionId, event.type, rides ? 0 : 1, JSON.stringify(event), at);
-    })();
-    if (!closed) return null;
-    log(`conv=${shortId(to)} late reply of ${shortId(prompt.sessionId)} to prompt ${shortId(id)}: ${status}${rides ? ', riding along' : ''}`);
-    scheduleFlush(to, { urgent: !rides });
-    return state;
+    const event = { v: RELAY_EVENT_VERSION, relay: { id: toText(relay.id), name: toText(relay.name) || null }, session: { id: toText(conversationId), title: null }, type, at, detail, subscriptionIds: [] };
+    sql.insertEvent.run(`${OUTBOX_DELIVERY_PREFIX}${toText(deliveryId)}`, to, event.relay.id, event.session.id, event.type, 1, JSON.stringify(event), at);
+    scheduleFlush(to, { urgent: true });
+    return to;
   }
 
-  /**
-   * An open prompt that gets no late reply: `gave_up` (no final outcome in
-   * time, or the pairing is gone) or `undeliverable` (the sender is gone; a
-   * target on this relay is told once, a paired one only in the log).
-   * Returns the state, or null when the row was not open.
-   */
-  function closeLateReply(prompt, state, reason = '') {
-    if (!lateSql) return null;
-    const at = isoNow();
-    const target = toText(prompt.sessionId);
-    const tell = state === 'undeliverable' && prompt.relayId === RELAY_EVENT_SELF_RELAY_ID && isLive(conversation(target));
-    let closed = false;
-    db.transaction(() => {
-      closed = lateSql.close.run(state, at, prompt.messageId).changes > 0;
-      if (!closed || !tell) return;
-      const sender = conversation(prompt.watcher);
-      const event = buildEvent(RELAY_EVENT_REPLY_UNDELIVERED_TYPE, target, {
-        messageId: prompt.messageId,
-        watcherId: prompt.watcher,
-        watcherTitle: toText(sender?.title) || null,
-        sentAt: toText(prompt.sentAt) || null,
-        reason: !sender || toText(sender.status) === 'deleted' ? 'deleted' : 'archived',
-      });
-      sql.insertEvent.run(`${UNDELIVERED_PREFIX}${prompt.messageId}`, target, RELAY_EVENT_SELF_RELAY_ID, target, event.type, 0, JSON.stringify({ ...event, subscriptionIds: [] }), at);
-    })();
-    if (!closed) return null;
-    log(`prompt ${shortId(prompt.messageId)} of conv=${shortId(prompt.watcher)} to ${shortId(target)}${prompt.relayId === RELAY_EVENT_SELF_RELAY_ID ? '' : ` on ${shortId(prompt.relayId)}`}: ${state}${reason ? ` (${reason})` : ''}${tell ? '; the target is told' : ''}`);
-    if (tell) scheduleFlush(target);
-    return state;
-  }
+  /** The owner's answer to a verification a session here asked for: the same owed row, `project_verification`. */
+  const recordProjectVerification = ({ conversationId, verificationId, relay = {}, detail = {} } = {}) => recordProjectOutbox({
+    conversationId, deliveryId: `verification:${toText(verificationId)}`, relay, detail, type: RELAY_EVENT_PROJECT_VERIFICATION_TYPE,
+  });
 
-  function promptOf(row) {
-    return {
-      watcher: toText(row?.watcher_conversation_id),
-      relayId: toText(row?.relay_id) || RELAY_EVENT_SELF_RELAY_ID,
-      sessionId: toText(row?.session_id),
-      messageId: toText(row?.message_id),
-      sentAt: row?.created_at || null,
-    };
-  }
-
-  // The sweeper (relay-late-reply-service.mjs) over the ledger above.
+  // The sweeper (relay-late-reply-service.mjs too) over the ledger above,
+  // delivering through it.
   const lateReplies = lateSql ? createLateReplyService({
     selfRelayId: RELAY_EVENT_SELF_RELAY_ID,
     store: {
@@ -2974,6 +2922,9 @@ export function createRelayEventService({
     setLateReplyReader: (reader) => lateReplies?.setReader(reader),
     passLateReplies: () => lateReplies?.pass() || Promise.resolve(null),
     recordLateReply,
+    recordProjectOutbox,
+    recordProjectVerification,
+    ...projectHooks.api({ isAvailable: () => available, localWatchRows, wants, buildEvent, enqueueForRows, endSubscription, broadcast, log }),
     areOptionsAvailable: () => optionsAvailable,
     noteTurnEnd,
     noteError,

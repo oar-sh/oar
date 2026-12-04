@@ -8,7 +8,7 @@
 // No response carries a stored token: the registry's public views drop it, and
 // the pairing service's answers never contain one.
 
-import { REMOTE_RELAY_ERROR_CODES, REMOTE_RELAY_INBOUND_KEY_PATH, REMOTE_RELAY_PEER_KEY_PATHS } from '../../shared/remote-relay-contract.mjs';
+import { REMOTE_RELAY_ERROR_CODES, REMOTE_RELAY_INBOUND_KEY_PATH, REMOTE_RELAY_PEER_KEY_PATHS, REMOTE_RELAY_PROJECT_PEER_PATHS } from '../../shared/remote-relay-contract.mjs';
 import { AUTH_ERROR_CODES } from '../../shared/relay-route-policy.mjs';
 import { readRemoteRelayRequest } from '../services/remote-relay-inbound.mjs';
 import { principalOf } from '../services/relay-principal.mjs';
@@ -215,6 +215,23 @@ export function registerRemoteRelayRoutes(app, deps) {
       internalError(res, error, 'The remote relay call');
     }
   });
+
+  // POST /api/remote-projects/… — a paired relay's agent works on this
+  // relay's projects (project-peer.mjs): only with a current pairing's key.
+  for (const [action, path] of Object.entries(REMOTE_RELAY_PROJECT_PEER_PATHS)) {
+    app.post(path, auth, async (req, res) => {
+      res.setHeader('Cache-Control', 'no-store');
+      if (!dispatcher?.projectPeer) {
+        return res.status(503).json({ ok: false, error: 'The project tracker is not available on this relay right now', code: REMOTE_RELAY_ERROR_CODES.unsupported });
+      }
+      try {
+        const result = await dispatcher.projectPeer({ action, req, inbound: remoteRelayInbound });
+        res.status(result.status).json(result.body);
+      } catch (error) {
+        internalError(res, error, 'The project call');
+      }
+    });
+  }
 
   app.get('/api/settings/remote-relays', auth, (_req, res) => {
     res.json(registry.getSelfSettings());

@@ -4,12 +4,11 @@ import express from 'express';
 import http from 'http';
 import { Server } from 'socket.io';
 import { WebSocketServer } from 'ws';
-import { randomUUID as uuidv4 } from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { execFile, execFileSync, spawn } from 'child_process';
 import os from 'os';
-import crypto from 'crypto';
+import crypto, { randomUUID as uuidv4 } from 'crypto';
 import Database from 'better-sqlite3';
 import { fileURLToPath } from 'url';
 import {
@@ -56,7 +55,8 @@ import { registerRelayEventRoutes } from './routes/relay-event-routes.mjs';
 import { registerRelayScheduleRoutes } from './routes/relay-schedule-routes.mjs';
 import { registerDeepSeekUsageImportRoutes } from './routes/deepseek-usage-import-routes.mjs';
 import { registerRelayAskRoutes } from './routes/relay-ask-routes.mjs';
-import { createRemoteRelayRepository } from './repositories/remote-relay-repository.mjs';
+import { registerProjectRoutes } from './routes/project-routes.mjs';
+import { createRemoteRelayRepository, parseRemoteRelayOriginJson } from './repositories/remote-relay-repository.mjs';
 import { createConversationGroupRepository } from './repositories/conversation-group-repository.mjs';
 import { createShareRepository } from './repositories/share-repository.mjs';
 import { registerConversationGroupRoutes } from './routes/conversation-group-routes.mjs';
@@ -67,9 +67,9 @@ import { createRemoteRelayPairing } from './services/remote-relay-pairing.mjs';
 import { createPeerKeyService } from './services/remote-relay-peer-keys.mjs';
 import { INBOX_REMOTE_CHANGED_EVENT } from '../shared/relay-asks.mjs';
 import { originCarriesWeight as remoteOriginCarriesWeight } from './services/remote-relay-inbound.mjs';
-import { parseRemoteRelayOriginJson } from './repositories/remote-relay-repository.mjs';
 import { createRemoteRelayCallerContext } from './services/remote-relay-caller-context.mjs';
 import { createRemoteRelayDispatcher } from './services/remote-relay-dispatcher.mjs';
+import { createProjectParts } from './services/project-tool.mjs';
 import { createDeleteArchiveService } from './services/delete-archive-service.mjs';
 import { createStatusEventService } from './services/status-event-service.mjs';
 import { createClaudeAuthService } from './services/claude-auth-service.mjs';
@@ -7706,7 +7706,7 @@ const remoteRelayInbound = {
     const relay = remoteRelayRegistry.get(id);
     return relay ? { id: relay.id, relayId: relay.relayId, name: relay.name, epoch: relay.epoch, identityHold: !!relay.identityHold } : null;
   },
-  repository: remoteRelayRepository, agentRights: remoteRelayRegistry.agentRights,
+  repository: remoteRelayRepository, agentRights: remoteRelayRegistry.agentRights, instanceId: () => remoteRelayRegistry.instanceId(),
 };
 // The relay_tool: who is calling (live turn, provider, model, mode,
 // hops) and the Allow / Deny card write actions need in ask/plan mode.
@@ -7745,12 +7745,14 @@ const remoteRelayLoopbackClient = createRemoteRelayLoopbackClient({
     }
   },
 });
+const projectParts = createProjectParts({ db, relayEvents: relayEventService, emit: (...a) => io.emit(...a),
+  selfRelayId: () => remoteRelayRegistry.instanceId(), relays: remoteRelayRegistry });
 const remoteRelayDispatcher = createRemoteRelayDispatcher({
   registry: remoteRelayRegistry,
   client: remoteRelayClient,
   localClient: remoteRelayLoopbackClient,
   getAgentSessionsSettings: () => remoteRelayRegistry.getAgentSessionsSettings(),
-  repository: remoteRelayRepository,
+  repository: remoteRelayRepository, db,
   getCallerContext: (conversationId) => remoteRelayCallerContext.getCallerContext(conversationId),
   requestApproval: (request) => remoteRelayCallerContext.requestApproval(request),
   emitStatusEvent: ({ type, ...details }) => statusEventService.recordEvent(type, details),
@@ -7760,6 +7762,7 @@ const remoteRelayDispatcher = createRemoteRelayDispatcher({
   relaySchedules: relayScheduleService,
   relayAsks: relayAskService,
   relayAskLink: relayAskLinkService,
+  projects: projectParts,
   loopGuard: remoteRelayRegistry,
   logger: console,
 });
@@ -7892,16 +7895,15 @@ const sharedRouteDeps = {
   gitRemoteService,
   currentWorkspaceRootPath,
   io,
-  db,
-  stmts,
+  db, stmts,
   config,
+  projectHint: (conversationId, messageId) => projectParts.sessionHint(conversationId, messageId),
   // Agent auth: tokens for the relay's own calls, and "one conversation,
   // whichever id names it" for the routes bound to an agent's conversation.
   mintAgentToken: (conversationId) => agentTokenForConversation(conversationId),
   sameConversation,
   runtimeState,
-  uuidv4,
-  ts,
+  uuidv4, ts,
   MAX_UPLOAD_BYTES,
   MAX_UPLOAD_ATTACHMENTS,
   MAX_REPO_TREE_NODES,
@@ -8198,9 +8200,7 @@ registerRelayScheduleRoutes(app, {
   remoteRelayInbound,
 });
 registerDeepSeekUsageImportRoutes(app, {
-  auth,
-  deepseekUsageImportService,
-  remoteRelayInbound,
+  auth, deepseekUsageImportService, remoteRelayInbound,
   // The usage card's currency (the balance's), so the import's answer can
   // say whether the card uses the export's rows.
   getCardCurrency: async () => deepseekCardCurrency(await deepseekBalanceService.getBalance()),
@@ -8209,16 +8209,16 @@ registerRelayAskRoutes(app, {
   auth, db, stmts,
   // The group each Inbox item's session sits in.
   conversationGroups,
-  formatQuestionRow,
-  formatRelayBoardRow,
-  relayAskService,
-  relayAskLinkService,
+  formatQuestionRow, formatRelayBoardRow,
+  relayAskService, relayAskLinkService,
+  projects: projectParts,
   remoteRelayInbound,
-  remoteRelayRegistry,
-  remoteRelayClient,
+  remoteRelayRegistry, remoteRelayClient,
   questionNotice: (questionId) => pushDispatchService.questionNotice(questionId),
   relayNotices: () => remoteRelayPeerKeys.refusalNoticeItems(),
 });
+registerProjectRoutes(app, { auth, db, parts: projectParts, conversationGroups,
+  remoteRelayRegistry, remoteRelayClient, remoteRelayInbound });
 registerRelayRestartRoutes(app, {
   auth,
   // Read only: a GET neither fires the restart nor asks the question.

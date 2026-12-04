@@ -7,7 +7,9 @@ import { createQuestionRepository } from '../repositories/question-repository.mj
 import { createConversationGroupRepository } from '../repositories/conversation-group-repository.mjs';
 import { createRelayAskService } from '../services/relay-ask-service.mjs';
 import { markRemoteRelayLoopbackRequest } from '../services/remote-relay-inbound.mjs';
-import { asAgent, asOwner, asPeer } from '../services/relay-principal-test-harness.mjs';
+import { CLI_AGENT_PRINCIPAL, agentPrincipal, asAgent, asOwner, asPeer, peerPrincipal, withPrincipal } from '../services/relay-principal-test-harness.mjs';
+import { createProjectParts } from '../services/project-tool.mjs';
+import { ROUTE_ACCESS, routePolicyFor } from '../../shared/relay-route-policy.mjs';
 import { RELAY_ASK_REMOTE_PATHS } from '../services/relay-ask-link-service.mjs';
 import { REMOTE_RELAY_ERROR_CODES as CODES } from '../../shared/remote-relay-contract.mjs';
 import { questionExpiresAt } from '../../shared/question-timeout.mjs';
@@ -29,6 +31,8 @@ const PAIRED = { id: 'r-lab', relayId: 'instance-lab', name: 'lab-relay', url: '
 const FROM_PAIRED = { 'x-oar-remote-origin': PAIRED.relayId, 'x-oar-remote-hops': '1' };
 // A second paired relay (its own key too).
 const OTHER = { id: 'r-other', relayId: 'instance-other', name: 'other-relay', url: 'https://relay-d.example.test', lastStatus: 'online' };
+// This relay's instance id (a project's actors carry it).
+const SELF_INSTANCE = 'instance-self';
 
 function seed(db) {
   for (const [id, title] of [[SESSION, 'Cache layer'], [LEAD, 'Lead']]) {
@@ -66,10 +70,18 @@ function formatQuestionRow(row) {
   };
 }
 
-function boot({ inboundEnabled = true, client = null, boards = false, questionNotice = null, pairedRelays = null, pushQuestion = undefined } = {}) {
+function boot({ inboundEnabled = true, client = null, boards = false, questionNotice = null, pairedRelays = null, pushQuestion = undefined, projects = false } = {}) {
   const db = new Database(':memory:');
   applySchema(db);
   seed(db);
+  const projectEvents = { told: [], emitted: [] };
+  const projectParts = projects ? createProjectParts({
+    db,
+    selfRelayId: SELF_INSTANCE,
+    relayEvents: { recordProjectVerification: (entry) => { projectEvents.told.push(entry); return entry.conversationId; } },
+    emit: (event) => projectEvents.emitted.push(event),
+    logger: { warn() {} },
+  }) : null;
   const stmts = createQuestionRepository(db);
   const groups = createConversationGroupRepository(db);
   const told = [];
@@ -112,6 +124,7 @@ function boot({ inboundEnabled = true, client = null, boards = false, questionNo
     DEFAULT_RELAY_MODE: 'agent',
     remoteRelayInbound,
     relayAskService: asks,
+    ...(projectParts ? { projects: projectParts } : {}),
     remoteRelayRegistry: {
       selfName: () => 'bench-relay',
       list: () => pairedRelays || [PAIRED, { id: 'r-gone', name: 'gone-relay', url: 'https://relay-c.example.test', lastStatus: 'offline' }],
@@ -126,7 +139,7 @@ function boot({ inboundEnabled = true, client = null, boards = false, questionNo
   };
   registerAskUserRoutes(app, deps);
   registerRelayAskRoutes(app, deps);
-  async function call(method, path, { body = {}, headers = {}, params = {}, query = {}, loopback = false, ownerToken = false } = {}) {
+  async function call(method, path, { body = {}, headers = {}, params = {}, query = {}, loopback = false, ownerToken = false, principal = undefined } = {}) {
     const handler = routes.get(`${method} ${path}`);
     assert.ok(handler, `${method} ${path} is registered`);
     const captured = { status: 200, body: null };
@@ -142,7 +155,9 @@ function boot({ inboundEnabled = true, client = null, boards = false, questionNo
     // relay this one does not list, or an older one: its claim is unverified).
     const claimed = String(headers['x-oar-remote-origin'] || '');
     const pairedEntry = [PAIRED, OTHER].find((entry) => claimed && entry.relayId === claimed) || null;
-    if (loopback) asAgent(markRemoteRelayLoopbackRequest(req), body?.origin?.conversationId || 'loopback-caller');
+    // An explicit caller (null: untagged, nobody).
+    if (principal !== undefined) withPrincipal(req, principal);
+    else if (loopback) asAgent(markRemoteRelayLoopbackRequest(req), body?.origin?.conversationId || 'loopback-caller');
     else if (pairedEntry && !ownerToken) asPeer(req, pairedEntry);
     else asOwner(req);
     await handler(req, res);
@@ -151,7 +166,7 @@ function boot({ inboundEnabled = true, client = null, boards = false, questionNo
     return captured;
   }
   const card = (id) => db.prepare(`SELECT status, answer FROM relay_questions WHERE id = ?`).get(id);
-  return { db, stmts, groups, asks, told, calls, call, card };
+  return { db, stmts, groups, asks, told, calls, call, card, projectParts, projectEvents };
 }
 
 // As server-runtime.mjs formats a board row, reduced to what the Inbox reads.
@@ -387,7 +402,7 @@ test('the Inbox lists this relay and every paired relay that answers; an ask the
   const remoteItem = { id: 'ask_there01', kind: 'ask', session: { id: 'conv-there', title: 'Far worker' }, question: 'Deploy?', options: ['Yes'], status: 'pending', createdAt: NOW };
   const fx = boot({
     client: (_relay, method, path, { body }) => {
-      if (method === 'GET' && path === RELAY_ASK_REMOTE_PATHS.inbox) return { items: [remoteItem] };
+      if (method === 'GET' && path.split('?')[0] === RELAY_ASK_REMOTE_PATHS.inbox) return { items: [remoteItem] };
       if (path === RELAY_ASK_REMOTE_PATHS.answer) return { ask: { id: body.id, status: 'answered' } };
       throw new Error('unexpected');
     },
@@ -465,7 +480,7 @@ test('one Inbox read looks up each session\'s group once and each group once, ho
 test('a paired relay\'s Inbox read carries the groups; this relay\'s Inbox passes a paired relay\'s through as they came', async () => {
   const fx = boot({
     client: (_relay, method, path) => {
-      if (method === 'GET' && path === RELAY_ASK_REMOTE_PATHS.inbox) {
+      if (method === 'GET' && path.split('?')[0] === RELAY_ASK_REMOTE_PATHS.inbox) {
         return { items: [
           { id: 'ask_there01', kind: 'ask', session: { id: 'conv-there', title: 'Far worker', group: { id: 'grp-far', name: 'Night jobs' } }, question: 'Deploy?', status: 'pending', createdAt: NOW },
           // A relay before 0.9.32 sends no group.
@@ -892,4 +907,186 @@ test('an urgent ask keeps its one-tap answer: it is a question, not an approval'
   const answered = await fx.call('POST', '/api/relay-question/:id/answer', { params: { id: ask.id }, body });
   assert.equal(answered.status, 200, JSON.stringify(answered.body));
   assert.equal(fx.asks.get(ask.id).status, 'answered');
+});
+
+// ─── Owner verifies ─────────────────────────────────────────────────
+
+const ANSWER_ROUTE = '/api/projects/:projectId/verifications/:verificationId/answer';
+const PROJECT_PERSON = { kind: 'person' };
+const projectAgent = (conversationId) => ({
+  kind: 'agent', relayId: SELF_INSTANCE, conversationId, relayName: 'bench-relay', calledAs: conversationId, rights: [],
+  lineage: [{ relayId: SELF_INSTANCE, conversationId }],
+});
+
+// A slice the owner verifies, implemented by LEAD and proposed verified by SESSION.
+// With `repo`: the project has one, and the verify carries a commit and a
+// pending commit check (its reason and ref), all of them evidence.
+const SEED_REPO = { url: 'https://example.com/fixture-cache.git', branch: 'main' };
+const SEED_COMMIT = 'e'.repeat(40);
+const SEED_CHECK = { result: 'pending', reason: 'ref_missing', ref: 'refs/remotes/origin/fixture-ref', remote: 'fixture-remote', commit: SEED_COMMIT, relayId: SELF_INSTANCE, checkedAt: '2026-03-02T09:00:00.000Z' };
+function seedVerification(fx, { repo = false } = {}) {
+  const service = fx.projectParts.service();
+  service.createProject(PROJECT_PERSON, { key: 'cache', name: 'Cache rollout', ...(repo ? { repo: SEED_REPO } : {}) });
+  service.addMilestone(PROJECT_PERSON, 'cache', { key: 'm1', title: 'First' });
+  service.addSlice(PROJECT_PERSON, 'cache', { milestone: 'm1', key: 'parser', title: 'Split the parser', ownerVerifies: true });
+  service.setSliceState(projectAgent(LEAD), 'cache', 'parser', { state: 'in_progress' });
+  service.setSliceState(projectAgent(LEAD), 'cache', 'parser', { state: 'implemented', ...(repo ? { commit: SEED_COMMIT } : {}) });
+  const asked = service.setSliceState(projectAgent(SESSION), 'cache', 'parser', { state: 'verified', checkNote: 'all green', ...(repo ? { commit: SEED_COMMIT } : {}) },
+    repo ? { commitCheck: SEED_CHECK } : {});
+  return { service, verificationId: asked.verificationId, projectId: service.readProject('cache').project.id };
+}
+const parserSlice = (fx) => ({ ...fx.db.prepare(`SELECT state, version, verified_json FROM project_slices WHERE key = 'parser'`).get() });
+const ownerItems = async (fx) => (await fx.call('GET', '/api/inbox')).body.relays[0].items.filter((item) => item.kind === 'owner_verify');
+
+test('an agent\'s verify of a slice the owner verifies is one Inbox item here, counted as pending; the person verifies it', async () => {
+  const fx = boot({ projects: true });
+  const pendingBefore = (await fx.call('GET', '/api/inbox')).body.pending;
+  const { verificationId, projectId } = seedVerification(fx);
+  const inbox = await fx.call('GET', '/api/inbox');
+  const items = inbox.body.relays[0].items.filter((item) => item.kind === 'owner_verify');
+  assert.equal(items.length, 1);
+  assert.equal(inbox.body.pending, pendingBefore + 1);
+  const [item] = items;
+  assert.equal(item.id, verificationId);
+  assert.equal(item.projectId, projectId);
+  assert.deepEqual([item.session.id, item.session.title], [SESSION, 'Cache layer']);
+  assert.equal(item.evidence.note, 'all green');
+  const out = await fx.call('POST', ANSWER_ROUTE, { params: { projectId, verificationId }, body: { decision: 'verify', version: item.version } });
+  assert.equal(out.status, 200, JSON.stringify(out.body));
+  const slice = parserSlice(fx);
+  assert.equal(slice.state, 'verified');
+  const verified = JSON.parse(slice.verified_json);
+  assert.equal(verified.by.kind, 'person');
+  assert.equal(verified.proposedBy.conversationId, SESSION);
+  assert.deepEqual(fx.projectEvents.told.map((entry) => [entry.conversationId, entry.detail.decision]), [[SESSION, 'verify']]);
+  assert.deepEqual(await ownerItems(fx), []);
+});
+
+test('Reject through the route needs a note and sends the slice back to in_progress', async () => {
+  const fx = boot({ projects: true });
+  const { verificationId, projectId } = seedVerification(fx);
+  const [item] = await ownerItems(fx);
+  const bare = await fx.call('POST', ANSWER_ROUTE, { params: { projectId, verificationId }, body: { decision: 'reject', version: item.version } });
+  assert.equal(bare.status, 400);
+  assert.equal(parserSlice(fx).state, 'implemented');
+  const out = await fx.call('POST', ANSWER_ROUTE, { params: { projectId, verificationId }, body: { decision: 'reject', note: 'the docs are missing', version: item.version } });
+  assert.equal(out.status, 200, JSON.stringify(out.body));
+  assert.equal(parserSlice(fx).state, 'in_progress');
+});
+
+test('the answer route is the person\'s: the asking agent\'s token, another session\'s, the cli token, a paired relay\'s key and nobody get 403, and nothing changes', async () => {
+  const fx = boot({ projects: true });
+  const { verificationId, projectId } = seedVerification(fx);
+  const before = parserSlice(fx);
+  const callers = [
+    ['the asking agent', agentPrincipal(SESSION)],
+    ['another session', agentPrincipal(LEAD)],
+    ['the cli token', CLI_AGENT_PRINCIPAL],
+    ['a paired relay', peerPrincipal(PAIRED)],
+    ['nobody', null],
+  ];
+  for (const [who, principal] of callers) {
+    for (const decision of ['verify', 'reject']) {
+      const out = await fx.call('POST', ANSWER_ROUTE, { principal, params: { projectId, verificationId }, body: { decision, note: 'fine by me', version: before.version } });
+      assert.equal(out.status, 403, `${who} ${decision}`);
+    }
+  }
+  // A paired relay on the owner token (an older relay): unverified, refused.
+  const older = await fx.call('POST', ANSWER_ROUTE, { headers: FROM_PAIRED, ownerToken: true, params: { projectId, verificationId }, body: { decision: 'verify', version: before.version } });
+  assert.equal(older.status, 403);
+  assert.deepEqual(parserSlice(fx), before);
+  assert.equal((await ownerItems(fx)).length, 1);
+  assert.deepEqual(fx.projectEvents.told, []);
+  // The policy table refuses both columns before the route runs.
+  const policy = routePolicyFor('POST', ANSWER_ROUTE);
+  assert.deepEqual([policy.agent, policy.peer, policy.listed], [ROUTE_ACCESS.deny, ROUTE_ACCESS.deny, true]);
+});
+
+test('a slice dropped or moved off implemented: the route answers already decided, nothing changes, the item is gone', async () => {
+  for (const move of ['dropped', 'in_progress']) {
+    const fx = boot({ projects: true });
+    const { service, verificationId, projectId } = seedVerification(fx);
+    const [item] = await ownerItems(fx);
+    service.setSliceState(PROJECT_PERSON, 'cache', 'parser', { state: move, note: 'changed course' });
+    const before = parserSlice(fx);
+    const out = await fx.call('POST', ANSWER_ROUTE, { params: { projectId, verificationId }, body: { decision: 'verify', version: item.version } });
+    assert.equal(out.status, 409, move);
+    assert.equal(out.body.code, 'PROJECT_ALREADY_DECIDED');
+    assert.equal(out.body.alreadyDecided, true);
+    assert.deepEqual(parserSlice(fx), before, move);
+    assert.deepEqual(await ownerItems(fx), [], move);
+  }
+});
+
+test('an answer with the version of a slice changed since is PROJECT_CONFLICT; without a version it is refused', async () => {
+  const fx = boot({ projects: true });
+  const { service, verificationId, projectId } = seedVerification(fx);
+  const [shown] = await ownerItems(fx);
+  service.editSlice(PROJECT_PERSON, 'cache', 'parser', { notes: 'one more case' });
+  const stale = await fx.call('POST', ANSWER_ROUTE, { params: { projectId, verificationId }, body: { decision: 'verify', version: shown.version } });
+  assert.equal(stale.status, 409);
+  assert.equal(stale.body.code, 'PROJECT_CONFLICT');
+  assert.equal(parserSlice(fx).state, 'implemented');
+  const none = await fx.call('POST', ANSWER_ROUTE, { params: { projectId, verificationId }, body: { decision: 'verify' } });
+  assert.equal(none.status, 400);
+  const [reloaded] = await ownerItems(fx);
+  const out = await fx.call('POST', ANSWER_ROUTE, { params: { projectId, verificationId }, body: { decision: 'verify', version: reloaded.version } });
+  assert.equal(out.status, 200, JSON.stringify(out.body));
+});
+
+test('a paired relay gets the item only when it asks for the kind, without evidence or the ids that answer it', async () => {
+  const fx = boot({ projects: true });
+  const { verificationId } = seedVerification(fx, { repo: true });
+  const here = (await ownerItems(fx))[0];
+  assert.deepEqual([here.evidence.commit, here.evidence.check.reason, here.evidence.check.ref], [SEED_COMMIT, 'ref_missing', SEED_CHECK.ref], 'the evidence is there to leave out');
+  const plain = await fx.call('GET', RELAY_ASK_REMOTE_PATHS.inbox, { headers: FROM_PAIRED });
+  assert.equal(plain.body.items.some((item) => item.kind === 'owner_verify'), false, 'an older relay would show it as answerable');
+  const asked = await fx.call('GET', RELAY_ASK_REMOTE_PATHS.inbox, { headers: FROM_PAIRED, query: { kinds: 'owner_verify' } });
+  const item = asked.body.items.find((entry) => entry.kind === 'owner_verify');
+  assert.ok(item);
+  assert.equal(item.id, verificationId);
+  assert.equal(asked.body.pending, plain.body.pending + 1);
+  // Only these keys, so a new field reaches a paired relay only on purpose.
+  assert.deepEqual(Object.keys(item).sort(), ['createdAt', 'id', 'kind', 'projectKey', 'projectName', 'question', 'requestedBy', 'session', 'sliceKey', 'sliceTitle', 'status']);
+  assert.deepEqual(Object.keys(item.requestedBy), ['relayName']);
+  const copy = JSON.stringify(item);
+  for (const text of ['all green', SEED_COMMIT, 'ref_missing', SEED_CHECK.ref, SEED_CHECK.remote, SEED_REPO.url, SESSION]) assert.equal(copy.includes(text), false, text);
+});
+
+test('a paired relay\'s verification is listed read-only here and counted; neither answer route takes its id', async () => {
+  const remoteItem = {
+    id: 'vrf_there01', kind: 'owner_verify', status: 'pending', session: { id: '', title: null, startedBy: 'agent', group: null },
+    question: 'Verify parser · Split the parser', projectKey: 'cache', projectName: 'Cache rollout', sliceKey: 'parser', sliceTitle: 'Split the parser',
+    requestedBy: { relayName: 'lab-relay' }, createdAt: NOW,
+  };
+  const fx = boot({
+    projects: true,
+    client: (_relay, method, path) => {
+      if (method === 'GET' && path === `${RELAY_ASK_REMOTE_PATHS.inbox}?kinds=owner_verify`) return { items: [remoteItem] };
+      throw new Error(`unexpected ${method} ${path}`);
+    },
+  });
+  const inbox = await fx.call('GET', '/api/inbox');
+  const lab = inbox.body.relays.find((relay) => relay.id === PAIRED.id);
+  assert.deepEqual(lab.items.map((item) => item.id), ['vrf_there01']);
+  assert.equal(inbox.body.pending, inbox.body.relays.reduce((sum, relay) => sum + relay.items.filter((item) => item.status === 'pending').length, 0));
+  assert.ok(inbox.body.pending >= 1);
+  const callsBefore = fx.calls.length;
+  const there = await fx.call('POST', '/api/inbox/relays/:relayId/asks/:id/answer', { params: { relayId: PAIRED.id, id: 'vrf_there01' }, body: { choice: 'Verify' } });
+  assert.equal(there.status, 409);
+  assert.equal(there.body.code, 'ANSWER_ON_THAT_RELAY');
+  assert.equal(fx.calls.length, callsBefore, 'nothing is sent to that relay');
+  // And here, a paired relay cannot answer this relay's verification.
+  const { verificationId } = seedVerification(fx);
+  const overPairing = await fx.call('POST', RELAY_ASK_REMOTE_PATHS.answer, { headers: FROM_PAIRED, body: { id: verificationId, choice: 'Verify', answer: 'Verify' } });
+  assert.equal(overPairing.status, 403);
+  assert.equal(overPairing.body.code, 'REMOTE_RELAY_PEER_SCOPE');
+  assert.equal(parserSlice(fx).state, 'implemented');
+});
+
+test('without projects wired the answer route says so and the Inbox lists no verification', async () => {
+  const fx = boot();
+  const out = await fx.call('POST', ANSWER_ROUTE, { params: { projectId: 'prj_x', verificationId: 'vrf_x' }, body: { decision: 'verify', version: 1 } });
+  assert.equal(out.status, 503);
+  assert.deepEqual(await ownerItems(fx), []);
 });

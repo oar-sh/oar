@@ -409,10 +409,18 @@ export function buildDequeuedRelayMessage({
   defaultModel,
   getCursorProviderSettings = () => null,
   getClaudeCloudProviderSettings = () => null,
+  projectHint = () => '',
 } = {}) {
   if (!msg) return null;
   const attachments = parseAttachments(msg.attachments).map(hydrateAttachment).filter(Boolean);
-  const attachmentPromptContext = buildAttachmentPromptContext(attachments);
+  // The project hint of a session's first prompt (project-session-hint.mjs):
+  // prompt context for the provider, like the attachment notes, never part of
+  // the stored message. Workers that build their own prompt read `projectHint`.
+  let hint = '';
+  try {
+    hint = String(projectHint(msg.conversation_id, msg.id) || '').trim();
+  } catch {}
+  const attachmentPromptContext = [buildAttachmentPromptContext(attachments), hint].filter(Boolean).join('\n\n');
   let runtimeSession = msg.runtime_session_id ? stmts.getRuntimeSessionById.get(msg.runtime_session_id) : null;
   if (!runtimeSession) {
     const now = new Date().toISOString();
@@ -482,6 +490,7 @@ export function buildDequeuedRelayMessage({
     text: msg.text,
     attachments,
     attachmentPromptContext,
+    ...(hint ? { projectHint: hint } : {}),
     conversationSessionMode: configuredConversationSessionMode,
     status: msg.status,
     timestamp: msg.timestamp,
@@ -558,6 +567,8 @@ export function registerMessagesWorkerClaimRoutes(app, deps, shared) {
     // Decides the Copilot switch once on a new database
     // (copilot-settings-service.mjs); absent, an unset switch reads as on.
     detectCopilotCli = null,
+    // A session's project hint on its first prompt (project-session-hint.mjs).
+    projectHint = () => '',
   } = deps;
   const {
     getCursorProviderSettings,
@@ -881,6 +892,7 @@ export function registerMessagesWorkerClaimRoutes(app, deps, shared) {
       defaultModel: DEFAULT_MODEL,
       getCursorProviderSettings,
       getClaudeCloudProviderSettings,
+      projectHint,
     });
     if (out.attachments.length) {
       const withPathCount = out.attachments.filter((att) => String(att?.path || '').trim()).length;

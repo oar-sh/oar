@@ -33,7 +33,8 @@ const CEILINGS = new Map([
   // -2: the registry reads conversation rows itself (liveness, titles).
   ['server/server-runtime.mjs', 9289],
   ['server/public/app/bootstrap.js', 6490],
-  ['server/public/app/conversation-view.js', 5272],
+  // -10: the rail's resize observer moved to transcript-rail.mjs.
+  ['server/public/app/conversation-view.js', 5262],
   // -9: the BYOK session options and the switch's rebuild decision moved to
   // copilot-byok-provider.mjs (resolveByokSession, byokRebuildReason).
   // -2: the SDK generation went (1.0.113 or later only); the session options
@@ -44,7 +45,16 @@ const CEILINGS = new Map([
   // (after relay_info's summary had taken it to 4697).
   // -155: the session groups (lookup, refusals, the groups right) moved
   // to remote-relay-group-gate.mjs.
-  ['server/services/remote-relay-dispatcher.mjs', 4196],
+  // -413: the reply, progress, cursor, clip and error-shape helpers moved to
+  // remote-relay-replies.mjs.
+  // +15: a session's project in create_session, update_session, list and
+  // read, and the creator's lineage on a new session's origin; the logic is
+  // in session-project-ref.mjs, what is here are its calls.
+  // +17: the project actions' option and branch, counted in flight; the
+  // actions are in project-tool.mjs.
+  // +6: project_relay on create_session and update_session settled with the
+  // paired relay first; the logic is in project-remote.mjs.
+  ['server/services/remote-relay-dispatcher.mjs', 3821],
   // -9: the quiet-turn watchdog went to claude-quiet-turn.mjs with what it grew
   // by (ending a silent turn, the bound on an interrupt the CLI ignores);
   // what is left here is its wiring.

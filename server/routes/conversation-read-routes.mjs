@@ -11,6 +11,7 @@ import {
 } from '../services/conversation-history-page.mjs';
 import { MESSAGE_PIN_LIMIT } from '../services/message-pin-list.mjs';
 import { readMayCreateSessions, readPlanOnly } from '../services/conversation-preferences-service.mjs';
+import { projectRefAnswer } from '../services/session-project-ref.mjs';
 import { parseAutoCompactWindow } from '../../shared/auto-compact-window.mjs';
 import { CLAUDE_ATTRIBUTION_MODES, DEFAULT_CLAUDE_ATTRIBUTION_MODE, claudeAttributionModelLabel, claudeAttributionTrailer, normalizeClaudeAttributionMode, resolveClaudeAttributionMode } from '../../shared/claude-attribution.mjs';
 import { parseThinkingDisplay, parseThinkingEnabled } from '../../shared/claude-thinking.mjs';
@@ -448,6 +449,8 @@ export function registerConversationReadRoutes(app, deps, shared) {
         // The owner let this agent-started session's agents start sessions.
         mayCreateSessions: readMayCreateSessions(r),
         planOnly: readPlanOnly(r),
+        // The project slice it works on (null for none).
+        projectRef: projectRefAnswer(r.project_ref_json),
         // Set on Claude Cloud conversations: repository, branch, session link.
         cloud: buildConversationCloudPayload({
           cloudSourceJson: r.cloud_source_json,
@@ -925,6 +928,7 @@ export function registerConversationReadRoutes(app, deps, shared) {
       origin: parseRemoteRelayOriginJson(conv.origin_json),
       mayCreateSessions: readMayCreateSessions(conv),
       planOnly: readPlanOnly(conv),
+      projectRef: projectRefAnswer(conv.project_ref_json),
       cloud: conversationCloudPayload(conv, runtimeSession),
       group: conversationGroupPayload(conversationId),
       groupPosition: conversationGroupPositionOf(conv),
@@ -1196,6 +1200,7 @@ export function registerConversationReadRoutes(app, deps, shared) {
       origin: parseRemoteRelayOriginJson(conv.origin_json),
       mayCreateSessions: readMayCreateSessions(conv),
       planOnly: readPlanOnly(conv),
+      projectRef: projectRefAnswer(conv.project_ref_json),
       // Set on Claude Cloud conversations: repository, branch, session link.
       cloud: conversationCloudPayload(conv, runtimeSession),
       // The session group it is in, with the other members; null when none.

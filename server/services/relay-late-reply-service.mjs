@@ -1,14 +1,15 @@
 'use strict';
 
 /**
- * Late replies: the timing. A prompt a conversation sent with send or
- * create_session stays open in the event service's ledger
+ * Late replies: the timing and the delivery. A prompt a conversation sent
+ * with send or create_session stays open in the event service's ledger
  * (relay_event_own_prompts, migrations/0042-late-replies.mjs) until a wait
  * hands the agent its final outcome. Nobody waits for an open prompt: this
  * sweeper looks for its reply with the reads a wait uses
  * (remote-relay-dispatcher.mjs readOwnReplies) and hands what it finds to
  * the event service, which delivers it into the sender's conversation as a
- * late reply (relay-event-service.mjs).
+ * late reply through createLateReplyDelivery below, built over the event
+ * service's tables (relay-event-service.mjs).
  *
  * A pass runs every lateReplyPassMs, and at once after a nudge (the end of a
  * turn of a session that open prompts went to). It takes at most
@@ -27,7 +28,14 @@
  * from SQLite.
  */
 
-import { RELAY_EVENT_LATE_REPLY_CADENCE, RELAY_EVENT_LIMITS } from '../../shared/relay-events.mjs';
+import {
+  RELAY_EVENT_LATE_REPLY_CADENCE,
+  RELAY_EVENT_LATE_REPLY_TYPE,
+  RELAY_EVENT_LIMITS,
+  RELAY_EVENT_REPLY_UNDELIVERED_TYPE,
+  RELAY_EVENT_VERSION,
+  isLateReplyAck,
+} from '../../shared/relay-events.mjs';
 
 // What a wait hands over as the end of a prompt: delivered.
 const FINAL_STATUSES = new Set(['done', 'failed', 'stopped', 'cancelled']);
@@ -333,4 +341,138 @@ export function createLateReplyService({
     },
     seenCount: () => seenByRow.size,
   };
+}
+
+/**
+ * The delivery: what the sweeper (or a wait's end) hands over goes into the
+ * sender's conversation. The event service builds it over its own tables
+ * and keeps the names: `db`, its statements (`sql`, `lateSql`, the latter
+ * null without migration 0042), `conversation(id)`, `isLive(row)`,
+ * `buildEvent`, `scheduleFlush`, `log`, `isoNow`, `relayName`, its self
+ * relay id and the `subscription_id` prefixes of a late reply and of a
+ * reply that reached nobody.
+ */
+export function createLateReplyDelivery({
+  db,
+  sql,
+  lateSql,
+  conversation,
+  isLive,
+  buildEvent,
+  scheduleFlush,
+  log,
+  isoNow,
+  relayName,
+  selfRelayId: RELAY_EVENT_SELF_RELAY_ID,
+  replyPrefix: REPLY_DELIVERY_PREFIX,
+  undeliveredPrefix: UNDELIVERED_PREFIX,
+}) {
+  /** The conversation `id` continues in (its compactions followed, at most 20) when that one is live, else null. */
+  function liveSuccessor(id) {
+    let current = toText(id);
+    try {
+      for (let step = 0; step < 20; step += 1) {
+        const next = toText(lateSql.getCompactedInto.get(current)?.compacted_into);
+        if (!next || next === current) break;
+        current = next;
+      }
+    } catch {}
+    return isLive(conversation(current)) ? current : null;
+  }
+
+  /**
+   * The final outcome of an open prompt (a wait's, or `{ status: 'gone' }`
+   * for a target that is gone) goes into the sender's conversation as a late
+   * reply: at once, or riding along with the next event message for an ack,
+   * a cancelled turn or a gone target. Exactly once: the ledger row closes
+   * in the same transaction, and only an open one does. A sender that is
+   * gone makes it undeliverable. Returns the row's new state, or null when
+   * the row was not open.
+   */
+  function recordLateReply({ watcher, relayId = RELAY_EVENT_SELF_RELAY_ID, sessionId, messageId, outcome = {}, sentAt = null } = {}) {
+    if (!lateSql) return null;
+    const id = toText(messageId);
+    const prompt = { watcher: toText(watcher), relayId: toText(relayId) || RELAY_EVENT_SELF_RELAY_ID, sessionId: toText(sessionId), messageId: id, sentAt };
+    const to = liveSuccessor(prompt.watcher);
+    if (!to) return closeLateReply(prompt, 'undeliverable', 'the sender is gone');
+    const status = toText(outcome.status) || 'done';
+    const reply = String(outcome.reply?.text ?? '');
+    // A failure note or a stop is never an ack: it always wakes the sender.
+    const ack = status === 'done' && isLateReplyAck(reply);
+    const rides = ack || status === 'cancelled' || status === 'gone';
+    const remote = prompt.relayId !== RELAY_EVENT_SELF_RELAY_ID;
+    const at = isoNow();
+    const images = Array.isArray(outcome.reply?.images) ? outcome.reply.images.slice(0, 8) : [];
+    const event = {
+      v: RELAY_EVENT_VERSION,
+      relay: { id: prompt.relayId, name: (remote ? toText(outcome.relayName) : toText(relayName())) || null },
+      session: { id: prompt.sessionId, title: toText(outcome.sessionTitle) || (remote ? null : toText(conversation(prompt.sessionId)?.title) || null) },
+      type: RELAY_EVENT_LATE_REPLY_TYPE,
+      at,
+      detail: {
+        messageId: id,
+        status,
+        reply: reply.trim() ? reply : null,
+        ...(toText(outcome.note) ? { note: String(outcome.note).slice(0, 1000) } : {}),
+        ...(images.length ? { images } : {}),
+        sentAt: toText(sentAt) || null,
+        ...(ack ? { ack: true } : {}),
+        ...(rides ? { rides: true } : {}),
+      },
+      subscriptionIds: [],
+    };
+    const state = status === 'gone' ? 'target_gone' : (ack ? 'ack' : 'delivered');
+    let closed = false;
+    db.transaction(() => {
+      closed = lateSql.close.run(state, at, id).changes > 0;
+      if (closed) sql.insertEvent.run(`${REPLY_DELIVERY_PREFIX}${id}`, to, prompt.relayId, prompt.sessionId, event.type, rides ? 0 : 1, JSON.stringify(event), at);
+    })();
+    if (!closed) return null;
+    log(`conv=${shortId(to)} late reply of ${shortId(prompt.sessionId)} to prompt ${shortId(id)}: ${status}${rides ? ', riding along' : ''}`);
+    scheduleFlush(to, { urgent: !rides });
+    return state;
+  }
+
+  /**
+   * An open prompt that gets no late reply: `gave_up` (no final outcome in
+   * time, or the pairing is gone) or `undeliverable` (the sender is gone; a
+   * target on this relay is told once, a paired one only in the log).
+   * Returns the state, or null when the row was not open.
+   */
+  function closeLateReply(prompt, state, reason = '') {
+    if (!lateSql) return null;
+    const at = isoNow();
+    const target = toText(prompt.sessionId);
+    const tell = state === 'undeliverable' && prompt.relayId === RELAY_EVENT_SELF_RELAY_ID && isLive(conversation(target));
+    let closed = false;
+    db.transaction(() => {
+      closed = lateSql.close.run(state, at, prompt.messageId).changes > 0;
+      if (!closed || !tell) return;
+      const sender = conversation(prompt.watcher);
+      const event = buildEvent(RELAY_EVENT_REPLY_UNDELIVERED_TYPE, target, {
+        messageId: prompt.messageId,
+        watcherId: prompt.watcher,
+        watcherTitle: toText(sender?.title) || null,
+        sentAt: toText(prompt.sentAt) || null,
+        reason: !sender || toText(sender.status) === 'deleted' ? 'deleted' : 'archived',
+      });
+      sql.insertEvent.run(`${UNDELIVERED_PREFIX}${prompt.messageId}`, target, RELAY_EVENT_SELF_RELAY_ID, target, event.type, 0, JSON.stringify({ ...event, subscriptionIds: [] }), at);
+    })();
+    if (!closed) return null;
+    log(`prompt ${shortId(prompt.messageId)} of conv=${shortId(prompt.watcher)} to ${shortId(target)}${prompt.relayId === RELAY_EVENT_SELF_RELAY_ID ? '' : ` on ${shortId(prompt.relayId)}`}: ${state}${reason ? ` (${reason})` : ''}${tell ? '; the target is told' : ''}`);
+    if (tell) scheduleFlush(target);
+    return state;
+  }
+
+  function promptOf(row) {
+    return {
+      watcher: toText(row?.watcher_conversation_id),
+      relayId: toText(row?.relay_id) || RELAY_EVENT_SELF_RELAY_ID,
+      sessionId: toText(row?.session_id),
+      messageId: toText(row?.message_id),
+      sentAt: row?.created_at || null,
+    };
+  }
+
+  return { liveSuccessor, recordLateReply, closeLateReply, promptOf };
 }

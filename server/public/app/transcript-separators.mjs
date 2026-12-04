@@ -11,6 +11,10 @@
 // seen-message ids, the "first row" anchors) walks `.msg`, and a separator
 // that answered those selectors would be mistaken for a message.
 import { parseTimestampMs } from './store.js';
+import { syncSeparatorRail } from './transcript-rail.mjs';
+
+// The rail beside the scrollbar lives in transcript-rail.mjs.
+export { RAIL_ID, syncSeparatorRail } from './transcript-rail.mjs';
 
 export const SEPARATOR_CLASS = 'transcript-separator';
 
@@ -258,62 +262,4 @@ export function syncTranscriptSeparators(container, nowMs = Date.now()) {
   }
   syncSeparatorRail(container);
   return changed;
-}
-
-export const RAIL_ID = 'transcript-separator-rail';
-
-function ensureRail(container) {
-  const parent = container.parentNode;
-  const doc = container.ownerDocument;
-  if (!parent || typeof parent.appendChild !== 'function' || typeof doc?.createElement !== 'function') return null;
-  const existing = typeof parent.querySelector === 'function' ? parent.querySelector(`#${RAIL_ID}`) : null;
-  if (existing) return existing;
-  const rail = doc.createElement('div');
-  rail.id = RAIL_ID;
-  // Decoration only: the separators themselves carry the accessible labels.
-  rail.setAttribute('aria-hidden', 'true');
-  parent.appendChild(rail);
-  return rail;
-}
-
-/**
- * One dot per separator, floated beside the scrollbar at the separator's
- * proportional position in the scroll content.
- *
- * The rail is a sibling of the scroll container, not a child: children of a
- * scroller scroll away with the content. Positions are read from the
- * separator rows this module already inserted, so there is no second source
- * of truth — and offsets only mean anything once the container is laid out,
- * which is why every read is guarded (the unit-test node model reports none).
- */
-export function syncSeparatorRail(container) {
-  if (!container || typeof container.querySelectorAll !== 'function') return 0;
-  const rail = ensureRail(container);
-  if (!rail || typeof rail.replaceChildren !== 'function') return 0;
-  const scrollHeight = Number(container.scrollHeight) || 0;
-  const rows = Array.from(container.querySelectorAll(`.${SEPARATOR_CLASS}`))
-    .filter((node) => node.parentNode === container);
-  // A conversation with no boundaries gets no rail rather than an empty stripe.
-  if (!rows.length || scrollHeight <= 0) {
-    rail.replaceChildren();
-    rail.hidden = true;
-    return 0;
-  }
-  const doc = container.ownerDocument;
-  rail.hidden = false;
-  // The rail spans the scroll viewport, which is only part of the positioned
-  // parent (the header and composer sit outside it).
-  rail.style.top = `${Number(container.offsetTop) || 0}px`;
-  rail.style.height = `${Number(container.clientHeight) || 0}px`;
-  const fragment = doc.createDocumentFragment();
-  for (const row of rows) {
-    const dot = doc.createElement('div');
-    const isCompact = row.dataset?.separatorKind === 'compact';
-    dot.className = `transcript-rail-dot${isCompact ? ' is-compact' : ''}`;
-    dot.style.top = `${((Number(row.offsetTop) || 0) / scrollHeight) * 100}%`;
-    dot.title = row.dataset?.separatorLabel || '';
-    fragment.appendChild(dot);
-  }
-  rail.replaceChildren(fragment);
-  return rows.length;
 }

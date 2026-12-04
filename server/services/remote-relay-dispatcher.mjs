@@ -8,7 +8,6 @@ import {
   catalogEffortsFor,
   clipLine,
   createRemoteRelayInfo,
-  effortLevels,
   isPlainObject,
   listProviders,
   matchOfferedModel,
@@ -17,9 +16,41 @@ import {
   offeredModelList,
   toText,
 } from './remote-relay-info.mjs';
+import {
+  DispatchFailure,
+  activityTexts,
+  assistantText,
+  clipMiddle,
+  compactQuery,
+  decodeCursor,
+  encodeCursor,
+  failure,
+  firstLine,
+  imageCapRefusalText,
+  imageInputRefusalText,
+  invalidInput,
+  isBusyState,
+  isEffortRejection,
+  isMissingRemoteRoute,
+  isOwnDuplicateMessage,
+  isRemoteRelayError,
+  isTransientRemoteError,
+  mapPendingQuestion,
+  normalizeProvider,
+  openAIImageSpendEntry,
+  progressSnapshot,
+  relayTarget,
+  remoteFollowUpState,
+  replyImagesOf,
+  replyOf,
+  settleRemoteReply,
+  shortId,
+  supportedEffortsOf,
+  supportedEffortsText,
+  workerField,
+} from './remote-relay-replies.mjs';
 import { randomUUID as nodeRandomUUID } from 'crypto';
 
-import { isFailureNoteText } from '../../shared/failure-note-text.mjs';
 import {
   REMOTE_RELAY_APPROVAL_MODES,
   REMOTE_RELAY_ASK_ACTIONS,
@@ -32,7 +63,6 @@ import {
   REMOTE_RELAY_PROVIDERS,
   REMOTE_RELAY_SEND_PROVIDERS,
   REMOTE_RELAY_SESSION_SETTINGS,
-  isRemoteRelayApprovalQuestion,
   isRemoteRelayPromptAction,
   isRemoteRelayWriteAction,
   normalizeRemoteRelayAgentPromptsBeforeAsking,
@@ -51,7 +81,6 @@ import {
   IMAGE_INPUT_REFUSED_CODE,
   OPENAI_IMAGE_MODEL_NEEDS_OPENAI_CODE,
   OPENAI_IMAGE_NO_MODEL_CODE,
-  formatOpenAIImageSummary,
   isOpenAIImageModelId,
   openAIImageModelNeedsOpenAIText,
   openAIImageNoModelText,
@@ -62,11 +91,10 @@ import {
   OPENAI_IMAGE_USAGE_PATH,
   formatOpenAIImageUsd,
 } from '../../shared/openai-image-spend.mjs';
-import { schemaFields } from '../../shared/question-schema.mjs';
 import { principalOf } from './relay-principal.mjs';
+import { SETTLED_PROJECT_REF_FIELD, createSessionProjectRefs, creatorLineageField, projectBootstrapFields, projectCreateOutcome, projectRefField, projectSettingField, requestedProjectRef } from './session-project-ref.mjs';
 import { AUTH_ANSWER_PERSON_REQUIRED_MESSAGE, AUTH_ERROR_CODES } from '../../shared/relay-route-policy.mjs';
 import { PLAN_ONLY_ERROR_CODE, planOnlyRefusesMode } from '../../shared/plan-only.mjs';
-import { ANSWERED_ELSEWHERE_KIND } from '../../shared/steer-settle-markers.mjs';
 import { RELAY_EVENT_DEFAULT_TYPES, RELAY_EVENT_RELAY_LEVEL_TYPES } from '../../shared/relay-events.mjs';
 import { RELAY_EVENT_SELF_RELAY_ID } from './relay-event-service.mjs';
 import { checkRequestedProviderModel, isAutoModelId, providerModelLabel, unknownProviderModelText } from './provider-model-selection.mjs';
@@ -78,8 +106,9 @@ import {
   isMissingRelayEventRoute,
   relayWithoutCrossRelayEventsText,
 } from './relay-event-link-service.mjs';
-import { RELAY_ASK_KIND, isPersonOnlyQuestion, relayQuestionKind } from '../../shared/relay-asks.mjs';
+import { RELAY_ASK_KIND } from '../../shared/relay-asks.mjs';
 import { RELAY_ASK_REMOTE_PATHS, isMissingRelayAskRoute, relayWithoutAsksText } from './relay-ask-link-service.mjs';
+import { createProjectTool } from './project-tool.mjs';
 
 // The one place a `relay_tool` tool call is decided and carried out (plan
 // §5.6). Every provider adapter ends up at POST /api/remote-relays/tool, whose
@@ -136,7 +165,6 @@ const AFTER_SCAN_PAGES = 10;
 // scans at most this many pages to fill one page of results.
 const LIST_PAGE_MAX = 100;
 const LIST_SCAN_PAGES = 5;
-const PROGRESS_TEXT_MAX = 600;
 // How long a session that worked in the background must stay quiet (no task,
 // no turn in flight or queued) before its last follow-up counts as the end.
 const FOLLOW_UP_SETTLE_MS = 10_000;
@@ -144,12 +172,6 @@ const FOLLOW_UP_SETTLE_MS = 10_000;
 const READ_AGAIN = Symbol('read again');
 // What a wait hands the agent as the end of its prompt: no late reply after it.
 const FINAL_WAIT_STATUSES = new Set(['done', 'failed', 'stopped', 'cancelled']);
-const PROGRESS_ACTIVITY_COUNT = 5;
-const ACTIVITY_LINE_MAX = 300;
-const ACTIVITY_LINES_PER_MESSAGE = 20;
-const REPLY_TEXT_MAX = REMOTE_RELAY_LIMITS.perMessageChars * 2;
-// The images one message lists (an image turn makes at most four).
-const REPLY_IMAGES_MAX = 8;
 // A message that would only fit as a stub is dropped instead (read_session).
 const MIN_TRIMMED_MESSAGE_CHARS = 200;
 const TITLE_MAX = 80;
@@ -175,24 +197,8 @@ const WORKING_WORKER_STATUSES = new Set(['starting', 'processing']);
 // A worker process that is up; the one a session's `worker` field names when
 // the registry holds more than one entry for its conversation.
 const LIVE_WORKER_STATUSES = new Set(['starting', 'ready', 'processing']);
-// Terminal turn failures are stored as ordinary assistant rows; these are the
-// texts the relay writes for them (buildTerminalFailureTextForChat and the two
-// recovery-limit paths in messages-routes / server-runtime). Each is the whole
-// reply and opens with its marker, or (the stable-code form) with a short
-// message followed by "Error code: relay.<code>." in the same paragraph. So a
-// marker counts only there: a normal reply that quotes a relay error further
-// down is a reply, not a failure.
-const FAILURE_TEXT_PATTERNS = Object.freeze([
-  /^relay recovery limit reached after \d+ attempts/i,
-  /^relay timeout after \d+ attempts/i,
-]);
 // How many of a provider's model ids an unknown-model refusal carries.
 const UNKNOWN_MODEL_LIST_MAX = 50;
-// POST /api/conversation/bootstrap refuses an effort its model does not take
-// with this code (400); POST /api/message sends the same 400 without a code,
-// but with the list below.
-const EFFORT_UNSUPPORTED_CODE = 'REASONING_EFFORT_UNSUPPORTED';
-const EFFORT_SUPPORTED_FIELD = 'supportedReasoningEfforts';
 const EFFORT_SOURCES = Object.freeze({
   requested: 'requested',
   caller: 'same as this session',
@@ -201,186 +207,8 @@ const EFFORT_SOURCES = Object.freeze({
 
 const SESSION_STATES = new Set(['running_turn', 'background_only', 'idle']);
 
-function isBusyState(state) {
-  return state === 'running_turn' || state === 'background_only';
-}
-
-function shortId(value) {
-  return toText(value).slice(0, 8) || '-';
-}
-
-/** A session item's `worker` field, left out when the relay has no worker registered for it. */
-function workerField(worker) {
-  return worker ? { worker: { ...worker } } : {};
-}
-
-/** Keeps the head and the tail of a long text: the context and the conclusion. */
-function clipMiddle(value, max) {
-  const text = String(value ?? '');
-  if (text.length <= max) return { text, truncated: false };
-  const marker = ` … [${text.length - max} characters trimmed] … `;
-  const room = Math.max(0, max - marker.length);
-  const head = Math.ceil(room * 0.6);
-  return { text: `${text.slice(0, head)}${marker}${text.slice(text.length - (room - head))}`, truncated: true };
-}
-
-/** The newest part of a text that is still growing (a live stream). */
-function clipTail(value, max) {
-  const text = String(value ?? '');
-  return text.length <= max ? text : `…${text.slice(text.length - (max - 1))}`;
-}
-
-function firstLine(value, max) {
-  const line = String(value ?? '').split(/\r?\n/).map((part) => part.trim()).find(Boolean) || '';
-  return line.length > max ? `${line.slice(0, max - 1)}…` : line;
-}
-
-function encodeCursor(cursor) {
-  return Buffer.from(JSON.stringify(cursor), 'utf8').toString('base64url');
-}
-
-/** The cursor object the agent passed back, or null when it is not one of ours. */
-function decodeCursor(value, keys) {
-  try {
-    const parsed = JSON.parse(Buffer.from(toText(value), 'base64url').toString('utf8'));
-    if (!isPlainObject(parsed)) return null;
-    const cursor = {};
-    for (const key of keys) {
-      const text = toText(parsed[key]);
-      if (text) cursor[key] = text.slice(0, 200);
-    }
-    return Object.keys(cursor).length ? cursor : null;
-  } catch {
-    return null;
-  }
-}
-
-function compactQuery(query = {}) {
-  const out = {};
-  for (const [key, value] of Object.entries(query)) {
-    if (value === undefined || value === null || value === '') continue;
-    out[key] = value;
-  }
-  return out;
-}
-
-function looksLikeFailureText(text) {
-  const value = toText(text);
-  return isFailureNoteText(value) || FAILURE_TEXT_PATTERNS.some((pattern) => pattern.test(value));
-}
-
-function normalizeProvider(value) {
-  const provider = toText(value).toLowerCase();
-  return REMOTE_RELAY_PROVIDERS.includes(provider) ? provider : '';
-}
-
-/** True when the remote answered 400 because its model does not take the effort we sent. */
-function isEffortRejection(error) {
-  const body = isPlainObject(error?.remoteBody) ? error.remoteBody : null;
-  if (!body || Number(error?.status) !== 400) return false;
-  return toText(body.code) === EFFORT_UNSUPPORTED_CODE || Array.isArray(body[EFFORT_SUPPORTED_FIELD]);
-}
-
-function supportedEffortsOf(error) {
-  return effortLevels(error?.remoteBody?.[EFFORT_SUPPORTED_FIELD]);
-}
-
-function supportedEffortsText(levels) {
-  return levels.length ? ` (it takes: ${levels.join(', ')})` : '';
-}
-
-function isRemoteRelayError(error) {
-  return error?.name === 'RemoteRelayError' || /^REMOTE_/.test(toText(error?.code));
-}
-
-/** A failure that says nothing about whether the request got through: no connection, a timeout, a 5xx. */
-function isTransientRemoteError(error) {
-  if (!isRemoteRelayError(error)) return false;
-  return toText(error.code) === REMOTE_RELAY_ERROR_CODES.offline || Number(error.status) >= 500;
-}
-
-// POST /api/message answers a replayed messageId with this (409).
-const DUPLICATE_MESSAGE_ID_CODE = 'DUPLICATE_MESSAGE_ID';
-
 // The actions that carry images or image options to the target.
 const IMAGE_INPUT_ACTIONS = new Set(['send', 'create_session', 'update_session']);
-
-function imageInputRefusalText(error) {
-  const body = isPlainObject(error?.remoteBody) ? error.remoteBody : null;
-  if (toText(body?.code) !== IMAGE_INPUT_REFUSED_CODE) return null;
-  return toText(body.error).replace(/[.\s]+$/, '') || 'refused';
-}
-
-/** The target's words when its OpenAI image cap refused a send (409), or null for any other error. */
-function imageCapRefusalText(error) {
-  const body = isPlainObject(error?.remoteBody) ? error.remoteBody : null;
-  if (toText(body?.code) !== OPENAI_IMAGE_DAILY_CAP_REACHED_CODE) return null;
-  return toText(body.error) || 'the daily cap of OpenAI image spend is reached';
-}
-
-/** A route the target does not have: an OAR from before it. */
-function isMissingRemoteRoute(error) {
-  return Number(error?.status) === 404 || toText(error?.code) === REMOTE_RELAY_ERROR_CODES.notFound;
-}
-
-/**
- * The spend state of a target's OpenAI images as the agent reads it (the
- * `usage` action's entry), or null for a state that says nothing.
- */
-function openAIImageSpendEntry(state) {
-  if (!isPlainObject(state)) return null;
-  const number = (value) => {
-    const parsed = Number(value);
-    return value !== null && value !== undefined && value !== '' && Number.isFinite(parsed) ? parsed : null;
-  };
-  const used = Math.round(((number(state.spentUsd) ?? 0) + (number(state.reservedUsd) ?? 0)) * 100) / 100;
-  const cap = number(state.capUsd);
-  const capUsd = cap !== null && cap > 0 ? cap : null;
-  const remaining = capUsd === null ? null : Math.max(0, Math.round((capUsd - used) * 100) / 100);
-  const allowedToday = state.allowedToday === true;
-  const reached = capUsd !== null && state.reached === true;
-  const text = capUsd === null
-    ? `today ${formatOpenAIImageUsd(used)}, no daily cap`
-    : `today ${formatOpenAIImageUsd(used)} of the daily cap of ${formatOpenAIImageUsd(capUsd)} (${Math.round((used / capUsd) * 100)} %), ${formatOpenAIImageUsd(remaining)} left`
-      + (reached ? (allowedToday ? '; past the cap, allowed for today by the owner' : '; new image turns are refused until tomorrow (relay time) or until the owner allows more for today') : '');
-  return {
-    label: 'OpenAI images',
-    day: toText(state.day) || null,
-    usedUsd: used,
-    capUsd,
-    remainingUsd: remaining,
-    ...(number(state.monthUsd) !== null ? { monthUsd: number(state.monthUsd) } : {}),
-    warning: state.warning === true,
-    reached,
-    allowedToday,
-    text,
-  };
-}
-
-function isOwnDuplicateMessage(error, messageId) {
-  const body = isPlainObject(error?.remoteBody) ? error.remoteBody : null;
-  if (Number(error?.status) !== 409 || toText(body?.code) !== DUPLICATE_MESSAGE_ID_CODE) return false;
-  return !toText(body.messageId) || toText(body.messageId) === messageId;
-}
-
-/** A refusal decided on this relay, with the status and code the agent sees. */
-class DispatchFailure extends Error {
-  constructor(status, code, message, extra = {}) {
-    super(message);
-    this.name = 'DispatchFailure';
-    this.status = status;
-    this.code = code;
-    this.extra = extra;
-  }
-}
-
-function failure(status, code, error, extra = {}) {
-  return { status, body: { ok: false, code, error, ...extra } };
-}
-
-function invalidInput(error) {
-  return new DispatchFailure(400, REMOTE_RELAY_ERROR_CODES.invalidInput, error);
-}
 
 const PERMISSION_DESCRIPTIONS = Object.freeze({
   read: 'only read',
@@ -388,246 +216,7 @@ const PERMISSION_DESCRIPTIONS = Object.freeze({
   full: 'do everything',
 });
 
-function relayTarget(relay) {
-  return { id: relay.id, name: relay.name, url: relay.url, ...(relay.local ? { local: true } : {}) };
-}
-
-/**
- * The question card's view of a relay question: what the agent needs to answer
- * it. Null for the remote's own remote-relay approval cards, which only its
- * user may answer (the remote hides them from us as well), and for a Claude
- * session's Safety check card, which only the user may answer.
- */
-function mapPendingQuestion(question) {
-  if (!isPlainObject(question) || !toText(question.id)) return null;
-  if (isRemoteRelayApprovalQuestion(question)) return null;
-  if (isPersonOnlyQuestion(question.context)) return null;
-  const kind = relayQuestionKind(question);
-  if (kind === RELAY_ASK_KIND) {
-    // A question that does not block: the user's to answer, the session works on.
-    return {
-      id: toText(question.id),
-      kind,
-      question: toText(question.question || question.prompt),
-      options: (Array.isArray(question.options) ? question.options : []).map((option) => toText(option)).filter(Boolean),
-      ...(toText(question.recommendation) ? { recommendation: toText(question.recommendation) } : {}),
-      ...(question.urgency === 'now' ? { urgency: 'now' } : {}),
-      ...(isPlainObject(question.askedBy) ? { askedBy: question.askedBy } : {}),
-      createdAt: question.createdAt || null,
-      note: 'Asked with ask: it does not block the session, and only the user answers it.',
-    };
-  }
-  const context = isPlainObject(question.context) ? question.context : {};
-  const fields = schemaFields(question.requestSchema);
-  return {
-    id: toText(question.id),
-    kind,
-    question: toText(question.prompt),
-    header: toText(context.header) || null,
-    options: Array.isArray(question.choices) ? question.choices.map((choice) => toText(choice)).filter(Boolean) : [],
-    multiSelect: context.multiSelect === true,
-    allowFreeform: question.allowFreeform !== false,
-    ...(fields.length ? {
-      fields: fields.map((field) => ({
-        name: field.name,
-        title: field.title,
-        type: field.type,
-        required: field.required,
-        ...(field.choices.length ? { options: field.choices.map((choice) => String(choice.value)) } : {}),
-      })),
-    } : {}),
-    message_id: toText(question.messageId) || null,
-    expiresAt: question.expiresAt || null,
-  };
-}
-
-function activityTexts(activities, { max = ACTIVITY_LINES_PER_MESSAGE, fromEnd = false } = {}) {
-  const lines = (Array.isArray(activities) ? activities : [])
-    .map((entry) => (typeof entry === 'string' ? entry : entry?.text))
-    .map((line) => clipLine(line, ACTIVITY_LINE_MAX))
-    .filter(Boolean);
-  return fromEnd ? lines.slice(-max) : lines.slice(0, max);
-}
-
-/**
- * What a turn in flight is doing: its last main-thread stream text and its
- * last activity lines. `messageId` names the message the caller waits for, so
- * the snapshot can say whether that message's own turn is running.
- */
-function progressSnapshot(inFlight, messageId = '') {
-  if (!isPlainObject(inFlight)) return null;
-  const events = Array.isArray(inFlight.streamEvents) ? inFlight.streamEvents : [];
-  const mainThread = events.filter((event) => !event?.subagentRunId);
-  const lastEvent = (mainThread.length ? mainThread : events).at(-1);
-  const turnMessageId = toText(inFlight.messageId) || null;
-  const own = !messageId || turnMessageId === messageId;
-  return {
-    status: own ? 'running' : 'waiting_behind_turn',
-    turnMessageId,
-    startedAt: inFlight.processingAt || inFlight.timestamp || null,
-    text: clipTail(toText(lastEvent?.text), PROGRESS_TEXT_MAX),
-    activities: activityTexts(inFlight.activities, { max: PROGRESS_ACTIVITY_COUNT, fromEnd: true }),
-  };
-}
-
-const FINISHED_TASK_STATUSES = new Set(['completed', 'complete', 'done', 'failed', 'stopped', 'killed', 'cancelled', 'canceled']);
-
-/**
- * Whether the remote agent keeps working after it answered `replyMessageId`:
- * a Claude agent often starts a background task, ends its turn with an
- * interim reply ("started it in the background"), and answers for real in a
- * follow-up turn (kind `continuation`) once the task reports back. `rows` are
- * the rows after the sent message, oldest first; `page` is the conversation
- * read they came with. A later user message ends the follow-up: from there
- * the session is working for someone else.
- */
-export function remoteFollowUpState(rows, replyMessageId, page, { sawBackgroundWork = false, sentMessageId = '' } = {}) {
-  const list = Array.isArray(rows) ? rows : [];
-  const start = list.findIndex((row) => toText(row?.id) === replyMessageId);
-  const afterReply = start === -1 ? [] : list.slice(start + 1);
-  const nextUser = afterReply.findIndex((row) => row?.role === 'user');
-  const window = nextUser === -1 ? afterReply : afterReply.slice(0, nextUser);
-  const followUps = window.filter((row) => row?.role === 'assistant' && toText(row?.kind).toLowerCase() === 'continuation');
-  const tasks = (Array.isArray(page?.backgroundTasks) ? page.backgroundTasks : [])
-    .filter((task) => !FINISHED_TASK_STATUSES.has(toText(task?.status).toLowerCase()));
-  const handedOver = nextUser !== -1;
-  // A queued follow-up turn shows only as activeTurn (between a task's end and
-  // the follow-up turn starting); on its own, activeTurn is too weak a sign, so
-  // it counts once background work or a follow-up was seen for this message.
-  // A turn in flight that belongs to no user message (not the sent one, and no
-  // later one exists) is a turn the agent opened itself: a follow-up that is
-  // running right now, whether or not a background task was ever published
-  // (subagents the agent waits for are not).
-  const turnInFlight = isPlainObject(page?.inFlight) ? toText(page.inFlight.messageId) : '';
-  const ownTurnInFlight = !!turnInFlight && !handedOver && !!sentMessageId && turnInFlight !== sentMessageId;
-  const backgroundSeen = sawBackgroundWork || tasks.length > 0 || followUps.length > 0 || ownTurnInFlight;
-  const working = !handedOver && (
-    tasks.length > 0
-    || (isPlainObject(page?.inFlight) && backgroundSeen)
-    || (page?.activeTurn === true && backgroundSeen)
-  );
-  return {
-    backgroundSeen,
-    working,
-    latest: followUps.at(-1) || null,
-    followUpCount: followUps.length,
-    tasks: tasks.slice(0, 5).map((task) => clipLine(task?.description || task?.summary || task?.title || task?.taskId || 'background task', 120)),
-    taskCount: tasks.length,
-  };
-}
-
-function positiveIntOrNull(value) {
-  const number = Number(value);
-  return Number.isInteger(number) && number > 0 ? number : null;
-}
-
-function generatedImageAttachments(row) {
-  return (Array.isArray(row?.attachments) ? row.attachments : []).filter((entry) => isPlainObject(entry?.generatedImage));
-}
-
-/**
- * The images an assistant message made, as the agent reads them: their files
- * on the target relay (which a later send there can attach), size and type.
- * A relay that does not give the path (an older one, a file gone) lists none.
- */
-function replyImagesOf(row) {
-  const images = [];
-  for (const attachment of generatedImageAttachments(row)) {
-    const path = toText(attachment.generatedImage.path);
-    if (!path) continue;
-    images.push({
-      path,
-      width: positiveIntOrNull(attachment.width),
-      height: positiveIntOrNull(attachment.height),
-      mime: toText(attachment.type) || null,
-    });
-    if (images.length >= REPLY_IMAGES_MAX) break;
-  }
-  return images;
-}
-
-/**
- * An assistant message's text, or for an image turn whose model wrote none
- * the line on what it made ("1 image · 1536x1024 · gpt-image-2"): newer
- * relays store that line as the text, older messages have nothing.
- */
-function assistantText(row, model = '') {
-  const text = String(row?.text ?? '');
-  if (text.trim()) return text;
-  const generated = generatedImageAttachments(row);
-  if (!generated.length) return text;
-  return formatOpenAIImageSummary({
-    images: generated.map((attachment) => ({ width: positiveIntOrNull(attachment.width), height: positiveIntOrNull(attachment.height) })),
-    model: toText(row?.model) || toText(model),
-  });
-}
-
-function replyOf(row, extra = {}) {
-  const clipped = clipMiddle(toText(assistantText(row)), REPLY_TEXT_MAX);
-  const images = replyImagesOf(row);
-  return {
-    text: clipped.text,
-    model: toText(row?.model) || null,
-    messageId: toText(row?.id) || null,
-    ...(clipped.truncated ? { truncated: true } : {}),
-    ...(images.length ? { images } : {}),
-    ...extra,
-  };
-}
-
-/**
- * The outcome for `messageId` from the rows after it (oldest first), or null
- * while there is none yet. `{ foldedWithoutReply:true }` means the message was
- * folded into a turn whose reply has not appeared (yet).
- */
-export function settleRemoteReply(messages, messageId) {
-  const rows = Array.isArray(messages) ? messages : [];
-  const own = rows.find((row) => row?.role === 'assistant' && toText(row?.sourceMessageId) === messageId);
-  if (!own) return null;
-  const kind = toText(own.kind).toLowerCase();
-  if (kind === 'stopped') {
-    return { status: 'stopped', note: 'The remote turn was stopped before it answered this message.' };
-  }
-  if (kind === 'folded') {
-    const answer = rows.find((row) => row?.role === 'assistant'
-      && row !== own
-      && (!toText(row.kind) || toText(row.kind).toLowerCase() === 'absorbed'));
-    if (!answer) return { foldedWithoutReply: true };
-    const note = 'The message was steered into the turn that was already running; this is that turn\'s reply.';
-    if (looksLikeFailureText(answer.text)) return { status: 'failed', reply: replyOf(answer, { folded: true }), note };
-    return { status: 'done', reply: replyOf(answer, { folded: true }), note };
-  }
-  if (kind === ANSWERED_ELSEWHERE_KIND) {
-    // The marker only points at the answer, which the remote published as a
-    // background turn BEFORE it closed the message: the nearest continuation
-    // reply above the marker. The marker's own text is never the reply — it
-    // tells a human to resend, and a calling agent would run the prompt twice.
-    const answer = rows.slice(0, rows.indexOf(own)).reverse().find((row) => row?.role === 'assistant'
-      && toText(row.kind).toLowerCase() === 'continuation');
-    if (!answer) {
-      return {
-        status: 'done',
-        note: 'The remote agent answered this message in a background turn, but that reply was not found after the message; use read_session to see it. Do not send the message again.',
-      };
-    }
-    const note = 'The remote relay published the answer to this message as a background turn; this is that turn\'s reply.';
-    if (looksLikeFailureText(answer.text)) {
-      return { status: 'failed', reply: replyOf(answer, { answeredElsewhere: true }), note };
-    }
-    return { status: 'done', reply: replyOf(answer, { answeredElsewhere: true }), note };
-  }
-  if (looksLikeFailureText(own.text)) {
-    return { status: 'failed', reply: replyOf(own), note: 'The remote turn failed; the reply is the relay\'s failure text.' };
-  }
-  if (kind === 'absorbed') {
-    return {
-      status: 'done',
-      reply: replyOf(own, { absorbed: true }),
-      note: 'The remote agent picked up a later message mid-reply, so the turn continued there; read_session shows the rest.',
-    };
-  }
-  return { status: 'done', reply: replyOf(own) };
-}
+export { remoteFollowUpState, settleRemoteReply } from './remote-relay-replies.mjs';
 
 export function createRemoteRelayDispatcher({
   registry,
@@ -639,6 +228,8 @@ export function createRemoteRelayDispatcher({
   // `{ enabled, maxWaitSeconds }`: the agent-sessions settings of this relay.
   getAgentSessionsSettings = () => null,
   repository,
+  // This relay's database: the project slice a local create_session names is checked there.
+  db = null,
   getCallerContext = async () => null,
   requestApproval = async () => false,
   now = Date.now,
@@ -669,7 +260,11 @@ export function createRemoteRelayDispatcher({
   // The loop guard's off-list (the registry): `isLoopGuardOff(id)` and
   // `setLoopGuardOff(id, { title })`. Without it the guard is on for all.
   loopGuard = null,
+  // This relay's projects (project-tool.mjs createProjectParts): the project
+  // actions. Without them those actions answer 500 and change nothing.
+  projects = null,
 } = {}) {
+  const projectRefs = db ? createSessionProjectRefs({ db, selfRelayId: () => registry.instanceId?.() }) : null;
   const inflightByConversation = new Map();
   const callTimesByConversation = new Map();
   const writeTimesByConversation = new Map();
@@ -1209,6 +804,10 @@ export function createRemoteRelayDispatcher({
     groupWhere, sentence, mapGroupList, settleRequestedGroup, gateNewGroup, olderGroupTargetFailure,
     bootstrapGroupFailure, bootstrapGroupField, createGroupWarning, relayGroups,
   } = createRemoteRelayGroupGate({ call, agentRights: () => registry.agentRights || null, refuse, isRemoteRelayError });
+  const projectTool = createProjectTool({
+    parts: projects, agentRights: () => registry.agentRights || null, getCallerContext, consumeRateLimit, auditWrite, localTarget, randomUUID, logger,
+    registry, client, relayAccess, buildOrigin, projectRefs, mapRemoteError, requestApproval,
+  });
 
   // ─── Remote catalogue (relay_info, create_session) ─────────────────────────
 
@@ -1425,6 +1024,7 @@ export function createRemoteRelayDispatcher({
       // The session group it sits in (sessions an agent started here are
       // grouped under that agent's session; the owner can group by hand).
       ...sessionGroupField(row, groups),
+      ...projectRefField(row, { relay: ctx?.relay }),
     };
   }
 
@@ -1698,6 +1298,7 @@ export function createRemoteRelayDispatcher({
         ...(via ? { via } : {}),
         ...(conversation?.mayCreateSessions === true ? { mayCreateSessions: true } : {}),
         ...(conversation?.planOnly === true ? { planOnly: true } : {}),
+        ...projectRefField(conversation, { relay: ctx.relay }),
         ...workerField(worker),
         ...(group ? { group } : {}),
         openUrl: remoteConversationUrl(ctx.relay.url, conversationId) || null,
@@ -2346,7 +1947,8 @@ export function createRemoteRelayDispatcher({
     // An image session would make its first images at once: a target whose
     // daily cap of image spend is reached refuses before it is created.
     if (provider === 'openai' && isOpenAIImageModelId(model)) await refuseAtImageCap(ctx);
-    const origin = await buildOrigin(ctx);
+    // The caller's line goes along, so the new session's project checks know its creator.
+    const origin = { ...await buildOrigin(ctx), ...creatorLineageField(projectRefs, ctx.caller.conversationId || ctx.conversationId) };
 
     // The effort mirrors the caller like the model does: this session's when
     // the remote lists it for the model (or lists nothing), else the remote's.
@@ -2387,11 +1989,12 @@ export function createRemoteRelayDispatcher({
         // resolves it again: an ambiguous one is refused before anything is created.
         ...(args.group ? { group: ctx.group?.id || ctx.group?.name || args.group } : {}),
         ...(ctx.groupCreateAllowed ? { [GROUP_CREATE_ALLOWED_FIELD]: true } : {}),
+        ...projectBootstrapFields(args, ctx.projectRef, ctx.pausedProjectAllowed),
         origin,
       },
-    }).catch((error) => {
+    }).catch((error) => projectTool.holdPaused(ctx, args, error, () => bootstrapWith(effort), () => {
       throw bootstrapGroupFailure(ctx, error, args.group) || error;
-    });
+    }));
     let bootstrap;
     try {
       bootstrap = await bootstrapWith(choice.effort);
@@ -2423,6 +2026,8 @@ export function createRemoteRelayDispatcher({
     const planOnlyWarning = planOnly && bootstrap?.planOnly !== true
       ? `The session was created WITHOUT the plan-only lock: ${groupWhere(ctx)} ignored planOnly (its OAR is older and does not take it). It started in ${mode || 'its default'} mode, but agents can switch it to another mode. Tell the user.`
       : null;
+    // A relay that predates projects created the session without its project.
+    const project = projectCreateOutcome(args, bootstrap, { relay: ctx.relay, where: groupWhere(ctx) });
     const boundModel = toText(bootstrap?.selectedModel) || model;
     // A relay that swapped the asked model for another (one that predates
     // these checks does for Copilot) is named, never passed over in silence.
@@ -2510,18 +2115,20 @@ export function createRemoteRelayDispatcher({
         ...(groupWarning ? { groupWarning } : {}),
         ...(planOnly ? { planOnly: bootstrap?.planOnly === true } : {}),
         ...(planOnlyWarning ? { planOnlyWarning } : {}),
+        ...project.fields,
       },
     });
-    if (!groupWarning && !planOnlyWarning) return result;
+    if (!groupWarning && !planOnlyWarning && !project.warning) return result;
     // Never a plain success: the summary and the note say what is missing.
     const missing = [
       groupWarning ? `no group: ${groupReported ? 'not applied' : 'target too old'}` : '',
       planOnlyWarning ? 'no plan-only lock: target too old' : '',
+      project.missing,
     ].filter(Boolean).join('; ');
     return {
       ...result,
       summary: `${result.summary} (${missing})`,
-      note: [groupWarning, planOnlyWarning, result.note].map(toText).filter(Boolean).join(' '),
+      note: [groupWarning, planOnlyWarning, project.warning, result.note].map(toText).filter(Boolean).join(' '),
     };
   }
 
@@ -2670,7 +2277,7 @@ export function createRemoteRelayDispatcher({
       // The origin names the calling conversation: the target changes freely
       // only a session that conversation started.
       const origin = await buildOrigin(ctx);
-      return await call(ctx, 'PATCH', sessionPath(session, SESSION_SETTINGS_SUFFIX), { body: { ...body, origin }, timeoutMs: 60_000 });
+      return await call(ctx, 'PATCH', sessionPath(session, SESSION_SETTINGS_SUFFIX), { body: { ...body, ...(ctx.projectRef ? { [SETTLED_PROJECT_REF_FIELD]: ctx.projectRef } : {}), origin }, timeoutMs: 60_000 });
     } catch (error) {
       throw sessionSettingsFailure(ctx, error, session) || error;
     }
@@ -2689,7 +2296,7 @@ export function createRemoteRelayDispatcher({
     const provider = toText(runtime.providerType).toLowerCase() || 'github';
     const where = `on relay "${ctx.relay.name}"`;
     const settings = requestedSettings(args);
-    const notes = [];
+    const notes = ctx.projectRef?.unverified ? [`The project's relay could not be reached: project "${args.project}" is stored unchecked, pause state unknown.`] : [];
     let catalog = null;
     if (settings.model || settings.effort) catalog = await loadCatalog(ctx).catch(() => null);
     const ownModel = toText(conversation?.preferredModel) || toText(runtime.providerModel) || toText(runtime.model);
@@ -2761,9 +2368,9 @@ export function createRemoteRelayDispatcher({
   }
 
   /** The `settings` of an answer as the agent reads it: the target's, the group in list_sessions' shape. */
-  function settingsResult(settings) {
+  function settingsResult(settings, relay) {
     if (!isPlainObject(settings)) return null;
-    return { ...settings, group: bootstrapGroupField(settings.group) };
+    return { ...settings, group: bootstrapGroupField(settings.group), ...projectSettingField(settings, relay) };
   }
 
   async function updateSession(ctx, args) {
@@ -2774,7 +2381,7 @@ export function createRemoteRelayDispatcher({
       return {
         summary: `update_session → ${where}: nothing to change`,
         session: plan.session,
-        settings: settingsResult(plan.current),
+        settings: settingsResult(plan.current, ctx.relay),
         changed: [],
         openUrl,
         note: [...plan.notes, 'The session already has these settings; nothing was changed.'].join(' '),
@@ -2789,7 +2396,7 @@ export function createRemoteRelayDispatcher({
     return {
       summary: `update_session → ${where}: ${changedText(changed, plan.settings) || 'nothing changed'}`,
       session: plan.session,
-      settings: settingsResult(answer?.settings),
+      settings: settingsResult(answer?.settings, ctx.relay),
       changed,
       ...(typeof answer?.relaunched === 'boolean' ? { relaunched: answer.relaunched } : {}),
       ...(isPlainObject(answer?.groupCreated) ? { groupCreated: { id: toText(answer.groupCreated.id), name: toText(answer.groupCreated.name) || null } } : {}),
@@ -3018,9 +2625,9 @@ export function createRemoteRelayDispatcher({
       heartbeatMinutes: args.heartbeat_minutes ?? null,
       digestMinutes: args.digest_minutes ?? null,
       quietHours: args.quiet_hours ?? null,
-      exclude: args.exclude ?? null,
+      exclude: args.exclude ?? null, project: args.project ?? null,
     }));
-    const what = all ? 'all sessions' : (ids.length ? `${ids.length} session${ids.length === 1 ? '' : 's'}` : 'relay_restarted');
+    const what = all ? 'all sessions' : (ids.length ? `${ids.length} session${ids.length === 1 ? '' : 's'}` : (args.project ? `project ${args.project}` : 'relay_restarted'));
     return {
       summary: `subscribe → ${ctx.relay.name}: ${what} (${subscription.id})`,
       subscription,
@@ -3040,7 +2647,7 @@ export function createRemoteRelayDispatcher({
       throw new DispatchFailure(400, REMOTE_RELAY_ERROR_CODES.invalidInput,
         `${relayLevel.join(', ')} is about the relay you run on: subscribe to it on "${REMOTE_RELAY_LOCAL_ALIAS}". An outage of relay "${ctx.relay.name}" shows as link_lost and link_restored.`);
     }
-    if (!args.sessions?.length && args.scope !== 'all') {
+    if (!args.sessions?.length && args.scope !== 'all' && !args.project) {
       throw new DispatchFailure(400, REMOTE_RELAY_ERROR_CODES.invalidInput, 'subscribe on a paired relay needs sessions (ids from list_sessions) or ["all"].');
     }
     const service = eventService(ctx);
@@ -3062,11 +2669,11 @@ export function createRemoteRelayDispatcher({
       ...(args.match ? { match: args.match } : {}),
       ...(args.stalled_minutes !== undefined ? { stalled_minutes: args.stalled_minutes } : {}),
       ...(args.heartbeat_minutes !== undefined ? { heartbeat_minutes: args.heartbeat_minutes } : {}),
-      ...(args.exclude?.length ? { exclude: args.exclude } : {}),
+      ...(args.exclude?.length ? { exclude: args.exclude } : {}), ...(args.project ? { project: args.project } : {}),
     };
     const checked = await relayEventRemoteCall(ctx, RELAY_EVENT_REMOTE_SUBSCRIBE_PATH, { ...request, dry_run: true });
     const preview = isPlainObject(checked?.subscription) ? checked.subscription : {};
-    const decision = await ensureWatchApproval(ctx, {
+    const decision = args.project ? { approved: true } : await ensureWatchApproval(ctx, {
       all,
       watch: {
         kind: 'subscribe',
@@ -3103,7 +2710,7 @@ export function createRemoteRelayDispatcher({
       throw error;
     }
     void relayEventLink.fetchNow(ctx.relay.id);
-    const count = all ? 'all sessions' : `${args.sessions.length} session${args.sessions.length === 1 ? '' : 's'}`;
+    const count = args.project ? `project ${args.project}` : all ? 'all sessions' : `${args.sessions.length} session${args.sessions.length === 1 ? '' : 's'}`;
     return {
       summary: `subscribe → ${ctx.relay.name}: ${count} (${subscription.id})`,
       subscription,
@@ -3884,6 +3491,13 @@ export function createRemoteRelayDispatcher({
       const problem = createSessionProblem(caller, args);
       if (problem) return finish(failure(400, REMOTE_RELAY_ERROR_CODES.invalidInput, problem, { relay: relay.name }));
     }
+    // A project on a paired relay (project_relay) is settled there before anyone is asked (project-remote.mjs).
+    const settledRef = args.project_relay ? await projectTool.settleSessionRef({ conversationId, caller, signal, args, local, req }) : {};
+    if (settledRef.failure) return finish(settledRef.failure);
+    const projectRef = settledRef.ref || null;
+    // A project of this relay is checked here before anyone is asked; a paired target checks its own.
+    const projectRefusal = local && action === 'create_session' && !projectRef ? requestedProjectRef(projectRefs, args, 'No session was created.').refusal : null;
+    if (projectRefusal) return finish(failure(projectRefusal.status, projectRefusal.body.code, projectRefusal.body.error, { relay: relay.name, ...(projectRefusal.body.details ? { details: projectRefusal.body.details } : {}) }));
     // Images toward a paired relay that cannot take them: refused before
     // anyone is asked and before anything is created or sent. This relay
     // itself always takes them.
@@ -3954,7 +3568,7 @@ export function createRemoteRelayDispatcher({
     let updatePlan = null;
     if (action === 'update_session') {
       try {
-        updatePlan = await planSessionUpdate({ relay, caller, hops, conversationId, signal, callerAuth }, args);
+        updatePlan = await planSessionUpdate({ relay, caller, hops, conversationId, signal, callerAuth, projectRef }, args);
       } catch (error) {
         if (error instanceof DispatchFailure) {
           return finish(failure(error.status, error.code, error.message, { relay: relay.name, ...error.extra }));
@@ -4061,7 +3675,7 @@ export function createRemoteRelayDispatcher({
 
       // A group the call makes: the owner's `groups` right, after every other card, so a refused one leaves no ticket.
       const groupCreateAllowed = await gateNewGroup({ relay, caller, conversationId, signal }, group?.create ? group.name : (updatePlan?.group?.action === 'create' ? updatePlan.group.name : ''), action);
-      const ctx = { relay, caller, hops, conversationId, signal, callerAuth, onPromptQueued: releaseLocalCreate, ...(catalog ? { catalog } : {}), ...(settledModel ? { settledModel } : {}), ...(group ? { group } : {}), ...(updatePlan ? { updatePlan } : {}), ...(groupCreateAllowed ? { groupCreateAllowed } : {}) };
+      const ctx = { relay, caller, hops, conversationId, signal, callerAuth, onPromptQueued: releaseLocalCreate, projectRef, ...(catalog ? { catalog } : {}), ...(settledModel ? { settledModel } : {}), ...(group ? { group } : {}), ...(updatePlan ? { updatePlan } : {}), ...(groupCreateAllowed ? { groupCreateAllowed } : {}) };
       const body = await ACTIONS[action](ctx, args);
       if (prompting) agentPrompts(conversationId).count += 1;
       const { summary, ...rest } = body;
@@ -4167,6 +3781,16 @@ export function createRemoteRelayDispatcher({
       return failure(403, AUTH_ERROR_CODES.personRequired,
         `${AUTH_ANSWER_PERSON_REQUIRED_MESSAGE} (question ${toText(validation.args?.question_id) || 'unknown'} was not answered)`);
     }
+    // This relay's projects: no approval card, no hop limit (never throws);
+    // in flight like every action, so a rights card holds the turn.
+    if (projectTool.handles(validation.action)) {
+      adjustInflight(callerConversationId, 1);
+      try {
+        return await projectTool.run({ conversationId: callerConversationId, action: validation.action, args: validation.args, req, signal });
+      } finally {
+        adjustInflight(callerConversationId, -1);
+      }
+    }
     try {
       if (validation.action === 'list_relays') return await listRelays(callerConversationId);
       if (await isOwnAskCall(callerConversationId, validation.action, validation.args)) {
@@ -4192,5 +3816,6 @@ export function createRemoteRelayDispatcher({
   // The event service's late-reply sweeper reads with the reads a wait uses.
   relayEvents?.setLateReplyReader?.(readOwnReplies);
 
-  return { dispatch, inflight, admitScheduledFiring, loopGuardCardAnswered };
+  // A paired relay's call of this relay's project tracker (project-peer.mjs).
+  return { dispatch, inflight, admitScheduledFiring, loopGuardCardAnswered, projectPeer: projectTool.peer };
 }

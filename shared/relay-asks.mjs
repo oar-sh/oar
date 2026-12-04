@@ -48,6 +48,9 @@ export const RELAY_ASK_SOCKET_EVENT = 'relay_ask_updated';
 // Socket event (no payload) the relay sends when the pending items of its
 // paired relays' Inboxes changed (remote-inbox-watch-service.mjs).
 export const INBOX_REMOTE_CHANGED_EVENT = 'inbox_remote_changed';
+// Socket event (no payload) the relay sends when a project of its own changed
+// (each tracker write that changes something); the Projects view reloads.
+export const PROJECTS_CHANGED_EVENT = 'projects_changed';
 
 export const RELAY_ASK_LIMITS = Object.freeze({
   questionMax: 500,

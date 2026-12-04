@@ -94,7 +94,42 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 // 783: the agent rights' gate (server/services/agent-rights-service.mjs).
 // 784: the relay_tool's session groups and the groups right, moved out of the
 // dispatcher (server/services/remote-relay-group-gate.mjs).
-const MAX_ENTRIES = 784;
+// 787: projects on their home relay: the migration, the repository and the
+// service (server/migrations/0044-projects.mjs,
+// server/repositories/project-repository.mjs, server/services/project-service.mjs).
+// 788: the projects' commit check (server/services/project-commit-check.mjs).
+// 789: the projects' verifier (server/services/project-verifier.mjs).
+// 790: the relay_tool's reply and progress helpers, moved out of the
+// dispatcher (server/services/remote-relay-replies.mjs).
+// 791: the project slice a session works on (server/migrations/0045-session-project-ref.mjs).
+// 792: its reading, writing and checks (server/services/session-project-ref.mjs).
+// 793: relay_tool's project actions (server/services/project-tool.mjs).
+// 794: a paired relay's agent on this relay's projects (server/services/project-peer.mjs).
+// 795: the project actions on a paired relay (server/services/project-remote.mjs).
+// 796: the tracker outbox's table (server/migrations/0046-project-outbox.mjs).
+// 797: updates for a paired relay that did not answer, delivered in order (server/services/project-outbox.mjs).
+// 798: the owner's Verify / Reject card in the Inbox (server/services/project-owner-card.mjs).
+// 799: a pending commit check run again from the verifying relay (server/services/project-recheck.mjs).
+// 800: the views that take the transcript's place leaving each other (server/public/app/main-views.js).
+// 801: the Projects list and the group routes (server/routes/project-routes.mjs).
+// 802: the Projects view and the sidebar's project line, without the page (server/public/app/projects-view.mjs).
+// 803: their loading, attaching and detaching in the page (server/public/app/projects-ui.js).
+// 804: the dots beside the scrollbar and their refresh while a reply grows (server/public/app/transcript-rail.mjs).
+// 805: cards filed under their project slice when made (server/migrations/0047-project-filings.mjs).
+// 806: project_changed events from a project's writes (server/services/project-changed-events.mjs).
+// 807: a slice's sessions and cards, read (server/services/project-filings.mjs).
+// 808: the project note on a session's first prompt (server/services/project-session-hint.mjs).
+// 809: the table of project moves (server/migrations/0048-project-moves.mjs).
+// 810: a project moved to a paired relay (server/services/project-move.mjs).
+// 811: a project's page, read (server/services/project-page.mjs).
+// 812: a project's sessions and cards on the paired relays (server/services/project-activity.mjs).
+// 813: a project's page, built (server/public/app/project-page-view.mjs).
+// 814: a project's page, loaded and acted on (server/public/app/project-page-ui.js).
+// 815: the hold on an agent's new session in a paused project (server/services/project-pause-hold.mjs).
+// 816: a project's settings and its home relay, checked (server/services/project-settings.mjs).
+// 817: the settings fold, built (server/public/app/project-settings-view.mjs).
+// 818: the settings fold, saved, moved and resolved (server/public/app/project-settings-ui.js).
+const MAX_ENTRIES = 818;
 // 6.25 MiB until 2026-10-07; the pinned messages and the fullscreen file
 // viewer (seven small modules) took the unpacked size to 6.27 MiB. 6.5 MiB
 // until 2026-10-11; the sub-agent records, the event subscriptions and

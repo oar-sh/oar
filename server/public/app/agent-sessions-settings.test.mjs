@@ -233,8 +233,9 @@ test('the labels and help lines mirror the contract\'s rights', () => {
   assert.deepEqual(Object.keys(AGENT_RIGHT_HELP), [...AGENT_RIGHTS]);
   assert.deepEqual(AGENT_RIGHT_LEVELS, ['ask', 'always']);
   assert.equal(AGENT_RIGHT_LABELS.groups, 'Create session groups');
-  // The groups line says what the contract's description says.
-  assert.ok(AGENT_RIGHT_HELP.groups.includes(AGENT_RIGHT_DESCRIPTIONS.groups));
+  assert.equal(AGENT_RIGHT_LABELS.slices, 'Plan milestones and slices');
+  // Each line says what the contract's description says.
+  for (const right of AGENT_RIGHTS) assert.ok(AGENT_RIGHT_HELP[right].includes(AGENT_RIGHT_DESCRIPTIONS[right]), right);
   for (const right of AGENT_RIGHTS) assert.match(AGENT_RIGHT_HELP[right], /^every agent on this relay may .+ without asking$/);
   // A right the mirror does not know: its id.
   assert.equal(agentRightLabel('later_right'), 'later_right');

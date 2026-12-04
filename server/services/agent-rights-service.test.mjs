@@ -5,6 +5,7 @@ import Database from 'better-sqlite3';
 import {
   AGENT_RIGHTS,
   AGENT_RIGHT_ANSWERS,
+  AGENT_RIGHTS_IN_SETTINGS,
   REMOTE_RELAY_ERROR_CODES as CODES,
 } from '../../shared/remote-relay-contract.mjs';
 import { applySchema } from '../db-schema.mjs';
@@ -356,14 +357,14 @@ test('the settings payload lists the rights Settings shows, and the patch takes 
   const h = setup({ answers: [{ approved: true, scope: 'session' }, { approved: true, scope: 'session' }] });
   await ensure(h.service, 'groups', 'c-1');
   await ensure(h.service, 'projects', 'c-1');
-  assert.deepEqual(h.service.settingsPayload(), {
-    levels: { groups: 'ask' },
-    grants: [{ conversationId: 'c-1', title: 'Lead', right: 'groups', since: T0 }],
-  });
+  assert.deepEqual(AGENT_RIGHTS_IN_SETTINGS, ['groups', 'projects', 'slices', 'milestones']);
+  const payload = h.service.settingsPayload();
+  assert.deepEqual(payload.levels, { groups: 'ask', projects: 'ask', slices: 'ask', milestones: 'ask' });
+  assert.deepEqual(payload.grants.map((grant) => grant.right).sort(), ['groups', 'projects']);
   for (const bad of [
-    null, [], 'groups', { extra: 1 }, { levels: [] }, { levels: { groups: 'never' } }, { levels: { projects: 'always' } },
+    null, [], 'groups', { extra: 1 }, { levels: [] }, { levels: { groups: 'never' } }, { levels: { later_right: 'always' } },
     { levels: { nope: 'ask' } }, { revoke: {} }, { revoke: [{ right: 'groups' }] }, { revoke: [{ conversationId: ' ', right: 'groups' }] },
-    { revoke: [{ conversationId: 'c-1', right: 'projects' }] }, { revoke: ['c-1'] },
+    { revoke: [{ conversationId: 'c-1', right: 'later_right' }] }, { revoke: ['c-1'] },
   ]) {
     const checked = h.service.validateSettingsPatch(bad);
     assert.equal(checked.ok, false, JSON.stringify(bad));
@@ -372,8 +373,14 @@ test('the settings payload lists the rights Settings shows, and the patch takes 
   const patch = { levels: { groups: 'always' }, revoke: [{ conversationId: 'c-1', right: 'groups' }] };
   assert.deepEqual(h.service.validateSettingsPatch(patch), { ok: true });
   assert.equal(h.service.applySettingsPatch(patch), true);
-  assert.deepEqual(h.service.settingsPayload(), { levels: { groups: 'always' }, grants: [] });
-  assert.equal(h.repository.hasUnlock('c-1', 'right:projects'), true, 'an unlisted right is untouched');
+  assert.deepEqual(h.service.settingsPayload().levels, { groups: 'always', projects: 'ask', slices: 'ask', milestones: 'ask' });
+  assert.deepEqual(h.service.settingsPayload().grants.map((grant) => grant.right), ['projects']);
+  assert.equal(h.repository.hasUnlock('c-1', 'right:projects'), true, 'a right the patch does not name is untouched');
+  const projects = { levels: { slices: 'always' }, revoke: [{ conversationId: 'c-1', right: 'projects' }] };
+  assert.deepEqual(h.service.validateSettingsPatch(projects), { ok: true });
+  assert.equal(h.service.applySettingsPatch(projects), true);
+  assert.equal(h.repository.hasUnlock('c-1', 'right:projects'), false);
+  assert.equal(h.service.settingsPayload().levels.slices, 'always');
   assert.equal(h.service.applySettingsPatch(patch), false, 'nothing left to change');
 });
 

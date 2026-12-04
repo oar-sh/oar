@@ -112,7 +112,9 @@ export function readRemoteRelayRequest(req, inbound, { body = req?.body } = {}) 
   const facts = readRemoteRelayRequestFacts(req, inbound, body);
   if (!facts.remote) return facts;
   const local = isRemoteRelayLoopbackRequest(req);
-  if (local) return { ...facts, local: true };
+  // This relay's own agent: the lineage it sent is the one its creating
+  // session has here, so the bound origin keeps it.
+  if (local) return { ...facts, origin: withSentLineage(facts.origin, body), local: true };
   // Not this relay's own agent and not a paired relay's key: the claim is
   // stored, marked unverified, and opens nothing.
   const { local: _claimed, ...claimed } = facts.origin || {};
@@ -140,10 +142,25 @@ function readPeerRequest(req, principal, body) {
     verified: true,
     entryId: principal.entryId,
     epoch: principal.epoch,
+    lineage: sentLineage(body),
   }, { trusted: true });
   // A remote request even with no header and no body origin: a peer key
   // never passes as the owner.
   return { remote: true, origin, verified: true, peer: true };
+}
+
+// The creator's lineage a bound request's body origin carries, as sent.
+function sentLineage(body) {
+  const raw = body && typeof body === 'object' ? body.origin : null;
+  return raw && typeof raw === 'object' ? raw.lineage : undefined;
+}
+
+// A loopback origin with the lineage its body sent (normalizeRemoteRelayOrigin
+// keeps it for this relay's own agent alone).
+function withSentLineage(origin, body) {
+  const lineage = sentLineage(body);
+  if (!origin || lineage == null) return origin;
+  return normalizeRemoteRelayOrigin({ ...origin, lineage }, { trusted: true }) || origin;
 }
 
 /** Why a claim is unverified, in words the sending agent and the user get. */

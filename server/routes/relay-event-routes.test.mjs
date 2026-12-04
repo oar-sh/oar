@@ -7,7 +7,7 @@ import { createMessageRepository } from '../repositories/message-repository.mjs'
 import { createSessionRepository } from '../repositories/session-repository.mjs';
 import { REMOTE_RELAY_ERROR_CODES as CODES } from '../../shared/remote-relay-contract.mjs';
 import { RELAY_EVENT_MESSAGE_KIND } from '../../shared/relay-events.mjs';
-import { markRemoteRelayLoopbackRequest } from '../services/remote-relay-inbound.mjs';
+import { REMOTE_INBOUND_DISABLED_RESPONSE, markRemoteRelayLoopbackRequest } from '../services/remote-relay-inbound.mjs';
 import { asAgent, asOwner, asPeer } from '../services/relay-principal-test-harness.mjs';
 import { createRelayEventService, servedWatcherKey } from '../services/relay-event-service.mjs';
 import { registerRelayEventRoutes } from './relay-event-routes.mjs';
@@ -122,6 +122,10 @@ test('only another relay\'s request is taken, and only while the inbound switch 
   assert.equal(closed.body.code, CODES.inboundDisabled);
   const closedPull = await callRoute(route('POST /api/relay-events/remote/pull'), fromRelay({}));
   assert.equal(closedPull.body.code, CODES.inboundDisabled);
+  // A project subscription is refused the same way, with the project tracker's answer.
+  const closedProject = await callRoute(route('POST /api/relay-events/remote/subscribe'), fromRelay({ watcher: { conversationId: 'conv-x' }, events: ['project_changed'], project: 'walnut' }));
+  assert.equal(closedProject.statusCode, 403);
+  assert.deepEqual(closedProject.body, { ...REMOTE_INBOUND_DISABLED_RESPONSE });
   assert.equal(service.listActive().length, 0);
 });
 

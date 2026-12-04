@@ -1,0 +1,317 @@
+// A project's settings and its home relay, on the project's page: what the
+// fold shows, from the page's answer (GET /api/projects/:projectId), without
+// the page. project-settings-ui.js saves and moves.
+//
+// The settings show on a project of this relay that takes writes. An
+// archived project shows Unarchive alone; a project on its way to another
+// relay shows where to and "Resolve now"; a draft shows none (it reads as a
+// proposal). Every name, goal, note, URL and relay name goes into the page
+// through textContent or an input's value, never as HTML.
+
+import { formatPausedUntil } from './projects-view.mjs';
+
+export const SETTINGS_STATES = Object.freeze(['active', 'paused', 'done']);
+
+const STATE_TEXT = Object.freeze({ active: 'Active', paused: 'Paused', done: 'Done' });
+
+// Why an open move waits, once it is stuck.
+export const MOVE_STUCK_TEXT = Object.freeze({
+  unpaired: 'the other relay is no longer paired with this one',
+  too_old: 'the other relay runs an older OAR',
+  no_answer: 'the other relay does not answer',
+  unknown: 'the other relay has not answered what became of the move',
+});
+
+// Why a move did not start: the project stays here.
+const REFUSED_TEXT = Object.freeze({
+  not_paired: 'that relay is not paired with this one now',
+  unreachable: 'that relay did not answer',
+  too_old: 'that relay runs an older OAR without projects for paired relays',
+  target_refused: 'that relay did not take it',
+  unavailable: 'this relay needs a database upgrade first',
+});
+const REFUSED_CODE_TEXT = Object.freeze({
+  PROJECT_KEY_TAKEN: 'that relay already has a project with this key',
+  PROJECT_TOO_LONG: 'the project is too large to move',
+  PROJECT_MOVING: 'it is moving already',
+});
+
+function toText(value) {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function obj(value) {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+}
+
+function shortId(id) {
+  const text = toText(id);
+  return text.length > 8 ? text.slice(0, 8) : text;
+}
+
+function dateInput(value) {
+  const text = toText(value);
+  return /^\d{4}-\d{2}-\d{2}/.test(text) ? text.slice(0, 10) : '';
+}
+
+/** The words for an open move: where to, since when, and why once stuck. */
+export function moveText(move, { formatDate = formatPausedUntil } = {}) {
+  const data = obj(move);
+  const to = toText(data.toRelayName) || shortId(data.toRelayId) || 'another relay';
+  const since = toText(data.since) ? ` since ${formatDate(data.since)}` : '';
+  const stuck = data.stuck ? obj(data.stuck) : null;
+  return {
+    text: `Moving to ${to}${since}. It is read-only here until the move settles.`,
+    stuckText: stuck
+      ? `Stuck${toText(stuck.since) ? ` since ${formatDate(stuck.since)}` : ''}: ${MOVE_STUCK_TEXT[toText(stuck.case)] || MOVE_STUCK_TEXT.unknown}.`
+      : '',
+  };
+}
+
+/**
+ * The settings fold, or null when it does not show (a draft, a page that has
+ * not loaded, a project of another relay).
+ */
+export function settingsModel(page, { formatDate = formatPausedUntil } = {}) {
+  const data = obj(page);
+  const project = obj(data.project);
+  const projectId = toText(project.id);
+  if (!projectId || obj(data.home).self !== true) return null;
+  const reason = toText(data.readOnlyReason);
+  const base = { projectId, version: Number.isSafeInteger(project.version) ? project.version : null, key: toText(project.key) };
+  if (reason === 'draft') return null;
+  if (reason === 'moving' || project.moving === true) return { ...base, mode: 'moving', move: moveText(data.move, { formatDate }) };
+  if (reason === 'archived' || project.archived === true) return { ...base, mode: 'archived' };
+  const repo = obj(project.repo);
+  const state = SETTINGS_STATES.includes(project.state) ? project.state : 'active';
+  const pending = Number.isSafeInteger(data.pendingVerifications) && data.pendingVerifications > 0 ? data.pendingVerifications : 0;
+  return {
+    ...base,
+    mode: 'edit',
+    fields: {
+      name: toText(project.name),
+      goal: typeof project.goal === 'string' ? project.goal : '',
+      key: toText(project.key),
+      state,
+      pausedUntil: dateInput(project.pausedUntil),
+      pauseNote: typeof project.pauseNote === 'string' ? project.pauseNote : '',
+      repoUrl: toText(repo.url),
+      repoBranch: toText(repo.branch),
+      staleDays: Number.isSafeInteger(project.staleDays) ? String(project.staleDays) : '',
+    },
+    states: SETTINGS_STATES.map((value) => ({ value, text: STATE_TEXT[value] })),
+    repoWarning: pending
+      ? `${pending} Verify card${pending === 1 ? '' : 's'} wait${pending === 1 ? 's' : ''} on you. A new repository or branch withdraws ${pending === 1 ? 'it' : 'them'}: the commit checks were made against the old one.`
+      : '',
+  };
+}
+
+/**
+ * What PATCH sends: the fields the person changed, and the version they
+ * were shown. `form` holds the inputs' values by field name.
+ */
+export function settingsChanges(model, form) {
+  const shown = obj(model?.fields);
+  const typed = obj(form);
+  const changes = {};
+  for (const field of ['name', 'goal', 'key', 'state', 'pauseNote']) {
+    if (field in typed && String(typed[field]) !== shown[field]) changes[field] = String(typed[field]);
+  }
+  const paused = (changes.state || shown.state) === 'paused';
+  if ('pausedUntil' in typed && String(typed.pausedUntil) !== shown.pausedUntil) changes.pausedUntil = String(typed.pausedUntil) || null;
+  // A pause date and note belong to a paused project; leaving the pause clears them.
+  if (!paused) {
+    delete changes.pausedUntil;
+    delete changes.pauseNote;
+  }
+  const url = 'repoUrl' in typed ? toText(String(typed.repoUrl)) : shown.repoUrl;
+  const branch = 'repoBranch' in typed ? toText(String(typed.repoBranch)) : shown.repoBranch;
+  if (url !== shown.repoUrl || branch !== shown.repoBranch) changes.repo = url || branch ? { url, branch } : null;
+  if ('staleDays' in typed && String(typed.staleDays).trim() !== shown.staleDays) changes.staleDays = Number(String(typed.staleDays).trim());
+  return { changes, version: model?.version ?? null, repoChanged: 'repo' in changes };
+}
+
+/** A move route's answer, or its refusal, in words. */
+export function moveOutcomeText(result) {
+  const answer = obj(result?.response);
+  if (result?.ok) {
+    const name = toText(obj(answer.relay).name) || shortId(answer.homeRelayId) || 'the other relay';
+    if (answer.state === 'moved') return `Moved to ${name}.`;
+    if (answer.state === 'cancelled') return 'Cancelled: the project stays here.';
+    if (answer.state === 'moving') return 'The other relay has not answered yet: the project stays moving, and this relay asks again.';
+    return 'Done.';
+  }
+  const code = toText(result?.code);
+  const details = obj(result?.details);
+  if (code === 'PROJECT_MOVE_REFUSED') {
+    if (toText(details.reason) === 'not_moving') return 'The project is not moving any more.';
+    const why = REFUSED_CODE_TEXT[toText(details.code)] || REFUSED_TEXT[toText(details.reason)] || toText(details.code) || 'it was refused';
+    return `Not moved: ${why}. The project stays here.`;
+  }
+  if (REFUSED_CODE_TEXT[code]) return `Not moved: ${REFUSED_CODE_TEXT[code]}. The project stays here.`;
+  return toText(result?.refusal) || 'No answer from this relay.';
+}
+
+/** The relays a project can move to, from GET …/move-targets. */
+export function targetsModel(answer) {
+  const rows = Array.isArray(obj(answer).targets) ? answer.targets : [];
+  const offered = [];
+  const others = [];
+  for (const row of rows) {
+    const relayId = toText(row?.relayId);
+    if (!relayId) continue;
+    const label = toText(row?.name) || shortId(relayId);
+    if (row?.offered === true) offered.push({ relayId, label });
+    else others.push({ relayId, label, reason: toText(row?.reason) || 'not offered' });
+  }
+  return { offered, others, emptyText: rows.length ? '' : 'No paired relay to move it to.' };
+}
+
+// ─── The DOM ────────────────────────────────────────────────────────────────
+
+function el(doc, tag, className, text) {
+  const node = doc.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function button(doc, label, action, data = {}) {
+  const node = el(doc, 'button', 'project-settings-button', label);
+  node.type = 'button';
+  node.dataset.pageAction = action;
+  for (const [key, value] of Object.entries(data)) if (value !== undefined && value !== '') node.dataset[key] = String(value);
+  return node;
+}
+
+function field(doc, label, input, hint = '') {
+  const row = el(doc, 'label', 'project-settings-field');
+  row.append(el(doc, 'span', 'project-settings-label', label), input);
+  if (hint) row.append(el(doc, 'span', 'project-settings-hint', hint));
+  return row;
+}
+
+function input(doc, name, value, { type = 'text', multiline = false, max = 0 } = {}) {
+  const node = doc.createElement(multiline ? 'textarea' : 'input');
+  if (!multiline) node.type = type;
+  node.name = name;
+  node.className = 'project-settings-input';
+  node.value = value;
+  if (max) node.maxLength = max;
+  return node;
+}
+
+function homeNode(doc, model, targets) {
+  const node = el(doc, 'div', 'project-settings-home');
+  node.append(el(doc, 'p', 'project-settings-home-line', 'Home relay: this relay.'));
+  if (!targets) {
+    node.append(button(doc, 'Move to another relay…', 'settings-targets', { projectId: model.projectId }));
+    return node;
+  }
+  if (targets.loading) {
+    node.append(el(doc, 'p', 'project-settings-hint', 'Asking the paired relays…'));
+    return node;
+  }
+  const list = targetsModel(targets.answer);
+  if (list.emptyText) node.append(el(doc, 'p', 'project-settings-hint', list.emptyText));
+  if (list.offered.length) {
+    const select = el(doc, 'select', 'project-settings-input');
+    select.name = 'toRelayId';
+    for (const target of list.offered) {
+      const option = el(doc, 'option', '', target.label);
+      option.value = target.relayId;
+      select.append(option);
+    }
+    node.append(field(doc, 'Move to', select));
+    node.append(button(doc, 'Move', 'settings-move', { projectId: model.projectId }));
+  }
+  if (list.others.length) {
+    const rows = el(doc, 'ul', 'project-settings-others');
+    for (const other of list.others) {
+      const row = el(doc, 'li', 'project-settings-other');
+      row.dataset.relayId = other.relayId;
+      row.append(el(doc, 'span', 'project-settings-other-name', other.label), el(doc, 'span', 'project-settings-hint', `: ${other.reason}`));
+      rows.append(row);
+    }
+    node.append(rows);
+  }
+  return node;
+}
+
+/**
+ * The settings fold, or null. `targets`: null before the person opened the
+ * picker, `{ loading: true }` while the relays are asked, then `{ answer }`.
+ */
+export function renderProjectSettings(doc, page, { open = false, targets = null, formatDate } = {}) {
+  const model = settingsModel(page, { formatDate });
+  if (!model) return null;
+  const fold = el(doc, 'details', 'project-settings');
+  fold.dataset.projectId = model.projectId;
+  fold.dataset.mode = model.mode;
+  if (model.version != null) fold.dataset.version = String(model.version);
+  fold.open = open;
+  fold.append(el(doc, 'summary', 'project-settings-head', model.mode === 'moving' ? 'Home relay' : 'Settings'));
+  if (model.mode === 'moving') {
+    fold.open = true;
+    fold.append(el(doc, 'p', 'project-settings-moving', model.move.text));
+    if (model.move.stuckText) fold.append(el(doc, 'p', 'project-settings-stuck', model.move.stuckText));
+    fold.append(button(doc, 'Resolve now', 'settings-resolve', { projectId: model.projectId }));
+    return fold;
+  }
+  if (model.mode === 'archived') {
+    fold.append(el(doc, 'p', 'project-settings-hint', 'Archived: unarchive it to change it.'));
+    fold.append(button(doc, 'Unarchive', 'settings-unarchive', { projectId: model.projectId }));
+    return fold;
+  }
+  const form = el(doc, 'div', 'project-settings-form');
+  const f = model.fields;
+  form.append(field(doc, 'Name', input(doc, 'name', f.name)));
+  form.append(field(doc, 'Goal', input(doc, 'goal', f.goal, { multiline: true })));
+  form.append(field(doc, 'Key', input(doc, 'key', f.key), 'Agents name the project by its key.'));
+  const state = el(doc, 'select', 'project-settings-input');
+  state.name = 'state';
+  for (const option of model.states) {
+    const node = el(doc, 'option', '', option.text);
+    node.value = option.value;
+    state.append(node);
+  }
+  state.value = f.state;
+  form.append(field(doc, 'State', state, 'Paused: an agent\'s new session on it waits for your Allow.'));
+  form.append(field(doc, 'Paused until', input(doc, 'pausedUntil', f.pausedUntil, { type: 'date' })));
+  form.append(field(doc, 'Pause note', input(doc, 'pauseNote', f.pauseNote, { multiline: true })));
+  form.append(field(doc, 'Repository URL', input(doc, 'repoUrl', f.repoUrl), 'A user name or password in the URL is not kept.'));
+  form.append(field(doc, 'Branch', input(doc, 'repoBranch', f.repoBranch)));
+  if (model.repoWarning) form.append(el(doc, 'p', 'project-settings-warning', model.repoWarning));
+  form.append(field(doc, 'Stale after (days)', input(doc, 'staleDays', f.staleDays, { type: 'number' })));
+  const actions = el(doc, 'div', 'project-settings-actions');
+  actions.append(button(doc, 'Save', 'settings-save', { projectId: model.projectId }), button(doc, 'Archive', 'settings-archive', { projectId: model.projectId }));
+  form.append(actions);
+  fold.append(form);
+  fold.append(homeNode(doc, model, targets));
+  return fold;
+}
+
+/** The inputs of the fold by name (what the person typed). */
+export function readSettingsForm(fold) {
+  const form = {};
+  for (const node of fold?.querySelectorAll?.('.project-settings-form [name]') || []) form[node.name] = node.value;
+  return form;
+}
+
+export const PROJECT_SETTINGS_CSS = `
+  .project-settings { border: 1px solid var(--border); border-radius: calc(8px * var(--ui-scale)); background: var(--bg2); padding: calc(6px * var(--ui-scale)) calc(8px * var(--ui-scale)); }
+  .project-settings-head { cursor: pointer; font-weight: 600; }
+  .project-settings-form, .project-settings-home { display: grid; gap: calc(6px * var(--ui-scale)); margin-top: calc(6px * var(--ui-scale)); }
+  .project-settings-field { display: grid; gap: calc(2px * var(--ui-scale)); min-width: 0; }
+  .project-settings-label { font-size: var(--fs-meta-sm); color: var(--muted); }
+  .project-settings-input { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: calc(6px * var(--ui-scale)); padding: calc(4px * var(--ui-scale)); font: inherit; min-width: 0; max-width: 100%; }
+  textarea.project-settings-input { min-height: calc(48px * var(--ui-scale)); resize: vertical; }
+  .project-settings-hint, .project-settings-moving, .project-settings-home-line { margin: 0; color: var(--muted); font-size: var(--fs-meta-sm); }
+  .project-settings-warning, .project-settings-stuck { margin: 0; color: var(--danger); font-size: var(--fs-meta-sm); }
+  .project-settings-actions { display: flex; flex-wrap: wrap; gap: calc(8px * var(--ui-scale)); }
+  .project-settings-button { background: var(--bg3); color: var(--text); border: 1px solid var(--border); border-radius: calc(6px * var(--ui-scale)); padding: calc(3px * var(--ui-scale)) calc(8px * var(--ui-scale)); font-size: var(--fs-meta-sm); cursor: pointer; justify-self: start; }
+  .project-settings-button:hover { border-color: var(--accent); color: var(--accent); }
+  .project-settings-others { list-style: none; margin: 0; padding: 0; display: grid; gap: calc(4px * var(--ui-scale)); }
+  .project-settings-other { display: flex; flex-wrap: wrap; gap: calc(6px * var(--ui-scale)); align-items: baseline; }
+  @media (max-width: 640px) { .project-settings-button { min-height: calc(32px * var(--ui-scale)); } }
+`;

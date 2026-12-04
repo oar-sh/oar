@@ -8,6 +8,7 @@ import {
   REMOTE_RELAY_ERROR_CODES,
   REMOTE_RELAY_LIMITS,
   REMOTE_RELAY_NO_GROUP,
+  REMOTE_RELAY_NO_PROJECT,
   REMOTE_RELAY_PROVIDERS,
   REMOTE_RELAY_SEND_PROVIDERS,
   REMOTE_RELAY_SESSION_SETTINGS,
@@ -494,6 +495,19 @@ test('event actions default to this relay and validate their arguments', () => {
   });
   assert.match(validate({ action: 'subscribe', events: ['relay_restarted', 'turn_end'] }).error, /needs sessions .* unless events names only relay_restarted/);
   assert.deepEqual(validate({ action: 'subscribe', sessions: ['conv-a'], events: ['relay_restarted'] }).args.sessions, ['conv-a']);
+  // project_changed watches one project, alone and without sessions.
+  assert.deepEqual(validate({ action: 'subscribe', events: ['project_changed'], project: ' walnut ' }), {
+    ok: true,
+    action: 'subscribe',
+    args: { relay: 'this', events: ['project_changed'], project: 'walnut' },
+  });
+  assert.match(validate({ action: 'subscribe', events: ['project_changed'] }).error, /project_changed needs project/);
+  assert.match(validate({ action: 'subscribe', sessions: ['conv-a'], project: 'walnut' }).error, /project goes with events \["project_changed"\] only/);
+  assert.match(validate({ action: 'subscribe', events: ['project_changed', 'turn_end'], project: 'walnut' }).error, /only; subscribe to other events separately/);
+  assert.match(validate({ action: 'subscribe', events: ['project_changed', 'relay_restarted'], project: 'walnut' }).error, /only; subscribe to other events separately/);
+  assert.match(validate({ action: 'subscribe', sessions: ['conv-a'], events: ['project_changed'], project: 'walnut' }).error, /leave sessions out/);
+  assert.match(validate({ action: 'subscribe', sessions: 'all', events: ['project_changed'], project: 'walnut' }).error, /leave sessions out/);
+  assert.match(REMOTE_RELAY_TOOL_DESCRIPTION, /project_changed \(only when named, with project: its key or id, no sessions\)/);
   assert.match(validate({ action: 'subscribe', sessions: ['all', 'conv-a'] }).error, /not both/);
   assert.match(validate({ action: 'subscribe', sessions: ['conv-a'], events: ['nope'] }).error, /events must be some of/);
   assert.deepEqual(validate({ action: 'subscribe', sessions: ['conv-a'], events: ['subagent_finished', 'task_finished'] }).args.events, ['subagent_finished', 'task_finished']);
@@ -570,6 +584,7 @@ test('what the input check hands on passes it again unchanged, for every action'
     { action: 'subscribe', sessions: 'all', events: ['turn_end'], once: true, stalled_minutes: 20, heartbeat_minutes: 60 },
     { action: 'subscribe', relay: 'linux-test', sessions: ['conv-a', 'conv-b'], match: 'done' },
     { action: 'subscribe', events: ['relay_restarted'], once: true },
+    { action: 'subscribe', events: ['project_changed'], project: 'walnut', digest_minutes: 15 },
     { action: 'subscribe', sessions: ['all'], digest_minutes: 30, quiet_hours: { from: '23:00', to: '06:00', tz: 'Europe/Berlin' }, exclude: ['conv-a'] },
     { action: 'unsubscribe', subscription_id: 'all' },
     { action: 'unsubscribe', subscription_id: 'sub_fixture1' },
@@ -584,6 +599,14 @@ test('what the input check hands on passes it again unchanged, for every action'
     { action: 'ask', relay: 'linux-test', session: 'conv-b', question: 'Ship it?' },
     { action: 'list_questions', session: 'conv-b' },
     { action: 'withdraw', question_id: 'ask_fixture01' },
+    { action: 'list_projects' },
+    { action: 'list_projects', relay: 'this' },
+    { action: 'read_project', relay: 'this', project: 'garden', milestone: 'm1' },
+    { action: 'next_slice', project: 'garden' },
+    { action: 'update_project', project: 'garden', create: true, name: 'Garden', goal: 'A quiet garden' },
+    { action: 'update_project', project: 'garden', milestones: { add: [{ key: 'm1', title: 'Beds', goal: 'Dig', after: 'm0' }], order: ['m1', 'm0'] }, slices: { add: [{ milestone: 'm1', key: 's1', title: 'Soil', notes: 'Loam', spec_ref: 'docs/soil.md', depends_on: ['s0'], after: 's0', state: 'ready' }], milestone: 'm1', order: ['s1', 's0'] }, close_milestone: 'm0' },
+    { action: 'update_slice', project: 'garden', slice: 's1', state: 'implemented', note: 'Dug', commit: 'abc1234', branch: 'feat/soil', check_note: 'Tests pass' },
+    { action: 'update_slice', project: 'garden', slice: 's1', notes: 'More loam', link: { kind: 'file', ref: 'docs/soil.md', title: 'Soil' } },
   ];
   for (const input of inputs) {
     const first = validateRemoteRelayToolInput(input);
@@ -797,7 +820,7 @@ test('create_session refuses an argument it does not take and lists its argument
   assert.equal(refused.ok, false);
   assert.equal(refused.code, REMOTE_RELAY_ERROR_CODES.invalidInput);
   assert.match(refused.error, /^create_session does not take: groupId, scope, session\./);
-  assert.match(refused.error, /Its arguments: relay, text, provider, model, cwd, repo, branch, mode, effort, title, group, wait_seconds, planOnly, images, image\./);
+  assert.match(refused.error, /Its arguments: relay, text, provider, model, cwd, repo, branch, mode, effort, title, group, wait_seconds, planOnly, images, image, project, slice, project_relay\./);
   assert.match(refused.error, /Nothing was created\./);
   // The refusal comes first, before any other check of the call.
   assert.equal(validateRemoteRelayToolInput({ action: 'create_session', relay: 'this', bogus: 1 }).error.startsWith('create_session does not take: bogus'), true);
@@ -876,8 +899,8 @@ test('update_session: a full-permission write action on one session, with the se
   assert.equal(isRemoteRelayWriteAction('update_session'), true);
   assert.equal(remoteRelayPermissionAllows('prompt', 'update_session'), false);
   assert.equal(remoteRelayPermissionAllows('full', 'update_session'), true);
-  assert.deepEqual([...REMOTE_RELAY_SESSION_SETTINGS], ['model', 'effort', 'mode', 'auto_compact_window', 'title', 'group', 'thinking_enabled', 'thinking_display', 'cwd', 'planOnly', 'image']);
-  assert.deepEqual([...REMOTE_RELAY_ACTION_ARGUMENTS.update_session], ['session', ...REMOTE_RELAY_SESSION_SETTINGS]);
+  assert.deepEqual([...REMOTE_RELAY_SESSION_SETTINGS], ['model', 'effort', 'mode', 'auto_compact_window', 'title', 'group', 'thinking_enabled', 'thinking_display', 'cwd', 'planOnly', 'image', 'project', 'slice']);
+  assert.deepEqual([...REMOTE_RELAY_ACTION_ARGUMENTS.update_session], ['session', ...REMOTE_RELAY_SESSION_SETTINGS, 'project_relay']);
   const parsed = validateRemoteRelayToolInput({
     action: 'update_session', relay: 'this', session: ' conv-a ', model: ' claude-opus-5 ', effort: 'HIGH', mode: 'Plan',
     auto_compact_window: '150000', title: '  Docs pass ', group: ' Docs ', thinking_enabled: 'off', thinking_display: 'Omitted', cwd: ' /home/dev/next ',
@@ -913,6 +936,25 @@ test('update_session: group takes an id or name, and "none" or null take the ses
   assert.equal(REMOTE_RELAY_NO_GROUP, 'none');
 });
 
+test('project and slice: a key or id each; update_session alone clears with null or "none", and a slice needs its project', () => {
+  const create = (extra) => validateRemoteRelayToolInput({ action: 'create_session', relay: 'this', text: 'Do the docs pass', ...extra });
+  const update = (extra) => validateRemoteRelayToolInput({ action: 'update_session', relay: 'this', session: 'conv-a', ...extra });
+  const made = create({ project: ' alpha ', slice: 'slc_1' });
+  assert.equal(made.ok, true, made.error);
+  assert.deepEqual([made.args.project, made.args.slice], ['alpha', 'slc_1']);
+  assert.match(create({ slice: 's1' }).error, /slice needs project/);
+  assert.match(create({ project: REMOTE_RELAY_NO_PROJECT }).error, /clears a session's project with update_session/);
+  assert.match(create({ project: 7 }).error, /project must be text/);
+  assert.match(create({ project: 'p'.repeat(201) }).error, /longer than 200 characters/);
+  assert.equal('project' in create({ project: '  ' }).args, false);
+
+  assert.equal(update({ project: null }).args.project, null);
+  assert.equal(update({ project: 'None' }).args.project, null);
+  assert.equal(update({ slice: 's2' }).args.slice, 's2', 'the session\'s own project');
+  assert.match(update({ project: null, slice: 's2' }).error, /slice cannot be set while project clears/);
+  assert.match(update({ slice: ['s2'] }).error, /slice must be text/);
+});
+
 test('update_session: auto_compact_window, thinking and mode are checked for their shape', () => {
   const validate = (extra) => validateRemoteRelayToolInput({ action: 'update_session', relay: 'this', session: 'conv-a', ...extra });
   assert.equal(validate({ auto_compact_window: 0 }).args.auto_compact_window, 'auto');
@@ -946,7 +988,7 @@ test('update_session: auto_compact_window, thinking and mode are checked for the
 test('update_session refuses an argument it does not take, the owner-only switch with a word on why', () => {
   const refused = validateRemoteRelayToolInput({ action: 'update_session', relay: 'this', session: 'conv-a', model: 'x', text: 'go' });
   assert.equal(refused.ok, false);
-  assert.match(refused.error, /^update_session does not take: text\. Its arguments: relay, session, model, effort, mode, auto_compact_window, title, group, thinking_enabled, thinking_display, cwd, planOnly, image\. Nothing was changed\.$/);
+  assert.match(refused.error, /^update_session does not take: text\. Its arguments: relay, session, model, effort, mode, auto_compact_window, title, group, thinking_enabled, thinking_display, cwd, planOnly, image, project, slice, project_relay\. Nothing was changed\.$/);
   const owner = validateRemoteRelayToolInput({ action: 'update_session', relay: 'this', session: 'conv-a', may_create_sessions: true });
   assert.equal(owner.ok, false);
   assert.match(owner.error, /does not take: may_create_sessions\..*the owner's setting alone/);
@@ -1120,4 +1162,76 @@ test('image.preset: a turn names a preset by its shape alone; update_session tak
   assert.match(schema.description, /"Draft square", "Photo landscape", "Portrait", "Wallpaper 4K", "Sticker"/);
   assert.match(schema.description, /fields named next to it win over it/);
   assert.match(REMOTE_RELAY_TOOL_DESCRIPTION, /imagePresets/);
+});
+
+test('the project actions: permissions, no approval card, and what the text says about the commit check', async () => {
+  const contract = await import('./remote-relay-contract.mjs');
+  assert.deepEqual([...contract.REMOTE_RELAY_PROJECT_ACTIONS], ['list_projects', 'read_project', 'update_project', 'update_slice', 'next_slice']);
+  assert.deepEqual(
+    Object.fromEntries(contract.REMOTE_RELAY_PROJECT_ACTIONS.map((action) => [action, remoteRelayActionPermission(action)])),
+    { list_projects: 'read', read_project: 'read', update_project: 'full', update_slice: 'prompt', next_slice: 'read' },
+  );
+  for (const action of contract.REMOTE_RELAY_PROJECT_ACTIONS) {
+    assert.equal(isRemoteRelayWriteAction(action), false, `${action} gets no approval card`);
+    assert.ok(REMOTE_RELAY_ACTIONS.includes(action));
+    assert.ok(REMOTE_RELAY_TOOL_INPUT_SCHEMA.properties.action.enum.includes(action));
+  }
+  assert.deepEqual([...contract.REMOTE_RELAY_TRACKER_WRITE_ACTIONS], ['update_project', 'update_slice']);
+  assert.equal(contract.isRemoteRelayTrackerWriteAction('update_slice'), true);
+  assert.equal(contract.isRemoteRelayTrackerWriteAction('read_project'), false);
+  assert.ok(REMOTE_RELAY_TOOL_DESCRIPTION.includes(contract.REMOTE_RELAY_COMMIT_CHECK_LIMIT), 'the tool text states what the check proves');
+  assert.ok(REMOTE_RELAY_TOOL_INPUT_SCHEMA.properties.action.description.includes(contract.REMOTE_RELAY_COMMIT_CHECK_LIMIT)
+    || JSON.stringify(REMOTE_RELAY_TOOL_INPUT_SCHEMA).includes(contract.REMOTE_RELAY_COMMIT_CHECK_LIMIT), 'so does the schema');
+});
+
+test('the project actions: no relay is left for the tool (the session\'s own project, else this relay), and the shapes are checked', () => {
+  assert.deepEqual(validateRemoteRelayToolInput({ action: 'list_projects' }), { ok: true, action: 'list_projects', args: {} });
+  assert.deepEqual(validateRemoteRelayToolInput({ action: 'next_slice', relay: 'linux-test', project: 'garden' }),
+    { ok: true, action: 'next_slice', args: { relay: 'linux-test', project: 'garden' } }, 'the relay check is the tool\'s');
+  const refused = [
+    [{ action: 'read_project' }, /needs project/],
+    [{ action: 'update_project', project: 'garden' }, /needs something to do/],
+    [{ action: 'update_project', project: 'garden', create: true }, /create needs name/],
+    [{ action: 'update_project', project: 'garden', slices: { order: ['s1'] } }, /slices\.order needs slices\.milestone/],
+    [{ action: 'update_project', project: 'garden', milestones: { add: [{ key: 'm1' }] } }, /milestones\.add\[0\]\.title is required/],
+    [{ action: 'update_project', project: 'garden', milestones: 'm1' }, /milestones must be an object/],
+    [{ action: 'update_slice', project: 'garden' }, /needs slice/],
+    [{ action: 'update_slice', project: 'garden', slice: 's1' }, /needs something to do/],
+    [{ action: 'update_slice', project: 'garden', slice: 's1', note: 'why' }, /note goes with state.*Nothing was changed/],
+    [{ action: 'update_slice', project: 'garden', slice: 's1', commit: 'abc', check_note: 'ok' }, /commit, check_note go with state/],
+    [{ action: 'update_slice', project: 'garden', slice: 's1', state: 'finished' }, /state must be one of/],
+    [{ action: 'update_slice', project: 'garden', slice: 's1', link: { kind: 'ftp', ref: 'x' } }, /link\.kind must be one of/],
+    [{ action: 'update_slice', project: 'garden', slice: 's1', link: { kind: 'url' } }, /link needs kind and ref/],
+  ];
+  for (const [input, error] of refused) {
+    const result = validateRemoteRelayToolInput(input);
+    assert.equal(result.ok, false, JSON.stringify(input));
+    assert.match(result.error, error, JSON.stringify(input));
+  }
+  // The scheme of a url link is the service's to check (http or https only,
+  // project-service.mjs): the contract passes the link on as it came.
+  assert.equal(validateRemoteRelayToolInput({ action: 'update_slice', project: 'garden', slice: 's1', link: { kind: 'url', ref: 'javascript:void(0)' } }).ok, true);
+});
+
+test('the project actions name what they do not take, top level and inside lists, and hand none of it on', () => {
+  const crafted = { actor: { kind: 'person' }, rights: ['projects'], lineage: ['c-owner'], commitCheck: { status: 'ok' } };
+  const result = validateRemoteRelayToolInput({
+    action: 'update_project',
+    project: 'garden',
+    ...crafted,
+    milestones: { add: [{ key: 'm1', title: 'Beds', actor: 'person' }], rights: ['milestones'] },
+    slices: { add: [{ milestone: 'm1', key: 's1', title: 'Soil', commitCheck: { status: 'ok' } }] },
+  });
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.ignored.sort(), ['actor', 'commitCheck', 'lineage', 'milestones.add[0].actor', 'milestones.rights', 'rights', 'slices.add[0].commitCheck'].sort());
+  assert.deepEqual(result.args, {
+    project: 'garden',
+    milestones: { add: [{ key: 'm1', title: 'Beds' }] },
+    slices: { add: [{ milestone: 'm1', key: 's1', title: 'Soil' }] },
+  });
+  const slice = validateRemoteRelayToolInput({ action: 'update_slice', project: 'garden', slice: 's1', state: 'verified', check_note: 'ok', ...crafted, link: { kind: 'url', ref: 'https://example.com', actor: 'x' } });
+  assert.equal(slice.ok, true);
+  assert.deepEqual(slice.ignored.sort(), ['actor', 'commitCheck', 'lineage', 'link.actor', 'rights'].sort());
+  for (const key of Object.keys(crafted)) assert.equal(slice.args[key], undefined, key);
+  assert.equal(slice.args.link.actor, undefined);
 });

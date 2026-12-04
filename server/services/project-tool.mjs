@@ -1,0 +1,632 @@
+'use strict';
+
+// relay_tool's project actions (list_projects, read_project, update_project,
+// update_slice, next_slice), for the dispatcher. Only a session's own agent
+// token writes, as an agent, and only from the facts of this relay: its
+// conversation and lineage come from the conversation rows, its rights from
+// the rights service (asked here, one after another, before anything is
+// written), and the commit check of an agent's `verified` from its own
+// checkout. No argument carries any of them. Each write has its own write
+// id. `run` never throws: an unexpected error answers 500 and its log line
+// names the action, the conversation and the error's code only.
+//
+// `relay` names where the project lives: this relay ("this" or its name), a
+// paired relay (project-remote.mjs; that relay decides, project-peer.mjs),
+// or "all" for list_projects. Left out, it is the relay of the calling
+// session's own project, else this one.
+
+import { randomUUID as nodeRandomUUID } from 'crypto';
+import { AGENT_TOKEN_KINDS } from '../../shared/relay-credentials.mjs';
+import {
+  REMOTE_RELAY_ERROR_CODES,
+  REMOTE_RELAY_LIMITS,
+  REMOTE_RELAY_LOCAL_ALIAS,
+  REMOTE_RELAY_LOCAL_ID,
+  REMOTE_RELAY_PROJECT_ACTIONS,
+  REMOTE_RELAY_PROJECT_ALL,
+  REMOTE_RELAY_PROJECT_OUTBOX_CODES,
+  isRemoteRelayTrackerWriteAction,
+} from '../../shared/remote-relay-contract.mjs';
+import { failure, shortId } from './remote-relay-replies.mjs';
+import { PROJECT_ERRORS, ProjectError, createProjectService, normalizeProjectKey } from './project-service.mjs';
+import { createProjectVerifier } from './project-verifier.mjs';
+import { createCommitChecker } from './project-commit-check.mjs';
+import { principalOf } from './relay-principal.mjs';
+import {
+  createProjectPeer,
+  executeSteps,
+  findSliceIn,
+  logCode,
+  neededRights,
+  planProjectWrite,
+  projectRefusal,
+  readAction,
+  refused,
+  writeAnswer,
+} from './project-peer.mjs';
+import { createProjectRemote } from './project-remote.mjs';
+import { createProjectOutbox, mayQueueUnsent } from './project-outbox.mjs';
+import { createProjectRecheck } from './project-recheck.mjs';
+import { createProjectMove } from './project-move.mjs';
+import { createProjectActivityHandlers } from './project-activity.mjs';
+import { createProjectOwnerCard } from './project-owner-card.mjs';
+import { createProjectChangedFeed, projectDeletedDetail } from './project-changed-events.mjs';
+import { createProjectFilings } from './project-filings.mjs';
+import { createProjectSessionHint } from './project-session-hint.mjs';
+import { createPauseHold } from './project-pause-hold.mjs';
+import { INBOX_REMOTE_CHANGED_EVENT, PROJECTS_CHANGED_EVENT } from '../../shared/relay-asks.mjs';
+
+const LOG_PREFIX = '[remote-relays]';
+const INTERNAL_TEXT = 'The project action failed on this relay; see its server log. Steps it reports as done stay done.';
+
+function text(value) {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+/** A relay's name from the registry by its instance id; '' when unknown. */
+export function relayNameFrom(relays, relayId) {
+  const id = text(relayId);
+  if (!id || !relays) return '';
+  try {
+    if (id === text(relays.instanceId?.())) return text(relays.selfName?.());
+    const entry = (relays.list?.() || []).find((item) => text(item?.relayId) === id);
+    return text(entry?.name);
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * The project service, its verifier and this relay's instance id, made when
+ * first used and again when the instance id changes. One commit checker
+ * serves them all. Throws when the database or the instance id is missing.
+ * `hasConversation(id)` answers whether a conversation row is here,
+ * `conversationGone(id)` whether it was deleted. `outbox()` is the tracker
+ * outbox (null without the database), made once; it tells a session the
+ * fate of its queued updates through `relayEvents` (the relay event
+ * service, or null). `ownerCard({ sessionOf, relayName })` is the owner's
+ * verification card (project-owner-card.mjs). `emit(event, payload)`
+ * reaches the browsers: each write that changes a project sends
+ * `projects_changed { projectId }` (the Projects view, and that project's
+ * page if it is open, reload), and each one that adds or ends a pending
+ * verification `inbox_remote_changed` (the Inbox reloads).
+ *
+ * Each write's history rows become `project_changed` events on
+ * `relayEvents` (project-changed-events.mjs), and a deleted project's
+ * subscriptions end. `filings()` reads the cards and sessions of a project
+ * or slice (project-filings.mjs); `sessionHint(conversationId, messageId)` is
+ * the hint of a session's first prompt (project-session-hint.mjs), naming the
+ * project's relay with `relayNameOf(relayId)`: by default the name the
+ * relay registry `relays` gives it (this relay's own, or a paired one's).
+ * The registry's inbound switch also decides whether a paired relay's
+ * project subscriptions get events.
+ */
+export function createProjectParts({
+  db,
+  selfRelayId,
+  checker = null,
+  relayEvents = null,
+  emit = null,
+  relays = null,
+  relayNameOf = (relayId) => relayNameFrom(relays, relayId),
+  now = () => Date.now(),
+  logger = console,
+} = {}) {
+  // A browser push that fails never undoes the write it tells of.
+  const onVerificationsChange = () => {
+    try { emit?.(INBOX_REMOTE_CHANGED_EVENT); } catch {}
+  };
+  const selfNow = () => {
+    try { return current().self; } catch { return ''; }
+  };
+  // While the switch for other relays' agents is off, a paired relay's
+  // project subscriptions get no events (its subscribe and fetch are refused too).
+  const pairedOpen = () => {
+    try { return relays?.getSelfSettings?.()?.inboundEnabled !== false; } catch { return false; }
+  };
+  const record = (detail) => relayEvents?.recordProjectChanged?.(detail, { paired: pairedOpen() });
+  const feed = createProjectChangedFeed({ db, selfRelayId: selfNow, record, logger });
+  // A failed browser push never holds back the write's events either.
+  const onChange = (change) => {
+    try { emit?.(PROJECTS_CHANGED_EVENT, { projectId: change?.projectId }); } catch {}
+    if (change?.deleted) {
+      const detail = projectDeletedDetail(change, selfNow());
+      const reason = change.movedTo ? 'project-moved' : 'project-deleted';
+      relayEvents?.endProjectSubscriptions?.(change.projectId, { detail, paired: pairedOpen(), reason });
+    } else feed(change);
+  };
+  let commitChecker = checker;
+  let built = null;
+  function current() {
+    if (!db) throw new Error('projects need the database');
+    const self = text(typeof selfRelayId === 'function' ? selfRelayId() : selfRelayId);
+    if (!self) throw new Error('this relay has no instance id yet');
+    if (!built || built.self !== self) {
+      commitChecker ??= createCommitChecker();
+      built = {
+        self,
+        service: createProjectService({ db, selfRelayId: self, now, logger, onChange, onVerificationsChange }),
+        verifier: createProjectVerifier({ db, selfRelayId: self, checker: commitChecker, now }),
+      };
+    }
+    return built;
+  }
+  const readProject = (ref) => current().service.readProject(ref, { historyLimit: 0 });
+  // A project subscription names a project of this relay that it could list.
+  relayEvents?.useProjects?.({
+    resolve: (ref) => {
+      const { project } = readProject(ref);
+      return { id: project.id, state: project.state, archived: project.archived };
+    },
+  });
+  let conversationStmt = null;
+  let statusStmt = null;
+  let outbox = null;
+  let filings = null;
+  let hint = null;
+  let checkAgain = null;
+  let moves = null;
+  const parts = {
+    hasConversation: (id) => {
+      if (!db) throw new Error('projects need the database');
+      conversationStmt ??= db.prepare('SELECT 1 FROM conversations WHERE id = ?');
+      return !!text(id) && !!conversationStmt.get(text(id));
+    },
+    conversationGone: (id) => {
+      if (!db) return false;
+      try {
+        statusStmt ??= db.prepare('SELECT status FROM conversations WHERE id = ?');
+        const row = statusStmt.get(text(id));
+        return !row || text(row.status) === 'deleted';
+      } catch {
+        return false;
+      }
+    },
+    outbox: () => {
+      if (!db) return null;
+      outbox ??= createProjectOutbox({ db, relayEvents: () => relayEvents, now, logger });
+      return outbox;
+    },
+    database: () => db,
+    now,
+    selfRelayId: () => current().self,
+    service: () => current().service,
+    verifier: () => current().verifier,
+    ownerCard: (options = {}) => createProjectOwnerCard({ ...options, parts, relayEvents: () => relayEvents, logger }),
+    filings: () => {
+      filings ??= createProjectFilings({ db, selfRelayId: selfNow });
+      return filings;
+    },
+    // The owner's "Check again" (project-routes.mjs), once createProjectTool has set it.
+    useCheckAgain: (run) => { checkAgain = run; },
+    checkAgain: (actor, project, slice) => {
+      if (!checkAgain) throw Object.assign(new Error('The commit re-check is not ready yet on this relay.'), { code: 'PROJECT_RECHECK_UNAVAILABLE', status: 503 });
+      return checkAgain(actor, project, slice);
+    },
+    // The person's move of a project (project-routes.mjs), once createProjectTool has set it.
+    useMove: (handle) => { moves = handle; },
+    move: () => {
+      if (!moves) throw Object.assign(new Error('Moving projects is not ready yet on this relay.'), { code: 'PROJECT_MOVE_UNAVAILABLE', status: 503 });
+      return moves;
+    },
+    sessionHint: (conversationId, messageId) => {
+      hint ??= createProjectSessionHint({ db, selfRelayId: selfNow, readProject, relayNameOf, logger });
+      return hint(conversationId, messageId);
+    },
+  };
+  return parts;
+}
+
+/**
+ * `parts` from createProjectParts. `consumeRateLimit(conversationId, write)`,
+ * `auditWrite(entry)`, `relayAccess`, `buildOrigin` and `mapRemoteError` are
+ * the dispatcher's; `localTarget()` names this relay; `agentRights()` is the
+ * rights service (or null); `registry` and `client` reach the paired relays;
+ * `projectRefs` holds the sessions' project refs (or null).
+ * `requestApproval` is the caller context's card, for the pause hold.
+ */
+export function createProjectTool({
+  parts,
+  agentRights = () => null,
+  getCallerContext = async () => null,
+  consumeRateLimit = () => null,
+  auditWrite = () => {},
+  localTarget = async () => ({ name: REMOTE_RELAY_LOCAL_ALIAS }),
+  randomUUID = nodeRandomUUID,
+  logger = console,
+  registry = null,
+  client = null,
+  relayAccess = () => null,
+  buildOrigin = async () => ({}),
+  projectRefs = null,
+  mapRemoteError = (error, relay) => failure(502, text(error?.code) || REMOTE_RELAY_ERROR_CODES.offline, text(error?.message) || 'The relay did not answer as expected.', { relay: relay?.name }),
+  requestApproval = async () => false,
+} = {}) {
+  const handles = (action) => REMOTE_RELAY_PROJECT_ACTIONS.includes(action);
+
+  // The writer is the session needWriter let through: always an agent.
+  function actorOf(call, rights) {
+    const context = parts.verifier().verifierContext(call.conversationId);
+    return {
+      kind: 'agent',
+      relayId: parts.selfRelayId(),
+      conversationId: context.conversationId || call.conversationId,
+      calledAs: call.conversationId,
+      relayName: call.relayName,
+      rights: [...rights],
+      lineage: context.lineage,
+      lineageUnknown: context.lineageUnknown,
+    };
+  }
+
+  // Only a session's own agent token writes, for the conversation it is bound
+  // to, and that conversation must still be on this relay. The cli token,
+  // the person and every other caller read; the person's own changes do not
+  // go through relay_tool. Checked before any card, count or project read.
+  function needWriter(call) {
+    const principal = principalOf(call.req);
+    const session = principal?.kind === 'agent' && principal.agentKind === AGENT_TOKEN_KINDS.session;
+    const bound = session ? text(principal.conversationId) : '';
+    if (!bound || bound !== call.conversationId) {
+      throw refused(PROJECT_ERRORS.readOnlyCaller, 'only a session\'s own agent token changes projects through relay_tool; the cli token, the person and other callers may read them');
+    }
+    if (!parts.hasConversation(bound)) throw refused(PROJECT_ERRORS.readOnlyCaller, 'the calling session is no longer on this relay');
+  }
+
+  // The rights `needed` ([{ right, detail }]), asked one after another: the
+  // first refusal ends the call before anything is written. `relay`: where
+  // the project lives, for the card.
+  async function askRights(call, needed, relay = { name: call.relayName, local: true }) {
+    const granted = [];
+    let caller = null;
+    for (const { right, detail } of needed) {
+      const rights = agentRights();
+      if (!rights) throw refused(PROJECT_ERRORS.rightRequired, 'agent rights are not available on this relay', { right });
+      caller ??= { conversationId: call.conversationId, ...((await getCallerContext(call.conversationId, call.req)) || {}) };
+      const decision = await rights.ensureRight({
+        right,
+        conversationId: call.conversationId,
+        callerContext: caller,
+        relay,
+        detail,
+        signal: call.signal,
+      });
+      if (!decision?.allowed) {
+        const code = text(decision?.code) === REMOTE_RELAY_ERROR_CODES.noTurn ? REMOTE_RELAY_ERROR_CODES.noTurn : PROJECT_ERRORS.rightRequired;
+        const error = refused(code, text(decision?.error) || `this needs the agent right "${right}"`, { right });
+        error.status = 403;
+        throw error;
+      }
+      granted.push(right);
+    }
+    return granted;
+  }
+
+  // The tracker outbox: its sweep starts here, so rows a restart left waiting
+  // go out without a call.
+  const outbox = registry && client ? parts?.outbox?.() || null : null;
+  // The re-check of a pending commit check: its jobs live in the outbox.
+  let remote = null;
+  const recheck = createProjectRecheck({ parts, outbox, remote: () => remote, registry, randomUUID, logger });
+  remote = createProjectRemote({
+    parts,
+    registry,
+    client,
+    relayAccess,
+    buildOrigin,
+    projectRefs,
+    mapRemoteError,
+    getCallerContext,
+    consumeRateLimit,
+    auditWrite,
+    askRights,
+    checkForVerify: (input) => parts.verifier().checkForVerify(input),
+    randomUUID,
+    outbox,
+    callerGone: (id) => parts.conversationGone?.(id) ?? false,
+    noteVerified: (input) => recheck.noteVerified(input),
+    logger,
+  });
+  outbox?.start();
+
+  async function selfName() {
+    try {
+      return text((await localTarget())?.name) || REMOTE_RELAY_LOCAL_ALIAS;
+    } catch {
+      return REMOTE_RELAY_LOCAL_ALIAS;
+    }
+  }
+
+  // A move of this relay's project to a paired relay, and the import of one
+  // moved here (its peer paths go past the same gates as the tracker's).
+  const move = createProjectMove({ parts, db: parts?.database?.() || null, registry, client, outbox, projectRefs, auditWrite, logger, now: parts?.now });
+  const handlers = { ...recheck.handlers, ...move.handlers, ...createProjectActivityHandlers({ parts }) };
+  const peer = createProjectPeer({ parts, registry, selfName, handlers, logger });
+  parts?.useCheckAgain?.((actor, project, slice) => recheck.checkAgain(actor, project, slice));
+  parts?.useMove?.({ moveProject: move.moveProject, cancelMove: move.cancelMove, moveState: move.moveState });
+  outbox?.setLocal?.({ home: () => parts.selfRelayId(), replay: (row) => replayHere(row) });
+  if (registry && client) move.start();
+
+  // ─── This relay ────────────────────────────────────────────────────────────
+
+  async function writeHere(call, action, args) {
+    const service = parts.service();
+    let view = null;
+    if (action === 'update_project' && args.create) {
+      const key = normalizeProjectKey(text(args.project));
+      let exists = false;
+      try {
+        service.readProject(key, { historyLimit: 0 });
+        exists = true;
+      } catch (error) {
+        if (!(error instanceof ProjectError) || ![PROJECT_ERRORS.notFound, PROJECT_ERRORS.deleted, PROJECT_ERRORS.moved].includes(error.code)) throw error;
+      }
+      if (exists) throw refused(PROJECT_ERRORS.keyTaken, `a project with the key "${key}" exists`, { key });
+    } else {
+      view = service.readProject(args.project, { historyLimit: 0 });
+      const waited = await behindMove(call, action, args, view);
+      if (waited.queued) return waited.queued;
+      view = waited.view;
+    }
+    const plan = planProjectWrite(action, args, view);
+    const rights = await askRights(call, neededRights(plan));
+    const commitCheck = plan.verify
+      ? await parts.verifier().checkForVerify({ conversationId: call.conversationId, repo: plan.verify.repo, commit: plan.verify.commit, signal: call.signal })
+      : null;
+    executeSteps(service, plan, actorOf(call, rights), { writeId: text(randomUUID()), commitCheck }, call.done);
+    if (commitCheck) {
+      try {
+        recheck.noteVerified({ home: parts.selfRelayId(), projectId: plan.state.projectId, sliceId: plan.sliceId, commitCheck, repo: plan.verify.repo, conversationId: call.conversationId, answer: { done: call.done } });
+      } catch (error) {
+        try { logger?.warn?.(`${LOG_PREFIX} recheck not noted conv=${shortId(call.conversationId)}: ${logCode(error)}`); } catch {}
+      }
+    }
+    return writeAnswer(call.relayName, action, plan, call.done);
+  }
+
+  // This relay's project while it is moving, or while updates made then
+  // still wait: an update that may wait (an update_slice that needs no
+  // right) goes behind them, and lands once where the project ends up;
+  // any other is refused with PROJECT_MOVING (503: try again later).
+  // Answers { view } (go on, with the project as it is now) or { queued }.
+  async function behindMove(call, action, args, view) {
+    const self = parts.selfRelayId();
+    const projectId = view.project.id;
+    const waits = () => (outbox?.available() ? outbox.waiting(self, projectId) : 0);
+    let current = view;
+    if (!current.project.moving && waits()) {
+      await outbox.drain(self, projectId);
+      current = parts.service().readProject(projectId, { historyLimit: 0 });
+    }
+    if (!current.project.moving && !waits()) return { view: current };
+    if (!outbox?.available() || !mayQueueUnsent(action, args)) {
+      throw new ProjectError(PROJECT_ERRORS.moving, current.project.moving
+        ? 'the project is moving to another relay; try again later'
+        : 'updates made while the project was moving have not all landed yet; try again later', { projectId });
+    }
+    const slice = findSliceIn(current, args.slice);
+    let commitCheck = null;
+    let repo = null;
+    if (args.state === 'verified') {
+      repo = current.project.repo || null;
+      if (repo && text(args.commit)) commitCheck = await parts.verifier().checkForVerify({ conversationId: call.conversationId, repo, commit: args.commit, signal: call.signal });
+    }
+    const writeId = text(randomUUID());
+    const { relay: _relay, ...rest } = args;
+    const context = parts.verifier().verifierContext(call.conversationId);
+    outbox.enqueue({
+      home: self,
+      projectId,
+      writeId,
+      action,
+      body: { args: { ...rest, project: projectId, slice: slice.id }, rights: [], ...(commitCheck ? { commitCheck, repo } : {}), sliceId: slice.id, sliceKey: slice.key },
+      conversationId: call.conversationId,
+      lineageRoot: text(context.lineage?.[0]?.conversationId) || null,
+    });
+    return {
+      queued: {
+        ok: true,
+        relay: call.relayName,
+        status: 'queued',
+        applied: false,
+        writeId,
+        note: 'The project is moving to another relay. This update has NOT been applied yet: it waits on this relay and is applied once, in order, where the project ends up. Do not assume the slice changed until read_project shows it.',
+      },
+    };
+  }
+
+  // An update queued while this relay's project was moving. While it moves
+  // the queue waits; once it moved, the rows went with it to the new home
+  // (moved in the same transaction; a row that raced it goes now); a move
+  // that did not happen leaves the project here, and the row runs here.
+  async function replayHere(row) {
+    let body = {};
+    try {
+      body = JSON.parse(row.body_json) || {};
+    } catch {}
+    const self = parts.selfRelayId();
+    const conversationId = text(row.conversation_id);
+    const service = parts.service();
+    let result;
+    try {
+      if (parts.conversationGone?.(conversationId)) {
+        result = { applied: false, code: REMOTE_RELAY_PROJECT_OUTBOX_CODES.callerGone };
+      } else {
+        const view = service.readProject(row.project_id, { historyLimit: 0 });
+        if (view.project.moving) return { stop: 'project' };
+        const plan = planProjectWrite(row.action, body.args || {}, view);
+        const context = parts.verifier().verifierContext(conversationId);
+        const actor = {
+          kind: 'agent',
+          relayId: self,
+          conversationId: context.conversationId || conversationId,
+          calledAs: conversationId,
+          relayName: '',
+          rights: Array.isArray(body.rights) ? body.rights : [],
+          lineage: context.lineage,
+          lineageUnknown: context.lineageUnknown,
+        };
+        const commitCheck = body.commitCheck && typeof body.commitCheck === 'object' ? body.commitCheck : null;
+        const done = [];
+        executeSteps(service, plan, actor, { writeId: row.write_id, commitCheck }, done);
+        if (commitCheck) {
+          try {
+            recheck.noteVerified({ home: self, projectId: row.project_id, sliceId: plan.sliceId, commitCheck, repo: body.repo || null, conversationId, answer: { done } });
+          } catch {}
+        }
+        result = { applied: true, status: 200, done, duplicate: done.length > 0 && done.every((step) => step?.duplicate === true) };
+      }
+    } catch (error) {
+      if (!(error instanceof ProjectError)) throw error;
+      if (error.code === PROJECT_ERRORS.moving) return { stop: 'project' };
+      const home = text(error.details?.homeRelayId);
+      if (error.code === PROJECT_ERRORS.moved && home && home !== self) {
+        outbox?.retarget(self, row.project_id, home);
+        outbox?.kick();
+        return { stop: 'project' };
+      }
+      result = { applied: false, status: error.status, code: error.code, details: error.details };
+    }
+    try {
+      auditWrite({
+        conversationId,
+        action: row.action,
+        relay: { name: '', id: REMOTE_RELAY_LOCAL_ID },
+        session: null,
+        outcome: `replay ${shortId(row.write_id)} ${result.applied ? (result.duplicate ? 'duplicate' : 'ok') : result.code}`,
+        ok: !!result.applied,
+      });
+    } catch {}
+    return result;
+  }
+
+  async function runHere(call, action, args, write) {
+    let reply;
+    try {
+      const retryAfterSeconds = consumeRateLimit(call.conversationId, write);
+      if (retryAfterSeconds !== null && retryAfterSeconds !== undefined) {
+        reply = failure(429, REMOTE_RELAY_ERROR_CODES.rateLimited,
+          `Too many remote relay calls from this conversation (at most ${REMOTE_RELAY_LIMITS.callsPerMinute} a minute, ${REMOTE_RELAY_LIMITS.writesPerMinute} of them writes). Try again in ${retryAfterSeconds} s.`,
+          { relay: call.relayName, retryAfterSeconds });
+      } else if (write) {
+        reply = { status: 200, body: await writeHere(call, action, args) };
+      } else {
+        reply = { status: 200, body: { ok: true, relay: call.relayName, ...readAction(parts.service(), action, args) } };
+      }
+    } catch (error) {
+      reply = answerError(call, action, error, write);
+    }
+    if (write) {
+      const ok = reply.status === 200;
+      try {
+        auditWrite({
+          conversationId: call.conversationId,
+          action,
+          relay: { name: call.relayName, id: REMOTE_RELAY_LOCAL_ID },
+          session: null,
+          outcome: ok ? 'ok' : text(reply.body?.code) || String(reply.status),
+          ok,
+        });
+      } catch {}
+    }
+    return reply;
+  }
+
+  function answerError(call, action, error, write) {
+    if (error instanceof ProjectError) return projectRefusal(call.relayName, error, write, call.done);
+    try {
+      logger?.warn?.(`${LOG_PREFIX} ${action} failed conv=${shortId(call.conversationId)}: ${logCode(error)}`);
+    } catch {}
+    return failure(500, REMOTE_RELAY_ERROR_CODES.internal, INTERNAL_TEXT, {
+      relay: call.relayName,
+      ...(write ? { details: { done: call.done } } : {}),
+    });
+  }
+
+  // ─── Where the project lives ───────────────────────────────────────────────
+
+  function selfRelayId() {
+    try {
+      return parts.selfRelayId();
+    } catch {
+      return '';
+    }
+  }
+
+  // { local } | { all } | { relay } (a paired relay's entry) | { failure }.
+  async function projectRelay(call, action, args) {
+    const named = text(args?.relay);
+    if (!named) {
+      let own = null;
+      try {
+        own = projectRefs?.read?.(call.conversationId) || null;
+      } catch {}
+      if (!own || own.homeRelayId === selfRelayId()) return { local: true };
+      const entry = ((await registry?.list?.()) || []).find((item) => text(item?.relayId) === own.homeRelayId && !item.identityHold);
+      if (entry) return { relay: entry };
+      return {
+        failure: failure(409, REMOTE_RELAY_ERROR_CODES.projectHomeUnpaired,
+          'This session\'s project lives on a relay that is not paired with this one now. Name relay ("this" or a relay from list_relays) to work on another project. Nothing was read or changed.',
+          { relay: call.relayName, details: { homeRelayId: own.homeRelayId, projectId: own.projectId } }),
+      };
+    }
+    const query = named.replace(/^@/, '').toLowerCase();
+    if (query === REMOTE_RELAY_PROJECT_ALL) {
+      if (action === 'list_projects') return { all: true };
+      return { failure: failure(400, REMOTE_RELAY_ERROR_CODES.invalidInput, `relay "${REMOTE_RELAY_PROJECT_ALL}" works with list_projects only: name the relay of the project for ${action}. Nothing was read or changed.`) };
+    }
+    if (query === REMOTE_RELAY_LOCAL_ALIAS) return { local: true };
+    const resolved = await registry?.resolve?.(named);
+    if (resolved?.relay) return { relay: resolved.relay };
+    if (resolved?.error !== 'ambiguous' && query === call.relayName.toLowerCase()) return { local: true };
+    const names = ((await registry?.list?.()) || []).map((entry) => text(entry?.name)).filter(Boolean);
+    const known = [`"${REMOTE_RELAY_LOCAL_ALIAS}" (this relay)`, ...names.map((name) => `"${name}"`)].join(', ');
+    return {
+      failure: failure(404, REMOTE_RELAY_ERROR_CODES.unknown,
+        resolved?.error === 'ambiguous'
+          ? `"${named}" names more than one paired relay; use its full name (${known}). Nothing was read or changed.`
+          : `No relay is called "${named}"; the relays are ${known}. Nothing was read or changed.`,
+        { relay: named }),
+    };
+  }
+
+  /**
+   * One project action, its arguments checked by the contract. Resolves to
+   * `{ status, body }`; never throws.
+   */
+  async function run({ conversationId, action, args = {}, req = null, signal } = {}) {
+    const write = isRemoteRelayTrackerWriteAction(action);
+    const call = { conversationId: text(conversationId), req, signal, relayName: REMOTE_RELAY_LOCAL_ALIAS, done: [] };
+    try {
+      call.relayName = await selfName();
+      if (write) needWriter(call);
+      const where = await projectRelay(call, action, args || {});
+      if (where.failure) return where.failure;
+      if (where.relay) return await remote.run(call, action, args || {}, where.relay);
+      if (where.all) {
+        const retryAfterSeconds = consumeRateLimit(call.conversationId, false);
+        if (retryAfterSeconds !== null && retryAfterSeconds !== undefined) {
+          return failure(429, REMOTE_RELAY_ERROR_CODES.rateLimited, `Too many remote relay calls from this conversation. Try again in ${retryAfterSeconds} s.`, { relay: call.relayName, retryAfterSeconds });
+        }
+        return await remote.listAll(call, call.relayName);
+      }
+    } catch (error) {
+      return answerError(call, action, error, write);
+    }
+    return runHere(call, action, args || {}, write);
+  }
+
+  return {
+    handles,
+    run,
+    settleSessionRef: (input) => remote.settleSessionRef(input),
+    // create_session's bootstrap refused for a paused project: the owner's card, then once more.
+    holdPaused: createPauseHold({ requestApproval }),
+    peer: (input) => peer.handle(input),
+    // The owner's "Check again" of a slice's pending commit check (its route reaches it through parts).
+    checkAgain: (actor, project, slice) => recheck.checkAgain(actor, project, slice),
+    // The person's move of a project to a paired relay (no route yet).
+    moveProject: (actor, project, options) => move.moveProject(actor, project, options),
+    cancelMove: (actor, project) => move.cancelMove(actor, project),
+  };
+}

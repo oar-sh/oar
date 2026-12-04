@@ -17,6 +17,8 @@ import {
   inboxItemLine,
   syncInboxFoldAll,
   buildPlanItem,
+  buildVerificationItem,
+  INBOX_VERIFY_KIND,
   answerThereUrl,
   canAnswerThere,
   captureInboxFolds,
@@ -34,6 +36,7 @@ import {
   renderInbox,
 } from './inbox-view.mjs';
 import { inboxGroupChoices } from './inbox-sections.mjs';
+import { OWNER_VERIFY_KIND } from '../../services/project-owner-card.mjs';
 
 const NOW = Date.parse('2026-03-02T12:00:00.000Z');
 const doc = new JSDOM('<!doctype html><body></body>').window.document;
@@ -696,4 +699,101 @@ test('folds in the Inbox: folded cards and sections by key; ➖ while one is ope
   panel.append(buildInboxCard(doc, ask('p1'), { relay: SELF, mode: 'panel', now: NOW, folded: true }));
   syncInboxFoldAll(button, panel);
   assert.equal(button.textContent, '➕');
+});
+
+// ─── A verification waiting on the person ──────────────────────────
+
+function verification(id, extra = {}) {
+  return {
+    id,
+    kind: 'owner_verify',
+    status: 'pending',
+    session: { id: 'conv-checker', title: 'Checker', startedBy: 'agent', group: null },
+    question: 'Verify parser · Split the parser',
+    projectId: 'prj_cache',
+    projectKey: 'cache',
+    projectName: 'Cache rollout',
+    sliceId: 'slc_parser',
+    sliceKey: 'parser',
+    sliceTitle: 'Split the parser',
+    version: 4,
+    evidence: { note: 'All tests pass.\nSee the log.', commit: 'abc1234', check: { result: 'reachable' } },
+    requestedBy: { relayName: 'bench-relay', relayId: 'instance-self', conversationId: 'conv-checker' },
+    createdAt: minutesAgo(3),
+    ...extra,
+  };
+}
+
+test('the kind is the server\'s', () => {
+  assert.equal(INBOX_VERIFY_KIND, OWNER_VERIFY_KIND);
+});
+
+test('a verification here: project, slice, who asked, the evidence open, a note field, Verify and Reject with the slice version', () => {
+  const card = buildVerificationItem(doc, verification('vrf_1'), { relay: SELF, now: NOW });
+  assert.deepEqual({ ...card.dataset }, { itemId: 'vrf_1', kind: 'owner_verify', relayId: 'self', status: 'pending' });
+  assert.equal(card.querySelector('.inbox-item-kind').textContent, 'Verify · waits on you');
+  assert.equal(card.querySelector('.inbox-item-header').textContent, 'Project Cache rollout');
+  assert.equal(card.querySelector('.inbox-item-question').textContent, 'parser · Split the parser');
+  assert.equal(card.querySelector('.inbox-open-session').textContent, 'Checker');
+  const evidence = card.querySelector('details.inbox-verify-evidence');
+  assert.equal(evidence.open, true);
+  assert.equal(evidence.querySelector('pre').textContent, 'All tests pass.\nSee the log.');
+  assert.equal(evidence.querySelector('.inbox-verify-commit').textContent, 'Commit abc1234');
+  assert.equal(evidence.querySelector('.inbox-verify-check').textContent, 'Commit check: reachable');
+  assert.ok(card.querySelector('textarea.inbox-answer-text'));
+  const buttons = [...card.querySelectorAll('button[data-inbox-action]')].filter((node) => node.dataset.inboxAction !== 'open');
+  assert.deepEqual(buttons.map((node) => node.textContent), ['Verify', 'Reject']);
+  assert.deepEqual({ ...buttons[0].dataset }, { relayId: 'self', itemId: 'vrf_1', projectId: 'prj_cache', version: '4', inboxAction: 'verify' });
+  assert.equal(buttons[1].dataset.inboxAction, 'reject');
+  // One asked from a paired relay: named by its relay, no session to open.
+  const far = buildVerificationItem(doc, verification('vrf_2', { session: { id: '', title: 'lab-relay' }, requestedBy: { relayName: 'lab-relay' } }), { relay: SELF, now: NOW });
+  assert.equal(far.querySelector('.inbox-open-session'), null);
+  assert.equal(far.querySelector('.inbox-item-asker').textContent, 'asked by an agent on lab-relay');
+});
+
+test('the agent\'s note, commit and check are text: markup and markdown are shown as they came, and clipped', () => {
+  const note = '<img src=x onerror="window.hit=1"> **bold** [link](javascript:alert(1))';
+  const card = buildVerificationItem(doc, verification('vrf_3', {
+    evidence: { note: `${note}${'n'.repeat(5_000)}`, commit: `<b>c</b>${'c'.repeat(300)}`, check: { result: '<i>ok</i>', reason: 'r'.repeat(300) } },
+  }), { relay: SELF, now: NOW });
+  assert.equal(card.querySelectorAll('img, b, i, a, strong').length, 0);
+  const text = card.querySelector('details.inbox-verify-evidence pre').textContent;
+  assert.ok(text.startsWith(note));
+  assert.equal(text.length, 4_000);
+  assert.equal(card.querySelector('.inbox-verify-commit').textContent, `Commit ${`<b>c</b>${'c'.repeat(300)}`.slice(0, 200)}`);
+  assert.ok(card.querySelector('.inbox-verify-check').textContent.startsWith('Commit check: <i>ok</i> (rrr'));
+  assert.ok(card.querySelector('.inbox-verify-check').textContent.length < 430);
+});
+
+test('a paired relay\'s verification is read-only here: what it is about and "Open there" to that relay\'s page', () => {
+  const remote = {
+    id: 'vrf_far', kind: 'owner_verify', status: 'pending', session: { id: '', title: null, startedBy: 'agent', group: null },
+    question: 'Verify parser · Split the parser', projectKey: 'cache', projectName: 'Cache rollout', sliceKey: 'parser', sliceTitle: 'Split the parser',
+    requestedBy: { relayName: 'lab-relay' }, createdAt: minutesAgo(2),
+  };
+  const root = renderInbox(doc, { relays: [{ ...SELF, items: [] }, { ...LAB, items: [remote] }], now: NOW });
+  const card = root.querySelector('[data-relay-id="r-lab"] [data-item-id="vrf_far"]');
+  assert.ok(card.classList.contains('inbox-verify'));
+  assert.equal(card.querySelectorAll('button[data-inbox-action]').length, 0, 'no Verify, no Reject');
+  assert.equal(card.querySelector('textarea'), null);
+  assert.equal(card.querySelector('details'), null, 'no evidence came');
+  const open = card.querySelector('.inbox-open-there-button');
+  assert.equal(open.textContent, 'Open there');
+  assert.equal(open.href, 'https://relay-b.example.test/');
+  assert.equal(canAnswerThere(remote, LAB), false);
+  assert.equal(inboxPendingCount([{ ...LAB, items: [remote] }]), 1);
+});
+
+test('a verification counts in the badge and folds to a "Verify" row; once decided the empty state is back', () => {
+  const relays = [{ ...SELF, items: [verification('vrf_4')] }];
+  assert.equal(inboxBadge(relays).pending, 1);
+  const folded = buildInboxCard(doc, verification('vrf_4'), { relay: SELF, now: NOW, folded: true });
+  assert.equal(folded.querySelector('.inbox-fold-part').textContent, 'Verify');
+  assert.equal(folded.querySelector('[data-inbox-action], textarea'), null);
+  const root = renderInbox(doc, { relays, now: NOW });
+  assert.equal(root.querySelectorAll('.inbox-verify').length, 1);
+  assert.equal(root.querySelector('.inbox-empty'), null);
+  const empty = renderInbox(doc, { relays: [{ ...SELF, items: [] }], now: NOW });
+  assert.equal(empty.querySelector('.inbox-verify'), null);
+  assert.equal(empty.querySelector('.inbox-empty').textContent, 'Nothing waits for you here.');
 });
