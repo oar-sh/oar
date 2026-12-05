@@ -220,6 +220,7 @@ const TABLE = [
   ['POST', '/api/inbox/relays/:relayId/asks/:id/answer', D, D],
   ['POST', '/api/inbox/relays/:relayId/asks/:id/dismiss', D, D],
   ['POST', '/api/projects/:projectId/verifications/:verificationId/answer', D, D],
+  ['POST', '/api/projects/:projectId/rule-proposals/:proposalId/answer', D, D],
 
   // ── Paired relays' own routes (with peer keys: peer only)
   ['POST', '/api/relay-asks/remote/ask', D, A],
@@ -243,10 +244,12 @@ const TABLE = [
   ['POST', '/api/remote-projects/next-slice', D, A],
   ['POST', '/api/remote-projects/update-project', D, A],
   ['POST', '/api/remote-projects/update-slice', D, A],
+  ['POST', '/api/remote-projects/propose-rule', D, A],
   ['POST', '/api/remote-projects/commit-check-result', D, A],
   ['POST', '/api/remote-projects/check-commit', D, A],
   ['POST', '/api/remote-projects/import', D, A],
   ['POST', '/api/remote-projects/move-status', D, A],
+  ['POST', '/api/remote-projects/move-check', D, A],
   ['POST', '/api/remote-projects/activity', D, A],
   // The Projects view and attaching a session group: the person's.
   ['GET', '/api/projects', D, D],
@@ -255,10 +258,13 @@ const TABLE = [
   ['GET', '/api/projects/:projectId', D, D],
   ['GET', '/api/projects/:projectId/history', D, D],
   ['POST', '/api/projects/:projectId/slices/:sliceId/check-again', D, D],
+  ['POST', '/api/projects/:projectId/slices/:sliceId/reopen', D, D],
   ['PATCH', '/api/projects/:projectId', D, D],
   ['GET', '/api/projects/:projectId/move-targets', D, D],
   ['POST', '/api/projects/:projectId/move', D, D],
   ['POST', '/api/projects/:projectId/move/resolve', D, D],
+  ['POST', '/api/projects/:projectId/import/answer', D, D],
+  ['POST', '/api/inbox/project-moves/:moveId/answer', D, D],
 
   // ── Drives, files, repo, git, uploads (nothing beyond the agent's own shell)
   ['POST', '/api/upload', A, D],

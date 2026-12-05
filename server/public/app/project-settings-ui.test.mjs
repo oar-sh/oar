@@ -71,6 +71,7 @@ globalThis.fetch = async (rawUrl, options = {}) => {
 };
 
 const ui = await import('./project-page-ui.js');
+const { RULES_KEPT_TEXT } = await import('./project-settings-view.mjs');
 const host = document.getElementById('messages');
 const wait = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
 const settle = () => wait(60);
@@ -135,6 +136,59 @@ test('a project changed meanwhile: the page shows the new values and says so', a
   assert.match(notice(), /changed meanwhile: it shows the new values now/);
   assert.equal(fold().dataset.version, '5');
   assert.equal(fold().querySelector('[name="name"]').value, 'Theirs');
+});
+
+test('the standing rules: Save sends them with the version shown; the counter follows the typing', async () => {
+  await openFresh();
+  fold().open = true;
+  const box = fold().querySelector('textarea[name="rules"]');
+  box.value = 'Run the tests first.';
+  box.dispatchEvent(new window.Event('input', { bubbles: true }));
+  assert.equal(fold().querySelector('.project-settings-count').textContent, '20 / 4,000 characters');
+  repaint();
+  assert.equal(fold().querySelector('textarea[name="rules"]').value, 'Run the tests first.');
+  assert.equal(fold().querySelector('.project-settings-count').textContent, '20 / 4,000 characters', 'a repaint counts what it kept');
+  answers.set('PATCH /api/projects/prj_walnut', [200, { ok: true, projectId: 'prj_walnut', state: 'active', version: 5 }]);
+  project = { ...project, rules: 'Run the tests first.', version: 5 };
+  click('[data-page-action="settings-save"]');
+  await settle();
+  assert.deepEqual(writes(), [{ method: 'PATCH', path: '/api/projects/prj_walnut', body: { rules: 'Run the tests first.', version: 4 } }]);
+  assert.equal(fold().dataset.version, '5');
+  assert.equal(fold().querySelector('.project-settings-rules-kept'), null, 'saved rules are not kept as typed');
+});
+
+test('rules typed while the project changed stay, with a warning, over every repaint until saved; other typed fields show the new values', async () => {
+  await openFresh();
+  fold().open = true;
+  typeInto('name', 'Mine');
+  typeInto('rules', 'My long rules');
+  project = { ...project, name: 'Theirs', rules: 'Their rules', version: 5 };
+  answers.set('PATCH /api/projects/prj_walnut', [409, { ok: false, error: 'The project changed.', code: 'PROJECT_CONFLICT' }]);
+  click('[data-page-action="settings-save"]');
+  await settle();
+  assert.equal(fold().dataset.version, '5');
+  assert.equal(fold().querySelector('[name="name"]').value, 'Theirs');
+  assert.equal(fold().querySelector('textarea[name="rules"]').value, 'My long rules');
+  assert.equal(fold().querySelector('textarea[name="rules"]').defaultValue, 'Their rules');
+  assert.equal(fold().querySelector('.project-settings-rules-kept').textContent, RULES_KEPT_TEXT);
+  repaint();
+  assert.equal(fold().querySelector('textarea[name="rules"]').value, 'My long rules');
+  assert.ok(fold().querySelector('.project-settings-rules-kept'), 'the warning stays over a repaint');
+  // Another change while they wait: still kept.
+  project = { ...project, goal: 'Paths', version: 6 };
+  ui.noteProjectPageChanged({ projectId: 'prj_walnut' });
+  await wait(400);
+  await settle();
+  assert.equal(fold().dataset.version, '6');
+  assert.equal(fold().querySelector('textarea[name="rules"]').value, 'My long rules');
+  assert.ok(fold().querySelector('.project-settings-rules-kept'));
+  requests.length = 0;
+  answers.set('PATCH /api/projects/prj_walnut', [200, { ok: true, projectId: 'prj_walnut', state: 'active', version: 7 }]);
+  project = { ...project, rules: 'My long rules', version: 7 };
+  click('[data-page-action="settings-save"]');
+  await settle();
+  assert.deepEqual(writes(), [{ method: 'PATCH', path: '/api/projects/prj_walnut', body: { rules: 'My long rules', version: 6 } }]);
+  assert.equal(fold().querySelector('.project-settings-rules-kept'), null);
 });
 
 test('a new repository with Verify cards waiting asks first; No sends nothing', async () => {

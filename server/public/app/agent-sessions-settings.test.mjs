@@ -234,6 +234,8 @@ test('the labels and help lines mirror the contract\'s rights', () => {
   assert.deepEqual(AGENT_RIGHT_LEVELS, ['ask', 'always']);
   assert.equal(AGENT_RIGHT_LABELS.groups, 'Create session groups');
   assert.equal(AGENT_RIGHT_LABELS.slices, 'Plan milestones and slices');
+  assert.equal(AGENT_RIGHT_LABELS.milestones, 'Close, park and unpark milestones');
+  assert.equal(AGENT_RIGHT_HELP.milestones, 'every agent on this relay may close, park and unpark a milestone without asking');
   // Each line says what the contract's description says.
   for (const right of AGENT_RIGHTS) assert.ok(AGENT_RIGHT_HELP[right].includes(AGENT_RIGHT_DESCRIPTIONS[right]), right);
   for (const right of AGENT_RIGHTS) assert.match(AGENT_RIGHT_HELP[right], /^every agent on this relay may .+ without asking$/);

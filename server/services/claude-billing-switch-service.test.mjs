@@ -5,6 +5,7 @@ import Database from 'better-sqlite3';
 import { applySchema } from '../db-schema.mjs';
 import { createSessionRepository } from '../repositories/session-repository.mjs';
 import { createMessageRepository } from '../repositories/message-repository.mjs';
+import { createSessionProjectRefs } from './session-project-ref.mjs';
 import {
   CLAUDE_BILLING_NOTE_KIND,
   createClaudeBillingSwitchService,
@@ -299,4 +300,31 @@ test('inside a caller\'s transaction the switch says nothing until the caller an
   result.announce();
   assert.deepEqual(s.events.map((event) => event.name), ['assistant_message', 'conversation_billing']);
   assert.deepEqual(s.queueChanges, ['claude-billing-switch']);
+});
+
+test('an import session keeps its billing until its draft is confirmed or discarded', () => {
+  for (const provider of ['claude', 'claude-api']) {
+    const s = setup({ provider });
+    const refs = createSessionProjectRefs({ db: s.db, selfRelayId: 'relay-a', now: () => NOW });
+    assert.equal(refs.writeImport('conv-1', 'prj-draft'), true);
+    const to = provider === 'claude' ? 'claude-api' : 'claude';
+    const refused = s.service.switchBilling({ conversationId: 'conv-1', to, by: 'agent' });
+    assert.equal(refused.ok, false, provider);
+    assert.equal(refused.status, 409);
+    assert.equal(refused.code, 'CLAUDE_BILLING_IMPORT');
+    assert.match(refused.error, /confirmed or discarded/);
+    assert.equal(s.runtime().provider_type, provider);
+    assert.equal(s.notes().length, 0);
+    assert.deepEqual(s.events, []);
+    assert.deepEqual(s.service.billingState('conv-1').switchable, { to, allowed: false, code: 'CLAUDE_BILLING_IMPORT', reason: refused.error });
+    // Its own billing is no switch: answered as before.
+    assert.equal(s.service.switchBilling({ conversationId: 'conv-1', to: provider }).changed, false);
+
+    // Confirm and Discard both clear the marker; the session keeps its ref.
+    assert.deepEqual(refs.clearImporter('prj-draft'), ['conv-1']);
+    assert.equal(s.service.billingState('conv-1').switchable.allowed, true);
+    const switched = s.service.switchBilling({ conversationId: 'conv-1', to, by: 'agent' });
+    assert.equal(switched.ok, true, provider);
+    assert.equal(s.runtime().provider_type, to);
+  }
 });

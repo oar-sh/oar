@@ -4,9 +4,10 @@ import Database from 'better-sqlite3';
 
 import { REMOTE_RELAY_ERROR_CODES as CODES } from '../../shared/remote-relay-contract.mjs';
 import { applySchema } from '../db-schema.mjs';
+import { PROJECT_MOVE_OFFERS_TABLE } from '../migrations/0049-project-move-offers.mjs';
 import { PROJECT_ERRORS as E } from '../services/project-service.mjs';
-import { PROJECT_MOVE_ERRORS as MOVE, PROJECT_MOVE_LIMITS, PROJECT_MOVE_PATHS } from '../services/project-move.mjs';
-import { MOVE_TARGETS_CONCURRENCY, MOVE_TARGETS_TIMEOUT_MS, MOVE_TARGET_REASONS, MOVE_UNRESOLVED_TEXT } from '../services/project-settings.mjs';
+import { PROJECTS_WITH_OFFERS, PROJECT_MOVE_ERRORS as MOVE, PROJECT_MOVE_LIMITS, PROJECT_MOVE_PATHS } from '../services/project-move.mjs';
+import { MOVE_AWAITING_TEXT, MOVE_TARGETS_CONCURRENCY, MOVE_TARGETS_TIMEOUT_MS, MOVE_TARGET_REASONS, MOVE_UNRESOLVED_TEXT } from '../services/project-settings.mjs';
 import { createProjectParts } from '../services/project-tool.mjs';
 import { tagPrincipal } from '../services/relay-principal.mjs';
 import { agentPrincipal, peerPrincipal, withPrincipal } from '../services/relay-principal-test-harness.mjs';
@@ -59,16 +60,20 @@ function routesOf(relay, { registry = relay.registry, client = relay.client } = 
   };
 }
 
-function makeRelay(w, name) {
+// Each relay's identity is this OAR's. world() stands for relays that
+// import a moved project at once, without the offers table; world({ offers:
+// true }) for ones whose person accepts it on a card first.
+function makeRelay(w, name, { offers = false } = {}) {
   const db = new Database(':memory:');
   applySchema(db);
+  if (!offers) db.exec(`DROP TABLE ${PROJECT_MOVE_OFFERS_TABLE}`);
   const relay = { name, db, logs: [] };
   relay.logger = { log: (line) => relay.logs.push(String(line)), warn: (line) => relay.logs.push(String(line)) };
   relay.parts = createProjectParts({ db, selfRelayId: () => IDS[name], now: () => w.clock.now, logger: relay.logger });
   relay.entries = Object.keys(IDS).filter((other) => other !== name).map((other) => ({
     id: `r-${other}`, relayId: IDS[other], name: `${other}-test`, url: `https://${other}.example.test`, permission: 'full', epoch: 0,
   }));
-  relay.identity = { relayId: IDS[name], name: `${name}-test`, version: '0.9.40', remoteRelays: { protocol: 1, inbound: true, projects: 1 } };
+  relay.identity = { relayId: IDS[name], name: `${name}-test`, version: '0.9.40', remoteRelays: { protocol: 1, inbound: true, projects: PROJECTS_WITH_OFFERS } };
   relay.registry = {
     list: () => relay.entries,
     get: (id) => relay.entries.find((entry) => entry.id === id) || null,
@@ -103,7 +108,7 @@ function makeRelay(w, name) {
   return relay;
 }
 
-function world() {
+function world({ offers = false } = {}) {
   const w = { clock: { now: Date.parse('2026-12-01T10:00:00.000Z') }, log: [], before: [] };
   w.route = async (from, entry, method, route, opts) => {
     const to = Object.keys(IDS).find((name) => IDS[name] === entry?.relayId);
@@ -134,7 +139,7 @@ function world() {
   };
   w.clear = () => { w.before.length = 0; };
   w.sent = (path) => w.log.filter((row) => row.path === path);
-  for (const name of Object.keys(IDS)) w[name] = makeRelay(w, name);
+  for (const name of Object.keys(IDS)) w[name] = makeRelay(w, name, { offers });
   const tin = w.tin.service();
   tin.createProject(owner, { key: 'quince', name: 'Quince Orchard', repo: { url: 'https://example.test/quince.git', branch: 'main' } });
   tin.addMilestone(owner, 'quince', { key: 'm1', title: 'Planting' });
@@ -197,7 +202,25 @@ test('each setting saves on the version it was made on; the answer carries the n
   assert.ok(!w.tin.logs.join('\n').includes(MARKER), 'no text of the project in the log');
 });
 
-test('a stale version, a key taken, a bad branch, a missing version, rules and unknown fields are refused and change nothing', async () => {
+test('the standing rules: the person saves them up to 4,000 characters through the settings; an agent token or a paired relay cannot', async () => {
+  const w = world();
+  const version = w.version();
+  for (const principal of [agentPrincipal('c-a'), peerPrincipal(w.tin.entries[0])]) {
+    const refused = await w.call('PATCH', PATH, { params: { projectId: 'quince' }, body: { version, rules: 'Agents set nothing here.' }, principal });
+    assert.deepEqual([refused.status, refused.body.code], [403, CODES.forbidden]);
+  }
+  assert.equal(w.tin.service().readProject(w.quince.id, { historyLimit: 0 }).project.rules, '');
+  const full = 'r'.repeat(3999) + '.';
+  const saved = await w.patch({ version, rules: full });
+  assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  assert.equal(saved.body.version, version + 1);
+  assert.equal(w.tin.service().readProject(w.quince.id, { historyLimit: 0 }).project.rules, full);
+  const cleared = await w.patch({ version: saved.body.version, rules: '' });
+  assert.equal(cleared.status, 200, JSON.stringify(cleared.body));
+  assert.equal(w.tin.service().readProject(w.quince.id, { historyLimit: 0 }).project.rules, '');
+});
+
+test('a stale version, a key taken, a bad branch, a missing version, rules that are not text and unknown fields are refused and change nothing', async () => {
   const w = world();
   const version = w.version();
   const cases = [
@@ -206,7 +229,8 @@ test('a stale version, a key taken, a bad branch, a missing version, rules and u
     [{ version, repo: { url: 'https://example.test/quince.git', branch: 'bad..branch' } }, 400, E.invalid],
     [{ name: 'No version' }, 400, E.invalid],
     [{ version: '3', name: 'Text version' }, 400, E.invalid],
-    [{ version, rules: 'Agents may not set these here' }, 400, E.invalid],
+    [{ version, rules: ['not text'] }, 400, E.invalid],
+    [{ version, rules: 'x'.repeat(4001) }, 400, E.tooLong],
     [{ version, moving: true }, 400, E.invalid],
     [{ version, archived: 'yes' }, 400, E.invalid],
     [{ version, staleDays: 0 }, 400, E.invalid],
@@ -220,8 +244,8 @@ test('a stale version, a key taken, a bad branch, a missing version, rules and u
   }
   assert.equal(w.version(), version);
   assert.equal(w.project().key, 'quince');
-  const rules = await w.patch({ version, rules: 'x' });
-  assert.deepEqual(rules.body.details.fields, ['rules']);
+  const rules = await w.patch({ version, rules: 7 });
+  assert.equal(rules.body.details.field, 'rules');
   assert.ok(w.tin.logs.includes(`[projects] settings project=quince → ${E.conflict}`), w.tin.logs.join('\n'));
 });
 
@@ -259,7 +283,7 @@ test('archive and unarchive: an archived project takes no other setting until it
 
 test('a refusal logs only the id characters of the param as sent, at most 8: no line break, no other text', async () => {
   const w = world();
-  const sent = ['plum-tree-orchard', 'qu\nince', 'quince\r\n[projects] settings project=forged → ok', `nowhere ${MARKER}`, 'pe\u2028ar'];
+  const sent = ['plum-tree-orchard', 'qu\nince', 'quince\r\n[projects] settings project=forged → ok', `nowhere ${MARKER}`, 'pe\u2028ar', 'pe\u0085ar', 'pe\u2029ar'];
   for (const projectId of sent) {
     for (const [method, path, body] of [['PATCH', PATH, { version: 1, name: 'x' }], ['POST', MOVE_PATH, { toRelayId: IDS.elm }], ['POST', RESOLVE, {}]]) {
       await w.call(method, path, { params: { projectId }, body });
@@ -269,7 +293,7 @@ test('a refusal logs only the id characters of the param as sent, at most 8: no 
   assert.equal(lines.length, sent.length * 3, lines.join('\n'));
   assert.ok(lines.every((line) => /^\[projects\] (settings|move|move resolve) project=[A-Za-z0-9_-]{0,8} → [A-Z_]+$/.test(line)), lines.join('\n'));
   assert.deepEqual([...new Set(lines.map((line) => line.split(' → ')[0].split('project=')[1]))], ['plum-tre', 'quince', 'quincepr', 'nowhereM', 'pear']);
-  assert.ok(!w.tin.logs.some((line) => /[\r\n\u2028]|forged|MARKER/.test(line)), w.tin.logs.join('\n'));
+  assert.ok(!w.tin.logs.some((line) => /[\r\n\u0085\u2028\u2029]|forged|MARKER/.test(line)), w.tin.logs.join('\n'));
   assert.equal(w.project().name, 'Quince Orchard');
 });
 
@@ -316,7 +340,7 @@ test('move targets: each paired relay asked for its identity now, at most 4 at a
       if (relay.id === 'r-ash') throw new RemoteRelayError(CODES.notFound, 'answered HTTP 404', { status: 404 });
       if (relay.id === 'r-elder') throw timedOut();
       if (relay.id === 'r-lime') throw new RemoteRelayError(CODES.unauthorized, 'answered HTTP 401', { status: 401 });
-      return { relayId: relay.relayId, remoteRelays: { protocol: 1, projects: 1 } };
+      return { relayId: relay.relayId, remoteRelays: { protocol: 1, projects: PROJECTS_WITH_OFFERS } };
     },
   };
   const call = routesOf(w.tin, { registry: { ...w.tin.registry, list: () => entries }, client });
@@ -332,8 +356,8 @@ test('move targets: each paired relay asked for its identity now, at most 4 at a
     ['relay-yew-id', 'yew-test', false, MOVE_TARGET_REASONS.held],
     ['relay-box-id', 'box-test', false, MOVE_TARGET_REASONS.noKey],
     ['relay-bay-id', 'bay-test', false, MOVE_TARGET_REASONS.oneWay],
-    ['relay-oak-id', 'oak-test', false, MOVE_TARGET_REASONS.noKey],
-    ['relay-pine-id', 'pine-test', false, MOVE_TARGET_REASONS.noKey],
+    ['relay-oak-id', 'oak-test', false, MOVE_TARGET_REASONS.noKeyYet],
+    ['relay-pine-id', 'pine-test', false, MOVE_TARGET_REASONS.tooOld],
     ['relay-elder-id', 'elder-test', false, MOVE_TARGET_REASONS.noAnswer],
     ['relay-lime-id', 'lime-test', false, MOVE_TARGET_REASONS.noKey],
   ]);
@@ -376,7 +400,7 @@ test('a move elm does not answer: the page shows where to and since when, why on
   assert.deepEqual(page.body.home, { self: true, relayId: IDS.tin });
   const since = page.body.move.since;
   assert.ok(since);
-  assert.deepEqual(page.body.move, { toRelayId: IDS.elm, toRelayName: 'elm-test', since, stuck: null });
+  assert.deepEqual(page.body.move, { toRelayId: IDS.elm, toRelayName: 'elm-test', since, stuck: null, awaiting: null });
   // An hour on: stuck, and why (the sweep's last ask timed out).
   w.clock.now = Date.parse(since) + PROJECT_MOVE_LIMITS.stuckMs;
   const unresolved = await w.call('POST', RESOLVE, { params: { projectId: 'quince' } });
@@ -437,4 +461,27 @@ test('before the project tool is ready the move routes answer 503 and the page s
   const page = await call('GET', PATH, { params: { projectId: 'quince' } });
   assert.equal(page.status, 200, JSON.stringify(page.body));
   assert.equal(page.body.move, null);
+});
+
+test('a move that waits for elm\'s owner: the page says so, Resolve now keeps it, Cancel move withdraws the card; with the pairing gone, only a forced cancel ends it', async () => {
+  const w = world({ offers: true });
+  const started = await w.call('POST', MOVE_PATH, { params: { projectId: 'quince' }, body: { toRelayId: IDS.elm } });
+  assert.deepEqual([started.status, started.body.state, started.body.awaiting], [200, 'moving', 'owner']);
+  const page = await w.call('GET', PATH, { params: { projectId: 'quince' } });
+  assert.equal(page.body.move.awaiting, 'owner');
+  const asked = await w.call('POST', RESOLVE, { params: { projectId: 'quince' } });
+  assert.deepEqual([asked.status, asked.body.code, asked.body.error, asked.body.details.forceable], [409, MOVE.unresolved, MOVE_AWAITING_TEXT, false]);
+  const withdrawn = await w.call('POST', RESOLVE, { params: { projectId: 'quince' }, body: { withdraw: true } });
+  assert.deepEqual([withdrawn.status, withdrawn.body.state, withdrawn.body.code], [200, 'cancelled', MOVE.withdrawn]);
+  assert.equal(w.project().moving, false);
+
+  const v = world({ offers: true });
+  await v.call('POST', MOVE_PATH, { params: { projectId: 'quince' }, body: { toRelayId: IDS.elm } });
+  v.tin.entries = [];
+  const unpaired = await v.call('POST', RESOLVE, { params: { projectId: 'quince' }, body: { withdraw: true } });
+  assert.deepEqual([unpaired.status, unpaired.body.code, unpaired.body.details.forceable, unpaired.body.details.case], [409, MOVE.unresolved, true, 'unpaired']);
+  const forced = await v.call('POST', RESOLVE, { params: { projectId: 'quince' }, body: { withdraw: true, force: true } });
+  assert.deepEqual([forced.status, forced.body.state, forced.body.forced], [200, 'cancelled', true]);
+  assert.equal(v.project().moving, false);
+  assert.equal(v.tin.logs.filter((line) => line.startsWith('[projects] move resolve')).at(-1), `[projects] move resolve project=${v.quince.id.slice(0, 8)} → forced`);
 });

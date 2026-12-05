@@ -15,6 +15,7 @@
 // normalizes are per-version — so the runtime is derived from the SDK's own
 // version directory rather than from PATH, and a disagreement between the
 // directory version and the runtime's self-reported version is logged.
+import fs from 'fs';
 import path from 'path';
 import { pathToFileURL } from 'url';
 
@@ -30,6 +31,7 @@ import {
   isModelSwitchUnconfirmedError,
   isRuntimeTransportError,
 } from './copilot-model-switch.mjs';
+import { importCopilotPermissionDecision } from '../../shared/import-session-guard.mjs';
 import {
   assertSupportedCopilotSdk, buildCopilotClientOptions, copilotRuntimeEntry, describeUnverifiedSdk,
 } from '../copilot-sdk-runtime.mjs';
@@ -313,9 +315,16 @@ export function createCopilotPermissionHandler({
   bridge = null,
   getRelayMode = () => 'agent',
   getSignal = () => null,
+  // Whether the session is a read-only import right now: then only reads
+  // inside `importRoot` (the session's working directory) are approved,
+  // before any mode logic (shared/import-session-guard.mjs).
+  getReadOnlyImport = () => false,
+  importRoot = '',
+  realpath = (target) => fs.realpathSync.native(target),
   dbg = () => {},
 } = {}) {
   return async function onPermissionRequest(request) {
+    if (getReadOnlyImport() === true) return importCopilotPermissionDecision(request, { root: importRoot, realpath });
     const relayMode = getRelayMode();
     if (!relayModeAsksBeforeActing(relayMode) || !bridge) {
       return copilotPermissionDecision(relayMode, request);

@@ -149,6 +149,20 @@ test('Claude cloud posts session totals; others may not', async () => {
   assert.equal(wrong.status, 400);
 });
 
+test('both kinds of report file the turn under the session\'s project and slice', async () => {
+  const { db, post } = setup();
+  const ref = (sliceId) => JSON.stringify({ homeRelayId: 'relay-fixture-home', projectId: 'prj_walnut', sliceId, setAt: '2026-11-02T09:00:00.000Z' });
+  const session = db.prepare(`INSERT INTO conversations (id, title, created_at, updated_at, project_ref_json) VALUES (?, ?, 'T', 'T', ?)`);
+  session.run('conv-cursor', 'cursor', ref('slc_parser'));
+  session.run('conv-cloud', 'cloud', ref('slc_docs'));
+  await post({ conversationId: 'conv-cursor', turnId: 'q-1', runId: 'r-1', models });
+  await post({ conversationId: 'conv-cloud', turnId: 'q-2', nativeSessionId: 'cse-1', sessionTotals: [{ model: 'claude-opus-5-5', inputTokens: 70 }] });
+  assert.deepEqual(db.prepare('SELECT turn_id, project_id, slice_id, provider, input_tokens FROM project_usage_turns ORDER BY turn_id').all().map((row) => Object.values(row)), [
+    ['q-1', 'prj_walnut', 'slc_parser', 'cursor', 100],
+    ['q-2', 'prj_walnut', 'slc_docs', 'claude-cloud', 70],
+  ]);
+});
+
 test('without the service the route says so', async () => {
   const routes = captureRoutes(makeRouteDeps({ tokenUsageService: null }));
   const { status } = await invokeRoute(routes, 'POST', ROUTE, { body: { conversationId: 'c', turnId: 't', models } });

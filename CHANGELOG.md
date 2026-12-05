@@ -5,6 +5,96 @@ All notable changes to OAR are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.9.36] — 2026-12-05
+
+Highlights: projects get easier to start and to steer. **Import a project**
+reads an existing folder and its git history into a draft you confirm. A
+project moving here waits for your **Accept**. A project's page shows its
+warnings, its usage, and which slices and milestones are being worked on,
+with each slice folded to one line until you open it. Standing rules reach
+every session on a project, agents can propose more, and a milestone can be
+parked for later.
+
+### Added
+
+- **Import a project.** **Import a project** in the Projects view starts a session that reads an existing project's folder and git history, read only, and writes what it finds as a draft: milestones, slices and their states. A slice it calls verified stays verified only when this relay's commit check answers ok. The session runs in agent mode, held to reads inside the folder and to its own draft; no agent can change its mode. It asks only through its question card, and hands the draft over when it is written. The Inbox and the project page say whether the import works, asks a question, or stopped before it handed the draft over. The Inbox shows the draft with **Discard** (the draft is deleted) and, once it is handed over, **Confirm** (the project becomes active). The Inbox card changes as soon as a turn of the import ends, without a reload. Told to go on after it handed the draft over, the import works again, and **Confirm** waits until it hands the draft over again; a question you ask it, or your own edits to the draft, do not take the hand-over back. On Copilot and OpenAI the session has no shell, so it reads the folder's files only and posts no plan card. A Claude import's billing cannot be switched to the API key until the draft is confirmed or discarded.
+- **A project moving here waits for your Accept.** When a paired relay moves one of its projects to this relay, your Inbox shows a **Move · waits on you** card with **Accept** and **Refuse**; nothing lands before you accept. **Refuse** can carry a reason, which the other relay shows in the project's history. Meanwhile the project stays read-only on its old relay, whose page says it waits for you. When the old relay does not take requests from paired relays right now, **Accept** says so and the card stays. A relay with too many moves waiting for an answer refuses a new one, and the relay it comes from says why. A paired relay that runs an older OAR takes a project at once, as before, and the list of relays to move to says so.
+- **Cancel a move.** **Cancel move** on a moving project withdraws it from the other relay's Inbox and keeps the project here. When that relay cannot be asked at all, because it is no longer paired with this one or runs an OAR without moves, **Cancel move** asks you and then ends the move here alone; it used to stay moving for good. It is never done while that relay only does not answer, nor for five minutes after its owner pressed **Accept**; after such an **Accept** the question warns that the project may end up on both relays.
+- **Project warnings.** A project now warns about a slice in progress with no activity for its stale days, one implemented and not verified for as long, a commit check that failed or is still pending, a verified commit that is no longer on the target branch, a slice in progress that depends on one not verified (a dependency that was dropped or no longer exists does not warn), and a session that runs while the project is paused. The Projects list shows the count on each row; a project's page shows it on its head and a badge on each slice that has any, with what each warning says. Agents see them in `list_projects` and `read_project`, and a `project_changed` subscription is told of each new one once. A verified commit is checked again about daily for 30 days in the verifying session's checkout; when it is gone from the target branch the slice stays verified and warns.
+- **Project usage.** A project's page has a **Usage** part: the tokens and cost of the turns its sessions ran, in all, per milestone, per slice (with those **Without a slice**) and per week for the last eight weeks since counting began, and each relay's share. A paired relay that sleeps shows its last known values and their time. Subscription costs read as estimates, and a Grok cost says it cannot be told apart from one on an API key. A turn split across slices or weeks counts once in each line it touched and once in the totals, so the lines' turns may add up to more than the total, while tokens and cost add up. Counting starts with this version; earlier turns are not counted. Agents get the same for this week and the last in `read_project`.
+- **Standing rules for a project.** A project's settings have a **Standing rules** box, up to 4,000 characters, with a counter. Every session on the project gets the rules once, in its first prompt (or the first after it was set to the project, the first of a new session of its provider, such as a fresh one after a failed resume, and the first in the session OAR continues after a compaction), quoted as your words, on every provider, Claude Cloud included. Characters that never show are dropped from them. A session that is running already when you change them does not get them again; it reads the current rules with `read_project`. A session on a paired relay's project gets them from a copy of that relay's rules, read when that relay last answered and read again in the background when older than a minute. A compaction the CLI makes inside its own session, on any provider, may drop the rules; they come again only in the session OAR continues after a compaction, and a Claude Cloud session cannot read them again. Agents cannot change the rules.
+- **Agents can propose a rule.** An agent can propose a standing rule, also for a paired relay's project. It waits for you as a **Rule · waits on you** card in the Inbox with **Add**, **Edit and add** and **Dismiss**; nothing changes before you answer, and each answer is kept in the project's changes. At most 10 proposals wait per project and 3 per session.
+- **An import of a subfolder reads only that folder.** When the folder you import is a subfolder of its git repo, the import's agent reads only that folder, today and in its history: git shows it only the commits that change the folder, and of each only the folder's part. A file elsewhere in the repo cannot be read, searched or even found out to exist, and a commit that changes only other folders does not show at all: none of its message, author, date or files. Of the rest of the repo the agent still sees the names of its branches and tags, the commit each one points to (its hash), which of the commits it can name comes before which (`git merge-base --is-ancestor`, `git branch --contains`), and the authors of the folder's commits as the repo's `.mailmap` names them; and for a commit whose full hash it knows, an empty `git show` tells it the commit lies outside the folder. It names a commit by its full hash, `HEAD`, or a branch or tag name, with `~N`, `^N` or a range after it. Its git commands get only the environment variables they need, and list only the files git tracks.
+- **Parked milestones.** An agent can park a milestone to set it aside for later, and unpark it again, with the right to close, park and unpark milestones. A parked milestone counts nowhere: its slices are left out of the project's progress, it is never the current milestone, and an agent asking for the next slice is not given one of them. Its slices do not warn as stale. It cannot be closed while parked. The project's page shows **parked** in the milestone's head, and its changes say who parked and unparked it. A relay on an older OAR leaves a park out, and refuses a project with a parked milestone that moves to it.
+- **Reopen a verified slice.** A verified slice on a project's page has **Reopen**, for you only. It asks whether the slice goes back to in progress or to implemented, and why. The slice loses its verified commit and its commit check, and the project's history keeps both with your reason, which the slice's history line shows. The daily check of the old commit stops, and a later verify checks its own commit. A slice that changed meanwhile is not reopened; the page says so and shows it as it is now. Agents and paired relays cannot reopen a slice.
+- **See what runs on a project's page.** A slice in progress shows a small spinner while a session works on it, on this relay or a paired one. Each milestone shows a spinner while one of its slices does, a green check once it is closed or all its slices that are not dropped are verified, and its own progress bar, folded or not. The marks come and go as turns start and end; a paired relay's sessions update on **Refresh**. With reduced motion the spinner is a still dot, and the marks never shift the row.
+- **Fold a slice on a project's page.** Every slice starts folded to its state, key, title, "waits on you" and owner session; a tap on its head, or Enter or Space, shows its commit, commit check with **Check again**, warnings, note, links and **Reopen**. This browser remembers the slices you unfolded, per relay and project, across reloads and later visits. A folded slice whose commit check failed, or that waits on you, shows a **!** in its head.
+
+### Fixed
+
+- **Sessions get the note naming their project.** A session that works on a project now gets the note naming its project, milestone and slice with its first prompt also when its worker takes prompts over its own connection; before, such a session got no note.
+- **Projects stays open when you come back.** Switching to another app and back, or the connection dropping and returning, no longer closes Projects or the project you have open; the page updates in place with the same milestones open. Inbox and Status stay open the same way. One tap on **Projects** always opens it, and its button shows when it is open. A tap anywhere on a project's row opens it, and Back goes from a project to the list, then to where you came from, also when pressed right as the project's page closes.
+- **"Open there" opens the project.** A paired relay's project in the Projects list now has its own **Open there**, which opens that project's page on its relay instead of that relay's last session. The same goes for a project that moved to another relay. A link to a project's page also works on its own: add `?project=<project id>` to the relay's address. A link naming no project here, such as `?project=.`, opens the list and says so.
+- **The sidebar's buttons fit on a phone.** On a phone, Status, Inbox and Projects are icons (📋, 📥, 📁), each a full finger's width, with the Inbox count on its icon, and New Chat says New, so the row fits on one line, down to a 320 px wide phone at the largest text size. **⬇** (Install app) is as large a target as the others. A wider screen shows each icon with its word; the list's own width sets the form, so on a computer the row stays on one line: a list too narrow for all the words says **+ New**, and narrower still shows the icons, as on a phone.
+- **The session list narrows further on a computer.** Drag its edge down to the width where only the buttons fit; on the way the edge catches gently where **+ New Chat** with all the words just fits, and where **+ New** does, so those widths are easy to hit. Once caught, the edge holds until you move a little further away, so a hand resting near the catch does not make the list flicker. A list caught at one of those widths stays on it as the Inbox count grows or shrinks, also the next time you open the app (up to half the window). A drag that ends anywhere else lets it go and the list stays where you left it, as it does when a window resize or a zoom moves the width off the catch. A width saved earlier still loads as it was, within the new limits.
+- **The sidebar follows a resize at once.** A window resized across the phone width switches the session list at once, also back and forth, instead of easing over; and the list's buttons take their form also when the Inbox cannot be read.
+- **Home relay says why more exactly.** A paired relay that has no key with this relay yet is listed as having none yet, and one that runs an OAR from before keys as too old, instead of "it no longer takes this relay's key".
+- **Back and Refresh stay in reach on a project's page.** **← Projects** and **Refresh** stay at the top while the page scrolls under them, on the theme's own background, with a soft edge once something is beneath them; on a phone or a window up to 680 px wide each is a full finger's size.
+- **Leaving Projects shows the session again.** Leaving Projects with Back or with its button now shows the session's conversation again; before, the Projects list stayed drawn over it.
+
+### Upgrade notes
+
+- **Two database updates run at the first start** (migrations 0049 and
+  0050). They only add things: a table for the moves that wait for your
+  **Accept**, two columns of the moves (the reason given with a **Refuse**,
+  and how long an **Accept** holds a move open), and two tables for project
+  usage. Nothing that is there already is changed. There are no new packages
+  and the runtime dependencies are unchanged, so nothing is reinstalled.
+- **The update into 0.9.36 is run by 0.9.35's updater**, the **Update**
+  button and `oar update` alike: `npm install -g --ignore-scripts
+  @oar-sh/oar@0.9.36` with the npm the relay finds, then a relay restart, as
+  before.
+- **Project usage counts from this version on.** Turns run before the update
+  are not counted.
+- **A paired relay that still runs 0.9.35** takes a project moved to it at
+  once, without an **Accept**, as before; the list of relays to move to says
+  so. It leaves a park out, and refuses a project with a parked milestone
+  that moves to it.
+
+### Downgrade notes
+
+Going back to 0.9.35 is safe: `oar update --to 0.9.35` or `npm install -g
+@oar-sh/oar@0.9.35` (in a git checkout: `git checkout v0.9.35`, `npm ci`,
+then a relay restart). 0.9.35 starts on the updated database as it is: it
+ignores the new tables and columns and leaves them alone. What changes back:
+
+- **Finish or discard project imports first.** 0.9.35 has no imports. A
+  draft an import made shows in **Projects** as a plain draft, with no
+  **Confirm** or **Discard**, and its key stays taken. The import's session
+  runs on as an ordinary agent session, without an import's limits. Back on
+  0.9.36 the draft has its **Confirm** and **Discard** again.
+- **Unpark a parked milestone, or finish it, first.** 0.9.35 shows a parked
+  milestone like an open one, without the **parked** mark. Its slices count
+  in the project's progress again, and an agent asking for the next slice
+  may be given one of them. An agent cannot park or unpark: a call that only
+  parks or unparks is refused with "update_project needs something to do:
+  create, name, goal, milestones, slices or close_milestone", and a park in
+  a call that does more is left out. Back on 0.9.36 the milestone is parked
+  again.
+- **Usage is not counted under 0.9.35.** A project's page has no **Usage**
+  part, and turns run under 0.9.35 are never counted, also not after going
+  forward again. What was counted before stays in the database and shows
+  again on 0.9.36.
+- **Standing rules are kept, not given.** 0.9.35 does not put a project's
+  rules into a session's first prompt; agents still read them with
+  `read_project`. A rule an agent proposed has no card under 0.9.35 and
+  waits; back on 0.9.36 its card shows again.
+- **Answer a move that waits for your Accept first.** 0.9.35 cannot show or
+  take it. The relay the project comes from asks about the move, hears that
+  this relay does not know it, and ends it: the project stays there and
+  takes writes again, and nothing lands here. Back on 0.9.36 its card shows
+  again, and **Accept** then only withdraws it.
+
 ## [0.9.35] — 2026-12-04
 
 Highlights: projects. A project holds milestones and slices, and the
@@ -18,7 +108,7 @@ scrollbar.
 ### Added
 
 - **Your messages beside the scrollbar.** Each message you sent gets a dark green dot beside the scrollbar, next to the day and compaction dots; hovering a dot shows how the message starts, and messages close together share one dot. The dots now also move while a reply is being written, instead of only when the turn ends.
-- **Agents can work with projects, on this relay and on paired relays.** With `relay_tool` an agent lists and reads the projects, picks the next ready slice, and moves slices through the plan: claim, implement, and verify another session's work, with the commit checked in its own checkout when the project has a repo. These steps show no approval card, also in ask or plan mode; drafts stay out of its view and archived projects out of its list. A paired relay's projects are open to a session once you mention that relay in it (`@name`); a session that works on a project of a paired relay reaches that project without a mention. A paired relay set to **read** in Settings → Relays lets this relay's agents read its projects, not change them. An update for a paired relay that is not reachable waits on this relay and is delivered there in order when that relay is back; until then it is not counted as done, and the agent hears if it was refused there.
+- **Agents can work with projects, on this relay and on paired relays.** With `relay_tool` an agent lists and reads the projects, picks the next ready slice, and moves slices through the plan: claim, implement, and verify another session's work, with the commit checked in its own checkout when the project has a repo. These steps show no approval card, also in ask or plan mode; drafts stay out of its view and archived projects out of its list. A paired relay's projects are open to a session once you mention that relay in it (`@name`); a session that works on a project of a paired relay reaches that project without a mention. A paired relay set to **read** in Settings → Relays lets this relay's agents read its projects, not change them. When a paired relay cannot be reached, a slice update that needs none of your leave waits on this relay and is delivered there in order once that relay is back; until then it is not counted as done, and the agent hears if it was refused there.
 - **A commit check that could not answer yet is run again.** When a verified slice's commit could not be checked at the time (the verifying session had no checkout, or had not fetched the branch yet), the verifying session's relay checks it again in the same checkout every hour, for a week counted from when the project's relay took the verify, and the project shows the first real result. A failed result keeps the slice verified but no longer counts it in the progress.
 - **A Projects view.** **Projects** in the sidebar lists this relay's projects and each paired relay's, with state, current milestone, progress and pending commit checks; a paired relay's are read-only, with **Open there**. A session group can be attached to a project of this relay from its menu, and the group then shows the project's progress under its name.
 - **Three new agent rights for projects.** **Create projects**, **Plan milestones and slices** and **Close milestones** sit next to **Create session groups** in Settings → Relays → Agent sessions, each **Ask** (a card on the agent's turn) or **Always allow**. Without your leave nothing is written. Pausing, archiving, deleting, the repo and the rights themselves stay yours.
@@ -34,7 +124,7 @@ scrollbar.
 
 ### Fixed
 
-- **The Empty queue menu item is easier to tap.** It is now full size on a phone.
+- **The Empty queue menu item is easier to tap.** Its tap area is now full size on a phone, on a phone held sideways and on the desktop.
 
 ### Upgrade notes
 

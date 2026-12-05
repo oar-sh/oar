@@ -177,9 +177,10 @@ export function createProjectVerifier({
   /**
    * The commit check of a `verified` call by `conversationId`, or null on a
    * project without a repo. Throws PROJECT_INVALID for a commit or repo the
-   * check cannot use.
+   * check cannot use. `refProof`: the drift watch's stricter `missing`
+   * (project-commit-check.mjs).
    */
-  async function checkForVerify({ conversationId, repo, commit, signal } = {}) {
+  async function checkForVerify({ conversationId, repo, commit, signal, refProof = false } = {}) {
     if (!repo) return null;
     const hex = text(commit).toLowerCase();
     const latest = follow(text(conversationId), 'compacted_into').row;
@@ -191,7 +192,7 @@ export function createProjectVerifier({
     }
     let check;
     try {
-      check = await checker.checkCommit({ cwd, repo, commit: hex, signal });
+      check = await checker.checkCommit({ cwd, repo, commit: hex, signal, ...(refProof === true ? { refProof: true } : {}) });
     } catch (error) {
       if (!(error instanceof CommitCheckInputError)) throw error;
       if (error.code === 'invalid_commit' || error.code === 'not_a_commit') {

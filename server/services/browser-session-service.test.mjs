@@ -168,6 +168,16 @@ test('labels from user agents', () => {
   assert.equal(labelFromUserAgent(''), 'Browser');
 });
 
+test('labels: headless Chromium is Chrome, and the browsers it shares words with keep their order', () => {
+  const engine = 'AppleWebKit/537.36 (KHTML, like Gecko)';
+  assert.equal(labelFromUserAgent(`Mozilla/5.0 (Windows NT 10.0; Win64; x64) ${engine} HeadlessChrome/140.0 Safari/537.36`), 'Chrome on Windows');
+  assert.equal(labelFromUserAgent(`Mozilla/5.0 (X11; Linux x86_64) ${engine} HeadlessChrome/140.0 Safari/537.36`), 'Chrome on Linux');
+  assert.equal(labelFromUserAgent(`Mozilla/5.0 (Windows NT 10.0; Win64; x64) ${engine} Chrome/140.0 Safari/537.36`), 'Chrome on Windows');
+  assert.equal(labelFromUserAgent(`Mozilla/5.0 (Windows NT 10.0; Win64; x64) ${engine} HeadlessChrome/140.0 Safari/537.36 Edg/140.0`), 'Edge on Windows');
+  assert.equal(labelFromUserAgent(`Mozilla/5.0 (Windows NT 10.0; Win64; x64) ${engine} HeadlessChrome/140.0 Safari/537.36 OPR/120.0`), 'Opera on Windows');
+  assert.equal(labelFromUserAgent('Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15'), 'Safari on macOS');
+});
+
 test('sign-in codes: single use, expire after 10 minutes, kept as hashes only', () => {
   const clock = { now: 1_000_000 };
   const codes = createSignInCodes({ now: () => clock.now });

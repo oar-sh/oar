@@ -18,9 +18,18 @@ import {
 import { applySchema } from '../db-schema.mjs';
 import { PROJECT_ERRORS as E } from './project-service.mjs';
 import { PROJECT_OUTBOX_LIMITS, RECHECK_ACTION, createProjectOutbox } from './project-outbox.mjs';
+import {
+  DRIFT_WATCH_FIRST_MS,
+  DRIFT_WATCH_KEEP_MS,
+  DRIFT_WATCH_PER_TICK,
+  DRIFT_WATCH_TICK_MS,
+  DRIFT_WRITE_SUFFIX,
+  createProjectDriftWatch,
+} from './project-drift-watch.mjs';
 import { createProjectParts, createProjectTool } from './project-tool.mjs';
 import { tagPrincipal } from './relay-principal.mjs';
-import { peerPrincipal } from './relay-principal-test-harness.mjs';
+import { asOwner, peerPrincipal } from './relay-principal-test-harness.mjs';
+import { registerProjectRoutes } from '../routes/project-routes.mjs';
 import { RemoteRelayError, remoteRelayHttpError } from './remote-relay-client.mjs';
 import { createRemoteRelayDispatcher } from './remote-relay-dispatcher.mjs';
 
@@ -35,6 +44,7 @@ const NAMES = ['tin', 'oak', 'elm'];
 const IDS = Object.fromEntries(NAMES.map((name) => [name, `relay-${name}-id`]));
 const AT = '2026-12-01T08:00:00.000Z';
 const COMMIT = 'a'.repeat(40);
+const COMMIT_TWO = 'b'.repeat(40);
 const REPO = { url: 'https://example.test/quince.git', branch: 'main' };
 const owner = { kind: 'person' };
 const quiet = { log() {}, warn() {} };
@@ -55,8 +65,10 @@ function makeRelay(w, name) {
   applySchema(db);
   const relay = { name, db, unlocks: new Set(), checks: 0, emitted: [], logs: [], events: [] };
   const fake = {
-    async checkCommit() {
+    async checkCommit(args) {
       relay.checks += 1;
+      relay.checkArgs = args;
+      await w.during?.(name);
       const next = w.results.length > 1 ? w.results.shift() : w.results[0];
       return { result: next, ...(next === 'pending' ? { reason: 'ref_missing' } : {}), remote: 'origin', ref: 'refs/remotes/origin/main', checkedAt: new Date(w.clock.now).toISOString() };
     },
@@ -204,7 +216,7 @@ test('a pending check makes one job on the verifier: ids, commit, repo and linea
   const other = world();
   other.results = ['ok'];
   assert.equal((await other.verify()).status, 200);
-  assert.deepEqual(other.oak.jobs(), [], 'an ok check needs no job');
+  assert.deepEqual(other.oak.jobs().map((row) => row.state), ['applied'], 'an ok check needs no job, only a settled drift watch');
 });
 
 test('the next pass runs the check in the verifying session\'s checkout and delivers ok; the home stores it on the verified slice', async () => {
@@ -844,6 +856,404 @@ test('boot: the sweep arms when only re-check jobs wait, on an unref\'d timer', 
     globalThis.setTimeout = realSetTimeout;
   }
   assert.deepEqual(made.map((timer) => [timer.ms, timer.unrefed]), [[0, true], [PROJECT_OUTBOX_LIMITS.passMs, true]]);
+});
+
+// ─── The drift watch ─────────────────────────────────────────────────────────
+
+const watches = (relay) => relay.jobs().filter((row) => row.outcome?.watch);
+const driftWatch = (w) => w.oak.parts.driftWatch();
+const stopAll = (w) => { for (const name of NAMES) w[name].parts.stop(); };
+
+// tin's s1 verified by oak's c-b with an `ok` check, and oak's watch row; a
+// minute after the repo was set (a drift needs the repo unchanged since).
+async function verifiedOk(w, extra = {}) {
+  w.clock.now += 60 * 1000;
+  w.results = ['ok'];
+  const answer = await w.verify(extra);
+  assert.equal(answer.status, 200, JSON.stringify(answer.body));
+  assert.equal(w.stored().commit_check, 'ok');
+  const row = watches(w.oak).at(-1);
+  assert.ok(row, 'a watch was made');
+  return row;
+}
+
+function medlar(w) {
+  const oak = w.oak.parts.service();
+  oak.createProject(owner, { key: 'medlar', name: 'Medlar' });
+  oak.updateProject(owner, 'medlar', { repo: REPO });
+  oak.addMilestone(owner, 'medlar', { key: 'm1', title: 'One' });
+  oak.addSlice(owner, 'medlar', { milestone: 'm1', key: 'x1', title: 'X', state: 'ready' });
+  oak.setSliceState(owner, 'medlar', 'x1', { state: 'in_progress' });
+  oak.setSliceState(owner, 'medlar', 'x1', { state: 'implemented', commit: COMMIT, branch: 'main' });
+  return oak;
+}
+
+test('an ok verify leaves a drift watch: a settled row the outbox never runs; about daily it checks by the fetched ref and only records ok and unknown', async () => {
+  const w = world();
+  const row = await verifiedOk(w);
+  assert.equal(row.state, 'applied');
+  assert.equal(row.home_relay_id, IDS.tin);
+  assert.deepEqual(row.body, { commit: COMMIT, repo: REPO, conversationId: 'c-b', sliceId: w.s1.id });
+  assert.equal(row.outcome.check.result, 'ok');
+  assert.equal(row.outcome.watch.until, new Date(w.clock.now + DRIFT_WATCH_KEEP_MS).toISOString());
+  const checks = w.oak.checks;
+  await w.oak.outbox.pass();
+  assert.equal(await driftWatch(w).tick(), 0, 'not due within the day');
+  assert.equal(w.oak.checks, checks);
+  w.clock.now += DAY;
+  assert.equal(await driftWatch(w).tick(), 1);
+  assert.equal(w.oak.checks, checks + 1);
+  assert.equal(w.oak.checkArgs.refProof, true);
+  let [watch] = watches(w.oak);
+  assert.deepEqual([watch.outcome.watch.last, watch.outcome.watch.lastRunAt], ['ok', new Date(w.clock.now).toISOString()]);
+  assert.equal(await driftWatch(w).tick(), 0, 'once a day');
+  w.results = ['pending'];
+  w.clock.now += DAY;
+  await driftWatch(w).tick();
+  [watch] = watches(w.oak);
+  assert.equal(watch.outcome.watch.last, 'unknown');
+  assert.equal(watch.outcome.watch.ended, undefined);
+  assert.deepEqual(w.sent(RECHECK_PATHS.commit_check_result), [], 'ok and unknown are never sent');
+  stopAll(w);
+});
+
+test('a commit off the target branch goes once to the home as drift under write id :drift; the slice stays verified, its progress too, and the watch ends', async () => {
+  const w = world();
+  const row = await verifiedOk(w);
+  const before = w.stored();
+  const progress = w.tin.parts.service().readProject(w.quince.id).progress;
+  w.results = ['not_on_target'];
+  w.clock.now += DAY;
+  await driftWatch(w).tick();
+  const sent = w.sent(RECHECK_PATHS.commit_check_result);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].body.writeId, `${row.write_id}${DRIFT_WRITE_SUFFIX}`);
+  assert.equal(sent[0].body.check.result, 'not_on_target');
+  const after = w.stored();
+  assert.deepEqual([after.state, after.commit_check, after.version], ['verified', 'ok', before.version + 1]);
+  const verified = JSON.parse(after.verified_json);
+  assert.equal(verified.check.result, 'ok');
+  assert.deepEqual(verified.drift, { result: 'not_on_target', checkedAt: new Date(w.clock.now).toISOString(), remote: 'origin', ref: 'refs/remotes/origin/main', driftFrom: 'ok' });
+  const view = w.tin.parts.service().readProject(w.quince.id);
+  assert.deepEqual(view.progress, progress);
+  assert.deepEqual(w.tin.parts.warnings().attach(view).warnings.map((item) => item.kind), ['commit_drift']);
+  const history = w.tin.db.prepare(`SELECT after_json FROM project_history WHERE action = 'slice.commit_check'`).all();
+  assert.equal(history.length, 1);
+  assert.equal(JSON.parse(history[0].after_json).driftFrom, 'ok');
+  assert.equal(watches(w.oak)[0].outcome.watch.ended, 'drift');
+  w.clock.now += DAY;
+  assert.equal(await driftWatch(w).tick(), 0, 'an ended watch runs no more');
+  stopAll(w);
+});
+
+test('the home takes a drift only from the relay of the ok check, for its commit and ref, newer than it, on the repo unchanged since', async () => {
+  const w = world();
+  await verifiedOk(w);
+  const stored = w.stored();
+  w.clock.now += HOUR;
+  const check = (extra = {}) => ({ result: 'not_on_target', checkedAt: new Date(w.clock.now).toISOString(), remote: 'origin', ref: 'refs/remotes/origin/main', ...extra });
+  let n = 0;
+  const send = (from, body) => w.tin.peerFrom(from, RECHECK_ACTION, {
+    args: { project: w.quince.id, slice: w.s1.id }, commit: COMMIT, check: check(), writeId: `w-drift-${n += 1}`, origin: { conversationId: 'c-b' }, ...body,
+  });
+  const refused = {
+    'another relay': () => send('elm', {}),
+    'another commit': () => send('oak', { commit: 'b'.repeat(40) }),
+    'another ref': () => send('oak', { check: check({ ref: 'refs/remotes/origin/dev' }) }),
+    'no ref': () => send('oak', { check: check({ ref: undefined }) }),
+    'an ok': () => send('oak', { check: check({ result: 'ok' }) }),
+    'not newer': () => send('oak', { check: check({ checkedAt: AT }) }),
+  };
+  for (const [name, call] of Object.entries(refused)) {
+    const reply = await call();
+    assert.equal(reply.status, 200, `${name}: ${JSON.stringify(reply.body)}`);
+    assert.equal(reply.body.superseded, true, name);
+    assert.deepEqual(w.stored(), stored, name);
+  }
+  const taken = await send('oak', { check: check({ result: 'missing' }) });
+  assert.deepEqual([taken.body.commitCheck, taken.body.drift], ['ok', 'missing']);
+  const drifted = w.stored();
+  assert.equal(drifted.version, stored.version + 1);
+  w.clock.now += HOUR;
+  const again = await send('oak', {});
+  assert.equal(again.body.superseded, true, 'one drift is kept, a later one changes nothing');
+  assert.deepEqual(w.stored(), drifted);
+  // The repo changed after the check: no drift.
+  const other = world();
+  await verifiedOk(other);
+  const kept = other.stored();
+  other.clock.now += HOUR;
+  other.tin.parts.service().updateProject(owner, other.quince.id, { repo: { ...REPO, url: 'https://example.test/quince-moved.git' } });
+  other.clock.now += HOUR;
+  const moved = await other.tin.peerFrom('oak', RECHECK_ACTION, {
+    args: { project: other.quince.id, slice: other.s1.id }, commit: COMMIT, check: { ...check(), checkedAt: new Date(other.clock.now).toISOString() }, writeId: 'w-drift-moved', origin: { conversationId: 'c-b' },
+  });
+  assert.equal(moved.body.superseded, true);
+  assert.deepEqual(other.stored(), kept);
+  stopAll(w);
+  stopAll(other);
+});
+
+test('a done project takes a drift too (it keeps commit_drift); an agent\'s other writes there are still refused', async () => {
+  const w = world();
+  await verifiedOk(w);
+  const tin = w.tin.parts.service();
+  tin.updateProject(owner, w.quince.id, { state: 'done' });
+  const before = w.stored();
+  w.results = ['not_on_target'];
+  w.clock.now += DAY;
+  await driftWatch(w).tick();
+  const after = w.stored();
+  assert.equal(after.version, before.version + 1);
+  assert.equal(JSON.parse(after.verified_json).drift.result, 'not_on_target');
+  assert.equal(watches(w.oak)[0].outcome.watch.ended, 'drift');
+  assert.deepEqual(w.tin.parts.warnings().attach(tin.readProject(w.quince.id)).warnings.map((item) => item.kind), ['commit_drift']);
+  stopAll(w);
+  // A pending check's result on a done project: refused, as before.
+  const other = world();
+  await verifiedPending(other);
+  other.tin.parts.service().updateProject(owner, other.quince.id, { state: 'done' });
+  const kept = other.stored();
+  other.results = ['ok'];
+  await other.oak.outbox.pass();
+  const [job] = other.oak.jobs();
+  assert.equal(job.state, 'refused', JSON.stringify(job.outcome));
+  assert.match(JSON.stringify(job.outcome), /PROJECT_DONE/);
+  assert.deepEqual(other.stored(), kept);
+  stopAll(other);
+});
+
+test('a drift the home did not take: kept and sent again without a new check; a slice reopened there ends the watch superseded', async () => {
+  const w = world();
+  await verifiedOk(w);
+  w.results = ['missing'];
+  w.offline.add('tin');
+  w.clock.now += DAY;
+  await driftWatch(w).tick();
+  let [watch] = watches(w.oak);
+  assert.equal(watch.outcome.watch.drift.result, 'missing');
+  assert.equal(watch.outcome.watch.ended, undefined);
+  const checks = w.oak.checks;
+  // Reopened on the home meanwhile: the drift it gets is superseded.
+  w.tin.parts.service().setSliceState(owner, w.quince.id, w.s1.id, { state: 'implemented', note: 'again' });
+  const reopened = w.stored();
+  w.offline.delete('tin');
+  w.clock.now += HOUR;
+  await driftWatch(w).tick();
+  assert.equal(w.oak.checks, checks, 'the kept drift went out, no new check');
+  [watch] = watches(w.oak);
+  assert.equal(watch.outcome.watch.ended, 'superseded');
+  assert.equal(watch.outcome.watch.drift, undefined);
+  assert.deepEqual(w.stored(), reopened);
+  stopAll(w);
+});
+
+test('a watch ends after 30 days, and when a newer verify of the slice leaves its own', async () => {
+  const w = world();
+  const first = await verifiedOk(w);
+  const tin = w.tin.parts.service();
+  tin.setSliceState(owner, w.quince.id, w.s1.id, { state: 'implemented', note: 'again' });
+  tin.setSliceState(owner, w.quince.id, w.s1.id, { state: 'in_progress', note: 'more' });
+  tin.setSliceState(owner, w.quince.id, w.s1.id, { state: 'implemented', commit: COMMIT, branch: 'main' });
+  const second = await verifiedOk(w);
+  assert.notEqual(second.seq, first.seq);
+  w.clock.now += DAY;
+  const checks = w.oak.checks;
+  assert.equal(await driftWatch(w).tick(), 2);
+  assert.equal(w.oak.checks, checks + 1, 'only the newer one checked');
+  const ended = Object.fromEntries(watches(w.oak).map((row) => [row.seq, row.outcome.watch.ended || 'open']));
+  assert.deepEqual(ended, { [first.seq]: 'replaced', [second.seq]: 'open' });
+  w.clock.now += DRIFT_WATCH_KEEP_MS;
+  await driftWatch(w).tick();
+  assert.equal(watches(w.oak).find((row) => row.seq === second.seq).outcome.watch.ended, 'expired');
+  assert.equal(w.oak.checks, checks + 1, 'an expired watch runs no check');
+  stopAll(w);
+});
+
+test('a project on the verifier\'s relay: its watch ends on a repo change, a reopen, or the project gone', async () => {
+  const cases = {
+    repo: (oak) => oak.updateProject(owner, 'medlar', { repo: { url: 'https://example.test/other.git', branch: 'main' } }),
+    reopened: (oak) => oak.setSliceState(owner, 'medlar', 'x1', { state: 'implemented', note: 'again' }),
+    gone: (oak) => oak.deleteProject(owner, 'medlar', { confirm: true }),
+  };
+  for (const [reason, change] of Object.entries(cases)) {
+    const w = world();
+    const oak = medlar(w);
+    w.results = ['ok'];
+    const answer = await w.oak.run('update_slice', { relay: 'this', project: 'medlar', slice: 'x1', state: 'verified', commit: COMMIT, check_note: 'ran it' });
+    assert.equal(answer.status, 200, JSON.stringify(answer.body));
+    assert.equal(watches(w.oak)[0].home_relay_id, IDS.oak);
+    change(oak);
+    w.results = ['not_on_target'];
+    w.clock.now += DAY;
+    const checks = w.oak.checks;
+    await driftWatch(w).tick();
+    assert.equal(watches(w.oak)[0].outcome.watch.ended, reason, reason);
+    assert.equal(w.oak.checks, checks, `${reason}: no check`);
+    assert.deepEqual(w.log, [], `${reason}: nothing went to another relay`);
+    stopAll(w);
+  }
+});
+
+test('a job\'s ok that the home took goes on as a watch; a run checks at most 3 due watches', async () => {
+  const w = world();
+  await verifiedPending(w);
+  w.results = ['ok'];
+  await w.oak.outbox.pass();
+  const [done] = w.oak.jobs();
+  assert.equal(done.state, 'applied');
+  assert.equal(done.outcome.check.result, 'ok');
+  assert.equal(done.outcome.watch.until, new Date(w.clock.now + DRIFT_WATCH_KEEP_MS).toISOString());
+  // Four more watches of other slices, all due.
+  const tin = w.tin.parts.service();
+  for (const key of ['s3', 's4', 's5', 's6']) {
+    tin.addSlice(owner, w.quince.id, { milestone: 'm1', key, title: key, state: 'ready' });
+    tin.setSliceState(owner, w.quince.id, key, { state: 'in_progress' });
+    tin.setSliceState(owner, w.quince.id, key, { state: 'implemented', commit: COMMIT, branch: 'main' });
+    const answer = await w.oak.run('update_slice', { relay: 'tin-test', project: w.quince.id, slice: key, state: 'verified', commit: COMMIT, check_note: 'ran it' });
+    assert.equal(answer.status, 200, JSON.stringify(answer.body));
+  }
+  assert.equal(watches(w.oak).length, 5);
+  w.clock.now += DAY;
+  assert.equal(await driftWatch(w).tick(), DRIFT_WATCH_PER_TICK);
+  assert.equal(await driftWatch(w).tick(), 2);
+  assert.equal(await driftWatch(w).tick(), 0);
+  stopAll(w);
+});
+
+// ─── The owner's reopen ──────────────────────────────────────────────────────
+
+const REOPEN = '/api/projects/:projectId/slices/:sliceId/reopen';
+
+// The owner's project routes on a relay, called as the project page calls them.
+function ownerRoutes(relay) {
+  const routes = new Map();
+  const app = {};
+  for (const method of ['get', 'post', 'delete', 'patch']) app[method] = (route, ...handlers) => routes.set(`${method.toUpperCase()} ${route}`, handlers.at(-1));
+  registerProjectRoutes(app, { auth: (_req, _res, next) => next(), db: relay.db, parts: relay.parts, conversationGroups: null, logger: quiet });
+  return async (route, { body = {}, params = {} } = {}) => {
+    const captured = { status: 200, body: null };
+    const res = { setHeader() {}, status(code) { captured.status = code; return res; }, json(payload) { captured.body = payload; return res; } };
+    await routes.get(`POST ${route}`)(asOwner({ body, headers: {}, params, query: {} }), res);
+    return captured;
+  };
+}
+
+test('a job ended while its check runs sends nothing, and stays ended', async () => {
+  const w = world();
+  const job = await verifiedPending(w);
+  w.results = ['not_on_target'];
+  w.during = () => w.oak.outbox.endRechecks(IDS.tin, w.quince.id, w.s1.id);
+  await w.oak.outbox.pass();
+  const [ended] = w.oak.jobs();
+  assert.deepEqual([ended.seq, ended.state, ended.outcome.reopened, ended.outcome.check], [job.seq, 'refused', true, undefined]);
+  assert.deepEqual(w.sent(RECHECK_PATHS.commit_check_result), []);
+  assert.equal(w.stored().commit_check, 'pending');
+  stopAll(w);
+});
+
+test('an ok verify ends the job an older pending verify of the slice left: it runs no check and sends nothing', async () => {
+  const w = world();
+  const job = await verifiedPending(w);
+  w.tin.parts.service().setSliceState(owner, w.quince.id, w.s1.id, { state: 'implemented', note: 'one case was missed' });
+  const watch = await verifiedOk(w);
+  const old = w.oak.jobs().find((row) => row.seq === job.seq);
+  assert.deepEqual([old.state, old.outcome.replaced], ['refused', true]);
+  assert.equal(watch.outcome.watch.ended, undefined, 'the new watch goes on');
+  const checks = w.oak.checks;
+  w.results = ['not_on_target'];
+  w.clock.now += HOUR;
+  await w.oak.outbox.pass();
+  assert.equal(w.oak.checks, checks, 'the old job runs no check');
+  assert.deepEqual(w.sent(RECHECK_PATHS.commit_check_result), []);
+  assert.equal(w.stored().commit_check, 'ok');
+  stopAll(w);
+});
+
+test('relay_tool: an agent does not reopen a verified slice, on its own relay or the home; its job and watch go on', async () => {
+  const w = world();
+  const watch = await verifiedOk(w);
+  const oak = medlar(w);
+  w.results = ['pending'];
+  assert.equal((await w.oak.run('update_slice', { relay: 'this', project: 'medlar', slice: 'x1', state: 'verified', commit: COMMIT, check_note: 'ran it' })).status, 200);
+  const before = [w.stored(), oak.readProject('medlar', { historyLimit: 0 }).milestones[0].slices[0]];
+  for (const [relay, project, slice] of [['tin-test', w.quince.id, 's1'], ['this', 'medlar', 'x1']]) {
+    for (const state of ['in_progress', 'implemented']) {
+      const answer = await w.oak.run('update_slice', { relay, project, slice, state, note: 'reopen it' });
+      assert.equal(answer.body.code, E.ownerOnly, `${relay} ${state}: ${JSON.stringify(answer.body)}`);
+    }
+  }
+  assert.deepEqual([w.stored(), oak.readProject('medlar', { historyLimit: 0 }).milestones[0].slices[0]], before);
+  const rows = w.oak.jobs();
+  assert.equal(rows.find((row) => row.seq === watch.seq).outcome.watch.ended, undefined);
+  assert.equal(rows.at(-1).state, 'queued');
+  stopAll(w);
+});
+
+test('the owner\'s reopen on the verifier\'s relay ends the slice\'s job and watch; a verify at a new commit runs its own check, and nothing ended fires', async () => {
+  const w = world();
+  const oak = medlar(w);
+  oak.addSlice(owner, 'medlar', { milestone: 'm1', key: 'x2', title: 'Y', state: 'ready' });
+  oak.setSliceState(owner, 'medlar', 'x2', { state: 'in_progress' });
+  oak.setSliceState(owner, 'medlar', 'x2', { state: 'implemented', commit: COMMIT, branch: 'main' });
+  const verify = (slice, commit = COMMIT) => w.oak.run('update_slice', { relay: 'this', project: 'medlar', slice, state: 'verified', commit, check_note: 'ran it' });
+  const read = (key) => oak.readProject('medlar', { historyLimit: 0 }).milestones[0].slices.find((row) => row.key === key);
+  w.results = ['pending'];
+  assert.equal((await verify('x1')).status, 200);
+  w.results = ['ok'];
+  assert.equal((await verify('x2')).status, 200);
+  const [job, watch] = w.oak.jobs();
+  assert.deepEqual([job.state, watch.state, !!watch.outcome.watch], ['queued', 'applied', true]);
+  const reopen = ownerRoutes(w.oak);
+  for (const [key, state] of [['x1', 'in_progress'], ['x2', 'implemented']]) {
+    const answer = await reopen(REOPEN, { params: { projectId: 'medlar', sliceId: key }, body: { state, note: 'the check missed a case', version: read(key).version } });
+    assert.equal(answer.status, 200, JSON.stringify(answer.body));
+  }
+  const ended = w.oak.jobs().slice(0, 2);
+  assert.deepEqual([ended[0].state, ended[0].outcome.reopened], ['refused', true]);
+  assert.equal(ended[1].outcome.watch.ended, 'reopened');
+  // x1 again, at a new commit: its own check runs.
+  oak.setSliceState(owner, 'medlar', 'x1', { state: 'implemented', commit: COMMIT_TWO, branch: 'main' });
+  const checks = w.oak.checks;
+  w.results = ['ok'];
+  assert.equal((await verify('x1', COMMIT_TWO)).status, 200);
+  assert.deepEqual([w.oak.checks, w.oak.checkArgs.commit], [checks + 1, COMMIT_TWO]);
+  const fresh = read('x1');
+  assert.deepEqual([fresh.state, fresh.commitCheck, fresh.verified.commit], ['verified', 'ok', COMMIT_TWO]);
+  // A day on: only the fresh watch checks; the ended job and watch stay as they were.
+  w.clock.now += DAY;
+  await w.oak.outbox.pass();
+  assert.equal(await driftWatch(w).tick(), 1);
+  assert.equal(w.oak.checks, checks + 2);
+  assert.equal(w.oak.checkArgs.commit, COMMIT_TWO);
+  assert.deepEqual(w.oak.jobs().slice(0, 2), ended);
+  assert.deepEqual(w.log, [], 'nothing went to another relay');
+  stopAll(w);
+});
+
+test('the watch\'s timer: first after 5 minutes, then hourly, unref\'d; stop() clears it', async () => {
+  const made = [];
+  const cleared = [];
+  const watch = createProjectDriftWatch({
+    parts: { database: () => null },
+    outbox: { available: () => false },
+    logger: quiet,
+    setTimer: (fn, ms) => {
+      const timer = { fn, ms, unrefed: false, unref() { this.unrefed = true; } };
+      made.push(timer);
+      return timer;
+    },
+    clearTimer: (timer) => cleared.push(timer),
+  });
+  watch.start();
+  watch.start();
+  assert.deepEqual(made.map((timer) => [timer.ms, timer.unrefed]), [[DRIFT_WATCH_FIRST_MS, true]]);
+  await made[0].fn();
+  assert.deepEqual(made.map((timer) => timer.ms), [DRIFT_WATCH_FIRST_MS, DRIFT_WATCH_TICK_MS]);
+  watch.stop();
+  assert.deepEqual(cleared, [made[1]]);
+  await made[1].fn();
+  assert.equal(made.length, 2, 'nothing more after stop');
 });
 
 // ─── Real git ────────────────────────────────────────────────────────────────

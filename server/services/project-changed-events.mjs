@@ -10,7 +10,7 @@
  * a source: a slice's state changed, a milestone closed, the project paused
  * or resumed. The event's detail is keys, ids, the old and the new state and
  * the actor class (owner, home_agent, paired_agent); never a title, a note or
- * a name. `warning` is a kind kept for project warnings; nothing sends it.
+ * a name. `warning` events come from project-warnings.mjs, actor `relay`.
  *
  * The hooks (createProjectEventHooks) are what relay-event-service.mjs wires
  * in: the subscribe check (`project` goes with project_changed and nothing
@@ -52,6 +52,8 @@ export const PROJECT_CHANGED_DETAIL_FIELDS = Object.freeze({
   actor: 'text',
   historySeq: 'int',
   toRelayId: 'text',
+  warning: 'text',
+  count: 'int',
 });
 
 const text = (value) => (typeof value === 'string' ? value.trim() : '');

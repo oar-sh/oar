@@ -2,26 +2,32 @@
 // GET /api/projects/:projectId, without the page. project-page-ui.js loads
 // and wires it.
 //
-// Four blocks, in this order: the milestones and their slices (the current
+// Five blocks, in this order: the milestones and their slices (the current
 // milestone open), what waits on the owner, the sessions that carry the
-// project, and the changes since the last visit. Every name, title, note and
+// project, the tokens and cost its turns used (this relay's and each paired
+// relay's share), and the changes since the last visit. Every name, title, note and
 // card line is a person's or an agent's text, some from paired relays: it
 // goes into the page through textContent only, never as HTML. A paired
 // relay's card or session opens on that relay ("Open there"); nothing of a
 // paired relay is answered here.
 //
 // The last visit is kept in this browser (localStorage, per relay and
-// project): the highest change number seen.
+// project): the highest change number seen. So are the slices unfolded by
+// hand: every slice starts folded to its head and owner line.
 
 import { buildVerificationItem, formatInboxAge, inboxSessionUrl } from './inbox-view.mjs';
 import { formatPausedUntil, openThereUrl, progressView, projectStateText } from './projects-view.mjs';
+import { projectImportState, projectImportStateNote } from './project-import-view.mjs';
 
-export const PROJECT_PAGE_BLOCKS = Object.freeze(['milestones', 'waiting', 'running', 'changes']);
+export const PROJECT_PAGE_BLOCKS = Object.freeze(['milestones', 'waiting', 'running', 'usage', 'changes']);
 export const LAST_SEEN_PREFIX = 'oar.projectPage.seen.';
 // Projects whose last visit is kept; the oldest visits go first.
 export const LAST_SEEN_MAX = 200;
 // Pages of older changes read at most to reach the last visit.
 export const SINCE_VISIT_PAGES_MAX = 5;
+export const SLICE_FOLDS_PREFIX = 'oar.projectPage.unfolded.';
+// Projects whose unfolded slices are kept; the least recently changed go first.
+export const SLICE_FOLDS_MAX = 200;
 
 const SLICE_STATE_TEXT = Object.freeze({
   planned: 'Planned',
@@ -56,6 +62,10 @@ function toText(value) {
 
 function list(value) {
   return Array.isArray(value) ? value : [];
+}
+
+function isPlainObject(value) {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
 function obj(value) {
@@ -116,13 +126,77 @@ export function writeLastSeen(storage, relayId, projectId, seq, now = Date.now()
   } catch {}
 }
 
+// ─── The slices unfolded by hand ────────────────────────────────────────────
+
+function sliceFoldsKey(relayId, projectId) {
+  return `${SLICE_FOLDS_PREFIX}${toText(relayId) || 'self'}.${toText(projectId)}`;
+}
+
+function readFoldsEntry(storage, key) {
+  try {
+    const value = JSON.parse(storage.getItem(key) || 'null');
+    if (!isPlainObject(value)) return null;
+    return { open: [...new Set(list(value.open).filter((id) => typeof id === 'string' && id))], at: Number(value.at) || 0 };
+  } catch {
+    return null;
+  }
+}
+
+// Keeps `open` (none: the entry goes), and drops the least recently changed
+// projects past SLICE_FOLDS_MAX. Storage that throws keeps nothing.
+function keepFolds(storage, key, open, now) {
+  try {
+    if (!open.length) {
+      storage.removeItem(key);
+      return;
+    }
+    storage.setItem(key, JSON.stringify({ open, at: now }));
+    const entries = [];
+    for (let i = 0; i < storage.length; i += 1) {
+      const name = storage.key(i);
+      if (name && name.startsWith(SLICE_FOLDS_PREFIX)) entries.push({ name, at: readFoldsEntry(storage, name)?.at || 0 });
+    }
+    entries.sort((a, b) => a.at - b.at);
+    for (const entry of entries.slice(0, Math.max(0, entries.length - SLICE_FOLDS_MAX))) storage.removeItem(entry.name);
+  } catch {}
+}
+
+/** The ids of a project's slices unfolded by hand in this browser; every other slice is folded. */
+export function readUnfoldedSlices(storage, relayId, projectId) {
+  if (!storage || !toText(projectId)) return new Set();
+  return new Set(readFoldsEntry(storage, sliceFoldsKey(relayId, projectId))?.open || []);
+}
+
+/** Keeps a slice unfolded (`unfolded` true) or folded again by hand. */
+export function writeSliceUnfolded(storage, relayId, projectId, sliceId, unfolded, now = Date.now()) {
+  const id = toText(sliceId);
+  if (!storage || !toText(projectId) || !id) return;
+  const key = sliceFoldsKey(relayId, projectId);
+  const open = (readFoldsEntry(storage, key)?.open || []).filter((kept) => kept !== id);
+  if (unfolded) open.push(id);
+  keepFolds(storage, key, open, now);
+}
+
+/** Drops the kept slices that are no longer in `sliceIds` (all of the project's slices). */
+export function pruneUnfoldedSlices(storage, relayId, projectId, sliceIds) {
+  if (!storage || !toText(projectId)) return;
+  const key = sliceFoldsKey(relayId, projectId);
+  const entry = readFoldsEntry(storage, key);
+  if (!entry) return;
+  const known = new Set([...sliceIds].map(toText).filter(Boolean));
+  const open = entry.open.filter((id) => known.has(id));
+  if (open.length !== entry.open.length) keepFolds(storage, key, open, entry.at);
+}
+
 // ─── The model ──────────────────────────────────────────────────────────────
 
-function checkText(check) {
+// An ok check of a commit that later drifted (project-drift-watch.mjs) says
+// when it held.
+function checkText(check, { drifted = false } = {}) {
   const result = toText(check?.result);
   if (!result) return '';
   const words = toText(check?.evidence) || CHECK_TEXT[result] || result;
-  return `Commit check: ${words}`;
+  return `Commit check: ${words}${drifted && result === 'ok' ? ' when verified' : ''}`;
 }
 
 function linkModel(link) {
@@ -140,7 +214,7 @@ function ownerModel(claimed) {
   return { text: `${toText(owner.relayName) || 'another relay'} · ${shortId(id)}`, sessionId: '' };
 }
 
-function sliceModel(slice, { links, readOnly }) {
+function sliceModel(slice, { links, readOnly, working }) {
   const verified = obj(slice?.verified);
   const isVerified = slice?.state === 'verified';
   const check = isVerified ? obj(verified.check) : {};
@@ -151,17 +225,32 @@ function sliceModel(slice, { links, readOnly }) {
     title: toText(slice?.title),
     state: toText(slice?.state),
     stateText: SLICE_STATE_TEXT[slice?.state] || 'Unknown',
+    // In progress, and a session that carries it works now (on any relay).
+    active: slice?.state === 'in_progress' && (working.has(`id:${toText(slice?.id)}`) || working.has(`key:${toText(slice?.key)}`)),
     owner: ownerModel(slice?.claimed),
     awaitingOwner: slice?.awaitingOwner === true,
     commit: isVerified ? toText(verified.commit) : '',
     note: isVerified ? toText(verified.note) : '',
     checkResult: checkResult && checkResult !== 'none' ? checkResult : '',
-    checkText: checkResult && checkResult !== 'none' ? checkText({ ...check, result: checkResult }) : '',
+    checkText: checkResult && checkResult !== 'none' ? checkText({ ...check, result: checkResult }, { drifted: isVerified && !!verified.drift }) : '',
     // A pending check (on a verified slice, or one waiting on the owner).
     checkAgain: !readOnly && slice?.commitCheck === 'pending',
+    // The owner's Reopen of a verified slice, at the version shown.
+    reopen: !readOnly && isVerified,
+    version: Number.isSafeInteger(slice?.version) ? slice.version : null,
     links: links.filter((link) => toText(link?.sliceId) === toText(slice?.id)).map(linkModel),
+    // The relay's warnings on this slice (project-warnings.mjs).
+    warnings: list(slice?.warnings).map((warning) => toText(warning?.text)).filter(Boolean),
+    // What a folded slice must not hide: a failed commit check, or that it
+    // waits on the owner. A pending check is the short normal state after a booking.
+    foldWarning: [
+      FAILED_CHECKS.has(checkResult) ? `Commit check: ${CHECK_TEXT[checkResult]}` : '',
+      slice?.awaitingOwner === true ? 'Waits on you' : '',
+    ].filter(Boolean).join(' · '),
   };
 }
+
+const FAILED_CHECKS = new Set(['missing', 'not_on_target']);
 
 function relayLabel(relay) {
   return relay?.self ? '' : (toText(relay?.name) || 'Paired relay');
@@ -190,6 +279,7 @@ function activityModel(relays, { now }) {
         ...from,
         id,
         title: toText(session?.title) || 'Untitled session',
+        sliceId: toText(session?.sliceId),
         sliceKey: toText(session?.sliceKey),
         working: session?.working === true,
         stateText: session?.working === true ? 'working' : 'idle',
@@ -219,6 +309,155 @@ function activityModel(relays, { now }) {
   return { sessions, cards, notes };
 }
 
+// ─── Usage ──────────────────────────────────────────────────────────────────
+
+const MONTHS = Object.freeze(['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']);
+const USAGE_COLUMNS = Object.freeze([
+  { id: 'turns', title: 'Turns' },
+  { id: 'input', title: 'Input', tokens: true },
+  { id: 'output', title: 'Output', tokens: true },
+  { id: 'cache', title: 'Cache', tokens: true },
+  { id: 'cost', title: 'Cost', cost: true },
+]);
+export const USAGE_GROK_NOTE = 'Grok costs count as an estimate: a run on an API key can\'t be told apart from one on the subscription.';
+
+function countOf(value) {
+  return Number.isSafeInteger(value) && value > 0 ? value : 0;
+}
+
+function amountOf(value) {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+/** A token count, short: 980, 12.5k, 3.4M; "—" when none was reported. */
+export function usageTokenText(value) {
+  const n = amountOf(value);
+  if (n === null) return '—';
+  const short = (x) => String(x >= 100 ? Math.round(x) : Math.round(x * 10) / 10);
+  if (n < 1000) return String(Math.round(n));
+  if (n < 1e6) return `${short(n / 1e3)}k`;
+  if (n < 1e9) return `${short(n / 1e6)}M`;
+  return `${short(n / 1e9)}B`;
+}
+
+function moneyText(value) {
+  return value > 0 && value < 0.01 ? 'under $0.01' : `$${value.toFixed(2)}`;
+}
+
+/** A cost cell: "$1.20", "$3.40 estimate", both, or "—" when no turn reported one. */
+export function usageCostText(sums) {
+  const parts = [];
+  const paid = amountOf(sums?.costUsd);
+  const estimate = amountOf(sums?.estimateUsd);
+  if (paid !== null) parts.push(moneyText(paid));
+  if (estimate !== null) parts.push(`${moneyText(estimate)} estimate`);
+  return parts.length ? parts.join(' + ') : '—';
+}
+
+function costNoteText(sums) {
+  const notes = [];
+  const without = countOf(sums?.noCostTurns);
+  if (without) notes.push(`${plural(without, 'turn', 'turns')} without a cost`);
+  if (sums?.costIncomplete === true) notes.push('part of the cost not known');
+  return notes.join(' · ');
+}
+
+function usageDayText(day, { year = false } = {}) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(toText(day));
+  if (!match || !MONTHS[Number(match[2]) - 1]) return '';
+  return `${Number(match[3])} ${MONTHS[Number(match[2]) - 1]}${year ? ` ${match[1]}` : ''}`;
+}
+
+/** When a paired relay's usage was last known: "10:42" today, else "3 Dec, 10:42" (this browser's time). */
+export function usageTimeText(value, now = Date.now()) {
+  const date = new Date(toText(value));
+  if (!toText(value) || Number.isNaN(date.getTime())) return '';
+  const pad = (n) => String(n).padStart(2, '0');
+  const time = `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  const today = new Date(now);
+  const sameDay = date.getFullYear() === today.getFullYear() && date.getMonth() === today.getMonth() && date.getDate() === today.getDate();
+  return sameDay ? time : `${date.getDate()} ${MONTHS[date.getMonth()]}, ${time}`;
+}
+
+function usageCells(sums) {
+  return {
+    turns: String(countOf(sums?.turns)),
+    input: usageTokenText(sums?.inputTokens),
+    output: usageTokenText(sums?.outputTokens),
+    cache: usageTokenText(sums?.cacheTokens),
+    cost: usageCostText(sums),
+    costNote: costNoteText(sums),
+  };
+}
+
+// One line of sums: "12 turns · 1.2M input · 300k output · 4M cache · $1.20".
+function sumsText(sums, columns) {
+  const cells = usageCells(sums);
+  const words = [plural(countOf(sums?.turns), 'turn', 'turns')];
+  for (const column of columns) {
+    if (column.tokens) words.push(`${cells[column.id]} ${column.title.toLowerCase()}`);
+    if (column.cost) words.push(cells.costNote ? `${cells.cost} (${cells.costNote})` : cells.cost);
+  }
+  return words.join(' · ');
+}
+
+// Each relay's share: this relay's, then each paired relay's, with what is
+// known of it (asleep: its last known values and their time).
+function usageRelayLines(relays, columns, { now, formatTime }) {
+  const all = list(relays);
+  if (!all.some((relay) => relay?.self !== true)) return [];
+  return all.map((relay) => {
+    const self = relay?.self === true;
+    const name = self ? 'This relay' : relayLabel(relay);
+    const share = isPlainObject(relay?.usage) ? sumsText(relay.usage, columns) : '';
+    const cut = relay?.usage?.truncated === true ? ' Its oldest turns without a slice are left out.' : '';
+    if (!self && relay?.usageMissing === true) return `${name}: usage needs a newer OAR there.`;
+    if (!self && relay?.reachable === false) {
+      const at = formatTime(relay?.usageAt, now);
+      if (!share) return `${name}: asleep, no usage known yet.`;
+      return `${name}: asleep, last known values${at ? ` from ${at}` : ''}: ${share}.${cut}`;
+    }
+    return share ? `${name}: ${share}.${cut}` : `${name}: no usage known yet.`;
+  });
+}
+
+function usageModel(data, { titles, now, formatTime }) {
+  const usage = isPlainObject(data.usage) && isPlainObject(data.usage.totals) ? data.usage : null;
+  if (!usage) return { emptyText: 'Usage is not counted on this relay yet.', columns: [], tables: [], notes: [], relays: [], totalsText: '', sinceText: '' };
+  const measure = toText(usage.measure);
+  const columns = USAGE_COLUMNS.filter((column) => !(column.tokens && measure === 'cost') && !(column.cost && measure === 'tokens'));
+  const row = (label, sums, extra = {}) => ({ label, ...usageCells(sums), ...extra });
+  const milestones = list(usage.milestones).filter(isPlainObject)
+    .map((m) => row(titles.milestones.get(toText(m.milestoneId)) || toText(m.key) || 'A milestone', m));
+  const slices = list(usage.slices).filter(isPlainObject)
+    .map((slice) => row(toText(slice.key) || 'A slice', slice, { sub: titles.slices.get(toText(slice.sliceId)) || '' }));
+  if (isPlainObject(usage.noSlice)) slices.push(row('Without a slice', usage.noSlice, { loose: true }));
+  const current = toText(usage.currentWeek);
+  const weeks = list(usage.weeks).filter((week) => isPlainObject(week) && usageDayText(week.week))
+    .map((week) => {
+      const isCurrent = toText(week.week) === current;
+      // The week counting began in, when it began after its Monday.
+      const from = usageDayText(week.from);
+      const sub = [isCurrent ? 'this week' : '', from ? `from ${from}` : ''].filter(Boolean).join(' · ');
+      return row(`Week of ${usageDayText(week.week)}`, week, { current: isCurrent, sub });
+    });
+  const turns = countOf(usage.totals.turns);
+  const since = usageDayText(usage.since, { year: true });
+  return {
+    emptyText: turns ? '' : 'No turns counted yet. Counting starts with this version of OAR; earlier turns are not counted.',
+    columns,
+    totalsText: turns ? `In all: ${sumsText(usage.totals, columns)}` : '',
+    sinceText: since ? `Counted since ${since}; earlier turns are not counted.` : '',
+    tables: [
+      { id: 'milestones', title: 'By milestone', head: 'Milestone', rows: milestones },
+      { id: 'slices', title: 'By slice', head: 'Slice', rows: slices },
+      { id: 'weeks', title: 'By week', head: 'Week', rows: turns ? weeks : [] },
+    ].filter((table) => table.rows.length),
+    notes: usage.grokEstimate === true ? [USAGE_GROK_NOTE] : [],
+    relays: usageRelayLines(data.activity, columns, { now, formatTime }),
+  };
+}
+
 function editedText(entry) {
   const fields = [...new Set(Object.keys(obj(entry.after)).map((field) => EDITED_FIELDS[field]).filter(Boolean))];
   return fields.length ? ` (${fields.join(', ')})` : '';
@@ -236,12 +475,22 @@ function historyText(entry, keys) {
     case 'project.archive': return 'Project archived';
     case 'project.unarchive': return 'Project taken out of the archive';
     case 'project.move_start': return 'Move to another relay started';
-    case 'project.move_end': return 'Move to another relay did not happen';
+    case 'project.move_end': {
+      if (after.forced) return 'Move cancelled here while the other relay could not be asked';
+      if (after.code === 'PROJECT_MOVE_WITHDRAWN') return 'Move to another relay withdrawn';
+      if (typeof after.note === 'string') {
+        const note = after.note.trim().slice(0, 500);
+        return `Move refused by the other relay's owner${note ? `: ${note}` : ''}`;
+      }
+      return 'Move to another relay did not happen';
+    }
     case 'project.move_in': return 'Project moved here from another relay';
     case 'milestone.add': return `Milestone ${milestone} added`;
     case 'milestone.update': return `Milestone ${milestone} edited${editedText(entry)}`;
     case 'milestone.close': return `Milestone ${milestone} closed`;
     case 'milestone.reopen': return `Milestone ${milestone} reopened`;
+    case 'milestone.park': return `Milestone ${milestone} parked`;
+    case 'milestone.unpark': return `Milestone ${milestone} unparked`;
     case 'milestone.reorder': return 'Milestones reordered';
     case 'slice.add': return `Slice ${slice} added`;
     case 'slice.update': return `Slice ${slice} edited${editedText(entry)}`;
@@ -250,7 +499,13 @@ function historyText(entry, keys) {
     case 'slice.state': {
       const from = stateOf(before.state);
       const to = stateOf(after.state);
-      return from && to ? `${slice}: ${from} → ${to}` : `Slice ${slice} changed`;
+      const line = from && to ? `${slice}: ${from} → ${to}` : `Slice ${slice} changed`;
+      if (before.state !== 'verified') return line;
+      // A reopen: the check it set aside, and the owner's reason.
+      const check = toText(before.commitCheck);
+      const was = check && check !== 'none' ? ` (its commit was ${CHECK_TEXT[check] || check})` : '';
+      const note = typeof after.note === 'string' ? after.note.trim().slice(0, 500) : '';
+      return `${line}${was}${note ? `: ${note}` : ''}`;
     }
     case 'slice.verify_request': return `${slice}: verification asked of the owner`;
     case 'slice.commit_check': return `${slice}: commit check ${CHECK_TEXT[after.commitCheck] || toText(after.commitCheck) || 'done'}`;
@@ -258,6 +513,9 @@ function historyText(entry, keys) {
     case 'link.remove': return `Link removed${toText(before.kind) ? ` (${toText(before.kind)})` : ''}`;
     case 'group.attach': return 'Group attached';
     case 'group.detach': return 'Group detached';
+    case 'rule.propose': return 'A standing rule proposed by an agent';
+    case 'rule.add': return after.edited ? 'A proposed standing rule added, edited by the owner' : 'A proposed standing rule added';
+    case 'rule.dismiss': return 'A proposed standing rule dismissed';
     default: return toText(entry?.action) || 'Change';
   }
 }
@@ -292,32 +550,46 @@ function changesModel(history, keys, { lastSeen, now }) {
  * The page, block by block, from the route's answer. `lastSeen`: the
  * highest change number of the last visit (null on a first visit).
  */
-export function pageModel(page, { lastSeen = null, now = Date.now(), formatDate = formatPausedUntil } = {}) {
+export function pageModel(page, { lastSeen = null, now = Date.now(), formatDate = formatPausedUntil, formatTime = usageTimeText } = {}) {
   const data = obj(page);
   const project = obj(data.project);
   const readOnlyReason = toText(data.readOnlyReason);
   const readOnly = data.readOnly === true || !!readOnlyReason;
   const links = list(data.links);
   const keys = { slices: new Map(), milestones: new Map() };
+  const titles = { slices: new Map(), milestones: new Map() };
   const current = toText(data.currentMilestoneId);
+  const activity = activityModel(data.activity, { now });
+  // The slices a working session carries now, by id and by key.
+  const working = new Set(activity.sessions.filter((session) => session.working)
+    .flatMap((session) => [session.sliceId && `id:${session.sliceId}`, session.sliceKey && `key:${session.sliceKey}`]).filter(Boolean));
   const milestones = list(data.milestones).map((milestone) => {
     keys.milestones.set(toText(milestone?.id), toText(milestone?.key));
+    titles.milestones.set(toText(milestone?.id), toText(milestone?.title) || toText(milestone?.key));
     const slices = list(milestone?.slices).map((slice) => {
       keys.slices.set(toText(slice?.id), toText(slice?.key));
-      return sliceModel(slice, { links, readOnly });
+      titles.slices.set(toText(slice?.id), toText(slice?.title));
+      return sliceModel(slice, { links, readOnly, working });
     });
+    const kept = slices.filter((slice) => slice.state !== 'dropped');
     return {
       id: toText(milestone?.id),
       key: toText(milestone?.key),
       title: toText(milestone?.title) || toText(milestone?.key),
       closed: milestone?.state === 'closed',
+      parked: milestone?.state === 'parked',
       progress: progressView(milestone?.progress),
       open: !!current && toText(milestone?.id) === current,
+      // A spinner while one of its slices is active; else a check once it is done.
+      running: slices.some((slice) => slice.active),
+      done: milestone?.state === 'closed' || (kept.length > 0 && kept.every((slice) => slice.state === 'verified')),
       slices,
     };
   });
-  const activity = activityModel(data.activity, { now });
   const verifications = list(data.verifications).filter((item) => toText(item?.id));
+  // An import's draft: where the import stands, in place of "Nothing waits on you".
+  const importState = data.importPending === true ? projectImportState({ importState: data.importState }) : '';
+  const importNote = importState === 'proposed' ? 'The import proposed this draft: confirm or discard it.' : (importState ? projectImportStateNote({ importState }) : '');
   return {
     id: toText(project.id),
     name: toText(project.name) || toText(project.key) || 'Project',
@@ -326,19 +598,27 @@ export function pageModel(page, { lastSeen = null, now = Date.now(), formatDate 
     readOnly,
     readOnlyText: readOnly ? (READ_ONLY_TEXT[readOnlyReason] || 'Read-only.') : '',
     progress: progressView(data.progress),
+    warningsText: (() => {
+      const n = list(data.warnings).length;
+      return n ? `⚠ ${n} ${n === 1 ? 'warning' : 'warnings'}` : '';
+    })(),
     projectLinks: links.filter((link) => !toText(link?.sliceId)).map(linkModel),
     blocks: {
       milestones: { milestones, emptyText: milestones.length ? '' : 'No milestones yet.' },
       waiting: {
         verifications,
         cards: activity.cards,
-        emptyText: verifications.length || activity.cards.length ? '' : 'Nothing waits on you.',
+        importState,
+        importNote,
+        importSessionId: importState ? toText(data.importConversationId) : '',
+        emptyText: verifications.length || activity.cards.length || importNote ? '' : 'Nothing waits on you.',
       },
       running: {
         sessions: activity.sessions,
         notes: activity.notes,
         emptyText: activity.sessions.length ? '' : 'No session carries this project.',
       },
+      usage: usageModel(data, { titles, now, formatTime }),
       changes: (() => {
         const changes = changesModel(data.history, keys, { lastSeen, now });
         return { ...changes, emptyText: changes.rows.length ? '' : 'No changes yet.' };
@@ -346,8 +626,9 @@ export function pageModel(page, { lastSeen = null, now = Date.now(), formatDate 
     },
     // Filled once the relay gives them; shown only then.
     slots: {
-      warnings: list(data.warnings).map((warning) => toText(warning?.text)).filter(Boolean),
-      usage: toText(obj(data.usage).text),
+      warnings: list(data.warnings)
+        .filter((warning) => toText(warning?.text))
+        .map((warning) => [toText(warning.sliceKey), toText(warning.text)].filter(Boolean).join(': ')),
       moveStuck: data.moveStuck ? `Its move to another relay is stuck${toText(data.moveStuck.since) ? ` since ${formatDate(data.moveStuck.since)}` : ''}.` : '',
     },
   };
@@ -377,14 +658,16 @@ function openThereLink(doc, url, label = 'Open there') {
   return link;
 }
 
-function progressNode(doc, progress) {
-  const line = el(doc, 'div', 'project-progress');
-  const bar = el(doc, 'div', 'project-bar');
+// `tag` 'span' inside a milestone's summary (phrasing content only).
+function progressNode(doc, progress, { tag = 'div', className = '', name = progress.label } = {}) {
+  const line = el(doc, tag, `project-progress${className ? ` ${className}` : ''}`);
+  const bar = el(doc, tag, 'project-bar');
   bar.setAttribute('role', 'progressbar');
   bar.setAttribute('aria-valuemin', '0');
   bar.setAttribute('aria-valuemax', String(progress.total));
   bar.setAttribute('aria-valuenow', String(progress.verified));
-  bar.setAttribute('aria-label', progress.label);
+  bar.setAttribute('aria-valuetext', progress.total > 0 ? `${progress.verified} of ${progress.total} verified` : progress.label);
+  bar.setAttribute('aria-label', name);
   const fill = el(doc, 'span', 'project-bar-fill');
   fill.style.width = `${progress.percent}%`;
   bar.append(fill);
@@ -410,13 +693,73 @@ function block(doc, id, title) {
   return node;
 }
 
-function sliceNode(doc, slice, { projectId }) {
-  const row = el(doc, 'li', `project-slice is-${slice.state || 'unknown'}`);
+const ACTIVE_MARK = Object.freeze({ className: 'project-activity-spinner', label: 'Active now' });
+const RUNNING_MARK = Object.freeze({ className: 'project-activity-spinner', label: 'Work running' });
+const DONE_MARK = Object.freeze({ className: 'project-activity-done', label: 'Done', text: '✓' });
+
+// The slot keeps its width with a mark in it or none: nothing moves when one comes or goes.
+function activitySlot(doc, mark) {
+  const slot = el(doc, 'span', 'project-activity-slot');
+  if (!mark) return slot;
+  const node = el(doc, 'span', mark.className, mark.text);
+  node.setAttribute('role', 'img');
+  node.setAttribute('aria-label', mark.label);
+  node.title = mark.label;
+  slot.append(node);
+  return slot;
+}
+
+// An id part made of any text, one to one: every character but a letter or
+// a digit is written as "_<hex>_", so a "-" only ever joins two parts.
+function idPart(text) {
+  return toText(text).replace(/[^A-Za-z0-9]/gu, (c) => `_${c.codePointAt(0).toString(16)}_`);
+}
+
+/** The id of a slice's folded part, unique per project and slice, the same on every render. */
+export function sliceBodyId(projectId, sliceId) {
+  return `project-slice-body-${idPart(projectId)}-${idPart(sliceId)}`;
+}
+
+// Whether the row has anything beyond its head and owner line to fold away.
+function hasFold(slice) {
+  return !!(slice.commit || slice.checkText || slice.checkAgain || slice.warnings.length || slice.note || slice.links.length || slice.reopen);
+}
+
+// A slice folds to its head and owner line (folded unless `open`): the head
+// is the button that unfolds it, the owner line with its Open button stays
+// outside it, and the rest goes into a body hidden while folded. A slice
+// with nothing more shows its head and owner line alone, with no fold.
+function sliceNode(doc, slice, { projectId, open = false }) {
+  const folds = hasFold(slice) && !!slice.id;
+  const row = el(doc, 'li', `project-slice is-${slice.state || 'unknown'}${slice.active ? ' is-active' : ''}${folds ? ' has-fold' : ''}`);
   row.dataset.sliceId = slice.id;
-  const head = el(doc, 'div', 'project-slice-head');
-  head.append(el(doc, 'span', 'project-slice-chip', slice.stateText), el(doc, 'span', 'project-slice-key', slice.key));
+  const head = el(doc, folds ? 'button' : 'div', 'project-slice-head');
+  const bodyId = folds ? sliceBodyId(projectId, slice.id) : '';
+  if (folds) {
+    head.type = 'button';
+    head.dataset.sliceFold = slice.id;
+    head.setAttribute('aria-expanded', String(open));
+    head.setAttribute('aria-controls', bodyId);
+  }
+  head.append(activitySlot(doc, slice.active ? ACTIVE_MARK : null));
+  head.append(el(doc, 'span', 'project-slice-chip', slice.stateText));
+  if (slice.warnings.length) {
+    const badge = el(doc, 'span', 'project-slice-warn', `⚠ ${slice.warnings.length}`);
+    badge.title = slice.warnings.join('\n');
+    badge.setAttribute('aria-label', `${slice.warnings.length} ${slice.warnings.length === 1 ? 'warning' : 'warnings'}`);
+    head.append(badge);
+  }
+  head.append(el(doc, 'span', 'project-slice-key', slice.key));
   head.append(el(doc, 'span', 'project-slice-title', slice.title));
   if (slice.awaitingOwner) head.append(el(doc, 'span', 'project-slice-waits', 'waits on you'));
+  if (folds && slice.foldWarning) {
+    // Shown while folded only: what the fold hides needs the owner.
+    const mark = el(doc, 'span', 'project-slice-fold-warn', '!');
+    mark.setAttribute('role', 'img');
+    mark.setAttribute('aria-label', slice.foldWarning);
+    mark.title = slice.foldWarning;
+    head.append(mark);
+  }
   row.append(head);
   if (slice.owner) {
     const owner = el(doc, 'div', 'project-slice-owner', 'Owner session: ');
@@ -424,23 +767,94 @@ function sliceNode(doc, slice, { projectId }) {
     else owner.append(doc.createTextNode(slice.owner.text));
     row.append(owner);
   }
-  if (slice.commit) row.append(el(doc, 'div', 'project-slice-commit', `Commit ${slice.commit}`));
+  if (!folds) return row;
+  const body = el(doc, 'div', 'project-slice-body');
+  body.id = bodyId;
+  body.hidden = !open;
+  if (slice.commit) body.append(el(doc, 'div', 'project-slice-commit', `Commit ${slice.commit}`));
   if (slice.checkText) {
     const check = el(doc, 'div', `project-slice-check is-${slice.checkResult}`, slice.checkText);
     if (slice.checkAgain) {
       check.append(doc.createTextNode(' '));
       check.append(actionButton(doc, 'project-page-check-again', 'Check again', { pageAction: 'check-again', projectId, sliceId: slice.id }));
     }
-    row.append(check);
+    body.append(check);
   } else if (slice.checkAgain) {
-    row.append(actionButton(doc, 'project-page-check-again', 'Check again', { pageAction: 'check-again', projectId, sliceId: slice.id }));
+    body.append(actionButton(doc, 'project-page-check-again', 'Check again', { pageAction: 'check-again', projectId, sliceId: slice.id }));
   }
-  if (slice.note) row.append(el(doc, 'p', 'project-slice-note', slice.note));
-  if (slice.links.length) row.append(linksNode(doc, slice.links));
+  if (slice.warnings.length) {
+    const warnings = el(doc, 'ul', 'project-slice-warnings');
+    for (const text of slice.warnings) warnings.append(el(doc, 'li', 'project-slice-warning', text));
+    body.append(warnings);
+  }
+  if (slice.note) body.append(el(doc, 'p', 'project-slice-note', slice.note));
+  if (slice.links.length) body.append(linksNode(doc, slice.links));
+  if (slice.reopen) {
+    body.append(actionButton(doc, 'project-page-reopen', 'Reopen', { pageAction: 'reopen', projectId, sliceId: slice.id, sliceKey: slice.key, version: slice.version ?? '' }));
+  }
+  row.append(body);
   return row;
 }
 
-function milestonesNode(doc, model) {
+const REOPEN_STATES = Object.freeze([
+  ['in_progress', 'In progress', 'You take it back to work on.'],
+  ['implemented', 'Implemented', 'The work stands; it is verified again.'],
+]);
+
+/**
+ * The Reopen dialog of a verified slice (a native <dialog>; the caller
+ * opens it with showModal): back to in progress or implemented, and the
+ * reason, which history keeps. The verification, its commit and its check
+ * leave the slice.
+ */
+export function reopenDialogNode(doc, { sliceKey = '', noteMax = 4000 } = {}) {
+  const dialog = el(doc, 'dialog', 'project-reopen-dialog');
+  dialog.setAttribute('aria-labelledby', 'project-reopen-title');
+  const form = el(doc, 'form', 'project-reopen-form');
+  form.noValidate = true;
+  const title = el(doc, 'h3', 'project-reopen-title', `Reopen ${toText(sliceKey) || 'the slice'}`);
+  title.id = 'project-reopen-title';
+  form.append(title, el(doc, 'p', 'project-reopen-lead', 'Its verification, commit and commit check leave the slice; the history keeps them, with your reason.'));
+  const states = el(doc, 'fieldset', 'project-reopen-states');
+  states.append(el(doc, 'legend', '', 'Back to'));
+  for (const [value, label, hint] of REOPEN_STATES) {
+    const option = el(doc, 'label', 'project-reopen-state');
+    const input = doc.createElement('input');
+    input.type = 'radio';
+    input.name = 'state';
+    input.value = value;
+    input.checked = value === 'in_progress';
+    option.append(input, el(doc, 'span', 'project-reopen-state-label', label), el(doc, 'span', 'project-reopen-state-hint', hint));
+    states.append(option);
+  }
+  form.append(states);
+  const noteLabel = el(doc, 'label', 'project-reopen-note-label', 'Why');
+  noteLabel.htmlFor = 'project-reopen-note';
+  const note = doc.createElement('textarea');
+  note.id = 'project-reopen-note';
+  note.className = 'project-reopen-note';
+  note.name = 'note';
+  note.rows = 4;
+  note.required = true;
+  note.maxLength = noteMax;
+  note.placeholder = 'What the verification missed';
+  form.append(noteLabel, note);
+  const error = el(doc, 'p', 'project-reopen-error');
+  error.setAttribute('role', 'alert');
+  error.hidden = true;
+  form.append(error);
+  const actions = el(doc, 'div', 'project-reopen-actions');
+  const cancel = el(doc, 'button', 'project-reopen-cancel', 'Cancel');
+  cancel.type = 'button';
+  const submit = el(doc, 'button', 'project-reopen-submit', 'Reopen');
+  submit.type = 'submit';
+  actions.append(cancel, submit);
+  form.append(actions);
+  dialog.append(form);
+  return dialog;
+}
+
+function milestonesNode(doc, model, { unfolded }) {
   const node = block(doc, 'milestones', 'Milestones and progress');
   const { milestones, emptyText } = model.blocks.milestones;
   if (emptyText) node.append(el(doc, 'p', 'project-page-empty', emptyText));
@@ -449,13 +863,18 @@ function milestonesNode(doc, model) {
     fold.dataset.milestoneId = milestone.id;
     fold.open = milestone.open;
     const summary = el(doc, 'summary', 'project-milestone-head');
+    summary.append(activitySlot(doc, milestone.running ? RUNNING_MARK : (milestone.done ? DONE_MARK : null)));
     summary.append(el(doc, 'span', 'project-milestone-title', milestone.title));
     if (milestone.closed) summary.append(el(doc, 'span', 'project-milestone-closed', 'closed'));
-    if (milestone.progress) summary.append(el(doc, 'span', 'project-milestone-progress', milestone.progress.label));
+    if (milestone.parked) summary.append(el(doc, 'span', 'project-milestone-closed', 'parked'));
+    // Its own bar, in the summary: seen folded and unfolded.
+    if (milestone.progress) {
+      summary.append(progressNode(doc, milestone.progress, { tag: 'span', className: 'project-milestone-progress', name: `${milestone.title}: progress` }));
+    }
     fold.append(summary);
     if (milestone.slices.length) {
       const slices = el(doc, 'ol', 'project-slices');
-      for (const slice of milestone.slices) slices.append(sliceNode(doc, slice, { projectId: model.id }));
+      for (const slice of milestone.slices) slices.append(sliceNode(doc, slice, { projectId: model.id, open: unfolded.has(slice.id) }));
       fold.append(slices);
     } else {
       fold.append(el(doc, 'p', 'project-page-empty', 'No slices yet.'));
@@ -475,8 +894,13 @@ function readOnlyVerification(doc, item) {
 
 function waitingNode(doc, model, { now }) {
   const node = block(doc, 'waiting', 'Waiting on you');
-  const { verifications, cards, emptyText } = model.blocks.waiting;
+  const { verifications, cards, emptyText, importState, importNote, importSessionId } = model.blocks.waiting;
   if (emptyText) node.append(el(doc, 'p', 'project-page-empty', emptyText));
+  if (importNote) {
+    const row = el(doc, 'p', `project-page-import-state is-${importState}`, importNote);
+    if (importSessionId) row.append(' ', actionButton(doc, 'project-page-session', 'Open the session', { pageAction: 'open', sessionId: importSessionId }));
+    node.append(row);
+  }
   const self = { id: 'self', self: true, name: '' };
   for (const item of verifications) {
     node.append(model.readOnly ? readOnlyVerification(doc, item) : buildVerificationItem(doc, item, { relay: self, now }));
@@ -523,6 +947,48 @@ function runningNode(doc, model) {
   return node;
 }
 
+function usageTable(doc, table, columns) {
+  const node = el(doc, 'table', `project-usage-table project-usage-${table.id}`);
+  node.append(el(doc, 'caption', '', table.title));
+  const head = el(doc, 'tr');
+  head.append(el(doc, 'th', '', table.head));
+  for (const column of columns) head.append(el(doc, 'th', '', column.title));
+  const thead = el(doc, 'thead');
+  thead.append(head);
+  const body = el(doc, 'tbody');
+  for (const row of table.rows) {
+    const line = el(doc, 'tr', [row.current ? 'is-current' : '', row.loose ? 'is-loose' : ''].filter(Boolean).join(' '));
+    const label = el(doc, 'td', 'project-usage-label', row.label);
+    if (row.sub) label.append(el(doc, 'span', 'project-usage-sub', row.sub));
+    line.append(label);
+    for (const column of columns) {
+      const cell = el(doc, 'td', `project-usage-${column.id}`, row[column.id]);
+      cell.dataset.label = column.title;
+      if (column.cost && row.costNote) cell.append(el(doc, 'span', 'project-usage-sub', row.costNote));
+      line.append(cell);
+    }
+    body.append(line);
+  }
+  node.append(thead, body);
+  return node;
+}
+
+function usageNode(doc, model) {
+  const node = block(doc, 'usage', 'Usage');
+  const usage = model.blocks.usage;
+  if (usage.totalsText) node.append(el(doc, 'p', 'project-usage-totals', usage.totalsText));
+  if (usage.emptyText) node.append(el(doc, 'p', 'project-usage-empty', usage.emptyText));
+  if (usage.sinceText) node.append(el(doc, 'p', 'project-page-note', usage.sinceText));
+  for (const table of usage.tables) node.append(usageTable(doc, table, usage.columns));
+  for (const note of usage.notes) node.append(el(doc, 'p', 'project-page-note project-usage-note', note));
+  if (usage.relays.length) {
+    const rows = el(doc, 'ul', 'project-usage-relays');
+    for (const line of usage.relays) rows.append(el(doc, 'li', 'project-usage-relay', line));
+    node.append(rows);
+  }
+  return node;
+}
+
 function changesNode(doc, model) {
   const changes = model.blocks.changes;
   const node = block(doc, 'changes', changes.headText);
@@ -547,9 +1013,10 @@ function changesNode(doc, model) {
 /**
  * The page's DOM. `page` the route's answer, or null while it loads;
  * `failed` a refusal to show instead (with `openThere`, the relay a moved
- * project went to); `settings(doc, page)` the settings fold, or null.
+ * project went to); `settings(doc, page)` the settings fold, or null;
+ * `unfolded` the ids of the slices shown unfolded (every other one folded).
  */
-export function renderProjectPage(doc, page, { lastSeen = null, now = Date.now(), failed = '', openThere = '', formatDate, settings = null } = {}) {
+export function renderProjectPage(doc, page, { lastSeen = null, now = Date.now(), failed = '', openThere = '', formatDate, formatTime, settings = null, unfolded = null } = {}) {
   const root = el(doc, 'div', 'project-page');
   const bar = el(doc, 'div', 'project-page-toolbar');
   bar.append(actionButton(doc, 'project-page-back', '← Projects', { pageAction: 'back' }));
@@ -560,13 +1027,22 @@ export function renderProjectPage(doc, page, { lastSeen = null, now = Date.now()
     if (url) root.append(openThereLink(doc, url));
     return root;
   }
-  const model = pageModel(page, { lastSeen, now, formatDate });
+  const model = pageModel(page, { lastSeen, now, formatDate, formatTime });
   root.dataset.projectId = model.id;
   bar.append(actionButton(doc, 'project-page-refresh', 'Refresh', { pageAction: 'refresh' }));
   const head = el(doc, 'header', 'project-page-head');
   const title = el(doc, 'h2', 'project-page-name', model.name);
   head.append(title, el(doc, 'span', 'project-state', model.stateText));
+  if (model.warningsText) head.append(el(doc, 'span', 'project-warn-badge', model.warningsText));
   if (model.readOnlyText) head.append(el(doc, 'p', 'project-page-read-only', model.readOnlyText));
+  if (page.importPending === true) {
+    // An import's draft: Discard, and Confirm once proposed, as on its Inbox card.
+    const answer = el(doc, 'div', 'project-page-import');
+    const data = { projectId: model.id, key: page.project?.key };
+    if (model.blocks.waiting.importState === 'proposed') answer.append(actionButton(doc, 'project-page-import-answer', 'Confirm', { ...data, pageAction: 'import-confirm' }));
+    answer.append(actionButton(doc, 'project-page-import-answer', 'Discard', { ...data, pageAction: 'import-discard' }));
+    head.append(answer);
+  }
   if (model.progress) head.append(progressNode(doc, model.progress));
   for (const [slot, value] of Object.entries(model.slots)) {
     const node = el(doc, 'div', `project-page-slot project-page-${slot}`);
@@ -580,7 +1056,7 @@ export function renderProjectPage(doc, page, { lastSeen = null, now = Date.now()
   root.append(head);
   const fold = settings?.(doc, page);
   if (fold) root.append(fold);
-  root.append(milestonesNode(doc, model), waitingNode(doc, model, { now }), runningNode(doc, model), changesNode(doc, model));
+  root.append(milestonesNode(doc, model, { unfolded: new Set(unfolded || []) }), waitingNode(doc, model, { now }), runningNode(doc, model), usageNode(doc, model), changesNode(doc, model));
   return root;
 }
 
@@ -589,26 +1065,101 @@ export function renderProjectPage(doc, page, { lastSeen = null, now = Date.now()
 export const PROJECT_PAGE_CSS = `
   .project-row[data-project-id]:not(.is-read-only) .project-name { cursor: pointer; text-decoration: underline; text-decoration-color: var(--border); }
   .project-page { display: grid; gap: calc(12px * var(--ui-scale)); padding: calc(4px * var(--ui-scale)) 0 calc(16px * var(--ui-scale)); min-width: 0; overflow-wrap: anywhere; }
-  .project-page-toolbar { display: flex; justify-content: space-between; gap: calc(8px * var(--ui-scale)); }
-  .project-page-toolbar button, .project-page-check-again, .project-page-older, .project-page-session {
+  /* Back and Refresh stay at the top of the transcript's scroller while the
+     page scrolls under them. The margins reach over #messages' padding (and
+     the page's own 4 px) and the padding gives it back, so the buttons sit
+     where they would unpinned; top cancels #messages' padding-top (sticky
+     insets start at the padding edge). Keep both at #messages' padding, here
+     and in the phone block. */
+  .project-page-toolbar {
+    display: flex; justify-content: space-between; gap: calc(8px * var(--ui-scale));
+    position: sticky; top: calc(-10px * var(--ui-scale)); z-index: 3; background: var(--bg);
+    margin: calc(-14px * var(--ui-scale)) calc(-10px * var(--ui-scale)) calc(-6px * var(--ui-scale));
+    padding: calc(14px * var(--ui-scale)) calc(10px * var(--ui-scale)) calc(6px * var(--ui-scale));
+  }
+  .project-page-toolbar.is-scrolled { box-shadow: 0 1px 0 var(--border), 0 2px 6px rgb(0 0 0 / 0.18); }
+  .project-page-toolbar button, .project-page-check-again, .project-page-older, .project-page-session,
+  .project-page-import-answer, .project-page-reopen, .project-reopen-actions button {
     background: var(--bg3); color: var(--text); border: 1px solid var(--border); border-radius: calc(6px * var(--ui-scale));
     padding: calc(3px * var(--ui-scale)) calc(8px * var(--ui-scale)); font-size: var(--fs-meta-sm); cursor: pointer; max-width: 100%;
     overflow-wrap: anywhere; text-align: left;
   }
-  .project-page-toolbar button:hover, .project-page-check-again:hover, .project-page-older:hover, .project-page-session:hover { border-color: var(--accent); color: var(--accent); }
+  .project-page-toolbar button:hover, .project-page-check-again:hover, .project-page-older:hover, .project-page-session:hover,
+  .project-page-import-answer:hover, .project-page-reopen:hover, .project-reopen-actions button:hover { border-color: var(--accent); color: var(--accent); }
+  .project-page-reopen { justify-self: start; }
+  .project-page-reopen:focus-visible, .project-reopen-dialog :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  /* The Reopen dialog: modal, centred (the page resets every margin to 0), in the page's colours, within a phone's width. */
+  .project-reopen-dialog {
+    margin: auto; width: min(calc(440px * var(--ui-scale)), calc(100vw - 24px)); max-height: calc(100dvh - 24px); box-sizing: border-box; overflow: auto;
+    background: var(--bg2); color: var(--text); border: 1px solid var(--border); border-radius: calc(10px * var(--ui-scale));
+    padding: calc(14px * var(--ui-scale)); overflow-wrap: anywhere;
+  }
+  .project-reopen-dialog::backdrop { background: rgb(0 0 0 / 0.45); }
+  .project-reopen-form { display: grid; gap: calc(8px * var(--ui-scale)); }
+  .project-reopen-title { margin: 0; font-size: var(--fs-meta-md); }
+  .project-reopen-lead, .project-reopen-state-hint { margin: 0; color: var(--muted); font-size: var(--fs-meta-sm); }
+  .project-reopen-states { display: grid; gap: calc(6px * var(--ui-scale)); margin: 0; padding: calc(6px * var(--ui-scale)) calc(8px * var(--ui-scale)); border: 1px solid var(--border); border-radius: calc(6px * var(--ui-scale)); }
+  .project-reopen-states legend { padding: 0 calc(4px * var(--ui-scale)); font-size: var(--fs-meta-sm); }
+  .project-reopen-state { display: grid; grid-template-columns: auto 1fr; column-gap: calc(6px * var(--ui-scale)); align-items: baseline; cursor: pointer; }
+  .project-reopen-state-hint { grid-column: 2; }
+  .project-reopen-note-label { font-size: var(--fs-meta-sm); }
+  .project-reopen-note {
+    width: 100%; box-sizing: border-box; resize: vertical; font: inherit; background: var(--bg); color: var(--text);
+    border: 1px solid var(--border); border-radius: calc(6px * var(--ui-scale)); padding: calc(6px * var(--ui-scale));
+  }
+  .project-reopen-error { margin: 0; color: var(--danger); font-size: var(--fs-meta-sm); }
+  .project-reopen-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: calc(8px * var(--ui-scale)); }
+  .project-reopen-actions .project-reopen-submit { border-color: var(--accent); }
   .project-page-head { display: grid; gap: calc(6px * var(--ui-scale)); }
+  .project-page-import { display: flex; flex-wrap: wrap; gap: calc(8px * var(--ui-scale)); }
   .project-page-name { margin: 0; font-size: var(--fs-title, 1.1em); }
   .project-page-read-only, .project-page-slot { margin: 0; color: var(--muted); font-size: var(--fs-meta-sm); }
   .project-page-block { display: grid; gap: calc(6px * var(--ui-scale)); padding-top: calc(6px * var(--ui-scale)); border-top: 1px solid var(--border); }
   .project-page-block-title { margin: 0; font-size: var(--fs-meta-md); }
-  .project-page-empty, .project-page-note { margin: 0; color: var(--muted); font-size: var(--fs-meta-sm); }
+  .project-page-empty, .project-page-note, .project-usage-empty { margin: 0; color: var(--muted); font-size: var(--fs-meta-sm); }
   .project-milestone-fold { border: 1px solid var(--border); border-radius: calc(8px * var(--ui-scale)); background: var(--bg2); padding: calc(6px * var(--ui-scale)) calc(8px * var(--ui-scale)); }
   .project-milestone-fold.is-closed { opacity: 0.8; }
   .project-milestone-head { display: flex; flex-wrap: wrap; gap: calc(8px * var(--ui-scale)); align-items: baseline; cursor: pointer; font-weight: 600; }
   .project-milestone-closed, .project-milestone-progress { color: var(--muted); font-weight: 400; font-size: var(--fs-meta-sm); }
+  .project-milestone-progress .project-bar { flex: 0 0 calc(80px * var(--ui-scale)); }
+  /* Activity: a spinner (a static dot with reduced motion) or a check, in a
+     slot of one width whether a mark is in it or not. */
+  .project-activity-slot {
+    display: inline-flex; flex: 0 0 auto; align-self: center; justify-content: center; align-items: center;
+    width: calc(14px * var(--ui-scale)); height: calc(14px * var(--ui-scale));
+  }
+  .project-activity-spinner {
+    box-sizing: border-box; width: calc(11px * var(--ui-scale)); height: calc(11px * var(--ui-scale)); border-radius: 50%;
+    border: calc(2px * var(--ui-scale)) solid color-mix(in srgb, var(--accent) 30%, transparent); border-top-color: var(--accent);
+    animation: project-activity-spin 0.9s linear infinite;
+  }
+  .project-activity-done { color: var(--success); font-weight: 700; line-height: 1; }
+  @keyframes project-activity-spin { to { transform: rotate(360deg); } }
   .project-slices, .project-page-cards, .project-page-sessions, .project-page-history, .project-page-links { list-style: none; margin: 0; padding: 0; display: grid; gap: calc(6px * var(--ui-scale)); }
   .project-slices { margin-top: calc(6px * var(--ui-scale)); }
   .project-slice { display: grid; gap: calc(3px * var(--ui-scale)); padding: calc(6px * var(--ui-scale)); border-radius: calc(6px * var(--ui-scale)); background: var(--bg); }
+  /* A slice folds to its head and owner line. The head is the button that
+     unfolds it, its chevron in a gutter every slice keeps, folding or not,
+     so the rows line up. Only the head toggles; the owner line's Open does not. */
+  .project-slice { padding-left: calc(20px * var(--ui-scale)); }
+  button.project-slice-head {
+    position: relative; width: 100%; margin: 0; padding: 0; border: 0; background: none; color: inherit;
+    font: inherit; line-height: inherit; text-align: left; cursor: pointer;
+  }
+  button.project-slice-head::before {
+    content: '▸'; position: absolute; left: calc(-16px * var(--ui-scale)); width: calc(12px * var(--ui-scale));
+    font-size: 1.15em; text-align: center; color: var(--muted); transition: transform 0.12s ease;
+  }
+  button.project-slice-head[aria-expanded="true"]::before { transform: rotate(90deg); }
+  button.project-slice-head:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: calc(4px * var(--ui-scale)); }
+  .project-slice-fold-warn {
+    display: inline-flex; align-self: center; justify-content: center; align-items: center; box-sizing: border-box;
+    width: calc(15px * var(--ui-scale)); height: calc(15px * var(--ui-scale)); border: 1px solid currentColor; border-radius: 50%;
+    color: var(--warn); font-size: var(--fs-meta-xs); font-weight: 700; line-height: 1;
+  }
+  button.project-slice-head[aria-expanded="true"] .project-slice-fold-warn { display: none; }
+  .project-slice-body { display: grid; gap: calc(3px * var(--ui-scale)); min-width: 0; }
+  .project-slice-body[hidden] { display: none; }
   .project-slice-head, .project-page-card, .project-page-session-row, .project-page-change { display: flex; flex-wrap: wrap; gap: calc(6px * var(--ui-scale)); align-items: baseline; min-width: 0; }
   .project-slice-chip, .project-page-card-kind { padding: 0 calc(6px * var(--ui-scale)); border: 1px solid var(--border); border-radius: 999px; font-size: var(--fs-meta-xs); white-space: nowrap; }
   .project-slice.is-verified .project-slice-chip { border-color: var(--accent); color: var(--accent); }
@@ -620,12 +1171,55 @@ export const PROJECT_PAGE_CSS = `
     color: var(--muted); font-size: var(--fs-meta-sm);
   }
   .project-slice-check.is-missing, .project-slice-check.is-not_on_target { color: var(--danger); }
+  .project-page-head > .project-warn-badge { justify-self: start; }
+  .project-page-warnings:not([hidden]) { color: var(--warn); }
+  .project-slice-warnings { list-style: none; margin: 0; padding: 0; display: grid; gap: calc(2px * var(--ui-scale)); color: var(--warn); font-size: var(--fs-meta-sm); }
   .project-slice-note { margin: 0; white-space: pre-wrap; font-size: var(--fs-meta-sm); }
   .project-page-session-row.is-working .project-page-session-state { color: var(--accent); font-weight: 600; }
   .project-page-change.is-new .project-page-change-text { font-weight: 600; }
   .project-page-open-there { color: var(--accent); font-size: var(--fs-meta-sm); }
+  .project-usage-totals { margin: 0; font-size: var(--fs-meta-sm); }
+  /* Fixed layout, the label column a set share: the columns line up from table to table. */
+  .project-usage-table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: var(--fs-meta-sm); font-variant-numeric: tabular-nums; }
+  .project-usage-table caption { text-align: left; font-weight: 600; padding-bottom: calc(3px * var(--ui-scale)); }
+  .project-usage-table th, .project-usage-table td { padding: calc(3px * var(--ui-scale)) calc(6px * var(--ui-scale)); border-bottom: 1px solid var(--border); text-align: right; vertical-align: top; }
+  .project-usage-table th { color: var(--muted); font-weight: 400; }
+  .project-usage-table th:first-child, .project-usage-table td:first-child { text-align: left; }
+  .project-usage-table th:first-child { width: 32%; }
+  .project-usage-table tr.is-loose .project-usage-label { font-style: italic; }
+  .project-usage-table tr.is-current .project-usage-label { font-weight: 600; }
+  .project-usage-sub { display: block; color: var(--muted); font-size: var(--fs-meta-xs); font-weight: 400; }
+  .project-usage-relays { list-style: none; margin: 0; padding: 0; display: grid; gap: calc(2px * var(--ui-scale)); color: var(--muted); font-size: var(--fs-meta-sm); }
+  /* A slice's head lights up only where a pointer hovers: a tap on a phone
+     leaves :hover behind. */
+  @media (hover: hover) {
+    button.project-slice-head:hover::before, button.project-slice-head:hover .project-slice-title { color: var(--accent); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .project-activity-spinner { animation: none; border: 0; background: var(--accent); width: calc(8px * var(--ui-scale)); height: calc(8px * var(--ui-scale)); }
+    button.project-slice-head::before { transition: none; }
+  }
+  @media (max-width: 680px) {
+    .project-page-toolbar {
+      top: calc(-6px * var(--ui-scale));
+      margin: calc(-10px * var(--ui-scale)) calc(-6px * var(--ui-scale)) calc(-6px * var(--ui-scale));
+      padding: calc(10px * var(--ui-scale)) calc(6px * var(--ui-scale)) calc(6px * var(--ui-scale));
+    }
+    /* A finger's size from the width the phone offsets start at. */
+    .project-page-toolbar button, .project-page-reopen, .project-reopen-actions button { min-height: 44px; min-width: 44px; }
+  }
   @media (max-width: 640px) {
-    .project-page-toolbar button { min-height: calc(32px * var(--ui-scale)); }
     .project-slice-title { flex-basis: 100%; }
+    /* The usage tables stack: one card per line, each value with its label. */
+    .project-usage-table thead { display: none; }
+    .project-usage-table caption { display: block; }
+    .project-usage-table, .project-usage-table tbody, .project-usage-table tr, .project-usage-table td { display: block; width: 100%; box-sizing: border-box; }
+    .project-usage-table tr { border-bottom: 1px solid var(--border); padding: calc(4px * var(--ui-scale)) 0; }
+    .project-usage-table td { border: 0; display: flex; flex-wrap: wrap; justify-content: space-between; gap: calc(8px * var(--ui-scale)); padding: calc(1px * var(--ui-scale)) 0; }
+    .project-usage-table td::before { content: attr(data-label); color: var(--muted); text-align: left; }
+    .project-usage-table td.project-usage-label { display: block; font-weight: 600; }
+    .project-usage-table td.project-usage-label::before { content: none; }
+    .project-usage-table td .project-usage-sub { flex-basis: 100%; text-align: right; }
+    .project-usage-table td.project-usage-label .project-usage-sub { text-align: left; }
   }
 `;

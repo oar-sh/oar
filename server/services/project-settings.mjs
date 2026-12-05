@@ -5,22 +5,24 @@
 // browser's only):
 //
 // - settingsChanges(body): the fields PATCH /api/projects/:projectId takes,
-//   and its `version`. Standing rules are not set here.
+//   and its `version`, the standing rules included (agents propose a rule
+//   with relay_tool propose_rule; only the person sets them).
 // - createMoveTargets(...): the paired relays a project can move to. Each
 //   relay this relay holds a key for is asked for its identity now (4 at a
 //   time, 5 s each), only when the person opens the picker; one that keeps
 //   no projects for paired relays is listed with the reason.
-// - resolvedMove(error): the answer of "Resolve now" for a move the other
-//   relay refused: the project stays here, which is the person's answer.
+// - resolvedMove(error): the answer of "Resolve now" or "Cancel move" for a
+//   move the other relay refused or ended: the project stays here, which is
+//   the person's answer.
 
-import { REMOTE_RELAY_ERROR_CODES } from '../../shared/remote-relay-contract.mjs';
+import { REMOTE_RELAY_ERROR_CODES, REMOTE_RELAY_PEER_KEY_PROTOCOL } from '../../shared/remote-relay-contract.mjs';
 import { PROJECT_ERRORS, ProjectError } from './project-service.mjs';
-import { PROJECT_MOVE_ERRORS } from './project-move.mjs';
+import { MOVE_TO_OLDER_TARGET, MOVE_WAIT_CASES, PROJECTS_WITH_OFFERS, PROJECT_MOVE_ERRORS } from './project-move.mjs';
 import { identityHeld, usablePeerToken } from './remote-relay-peer-keys.mjs';
 import { isRemoteRelayError } from './remote-relay-replies.mjs';
 
 // The fields the settings save, as updateProject takes them.
-export const PROJECT_SETTINGS_FIELDS = Object.freeze(['name', 'goal', 'key', 'state', 'pausedUntil', 'pauseNote', 'repo', 'staleDays', 'archived']);
+export const PROJECT_SETTINGS_FIELDS = Object.freeze(['name', 'goal', 'key', 'state', 'pausedUntil', 'pauseNote', 'repo', 'staleDays', 'archived', 'rules']);
 export const MOVE_TARGETS_TIMEOUT_MS = 5_000;
 export const MOVE_TARGETS_CONCURRENCY = 4;
 
@@ -28,9 +30,16 @@ export const MOVE_TARGETS_CONCURRENCY = 4;
 export const MOVE_TARGET_REASONS = Object.freeze({
   held: 'its identity changed: confirm it under Remote relays first',
   noKey: 'it no longer takes this relay\'s key',
+  noKeyYet: 'there is no key between the two relays yet',
   oneWay: 'added one way: it does not list this relay',
   tooOld: 'it runs an older OAR without projects for paired relays',
   noAnswer: 'it does not answer',
+  noCard: 'it runs an older OAR without the Accept card for moves',
+});
+
+// What the picker adds to a relay it offers.
+export const MOVE_TARGET_NOTES = Object.freeze({
+  atOnce: 'it takes the project at once: it runs an older OAR without the Accept card',
 });
 
 function text(value) {
@@ -47,8 +56,8 @@ function invalid(message, details = {}) {
 
 /**
  * The PATCH body as updateProject takes it: `{ changes, version }`. Throws
- * PROJECT_INVALID for a body without an integer `version`, with `rules`, or
- * with a field the settings do not save.
+ * PROJECT_INVALID for a body without an integer `version`, with a field the
+ * settings do not save, or with `rules` that are not text.
  */
 export function settingsChanges(body) {
   if (!isPlainObject(body)) throw invalid('the body is an object with the fields to change and the version');
@@ -57,26 +66,47 @@ export function settingsChanges(body) {
   const unknown = Object.keys(rest).filter((field) => !PROJECT_SETTINGS_FIELDS.includes(field));
   if (unknown.length) throw invalid(`these fields are not set here: ${unknown.join(', ')}`, { fields: unknown });
   if ('archived' in rest && typeof rest.archived !== 'boolean') throw invalid('archived is true or false', { field: 'archived' });
+  if ('rules' in rest && typeof rest.rules !== 'string') throw invalid('rules are text', { field: 'rules' });
   return { changes: rest, version };
 }
 
 /**
- * "Resolve now" on a move the other relay refused: cancelMove clears it and
- * throws PROJECT_MOVE_REFUSED (target_refused). That is the answer asked
- * for: `{ ok, state: 'cancelled', code }`. Anything else: null.
+ * "Resolve now" or "Cancel move" on a move the other relay refused or ended:
+ * cancelMove clears it and throws PROJECT_MOVE_REFUSED (target_refused).
+ * That is the answer asked for: `{ ok, state: 'cancelled', code }`, with
+ * `by: 'owner'` and `note` when that relay's person refused it. Anything
+ * else: null.
  */
 export function resolvedMove(error) {
   if (!(error instanceof ProjectError) || error.code !== PROJECT_MOVE_ERRORS.refused) return null;
   if (text(error.details?.reason) !== 'target_refused') return null;
-  return { ok: true, state: 'cancelled', projectId: error.details.projectId || null, toRelayId: error.details.toRelayId || null, code: text(error.details.code) || null };
+  const owner = error.details.by === 'owner' && typeof error.details.note === 'string';
+  return {
+    ok: true,
+    state: 'cancelled',
+    projectId: error.details.projectId || null,
+    toRelayId: error.details.toRelayId || null,
+    code: text(error.details.code) || null,
+    ...(owner ? { by: 'owner', note: error.details.note } : {}),
+  };
 }
 
 /** The words for a move the other relay has not answered for yet. */
 export const MOVE_UNRESOLVED_TEXT = 'The other relay can\'t be asked yet; the project stays moving.';
+export const MOVE_AWAITING_TEXT = 'The other relay\'s owner has not answered the move yet; the project stays moving.';
+export const MOVE_LEASED_TEXT = 'The other relay\'s owner is accepting the move right now. Ask again in a few minutes.';
 
 /** Is `error` the cancelMove refusal while the other relay does not answer? */
 export function isUnresolvedMove(error) {
   return error instanceof ProjectError && error.code === PROJECT_MOVE_ERRORS.unresolved;
+}
+
+/** The words for that refusal: why the move still waits. */
+export function unresolvedMoveText(error) {
+  const details = error?.details || {};
+  if (details.case === MOVE_WAIT_CASES.owner) return MOVE_AWAITING_TEXT;
+  if (text(details.leaseUntil)) return MOVE_LEASED_TEXT;
+  return MOVE_UNRESOLVED_TEXT;
 }
 
 /**
@@ -84,7 +114,7 @@ export function isUnresolvedMove(error) {
  * is this relay's instance id. `targets()` answers `{ targets: [...] }`:
  * `{ relayId, name, url, offered, reason? }` per paired relay.
  */
-export function createMoveTargets({ registry = null, client = null, selfRelayId = () => '', timeoutMs = MOVE_TARGETS_TIMEOUT_MS, concurrency = MOVE_TARGETS_CONCURRENCY } = {}) {
+export function createMoveTargets({ registry = null, client = null, selfRelayId = () => '', timeoutMs = MOVE_TARGETS_TIMEOUT_MS, concurrency = MOVE_TARGETS_CONCURRENCY, olderTarget = MOVE_TO_OLDER_TARGET } = {}) {
   function rowOf(entry) {
     return { relayId: text(entry?.relayId) || null, name: text(entry?.name) || text(entry?.id), url: text(entry?.url) || null };
   }
@@ -95,8 +125,9 @@ export function createMoveTargets({ registry = null, client = null, selfRelayId 
     const state = text(entry?.peerTokenState);
     if (state === 'revoked' || state === 'gone' || text(entry?.lastStatus).toLowerCase() === 'unauthorized') return MOVE_TARGET_REASONS.noKey;
     if (state === 'unlisted' || entry?.peerInboundOnly === true) return MOVE_TARGET_REASONS.oneWay;
-    // No key of its own for this relay yet, or a protocol before keys: it would refuse the import.
-    if (!usablePeerToken(entry)) return MOVE_TARGET_REASONS.noKey;
+    // A protocol before keys, or no key of its own for this relay yet: it would refuse the import.
+    if (!(Number(entry?.protocol) >= REMOTE_RELAY_PEER_KEY_PROTOCOL)) return MOVE_TARGET_REASONS.tooOld;
+    if (!usablePeerToken(entry)) return MOVE_TARGET_REASONS.noKeyYet;
     return '';
   }
 
@@ -106,8 +137,12 @@ export function createMoveTargets({ registry = null, client = null, selfRelayId 
     if (reason) return { ...row, offered: false, reason };
     try {
       const identity = await client.request(entry, 'GET', '/api/relay/identity', { hops: 1, timeoutMs });
-      if (Number(identity?.remoteRelays?.projects) >= 1) return { ...row, offered: true };
-      return { ...row, offered: false, reason: MOVE_TARGET_REASONS.tooOld };
+      const projects = Number(identity?.remoteRelays?.projects);
+      if (!(projects >= 1)) return { ...row, offered: false, reason: MOVE_TARGET_REASONS.tooOld };
+      if (projects >= PROJECTS_WITH_OFFERS) return { ...row, offered: true };
+      // No Accept card there (olderTarget says what that does).
+      if (olderTarget === 'refuse') return { ...row, offered: false, reason: MOVE_TARGET_REASONS.noCard };
+      return { ...row, offered: true, note: MOVE_TARGET_NOTES.atOnce };
     } catch (error) {
       if (isRemoteRelayError(error) && Number(error.status) === 404) return { ...row, offered: false, reason: MOVE_TARGET_REASONS.tooOld };
       if (isRemoteRelayError(error) && text(error.code) === REMOTE_RELAY_ERROR_CODES.unauthorized) return { ...row, offered: false, reason: MOVE_TARGET_REASONS.noKey };

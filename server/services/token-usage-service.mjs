@@ -20,6 +20,12 @@
  * and model (floored at 0), so a retry of the same turn stays the same.
  *
  * Day rows survive the chat: deleting it drops only its turn rows.
+ *
+ * A turn row of a session that works on a project is filed under it too
+ * (services/project-usage.mjs), in the same transaction; a filing that fails
+ * never fails the booking, unless its failure ended the whole transaction:
+ * then nothing of the turn is booked (its day row neither), and a retry
+ * books it once.
  */
 
 import {
@@ -29,6 +35,7 @@ import {
   tokenUsageProblem,
 } from '../migrations/0036-token-usage.mjs';
 import { TURN_TOKEN_FIELDS, addNullable } from '../../shared/turn-token-usage.mjs';
+import { createProjectUsageBooking } from './project-usage.mjs';
 
 const COLUMN = Object.freeze({
   inputTokens: 'input_tokens',
@@ -174,6 +181,7 @@ export function createTokenUsageService({
   if (!db) throw new Error('createTokenUsageService requires db');
   const formatDay = dayFormatter(timeZone);
   const localDay = (ms) => formatDay.format(new Date(ms));
+  const projectUsage = createProjectUsageBooking({ db, now, logger });
 
   // The schema boot runs 0036; one that failed (a source table was missing)
   // retries here, and until the tables are there every call is a no-op.
@@ -292,6 +300,21 @@ export function createTokenUsageService({
         costSource: entry.costSource || old?.cost_source || null,
         costUnknown: costUnknown ? 1 : 0,
         updatedAt: nowIso,
+      });
+      projectUsage.book({
+        conversationId,
+        turnId: report.turnId,
+        runId: report.runId,
+        model: entry.model,
+        provider: rowProvider,
+        billing: rowBilling,
+        at,
+        day,
+        first: !old,
+        ...merged,
+        costUsd,
+        costSource: entry.costSource || old?.cost_source || null,
+        costUnknown,
       });
       const changed = TURN_TOKEN_FIELDS.some((field) => rises[field] != null) || costRise != null;
       if (!old || changed) {

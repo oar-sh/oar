@@ -43,9 +43,9 @@ import { clearOpenConversation, renderConvList, refreshConversations, scheduleLo
 import { applyBackgroundTasksToConversation, applyTurnStatusToConversation } from './conversation-turn-state.mjs';
 import { applyRelayEventSubscriptions, loadRelayEventSubscriptions } from './relay-event-subscriptions-ui.js';
 import { applyRelaySchedules, loadRelaySchedules } from './relay-schedules-ui.js';
-import { noteInboxGroupsChanged, noteInboxQuestionsChanged, noteRelayAskUpdated, refreshInbox } from './inbox-ui.js';
+import { noteImportTurnEnded, noteInboxGroupsChanged, noteInboxQuestionsChanged, noteRelayAskUpdated, refreshInbox } from './inbox-ui.js';
 import { INBOX_REMOTE_CHANGED_EVENT, RELAY_ASK_SOCKET_EVENT } from './inbox-view.mjs';
-import { noteProjectPageCards, noteProjectsChanged, refreshProjects } from './projects-ui.js';
+import { noteProjectPageCards, noteProjectPageTurn, noteProjectsChanged, refreshProjects } from './projects-ui.js';
 import { PROJECTS_CHANGED_EVENT } from './projects-view.mjs';
 import {
   upsertRelayQuestion,
@@ -693,6 +693,8 @@ export async function connectSocket(overrideDeps) {
     if (sourceMessageId) relayThoughts.delete(sourceMessageId);
     if (sourceMessageId) clearRelayStreamStateForMessage(sourceMessageId);
     refreshSessionWorkerStatus().catch(() => {});
+    // An import session's turn ended: its card says where the import stands now.
+    if (noteImportTurnEnded(conversationId)) noteProjectPageCards();
   });
   // A running image turn of the open conversation: its placeholder in the
   // live bubble (timer, size, the newest partials). Other conversations'
@@ -1025,6 +1027,8 @@ export async function connectSocket(overrideDeps) {
     // terminal statuses may tear down the live bubble and reload the view.
     const isTerminalStatus = ['done', 'failed', 'dropped', 'cancelled'].includes(normalizedStatus);
     applyConversationTurnStatus({ conversationId, messageId, status });
+    // A project's page open: a session of it working or not any more.
+    noteProjectPageTurn(conversationId);
     if (conversationId && conversations[conversationId]) {
       const conversation = conversations[conversationId];
       // The row's turn fields follow the event, open or not: the title colour, a

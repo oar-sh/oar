@@ -19,6 +19,7 @@ import {
 import { USER_INPUT_UNSUPPORTED_ANSWER } from './copilot-sdk-adapter.mjs';
 import { RUNTIME_INTERRUPTED_NOTE } from './copilot-sdk-session-process.mjs';
 import { STEER_TURN_FAILED_TEXT } from '../../shared/steer-settle-markers.mjs';
+import { IMPORT_SESSION_REASON } from '../../shared/import-session-guard.mjs';
 
 const bodyOf = (stub, route) => stub.bodiesFor(route)[0] || null;
 const lastBodyOf = (stub, route) => stub.bodiesFor(route).slice(-1)[0] || null;
@@ -1830,6 +1831,20 @@ test('an exit-plan request posts the board and refuses to exit plan mode', async
   // would roll straight into implementing while the board sits unanswered.
   assert.equal(result.approved, false);
   assert.match(result.feedback, /shown to the user in the relay for review/);
+});
+
+test('an import session\'s exit-plan request is refused and posts no board', async () => {
+  const { stub, client, runner } = setup();
+  await runner.handlePendingPayload({ message: { ...baseMessage, readOnlyImport: true } });
+
+  const { onExitPlanModeRequest } = client.createAttempts[0].interaction;
+  const pending = runner.handlePendingPayload({ message: { ...baseMessage, id: 'q-2', readOnlyImport: true } });
+  await waitFor(() => runner.isTurnActive(), { label: 'turn active' });
+  const result = await onExitPlanModeRequest({ summary: 'short', planContent: '- a\n- b' });
+  await pending;
+
+  assert.deepEqual(result, { approved: false, feedback: IMPORT_SESSION_REASON });
+  assert.equal(stub.bodiesFor('/api/relay-board').length, 0, 'no plan board for an import session');
 });
 
 test('a plan-shaped answer with no exit-plan hook still posts a board', async () => {

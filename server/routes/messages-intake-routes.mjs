@@ -49,6 +49,7 @@ import { normalizeClaudeBilling } from '../services/claude-billing-switch-servic
 import { copilotEnabledFromStmts, copilotOffCreateRefusal } from '../services/copilot-settings-service.mjs';
 import { compactRefusalBody } from '../services/conversation-compaction-service.mjs';
 import { PLAN_ONLY_REFUSAL, planOnlyRefusesMode } from '../../shared/plan-only.mjs';
+import { isImportSessionProjectRef } from '../../shared/import-session-guard.mjs';
 import { notPerson } from '../services/relay-principal.mjs';
 import { AUTH_ERROR_CODES, AUTH_RELAY_TOOL_REQUIRED_MESSAGE } from '../../shared/relay-route-policy.mjs';
 import {
@@ -427,7 +428,10 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
     const savedRelayMode = !explicitRelayModeGiven && existingConversation?.preferred_relay_mode
       ? normalizeRelayMode(existingConversation.preferred_relay_mode)
       : null;
-    const requestedRelayMode = savedRelayMode || normalizeRelayMode(relayMode || mode);
+    // An import session runs in agent mode whatever is named (plan stalls it).
+    const requestedRelayMode = isImportSessionProjectRef(existingConversation?.project_ref_json)
+      ? 'agent'
+      : savedRelayMode || normalizeRelayMode(relayMode || mode);
     // Plan-only: an agent's send that names another mode is refused
     // and nothing is queued (nor a billing switched). Without a mode it runs
     // in the session's own. The owner's own sends are not limited.

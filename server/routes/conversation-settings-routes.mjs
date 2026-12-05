@@ -18,6 +18,7 @@ import { agentGroupCreateDecision, agentGroupRefusal, useGroupTicket } from '../
 import { admitRemoteRelayRequest, isRemoteRelayLoopbackRequest, originCarriesWeight, readRemoteRelayRequest } from '../services/remote-relay-inbound.mjs';
 import { isPerson, notPerson, principalOf } from '../services/relay-principal.mjs';
 import { AUTH_ERROR_CODES } from '../../shared/relay-route-policy.mjs';
+import { isImportSessionProjectRef } from '../../shared/import-session-guard.mjs';
 import {
   RELAUNCH_COALESCE_WINDOW_MS,
   buildRelaunchRequestKey,
@@ -522,6 +523,12 @@ export function registerConversationSettingsRoutes(app, deps, shared) {
     const provider = String(runtime?.provider_type || 'github').trim().toLowerCase() || 'github';
     const plan = { conversationId, provider, current, wanted, changed: [], preferences: {}, notes: [] };
     const change = (key) => { if (!plan.changed.includes(key)) plan.changed.push(key); };
+    // An import session runs in agent mode, held to reading by its guard,
+    // until the owner confirms or discards its draft: no agent moves it.
+    if (remote && isImportSessionProjectRef(conversation.project_ref_json)
+      && ((wanted.mode !== undefined && wanted.mode !== 'agent') || wanted.planOnly === true)) {
+      return fail(409, 'This is an import session: it runs in agent mode until the owner confirms or discards its draft. Nothing was changed.', { code: SESSION_SETTINGS_INVALID });
+    }
 
     if (wanted.model !== undefined && normalizePreferredModel(wanted.model) !== normalizePreferredModel(conversation.preferred_model)) {
       const imageRefusal = provider === 'github' ? copilotImageModelRefusal(wanted.model) : null;

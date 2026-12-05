@@ -10,6 +10,9 @@ import { PROJECT_ERRORS as E } from './project-service.mjs';
 import { createProjectParts, createProjectTool } from './project-tool.mjs';
 import { TOO_OLD } from './project-remote.mjs';
 import { tagPrincipal } from './relay-principal.mjs';
+import { createTokenUsageService } from './token-usage-service.mjs';
+import { createProjectUsage } from './project-usage.mjs';
+import { normalizeTurnTokenUsageReport } from '../../shared/turn-token-usage.mjs';
 import { peerPrincipal } from './relay-principal-test-harness.mjs';
 import {
   PROJECT_ACTIVITY_ACTION,
@@ -51,7 +54,12 @@ function pairedRelay() {
     req: tagPrincipal({ headers: {}, body: { args } }, principal),
     inbound: { inboundEnabled: () => inbound },
   });
-  return { db, asks, session, call };
+  const tokens = createTokenUsageService({ db, now: () => Date.parse(AT), timeZone: 'UTC', logger: quiet });
+  const turn = (conversationId, turnId, inputTokens) => {
+    const parsed = normalizeTurnTokenUsageReport({ conversationId, turnId, runId: 'run-1', models: [{ model: 'composer-2', inputTokens }] });
+    tokens.recordTurn({ conversationId, provider: 'cursor', billing: '', report: parsed.report });
+  };
+  return { db, asks, session, call, turn };
 }
 
 test('the activity route is a project peer path and its peer route', async () => {
@@ -107,6 +115,21 @@ test('the answer: ids, kinds, states and times, a title cleaned and clipped; nev
   assert.ok(!Number.isNaN(Date.parse(body.cards[0].filedAt)));
 });
 
+test('the answer carries the usage of the turns run here under the asking relay\'s project, per slice, week and provider', async () => {
+  const r = pairedRelay();
+  r.session('c-soil');
+  r.session('c-hazel', { ref: { homeRelayId: HOME, projectId: 'prj_hazel', setAt: AT } });
+  r.turn('c-soil', 'turn-1', 100);
+  r.turn('c-soil', 'turn-2', 20);
+  r.turn('c-hazel', 'turn-3', 999);
+  const { body } = await r.call(HOME_ENTRY, { projectId: 'prj_walnut', homeRelayId: HOME });
+  assert.equal(body.usage.since, '2026-12-01');
+  assert.deepEqual(body.usage.rows.map((row) => [row.sliceId, row.week, row.provider, row.inputTokens]), [['slc_soil', '2026-11-30', 'cursor', 120]]);
+  assert.deepEqual(body.usage.sliceTurns.map((entry) => [entry.slices, entry.noCost, entry.turns]), [[['slc_soil'], ['slc_soil'], 2]]);
+  assert.deepEqual(body.usage.weekTurns.map((entry) => [entry.week, entry.turns, entry.noCostTurns]), [['2026-11-30', 2, 2]]);
+  assert.ok(!JSON.stringify(body.usage).includes('c-soil'), 'counts only: no session, no turn');
+});
+
 test('cleanActivity keeps the listed fields only, open cards only, 200 of each at most', () => {
   const sessions = Array.from({ length: 250 }, (_, i) => ({ id: `c-${i}`, title: 't', secret: MARKER, working: 'yes' }));
   const cards = [
@@ -123,11 +146,24 @@ test('cleanActivity keeps the listed fields only, open cards only, 200 of each a
   assert.deepEqual(out.cards[0], { kind: 'ask', id: 'a-1', conversationId: null, sliceId: null, status: 'pending', filedAt: AT });
   assert.equal(out.cards[1].filedAt, null);
   assert.deepEqual(cleanActivity(null), { sessions: [], cards: [] });
+  const usage = {
+    since: '2026-11-30',
+    rows: [{ sliceId: 'slc_soil', week: '2026-12-02', provider: 'cursor', billing: '', turns: 1, inputTokens: 5, note: MARKER }, { provider: '<b>' }],
+    sliceTurns: [{ slices: ['slc_soil'], noCost: ['slc_soil'], turns: 1, note: MARKER }],
+    weekTurns: [{ week: '2026-12-02', turns: 1, noCostTurns: 1 }],
+    extra: MARKER,
+  };
+  assert.deepEqual(cleanActivity({ usage }).usage, {
+    since: '2026-11-30',
+    rows: [{ sliceId: 'slc_soil', week: '2026-11-30', provider: 'cursor', billing: '', inputTokens: 5, outputTokens: null, cacheTokens: null, costUsd: null, costIncomplete: false }],
+    sliceTurns: [{ slices: ['slc_soil'], noCost: ['slc_soil'], turns: 1 }],
+    weekTurns: [{ week: '2026-11-30', turns: 1, noCostTurns: 1 }],
+  });
 });
 
 // ─── The home side ───────────────────────────────────────────────────────────
 
-function home({ relays, answer }) {
+function home({ relays, answer, usage = () => null }) {
   const clock = { now: Date.parse('2026-12-01T10:00:00.000Z') };
   const calls = [];
   let running = 0;
@@ -145,7 +181,7 @@ function home({ relays, answer }) {
       }
     },
   };
-  const gather = createProjectActivityGather({ registry: { list: () => relays }, client, selfRelayId: () => HOME, now: () => clock.now });
+  const gather = createProjectActivityGather({ registry: { list: () => relays }, client, selfRelayId: () => HOME, usage, now: () => clock.now });
   return { clock, calls, gather, most: () => most };
 }
 
@@ -247,4 +283,35 @@ test('at most four relays are asked at once; the kept answers stay at 200', asyn
   const one = home({ relays: [lab], answer: async () => reply() });
   for (let i = 0; i < 220; i += 1) await one.gather.gather(`prj_p${i}`, { ask: true });
   assert.equal(one.gather.keptSize(), 200);
+});
+
+test('a relay\'s usage is kept with its time; after a restart a sleeping relay shows it from the database; an older relay needs a newer OAR', async () => {
+  const db = new Database(':memory:');
+  applySchema(db);
+  const store = createProjectUsage({ db, logger: quiet });
+  const usage = { since: '2026-11-30', rows: [{ sliceId: 'slc_soil', week: '2026-11-30', provider: 'cursor', billing: '', inputTokens: 50 }], sliceTurns: [{ slices: ['slc_soil'], turns: 2 }] };
+  let answer = async () => reply({ usage });
+  const h = home({ relays: [lab], answer: () => answer(), usage: () => store });
+  const [first] = await h.gather.gather('prj_walnut', { ask: true });
+  assert.deepEqual([first.usage.sliceTurns[0].turns, first.usageAt, first.usageMissing], [2, new Date(h.clock.now).toISOString(), undefined]);
+  assert.deepEqual(store.keptPeers('prj_walnut').map((row) => [row.relayId, row.at, row.usage.rows[0].inputTokens]), [[SELF, first.usageAt, 50]]);
+  // A restart: nothing in memory, the relay asleep.
+  const later = home({ relays: [{ ...lab, lastStatus: 'offline' }], answer: async () => { throw new Error('not asked'); }, usage: () => store });
+  later.clock.now += 3_600_000;
+  const [asleep] = await later.gather.gather('prj_walnut', { ask: true });
+  assert.equal(later.calls.length, 0);
+  assert.deepEqual([asleep.reachable, asleep.seenAt, asleep.usage.sliceTurns[0].turns, asleep.usageAt], [false, null, 2, first.usageAt]);
+  // An older relay answers without usage.
+  answer = async () => reply();
+  h.clock.now += PROJECT_ACTIVITY_ASK_EVERY_MS;
+  const [older] = await h.gather.gather('prj_walnut', { ask: true });
+  assert.deepEqual([older.usage, older.usageAt, older.usageMissing], [null, null, true]);
+  // A relay no longer paired leaves no usage behind.
+  const unpaired = home({ relays: [], answer: async () => reply(), usage: () => store });
+  await unpaired.gather.gather('prj_walnut', { ask: true });
+  assert.deepEqual(store.keptPeers('prj_walnut'), []);
+  // Without a store (or a throwing one): the page still reads.
+  const bare = home({ relays: [lab], answer: async () => reply({ usage }), usage: () => { throw new Error('no database'); } });
+  const [plain] = await bare.gather.gather('prj_walnut', { ask: true });
+  assert.equal(plain.usage.sliceTurns[0].turns, 2);
 });

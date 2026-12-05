@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 
-import { expect, test } from "@playwright/test";
+import { devices, expect, test } from "@playwright/test";
 
+import { startConversation } from "./helpers/fake-worker.mjs";
 import { apiOf, seeded } from "./project-seed-helpers.mjs";
 import { startRelayServer } from "./relay-server-harness.mjs";
 import { PROJECT_REF_COLUMN } from "../server/migrations/0045-session-project-ref.mjs";
@@ -11,12 +12,19 @@ import { createRelayAskService } from "../server/services/relay-ask-service.mjs"
  * A project's page, opened from its name in the Projects view, on a relay of
  * its own:
  *
- * - its four blocks in order: the milestones (the current one open), what
- *   waits on the owner, what runs now, the changes;
+ * - its five blocks in order: the milestones (the current one open), what
+ *   waits on the owner, what runs now, the usage, the changes;
  * - every name and title is text: HTML in them shows as written;
  * - Verify on the page settles the card, and the slice shows Verified;
  * - Back shows the list at the project;
- * - on a phone the page is one column, nothing wider than the screen.
+ * - a parked milestone reads "parked" in its head;
+ * - on a phone the page is one column, nothing wider than the screen;
+ * - scrolled down a third and to the end, at 1920 and on a Pixel 7, dark and
+ *   light: Back and Refresh stay where they were, on the theme's background,
+ *   nothing over them, and both still work; at 660 px they are a finger's size;
+ * - a spinner on a slice a session works on now, there as the turn starts; on
+ *   its milestone too, a check on a closed one, a bar on each; a still dot
+ *   with reduced motion; the mark's slot one width, mark or none.
  *
  * The project, a session that carries it and that session's question are
  * made in the relay's database while it is stopped (project-seed-helpers.mjs).
@@ -32,6 +40,7 @@ test.describe.serial("a project's page", () => {
   test.describe.configure({ timeout: 180_000 });
 
   let relay = null;
+  let gravel = "";
   const suffix = Date.now();
   const api = (...args) => apiOf(relay)(...args);
 
@@ -63,18 +72,24 @@ test.describe.serial("a project's page", () => {
     relay = await startRelayServer({ token: randomUUID() });
     const soil = await conversation(`garden soil ${suffix}`);
     const seeds = await conversation(`garden seeds ${suffix}`);
+    // Bound to its session, as the web client makes one: the spec sends it a
+    // second message.
+    gravel = (await startConversation({ text: `garden gravel ${suffix}` }, { baseUrl: () => relay.baseUrl, token: () => relay.token })).conversationId;
     relay = await seeded(relay, (service, db, selfRelayId) => {
       service.createProject(owner, { key: "walnut", name: XSS_NAME, goal: "A quiet garden" });
       service.addMilestone(owner, "walnut", { key: "beds", title: "Raised beds" });
       service.addMilestone(owner, "walnut", { key: "paths", title: "Paths" });
+      // Enough to scroll the page at 1920.
+      for (let n = 1; n <= 24; n += 1) service.addMilestone(owner, "walnut", { key: `row-${n}`, title: `Hedge row ${n}` });
       service.addSlice(owner, "walnut", { milestone: "beds", key: "soil", title: "Soil" });
       service.addSlice(owner, "walnut", { milestone: "beds", key: "seeds", title: "Seeds", ownerVerifies: true });
       service.addSlice(owner, "walnut", { milestone: "paths", key: "gravel", title: "Gravel" });
       service.updateProject(owner, "walnut", { state: "active" });
+      service.parkMilestone(owner, "walnut", "paths");
       const projectId = service.readProject("walnut", { historyLimit: 0 }).project.id;
       const slices = new Map(service.readProject("walnut", { historyLimit: 0 }).milestones.flatMap((milestone) => milestone.slices).map((slice) => [slice.key, slice.id]));
       db.prepare(`UPDATE conversations SET title = ? WHERE id = ?`).run(XSS_SESSION, soil);
-      for (const [id, key] of [[soil, "soil"], [seeds, "seeds"]]) {
+      for (const [id, key] of [[soil, "soil"], [seeds, "seeds"], [gravel, "gravel"]]) {
         const ref = { homeRelayId: selfRelayId, projectId, sliceId: slices.get(key), setAt: new Date().toISOString() };
         db.prepare(`UPDATE conversations SET ${PROJECT_REF_COLUMN} = ? WHERE id = ?`).run(JSON.stringify(ref), id);
       }
@@ -84,6 +99,10 @@ test.describe.serial("a project's page", () => {
       service.setSliceState(agent(seeds), "walnut", "seeds", { state: "implemented" });
       // Another session checks it; the slice waits on the owner.
       service.setSliceState(agent(soil), "walnut", "seeds", { state: "verified", checkNote: "sown in rows" });
+      // Gravel in progress, its session idle: its first turn is over.
+      service.setSliceState(agent(gravel), "walnut", "gravel", { state: "in_progress" });
+      db.prepare(`UPDATE queue SET status = 'done' WHERE conversation_id = ?`).run(gravel);
+      service.closeMilestone(owner, "walnut", "row-24");
       createRelayAskService({ db, logger: { log() {}, warn() {} } }).create({ conversationId: soil, createdBy: soil, question: "Which spade?" });
     });
   });
@@ -93,10 +112,10 @@ test.describe.serial("a project's page", () => {
     relay = null;
   });
 
-  test("desktop: four blocks in order, text stays text, Verify settles the card, Back shows the list at the project", async ({ page }) => {
+  test("desktop: five blocks in order, text stays text, Verify settles the card, Back shows the list at the project", async ({ page }) => {
     const projectPage = await openPage(page, DESKTOP);
     await expect(projectPage.locator(".project-page-name")).toHaveText(XSS_NAME);
-    expect(await projectPage.locator("[data-block]").evaluateAll((nodes) => nodes.map((node) => node.dataset.block))).toEqual(["milestones", "waiting", "running", "changes"]);
+    expect(await projectPage.locator("[data-block]").evaluateAll((nodes) => nodes.map((node) => node.dataset.block))).toEqual(["milestones", "waiting", "running", "usage", "changes"]);
     const folds = projectPage.locator(".project-milestone-fold");
     await expect(folds.nth(0)).toHaveJSProperty("open", true);
     await expect(folds.nth(1)).toHaveJSProperty("open", false);
@@ -117,6 +136,18 @@ test.describe.serial("a project's page", () => {
     await projectPage.locator('[data-page-action="back"]').click();
     const view = page.locator(".projects-view");
     await expect(view.locator(".project-row.is-focused .project-name")).toHaveText(XSS_NAME);
+  });
+
+  test("desktop: a parked milestone reads \"parked\" in its head, folded, its slices shown", async ({ page }) => {
+    const projectPage = await openPage(page, DESKTOP);
+    const paths = projectPage.locator(".project-milestone-fold", { has: page.locator(".project-milestone-title", { hasText: /^Paths$/ }) });
+    await expect(paths).toHaveJSProperty("open", false);
+    await expect(paths.locator(".project-milestone-head .project-milestone-closed")).toHaveText("parked");
+    await expect(paths.locator(".project-milestone-head .project-milestone-progress")).toHaveText("0 of 1 verified");
+    await paths.locator("summary").click();
+    await expect(paths.locator(".project-slice-title", { hasText: "Gravel" })).toBeVisible();
+    const beds = projectPage.locator(".project-milestone-fold", { has: page.locator(".project-milestone-title", { hasText: /^Raised beds$/ }) });
+    await expect(beds.locator(".project-milestone-closed")).toHaveCount(0);
   });
 
   test("desktop: the settings pause and resume the project, archive and unarchive it; the name stays text", async ({ page }) => {
@@ -151,6 +182,169 @@ test.describe.serial("a project's page", () => {
     await fold.locator('[data-page-action="settings-unarchive"]').click();
     await expect(fold).toHaveAttribute("data-mode", "edit");
     expect(await page.evaluate(() => window.__pageXss)).toBeUndefined();
+  });
+
+  for (const [where, options] of [["1920", { viewport: { width: 1920, height: 1080 } }], ["Pixel 7", devices["Pixel 7"]]]) {
+    for (const theme of ["dark", "light"]) {
+      test(`${where}, ${theme}: scrolled down, Back and Refresh stay at the top, on the page's background, nothing over them, both work`, async ({ browser }) => {
+        const context = await browser.newContext(options);
+        await context.addInitScript((value) => { window.localStorage.setItem("copilot_theme", value); }, theme);
+        try {
+          const page = await context.newPage();
+          const projectPage = await openPage(page, options.viewport);
+          expect(await page.evaluate(() => document.documentElement.getAttribute("data-theme") || "dark")).toBe(theme);
+          const buttons = () => page.evaluate(() => {
+            const rect = (node) => { const box = node.getBoundingClientRect(); return { top: box.top, left: box.left, width: box.width, height: box.height }; };
+            const bar = document.querySelector(".project-page-toolbar");
+            return {
+              back: rect(bar.querySelector('[data-page-action="back"]')),
+              refresh: rect(bar.querySelector('[data-page-action="refresh"]')),
+              scrolled: bar.classList.contains("is-scrolled"),
+            };
+          });
+          const before = await buttons();
+          expect(before.scrolled, "at the top: no edge").toBe(false);
+          if (where === "Pixel 7") {
+            for (const name of ["back", "refresh"]) {
+              expect(before[name].width, `${name} width`).toBeGreaterThanOrEqual(44);
+              expect(before[name].height, `${name} height`).toBeGreaterThanOrEqual(44);
+            }
+          }
+
+          const room = await page.evaluate(() => {
+            const host = document.getElementById("messages");
+            return host.scrollHeight - host.clientHeight;
+          });
+          expect(room, "the page scrolls by more than 300 px: the seed's 24 hedge-row milestones make it long enough").toBeGreaterThan(300);
+          // A third of the way down, then at the end: the same place, nothing over them.
+          for (const [depth, at] of [["a third down", 1 / 3], ["at the end", 1]]) {
+            await page.evaluate((share) => {
+              const host = document.getElementById("messages");
+              host.scrollTop = Math.round((host.scrollHeight - host.clientHeight) * share);
+            }, at);
+            await expect.poll(async () => (await buttons()).scrolled, `${depth}: the edge`).toBe(true);
+            const after = await buttons();
+            for (const name of ["back", "refresh"]) {
+              expect(after[name].top, `${depth}, ${name}: the same top`).toBeCloseTo(before[name].top, 0);
+              expect(after[name].left, `${depth}, ${name}: the same place`).toBeCloseTo(before[name].left, 0);
+            }
+            await expectUncovered(page, depth);
+          }
+
+          await projectPage.locator('[data-page-action="refresh"]').click();
+          await expect(projectPage.locator('[data-block="changes"] .project-page-change').first()).toBeVisible();
+          expect((await buttons()).refresh.top, "after Refresh: the same top").toBeCloseTo(before.refresh.top, 0);
+          await projectPage.locator('[data-page-action="back"]').click();
+          await expect(page.locator(".projects-view")).toBeVisible();
+        } finally {
+          await context.close();
+        }
+      });
+    }
+  }
+
+  // Nothing over the buttons; the page's own background behind them, and the
+  // page's name scrolled away under it.
+  async function expectUncovered(page, depth) {
+    const cover = await page.evaluate(() => {
+      const bar = document.querySelector(".project-page-toolbar");
+      const hit = (node) => {
+        const box = node.getBoundingClientRect();
+        const points = [[0.5, 0.5], [0.1, 0.2], [0.9, 0.8]].map(([x, y]) => document.elementFromPoint(box.left + box.width * x, box.top + box.height * y));
+        return points.every((found) => found && node.contains(found));
+      };
+      const opaque = (color) => !/rgba\(.*,\s*0(\.\d+)?\)$/.test(color) && color !== "transparent";
+      return {
+        back: hit(bar.querySelector('[data-page-action="back"]')),
+        refresh: hit(bar.querySelector('[data-page-action="refresh"]')),
+        background: getComputedStyle(bar).backgroundColor,
+        page: getComputedStyle(document.body).backgroundColor,
+        opaque: opaque(getComputedStyle(bar).backgroundColor),
+        nameUnder: document.querySelector(".project-page-name").getBoundingClientRect().bottom < bar.getBoundingClientRect().bottom,
+      };
+    });
+    expect(cover.back, `${depth}: nothing over Back`).toBe(true);
+    expect(cover.refresh, `${depth}: nothing over Refresh`).toBe(true);
+    expect(cover.opaque, `${depth}: the bar's background ${cover.background}`).toBe(true);
+    expect(cover.background, `${depth}: the page's background`).toBe(cover.page);
+    expect(cover.nameUnder, `${depth}: the name scrolled under the bar`).toBe(true);
+  }
+
+  test("660 px, between the phone offsets and the phone: Back and Refresh are a finger's size", async ({ page }) => {
+    const projectPage = await openPage(page, { width: 660, height: 800 });
+    for (const action of ["back", "refresh"]) {
+      const box = await projectPage.locator(`.project-page-toolbar [data-page-action="${action}"]`).boundingBox();
+      expect(box.width, `${action} width`).toBeGreaterThanOrEqual(44);
+      expect(box.height, `${action} height`).toBeGreaterThanOrEqual(44);
+    }
+  });
+
+  test("activity: a spinner on a slice worked on now, there as the turn starts; the milestone's spinner, check and bar; a still dot with reduced motion; one slot width", async ({ browser }) => {
+    let started = false;
+    for (const [where, options] of [["1920", { viewport: { width: 1920, height: 1080 } }], ["Pixel 7", devices["Pixel 7"]]]) {
+      for (const theme of ["dark", "light"]) {
+        const context = await browser.newContext(options);
+        await context.addInitScript((value) => { window.localStorage.setItem("copilot_theme", value); }, theme);
+        try {
+          const page = await context.newPage();
+          const projectPage = await openPage(page, options.viewport);
+          const slice = (key) => projectPage.locator(".project-slice", { has: page.locator(".project-slice-key", { hasText: new RegExp(`^${key}$`) }) });
+          const head = (title) => projectPage.locator(".project-milestone-fold", { has: page.locator(".project-milestone-title", { hasText: new RegExp(`^${title}$`) }) }).locator("summary");
+          const marks = (node) => node.locator(".project-activity-slot > *");
+
+          // Soil's first turn still waits in the queue: its session works now.
+          await expect(slice("soil").locator('.project-activity-spinner[role="img"][aria-label="Active now"]')).toHaveCount(1);
+          await expect(marks(slice("seeds"))).toHaveCount(0);
+          await expect(head("Raised beds").locator('.project-activity-spinner[aria-label="Work running"]')).toHaveCount(1);
+          await expect(head("Hedge row 24").locator('.project-activity-done[aria-label="Done"]')).toHaveText("✓");
+          await expect(marks(head("Hedge row 1"))).toHaveCount(0);
+          const bar = head("Raised beds").locator('[role="progressbar"]');
+          await expect(bar).toBeVisible();
+          await expect(bar).toHaveAttribute("aria-valuetext", /^\d+ of 2 verified$/);
+          // Folded, its bar still shows.
+          await expect(head("Paths").locator('[role="progressbar"]')).toHaveAttribute("aria-valuetext", "0 of 1 verified");
+          await expect(head("Paths").locator('[role="progressbar"]')).toBeVisible();
+
+          if (!started) {
+            // Gravel's session idle: no spinner, until a turn of it starts (message_status), with no Refresh.
+            await expect(marks(slice("gravel"))).toHaveCount(0);
+            await expect(marks(head("Paths"))).toHaveCount(0);
+            const queued = await api("/api/message", { method: "POST", body: { conversationId: gravel, text: `rake the gravel ${suffix}`, relayMode: "agent", model: "gpt-5.4-mini" } });
+            expect(queued.status, JSON.stringify(queued.payload)).toBe(200);
+            started = true;
+          }
+          await expect(slice("gravel").locator('[aria-label="Active now"]')).toHaveCount(1);
+          await expect(head("Paths").locator('[aria-label="Work running"]')).toHaveCount(1);
+
+          // Every slot one width, a mark in it or none. Not those inside a
+          // folded milestone (gravel's, in Paths): what a closed fold holds
+          // beyond its summary may be measured at any size. Every milestone's
+          // own slot is in its summary and counts, and so does a slot 0 px wide.
+          const widths = await projectPage.locator(".project-activity-slot").evaluateAll((nodes) => nodes
+            .filter((node) => !node.closest("details:not([open]) > :not(summary)"))
+            .map((node) => node.getBoundingClientRect().width));
+          // Raised beds with soil and seeds, Paths, and the 24 hedge rows.
+          expect(widths.length).toBe(28);
+          expect(new Set(widths.map((width) => width.toFixed(1))).size, `slot widths ${widths}`).toBe(1);
+          expect(widths[0]).toBeGreaterThan(0);
+          const spinner = slice("soil").locator(".project-activity-spinner");
+          expect(await spinner.evaluate((node) => getComputedStyle(node).animationName)).toBe("project-activity-spin");
+          await page.screenshot({ path: test.info().outputPath(`activity-${where.replace(" ", "-")}-${theme}.png`) });
+
+          await page.emulateMedia({ reducedMotion: "reduce" });
+          const still = await spinner.evaluate((node) => {
+            const style = getComputedStyle(node);
+            return { animation: style.animationName, border: style.borderTopWidth, background: style.backgroundColor };
+          });
+          expect(still.animation, "no animation").toBe("none");
+          expect(still.border, "a dot, not a ring").toBe("0px");
+          expect(still.background, "a filled dot").not.toMatch(/^rgba\(0, 0, 0, 0\)$|^transparent$/);
+          await page.screenshot({ path: test.info().outputPath(`activity-${where.replace(" ", "-")}-${theme}-reduced-motion.png`) });
+        } finally {
+          await context.close();
+        }
+      }
+    }
   });
 
   test("phone: one column, nothing wider than the screen", async ({ page }) => {

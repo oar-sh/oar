@@ -3,6 +3,7 @@ import { normalizeWorkerKind } from '../services/session-worker-registry-service
 import { STEER_SETTLE_FAILED_STABLE_CODE } from '../../shared/steer-settle-failure.mjs';
 import { validateOpenAIImageOptions } from '../../shared/openai-image-options.mjs';
 import { isRelayAutomatedMessageKind } from '../../shared/relay-events.mjs';
+import { isImportSessionProjectRef } from '../../shared/import-session-guard.mjs';
 import { isRelayShutdownQueued, relayShutdownGateReply } from '../services/relay-shutdown-gate.mjs';
 import { buildClaudeCloudDelivery, isClaudeCloudProviderType } from '../services/claude-cloud-session-service.mjs';
 import { normalizeClaudeBilling } from '../services/claude-billing-switch-service.mjs';
@@ -453,9 +454,13 @@ export function buildDequeuedRelayMessage({
   // message and sends into it afterwards: the repository, the branch and the
   // binding it reported ride on every message, so a restarted worker needs
   // nothing but the delivery. Other providers never get the field.
+  let conversation = null;
+  try {
+    conversation = stmts.getConvAnyStatus?.get?.(msg.conversation_id) || null;
+  } catch {}
   const claudeCloud = isClaudeCloudProviderType(providerType)
     ? buildClaudeCloudDelivery({
-        conversation: stmts.getConvAnyStatus?.get?.(msg.conversation_id) || null,
+        conversation,
         runtimeSession,
         fallbackEnvironmentId: getClaudeCloudProviderSettings()?.environmentId || '',
       })
@@ -467,6 +472,11 @@ export function buildDequeuedRelayMessage({
     messageKind = String(stmts.getMessageByConversation?.get?.(msg.id, msg.conversation_id)?.kind || '').trim();
   } catch {}
   const imageOptions = parseQueueImageOptions(msg.image_options_json);
+  // An import session reads the project and writes its draft through
+  // relay_tool only: the worker holds its tools to reading while this is set.
+  // It runs in agent mode whatever its stored mode (plan would stall it on
+  // the plan file and ExitPlanMode, both refused).
+  const readOnlyImport = isImportSessionProjectRef(conversation?.project_ref_json);
   return {
     id: msg.id,
     conversationId: msg.conversation_id,
@@ -486,7 +496,7 @@ export function buildDequeuedRelayMessage({
     contextTier: String(msg.context_tier || '').trim() || 'default',
     quality: normalizeOpenAIImageQuality(msg.reasoning_effort),
     size: normalizeOpenAIImageSize(msg.context_tier),
-    relayMode: normalizeRelayMode(msg.relay_mode) || defaultRelayMode,
+    relayMode: readOnlyImport ? 'agent' : normalizeRelayMode(msg.relay_mode) || defaultRelayMode,
     text: msg.text,
     attachments,
     attachmentPromptContext,
@@ -504,6 +514,7 @@ export function buildDequeuedRelayMessage({
     // operation sends them with its direct request.
     ...(imageOptions ? { imageOptions } : {}),
     ...(isRelayAutomatedMessageKind(messageKind) ? { messageKind } : {}),
+    readOnlyImport,
   };
 }
 

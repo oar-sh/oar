@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
 import { applySchema } from '../db-schema.mjs';
 import { PROJECT_REF_COLUMN } from '../migrations/0045-session-project-ref.mjs';
@@ -20,6 +22,7 @@ import {
   createProjectSessionHint,
   renderProjectHint,
 } from './project-session-hint.mjs';
+import { RULES_UNREAD_BLOCK } from './project-rules.mjs';
 import { createProjectParts, relayNameFrom } from './project-tool.mjs';
 
 // The project hint on a project session's first prompt: what it says, how
@@ -176,7 +179,11 @@ test('a session on a paired relay\'s project shows ids, the relay\'s name and no
   assert.equal(PROJECT_HINT_STATE_UNREAD, '- state: not read now (the project\'s relay could not be read)');
   session(db, 'conv-b', { homeRelayId: PEER, projectId: 'prj_far', sliceId: 'slc_far', setAt: AT, unverified: true });
   prompt(db, 'conv-b', 'msg-1', 'Start');
-  assert.deepEqual(linesOf(parts.sessionHint('conv-b', 'msg-1')).slice(2, -2), [
+  // This relay holds no copy of that relay's standing rules yet: the hint,
+  // then the line that they could not be read now.
+  const [hint, rules] = parts.sessionHint('conv-b', 'msg-1').split('\n\n');
+  assert.equal(rules, RULES_UNREAD_BLOCK);
+  assert.deepEqual(linesOf(hint).slice(2, -2), [
     '- project: prj_far',
     '- slice: slc_far',
     PROJECT_HINT_STATE_UNREAD,
@@ -341,4 +348,22 @@ test('the hint is delivered as prompt context; the stored message and the queue 
   });
   assert.equal(without.projectHint, undefined);
   assert.equal(without.attachmentPromptContext, '');
+});
+
+test('a worker fed over its socket gets the hint too, as a worker that claims over HTTP does', () => {
+  // server-runtime.mjs starts a server on import: its source is read as text.
+  const source = readFileSync(fileURLToPath(new URL('../server-runtime.mjs', import.meta.url)), 'utf8').replace(/\r\n/g, '\n');
+  const between = (start, end) => {
+    const from = source.indexOf(start);
+    assert.notEqual(from, -1, start);
+    const to = source.indexOf(end, from);
+    assert.notEqual(to, -1, end);
+    return source.slice(from, to);
+  };
+  const wired = 'projectHint: (conversationId, messageId) => projectParts.sessionHint(conversationId, messageId),';
+  const socket = between('async function requestSessionWorkerSocketDelivery(', '\nasync function recoverUndeliveredSessionWorkerMessage');
+  assert.match(socket, /buildDequeuedRelayMessage\(\{/);
+  assert.ok(socket.includes(wired), 'the socket delivery hands the hint on');
+  const routes = between('const sharedRouteDeps = {', '\n};');
+  assert.ok(routes.includes(wired), 'the HTTP claim hands the hint on');
 });

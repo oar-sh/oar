@@ -1,5 +1,6 @@
 // A project's page, in the Projects view's place: opened from a project's
-// name in the list, or from a group's project line in the sidebar.
+// row in the list, from a group's project line in the sidebar, or from a
+// link to it (`?project=<id>`).
 // project-page-view.mjs builds the DOM; this module loads, keeps and acts.
 //
 // Opening the page, and Refresh, ask the paired relays as well (the relay
@@ -11,14 +12,25 @@ import { apiFetch, readableServerError } from './api-client.js';
 import { showTransientRelayNotice } from './store.js';
 import { createCoalescedRefresh } from './inbox-view.mjs';
 import { captureDrafts, restoreDrafts } from './inbox-ui.js';
-import { PROJECT_PAGE_CSS, readLastSeen, renderProjectPage, SINCE_VISIT_PAGES_MAX, writeLastSeen } from './project-page-view.mjs';
+import {
+  PROJECT_PAGE_CSS, pruneUnfoldedSlices, readLastSeen, readUnfoldedSlices, renderProjectPage, reopenDialogNode, SINCE_VISIT_PAGES_MAX,
+  writeLastSeen, writeSliceUnfolded,
+} from './project-page-view.mjs';
+import { projectThereUrl } from './projects-view.mjs';
 import { captureSettings, renderSettingsNode, restoreSettings, settingsAct } from './project-settings-ui.js';
+import { projectImportAnswerRefusal, projectImportAnswerRequest } from './project-import-view.mjs';
 
 const CHANGE_DEBOUNCE_MS = 400;
 // Answers that mean the card is not what the page shows any more.
 const VERIFY_STALE_CODES = new Set(['PROJECT_CONFLICT', 'PROJECT_ALREADY_DECIDED', 'PROJECT_MOVING', 'PROJECT_MOVED']);
 // Answers that mean the project is not here, or not writable, any more.
 const MOVE_CODES = new Set(['PROJECT_MOVING', 'PROJECT_MOVED']);
+// A Reopen answered with these: the slice is not what the dialog was opened on.
+const REOPEN_STALE_CODES = new Set(['PROJECT_CONFLICT', 'PROJECT_NOT_VERIFIED', 'PROJECT_SLICE_NOT_FOUND', 'PROJECT_ARCHIVED', ...MOVE_CODES]);
+// An id the address bar would resolve as a path step (`/api/projects/..` is
+// `/api/`): never asked for, it is no project of this relay.
+const PATH_STEP_IDS = new Set(['.', '..']);
+const NOT_HERE_TEXT = 'That project is not on this relay.';
 const CHECK_TEXT = Object.freeze({
   ok: 'Checked: the commit is on the target branch.',
   not_on_target: 'Checked: the commit is not on the target branch.',
@@ -62,30 +74,55 @@ export function openProjectPageId() {
   return projectId;
 }
 
+const relayIdOf = (answer) => String(answer?.relay?.id || '');
+
 /**
  * Draws the page into `host` (the transcript); a reload keeps a note typed
- * into a Verify card, and the milestones opened or folded by hand.
+ * into a Verify card, and the milestones opened or folded by hand. The
+ * slices unfolded by hand are kept in this browser, and those on screen
+ * stay as they are even where the browser keeps nothing.
  */
 export function renderProjectPageInto(host) {
   const focused = captureDrafts(host);
   const folds = new Map([...host.querySelectorAll('.project-page .project-milestone-fold[data-milestone-id]')].map((fold) => [fold.dataset.milestoneId, fold.open]));
+  const unfolded = readUnfoldedSlices(storage(), relayIdOf(page), projectId);
+  const shown = host.querySelector(':scope > .project-page');
+  if (shown && shown.dataset.projectId === projectId) {
+    for (const head of shown.querySelectorAll('button.project-slice-head[data-slice-fold]')) {
+      if (head.getAttribute('aria-expanded') === 'true') unfolded.add(head.dataset.sliceFold);
+      else unfolded.delete(head.dataset.sliceFold);
+    }
+  }
   const kept = captureSettings(host);
-  host.replaceChildren(renderProjectPage(document, page, { lastSeen, failed, openThere, settings: renderSettingsNode }));
+  host.replaceChildren(renderProjectPage(document, page, { lastSeen, failed, openThere, settings: renderSettingsNode, unfolded }));
   restoreSettings(host, kept);
   for (const fold of host.querySelectorAll('.project-milestone-fold[data-milestone-id]')) {
     if (folds.has(fold.dataset.milestoneId)) fold.open = folds.get(fold.dataset.milestoneId);
   }
   restoreDrafts(host, focused);
+  markScrolled(host);
+  if (!scrollWatched.has(host)) {
+    scrollWatched.add(host);
+    host.addEventListener('scroll', () => markScrolled(host), { passive: true });
+  }
+}
+
+// Back and Refresh stay pinned; once the page has scrolled under them, an edge.
+const scrollWatched = new WeakSet();
+function markScrolled(host) {
+  host.querySelector(':scope > .project-page > .project-page-toolbar')?.classList.toggle('is-scrolled', host.scrollTop > 0);
 }
 
 async function request(url, { method = 'GET', body = null } = {}) {
   let refusal = '';
   let code = '';
   let details = null;
+  let status = 0;
   const response = await apiFetch(url, {
     method,
     ...(body ? { body: JSON.stringify(body) } : {}),
     onErrorResponse: async (res) => {
+      status = res.status;
       try {
         const answer = await res.json();
         refusal = String(answer?.error || '');
@@ -95,8 +132,11 @@ async function request(url, { method = 'GET', body = null } = {}) {
       refusal ||= `HTTP ${res.status}`;
     },
   });
-  return { ok: !!response, response, refusal, code, details };
+  return { ok: !!response, response, refusal, code, details, status };
 }
+
+// What the relay says of a project it does not hold.
+const notHere = () => ({ ok: false, response: null, refusal: NOT_HERE_TEXT, code: 'PROJECT_NOT_FOUND', details: null, status: 404 });
 
 const projectUrl = (id, rest = '') => `/api/projects/${encodeURIComponent(id)}${rest}`;
 
@@ -135,8 +175,10 @@ async function load() {
   const paired = nextPaired;
   nextPaired = false;
   const first = !page;
-  const result = await request(projectUrl(id, paired ? '?paired=1' : ''));
+  let result = PATH_STEP_IDS.has(id) ? notHere() : await request(projectUrl(id, paired ? '?paired=1' : ''));
   if (id !== projectId) return null;
+  // A 404 without a code is no project route's (an id that left the path).
+  if (!result.ok && !result.code && result.status === 404) result = notHere();
   if (result.ok && result.response?.project) {
     const answer = result.response;
     page = { ...answer, history: withOlder(answer.history, page) };
@@ -154,10 +196,15 @@ async function load() {
     }
     const newest = page.history?.entries?.at?.(-1)?.seq;
     if (newest) writeLastSeen(storage(), relayId, id, newest);
+    // The slices kept unfolded that are gone from the project go too.
+    if (Array.isArray(answer.milestones)) {
+      pruneUnfoldedSlices(storage(), relayId, id, answer.milestones.flatMap((milestone) => (Array.isArray(milestone?.slices) ? milestone.slices : []).map((slice) => slice?.id)));
+    }
   } else if (!page || result.code) {
     page = null;
     failed = readableServerError(result.refusal) || 'no answer from this relay';
-    openThere = String(result.details?.relay?.url || '');
+    // A moved project keeps its id: its page on the relay it went to.
+    openThere = projectThereUrl(result.details?.relay?.url, id);
   }
   paint();
   return result;
@@ -200,6 +247,7 @@ export function closeProjectPage() {
   lastSeen = null;
   if (changeTimer) clearTimeout(changeTimer);
   changeTimer = null;
+  closeReopen();
   return true;
 }
 
@@ -221,6 +269,20 @@ export function noteProjectPageChanged(detail) {
 /** Socket (a card asked or answered): reloads an open page, from this relay only. */
 export function noteProjectPageCards() {
   if (projectId) noteChange();
+}
+
+/**
+ * Socket (message_status): a turn of one of this relay's sessions on the page
+ * started, queued or ended, so what is active now may have changed. Reloads
+ * from this relay only; a paired relay's sessions follow on Refresh.
+ */
+export function noteProjectPageTurn(conversationId) {
+  const id = String(conversationId || '').trim();
+  if (!projectId || !id || !Array.isArray(page?.activity)) return false;
+  const self = page.activity.find((relay) => relay?.self === true);
+  if (!Array.isArray(self?.sessions) || !self.sessions.some((session) => session?.id === id)) return false;
+  noteChange();
+  return true;
 }
 
 async function checkAgain(data) {
@@ -253,6 +315,95 @@ async function answerVerification(card, data, decision) {
   await reload();
 }
 
+// The Reopen dialog of a verified slice, one at a time. It lives outside the
+// page, so a reload while it is open keeps it and the reason typed; once it
+// closes, focus goes back to the slice's Reopen button (to its row when the
+// slice is reopened and the button gone).
+let reopenDialog = null;
+
+function closeReopen() {
+  if (!reopenDialog) return;
+  if (reopenDialog.open && typeof reopenDialog.close === 'function') reopenDialog.close();
+  else reopenDialog.dispatchEvent(new window.Event('close'));
+}
+
+function focusAfterReopen(sliceId, opener) {
+  const rows = [...document.querySelectorAll('.project-page .project-slice[data-slice-id]')];
+  const row = rows.find((node) => node.dataset.sliceId === sliceId);
+  const button = row?.querySelector('[data-page-action="reopen"]') || (opener.isConnected ? opener : null);
+  if (button) return button.focus();
+  if (!row) return;
+  row.tabIndex = -1;
+  row.focus();
+}
+
+function openReopen(opener) {
+  if (reopenDialog) return;
+  const data = { ...opener.dataset };
+  const dialog = reopenDialogNode(document, { sliceKey: data.sliceKey });
+  const form = dialog.querySelector('form');
+  const note = dialog.querySelector('.project-reopen-note');
+  const error = dialog.querySelector('.project-reopen-error');
+  const submit = dialog.querySelector('.project-reopen-submit');
+  const say = (text) => {
+    error.textContent = text;
+    error.hidden = !text;
+  };
+  reopenDialog = dialog;
+  dialog.addEventListener('close', () => {
+    if (reopenDialog !== dialog) return;
+    reopenDialog = null;
+    dialog.remove();
+    focusAfterReopen(data.sliceId || '', opener);
+  });
+  dialog.querySelector('.project-reopen-cancel').addEventListener('click', closeReopen);
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const reason = note.value.trim();
+    if (!reason) {
+      say('Say why you reopen it.');
+      note.focus();
+      return;
+    }
+    say('');
+    const state = form.querySelector('input[name="state"]:checked')?.value || 'in_progress';
+    const version = data.version === undefined || data.version === '' ? null : Number(data.version);
+    submit.disabled = true;
+    try {
+      const url = projectUrl(data.projectId || projectId, `/slices/${encodeURIComponent(data.sliceId || '')}/reopen`);
+      const result = await request(url, { method: 'POST', body: { state, note: reason, version } });
+      if (!result.ok && !REOPEN_STALE_CODES.has(result.code)) {
+        say(readableServerError(result.refusal) || 'The reopen did not go through. Try again.');
+        return;
+      }
+      // Drawn as it is now before the dialog closes, so focus lands on the new page.
+      await reload();
+      closeReopen();
+      if (!result.ok) showTransientRelayNotice(readableServerError(result.refusal) || 'The slice changed meanwhile.', 6000);
+    } finally {
+      submit.disabled = false;
+    }
+  });
+  document.body.append(dialog);
+  if (typeof dialog.showModal === 'function') dialog.showModal();
+  else dialog.setAttribute('open', '');
+}
+
+// Confirm or Discard an import's draft, as its Inbox card does; Discard asks
+// first and goes back to the list, the draft being gone.
+async function answerImport(data, decision, back) {
+  const answer = projectImportAnswerRequest(data.projectId || projectId, decision);
+  if (!answer) return;
+  const key = String(data.key || '').trim();
+  const ask = `Discard the draft ${key || 'project'}? It is deleted with its milestones and slices.`;
+  if (decision === 'discard' && !window.confirm(ask)) return;
+  const result = await request(answer.url, { method: 'POST', body: answer.body });
+  if (!result.ok) showTransientRelayNotice(projectImportAnswerRefusal(result), 6000);
+  if (result.ok && decision === 'discard') return back();
+  await reload();
+}
+
 async function act(target, { back }) {
   // Still running from the first click.
   if (target.disabled) return null;
@@ -261,12 +412,14 @@ async function act(target, { back }) {
   if (action === 'back') return back();
   if (action === 'refresh') return reload({ paired: true });
   if (action === 'open' || data.inboxAction === 'open') return data.sessionId ? window.openConversation?.(data.sessionId) : null;
+  if (action === 'reopen') return openReopen(target);
   const card = target.closest('.inbox-item');
   const single = action === 'check-again' || action === 'older' || action.startsWith('settings-');
   const buttons = single ? [target] : [...(card?.querySelectorAll('button') || [target])];
   for (const node of buttons) node.disabled = true;
   try {
     if (action === 'check-again') await checkAgain(data);
+    else if (action.startsWith('import-')) await answerImport(data, action.slice(7), back);
     else if (action.startsWith('settings-')) await settingsAct(target, { projectId, page, request, reload: () => reload(), paint: () => paint() });
     else if (action === 'older') {
       const id = projectId;
@@ -280,11 +433,25 @@ async function act(target, { back }) {
   return null;
 }
 
+// A slice's head unfolds or folds it, and this browser keeps the choice.
+function toggleSlice(head) {
+  const open = head.getAttribute('aria-expanded') !== 'true';
+  head.setAttribute('aria-expanded', String(open));
+  const body = head.closest('.project-slice')?.querySelector(':scope > .project-slice-body');
+  if (body) body.hidden = !open;
+  writeSliceUnfolded(storage(), relayIdOf(page), projectId, head.dataset.sliceFold, open);
+}
+
 /** The page's buttons inside `host` (the transcript); `back()` shows the list again. */
 export function bindProjectPageHost(host, { back = () => {} } = {}) {
   if (hostBound || !host) return;
   hostBound = true;
   host.addEventListener('click', (event) => {
+    const fold = event.target instanceof Element ? event.target.closest('button.project-slice-head[data-slice-fold]') : null;
+    if (fold && fold.closest('.project-page')) {
+      toggleSlice(fold);
+      return;
+    }
     const target = event.target instanceof Element ? event.target.closest('[data-page-action], [data-inbox-action="verify"], [data-inbox-action="reject"], [data-inbox-action="open"]') : null;
     if (!target || !target.closest('.project-page')) return;
     event.preventDefault();

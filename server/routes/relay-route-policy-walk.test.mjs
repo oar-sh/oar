@@ -231,10 +231,12 @@ test('person-only routes, group moves and the queued restart have the classifica
     'GET /api/projects/:projectId',
     'GET /api/projects/:projectId/history',
     'POST /api/projects/:projectId/slices/:sliceId/check-again',
+    'POST /api/projects/:projectId/slices/:sliceId/reopen',
     'PATCH /api/projects/:projectId',
     'GET /api/projects/:projectId/move-targets',
     'POST /api/projects/:projectId/move',
     'POST /api/projects/:projectId/move/resolve',
+    'POST /api/projects/:projectId/import/answer',
   ]) {
     const policy = RELAY_ROUTE_POLICY.get(key);
     assert.deepEqual({ agent: policy?.agent, peer: policy?.peer }, { agent: ROUTE_ACCESS.deny, peer: ROUTE_ACCESS.deny }, key);

@@ -141,6 +141,7 @@ export const REMOTE_RELAY_TOOL_ZOD_SHAPE = {
   lines: number('lines'),
   milestone: text('milestone'),
   create: z.boolean().optional().describe(FIELDS.create.description),
+  propose: z.boolean().optional().describe(FIELDS.propose.description),
   name: text('name'),
   goal: text('goal'),
   // Loose like image: the contract's validator checks each item and names
@@ -153,6 +154,8 @@ export const REMOTE_RELAY_TOOL_ZOD_SHAPE = {
       after: z.string().optional().describe(MILESTONE_ITEM.after.description),
     })).optional().describe(FIELDS.milestones.properties.add.description),
     order: z.array(z.string()).optional().describe(FIELDS.milestones.properties.order.description),
+    park: z.array(z.string()).optional().describe(FIELDS.milestones.properties.park.description),
+    unpark: z.array(z.string()).optional().describe(FIELDS.milestones.properties.unpark.description),
   }).optional().describe(FIELDS.milestones.description),
   slices: z.looseObject({
     add: z.array(z.looseObject({

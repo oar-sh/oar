@@ -19,6 +19,8 @@ import { LINK_KINDS, PROJECT_ERRORS as E, SLICE_STATES } from './project-service
 import { createProjectParts, createProjectTool } from './project-tool.mjs';
 import { tagPrincipal } from './relay-principal.mjs';
 import { createRemoteRelayDispatcher } from './remote-relay-dispatcher.mjs';
+import { createTokenUsageService } from './token-usage-service.mjs';
+import { normalizeTurnTokenUsageReport } from '../../shared/turn-token-usage.mjs';
 
 // ─── Fixtures ────────────────────────────────────────────────────────────────
 
@@ -193,6 +195,24 @@ test('list_projects leaves out drafts and archived projects; read_project and ne
   assert.equal(ctx.rightCards.length, 0);
 });
 
+test('read_project carries the usage of the project\'s turns: no week from before counting began, the paired relays as a count; a milestone asked for narrows the lines', async () => {
+  const ctx = setup();
+  const garden = ctx.service.readProject('garden', { historyLimit: 0 });
+  const s1 = garden.milestones[0].slices[0].id;
+  ctx.db.prepare('UPDATE conversations SET project_ref_json = ? WHERE id = ?').run(JSON.stringify({ homeRelayId: SELF, projectId: garden.project.id, sliceId: s1, setAt: '2026-12-01T08:00:00.000Z' }), 'c-impl');
+  const parsed = normalizeTurnTokenUsageReport({ conversationId: 'c-impl', turnId: 'q-7', runId: 'r-1', models: [{ model: 'composer-2', inputTokens: 40 }] });
+  createTokenUsageService({ db: ctx.db, logger: { warn() {} } }).recordTurn({ conversationId: 'c-impl', provider: 'cursor', billing: '', report: parsed.report });
+  const read = await ctx.run('read_project', { project: 'garden' });
+  assert.equal(read.status, 200);
+  assert.deepEqual([read.body.usage.totals.turns, read.body.usage.totals.inputTokens, read.body.usage.weeks.length], [1, 40, 1]);
+  assert.deepEqual(read.body.usage.slices.map((row) => [row.key, row.turns]), [['s1', 1]]);
+  assert.deepEqual(read.body.usage.paired, { count: 0, asOf: null });
+  ctx.service.addMilestone(owner, 'garden', { key: 'm2', title: 'Paths' });
+  const narrowed = await ctx.run('read_project', { project: 'garden', milestone: 'm2' });
+  assert.equal(narrowed.status, 200, JSON.stringify(narrowed.body));
+  assert.deepEqual([narrowed.body.usage.totals.turns, narrowed.body.usage.milestones.length, narrowed.body.usage.slices.length], [1, 0, 0], 'the totals stay the project\'s');
+});
+
 test('a relay that is not paired: REMOTE_RELAY_UNKNOWN for every action, nothing read, nothing counted', async () => {
   let reads = 0;
   const ctx = setup({
@@ -350,6 +370,50 @@ test('each right with each level and card answer: always passes without a card, 
       }
     }
   }
+});
+
+test('update_project parks and unparks milestones with the milestones right; next_slice and read_project follow, close is refused while parked', async () => {
+  const ctx = setup({ rightLevels: { milestones: 'always' } });
+  ctx.service.addMilestone(owner, 'garden', { key: 'm2', title: 'Paths' });
+  ctx.service.addSlice(owner, 'garden', { milestone: 'm2', key: 's3', title: 'Gravel', state: 'ready' });
+  const parked = await ctx.run('update_project', { project: 'garden', milestones: { park: ['m1'] } });
+  assert.equal(parked.status, 200, JSON.stringify(parked.body));
+  assert.deepEqual(parked.body.done.map((step) => [step.step, step.state]), [['park_milestone', 'parked']]);
+  assert.deepEqual(ctx.rightCards, []);
+  assert.equal((await ctx.run('next_slice', { project: 'garden' })).body.slice.key, 's3');
+  const read = await ctx.run('read_project', { project: 'garden' });
+  assert.equal(read.body.milestones[0].state, 'parked');
+  assert.equal(read.body.currentMilestone.key, 'm2');
+  assert.equal(read.body.progress.label, '0 of 1 verified');
+  const close = await ctx.run('update_project', { project: 'garden', close_milestone: 'm1' });
+  assert.equal(close.status, 409);
+  assert.equal(close.body.code, E.milestoneParked);
+  const unparked = await ctx.run('update_project', { project: 'garden', milestones: { unpark: ['m1'] } });
+  assert.deepEqual(unparked.body.done.map((step) => [step.step, step.state]), [['unpark_milestone', 'open']]);
+  assert.equal((await ctx.run('next_slice', { project: 'garden' })).body.slice.key, 's2');
+
+  const refused = setup({ rightAnswer: { approved: false } });
+  const before = refused.history();
+  const answer = await refused.run('update_project', { project: 'garden', milestones: { park: ['m1'] } });
+  assert.equal(answer.status, 403);
+  assert.equal(answer.body.code, E.rightRequired);
+  assert.deepEqual(refused.rightCards, ['milestones']);
+  assert.equal(refused.history(), before);
+  assert.equal(refused.service.readProject('garden').milestones[0].state, 'open');
+});
+
+test('one update_project parks with another milestone change: an add, then an order, and each call does both', async () => {
+  const ctx = setup({ rightLevels: { milestones: 'always', slices: 'always' } });
+  const added = await ctx.run('update_project', { project: 'garden', milestones: { add: [{ key: 'm2', title: 'Paths' }], park: ['m1'] } });
+  assert.equal(added.status, 200, JSON.stringify(added.body));
+  assert.deepEqual(added.body.done.map((step) => step.step), ['add_milestone', 'park_milestone']);
+  const states = () => ctx.service.readProject('garden').milestones.map((m) => [m.key, m.state]);
+  assert.deepEqual(states(), [['m1', 'parked'], ['m2', 'open']]);
+  const ordered = await ctx.run('update_project', { project: 'garden', milestones: { order: ['m2', 'm1'], unpark: ['m1'] } });
+  assert.equal(ordered.status, 200, JSON.stringify(ordered.body));
+  assert.deepEqual(ordered.body.done.map((step) => step.step), ['order_milestones', 'unpark_milestone']);
+  assert.deepEqual(states(), [['m2', 'open'], ['m1', 'open']]);
+  assert.deepEqual(ctx.rightCards, []);
 });
 
 test('dropping a slice and taking it back need the slices right; a planning move does not', async () => {
@@ -674,4 +738,80 @@ test('the tool on its own: no project parts answer 500, and run never throws', a
   const parts = createProjectParts({ db: null, selfRelayId: SELF });
   const noDb = await createProjectTool({ parts, logger: { warn() {} } }).run({ conversationId: 'c-1', action: 'read_project', args: { project: 'garden' } });
   assert.equal(noDb.status, 500);
+});
+
+// ─── propose_rule ────────────────────────────────────────────────────────────
+
+test('propose_rule files one rule for the owner: counted and audited as a write; the rules and the version stay', async () => {
+  const ctx = setup();
+  const before = ctx.project('garden');
+  const answer = await ctx.run('propose_rule', { project: 'garden', text: 'Water before noon.' });
+  assert.equal(answer.status, 200, JSON.stringify(answer.body));
+  assert.equal(answer.body.relay, NAME);
+  assert.equal(answer.body.status, 'pending');
+  assert.match(answer.body.proposalId, /^rpr_/);
+  assert.match(answer.body.note, /The owner decides on it in the Inbox/);
+  const after = ctx.project('garden');
+  assert.equal(after.rules_md, before.rules_md);
+  assert.equal(after.version, before.version);
+  assert.deepEqual(ctx.audits().at(-1), {
+    type: 'remote_relay', action: 'propose_rule', relay: NAME, relayId: 'self', session: null, result: 'ok', ok: true, conversationId: 'c-1',
+  });
+  // An agent reading the project sees that a rule was proposed, not its text.
+  const read = await ctx.run('read_project', { project: 'garden' });
+  const row = read.body.history.find((entry) => entry.action === 'rule.propose');
+  assert.deepEqual(row.after, { proposalId: answer.body.proposalId });
+  assert.equal(JSON.stringify(read.body).includes('Water before noon.'), false);
+  assert.equal(read.body.project.rules, '');
+});
+
+test('propose_rule: only the calling session with its own token; a text it needs, at most 1000 characters', async () => {
+  const ctx = setup();
+  for (const [name, req] of Object.entries({
+    owner: ownerToken(),
+    cli: cliToken(),
+    peer: tagPrincipal({}, { kind: 'peer', entryId: 'rr-1', relayId: 'relay-other', epoch: 1 }),
+    'another session': sessionToken('c-impl'),
+  })) {
+    const refused = await ctx.run('propose_rule', { project: 'garden', text: 'Rake the paths.' }, { req });
+    assert.equal(refused.status, 403, name);
+    assert.equal(refused.body.code, E.readOnlyCaller, name);
+  }
+  assert.equal((await ctx.run('propose_rule', { project: 'garden' })).body.code, CODES.invalidInput);
+  const long = await ctx.run('propose_rule', { project: 'garden', text: 'x'.repeat(1001) });
+  assert.equal(long.status, 400);
+  assert.equal(long.body.code, E.tooLong);
+  assert.equal((await ctx.run('propose_rule', { project: 'sketch', text: 'Draft rule.' })).body.code, E.draft, 'not on a draft');
+  assert.equal(ctx.db.prepare(`SELECT COUNT(*) AS n FROM project_history WHERE action = 'rule.propose'`).get().n, 0);
+});
+
+test('propose_rule on a paused project is taken: a rule is for the owner to decide, not work on the project', async () => {
+  const ctx = setup();
+  ctx.service.updateProject(owner, 'garden', { state: 'paused' }, { version: ctx.project('garden').version });
+  assert.equal(ctx.project('garden').state, 'paused');
+  const answer = await ctx.run('propose_rule', { project: 'garden', text: 'Mulch in autumn.' });
+  assert.equal(answer.status, 200, JSON.stringify(answer.body));
+  assert.equal(answer.body.status, 'pending');
+  assert.equal(ctx.db.prepare(`SELECT COUNT(*) AS n FROM project_history WHERE action = 'rule.propose'`).get().n, 1);
+});
+
+test('propose_rule: at most 3 waiting per session and 10 per project, each refused with its reason', async () => {
+  const ctx = setup();
+  for (let index = 0; index < 3; index += 1) {
+    assert.equal((await ctx.run('propose_rule', { project: 'garden', text: `Rule ${index}.` })).status, 200);
+  }
+  const mine = await ctx.run('propose_rule', { project: 'garden', text: 'One more.' });
+  assert.equal(mine.status, 409);
+  assert.equal(mine.body.code, E.proposalsFull);
+  assert.match(mine.body.error, /of this session wait for the owner already \(at most 3 per session\)/);
+  for (let index = 0; index < 7; index += 1) {
+    const conversationId = `c-more-${index}`;
+    addConversation(ctx.db, conversationId, { origin: { local: true, relayId: SELF, conversationId: 'c-root' } });
+    assert.equal((await ctx.run('propose_rule', { project: 'garden', text: `Theirs ${index}.` }, { conversationId })).status, 200);
+  }
+  addConversation(ctx.db, 'c-last', { origin: { local: true, relayId: SELF, conversationId: 'c-root' } });
+  const full = await ctx.run('propose_rule', { project: 'garden', text: 'Eleventh.' }, { conversationId: 'c-last' });
+  assert.equal(full.status, 409);
+  assert.equal(full.body.code, E.proposalsFull);
+  assert.match(full.body.error, /10 rule proposals of this project wait for the owner already \(at most 10\)/);
 });

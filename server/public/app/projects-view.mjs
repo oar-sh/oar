@@ -4,8 +4,9 @@
 //
 // A project's name, key, milestone and label are a person's or an agent's
 // text, some from paired relays: they go into the page through textContent
-// only, never as HTML. A paired relay's section is read-only, with "Open
-// there" to that relay's page.
+// only, never as HTML. A paired relay's rows are read-only, each with "Open
+// there" to that project's page on its relay (`?project=<id>`, read by
+// projects-ui.js openProjectFromAddress).
 //
 // The browser cannot import shared/ (only server/public is served): the
 // socket event of shared/relay-asks.mjs is kept here, and
@@ -37,6 +38,36 @@ export function openThereUrl(url) {
   } catch {
     return '';
   }
+}
+
+/** The query parameter of a link to a project's page. */
+export const PROJECT_PARAM = 'project';
+
+/** The address of project `projectId`'s page on the relay at `relayUrl`, or ''. */
+export function projectThereUrl(relayUrl, projectId) {
+  const base = openThereUrl(relayUrl);
+  const id = toText(projectId);
+  if (!base || !id) return base;
+  const url = new URL(base);
+  url.searchParams.set(PROJECT_PARAM, id);
+  return url.href;
+}
+
+/**
+ * `?project=<id>` of `href`: the id ('' when none), and the address without
+ * the parameter (path + query + hash), or null when it has none.
+ */
+export function readProjectDeepLink(href) {
+  let url;
+  try {
+    url = new URL(String(href || ''));
+  } catch {
+    return { projectId: '', cleanedPath: null };
+  }
+  if (!url.searchParams.has(PROJECT_PARAM)) return { projectId: '', cleanedPath: null };
+  const projectId = toText(url.searchParams.get(PROJECT_PARAM));
+  url.searchParams.delete(PROJECT_PARAM);
+  return { projectId, cleanedPath: `${url.pathname}${url.search}${url.hash}` };
 }
 
 export function formatPausedUntil(value) {
@@ -79,6 +110,8 @@ function rowModel(project, options) {
     progress: progressView(project?.progress),
     // The service's count of verified slices whose commit check still runs.
     pendingText: pending ? plural(pending, 'commit check pending', 'commit checks pending') : '',
+    // The relay's count of the project's warnings (read the page for which).
+    warningsText: count(project?.warnings) ? plural(count(project.warnings), 'warning', 'warnings') : '',
   };
 }
 
@@ -92,7 +125,10 @@ export function projectsModel({ relays = [], loading = false, failed = '', forma
   if (failed) return { message: `Projects could not be loaded: ${failed}`, sections: [] };
   const sections = (Array.isArray(relays) ? relays : []).map((relay) => {
     const self = relay?.self === true;
-    const rows = (Array.isArray(relay?.projects) ? relay.projects : []).map((project) => rowModel(project, { formatDate })).filter((row) => row.id);
+    const rows = (Array.isArray(relay?.projects) ? relay.projects : [])
+      .map((project) => rowModel(project, { formatDate }))
+      .filter((row) => row.id)
+      .map((row) => ({ ...row, url: self ? '' : projectThereUrl(relay?.url, row.id) }));
     let problem = '';
     if (relay?.reachable === false) problem = `Not reachable${toText(relay.error) ? `: ${toText(relay.error)}` : ''}`;
     else if (toText(relay?.error)) problem = toText(relay.error);
@@ -102,7 +138,8 @@ export function projectsModel({ relays = [], loading = false, failed = '', forma
       id: toText(relay?.id) || (self ? 'self' : ''),
       name: toText(relay?.name) || (self ? 'This relay' : 'Paired relay'),
       self,
-      url: self ? '' : openThereUrl(relay?.url),
+      // The relay itself, while no row of it links there.
+      url: self || rows.length ? '' : openThereUrl(relay?.url),
       rows,
       totalsText: totals && count(totals.total) ? `${count(totals.verified)} of ${count(totals.total)} verified` : '',
       problem,
@@ -119,6 +156,15 @@ function el(doc, tag, className, text) {
   return node;
 }
 
+function openThereLink(doc, href, label) {
+  const link = el(doc, 'a', 'projects-open-there', 'Open there');
+  link.href = href;
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  link.setAttribute('aria-label', label);
+  return link;
+}
+
 function renderRow(doc, row, { readOnly, focusProjectId }) {
   const item = el(doc, 'li', 'project-row');
   item.dataset.projectId = row.id;
@@ -126,6 +172,7 @@ function renderRow(doc, row, { readOnly, focusProjectId }) {
   if (focusProjectId && focusProjectId === row.id) item.classList.add('is-focused');
   const head = el(doc, 'div', 'project-row-head');
   head.append(el(doc, 'span', 'project-name', row.name), el(doc, 'span', 'project-state', row.stateText));
+  if (row.url) head.append(openThereLink(doc, row.url, `Open ${row.name} there`));
   item.append(head);
   if (row.milestone) item.append(el(doc, 'div', 'project-milestone', `Milestone: ${row.milestone}`));
   if (row.progress) {
@@ -143,10 +190,11 @@ function renderRow(doc, row, { readOnly, focusProjectId }) {
     item.append(line);
   }
   if (row.pendingText) item.append(el(doc, 'div', 'project-checks', row.pendingText));
-  // Open cards and warnings go here once the relay gives them.
+  // Warnings, and open cards once the relay gives them.
   const slot = el(doc, 'div', 'project-row-extra');
   slot.dataset.slot = 'cards';
-  slot.hidden = true;
+  if (row.warningsText) slot.append(el(doc, 'span', 'project-warn-badge', `⚠ ${row.warningsText}`));
+  slot.hidden = !slot.childNodes.length;
   item.append(slot);
   return item;
 }
@@ -174,13 +222,7 @@ export function renderProjects(doc, { relays = [], loading = false, failed = '',
     const head = el(doc, 'div', 'projects-section-head');
     head.append(el(doc, 'h3', 'projects-section-name', section.name));
     if (section.totalsText) head.append(el(doc, 'span', 'projects-section-totals', section.totalsText));
-    if (section.url) {
-      const link = el(doc, 'a', 'projects-open-there', 'Open there');
-      link.href = section.url;
-      link.target = '_blank';
-      link.rel = 'noopener noreferrer';
-      head.append(link);
-    }
+    if (section.url) head.append(openThereLink(doc, section.url, `Open ${section.name}`));
     node.append(head);
     if (section.problem) node.append(el(doc, 'p', 'projects-problem', section.problem));
     if (section.emptyText) node.append(el(doc, 'p', 'projects-empty', section.emptyText));
@@ -285,6 +327,7 @@ export const PROJECTS_CSS = `
   .projects-section-name { margin: 0; font-size: var(--fs-meta-md); overflow-wrap: anywhere; }
   .projects-section-totals { color: var(--muted); font-size: var(--fs-meta-sm); }
   .projects-open-there { margin-left: auto; font-size: var(--fs-meta-sm); color: var(--accent); }
+  .project-row .projects-open-there { display: inline-flex; align-items: center; min-height: 44px; padding: 0 calc(4px * var(--ui-scale)); }
   .projects-problem, .projects-empty, .projects-message { margin: 0; color: var(--muted); font-size: var(--fs-meta-sm); overflow-wrap: anywhere; }
   .projects-list { list-style: none; margin: 0; padding: 0; display: grid; gap: calc(6px * var(--ui-scale)); }
   .project-row {
@@ -293,9 +336,17 @@ export const PROJECTS_CSS = `
     min-width: 0; overflow-wrap: anywhere;
   }
   .project-row.is-focused { border-color: var(--accent); }
+  .project-row:not(.is-read-only) { cursor: pointer; min-height: 44px; }
+  .project-row:not(.is-read-only):hover, .project-row:not(.is-read-only):active { border-color: var(--accent); }
   .project-row-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: calc(8px * var(--ui-scale)); }
   .project-name { font-weight: 600; min-width: 0; }
   .project-state, .project-milestone, .project-checks { color: var(--muted); font-size: var(--fs-meta-sm); }
+  .project-row-extra { display: flex; flex-wrap: wrap; gap: calc(6px * var(--ui-scale)); }
+  .project-warn-badge, .project-slice-warn {
+    padding: 0 calc(6px * var(--ui-scale)); border: 1px solid var(--warn); border-radius: 999px;
+    background: color-mix(in srgb, var(--warn) 14%, var(--bg2)); color: var(--warn);
+    font-size: var(--fs-meta-xs); white-space: nowrap;
+  }
   .project-progress { display: flex; align-items: center; gap: calc(8px * var(--ui-scale)); font-size: var(--fs-meta-sm); }
   .project-bar, .conv-project-bar {
     position: relative; flex: 1 1 auto; min-width: calc(40px * var(--ui-scale)); max-width: calc(240px * var(--ui-scale));

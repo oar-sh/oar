@@ -250,6 +250,8 @@ test('buildGitArgs: only the allowlist, with the hardening flags and -C in front
     ['cat-file', '-t', '--end-of-options', HEX_A],
     ['cat-file', '-t', '--end-of-options', 'b'.repeat(64)],
     ['merge-base', '--is-ancestor', '--end-of-options', HEX_A, 'refs/remotes/origin/main'],
+    ['show-ref', '--verify', '--quiet', 'refs/remotes/origin/main'],
+    ['symbolic-ref', '-q', 'refs/remotes/origin/HEAD'],
   ];
   for (const args of allowed) assert.deepEqual(buildGitArgs(cwd, args), [...prefix, ...args]);
   assert.deepEqual(buildGitArgs(null, ['--version']), ['--version']);
@@ -266,6 +268,8 @@ test('buildGitArgs: only the allowlist, with the hardening flags and -C in front
     ['merge-base', '--is-ancestor', '--end-of-options', HEX_A, 'refs/remotes/origin/a..b'],
     ['merge-base', '--is-ancestor', '--end-of-options', HEX_A, 'refs/remotes/-x/main'],
     ['merge-base', '--is-ancestor', '--end-of-options', HEX_A, 'refs/remotes/origin/main', 'more'],
+    ['symbolic-ref', '-q', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main'], ['symbolic-ref', 'refs/remotes/origin/HEAD'],
+    ['symbolic-ref', '-q', 'refs/heads/main'], ['symbolic-ref', '-q', '--short', 'refs/remotes/origin/HEAD'],
     ['-c', 'core.sshCommand=x', 'rev-parse', '--show-toplevel'], ['--exec-path'], [], ['rev-parse', 42],
   ];
   for (const args of refused) {
@@ -412,6 +416,41 @@ test('remote_mismatch and ref_missing', async () => {
   assert.deepEqual([mismatch.result, mismatch.reason], ['pending', 'remote_mismatch']);
   const refMissing = await realChecker.checkCommit({ cwd: project.work, repo: { url: project.bare, branch: 'release' }, commit: project.pushed });
   assert.deepEqual([refMissing.result, refMissing.reason, refMissing.ref], ['pending', 'ref_missing', 'refs/remotes/origin/release']);
+});
+
+test('refProof: not_on_target only for a commit provably off the fetched remote-tracking ref; nothing else drifts', async () => {
+  const project = makeProject('ref-proof');
+  const check = (extra = {}) => realChecker.checkCommit({ cwd: project.work, repo: project.repo, commit: project.pushed, refProof: true, ...extra });
+  assert.equal((await check()).result, 'ok');
+  const proven = await check({ commit: project.local });
+  assert.deepEqual([proven.result, proven.ref], ['not_on_target', 'refs/remotes/origin/main']);
+  // An object this checkout no longer has proves nothing (a re-clone, a prune).
+  const gone = await check({ commit: ABSENT_COMMIT });
+  assert.deepEqual([gone.result, gone.reason], ['pending', 'commit_gone']);
+  // A detached HEAD at another commit: the tracking ref still answers.
+  git(project.work, 'checkout', '-q', '--detach', project.first);
+  assert.equal((await check()).result, 'ok');
+  assert.equal((await check({ commit: project.local })).result, 'not_on_target');
+  // The same without the tracking ref: nothing is proven.
+  git(project.work, 'update-ref', '-d', 'refs/remotes/origin/main');
+  for (const commitId of [project.pushed, project.local]) {
+    const result = await check({ commit: commitId });
+    assert.deepEqual([result.result, result.reason], ['pending', 'ref_missing'], commitId);
+  }
+  // A symbolic remote-tracking ref (a remote's HEAD, or one pointing at
+  // another branch) proves nothing either.
+  git(project.work, 'update-ref', 'refs/remotes/origin/main', project.pushed);
+  git(project.work, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main');
+  git(project.work, 'symbolic-ref', 'refs/remotes/origin/trunk', 'refs/remotes/origin/main');
+  for (const branch of ['HEAD', 'trunk']) {
+    const result = await check({ commit: project.local, repo: { ...project.repo, branch } });
+    assert.deepEqual([result.result, result.reason, result.ref], ['pending', 'ref_symbolic', `refs/remotes/origin/${branch}`], branch);
+  }
+  assert.equal((await check({ commit: project.local })).result, 'not_on_target', 'the branch itself still proves');
+  // A deleted checkout.
+  fs.rmSync(project.work, { recursive: true, force: true });
+  const deleted = await check({ commit: project.local });
+  assert.deepEqual([deleted.result, deleted.reason], ['pending', 'no_checkout']);
 });
 
 test('a remote list past 64 KiB is pending remote_mismatch, never an answer from part of it', async () => {

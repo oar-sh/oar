@@ -639,7 +639,7 @@ are answered on that relay.
 
 ### The Inbox
 
-**Inbox** in the sidebar, with the number of questions waiting, lists every pending question in
+**📥 Inbox** in the sidebar, with the number of questions waiting, lists every pending question in
 one place: the asks, and the cards sessions wait on (questions and approval cards), on this relay
 and on every paired relay that answers. They are grouped by relay, newest first, each with its
 session (a link that opens it), its age and its relay. **Mine** narrows the list to the sessions
@@ -691,8 +691,9 @@ plain text, never as formatting or links. On a phone it is one column with full-
 ## Projects
 
 Agents on this relay can read and update its projects with `relay_tool`: `list_projects`,
-`read_project` (milestones, slices, links, recent history and the verifications waiting on you),
-`next_slice` (the first ready slice whose dependencies are verified), `update_project` and
+`read_project` (milestones, slices, links, recent history, the verifications waiting on you, warnings,
+and the usage of the project's turns in all, per milestone, per slice and for this week and the
+last), `next_slice` (the first ready slice whose dependencies are verified), `update_project` and
 `update_slice`. On this relay these actions need no mention and no setting, and they show no
 approval card, not even in ask or plan mode. Each write counts toward the agent's write limit and
 shows in the relay's activity like other agent writes.
@@ -721,7 +722,13 @@ tracker for paired relays answers `REMOTE_RELAY_UNSUPPORTED`; ask the user to up
 the relay that keeps a project may ask, for that project's page, which sessions here carry it: each
 one's title (cleaned, at most 80 characters), whether it is working or idle and when it was last
 active, and the kinds of the cards it waits on (asks, questions, plans) with their slice and age;
-never a card's text. With calls from paired relays off, it is told nothing.
+never a card's text. With them go the tokens and cost of the turns those sessions ran under the
+project, as counts per slice, week and provider (no session, no turn, no text). The project's relay
+keeps the last answer, so while this relay sleeps its page shows the last known usage and its
+time; a relay on an older OAR is shown as needing a newer one. Turns are counted where they ran,
+from this version on: earlier turns are not counted, and one turn can count under several slices
+when a later run of it first reported after its session moved. With calls from paired relays off,
+it is told nothing.
 
 **Updates for a paired relay that does not answer.** A slice update that needs none of your leave
 (no notes, no drop, not back to planned) waits on this relay and is delivered there, in order, once
@@ -765,11 +772,29 @@ pointer. The history records relay and session ids only.
 
 You start a move from the project's page (**Settings → Home relay**); the relay offers only paired
 relays that take its key and keep projects for paired relays. The relay that receives the project
-asks no card of its own: that it holds this relay's current pairing key and takes calls from paired
-relays is its consent. To stop a relay from receiving projects, turn off its calls from paired
-relays or remove the pairing there. **Resolve now** on a moving project asks the other relay what
-became of the move: when it took the project, the move ends as moved; when it did not, it is
-cancelled and the project takes writes here again; when it cannot be asked, the project stays moving.
+asks its owner first: a **Move · waits on you** card in its Inbox names the project and the relay it
+comes from, with **Accept** and **Refuse**. Nothing lands before **Accept**; until then the project
+stays moving on its old relay, whose page says it waits for the other relay's owner. **Accept**
+first asks the old relay whether the move is still open, and goes through only when it is; when the
+old relay cannot be asked, or does not take requests from paired relays right now, **Accept** says
+which and the card stays. **Refuse** takes an optional
+reason (plain text, at most 500 characters): the move ends on both relays, and the old relay shows
+the reason in the project's history. The same move sent twice makes one card; a newer move of the
+same project from the same relay replaces the older card. A relay holds at most 10 such cards per
+paired relay; past that it refuses a new move, and the old relay says why. A relay that runs an older OAR takes the project at once, without a card, as before;
+the list of relays to move to says so.
+
+**Resolve now** on a moving project asks the other relay what became of the move: when it took the
+project, the move ends as moved; when its owner refused it, or it never got the move, it is cancelled
+and the project takes writes here again; while the owner has not answered, or the relay cannot be
+asked, the project stays moving. **Cancel move** asks the other relay to withdraw its card: the move
+is cancelled, unless that relay took the project already. When the other relay cannot be asked at
+all (it is no longer paired with this one, it refuses this relay's key, or it runs an OAR without
+moves), **Cancel move** asks you and then cancels the move here alone; the history says so. It is
+never done while the other relay only does not answer, nor for five minutes after its owner pressed
+**Accept**; once its owner pressed **Accept**, the question warns that the project may already be
+there. If that relay took the project before, the project is then on both relays; an **Accept**
+pressed there after the cancel finds the move cancelled, and its card is withdrawn.
 
 **What an agent may do by itself.** Move a slice through planned, ready, in progress and
 implemented, verify a slice another session implemented, and add a link to a slice. A session that
@@ -783,6 +808,59 @@ the same checkout every hour, for a week counted from when the relay that keeps 
 the verify, and gives its first definitive result to that relay, where the first one counts. A
 failed result keeps the slice verified but takes it out of the progress count; after that week
 without a result the check stays pending.
+
+**A verified commit that leaves the branch.** A check that answered ok, at the verify or later, is
+run again about daily for 30 days by the relay of the verifying session, in the same checkout as it
+was last fetched (it never fetches). When the commit is provably not on the project's branch there,
+the relay that keeps the project keeps that beside the check as the slice's drift: the slice stays
+verified and keeps counting in the progress, and it gets a `commit_drift` warning. Only a proof
+counts: a checkout that was deleted, a branch that was never fetched there or is only a symbolic
+ref there, or a commit no longer in the checkout tells nothing, so a deleted checkout means drift is no longer found. The watch ends
+after a drift was taken, when the slice is verified again, and after 30 days; a slice reopened
+meanwhile, or a project whose repo changed, takes no drift. A done project takes it too.
+
+**Warnings.** `list_projects` gives each project's number of warnings and `read_project` lists them,
+each with its kind, slice, since when and a line of text; a slice that has any lists its own. The
+relay works them out when the project is read and stores nothing. The kinds:
+
+- `stale_in_progress`: in progress with no activity for the project's stale days. Activity is a
+  change to the slice, the claiming session's own notes and links, and the replies of the sessions
+  that carry the slice (here, and on paired relays as they last answered); a turn running now counts.
+  A session the claiming one was compacted into counts as it on the project's relay; for a session
+  of a paired relay only the claiming session itself does.
+  An agent that works on a slice keeps it from going stale by carrying the slice: its session is set
+  to that project and slice (`create_session` or `update_session`).
+- `stale_implemented`: implemented and not verified for as many days.
+- `commit_check`: a verified slice's check that failed or is still pending, with a repo only.
+- `commit_drift`: a verified commit that is no longer on the target branch (above); it stays verified.
+- `unverified_dependency`: in progress while a slice it depends on is neither verified nor dropped
+  (one that no longer exists is fine).
+- `working_while_paused`: a session on the project's relay runs a turn while the project is paused.
+  Only that relay's own sessions are seen, not those on paired relays.
+
+A paused project has only `working_while_paused`; a done project only the two commit kinds; a draft,
+archived or moving project none. A slice of a parked milestone (below) is never stale; its commit
+and dependency kinds stay. A `project_changed` subscription is told of a new warning once, by
+the relay (the actor `relay`), with its kind and slice; past 5 at once, one more line gives the count
+of the rest. A warning that goes and comes back within an hour is not told again. The relay keeps
+what it told for at most 200 projects and 200 warnings each; past that, a project with nothing told
+goes first, then the one looked at longest ago, and a project it no longer keeps has its warnings
+taken in without being told when it is next looked at. So on a relay with more than 200 projects in all,
+some new warnings may not be told; they still show.
+
+**Parked milestones.** A milestone can be set aside for later: `update_project` with
+`milestones: {park: ["m3"]}` parks it, `{unpark: ["m3"]}` opens it again (by key or id; it needs
+the right to close, park and unpark milestones, below). A parked milestone counts nowhere: its slices are left out of
+the project's progress (its own progress still counts them), it is never the current milestone, and
+`next_slice` passes its ready slices by without listing them as blocked. A slice elsewhere that
+depends on one of them still waits for it. Slices can still be added to it, moved into it and
+worked on. `close_milestone` refuses a parked milestone (409 `PROJECT_MILESTONE_PARKED`): unpark it
+first. A closed milestone is not parked (`PROJECT_MILESTONE_CLOSED`); parking a parked one, or
+unparking an open one, changes nothing. The history says who parked and unparked it, and the
+project's page shows **parked** in the milestone's head. An import may park milestones of its draft.
+A relay on an older OAR does not know `park` or `unpark`: it leaves them out and names them under
+`ignored` (a call with nothing else to do is refused), and it refuses a project with a parked
+milestone that moves to it.
 
 **Slices you verify yourself.** On a slice marked **owner verifies**, an agent's `verified` (with
 its check note) verifies nothing: it answers `"status": "awaiting_owner"` and puts a card into your
@@ -803,7 +881,7 @@ opens the relay that keeps the project; it is answered there.
 - **Create projects**: `update_project` with `create`.
 - **Plan milestones and slices**: change a project's name or goal, add or reorder milestones and
   slices, drop a slice, take a dropped one back, or change a slice's notes.
-- **Close milestones**.
+- **Close, park and unpark milestones**: close a milestone, and park and unpark one.
 
 Each works like **Create session groups**: **Ask** (the default) shows a card on the agent's turn
 (**Allow once**, **Allow for this session**, **Always allow**, **No**), and **Always allow** lets
@@ -813,7 +891,9 @@ after another before anything is written; the first **No** ends it and nothing i
 what the agent claims about itself.
 
 **What stays yours.** Agents cannot change these levels or grants, pause, archive, move or delete a
-project, change its repo, confirm a draft, or reopen a verified slice. They do not see drafts or
+project, change its repo, confirm a draft, or reopen a verified slice (the owner's reopen sets it back
+to in progress or implemented, its verified commit and check gone; `read_project` shows it so, and its
+history keeps both with the owner's reason). They do not see drafts or
 archived projects in the list. Only an agent session changes projects through `relay_tool`, always as
 itself; the `oar` CLI's token may read them. A link of kind `url` is an http or https address.
 
@@ -834,7 +914,8 @@ calling relay, and only from a current pairing key; it is never taken from a bro
 or CLI token, and never kept for a later call. A paired relay's **Allow** therefore means that you
 allowed it on that relay's card. A pause is a hold you set for your agents, not a security
 boundary: a paired relay you gave **full** access can start sessions there anyway. When the project's
-relay cannot be read, the session starts with the project marked unverified and no card. A relay
+relay cannot be reached, the session starts with its project unchecked and is not held, with no
+card; the agent is told (`projectWarning`: pause state unknown). A relay
 that runs an older OAR starts the session without asking; an older relay that asks a newer one for
 a session on a paused project is refused with `PROJECT_PAUSED` and shows no card.
 
@@ -853,6 +934,52 @@ later prompt or a compacted session gets no note, nor does a Claude Cloud sessio
 a paired relay, or one this relay cannot read now, it names the project and the slice by their ids
 only and says in place of the state that it was not read.
 
+**Standing rules.** A project's owner can set standing rules for every session on it, up to 4,000
+characters, in the project's settings. Agents cannot change them: an `update_project` that names
+`rules` leaves them as they are and lists `rules` under `ignored`. A session that works on the
+project gets the rules once, in the first prompt delivered after it was set to the project: its
+first prompt, or the next one after `update_session` named another project. They come after the
+note above, on every provider, Claude Cloud included (which gets the rules without the note), and
+like the note they are not stored. A
+session continued after a compaction gets them again once; an import session gets none. The text
+is the owner's, quoted as written: control and bidi characters and every other character that never
+shows (zero-width characters, tags, variation selectors, fillers) are dropped, every line starts with
+`> `, and anything that could close the quote (`<system_reminder`, `</owner_rules>`, in any case or
+spacing, also with a lookalike or fullwidth `<`) is escaped. The relay never reads the rules as
+instructions, and they go only to the owner's own paired relays. A session that is running already
+when the owner changes them does not get them again; `read_project` always shows the current text.
+
+The rules go to the provider's own session. A new session of the provider (a fresh one after a
+failed resume, a new Claude Cloud session) gets them once with its next prompt; a fresh Claude or
+Grok session after a failed resume gets them one prompt late, as that prompt was built before the
+new session was known. Further turns, a resume of the same provider session, a relay restart and a
+Claude chat's billing change bring nothing again, nor does a provider session that got them already
+(the relay keeps the last eight). Otherwise the rules come again only with the session OAR
+continues after a compaction, on every provider; a compaction the CLI makes inside its own session (local
+Claude, the Claude API, DeepSeek and Claude Cloud do) may drop them. Such a session reads them again
+with `read_project`; a Claude Cloud session cannot read them again, as its sandbox has no
+`relay_tool`. Claude Cloud's lead-in says so instead of pointing at `read_project`.
+
+For a project on a paired relay, this relay keeps a copy of that relay's rules in memory. Every
+`read_project` of the project there refreshes it, and so does setting a session to the project. A
+copy older than 60 seconds is delivered as it is and read again in the background. Without a copy,
+after a restart for example, the prompt gets one line saying the rules could not be read from that
+relay now, and the copy is read in the background; the next prompt carries the rules. When that
+relay refuses the read (it takes no calls from paired relays, the permission is missing, or the
+pairing is gone), a new session gets the same line once, and the copy is not read again until a
+`read_project` there answers. So a prompt on a paired relay's project carries a copy read when the
+home last answered; it is read again in the background when older than a minute. `read_project`
+always shows the current text.
+
+**Proposing a rule.** An agent can propose a rule with `propose_rule` (`project`, `text`: at most
+1,000 characters), also for a paired relay's project, where it needs the **prompt** permission. It
+counts as a write. The owner gets a **Rule · waits on you** card in the Inbox of the relay that keeps
+the project, with **Add**, **Edit and add** and **Dismiss**; nothing changes before that, and the
+answer is kept in the project's history. Only the owner, signed in on that relay, answers: no agent,
+CLI or paired relay can. At most 10 proposals wait per project and 3 per session; past that the
+call answers 409 `PROJECT_PROPOSALS_FULL` with the reason (`project` or `session`). The proposed
+text is shown as plain text, without control or bidi characters.
+
 **Cards filed under the slice.** An ask, a question or a plan card that a session makes while it
 works on a project is filed under the project and slice of that moment, on the relay that keeps the
 session. A session moved to another slice later leaves its earlier cards where they were. A session
@@ -860,3 +987,24 @@ whose project was set while that project's relay did not answer files its cards 
 A session on a paired relay files its cards on that relay. Verify cards of an **owner verifies**
 slice belong to their slice as they are. When a project moves to another relay, the cards filed
 under it on the two relays of the move go along: both find them under the project at its new relay.
+
+**A project import.** You start an import from the Projects view (see the web UI guide): it makes
+a draft and one session, its importer, whose first message is the import prompt. The importer
+writes to its own draft only, with no card and at the read rate; anything else it would write,
+another project or a new one, answers 403 `PROJECT_IMPORT_ONLY`, and the owner's fields stay yours.
+It adds milestones and slices with `update_project` and sets states with `update_slice`: planned,
+ready and in_progress come in as claimed, with no claimer; implemented needs a note naming where the
+claim comes from, and on a project with a repo the commit or branch; verified needs the commit and a
+check note, and stays verified only when this relay's commit check of that commit answers ok in the
+importer's checkout, otherwise it is stored as implemented, "claimed verified; not confirmed";
+dropped needs a note. History names the importer. An import makes at most 3000 changes, then
+answers 409 `PROJECT_IMPORT_FULL` and the draft stays as it is. It ends with `update_project`
+`propose: true`, after which its Inbox card no longer says the session is still working; `propose` from any other session answers
+`PROJECT_IMPORT_ONLY`. Its other `relay_tool` calls are held to `list_relays` and this relay's
+`list_projects`, `read_project` and `next_slice`; anything else answers 403 `PROJECT_IMPORT_ONLY`.
+The session reads only: it runs in agent mode whatever mode is named, and no agent can switch it;
+its tools read inside its folder only, with no file writes, and git only through the read commands
+the prompt lists, one at a time (on Copilot, no shell at all). Once you
+confirm or discard the draft, the session is a plain agent session again: its next write needs your
+leave like any other, and a discarded draft answers as a deleted project. A compacted import
+session stays the importer; a session made with `create_session` never is one.

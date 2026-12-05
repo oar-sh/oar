@@ -31,7 +31,8 @@ const CEILINGS = new Map([
   // -54: the PWA shell version moved to pwa-shell-version.mjs (-57); the
   // Copilot switch's checks at the worker launch and the worker replacement (+3).
   // -2: the registry reads conversation rows itself (liveness, titles).
-  ['server/server-runtime.mjs', 9289],
+  // +1: the socket delivery hands the project hint and standing rules on.
+  ['server/server-runtime.mjs', 9290],
   ['server/public/app/bootstrap.js', 6490],
   // -10: the rail's resize observer moved to transcript-rail.mjs.
   ['server/public/app/conversation-view.js', 5262],
@@ -61,7 +62,9 @@ const CEILINGS = new Map([
   ['server/claude-worker/claude-session-process.mjs', 4591],
   // -8: the 🔥 toggle's DOM sync went to active-window-slider.mjs with the
   // window slider; what is left here is its wiring.
-  ['server/public/app/journal-view.js', 3777],
+  // -28: the Claude API refusal note moved to project-import-ui.js, with New
+  // Chat's import mode; what is here are the modal's hooks.
+  ['server/public/app/journal-view.js', 3749],
   ['server/public/app/attachments-view.js', 3267],
 ]);
 

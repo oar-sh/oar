@@ -34,6 +34,8 @@ import { notPerson } from '../services/relay-principal.mjs';
 import { createSessionProjectRefs, projectRefAnswer, projectRefRefusal, requestedProjectRef, settledProjectRef } from '../services/session-project-ref.mjs';
 import { ProjectError } from '../services/project-service.mjs';
 import { pausedBootstrapRefusal } from '../services/project-pause-hold.mjs';
+import { createImportStart, importStartRefusal, readImportRequest, relayToolOffered } from '../services/project-import-start.mjs';
+import { queueIntoConversation } from '../repositories/queue-insert.mjs';
 import { GROUP_NAME_MAX } from '../repositories/conversation-group-repository.mjs';
 import { agentGroupCreateDecision, agentGroupRefusal, newGroupName, useGroupTicket } from '../services/remote-relay-group-gate.mjs';
 import { AUTH_ERROR_CODES, AUTH_RELAY_TOOL_REQUIRED_MESSAGE } from '../../shared/relay-route-policy.mjs';
@@ -156,8 +158,15 @@ export function registerConversationBootstrapRoutes(app, deps, shared) {
       return res.status(500).json({ ok: false, error: 'Failed to allocate conversation id' });
     }
 
+    // A project import (person only): its draft, its session and its prompt.
+    const projectImport = readImportRequest(req.body);
+    if (projectImport?.refusal) return res.status(projectImport.refusal.status).json(projectImport.refusal.body);
+    const importPerson = !!projectImport && !notPerson(req, remoteRequest);
+    const importStart = importPerson && projectRefs?.available?.() && remoteRelayInbound?.instanceId?.()
+      ? createImportStart({ db, io, selfRelayId: remoteRelayInbound.instanceId(), projectRefs })
+      : null;
     const requestedTitle = String(req.body?.title || '').trim();
-    const title = (requestedTitle || 'New Conversation').slice(0, 80);
+    const title = (importStart ? importStart.title(String(projectImport.request.key || '').trim()) : requestedTitle || 'New Conversation').slice(0, 80);
     const openAISettings = getOpenAIProviderSettings();
     const requestedProviderType = normalizeRequestedProviderType(req.body?.providerType || req.body?.provider);
     // Claude Cloud is asked for by name only: its model ids are the Claude
@@ -691,7 +700,20 @@ export function registerConversationBootstrapRoutes(app, deps, shared) {
     // because a new chat is worth starting either way.
     // Plan-only: a session that starts locked in plan mode. With no
     // mode named it starts in plan; a mode that is not plan is refused.
-    const bootstrapPlanOnly = Object.prototype.hasOwnProperty.call(req.body || {}, 'planOnly') ? req.body.planOnly : undefined;
+    if (projectImport) {
+      const refused = importStartRefusal({
+        person: importPerson,
+        available: !!importStart,
+        providerType: bootstrapProviderType,
+        imageModel: requestedProviderType === 'openai-image',
+        folder: bootstrapWorkspaceRootPath,
+        offered: relayToolOffered(db, remoteRelayInbound),
+      });
+      if (refused) return res.status(refused.status).json(refused.body);
+    }
+    // An import starts in agent mode, not plan only, whatever the composer's
+    // mode: it writes its draft through relay_tool, its guard holds it to reading.
+    const bootstrapPlanOnly = importStart ? undefined : Object.prototype.hasOwnProperty.call(req.body || {}, 'planOnly') ? req.body.planOnly : undefined;
     if (bootstrapPlanOnly !== undefined && typeof bootstrapPlanOnly !== 'boolean') {
       return res.status(400).json({ ok: false, error: 'planOnly must be true or false', code: 'PLAN_ONLY_INVALID' });
     }
@@ -700,11 +722,12 @@ export function registerConversationBootstrapRoutes(app, deps, shared) {
       if (!stmts.conversationsHavePlanOnly) {
         return res.status(503).json({ ok: false, error: 'planOnly is unavailable until the relay restarts (its storage is missing). No conversation was created.', code: 'PLAN_ONLY_UNAVAILABLE' });
       }
-      if (String(namedBootstrapMode ?? '').trim() && String(namedBootstrapMode).trim().toLowerCase() !== 'plan') {
+      const namedMode = String(namedBootstrapMode ?? '').trim();
+      if (namedMode && namedMode.toLowerCase() !== 'plan') {
         return res.status(400).json({ ok: false, error: `planOnly keeps a session in plan mode; it cannot start in ${String(namedBootstrapMode).trim()} mode. No conversation was created.`, code: 'PLAN_ONLY_MODE' });
       }
     }
-    const bootstrapRelayMode = bootstrapPlanOnly === true
+    const bootstrapRelayMode = importStart ? 'agent' : bootstrapPlanOnly === true
       ? 'plan'
       : normalizeRelayModePreference(namedBootstrapMode, {
         supportedRelayModes: SUPPORTED_RELAY_MODES,
@@ -812,9 +835,17 @@ export function registerConversationBootstrapRoutes(app, deps, shared) {
           ...(bootstrapPlanOnly === true ? { planOnly: true } : {}),
           updatedAt: now,
         });
-        return { boundRuntimeSession, preferences };
+        // The import's draft and marker, and its prompt (worded for the
+        // provider) as the first message with the session's model, effort and mode.
+        const imported = importStart?.write(conversationId, projectImport.request, ({ prompt }) => {
+          const queueArgs = [randomUUID(), conversationId, boundRuntimeSession?.id || null, 0, selectedModel, selectedModel, bootstrapReasoning.effort || null, null, bootstrapRelayMode, prompt, null, now, null, null, null, null];
+          if (stmts.queueHasImageOperationId) queueArgs.push(null);
+          stmts.insertMsg.run(queueArgs[0], conversationId, 'user', prompt, selectedModel, bootstrapRelayMode, null, now, selectedModel, null, isAutoModelId(selectedModel) ? 'auto' : 'manual');
+          queueIntoConversation(db, stmts, queueArgs);
+        }, { providerType: bootstrapProviderType }) || null;
+        return { boundRuntimeSession, preferences, imported };
       });
-      const { boundRuntimeSession, preferences } = commitBootstrapState();
+      const { boundRuntimeSession, preferences, imported } = importStart ? importStart.service.transact(commitBootstrapState) : commitBootstrapState();
       if (attachedGroupId) emitGroupChanged(attachedGroupId, attachedGroupIds);
       const runtimeSession = boundRuntimeSession;
       const preferredRelayMode = preferences?.preferredRelayMode || bootstrapRelayMode;
@@ -935,6 +966,7 @@ export function registerConversationBootstrapRoutes(app, deps, shared) {
         planOnly: preferences?.planOnly === true,
         // Always present (null for none), like group.
         projectRef: projectRefAnswer(requestedProject.ref),
+        ...(imported ? { projectImport: imported } : {}),
         configuredWorkspaceRootPath: workspaceRootState?.configuredWorkspaceRootPath || null,
         configuredWorkspaceRootName: workspaceRootState?.configuredWorkspaceRootName || null,
         currentWorkspaceRootPath: workspaceRootState?.currentWorkspaceRootPath || null,

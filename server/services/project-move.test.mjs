@@ -1,19 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import Database from 'better-sqlite3';
 
-import { AGENT_TOKEN_KINDS } from '../../shared/relay-credentials.mjs';
-import {
-  REMOTE_RELAY_ERROR_CODES as CODES,
-  REMOTE_RELAY_PROJECT_PEER_PATHS,
-  REMOTE_RELAY_PROJECT_RECHECK_PATHS as RECHECK_PATHS,
-} from '../../shared/remote-relay-contract.mjs';
-import { applySchema } from '../db-schema.mjs';
+import { REMOTE_RELAY_ERROR_CODES as CODES } from '../../shared/remote-relay-contract.mjs';
 import { PROJECT_ERRORS as E } from './project-service.mjs';
 import {
   PROJECT_MOVE_ERRORS as MOVE,
   PROJECT_MOVE_LIMITS,
-  PROJECT_MOVE_PATHS,
   checkExport,
   createProjectMove,
   exportOf,
@@ -23,223 +15,19 @@ import {
   newMoveId,
 } from './project-move.mjs';
 import { PROJECT_OUTBOX_LIMITS, createProjectOutbox } from './project-outbox.mjs';
-import { createProjectParts, createProjectTool } from './project-tool.mjs';
-import { tagPrincipal } from './relay-principal.mjs';
-import { peerPrincipal } from './relay-principal-test-harness.mjs';
-import { RemoteRelayError, remoteRelayHttpError } from './remote-relay-client.mjs';
-import { createRemoteRelayDispatcher } from './remote-relay-dispatcher.mjs';
-import { createSessionProjectRefs } from './session-project-ref.mjs';
+import { createProjectParts } from './project-tool.mjs';
+import { remoteRelayHttpError } from './remote-relay-client.mjs';
 import { PROJECT_REF_COLUMN } from '../migrations/0045-session-project-ref.mjs';
 import { createMessageRepository } from '../repositories/message-repository.mjs';
 import { createSessionRepository } from '../repositories/session-repository.mjs';
 import { formatRelayEventLine } from '../../shared/relay-events.mjs';
 import { createRelayAskService } from './relay-ask-service.mjs';
 import { createRelayEventService } from './relay-event-service.mjs';
-
-// ─── Fixtures: three relays in one process ──────────────────────────────────
-//
-// tin keeps "quince" (m1: s1 implemented, s2 ready, a link, a group and a
-// pending verification); elm is where it moves; oak is a third relay whose
-// session c-b verifies on tin. A call between relays goes through the real
-// dispatcher on both sides; `w.before` and `w.after` hooks inject faults
-// before the other relay sees a request, or after it answered.
-
-const NAMES = ['tin', 'oak', 'elm'];
-const IDS = Object.fromEntries(NAMES.map((name) => [name, `relay-${name}-id`]));
-const AT = '2026-12-01T08:00:00.000Z';
-const COMMIT = 'a'.repeat(40);
-const REPO = { url: 'https://example.test/quince.git', branch: 'main' };
-const owner = { kind: 'person' };
-const quiet = { log() {}, warn() {} };
-const MINUTE = 60 * 1000;
-const HOUR = 60 * MINUTE;
-const PATHS = { ...REMOTE_RELAY_PROJECT_PEER_PATHS, ...RECHECK_PATHS, ...PROJECT_MOVE_PATHS };
-const IMPORT = PROJECT_MOVE_PATHS.import_project;
-const STATUS = PROJECT_MOVE_PATHS.move_status;
-
-function addConversation(db, id, workspace = '/home/dev/work') {
-  db.prepare('INSERT INTO conversations (id, title, created_at, updated_at, configured_workspace_root_path) VALUES (?, ?, ?, ?, ?)').run(id, id, AT, AT, workspace);
-}
-
-function sessionToken(conversationId) {
-  return tagPrincipal({}, { kind: 'agent', agentKind: AGENT_TOKEN_KINDS.session, conversationId });
-}
-
-// Answers that did not come from an OAR handler: a proxy's page, a bare
-// status, an older OAR's page for a path it lacks, a timeout.
-function pageError(status, page = '') {
-  const code = status === 404 ? CODES.notFound : `${CODES.httpPrefix}${status}`;
-  return new RemoteRelayError(code, `answered HTTP ${status}`, { status, remoteText: page || null });
-}
-const expressMissing = (path) => pageError(404, `<!DOCTYPE html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<title>Error</title>\n</head>\n<body>\n<pre>Cannot POST ${path}</pre>\n</body>\n</html>`);
-const timedOut = () => new RemoteRelayError(CODES.offline, 'the relay did not answer in time', { detail: 'TimeoutError' });
-const refusedConnection = () => new RemoteRelayError(CODES.offline, 'not reachable (ECONNREFUSED)', { detail: 'ECONNREFUSED' });
-
-function makeRelay(w, name) {
-  const db = new Database(':memory:');
-  applySchema(db);
-  const relay = { name, db, logs: [], audits: [], inbound: true };
-  const logger = { log: (line) => relay.logs.push(String(line)), warn: (line) => relay.logs.push(String(line)) };
-  relay.parts = createProjectParts({
-    db,
-    selfRelayId: () => IDS[name],
-    checker: { async checkCommit() { const next = w.results.length > 1 ? w.results.shift() : w.results[0]; return { result: next, ...(next === 'pending' ? { reason: 'ref_missing' } : {}), remote: 'origin', ref: 'refs/remotes/origin/main', checkedAt: new Date(w.clock.now).toISOString() }; } },
-    now: () => w.clock.now,
-    logger,
-  });
-  relay.entries = NAMES.filter((other) => other !== name).map((other) => ({
-    id: `r-${other}`, relayId: IDS[other], name: `${other}-test`, url: `https://${other}.example.test`, permission: 'full', epoch: 0,
-  }));
-  relay.entry = (other) => relay.entries.find((entry) => entry.relayId === IDS[other]);
-  relay.identity = { relayId: IDS[name], name: `${name}-test`, version: '0.9.40', remoteRelays: { protocol: 1, inbound: true, projects: 1 } };
-  relay.registry = {
-    list: () => relay.entries,
-    get: (id) => relay.entries.find((entry) => entry.id === id) || null,
-    resolve: (query) => {
-      const wanted = String(query || '').replace(/^@/, '').toLowerCase();
-      const found = relay.entries.find((entry) => entry.name.toLowerCase() === wanted);
-      return found ? { relay: found } : { error: 'unknown', names: relay.entries.map((entry) => entry.name) };
-    },
-    selfIdentity: () => relay.identity,
-    selfName: () => `${name}-test`,
-    instanceId: () => IDS[name],
-    agentRights: null,
-  };
-  let uuid = 0;
-  relay.randomUUID = () => `${name}-id-${++uuid}`;
-  relay.client = { request: (entry, method, route, opts = {}) => w.route(name, entry, method, route, opts) };
-  relay.dispatcher = createRemoteRelayDispatcher({
-    registry: relay.registry,
-    client: relay.client,
-    localClient: { request: async () => { throw new RemoteRelayError(CODES.offline, 'not part of this test'); } },
-    getAgentSessionsSettings: () => ({ enabled: true }),
-    repository: { hasUnlock: () => true, hasContactFrom: () => false, getConversationOrigin: () => null, listActiveLocalSessions: () => [] },
-    db,
-    getCallerContext: async (conversationId) => ({ conversationId, title: 'worker', provider: 'claude', mode: 'agent', hops: 0, origins: [] }),
-    requestApproval: async () => true,
-    now: () => w.clock.now,
-    logger,
-    emitStatusEvent: () => {},
-    randomUUID: relay.randomUUID,
-    projects: relay.parts,
-  });
-  relay.outbox = relay.parts.outbox();
-  relay.outbox.stop();
-  relay.refs = createSessionProjectRefs({ db, selfRelayId: () => IDS[name], now: () => w.clock.now });
-  relay.run = (action, args = {}, { conversationId = 'c-a' } = {}) => relay.dispatcher.dispatch({ conversationId, action, args, req: sessionToken(conversationId) });
-  relay.peerFrom = (from, action, body) => relay.dispatcher.projectPeer({
-    action,
-    req: tagPrincipal({ headers: {}, body: structuredClone(body) }, peerPrincipal(relay.entry(from))),
-    inbound: { inboundEnabled: () => relay.inbound },
-  });
-  // The person's tool (a restart makes a new one); its replays build the
-  // calling session's origin as the dispatcher does.
-  relay.tool = () => {
-    const tool = createProjectTool({
-      parts: relay.parts,
-      registry: relay.registry,
-      client: relay.client,
-      randomUUID: relay.randomUUID,
-      projectRefs: relay.refs,
-      auditWrite: (entry) => relay.audits.push(entry),
-      buildOrigin: async (ctx) => ({ relayId: IDS[name], relayName: name, conversationId: ctx.caller.conversationId, hops: 1 }),
-      logger,
-    });
-    relay.outbox.stop();
-    return tool;
-  };
-  // A mover on its own (the sweep after a restart, other limits), with the
-  // tool's outbox and refs and the test's clock.
-  relay.mover = (extra = {}) => createProjectMove({
-    parts: relay.parts, db, registry: relay.registry, client: relay.client, outbox: relay.outbox, projectRefs: relay.refs,
-    auditWrite: (entry) => relay.audits.push(entry), logger, now: () => w.clock.now, ...extra,
-  });
-  relay.service = () => relay.parts.service();
-  relay.slice = (projectId, key) => db.prepare('SELECT * FROM project_slices WHERE project_id = ? AND key = ?').get(projectId, key);
-  relay.moves = () => db.prepare('SELECT * FROM project_moves ORDER BY created_at, direction').all();
-  relay.count = (table, projectId) => db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE ${table === 'projects' ? 'id' : 'project_id'} = ?`).get(projectId).n;
-  return relay;
-}
-
-function world() {
-  const w = { clock: { now: Date.parse('2026-12-01T10:00:00.000Z') }, log: [], offline: new Set(), before: [], after: [], results: ['ok'] };
-  w.route = async (from, entry, method, route, opts) => {
-    const to = NAMES.find((name) => IDS[name] === entry?.relayId);
-    const record = { from, to, method, path: route, body: opts.body ?? null };
-    w.log.push(record);
-    for (const hook of w.before) await hook(record);
-    if (!to || w.offline.has(to)) throw refusedConnection();
-    const target = w[to];
-    if (method === 'GET' && route === '/api/relay/identity') return target.registry.selfIdentity();
-    const action = Object.keys(PATHS).find((key) => PATHS[key] === route);
-    if (method !== 'POST' || !action) throw expressMissing(route);
-    const reply = await target.dispatcher.projectPeer({
-      action,
-      req: tagPrincipal({ headers: {}, body: structuredClone(opts.body ?? {}) }, peerPrincipal(target.entry(from))),
-      inbound: { inboundEnabled: () => target.inbound },
-    });
-    for (const hook of w.after) await hook(record, reply);
-    if (reply.status !== 200) throw remoteRelayHttpError(entry, reply.status, reply.body);
-    return reply.body;
-  };
-  // A fault on one path, `times` times: before the other relay sees the
-  // request, or after it answered (its answer is lost).
-  w.fault = (path, error, { after = false, times = 1 } = {}) => {
-    let left = times;
-    const hook = (record) => {
-      if (record.path !== path || left <= 0) return;
-      left -= 1;
-      throw typeof error === 'function' ? error(record) : error;
-    };
-    (after ? w.after : w.before).push(hook);
-  };
-  w.clear = () => { w.before.length = 0; w.after.length = 0; };
-  for (const name of NAMES) w[name] = makeRelay(w, name);
-  const tin = w.tin.service();
-  tin.createProject(owner, { key: 'quince', name: 'Quince Orchard', repo: REPO });
-  tin.addMilestone(owner, 'quince', { key: 'm1', title: 'Planting' });
-  tin.addSlice(owner, 'quince', { milestone: 'm1', key: 's1', title: 'Holes' });
-  tin.addSlice(owner, 'quince', { milestone: 'm1', key: 's2', title: 'Saplings', state: 'ready' });
-  tin.addLink(owner, 'quince', { kind: 'url', ref: 'https://example.com/plan', title: 'Plan' });
-  tin.attachGroup(owner, 'quince', { groupId: 'grp_orchard' });
-  w.quince = tin.readProject('quince').project;
-  w.s1 = w.tin.slice(w.quince.id, 's1');
-  tin.setSliceState(owner, w.quince.id, w.s1.id, { state: 'in_progress' });
-  tin.setSliceState(owner, w.quince.id, w.s1.id, { state: 'implemented', commit: COMMIT, branch: 'main' });
-  const s1 = w.tin.slice(w.quince.id, 's1');
-  w.tin.db.prepare(`INSERT INTO project_verifications (id, project_id, slice_id, slice_version, evidence_json, requested_by_json, state, created_at)
-    VALUES ('vrf_pending1', ?, ?, ?, '{"commit":"${COMMIT}"}', '{"kind":"agent","relayId":"${IDS.oak}"}', 'pending', ?)`).run(w.quince.id, s1.id, s1.version, AT);
-  for (const name of NAMES) addConversation(w[name].db, 'c-a');
-  addConversation(w.oak.db, 'c-b');
-  w.sent = (path) => w.log.filter((row) => row.path === path);
-  w.move = (tool = w.tin.tool()) => tool.moveProject(owner, 'quince', { toRelayId: IDS.elm });
-  return w;
-}
-
-const refusal = (code, more = {}) => (error) => {
-  assert.equal(error.code, code, `${error.code}: ${error.message}`);
-  for (const [name, value] of Object.entries(more)) assert.deepEqual(error.details?.[name], value, name);
-  return true;
-};
-
-// The project takes writes on tin again, and nothing of it is on elm.
-let again = 0;
-function assertStayed(w) {
-  assert.equal(w.tin.service().readProject('quince').project.moving, false);
-  w.tin.service().addSlice(owner, 'quince', { milestone: 'm1', key: `again-${++again}`, title: 'Again' });
-  assert.equal(w.elm.count('projects', w.quince.id), 0);
-  assert.equal(w.elm.count('project_slices', w.quince.id), 0);
-}
-
-function assertMoved(w) {
-  assert.throws(() => w.tin.service().readProject('quince'), refusal(E.moved, { homeRelayId: IDS.elm }));
-  for (const table of ['projects', 'project_milestones', 'project_slices', 'project_links', 'project_groups', 'project_history', 'project_verifications']) {
-    assert.equal(w.tin.count(table, w.quince.id), 0, `${table} on tin`);
-  }
-  const there = w.elm.service().readProject('quince');
-  assert.equal(there.project.id, w.quince.id);
-  assert.equal(there.project.moving, false);
-}
+import {
+  AT, COMMIT, HOUR, IDS, IMPORT, MINUTE, NAMES, PATHS, REPO, STATUS,
+  addConversation, assertMoved, assertStayed, expressMissing, makeRelay, owner, pageError, quiet,
+  refusal, refusedConnection, sessionToken, timedOut, world,
+} from './project-move-test-harness.mjs';
 
 // ─── A move that goes through ───────────────────────────────────────────────
 
@@ -632,7 +420,7 @@ test('moveStuck names why a move waits: no answer, unpaired (gone, identity held
   // A restart: a new mover knows nothing of the last ask yet.
   const mover = w.tin.mover();
   const before = mover.moveState(projectId);
-  assert.deepEqual(before, { toRelayId: IDS.elm, since: row().created_at, stuck: null }, 'no note before an hour');
+  assert.deepEqual(before, { toRelayId: IDS.elm, since: row().created_at, stuck: null, awaiting: null }, 'no note before an hour');
   w.clock.now = Date.parse(row().created_at) + PROJECT_MOVE_LIMITS.stuckMs;
   assert.deepEqual(mover.moveState(projectId).stuck, { since: row().created_at, case: null });
   assert.equal(mover.stuckNote(projectId).why, null);
@@ -912,6 +700,43 @@ test('checkExport takes only rows it knows, linked to each other, and drops colu
   empty.project.goal = '';
   empty.milestones[0].goal = '';
   assert.equal(checkExport(empty).project.goal, '');
+});
+
+test('a parked milestone moves parked: elm counts it nowhere either, and unparks it', async () => {
+  const w = world();
+  const tin = w.tin.service();
+  tin.addMilestone(owner, 'quince', { key: 'later', title: 'Later' });
+  tin.addSlice(owner, 'quince', { milestone: 'later', key: 's3', title: 'Hedge', state: 'ready' });
+  tin.parkMilestone(owner, 'quince', 'later');
+  assert.equal(checkExport(structuredClone(exportOf(tin.moves.rowsOf(w.quince.id), IDS.tin))).milestones.find((row) => row.key === 'later').state, 'parked');
+  const answer = await w.move();
+  assert.equal(answer.state, 'moved', JSON.stringify(answer));
+  const elm = w.elm.service();
+  const there = elm.readProject('quince');
+  assert.deepEqual(there.milestones.map((m) => [m.key, m.state]), [['m1', 'open'], ['later', 'parked']]);
+  assert.equal(there.progress.total, 2);
+  assert.equal(elm.unparkMilestone(owner, 'quince', 'later').state, 'open');
+  assert.equal(elm.readProject('quince').progress.total, 3);
+});
+
+test('a parked milestone to a target that does not know the state: invalid_export, nothing written there, the project stays parked at home', async () => {
+  const w = world();
+  const tin = w.tin.service();
+  tin.addMilestone(owner, 'quince', { key: 'later', title: 'Later' });
+  tin.parkMilestone(owner, 'quince', 'later');
+  // An older OAR's milestone states lack "parked": elm sees a state it does not take.
+  const answers = [];
+  w.before.push((record) => {
+    if (record.path !== IMPORT) return;
+    for (const row of record.body.export.milestones) if (row.state === 'parked') row.state = 'parked-unknown';
+  });
+  w.after.push((record, reply) => { if (record.path === IMPORT) answers.push(reply); });
+  await assert.rejects(w.move(), refusal(MOVE.refused));
+  assert.deepEqual(answers.map((reply) => [reply.status, reply.body.code, reply.body.details.reason, reply.body.details.table]), [[409, MOVE.refused, 'invalid_export', 'milestone']]);
+  for (const table of ['projects', 'project_milestones', 'project_slices', 'project_history']) assert.equal(w.elm.count(table, w.quince.id), 0, `${table} on elm`);
+  assert.deepEqual(w.elm.moves().map((row) => [row.state, row.code]), [['refused', MOVE.refused]]);
+  assertStayed(w);
+  assert.equal(tin.readProject('quince').milestones.find((m) => m.key === 'later').state, 'parked');
 });
 
 test('an export with a null where elm\'s table takes none answers invalid_export before any write, and the kept refusal holds OAR\'s code', async () => {

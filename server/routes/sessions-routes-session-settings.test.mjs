@@ -847,6 +847,28 @@ test('update_session cannot switch a plan-only session out of plan; the dry run 
   assert.equal(both.status, 409);
 });
 
+test('an import session stays in agent mode: no agent moves it to another mode or plan only; the owner may', async () => {
+  const fx = setup();
+  const { child } = await fx.agentMade();
+  fx.db.prepare(`UPDATE conversations SET project_ref_json = ?, preferred_relay_mode = 'agent' WHERE id = ?`)
+    .run(JSON.stringify({ homeRelayId: 'relay-self', projectId: 'proj-walnut', importer: true }), child);
+  for (const settings of [{ mode: 'plan' }, { mode: 'ask', title: 'Renamed' }, { planOnly: true, mode: 'plan' }]) {
+    const refused = await fx.asLocalAgent(child, { settings });
+    assert.equal(refused.status, 409, JSON.stringify(settings));
+    assert.match(refused.body.error, /import session: it runs in agent mode/);
+    assert.equal((await fx.asLocalAgent(child, { settings, dry_run: true })).status, 409);
+    assert.equal((await fx.asPairedAgent(child, { settings, owner_approved: true })).status, 409);
+  }
+  assert.equal(fx.row(child).preferred_relay_mode, 'agent');
+  assert.equal(fx.row(child).title, 'Agent chat', 'nothing in the call was applied');
+  // Naming agent, or leaving the mode out, is no change of mode.
+  assert.equal((await fx.asLocalAgent(child, { settings: { mode: 'agent', title: 'Import lane' } })).status, 200);
+  assert.equal(fx.row(child).title, 'Import lane');
+  // The owner's own call is not held (the delivery still runs it as agent).
+  const owner = await fx.call(ROUTE, { params: { id: child }, body: { settings: { mode: 'ask' } } });
+  assert.equal(owner.status, 200, JSON.stringify(owner.body));
+});
+
 test('planOnly:false and a mode in one call frees the session; agents may set it again with plan', async () => {
   const fx = setup();
   const { child } = await fx.agentMade();

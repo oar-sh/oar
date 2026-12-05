@@ -402,8 +402,9 @@ export function createRemoteRelayRegistry({
       // inboundKeys: a relay that adds this one one way gets a key of its
       // own here (POST …/peer-key/inbound), so it keeps no token of this one.
       // projects: the agents of a paired relay reach this relay's project
-      // tracker (POST /api/remote-projects/…); the number is its version.
-      remoteRelays: { protocol: REMOTE_RELAY_PROTOCOL, inbound: settings.inboundEnabled, imageInputs: true, peerKeys: true, inboundKeys: true, projects: 1 },
+      // tracker (POST /api/remote-projects/…); the number is its version (2: a
+      // move to this relay waits for its person's Accept on an Inbox card).
+      remoteRelays: { protocol: REMOTE_RELAY_PROTOCOL, inbound: settings.inboundEnabled, imageInputs: true, peerKeys: true, inboundKeys: true, projects: 2 },
       // answerLink: this relay's page takes `?answer=<id>&option=<n>` (a
       // paired relay's Inbox opens it in a popup; the person confirms here).
       capabilities: { answerLink: true },

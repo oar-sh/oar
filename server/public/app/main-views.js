@@ -5,11 +5,19 @@
 import { leaveInboxView } from './inbox-ui.js';
 import { leaveMediaView } from './media-view.js';
 import { isStatusViewActive, leaveStatusView } from './status-view.mjs';
-import { closeProjectsView, leaveProjectsView, startProjects, toggleProjectsView } from './projects-ui.js';
+import {
+  closeProjectPageView,
+  closeProjectsView,
+  leaveProjectsView,
+  openProjectFromAddress,
+  startProjects,
+  toggleProjectsView,
+} from './projects-ui.js';
 import { sessionHistoryConversation } from './session-history-ui.js';
 
-export { closeProjectsView };
+export { closeProjectsView, openProjectFromAddress };
 
+// One per name in store.js's TRANSCRIPT_VIEWS (projects-ui.resume.test.mjs).
 const LEAVE = {
   inbox: leaveInboxView,
   media: leaveMediaView,
@@ -42,5 +50,7 @@ export function startProjectsView() {
     if (isStatusViewActive()) leaveViews('status');
     return toggleProjectsView({ returnTo: sessionHistoryConversation(), focus });
   };
+  // Back on a project's page (session-history-ui.js): the list first.
+  window.closeProjectPageView = closeProjectPageView;
   startProjects();
 }

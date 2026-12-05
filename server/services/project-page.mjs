@@ -3,12 +3,15 @@
 // A project's page as GET /api/projects/:projectId answers it (the browser's
 // project-page-view.mjs draws it): the project with its milestones and
 // slices, the owner's pending Verify cards, the sessions that carry the
-// project and their open cards (this relay's, and each paired relay's), and
-// a page of its history.
+// project and their open cards (this relay's, and each paired relay's), the
+// tokens and cost its turns used (project-usage.mjs: the whole project in
+// `usage`, each relay's share in its `activity` entry), and a page of its
+// history.
 //
 // A history row says what changed, by whom (the owner, an agent here, an
 // agent of a paired relay) and when: of its before and after values only
-// states, keys, kinds and which fields changed pass, never a note or a text.
+// states, keys, kinds and which fields changed pass, never a note or a text
+// (but for a refused move's reason and the owner's reason for a reopen).
 
 import { actorClass } from './project-changed-events.mjs';
 import { HISTORY_PAGE } from './project-service.mjs';
@@ -36,17 +39,42 @@ function historyValues(value) {
   return out;
 }
 
+// A move that ended: its code, and the reason the other relay's person
+// gave for a Refuse (another relay's text, at most 500 characters).
+function moveEndValues(value) {
+  const out = historyValues(value);
+  if (!out) return out;
+  if (typeof value.code === 'string') out.code = value.code.slice(0, VALUE_MAX);
+  if (typeof value.note === 'string') out.note = value.note.slice(0, 500);
+  return out;
+}
+
+// The owner's reopen of a verified slice: its reason (at most 500
+// characters). An agent's note of the same row stays named only.
+function reopenValues(value, who) {
+  const out = historyValues(value);
+  if (out && who === 'owner' && typeof value.note === 'string') out.note = value.note.slice(0, 500);
+  return out;
+}
+
+function afterValues(entry, who) {
+  if (entry.action === 'project.move_end') return moveEndValues(entry.after);
+  if (entry.action === 'slice.state' && entry.before?.state === 'verified') return reopenValues(entry.after, who);
+  return historyValues(entry.after);
+}
+
 /** One history row as the page shows it. */
 export function pageHistoryRow(entry, selfRelayId) {
+  const who = actorClass(entry.actor, selfRelayId);
   return {
     seq: entry.seq,
     at: entry.at,
     action: entry.action,
-    who: actorClass(entry.actor, selfRelayId),
+    who,
     milestoneId: entry.milestoneId || null,
     sliceId: entry.sliceId || null,
     before: historyValues(entry.before),
-    after: historyValues(entry.after),
+    after: afterValues(entry, who),
     queuedAt: entry.queuedAt || null,
   };
 }
@@ -69,8 +97,9 @@ export function pageHistory(service, projectId, selfRelayId, { before = null } =
  * `moveState(projectId)` the project's open move (project-move.mjs) or null.
  */
 export function createProjectPage({ parts, sessionOf = () => null, relayNameOf = () => '', gather = async () => [], moveState = () => null } = {}) {
-  // The open move as the page shows it: where to, since when, and why it
-  // waits once it is stuck (null while that is not known yet).
+  // The open move as the page shows it: where to, since when, whether the
+  // other relay's person has its card, and why it waits once it is stuck
+  // (null while that is not known yet).
   function moveOf(projectId) {
     let state = null;
     try {
@@ -80,7 +109,7 @@ export function createProjectPage({ parts, sessionOf = () => null, relayNameOf =
     }
     if (!isPlainObject(state) || !text(state.toRelayId)) return null;
     const stuck = isPlainObject(state.stuck) ? { since: state.stuck.since || null, case: text(state.stuck.case) || null } : null;
-    return { toRelayId: text(state.toRelayId), toRelayName: text(relayNameOf(text(state.toRelayId))), since: state.since || null, stuck };
+    return { toRelayId: text(state.toRelayId), toRelayName: text(relayNameOf(text(state.toRelayId))), since: state.since || null, stuck, awaiting: state.awaiting === 'owner' ? 'owner' : null };
   }
 
   function claimedOf(claimed, self) {
@@ -111,10 +140,22 @@ export function createProjectPage({ parts, sessionOf = () => null, relayNameOf =
    * (the page opened, or was refreshed by hand); otherwise their last
    * answers are shown.
    */
+  function importOf(projectId) {
+    let status = null;
+    try {
+      status = projectId ? parts.importCard?.().status(projectId) || null : null;
+    } catch {
+      status = null;
+    }
+    return { importPending: !!status, importState: status?.state || null, importConversationId: status?.conversationId || null };
+  }
+
   async function read(projectRef, { ask = false } = {}) {
     const service = parts.service();
     const self = parts.selfRelayId();
-    const view = service.readProject(projectRef, { historyLimit: 0 });
+    const read = service.readProject(projectRef, { historyLimit: 0 });
+    const warnings = parts.warnings?.() || null;
+    const view = warnings ? warnings.attach(read) : { ...read, warnings: [] };
     const projectId = view.project.id;
     const readOnlyReason = view.project.state === 'draft'
       ? 'draft'
@@ -137,7 +178,24 @@ export function createProjectPage({ parts, sessionOf = () => null, relayNameOf =
     const titles = new Map(filed.cards.map((card) => [card.id, text(card.title)]));
     local.cards = local.cards.map((card) => ({ ...card, title: titles.get(card.id) || null }));
     local.sessions = local.sessions.map((session) => ({ ...session, title: text(filed.sessions.find((row) => row.id === session.id)?.title) || null }));
-    const paired = (await gather(projectId, { ask })).map((relay) => ({ ...relay, ...withSliceKeys(relay, keys) }));
+    const gathered = await gather(projectId, { ask });
+    try { warnings?.notePaired(projectId, gathered); } catch {}
+    const counter = parts.usage?.() || null;
+    let localUsage = null;
+    try {
+      localUsage = counter?.localPart({ homeRelayId: self, projectId }) || null;
+    } catch {
+      localUsage = null;
+    }
+    const shareOf = (part) => (counter && part ? counter.partTotals(part) : null);
+    // Each relay's share as totals; its rows go into the project's sums only.
+    const paired = gathered.map(({ usage: part, ...relay }) => ({ ...relay, ...withSliceKeys(relay, keys), usage: shareOf(part) }));
+    let usage = null;
+    try {
+      usage = counter && localUsage ? counter.summary(view, [localUsage, ...gathered.map((relay) => relay.usage)]) : null;
+    } catch {
+      usage = null;
+    }
     return {
       relay: { id: self },
       project: view.project,
@@ -146,10 +204,13 @@ export function createProjectPage({ parts, sessionOf = () => null, relayNameOf =
       progress: view.progress,
       currentMilestoneId: view.currentMilestone?.id || null,
       milestones,
+      // The project's warnings (project-warnings.mjs); each slice with any carries its own.
+      warnings: view.warnings,
       links: view.links,
       groups: view.groups,
       verifications,
-      activity: [{ id: 'self', self: true, reachable: true, ...local }, ...paired],
+      activity: [{ id: 'self', self: true, reachable: true, ...local, usage: shareOf(localUsage) }, ...paired],
+      usage,
       history: pageHistory(service, projectId, self),
       moveStuck: view.project?.moveStuck || null,
       // The settings: this relay is the home; the open move; the Verify
@@ -157,6 +218,9 @@ export function createProjectPage({ parts, sessionOf = () => null, relayNameOf =
       home: { self: true, relayId: self },
       move: view.project.moving ? moveOf(projectId) : null,
       pendingVerifications: verifications.length,
+      // A draft an import made: Discard, and Confirm once proposed, as on its
+      // Inbox card; `importState` says where the import stands.
+      ...importOf(readOnlyReason === 'draft' ? projectId : null),
     };
   }
 

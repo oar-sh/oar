@@ -134,3 +134,12 @@ test('no ids, or a database without the tables: empty lists, no error', () => {
   bare.exec('DROP TABLE project_verifications');
   assert.deepEqual(createProjectFilings({ db: bare, selfRelayId: () => SELF }).ofProject({ homeRelayId: SELF, projectId: 'prj_walnut' }), empty);
 });
+
+test('a project that moved: its turns filed here name the new home too; another project\'s stay', () => {
+  const s = setup();
+  const filing = s.db.prepare(`INSERT INTO project_usage_turns (turn_id, run_id, model, home_relay_id, project_id, at, day, filed_at) VALUES (?, '', 'm', ?, ?, ?, '2026-12-01', ?)`);
+  filing.run('t-walnut', SELF, 'prj_walnut', AT, AT);
+  filing.run('t-hazel', SELF, 'prj_hazel', AT, AT);
+  s.filings.repoint({ oldHome: SELF, projectId: 'prj_walnut', newHome: PEER });
+  assert.deepEqual(s.db.prepare('SELECT turn_id, home_relay_id FROM project_usage_turns ORDER BY turn_id').all().map((row) => [row.turn_id, row.home_relay_id]), [['t-hazel', SELF], ['t-walnut', PEER]]);
+});

@@ -26,6 +26,7 @@
 
 import { hasProjectFilings } from '../migrations/0047-project-filings.mjs';
 import { hasProjectRefColumn } from '../migrations/0045-session-project-ref.mjs';
+import { PROJECT_USAGE_TURNS_TABLE } from '../migrations/0050-project-usage.mjs';
 
 export const PROJECT_FILINGS_LIST_MAX = 500;
 const TITLE_MAX = 200;
@@ -127,14 +128,18 @@ export function createProjectFilings({ db, selfRelayId = () => '' } = {}) {
 
   /**
    * A project moved from `oldHome` to `newHome` (project-move.mjs, inside its
-   * transaction): this relay's cards filed under it name the new home, as
-   * the session refs do. Returns how many.
+   * transaction): this relay's cards and turns filed under it name the new
+   * home, as the session refs do. Returns how many cards.
    */
   function repoint({ oldHome, projectId, newHome } = {}) {
     const from = text(oldHome);
     const project = text(projectId);
     const to = text(newHome);
-    if (!db || !from || !project || !to || from === to || !hasProjectFilings(db)) return 0;
+    if (!db || !from || !project || !to || from === to) return 0;
+    if (tableExists(db, PROJECT_USAGE_TURNS_TABLE)) {
+      db.prepare(`UPDATE ${PROJECT_USAGE_TURNS_TABLE} SET home_relay_id = ? WHERE home_relay_id = ? AND project_id = ?`).run(to, from, project);
+    }
+    if (!hasProjectFilings(db)) return 0;
     return db.prepare('UPDATE project_filings SET home_relay_id = ? WHERE home_relay_id = ? AND project_id = ?').run(to, from, project).changes;
   }
 

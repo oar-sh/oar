@@ -29,6 +29,14 @@ import {
   inboxSections,
 } from './inbox-sections.mjs';
 import { inboxItemKey, normalizeInboxView } from './inbox-view-state.mjs';
+import {
+  PROJECT_IMPORT_KIND,
+  PROJECT_IMPORT_TEXT,
+  projectImportLine,
+  projectImportOutcomeLine,
+  projectImportState,
+  projectImportStateNote,
+} from './project-import-view.mjs';
 
 export { answerThereUrl };
 export {
@@ -44,6 +52,21 @@ export const INBOX_REMOTE_CHANGED_EVENT = 'inbox_remote_changed';
 export const INBOX_VERIFY_KIND = 'owner_verify';
 const VERIFY_NOTE_CHARS = 4_000;
 const VERIFY_FIELD_CHARS = 200;
+// A project import waiting on the person (Confirm or Discard its draft).
+export const INBOX_IMPORT_KIND = PROJECT_IMPORT_KIND;
+// A project a paired relay moves here (server/services/project-move-offer.mjs).
+export const INBOX_MOVE_KIND = 'project_move';
+// A Refuse's reason, at most (the server clips it the same).
+export const MOVE_NOTE_CHARS = 500;
+const MOVE_FIELD_CHARS = 120;
+// A standing rule an agent proposed (server/services/project-rule-card.mjs).
+export const INBOX_RULE_KIND = 'rule_proposal';
+// The longest proposed rule, and the longest the owner's edit may be.
+export const RULE_PROPOSAL_CHARS = 1000;
+// Dropped from an agent's rule before it is shown: control and bidi
+// characters, and every character Unicode marks as ignorable (tags,
+// variation selectors, fillers); the server drops the same.
+const RULE_UNSAFE_CHARS = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff\p{Default_Ignorable_Code_Point}]/gu;
 
 // The head label of a paired relay's approval card by its `variant`
 // (REMOTE_RELAY_APPROVAL_VARIANTS of shared/remote-relay-contract.mjs).
@@ -292,7 +315,7 @@ export function canAnswerThere(item, relay) {
   if (toText(item?.status) !== 'pending') return false;
   if (!ANSWER_THERE_QID_PATTERN.test(toText(item?.id))) return false;
   const kind = toText(item?.kind);
-  if (kind === 'plan' || kind === 'relay_notice' || kind === INBOX_VERIFY_KIND || item?.structured || item?.multiSelect) return false;
+  if (kind === 'plan' || kind === 'relay_notice' || kind === INBOX_VERIFY_KIND || kind === INBOX_IMPORT_KIND || kind === INBOX_MOVE_KIND || kind === INBOX_RULE_KIND || item?.structured || item?.multiSelect) return false;
   // A paired relay's approval comes without its choices: one button, the
   // choice is made there.
   if (kind === 'approval') return true;
@@ -572,6 +595,229 @@ export function buildVerificationItem(doc, item, { relay = null, now = Date.now(
 }
 
 /**
+ * A project import: the draft's counts, and Open (the project's page), Open
+ * the session, Discard, and Confirm once the importer proposed the draft;
+ * before that a line says whether it works, asks, or stopped.
+ * Answered here, it says what became of the draft, with "Archive the import
+ * session" (and Open after Confirm). A paired relay's says what it is about
+ * alone, with "Open there".
+ */
+export function buildProjectImportItem(doc, item, { relay = null, now = Date.now() } = {}) {
+  const card = el(doc, 'article', 'inbox-item inbox-card inbox-import');
+  card.dataset.itemId = toText(item.id);
+  card.dataset.kind = INBOX_IMPORT_KIND;
+  if (relay?.id) card.dataset.relayId = relay.id;
+  card.dataset.status = toText(item.status) || 'pending';
+  const importState = projectImportState(item);
+  card.dataset.importState = importState;
+  card.append(headLine(doc, item, { relay, now, label: importState === 'working' ? 'Import · working' : 'Import · waits on you' }));
+  if (toText(item.name)) card.append(el(doc, 'div', 'inbox-item-header', `Project ${toText(item.name)}`));
+  card.append(el(doc, 'p', 'inbox-item-question inbox-import-line', projectImportLine(item)));
+  if (!relay?.self || item.forRemote === true) {
+    if (item.status === 'pending') card.append(openThereActions(doc, { ...item, session: { id: toText(item.conversationId) } }, relay));
+    return card;
+  }
+  const projectId = toText(item.projectId);
+  const sessionId = toText(item.conversationId);
+  const data = { relayId: 'self', itemId: item.id, projectId, sessionId };
+  const outcome = item.outcome && typeof item.outcome === 'object' ? item.outcome : null;
+  if (outcome) {
+    card.append(el(doc, 'div', 'inbox-item-outcome', projectImportOutcomeLine(outcome.decision, outcome.key || item.key)));
+    const actions = el(doc, 'div', 'inbox-item-actions');
+    if (outcome.decision === 'confirm' && projectId) actions.append(button(doc, 'inbox-choice inbox-import-open', 'Open', { ...data, inboxAction: 'import-open' }));
+    const archiveId = toText(outcome.conversationId) || sessionId;
+    if (outcome.archived === true) actions.append(el(doc, 'span', 'inbox-item-note', PROJECT_IMPORT_TEXT.archived));
+    else if (archiveId) actions.append(button(doc, 'inbox-choice inbox-import-archive', PROJECT_IMPORT_TEXT.archive, { ...data, sessionId: archiveId, inboxAction: 'import-archive' }));
+    if (actions.childNodes.length) card.append(actions);
+    return card;
+  }
+  if (item.status !== 'pending') return card;
+  const note = projectImportStateNote(item);
+  if (note) card.append(el(doc, 'p', `inbox-item-note inbox-import-${importState}`, note));
+  const actions = el(doc, 'div', 'inbox-item-actions');
+  if (projectId) actions.append(button(doc, 'inbox-choice inbox-import-open', 'Open', { ...data, inboxAction: 'import-open' }));
+  if (sessionId) actions.append(button(doc, 'inbox-choice inbox-open-session-button', 'Open the session', { inboxAction: 'open', sessionId }));
+  if (projectId) {
+    if (importState === 'proposed') actions.append(button(doc, 'inbox-answer inbox-import-confirm', 'Confirm', { ...data, key: toText(item.key), inboxAction: 'import-confirm' }));
+    actions.append(button(doc, 'inbox-dismiss inbox-import-discard', 'Discard', { ...data, key: toText(item.key), inboxAction: 'import-discard' }));
+  }
+  card.append(actions);
+  return card;
+}
+
+/**
+ * A project a paired relay moves here: what it is and where it comes from,
+ * Accept, and Refuse with an optional reason that relay shows. The name, key
+ * and relay name are another relay's words: text only, clipped.
+ */
+export function buildProjectMoveItem(doc, item, { relay = null, now = Date.now() } = {}) {
+  const card = el(doc, 'article', 'inbox-item inbox-card inbox-move');
+  card.dataset.itemId = toText(item.id);
+  card.dataset.kind = INBOX_MOVE_KIND;
+  if (relay?.id) card.dataset.relayId = relay.id;
+  card.dataset.status = toText(item.status) || 'pending';
+  card.append(headLine(doc, item, { relay, now, label: 'Move · waits on you' }));
+  const short = (value) => toText(value).slice(0, MOVE_FIELD_CHARS);
+  const from = short(item?.fromRelay?.name) || 'a paired relay';
+  const name = short(item.projectName) || short(item.projectKey) || '?';
+  card.append(el(doc, 'div', 'inbox-item-header', `Project ${name}`));
+  card.append(el(doc, 'p', 'inbox-item-question', `is moving here from ${from}${short(item.projectKey) ? ` (key ${short(item.projectKey)})` : ''}. It lands here only when you accept.`));
+  if (!relay?.self || item.status !== 'pending') return card;
+  const data = { relayId: 'self', itemId: toText(item.id) };
+  const reply = el(doc, 'div', 'inbox-item-reply');
+  const field = el(doc, 'textarea', 'inbox-answer-text');
+  field.rows = 2;
+  field.maxLength = MOVE_NOTE_CHARS;
+  field.placeholder = `A reason for ${from} (Refuse only, optional)…`;
+  field.setAttribute('aria-label', 'Reason');
+  field.dataset.itemId = toText(item.id);
+  reply.append(field);
+  const actions = el(doc, 'div', 'inbox-item-actions');
+  actions.append(button(doc, 'inbox-answer inbox-move-accept', 'Accept', { ...data, inboxAction: 'move-accept' }));
+  actions.append(button(doc, 'inbox-dismiss inbox-move-refuse', 'Refuse', { ...data, inboxAction: 'move-refuse' }));
+  reply.append(actions);
+  card.append(reply);
+  return card;
+}
+
+// From here on the edit box's counter is read out.
+export const RULE_EDIT_NEAR = 900;
+export const RULE_EDIT_LABEL = 'The rule as you add it';
+
+/**
+ * The edit box's counter for `length` characters: `text` shown, `band`
+ * (under, near or at the limit) and `live`, what a screen reader hears when
+ * the band changes ('' under it).
+ */
+export function ruleEditCount(length) {
+  const n = Math.max(0, Number(length) || 0);
+  const count = (value) => value.toLocaleString('en-US');
+  const text = `${count(n)} / ${count(RULE_PROPOSAL_CHARS)} characters`;
+  if (n >= RULE_PROPOSAL_CHARS) return { text, band: 'at', live: `The limit is ${count(RULE_PROPOSAL_CHARS)} characters.` };
+  if (n >= RULE_EDIT_NEAR) return { text, band: 'near', live: `${count(RULE_PROPOSAL_CHARS - n)} characters left of ${count(RULE_PROPOSAL_CHARS)}.` };
+  return { text, band: 'under', live: '' };
+}
+
+/** A rule card's counter for what its edit box holds now; the live region changes only with the band. */
+export function syncRuleEditCount(card) {
+  const field = card?.querySelector?.('.inbox-rule-edit textarea');
+  const shown = card?.querySelector?.('.inbox-rule-count');
+  const live = card?.querySelector?.('.inbox-rule-live');
+  if (!field || !shown || !live) return;
+  const now = ruleEditCount(field.value.length);
+  shown.textContent = now.text;
+  shown.dataset.band = now.band;
+  if (live.dataset.band !== now.band) {
+    live.dataset.band = now.band;
+    live.textContent = now.live;
+  }
+}
+
+// The rule card's own look: Dismiss secondary but not greyed out, the edit
+// box's label and counter (the warning colour at the limit).
+export const INBOX_RULE_CSS = `
+  .inbox-rule .inbox-rule-dismiss { color: var(--text); }
+  .inbox-rule-edit-field { display: grid; gap: calc(2px * var(--ui-scale)); }
+  .inbox-rule-edit-label { font-size: var(--fs-meta-sm); color: var(--text); }
+  .inbox-rule-count { color: var(--muted); font-size: var(--fs-meta-sm); }
+  .inbox-rule-count[data-band="at"] { color: var(--warn); font-weight: 600; }
+  .inbox-rule-edit { position: relative; }
+  .inbox-rule-live { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+`;
+
+function addRuleStyle(doc) {
+  if (!doc?.head || doc.getElementById('inbox-rule-style')) return;
+  const style = doc.createElement('style');
+  style.id = 'inbox-rule-style';
+  style.textContent = INBOX_RULE_CSS;
+  doc.head.append(style);
+}
+
+/** An agent's proposed rule as the card shows it: text only, unsafe characters dropped, clipped. */
+export function ruleProposalText(value) {
+  return String(value ?? '').replace(/\r\n?/g, '\n').replace(RULE_UNSAFE_CHARS, '').trim().slice(0, RULE_PROPOSAL_CHARS);
+}
+
+/**
+ * A standing rule an agent proposed for a project of this relay: the rule as
+ * proposed, who proposed it, and Add, "Edit and add" (the rule in a box to
+ * change first, with Add and Cancel) and Dismiss. The rule, the names and
+ * the relay name are an agent's or another relay's words: text only.
+ */
+export function buildRuleProposalItem(doc, item, { relay = null, now = Date.now() } = {}) {
+  addRuleStyle(doc);
+  const card = el(doc, 'article', 'inbox-item inbox-card inbox-rule');
+  const id = toText(item.id);
+  card.dataset.itemId = id;
+  card.dataset.kind = INBOX_RULE_KIND;
+  if (relay?.id) card.dataset.relayId = relay.id;
+  card.dataset.status = toText(item.status) || 'pending';
+  card.append(headLine(doc, item, { relay, now, label: 'Rule · waits on you' }));
+  const short = (value) => ruleProposalText(value).replace(/\s+/g, ' ').slice(0, MOVE_FIELD_CHARS);
+  const name = short(item.projectName) || short(item.projectKey) || '?';
+  card.append(el(doc, 'div', 'inbox-item-header', `Project ${name}`));
+  card.append(el(doc, 'p', 'inbox-item-question', `Add a standing rule to ${name}?`));
+  const rule = ruleProposalText(item.text);
+  card.append(el(doc, 'blockquote', 'inbox-item-question inbox-rule-text', rule));
+  const by = item.proposedBy && typeof item.proposedBy === 'object' ? item.proposedBy : {};
+  const sessionId = toText(item?.session?.id);
+  const title = short(item?.session?.title) || 'a session';
+  const line = el(doc, 'div', 'inbox-item-session');
+  if (sessionId && relay?.self) {
+    line.append('Proposed by ', button(doc, 'inbox-open-session', title, { inboxAction: 'open', sessionId }), ' on this relay');
+  } else {
+    line.append(`Proposed by a session on ${short(by.relayName) || 'a paired relay'}`);
+  }
+  card.append(line);
+  if (!relay?.self || item.status !== 'pending') return card;
+  const data = { relayId: 'self', itemId: id, projectId: toText(item.projectId) };
+  const actions = el(doc, 'div', 'inbox-item-actions inbox-rule-actions');
+  actions.append(button(doc, 'inbox-answer inbox-rule-add', 'Add', { ...data, inboxAction: 'rule-add' }));
+  actions.append(button(doc, 'inbox-choice inbox-rule-edit-open', 'Edit and add', { ...data, inboxAction: 'rule-edit' }));
+  actions.append(button(doc, 'inbox-dismiss inbox-rule-dismiss', 'Dismiss', { ...data, inboxAction: 'rule-dismiss' }));
+  card.append(actions);
+  // "Edit and add": folded away until asked for.
+  const edit = el(doc, 'div', 'inbox-rule-edit');
+  edit.hidden = true;
+  const field = el(doc, 'textarea', 'inbox-answer-text');
+  field.rows = 3;
+  field.maxLength = RULE_PROPOSAL_CHARS;
+  field.defaultValue = rule;
+  field.value = rule;
+  field.dataset.itemId = id;
+  // The label names the box; the counter is shown, not read out, and the
+  // live region is read out near the limit and at it.
+  const label = el(doc, 'label', 'inbox-rule-edit-field');
+  label.append(el(doc, 'span', 'inbox-rule-edit-label', RULE_EDIT_LABEL), field);
+  const shown = el(doc, 'span', 'inbox-rule-count');
+  shown.setAttribute('aria-hidden', 'true');
+  const live = el(doc, 'span', 'inbox-rule-live');
+  live.setAttribute('aria-live', 'polite');
+  const editActions = el(doc, 'div', 'inbox-item-actions');
+  editActions.append(button(doc, 'inbox-answer inbox-rule-edit-add', 'Add', { ...data, inboxAction: 'rule-edit-add' }));
+  editActions.append(button(doc, 'inbox-choice inbox-rule-edit-cancel', 'Cancel', { ...data, inboxAction: 'rule-edit-cancel' }));
+  edit.append(label, shown, live, editActions);
+  card.append(edit);
+  field.addEventListener('input', () => syncRuleEditCount(card));
+  syncRuleEditCount(card);
+  live.textContent = '';
+  return card;
+}
+
+/** Opens or closes a rule card's "Edit and add" box. */
+export function setRuleEditing(card, editing) {
+  const edit = card?.querySelector?.('div.inbox-rule-edit');
+  const actions = card?.querySelector?.('.inbox-rule-actions');
+  if (!edit || !actions) return null;
+  edit.hidden = !editing;
+  // The action row's flex display would win over `hidden` alone.
+  actions.hidden = !!editing;
+  actions.style.display = editing ? 'none' : '';
+  syncRuleEditCount(card);
+  return edit.querySelector('textarea');
+}
+
+/**
  * This relay's own notice of a paired relay's refused claim (origin binding):
  * what happened, a way to the relay's entry in Settings → Relays, Dismiss.
  */
@@ -597,6 +843,9 @@ function buildItem(doc, item, relay, now, pairedAnswers = false) {
   }
   if (item.kind === 'plan') return buildPlanItem(doc, item, { relay, now });
   if (item.kind === INBOX_VERIFY_KIND) return buildVerificationItem(doc, item, { relay, now });
+  if (item.kind === INBOX_IMPORT_KIND) return buildProjectImportItem(doc, item, { relay, now });
+  if (item.kind === INBOX_MOVE_KIND) return buildProjectMoveItem(doc, item, { relay, now });
+  if (item.kind === INBOX_RULE_KIND) return buildRuleProposalItem(doc, item, { relay, now });
   return buildCardItem(doc, item, { relay, now });
 }
 
@@ -616,6 +865,7 @@ function firstLine(value) {
 
 /** What a folded card says it is about: its question's first line, else its title. */
 export function inboxItemLine(item) {
+  if (toText(item?.kind) === INBOX_IMPORT_KIND) return projectImportLine(item);
   return firstLine(item?.question) || firstLine(item?.prompt) || firstLine(item?.summary)
     || firstLine(item?.title) || firstLine(item?.header);
 }
@@ -625,6 +875,9 @@ function foldedKindLabel(item) {
   if (kind === 'plan') return 'Plan';
   if (kind === 'relay_notice') return 'Relay notice';
   if (kind === INBOX_VERIFY_KIND) return 'Verify';
+  if (kind === INBOX_IMPORT_KIND) return 'Import';
+  if (kind === INBOX_MOVE_KIND) return 'Move';
+  if (kind === INBOX_RULE_KIND) return 'Rule';
   if (kind !== 'approval') return 'Question';
   const variant = toText(item.variant);
   return (toText(item.summary) && Object.hasOwn(INBOX_APPROVAL_VARIANT_LABELS, variant) && INBOX_APPROVAL_VARIANT_LABELS[variant]) || 'Approval';

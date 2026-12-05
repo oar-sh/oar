@@ -64,12 +64,7 @@ import {
 } from '../../shared/slash-command-guard.mjs';
 import { createUsageLimitTracker } from '../../shared/claude-usage-limit.mjs';
 import {
-  discoverTaskOutputPaths,
-  shellCommandsOf,
-  exitCodeFromSummary,
-  isShellTaskType,
-  outputDirOf,
-  usableOutputPath,
+  discoverTaskOutputPaths, shellCommandsOf, exitCodeFromSummary, isShellTaskType, outputDirOf, usableOutputPath,
 } from './task-output-discovery.mjs';
 import {
   checkClaudeSubscriptionInit,
@@ -612,6 +607,7 @@ export function createClaudeSessionRunner({
   const workerKind = String(backend?.providerType || backend?.id || 'claude').trim().toLowerCase();
   // A relay-announced billing swap is noted once per worker.
   let billingSwapNoted = false;
+  let readOnlyImport = false;
   // Neither Claude's plan windows nor its usage limit exist on another backend.
   const readPlanUsageForTurn = backend && !backend.reportsPlanUsage ? async () => null : readPlanUsageImpl;
   const timelineRecorder = subagentTimelineRecorder || createSubagentTimelineRecorder({ api, conversationId: sdkSessionId, dbg });
@@ -3665,6 +3661,7 @@ export function createClaudeSessionRunner({
       permissionMode: permissionModeForRelayMode(relayMode),
       // What only a fresh CLI of the backend takes (adaptProcess compares it).
       spawnKey: modelBackend ? modelBackend.spawnKey(message, { model }) : '',
+      importSpawn: readOnlyImport, // spawned with the import hold (adaptProcess compares it)
       // Whether the API answered since the last result (noteApiTraffic), and
       // the error a backend's init check ended the process with.
       trafficSinceResult: false,
@@ -3773,6 +3770,8 @@ export function createClaudeSessionRunner({
     });
     const baseCanUseTool = createCanUseTool({
       askUserBridge,
+      readOnlyImport: () => readOnlyImport,
+      importRoot: cwd, // the CLI's spawn folder: an import reads nothing outside it
       dbg,
       onExitPlanMode: async (input) => {
         const ctx = processRef.activeCtx || processRef.pendingDelivered[0]?.ctx || null;
@@ -3821,9 +3820,8 @@ export function createClaudeSessionRunner({
 
     const resume = String(resumeOverride || message.claudeNativeSessionId || claudeNativeSessionId || '').trim();
     processRef.nativeSessionId = resume;
-    // The session this process continues, for its usage reports: the CLI's
-    // first result then carries that session's earlier totals (see
-    // claude-turn-publisher.mjs, runningCounts).
+    // The session this process continues, for its usage reports: the CLI's first
+    // result then carries that session's earlier totals (claude-turn-publisher.mjs, runningCounts).
     processRef.resumedSessionId = resume;
     // The CLI resolves `resume` inside the project directory for *this* CWD, so
     // a session whose workspace root changed has to bring its transcript along
@@ -3857,6 +3855,7 @@ export function createClaudeSessionRunner({
         || '',
       ),
       remoteRelayTool: remoteRelayGate.isEnabled(),
+      readOnlyImport: () => readOnlyImport,
       backend,
       dbg,
     });
@@ -3988,6 +3987,14 @@ export function createClaudeSessionRunner({
     };
   }
 
+  // Releases the process for a fresh one (logged with `reason`). A drain that times out forces
+  // the old CLI down so it cannot keep streaming next to the replacement the caller spawns.
+  async function releaseForRespawn(reason) {
+    gracefulShutdown(reason);
+    await drainClosingProcess(10_000);
+    return null;
+  }
+
   /**
    * Prepare a live process for a turn-opening delivery. Returns null when the
    * process was released instead (the caller cold-starts a fresh one).
@@ -4005,19 +4012,16 @@ export function createClaudeSessionRunner({
     // delivery runs on the old process (setModel below) and the next
     // turn-opening one tries again.
     if (modelBackend && modelBackend.spawnKey(message, { model }) !== proc.spawnKey && canReleaseForRespawn()) {
-      gracefulShutdown('backend-spawn');
-      await drainClosingProcess(10_000);
-      return null;
+      return releaseForRespawn('backend-spawn');
     }
+
+    // An import's first delivery to a CLI spawned without its hold: a fresh one loads no settings file (background tasks end).
+    if (readOnlyImport && !proc.importSpawn) return releaseForRespawn(`import (background tasks: ${proc.liveTasks.size})`);
 
     // A mode change that would alter the spawn-time system prompt append gets
     // a fresh process — but only when nothing lives in the old one.
     if (modeAppendClass(relayMode) !== proc.appendClass && !hasLiveWork() && !proc.liveTasks.size) {
-      gracefulShutdown('mode-change');
-      // A drain that times out forces the old CLI down so it cannot keep
-      // streaming next to the replacement the caller is about to spawn.
-      await drainClosingProcess(10_000);
-      return null;
+      return releaseForRespawn('mode-change');
     }
 
     // The window is spawn-only: a running CLI ignores a flag-layer
@@ -4029,14 +4033,8 @@ export function createClaudeSessionRunner({
     // runs on the old process and the next turn-opening one tries again.
     const autoCompactWindow = normalizeAutoCompactWindow(getAutoCompactWindow());
     if (autoCompactWindow !== proc.autoCompactWindow && !delivery.windowRespawn && canReleaseForRespawn()) {
-      delivery.windowRespawn = {
-        from: proc.autoCompactWindow,
-        to: autoCompactWindow,
-        resume: String(proc.nativeSessionId || '').trim(),
-      };
-      gracefulShutdown('compact-window');
-      await drainClosingProcess(10_000);
-      return null;
+      delivery.windowRespawn = { from: proc.autoCompactWindow, to: autoCompactWindow, resume: String(proc.nativeSessionId || '').trim() };
+      return releaseForRespawn('compact-window');
     }
 
     const permissionMode = permissionModeForRelayMode(relayMode);
@@ -4338,6 +4336,8 @@ export function createClaudeSessionRunner({
     // treats the hand-back as a failed delivery — retry, backoff, worker
     // marked errored — so against one the message is pushed the legacy way.
     if (isDeliveryHeld() && canHandBackHeldDelivery() !== false) return handBackHeldDelivery(message);
+    // The latest delivery says whether this is a read-only import session (claude-sdk-adapter.mjs).
+    readOnlyImport = message.readOnlyImport === true;
     // A turn-opening delivery awaits (adaptProcess, a draining process, a
     // spawn) before it pushes; until then it counts as admitting, so nothing
     // else is let in behind it. A steer pushes synchronously and needs none.

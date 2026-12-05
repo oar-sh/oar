@@ -1,7 +1,7 @@
 'use strict';
 
 // relay_tool's project actions (list_projects, read_project, update_project,
-// update_slice, next_slice), for the dispatcher. Only a session's own agent
+// update_slice, next_slice, propose_rule), for the dispatcher. Only a session's own agent
 // token writes, as an agent, and only from the facts of this relay: its
 // conversation and lineage come from the conversation rows, its rights from
 // the rights service (asked here, one after another, before anything is
@@ -40,6 +40,7 @@ import {
   neededRights,
   planProjectWrite,
   projectRefusal,
+  proposeRuleAnswer,
   readAction,
   refused,
   writeAnswer,
@@ -47,13 +48,19 @@ import {
 import { createProjectRemote } from './project-remote.mjs';
 import { createProjectOutbox, mayQueueUnsent } from './project-outbox.mjs';
 import { createProjectRecheck } from './project-recheck.mjs';
+import { createProjectDriftWatch } from './project-drift-watch.mjs';
 import { createProjectMove } from './project-move.mjs';
-import { createProjectActivityHandlers } from './project-activity.mjs';
+import { createProjectActivityGather, createProjectActivityHandlers } from './project-activity.mjs';
 import { createProjectOwnerCard } from './project-owner-card.mjs';
 import { createProjectChangedFeed, projectDeletedDetail } from './project-changed-events.mjs';
 import { createProjectFilings } from './project-filings.mjs';
+import { createProjectUsage, pairedRelayKeys } from './project-usage.mjs';
 import { createProjectSessionHint } from './project-session-hint.mjs';
+import { createProjectRules } from './project-rules.mjs';
+import { createProjectRuleCard } from './project-rule-card.mjs';
 import { createPauseHold } from './project-pause-hold.mjs';
+import { createProjectImportCard, createProjectImportTool } from './project-import.mjs';
+import { createProjectWarnings } from './project-warnings.mjs';
 import { INBOX_REMOTE_CHANGED_EVENT, PROJECTS_CHANGED_EVENT } from '../../shared/relay-asks.mjs';
 
 const LOG_PREFIX = '[remote-relays]';
@@ -126,6 +133,23 @@ export function createProjectParts({
   };
   const record = (detail) => relayEvents?.recordProjectChanged?.(detail, { paired: pairedOpen() });
   const feed = createProjectChangedFeed({ db, selfRelayId: selfNow, record, logger });
+  // The project warnings (project-warnings.mjs), made when first used.
+  let warnings = null;
+  let driftWatch = null;
+  const stoppers = new Set();
+  let gatherer = null;
+  const warningsOf = () => {
+    if (!db) return null;
+    warnings ??= createProjectWarnings({
+      parts,
+      record,
+      emit: (projectId) => { try { emit?.(PROJECTS_CHANGED_EVENT, { projectId }); } catch {} },
+      gather: () => gatherer,
+      now,
+      logger,
+    });
+    return warnings;
+  };
   // A failed browser push never holds back the write's events either.
   const onChange = (change) => {
     try { emit?.(PROJECTS_CHANGED_EVENT, { projectId: change?.projectId }); } catch {}
@@ -133,7 +157,11 @@ export function createProjectParts({
       const detail = projectDeletedDetail(change, selfNow());
       const reason = change.movedTo ? 'project-moved' : 'project-deleted';
       relayEvents?.endProjectSubscriptions?.(change.projectId, { detail, paired: pairedOpen(), reason });
-    } else feed(change);
+      warningsOf()?.forget(change.projectId);
+    } else {
+      feed(change);
+      warningsOf()?.evaluate(change?.projectId, { push: false });
+    }
   };
   let commitChecker = checker;
   let built = null;
@@ -163,7 +191,10 @@ export function createProjectParts({
   let statusStmt = null;
   let outbox = null;
   let filings = null;
+  let usage = null;
   let hint = null;
+  let rules = null;
+  let rulesRefresh = null;
   let checkAgain = null;
   let moves = null;
   const parts = {
@@ -193,9 +224,18 @@ export function createProjectParts({
     service: () => current().service,
     verifier: () => current().verifier,
     ownerCard: (options = {}) => createProjectOwnerCard({ ...options, parts, relayEvents: () => relayEvents, logger }),
+    importCard: () => createProjectImportCard({ parts, logger }),
+    // A socket event to this relay's browsers (the import card's renames).
+    emit: (event, payload) => { try { emit?.(event, payload); } catch {} },
     filings: () => {
       filings ??= createProjectFilings({ db, selfRelayId: selfNow });
       return filings;
+    },
+    // The usage of a project's turns (project-usage.mjs; null without the database).
+    usage: () => {
+      if (!db) return null;
+      usage ??= createProjectUsage({ db, now, logger });
+      return usage;
     },
     // The owner's "Check again" (project-routes.mjs), once createProjectTool has set it.
     useCheckAgain: (run) => { checkAgain = run; },
@@ -209,9 +249,44 @@ export function createProjectParts({
       if (!moves) throw Object.assign(new Error('Moving projects is not ready yet on this relay.'), { code: 'PROJECT_MOVE_UNAVAILABLE', status: 503 });
       return moves;
     },
+    // The project hint, then the project's standing rules (project-rules.mjs).
     sessionHint: (conversationId, messageId) => {
       hint ??= createProjectSessionHint({ db, selfRelayId: selfNow, readProject, relayNameOf, logger });
-      return hint(conversationId, messageId);
+      return [hint(conversationId, messageId), parts.rules().rulesFor(conversationId, messageId)].filter(Boolean).join('\n\n');
+    },
+    rules: () => {
+      rules ??= createProjectRules({
+        db,
+        selfRelayId: selfNow,
+        readRules: (projectId) => readProject(projectId).project.rules,
+        refresh: async (homeRelayId, projectId) => (rulesRefresh ? rulesRefresh(homeRelayId, projectId) : null),
+        now,
+        logger,
+      });
+      return rules;
+    },
+    // The paired relays' read of the rules (project-remote.mjs), once createProjectTool has set it.
+    useRulesRefresh: (read) => { rulesRefresh = read; },
+    ruleCard: (options = {}) => createProjectRuleCard({ ...options, parts, logger }),
+    // The warnings (project-warnings.mjs; null without the database), and the
+    // paired relays' activity they and the project page share (set by createProjectTool).
+    warnings: warningsOf,
+    useGather: (value) => { gatherer = value || null; },
+    gather: () => gatherer,
+    recordProjectChanged: record,
+    // The drift watch (project-drift-watch.mjs): the first tool's, one per relay.
+    driftWatch: () => driftWatch,
+    useDriftWatch: (value) => {
+      if (driftWatch || !value) return false;
+      driftWatch = value;
+      return true;
+    },
+    // Stops the warnings' sweep and what createProjectTool hands in (the
+    // drift watch); tests use it, at shutdown the timers are unref'd.
+    onStop: (fn) => { if (typeof fn === 'function') stoppers.add(fn); },
+    stop: () => {
+      warnings?.stop();
+      for (const fn of stoppers) { try { fn(); } catch {} }
     },
   };
   return parts;
@@ -307,7 +382,10 @@ export function createProjectTool({
   const outbox = registry && client ? parts?.outbox?.() || null : null;
   // The re-check of a pending commit check: its jobs live in the outbox.
   let remote = null;
-  const recheck = createProjectRecheck({ parts, outbox, remote: () => remote, registry, randomUUID, logger });
+  let driftWatch = null;
+  const recheck = createProjectRecheck({ parts, outbox, remote: () => remote, registry, watch: () => driftWatch, randomUUID, logger });
+  // The drift watch of the commits verified `ok` here (its own timer).
+  driftWatch = outbox ? (parts?.driftWatch?.() || createProjectDriftWatch({ parts, outbox, deliver: (row, check) => recheck.deliver(row, check), now: parts?.now, logger })) : null;
   remote = createProjectRemote({
     parts,
     registry,
@@ -328,6 +406,7 @@ export function createProjectTool({
     logger,
   });
   outbox?.start();
+  parts?.useRulesRefresh?.((homeRelayId, projectId) => remote.readRules(homeRelayId, projectId));
 
   async function selfName() {
     try {
@@ -343,9 +422,19 @@ export function createProjectTool({
   const handlers = { ...recheck.handlers, ...move.handlers, ...createProjectActivityHandlers({ parts }) };
   const peer = createProjectPeer({ parts, registry, selfName, handlers, logger });
   parts?.useCheckAgain?.((actor, project, slice) => recheck.checkAgain(actor, project, slice));
-  parts?.useMove?.({ moveProject: move.moveProject, cancelMove: move.cancelMove, moveState: move.moveState });
+  parts?.useMove?.({ moveProject: move.moveProject, cancelMove: move.cancelMove, moveState: move.moveState, offerItems: move.offerItems, answerOffer: move.answerOffer });
   outbox?.setLocal?.({ home: () => parts.selfRelayId(), replay: (row) => replayHere(row) });
   if (registry && client) move.start();
+  // The paired relays' activity (the warnings and the project page share it),
+  // and the warnings' sweep.
+  if (registry && client && parts?.useGather && !parts.gather?.()) {
+    parts.useGather(createProjectActivityGather({ registry, client, selfRelayId: () => parts.selfRelayId(), usage: () => parts.usage?.() }));
+  }
+  if (registry && client) parts?.warnings?.()?.start();
+  if (driftWatch && parts?.useDriftWatch?.(driftWatch)) {
+    driftWatch.start();
+    parts.onStop(() => driftWatch.stop());
+  }
 
   // ─── This relay ────────────────────────────────────────────────────────────
 
@@ -500,23 +589,30 @@ export function createProjectTool({
     return result;
   }
 
+  const rateLimited = (call, retryAfterSeconds) => failure(429, REMOTE_RELAY_ERROR_CODES.rateLimited,
+    `Too many remote relay calls from this conversation (at most ${REMOTE_RELAY_LIMITS.callsPerMinute} a minute, ${REMOTE_RELAY_LIMITS.writesPerMinute} of them writes). Try again in ${retryAfterSeconds} s.`,
+    { relay: call.relayName, retryAfterSeconds });
+
+  // propose_rule counts and is audited as a write; it changes nothing until the owner decides.
   async function runHere(call, action, args, write) {
+    const counted = write || action === 'propose_rule';
     let reply;
     try {
-      const retryAfterSeconds = consumeRateLimit(call.conversationId, write);
+      const retryAfterSeconds = consumeRateLimit(call.conversationId, counted);
       if (retryAfterSeconds !== null && retryAfterSeconds !== undefined) {
-        reply = failure(429, REMOTE_RELAY_ERROR_CODES.rateLimited,
-          `Too many remote relay calls from this conversation (at most ${REMOTE_RELAY_LIMITS.callsPerMinute} a minute, ${REMOTE_RELAY_LIMITS.writesPerMinute} of them writes). Try again in ${retryAfterSeconds} s.`,
-          { relay: call.relayName, retryAfterSeconds });
+        reply = rateLimited(call, retryAfterSeconds);
       } else if (write) {
         reply = { status: 200, body: await writeHere(call, action, args) };
+      } else if (action === 'propose_rule') {
+        const answer = parts.service().proposeRule(actorOf(call, []), args.project, { text: args.text });
+        reply = { status: 200, body: { ok: true, relay: call.relayName, ...proposeRuleAnswer(answer) } };
       } else {
-        reply = { status: 200, body: { ok: true, relay: call.relayName, ...readAction(parts.service(), action, args) } };
+        reply = { status: 200, body: { ok: true, relay: call.relayName, ...readAction(parts.service(), action, args, { warnings: parts.warnings?.(), usage: parts.usage?.(), paired: action === 'read_project' ? await pairedRelayKeys(registry) : null }) } };
       }
     } catch (error) {
       reply = answerError(call, action, error, write);
     }
-    if (write) {
+    if (counted) {
       const ok = reply.status === 200;
       try {
         auditWrite({
@@ -531,6 +627,17 @@ export function createProjectTool({
     }
     return reply;
   }
+
+  // An import session's calls on its draft (project-import.mjs).
+  const imports = createProjectImportTool({
+    parts,
+    importerOf: (id) => projectRefs?.importerOf?.(id) || '',
+    consumeRateLimit,
+    auditWrite: (entry) => auditWrite(entry),
+    answerError: (...a) => answerError(...a),
+    rateLimited,
+    randomUUID,
+  });
 
   function answerError(call, action, error, write) {
     if (error instanceof ProjectError) return projectRefusal(call.relayName, error, write, call.done);
@@ -599,8 +706,10 @@ export function createProjectTool({
     const call = { conversationId: text(conversationId), req, signal, relayName: REMOTE_RELAY_LOCAL_ALIAS, done: [] };
     try {
       call.relayName = await selfName();
-      if (write) needWriter(call);
+      if (write || action === 'propose_rule') needWriter(call);
       const where = await projectRelay(call, action, args || {});
+      const imported = where.failure || where.all ? null : await imports.run(call, action, args || {}, { write, here: !!where.local });
+      if (imported) return imported;
       if (where.failure) return where.failure;
       if (where.relay) return await remote.run(call, action, args || {}, where.relay);
       if (where.all) {

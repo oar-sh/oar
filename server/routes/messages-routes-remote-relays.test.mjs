@@ -341,6 +341,17 @@ test('an agent\'s prompt that names no mode runs in the session\'s own', async (
   assert.equal(fx.conversationRow().preferred_relay_mode, 'ask');
 });
 
+test('a send to an import session is queued in agent mode, whatever mode it names or the session stored', async () => {
+  const fx = boot();
+  fx.db.prepare(`UPDATE conversations SET project_ref_json = ?, preferred_relay_mode = 'plan' WHERE id = ?`)
+    .run(JSON.stringify({ homeRelayId: 'relay-self', projectId: 'proj-walnut', importer: true }), CONV);
+  for (const relayMode of ['plan', 'ask', undefined]) {
+    const { status, body } = await fx.send(`go on with the import ${relayMode}`, { relayMode });
+    assert.equal(status, 200, JSON.stringify(body));
+    assert.equal(fx.queueRow(body.messageId).relay_mode, 'agent', String(relayMode));
+  }
+});
+
 test('the header alone marks a prompt as an agent\'s: a minimal origin is stored and nothing unlocks', async () => {
   const fx = boot();
   const { status, body } = await fx.send('@linux-test ping', {}, {

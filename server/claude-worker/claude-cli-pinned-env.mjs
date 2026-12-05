@@ -133,7 +133,11 @@ const OTHER_CASE = new Map(
  * before the live pins land. The SDK has the spawn settings in force before
  * any hook (sdk.d.ts, Options.settings; scripts/claude-cli-hooks-proof.mjs
  * shows it). Hooks in managed settings still run: those are the host admin's.
- * OAR's Claude worker registers no SDK hooks of its own.
+ * An import session's spawn is the exception: it loads no settings file
+ * (settingSources: []), so no such hook can load, and its settings go without
+ * this ban (claude-sdk-adapter.mjs, withImportHooks) to keep the worker's own
+ * SDK hook, the import's read-only hold (shared/import-session-guard.mjs);
+ * canUseTool holds it too.
  */
 export const CLAUDE_CLI_KEY_CHAT_SETTINGS = Object.freeze({ disableAllHooks: true });
 

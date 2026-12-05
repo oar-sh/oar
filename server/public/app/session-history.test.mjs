@@ -67,6 +67,14 @@ function fakeBrowser(startUrl = '/') {
       }
       return moved;
     },
+    /** Lands the queued traversals as one, with one popstate (a browser that merges them). */
+    flushTogether() {
+      const delta = traversals.splice(0).reduce((sum, step) => sum + step, 0);
+      const target = index + delta;
+      if (!delta || target < 0 || target >= entries.length) return;
+      index = target;
+      for (const fn of [...listeners]) fn();
+    },
   };
 }
 
@@ -919,4 +927,49 @@ test('the jump to a waiting question replaces: repeated jumps add no entry', () 
   }
   assert.equal(t.browser.entries.length, 1);
   assert.equal(t.browser.history.state[SESSION_ENTRY], 'conv-badger');
+});
+
+// A page over a list (a project's page over Projects): the page's own back
+// closes it by hand, and the app then pops its entry.
+function pageOverList() {
+  const t = setup();
+  t.open('conv-heron');
+  const list = t.overlay('projects');
+  const page = t.overlay('project-page');
+  list.show();
+  t.run();
+  page.show();
+  t.run();
+  assert.equal(t.browser.entries.length, 4);
+  return { t, list, page };
+}
+
+test('Back right after a page closed by hand, before the app took its entry out: the list under it closes too', () => {
+  const { t, list, page } = pageOverList();
+  page.hide();
+  // The user's Back lands before the page's closing is even reported.
+  t.browser.history.back();
+  t.browser.flush();
+  t.run();
+  assert.deepEqual([list.open, page.open], [false, false]);
+  assert.equal(t.browser.index, 1, 'the entry left behind is taken out as well');
+  assert.equal(t.browser.history.state[SESSION_ENTRY], 'conv-heron');
+  assert.equal(t.app.conv, 'conv-heron');
+  t.back();
+  assert.equal(t.app.conv, 'conv-otter');
+});
+
+test('Back landing with the app\'s own pop in one (a browser that merges them): the list closes, nothing is written again', () => {
+  const { t, list, page } = pageOverList();
+  page.hide();
+  t.timers.runDue(); // the closing reported; the app asks for its pop
+  t.browser.history.back();
+  t.browser.flushTogether();
+  t.run();
+  assert.deepEqual([list.open, page.open], [false, false]);
+  assert.equal(t.browser.index, 1);
+  assert.equal(t.browser.history.state[SESSION_ENTRY], 'conv-heron');
+  assert.equal(t.app.conv, 'conv-heron');
+  t.back();
+  assert.equal(t.app.conv, 'conv-otter');
 });

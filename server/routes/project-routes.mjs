@@ -25,6 +25,11 @@
 //   POST   /api/projects/:projectId/slices/:sliceId/check-again
 //                                            the owner's "Check again" of a
 //                                            slice's pending commit check
+//   POST   /api/projects/:projectId/slices/:sliceId/reopen
+//                                            the owner's "Reopen" of a
+//                                            verified slice ({ state:
+//                                            in_progress | implemented, note,
+//                                            version })
 //   PATCH  /api/projects/:projectId          the settings ({ version, name?,
 //                                            goal?, key?, state?, pausedUntil?,
 //                                            pauseNote?, repo?, staleDays?,
@@ -36,7 +41,11 @@
 //                                            ({ toRelayId })
 //   POST   /api/projects/:projectId/move/resolve
 //                                            "Resolve now": ask the other
-//                                            relay again about an open move
+//                                            relay again about an open move;
+//                                            { withdraw: true }: "Cancel move"
+//                                            (the other relay ends its card);
+//                                            with force: true, cancel it here
+//                                            when that relay cannot be asked
 //
 // A paired relay is asked through its peer list_projects route, with this
 // relay's key, and answers what its agents may list (no drafts, no archived
@@ -52,7 +61,7 @@ import { TOO_OLD } from '../services/project-remote.mjs';
 import { createProjectRepository } from '../repositories/project-repository.mjs';
 import { createProjectActivityGather } from '../services/project-activity.mjs';
 import { createProjectPage, pageHistory } from '../services/project-page.mjs';
-import { MOVE_UNRESOLVED_TEXT, createMoveTargets, isUnresolvedMove, resolvedMove, settingsChanges } from '../services/project-settings.mjs';
+import { createMoveTargets, isUnresolvedMove, resolvedMove, settingsChanges, unresolvedMoveText } from '../services/project-settings.mjs';
 
 // A paired relay is asked this long before it counts as unreachable (the Inbox's).
 export const PROJECTS_REMOTE_TIMEOUT_MS = 5_000;
@@ -64,6 +73,8 @@ const ID_MAX = 200;
 const TIME_MAX = 40;
 const LABEL_MAX = PROJECT_LIMITS.title;
 const ERROR_MAX = 200;
+// Where the owner's Reopen takes a verified slice (the service's reopen rows).
+const REOPEN_STATES = Object.freeze(['in_progress', 'implemented']);
 
 function toText(value) {
   return typeof value === 'string' ? value.trim() : '';
@@ -81,6 +92,9 @@ function isPlainObject(value) {
 function count(value) {
   return Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
+
+// A paired relay's warning count, held to what a badge can show.
+const REMOTE_WARNINGS_MAX = 999;
 
 function cleanProgress(progress) {
   if (!isPlainObject(progress)) return null;
@@ -119,6 +133,7 @@ export function cleanRemoteProject(row) {
     progress: cleanProgress(row.progress),
     updatedAt: clip(row.updatedAt, TIME_MAX) || null,
     version: count(row.version),
+    ...(count(row.warnings) ? { warnings: Math.min(count(row.warnings), REMOTE_WARNINGS_MAX) } : {}),
   };
 }
 
@@ -172,7 +187,8 @@ export function registerProjectRoutes(app, {
 
   function ownProjects(includeArchived) {
     const { projects, totals } = parts.service().listProjects({ includeArchived });
-    return { projects: projects.map((row) => ({ ...row, groups: groupsOf(row.id) })), totals };
+    const warnings = parts.warnings?.() || null;
+    return { projects: projects.map((row) => ({ ...row, groups: groupsOf(row.id), ...(warnings ? { warnings: warnings.countOf(row.id) } : {}) })), totals };
   }
 
   async function remoteProjects(relay) {
@@ -304,8 +320,14 @@ export function registerProjectRoutes(app, {
       return '';
     }
   };
-  const gatherer = createProjectActivityGather({ registry: remoteRelayRegistry, client: remoteRelayClient, selfRelayId: () => parts.selfRelayId() });
-  const page = createProjectPage({ parts, sessionOf, relayNameOf, gather: gatherer.gather, moveState: (id) => parts.move().moveState(id) });
+  // The paired relays' activity: the one the warnings use (parts), else its own.
+  let ownGatherer = null;
+  const gather = (projectId, options) => {
+    const shared = parts.gather?.();
+    ownGatherer ??= shared ? null : createProjectActivityGather({ registry: remoteRelayRegistry, client: remoteRelayClient, selfRelayId: () => parts.selfRelayId(), usage: () => parts.usage?.() });
+    return (shared || ownGatherer).gather(projectId, options);
+  };
+  const page = createProjectPage({ parts, sessionOf, relayNameOf, gather, moveState: (id) => parts.move().moveState(id) });
 
   // The relay a moved project went to, for "Open there".
   async function movedTo(error) {
@@ -346,6 +368,16 @@ export function registerProjectRoutes(app, {
     }
   });
 
+  // One line per change: the action, the project id's start and the outcome.
+  // On a refusal the id may be the param as sent (a key or any text): only
+  // the characters an id or key has are kept, at most 8.
+  const logged = (action, projectId, outcome) => {
+    try {
+      logger?.log?.(`[projects] ${action} project=${toText(projectId).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 8)} → ${outcome}`);
+    } catch {}
+  };
+  const outcomeOf = (error) => toText(error?.code) || 'error';
+
   // One check per slice at a time: a second click, or another tab, waits for it.
   const checking = new Map();
 
@@ -374,18 +406,42 @@ export function registerProjectRoutes(app, {
     }
   });
 
+  // POST /api/projects/:projectId/slices/:sliceId/reopen — the owner's "Reopen"
+  // of a verified slice, by the service's own rule. The slice's version pins
+  // the state read here; what still runs for the old verify on this relay
+  // (its re-check job, its drift watch) ends with it.
+  app.post('/api/projects/:projectId/slices/:sliceId/reopen', auth, (req, res) => {
+    if (refuseRemote(req, res)) return;
+    try {
+      const body = isPlainObject(req.body) ? req.body : {};
+      const state = toText(body.state);
+      if (!REOPEN_STATES.includes(state)) throw new ProjectError(PROJECT_ERRORS.invalid, 'state is in_progress or implemented', { field: 'state' });
+      if (!Number.isSafeInteger(body.version)) throw new ProjectError(PROJECT_ERRORS.invalid, 'version is the slice\'s version as shown', { field: 'version' });
+      const service = parts.service();
+      const { project, milestones } = service.readProject(req.params.projectId, { historyLimit: 0 });
+      const wanted = toText(req.params.sliceId);
+      const slice = milestones.flatMap((milestone) => milestone.slices).find((item) => item.id === wanted || item.key === wanted);
+      if (!slice) throw new ProjectError(PROJECT_ERRORS.sliceNotFound, 'There is no such slice in this project.');
+      if (slice.state !== 'verified') {
+        throw new ProjectError(PROJECT_ERRORS.notVerified, 'only a verified slice is reopened', { sliceId: slice.id, state: slice.state, version: slice.version });
+      }
+      const answer = service.setSliceState({ kind: 'person' }, project.id, slice.id, { state, note: body.note }, { version: body.version });
+      try {
+        parts.outbox?.()?.endRechecks(parts.selfRelayId(), project.id, slice.id);
+      } catch (error) {
+        logged('reopen', project.id, `rechecks not ended: ${outcomeOf(error)}`);
+      }
+      logged('reopen', project.id, 'ok');
+      res.json({ ok: true, projectId: project.id, ...answer });
+    } catch (error) {
+      logged('reopen', req.params.projectId, outcomeOf(error));
+      sendError(res, error, 'reopen');
+    }
+  });
+
   // ─── The settings and the home relay ───────────────────────────────────────
 
   const moveTargets = createMoveTargets({ registry: remoteRelayRegistry, client: remoteRelayClient, selfRelayId: () => parts.selfRelayId() });
-  // One line per change: the action, the project id's start and the outcome.
-  // On a refusal the id may be the param as sent (a key or any text): only
-  // the characters an id or key has are kept, at most 8.
-  const logged = (action, projectId, outcome) => {
-    try {
-      logger?.log?.(`[projects] ${action} project=${toText(projectId).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 8)} → ${outcome}`);
-    } catch {}
-  };
-  const outcomeOf = (error) => toText(error?.code) || 'error';
 
   // PATCH /api/projects/:projectId — the settings.
   app.patch('/api/projects/:projectId', auth, (req, res) => {
@@ -432,14 +488,15 @@ export function registerProjectRoutes(app, {
   app.post('/api/projects/:projectId/move/resolve', auth, async (req, res) => {
     if (refuseRemote(req, res)) return;
     try {
-      const answer = await parts.move().cancelMove({ kind: 'person' }, req.params.projectId);
-      logged('move resolve', answer.projectId, answer.state);
+      const body = isPlainObject(req.body) ? req.body : {};
+      const answer = await parts.move().cancelMove({ kind: 'person' }, req.params.projectId, { withdraw: body.withdraw === true, force: body.force === true });
+      logged('move resolve', answer.projectId, answer.forced ? 'forced' : answer.state);
       res.json({ ...answer, ...(await movedTo({ details: answer })) });
     } catch (error) {
       const cancelled = resolvedMove(error);
       logged('move resolve', error?.details?.projectId || req.params.projectId, cancelled ? 'cancelled' : outcomeOf(error));
       if (cancelled) return res.json(cancelled);
-      if (isUnresolvedMove(error)) return res.status(409).json({ ok: false, error: MOVE_UNRESOLVED_TEXT, code: error.code, details: error.details });
+      if (isUnresolvedMove(error)) return res.status(409).json({ ok: false, error: unresolvedMoveText(error), code: error.code, details: error.details });
       sendError(res, error, 'move resolve');
     }
   });

@@ -59,14 +59,16 @@ export const RELAY_EVENT_PROJECT_CHANGED_TYPE = 'project_changed';
 export const RELAY_EVENT_PROJECT_LEVEL_TYPES = Object.freeze([RELAY_EVENT_PROJECT_CHANGED_TYPE]);
 // What a project_changed event says changed. `deleted` and `moved` (to
 // another relay, named by its id in `toRelayId`) are a subscription's last
-// event (it ends with it). `warning` is kept for project warnings; nothing
-// sends it yet.
+// event (it ends with it). `warning` is a project warning newly raised (its
+// kind in `warning`, the slice when it has one), or with `count` how many more
+// were raised than one evaluation tells one by one.
 export const PROJECT_CHANGED_KINDS = Object.freeze(['slice_state', 'milestone_closed', 'paused', 'resumed', 'deleted', 'moved', 'warning']);
 // The kinds after which the subscription has ended.
 export const PROJECT_CHANGED_LAST_KINDS = Object.freeze(['deleted', 'moved']);
 // Who made the change, as a class: the owner, an agent of the project's home
-// relay, an agent of a paired relay. Never a name or a title.
-export const PROJECT_CHANGED_ACTORS = Object.freeze(['owner', 'home_agent', 'paired_agent']);
+// relay, an agent of a paired relay, or the relay itself (a warning). Never a
+// name or a title.
+export const PROJECT_CHANGED_ACTORS = Object.freeze(['owner', 'home_agent', 'paired_agent', 'relay']);
 // Not subscribable, and never taken from a paired relay: the reply to a
 // prompt the conversation sent and no longer waited for
 // (services/relay-late-reply-service.mjs), and the replier's word that its
@@ -711,6 +713,7 @@ const PROJECT_CHANGED_BY = Object.freeze({
   owner: 'by the owner',
   home_agent: 'by an agent on the project\'s home relay',
   paired_agent: 'by an agent on a paired relay',
+  relay: 'by the relay',
 });
 
 /**
@@ -736,7 +739,11 @@ function projectChangedLine(prefix, detail) {
   else if (change === 'paused' || change === 'resumed') what = `${change} (${state(detail.from)} → ${state(detail.to)})`;
   else if (change === 'deleted') what = 'deleted';
   else if (change === 'moved') what = `moved to relay ${id(detail.toRelayId) || 'unknown'}`;
-  else what = 'warning';
+  else if (Number.isSafeInteger(detail.count) && detail.count > 0) what = `has ${detail.count} more new warning${detail.count === 1 ? '' : 's'}`;
+  else {
+    const kind = oneLine(plain(detail.warning), 40).replace(/[^a-z_]/g, '');
+    what = `warning${kind ? ` ${kind}` : ''}${detail.sliceKey || detail.sliceId ? ` on ${named('slice', detail.sliceKey, detail.sliceId)}` : ''}`;
+  }
   const by = PROJECT_CHANGED_BY[oneLine(detail.actor, 20)] || 'by someone';
   const ended = PROJECT_CHANGED_LAST_KINDS.includes(change) ? '; this subscription has ended' : '';
   return `${prefix}${RELAY_EVENT_PROJECT_CHANGED_TYPE}: ${named('project', detail.projectKey, detail.projectId)} ${what}, ${by}${ended}`;

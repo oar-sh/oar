@@ -88,7 +88,8 @@ import { isSetupRequired, updateProviderReadinessInputs } from './provider-readi
 import { newChatProviderOptions, preselectedNewChatProvider, readLastNewChatProvider, rememberNewChatProvider } from './new-chat-providers.mjs';
 import { SETUP_TEXT } from './no-conversation-state.mjs';
 import { openSettingsModal } from './settings-modal.js';
-import { START_ON_SUBSCRIPTION_ACTION, newChatClaudeApiRefusalActions } from './relay-error-ctas.mjs';
+import { newChatClaudeApiRefusalActions } from './relay-error-ctas.mjs';
+import { newChatImportProviderOptions, readProjectImportRequest, showNewConversationClaudeApiRefusal, showProjectImportRefusal, syncProjectImportModal } from './project-import-ui.js';
 import { captureReadingBlock, restoreReadingBlock } from './transcript-viewport-anchor.mjs';
 import { runRelayErrorCta, renderMessages, renderNoConversationState, restoreInFlightThinking, focusConversationMessageById, noteTranscriptJump, getTranscriptJumpEpoch, getTranscriptLiveRowEpoch, flushConversationDraft, hydrateConversationDraft, beginConversationDraftSwitch, openStopTurnConfirmationForConversation, conversationHasActiveTurn, captureConversationReadingAnchor, restoreConversationReadingAnchor, detachConversationWindowFromTail, mergeMessagesIntoTranscript, isConversationWindowAtTail } from './conversation-view.js';
 import { mergeTailPage } from './transcript-reading-anchor.mjs';
@@ -2533,15 +2534,16 @@ async function openNewConversationModelModal() {
     catalog: catalog || null,
   });
   applyNewConversationSetupState(isSetupRequired(readiness));
+  syncProjectImportModal();
   // Every open starts from empty cloud fields; the folder lookup refills them.
   resetNewConversationCloudState();
   clearNewConversationClaudeApiRefusal();
   bindNewConversationCloudInputs();
   const providerSelect = document.getElementById('new-conversation-provider-select');
-  const options = newChatProviderOptions({
+  const options = newChatImportProviderOptions(newChatProviderOptions({
     copilot: copilotSettings, openai: settings, claude: claudeSettings, claudeApi: claudeApiSettings,
     claudeCloud: claudeCloudSettings, cursor: cursorSettings, grok: grokSettings, deepseek: deepseekSettings,
-  });
+  }));
   if (providerSelect) {
     providerSelect.replaceChildren(...options.map((option) => Object.assign(document.createElement('option'), { value: option.value, textContent: option.label })));
     // With one provider on, the row is a single dead option: hidden.
@@ -2660,6 +2662,8 @@ async function createNewConversation(selectedModel, selectedReasoningEffort = ''
     showNewConversationCloudError('');
     cloudSource = validation.cloudSource;
   }
+  const projectImport = readProjectImportRequest();
+  if (projectImport === null) return;
   setNewConversationInFlight(true);
   const confirmButton = document.getElementById('new-conversation-model-confirm');
   if (confirmButton) confirmButton.disabled = true;
@@ -2678,8 +2682,8 @@ async function createNewConversation(selectedModel, selectedReasoningEffort = ''
       // to travel with it or every new chat would come back as the default one.
       // The composer's selector wins over storage: storage holds the last
       // explicit choice, which is not the mode of the conversation on screen.
-      // A cloud session has no relay modes, so it never inherits Plan or Ask.
-      relayMode: isCloud
+      // A cloud session has no relay modes, so it never inherits Plan or Ask; an import runs in agent mode.
+      relayMode: projectImport ? 'agent' : isCloud
         ? 'agent'
         : (String(
           // With a cloud chat on screen the selector is hidden and pinned to
@@ -2691,6 +2695,7 @@ async function createNewConversation(selectedModel, selectedReasoningEffort = ''
       workspaceRootPath: selectedCwd || undefined,
       // Claude Cloud only: the repository (and branch) the session clones.
       cloudSource,
+      projectImport,
       title: 'New Conversation',
     });
     const nextConversationId = String(result?.conversationId || '').trim();
@@ -2752,9 +2757,10 @@ async function createNewConversation(selectedModel, selectedReasoningEffort = ''
       })
       : [];
     if (claudeApiActions.length) {
-      showNewConversationClaudeApiRefusal(error?.message || 'Claude API could not start this chat.', claudeApiActions, selectedModel);
+      showNewConversationClaudeApiRefusal(error?.message || 'Claude API could not start this chat.', claudeApiActions, selectedModel, { startNewConversationOnSubscription, closeNewConversationModelModal, runRelayErrorCta });
       return;
     }
+    if (!recovered && showProjectImportRefusal(error)) return;
     showTransientRelayNotice(recovered
       // The chat is usable, but its worker did not start, so say what broke.
       ? `The chat was created, but its session could not start: ${error?.message || 'unknown error'}.`
@@ -2799,40 +2805,6 @@ async function startNewConversationOnSubscription(model) {
     reasoningSelect.value = effort;
   }
   await confirmNewConversationModel();
-}
-
-function showNewConversationClaudeApiRefusal(message, actions, model) {
-  const note = document.getElementById('new-conversation-refusal');
-  if (!note) {
-    showTransientRelayNotice(message, 12000);
-    return;
-  }
-  const text = document.createElement('div');
-  text.className = 'new-conversation-refusal-text';
-  text.textContent = message;
-  const buttons = document.createElement('div');
-  buttons.className = 'new-conversation-refusal-actions';
-  for (const item of actions) {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = 'summary-btn';
-    button.dataset.action = item.action;
-    button.textContent = item.label;
-    button.addEventListener('click', (event) => {
-      event.preventDefault();
-      if (item.action === START_ON_SUBSCRIPTION_ACTION) {
-        void startNewConversationOnSubscription(model);
-        return;
-      }
-      closeNewConversationModelModal();
-      runRelayErrorCta(item.action);
-    });
-    buttons.appendChild(button);
-  }
-  note.replaceChildren(text, buttons);
-  note.hidden = false;
-  // The modal's body scrolls: on a phone the note lands below the fold.
-  note.scrollIntoView?.({ block: 'nearest' });
 }
 
 export async function confirmNewConversationModel() {

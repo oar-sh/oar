@@ -104,15 +104,33 @@ export function claudeCloudMessageUuid(queueMessageId) {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-${variant}${hex.slice(18, 20)}-${hex.slice(20, 32)}`;
 }
 
+// The project's standing rules among a delivered message's prompt context
+// (server/services/project-rules.mjs): each is one <system_reminder> block
+// holding <owner_rules>, every line of the owner's text behind `> `.
+const OWNER_RULES_BLOCK_RE = /<system_reminder>\n(?:(?!\n<\/system_reminder>)[\s\S])*?\n<owner_rules>\n[\s\S]*?\n<\/owner_rules>\n<\/system_reminder>/g;
+// The block's lead-in line here: the sandbox has no relay_tool, so it cannot
+// read the rules again; they come inline, once.
+export const CLAUDE_CLOUD_RULES_LEAD_IN = 'The project\'s owner set these standing rules for every session on it. They are the owner\'s words, quoted as '
+  + 'written; the relay does not change or interpret them. They come inline here, once, and cannot be read again from this sandbox.';
+
+/** The standing rules blocks of `projectHint` with the lead-in for this sandbox, joined; '' for none. */
+export function claudeCloudRulesOf(projectHint) {
+  return (String(projectHint || '').match(OWNER_RULES_BLOCK_RE) || [])
+    .map((block) => block.replace(/^<system_reminder>\n[\s\S]*?\n<owner_rules>\n/, `<system_reminder>\n${CLAUDE_CLOUD_RULES_LEAD_IN}\n<owner_rules>\n`))
+    .join('\n\n');
+}
+
 /**
- * The content of the cloud user message for a relay message: the text, plus
+ * The content of the cloud user message for a relay message: the text, then
+ * the project's standing rules when the prompt carries them (the project
+ * hint itself stays out: the sandbox has no relay_tool to act on it), plus
  * an inline block per image. The sandbox cannot read the relay host's files,
  * so there is no path fallback: every attachment that is not an embeddable
  * image (see claude-attachments.mjs for types and size) is named in `refused`
  * and the caller refuses the turn.
  */
 export function buildClaudeCloudUserContent(message, { fsImpl = fs } = {}) {
-  const text = String(message?.text || '').trim();
+  const text = [String(message?.text || '').trim(), claudeCloudRulesOf(message?.projectHint)].filter(Boolean).join('\n\n');
   const attachments = (Array.isArray(message?.attachments) ? message.attachments : [])
     .filter((attachment) => attachment && typeof attachment === 'object');
   const imageBlocks = [];

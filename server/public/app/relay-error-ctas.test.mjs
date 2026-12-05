@@ -145,7 +145,10 @@ test('New Chat answers a refused Claude API start with the settings and the same
   assert.deepEqual(newChatClaudeApiRefusalActions('SOMETHING_ELSE', { subscriptionOffered: true }), []);
   const source = fs.readFileSync(fileURLToPath(new URL('./journal-view.js', import.meta.url)), 'utf8');
   assert.match(source, /newChatClaudeApiRefusalActions\(error\?\.payload\?\.code, \{\s+subscriptionOffered: newConversationProviderOffered\('claude'\),/);
-  assert.match(source, /item\.action === START_ON_SUBSCRIPTION_ACTION\) \{\s+void startNewConversationOnSubscription\(model\);/);
+  // The note itself is drawn by project-import-ui.js.
+  const note = fs.readFileSync(fileURLToPath(new URL('./project-import-ui.js', import.meta.url)), 'utf8');
+  assert.match(note, /item\.action === START_ON_SUBSCRIPTION_ACTION\) \{\s+void startNewConversationOnSubscription\(model\);/);
+  assert.match(source, /showNewConversationClaudeApiRefusal\([^\n]*claudeApiActions, selectedModel, \{ startNewConversationOnSubscription, closeNewConversationModelModal, runRelayErrorCta \}\);/);
   assert.match(source, /providerSelect\.value = 'claude';\s+await populateNewConversationModelSelect\('claude'\);/);
   const html = fs.readFileSync(fileURLToPath(new URL('../index.html', import.meta.url)), 'utf8');
   assert.match(html, /<div id="new-conversation-refusal" class="new-conversation-setup-note new-conversation-refusal" role="alert" hidden><\/div>/);
@@ -176,7 +179,7 @@ test('the stop note of a self-started turn on the key keeps its buttons with 5 +
 });
 
 test('New Chat brings its refusal note into view: the dialog body scrolls on a phone', () => {
-  const source = fs.readFileSync(fileURLToPath(new URL('./journal-view.js', import.meta.url)), 'utf8');
+  const source = fs.readFileSync(fileURLToPath(new URL('./project-import-ui.js', import.meta.url)), 'utf8');
   assert.match(source, /note\.hidden = false;\n\s+\/\/ The modal's body scrolls: on a phone the note lands below the fold\.\n\s+note\.scrollIntoView\?\.\(\{ block: 'nearest' \}\);/);
 });
 

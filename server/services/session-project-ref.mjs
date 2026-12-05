@@ -56,6 +56,23 @@ export function readProjectRef(raw) {
   };
 }
 
+/**
+ * The ref of an import session (one that carries `importer: true`, written
+ * only by the person's import start), or null. readProjectRef drops the
+ * marker, so a ref written any other way never has it.
+ */
+export function importerRef(raw) {
+  let value = raw;
+  if (typeof raw === 'string') {
+    try {
+      value = JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  }
+  return value && typeof value === 'object' && value.importer === true ? readProjectRef(value) : null;
+}
+
 /** What a route answers for a session's ref (`projectRef`): null for none. */
 export function projectRefAnswer(raw) {
   const ref = readProjectRef(raw);
@@ -173,6 +190,9 @@ export function planProjectRefUpdate(refs, wanted, currentRaw, settled = null) {
   const named = Object.prototype.hasOwnProperty.call(wanted || {}, 'project');
   if (!named && wanted?.slice === undefined) return {};
   if (!refs?.available?.()) return { refusal: projectRefRefusal(new Error('no project storage'), tail) };
+  if (importerRef(currentRaw)) {
+    return { refusal: projectRefRefusal(new ProjectError(PROJECT_ERRORS.importOnly, 'this session imports a draft project: its project stays that draft until the owner confirms or discards it', { field: 'project' }), tail) };
+  }
   const current = readProjectRef(currentRaw);
   if (named && wanted.project === null) {
     if (!current) return {};
@@ -258,7 +278,9 @@ export function createSessionProjectRefs({ db, selfRelayId, now = () => Date.now
     statements ??= {
       get: db.prepare(`SELECT ${PROJECT_REF_COLUMN} AS ref FROM conversations WHERE id = ?`),
       set: db.prepare(`UPDATE conversations SET ${PROJECT_REF_COLUMN} = ? WHERE id = ?`),
-      carry: db.prepare(`UPDATE conversations SET ${PROJECT_REF_COLUMN} = (SELECT ${PROJECT_REF_COLUMN} FROM conversations WHERE id = ?) WHERE id = ?`),
+      // Without the standing rules' delivery record: the successor gets them once.
+      carry: db.prepare(`UPDATE conversations SET ${PROJECT_REF_COLUMN} = (SELECT CASE WHEN json_valid(${PROJECT_REF_COLUMN})
+        THEN json_remove(${PROJECT_REF_COLUMN}, '$.rules') ELSE ${PROJECT_REF_COLUMN} END FROM conversations WHERE id = ?) WHERE id = ?`),
     };
     return statements;
   }
@@ -288,15 +310,33 @@ export function createSessionProjectRefs({ db, selfRelayId, now = () => Date.now
     };
   }
 
-  /** Stores `ref` (from resolve) on the conversation, or clears it (null). */
+  // The standing rules' delivery record a write keeps (project-rules.mjs).
+  function keptRules(conversationId) {
+    try {
+      const value = JSON.parse(stmts().get.get(String(conversationId || ''))?.ref || 'null');
+      const rules = value && typeof value === 'object' ? value.rules : null;
+      return rules && typeof rules === 'object' && !Array.isArray(rules) ? rules : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Stores `ref` (from resolve) on the conversation, or clears it (null).
+   * The standing rules' delivery record stays, also on a cleared ref: set to
+   * the same project again, the session does not get them twice.
+   */
   function write(conversationId, ref) {
+    const rules = keptRules(conversationId);
+    const kept = rules ? { rules } : {};
     const value = ref ? JSON.stringify({
       homeRelayId: ref.homeRelayId,
       projectId: ref.projectId,
       sliceId: ref.sliceId || null,
       setAt: new Date(now()).toISOString(),
       ...(ref.unverified === true ? { unverified: true } : {}),
-    }) : null;
+      ...kept,
+    }) : (rules ? JSON.stringify(kept) : null);
     return stmts().set.run(value, String(conversationId || '')).changes > 0;
   }
 
@@ -314,6 +354,34 @@ export function createSessionProjectRefs({ db, selfRelayId, now = () => Date.now
       }
       return write(conversationId, ref);
     })();
+  }
+
+  /** The import start's ref: the draft `projectId` of this relay, with the marker. */
+  function writeImport(conversationId, projectId) {
+    const value = JSON.stringify({ homeRelayId: selfId(), projectId: idText(projectId), sliceId: null, setAt: new Date(now()).toISOString(), importer: true });
+    return stmts().set.run(value, String(conversationId || '')).changes > 0;
+  }
+
+  /** The draft of this relay a session imports, or '' (none, or not an import). */
+  function importerOf(conversationId) {
+    if (!available()) return '';
+    const ref = importerRef(stmts().get.get(String(conversationId || ''))?.ref);
+    return ref && ref.homeRelayId === selfId() ? ref.projectId : '';
+  }
+
+  /**
+   * The owner decided on the draft: its import sessions keep the ref without
+   * the marker. Returns their ids.
+   */
+  function clearImporter(projectId) {
+    if (!available()) return [];
+    const ids = [];
+    for (const row of refsOf(selfId(), projectId)) {
+      if (!importerOf(row.id)) continue;
+      const { setAt: _setAt, ...ref } = row.ref;
+      if (write(row.id, ref)) ids.push(row.id);
+    }
+    return ids;
   }
 
   function refsOf(homeRelayId, projectId) {
@@ -393,5 +461,8 @@ export function createSessionProjectRefs({ db, selfRelayId, now = () => Date.now
     }
   }
 
-  return { available, selfRelayId: selfId, resolve, write, writeChecked, repoint, markVerified, read, carryToCompacted, creatorLineage };
+  return {
+    available, selfRelayId: selfId, resolve, write, writeChecked, repoint, markVerified, read, carryToCompacted, creatorLineage,
+    writeImport, importerOf, clearImporter,
+  };
 }

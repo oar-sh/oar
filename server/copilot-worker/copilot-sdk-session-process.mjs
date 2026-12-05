@@ -63,12 +63,8 @@ import { buildCopilotMessageOptions } from './copilot-attachments.mjs';
 import { byokRebuildReason, resolveByokSession, resolveCopilotProviderConfig } from './copilot-byok-provider.mjs';
 import { assertSupportedCopilotSdk, copilotSessionOptions } from '../copilot-sdk-runtime.mjs';
 import {
-  createBackgroundShellTracker,
-  createReplayGate,
-  describeSettledAgent,
-  describeSettledShell,
-  isContinuationOpeningEvent,
-  settledAgentFromNotification,
+  createBackgroundShellTracker, createReplayGate, describeSettledAgent, describeSettledShell,
+  isContinuationOpeningEvent, settledAgentFromNotification,
 } from './copilot-continuation-signals.mjs';
 import { createCopilotEventNormalizer, formatToolActivityText } from './copilot-sdk-event-normalizer.mjs';
 import {
@@ -93,6 +89,7 @@ import {
 } from './copilot-ask-user-tool.mjs';
 import { buildCopilotRemoteRelayTool } from './copilot-remote-relay-tool.mjs';
 import { createRemoteRelayToolGate, isRemoteRelayToolName } from '../../shared/remote-relay-tool-core.mjs';
+import { IMPORT_SESSION_REASON } from '../../shared/import-session-guard.mjs';
 import {
   EXIT_PLAN_BOARD_POSTED_FEEDBACK,
   EXIT_PLAN_NO_BOARD_FEEDBACK,
@@ -759,6 +756,7 @@ export function createCopilotSdkSessionRunner({
   // so it inherits it — which is what keeps the permission handler and the
   // plan-board gating behaving the same either side of a background wait.
   let lastRelayMode = 'agent';
+  let lastReadOnlyImport = false;
 
   /**
    * The turn a human request belongs to, opened on demand when none is live.
@@ -2450,10 +2448,11 @@ export function createCopilotSdkSessionRunner({
         }),
       },
       getRelayMode: () => activeTurn?.message?.relayMode || lastRelayMode,
+      getReadOnlyImport: () => lastReadOnlyImport,
       // An aborted turn must not leave the human staring at a card whose answer
       // nothing will read; the bridge times the card out instead.
       getSignal: () => activeTurn?.abortController?.signal || null,
-      dbg,
+      importRoot: cwd, dbg, // the session's workingDirectory: an import reads nothing outside it
     });
     const effort = normalizeRelayEffort(reasoningEffort);
     // BYOK: the provider and the model it was built for are remembered for
@@ -2525,12 +2524,11 @@ export function createCopilotSdkSessionRunner({
       // The agent finished planning. Post the board and REFUSE the exit:
       // approving it tells the runtime the plan was accepted and the same turn
       // rolls straight into implementing while the board sits unanswered.
+      // An import session posts no board: its exit is refused like its writes.
       onExitPlanModeRequest: async (request) => {
+        if (lastReadOnlyImport) return { approved: false, feedback: IMPORT_SESSION_REASON };
         const posted = await publishPlanBoard(activeTurn, planTextFromExitRequest(request), 'exit_plan_mode');
-        return {
-          approved: false,
-          feedback: posted ? EXIT_PLAN_BOARD_POSTED_FEEDBACK : EXIT_PLAN_NO_BOARD_FEEDBACK,
-        };
+        return { approved: false, feedback: posted ? EXIT_PLAN_BOARD_POSTED_FEEDBACK : EXIT_PLAN_NO_BOARD_FEEDBACK };
       },
       // Structured elicitation (audit #17): a form-mode request with a schema
       // becomes a relay question card carrying `requestedSchema`; the relay's
@@ -4957,6 +4955,8 @@ export function createCopilotSdkSessionRunner({
     // treats the hand-back as a failed delivery — retry, backoff, worker
     // marked errored — so against one the message is pushed the legacy way.
     if (isDeliveryHeld() && canHandBackHeldDelivery() !== false) return handBackHeldDelivery(message);
+    // The latest delivery says whether this is a read-only import session (copilot-sdk-adapter.mjs).
+    lastReadOnlyImport = message.readOnlyImport === true;
     // Legacy path only: never send a second prompt before the turn-opening one
     // (it would invert the runs), and never start a second turn beside one
     // that is still connecting.

@@ -373,7 +373,8 @@ test('a new write is planned on the project as the queue left it: a verified aft
   assert.equal(sent.body.args.state, 'verified');
   assert.equal(sent.body.commitCheck?.result, 'ok');
   assert.equal(w.tin.slice(w.quince.id, 's1').state, 'verified');
-  assert.deepEqual(w.oak.rows().map((row) => row.state), ['applied']);
+  // The write, and the settled drift watch the ok check leaves.
+  assert.deepEqual(w.oak.rows().map((row) => [row.kind, row.action, row.state, !!row.outcome?.watch]), [['write', 'update_slice', 'applied', false], ['recheck', 'commit_check_result', 'applied', true]]);
 });
 
 // ─── A refused replay ────────────────────────────────────────────────────────

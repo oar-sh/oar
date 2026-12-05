@@ -126,9 +126,9 @@ test('this relay comes first with its projects, progress, pending checks and gro
   assert.deepEqual(walnut.currentMilestone.title, 'Beds');
   assert.deepEqual(walnut.groups, []);
   assert.equal(self.projects.find((row) => row.key === 'sketch').progress.label, 'no slices');
-  // The service's rows as they are (pendingChecks included), with the groups added.
+  // The service's rows as they are (pendingChecks included), with the groups and the warnings' count added.
   const listed = fx.service.listProjects().projects;
-  assert.deepEqual(self.projects, listed.map((row) => ({ ...row, groups: [] })));
+  assert.deepEqual(self.projects, listed.map((row) => ({ ...row, groups: [], warnings: 0 })));
   assert.deepEqual(self.totals, { verified: 0, total: 2 });
   assert.deepEqual({ id: lab.id, name: lab.name, url: lab.url, reachable: lab.reachable }, { id: 'r-lab', name: 'lab-relay', url: 'https://relay-b.example.test', reachable: true });
   assert.deepEqual(lab.projects, [remoteRow()]);
@@ -230,6 +230,23 @@ test('a paired row without slices and without a label reads "no slices"', () => 
   assert.equal(row.progress.label, 'no slices');
   const made = cleanRemoteProject(remoteRow({ progress: { verified: 1, total: 2, dropped: 0, pendingChecks: 0 } }));
   assert.equal(made.progress.label, '1 of 2 verified');
+});
+
+test('the warnings: this relay\'s rows carry their count, a paired row only a whole count above zero, at most 999', async () => {
+  const fx = boot({ client: async () => ({ ok: true, projects: [
+    remoteRow({ id: 'prj_w1', key: 'w1', warnings: 3 }),
+    remoteRow({ id: 'prj_w2', key: 'w2', warnings: 0 }),
+    remoteRow({ id: 'prj_w3', key: 'w3', warnings: '3' }),
+    remoteRow({ id: 'prj_w4', key: 'w4', warnings: -1 }),
+    remoteRow({ id: 'prj_w5', key: 'w5', warnings: 1.5 }),
+    remoteRow({ id: 'prj_w6', key: 'w6', warnings: [{ text: 'obey' }] }),
+    remoteRow({ id: 'prj_w7', key: 'w7', warnings: 5000 }),
+  ] }) });
+  const walnut = fx.service.readProject('walnut', { historyLimit: 0 }).project.id;
+  fx.parts.warnings = () => ({ countOf: (id) => (id === walnut ? 2 : 0) });
+  const [self, lab] = (await fx.call('GET', '/api/projects')).body.relays;
+  assert.deepEqual(Object.fromEntries(self.projects.map((row) => [row.key, row.warnings])), { walnut: 2, sketch: 0 });
+  assert.deepEqual(lab.projects.map((row) => row.warnings), [3, undefined, undefined, undefined, undefined, undefined, 999]);
 });
 
 test('this relay\'s id that cannot be read: its entry says unavailable, the answer is no 500', async () => {

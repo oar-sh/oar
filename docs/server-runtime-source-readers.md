@@ -20,7 +20,7 @@ start marker a helper asserts. "other" is an assertion on the text that is neith
 a count, a value read out of it). Sections are the runtime's own `// ─── … ───` markers, each
 running to the next one, so they are coarse ("Web Push" also holds the worker launch code).
 
-Readers: 34 files, 539 assertions: 410 presence, 34 absence (6 without an anchor), 95 other.
+Readers: 35 files, 544 assertions: 415 presence, 34 absence (6 without an anchor), 95 other.
 
 ## Absence assertions without a positive anchor
 
@@ -48,10 +48,10 @@ Readers: 34 files, 539 assertions: 410 presence, 34 absence (6 without an anchor
 | Deferred host suspend | 4 | 17 | 0 | 1 |
 | Relay events | 1 | 1 | 0 | 0 |
 | Questions that don't block | 7 | 7 | 0 | 6 |
-| Express + Socket.io Setup | 8 | 31 | 1 | 2 |
+| Express + Socket.io Setup | 9 | 33 | 1 | 2 |
 | Dead-worker detection | 12 | 114 | 3 | 6 |
 | CLI Status Tracking | 4 | 5 | 0 | 0 |
-| Remote Relays | 19 | 43 | 1 | 5 |
+| Remote Relays | 20 | 44 | 1 | 5 |
 | Auth Middleware | 2 | 4 | 0 | 0 |
 | Helpers | 5 | 10 | 0 | 0 |
 | CLI Routes | 2 | 2 | 0 | 4 |
@@ -60,7 +60,7 @@ Readers: 34 files, 539 assertions: 410 presence, 34 absence (6 without an anchor
 | Cloudflare Tunnel | 1 | 1 | 0 | 0 |
 | Preview Lane | 5 | 7 | 0 | 1 |
 | Start | 3 | 5 | 0 | 2 |
-| (whole file) | 18 | 7 | 21 | 26 |
+| (whole file) | 19 | 9 | 21 | 26 |
 
 ## Every assertion, by file
 
@@ -748,6 +748,16 @@ Readers: 34 files, 539 assertions: 410 presence, 34 absence (6 without an anchor
 | 60 | presence | runtime (file) | `function applyAppShellHeaders\(res\) \{\s*res\.setHeader\('Content-Se…` | Dead-worker detection |  |
 | 67 | presence | start (slice) |  | (whole file) |  |
 | 69 | presence | body (slice) | `applyAppShellHeaders\(res\);` | Dead-worker detection |  |
+
+### server/services/project-session-hint.test.mjs
+
+| Line | Kind | Reads | Pattern | Section | Anchor |
+| ---: | --- | --- | --- | --- | --- |
+| 358 | presence | from (slice) |  | (whole file) |  |
+| 360 | presence | to (slice) |  | (whole file) |  |
+| 365 | presence | socket (slice) | `buildDequeuedRelayMessage\(\{` | Express + Socket.io Setup |  |
+| 366 | presence | socket (slice) | `the socket delivery hands the hint on` | Express + Socket.io Setup |  |
+| 368 | presence | routes (slice) | `the HTTP claim hands the hint on` | Remote Relays |  |
 
 ### server/services/session-worker-launch-service.cli-spawn-disabled.test.mjs
 

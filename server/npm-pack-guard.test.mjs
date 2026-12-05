@@ -129,7 +129,20 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 // 816: a project's settings and its home relay, checked (server/services/project-settings.mjs).
 // 817: the settings fold, built (server/public/app/project-settings-view.mjs).
 // 818: the settings fold, saved, moved and resolved (server/public/app/project-settings-ui.js).
-const MAX_ENTRIES = 818;
+// 819: a project import's tool side, state rule and Inbox card (server/services/project-import.mjs).
+// 820: a project import's start and its fixed prompt (server/services/project-import-start.mjs).
+// 821: the import's form check and card words, without DOM (server/public/app/project-import-view.mjs).
+// 822: New Chat's import mode and its refusal note (server/public/app/project-import-ui.js).
+// 823: the import session's read-only hold, shared by the Claude and Copilot workers (shared/import-session-guard.mjs).
+// 824: a move's offer on the relay it goes to, until its person accepts or refuses (server/services/project-move-offer.mjs).
+// 825: the table of those offers, and the moves' note and lease (server/migrations/0049-project-move-offers.mjs).
+// 826: the project warnings, computed on read and told once (server/services/project-warnings.mjs).
+// 827: the drift watch of verified commits (server/services/project-drift-watch.mjs).
+// 828: a project's usage per slice, milestone and week (server/services/project-usage.mjs).
+// 829: the tables of that usage (server/migrations/0050-project-usage.mjs).
+// 830: the owner's standing rules in a session's prompts (server/services/project-rules.mjs).
+// 831: the owner's Inbox card for a rule an agent proposed (server/services/project-rule-card.mjs).
+const MAX_ENTRIES = 831;
 // 6.25 MiB until 2026-10-07; the pinned messages and the fullscreen file
 // viewer (seven small modules) took the unpacked size to 6.27 MiB. 6.5 MiB
 // until 2026-10-11; the sub-agent records, the event subscriptions and

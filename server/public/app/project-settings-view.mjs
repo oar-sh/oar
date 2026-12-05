@@ -4,15 +4,29 @@
 //
 // The settings show on a project of this relay that takes writes. An
 // archived project shows Unarchive alone; a project on its way to another
-// relay shows where to and "Resolve now"; a draft shows none (it reads as a
-// proposal). Every name, goal, note, URL and relay name goes into the page
+// relay shows where to, "Resolve now" and "Cancel move"; a draft shows none
+// (it reads as a proposal). Every name, goal, note, URL and relay name goes into the page
 // through textContent or an input's value, never as HTML.
+//
+// The standing rules are the owner's text for every session on the project
+// (the server's limit, RULES_MAX). Their counter updates as the person types;
+// a screen reader hears it only near the limit and at it. Rules typed while
+// the project changed are kept over the repaint, with a warning.
 
 import { formatPausedUntil } from './projects-view.mjs';
 
 export const SETTINGS_STATES = Object.freeze(['active', 'paused', 'done']);
 
 const STATE_TEXT = Object.freeze({ active: 'Active', paused: 'Paused', done: 'Done' });
+// A reason the other relay's owner gave, as the server clips it.
+const MOVE_NOTE_CHARS = 500;
+// The longest standing rules, in characters (the server's PROJECT_LIMITS.rules).
+export const RULES_MAX = 4000;
+// From here on the counter is read out.
+export const RULES_NEAR = 3600;
+export const RULES_HELP_TEXT = 'Every session on this project gets these rules in its first prompt, quoted as your words. '
+  + 'A session that is running already reads them with read_project. Agents can propose a rule; it waits for you in the Inbox.';
+export const RULES_KEPT_TEXT = 'The project changed while you typed the rules: your text is kept here. Save puts it in place of the rules saved meanwhile.';
 
 // Why an open move waits, once it is stuck.
 export const MOVE_STUCK_TEXT = Object.freeze({
@@ -29,6 +43,10 @@ const REFUSED_TEXT = Object.freeze({
   too_old: 'that relay runs an older OAR without projects for paired relays',
   target_refused: 'that relay did not take it',
   unavailable: 'this relay needs a database upgrade first',
+});
+// The other relay's reason with PROJECT_MOVE_REFUSED (details.targetReason).
+const REFUSED_TARGET_TEXT = Object.freeze({
+  too_many_offers: 'that relay holds too many moves its owner has not answered yet; try again later',
 });
 const REFUSED_CODE_TEXT = Object.freeze({
   PROJECT_KEY_TAKEN: 'that relay already has a project with this key',
@@ -62,6 +80,7 @@ export function moveText(move, { formatDate = formatPausedUntil } = {}) {
   const stuck = data.stuck ? obj(data.stuck) : null;
   return {
     text: `Moving to ${to}${since}. It is read-only here until the move settles.`,
+    awaitingText: data.awaiting === 'owner' ? `Waiting for the owner of ${to} to accept it.` : '',
     stuckText: stuck
       ? `Stuck${toText(stuck.since) ? ` since ${formatDate(stuck.since)}` : ''}: ${MOVE_STUCK_TEXT[toText(stuck.case)] || MOVE_STUCK_TEXT.unknown}.`
       : '',
@@ -98,6 +117,7 @@ export function settingsModel(page, { formatDate = formatPausedUntil } = {}) {
       repoUrl: toText(repo.url),
       repoBranch: toText(repo.branch),
       staleDays: Number.isSafeInteger(project.staleDays) ? String(project.staleDays) : '',
+      rules: typeof project.rules === 'string' ? project.rules : '',
     },
     states: SETTINGS_STATES.map((value) => ({ value, text: STATE_TEXT[value] })),
     repoWarning: pending
@@ -114,7 +134,7 @@ export function settingsChanges(model, form) {
   const shown = obj(model?.fields);
   const typed = obj(form);
   const changes = {};
-  for (const field of ['name', 'goal', 'key', 'state', 'pauseNote']) {
+  for (const field of ['name', 'goal', 'key', 'state', 'pauseNote', 'rules']) {
     if (field in typed && String(typed[field]) !== shown[field]) changes[field] = String(typed[field]);
   }
   const paused = (changes.state || shown.state) === 'paused';
@@ -131,13 +151,66 @@ export function settingsChanges(model, form) {
   return { changes, version: model?.version ?? null, repoChanged: 'repo' in changes };
 }
 
+const count = (n) => n.toLocaleString('en-US');
+
+/**
+ * The rules' counter for `length` characters: `text` shown at once, `band`
+ * (under, near or at the limit) and `live`, what a screen reader hears
+ * when the band changes ('' under it).
+ */
+export function rulesCount(length) {
+  const n = Math.max(0, Number(length) || 0);
+  const text = `${count(n)} / ${count(RULES_MAX)} characters`;
+  if (n >= RULES_MAX) return { text, band: 'at', live: `The limit is ${count(RULES_MAX)} characters.` };
+  if (n >= RULES_NEAR) return { text, band: 'near', live: `${count(RULES_MAX - n)} characters left of ${count(RULES_MAX)}.` };
+  return { text, band: 'under', live: '' };
+}
+
+/**
+ * The fold's counter for what is in its rules box now. The live region
+ * changes only when the band does, so typing under the limit stays silent.
+ */
+export function syncRulesCount(fold) {
+  const box = fold?.querySelector?.('textarea[name="rules"]');
+  const shown = fold?.querySelector?.('.project-settings-count');
+  const live = fold?.querySelector?.('.project-settings-live');
+  if (!box || !shown || !live) return;
+  const now = rulesCount(box.value.length);
+  shown.textContent = now.text;
+  shown.dataset.band = now.band;
+  if (live.dataset.band !== now.band) {
+    live.dataset.band = now.band;
+    live.textContent = now.live;
+  }
+}
+
+/**
+ * Rules the person typed (`{ typed, shown }` as captured) kept in a fold
+ * repainted on a newer version: in the box, with the warning. Nothing when
+ * the rules saved now are what was typed.
+ */
+export function keepTypedRules(fold, kept) {
+  const box = fold?.querySelector?.('textarea[name="rules"]');
+  if (!box || !kept || typeof kept.typed !== 'string' || kept.typed === box.defaultValue) return false;
+  box.value = kept.typed;
+  const warning = el(fold.ownerDocument, 'p', 'project-settings-warning project-settings-rules-kept', RULES_KEPT_TEXT);
+  box.closest('.project-settings-rules-field')?.append(warning);
+  syncRulesCount(fold);
+  return true;
+}
+
 /** A move route's answer, or its refusal, in words. */
 export function moveOutcomeText(result) {
   const answer = obj(result?.response);
   if (result?.ok) {
     const name = toText(obj(answer.relay).name) || shortId(answer.homeRelayId) || 'the other relay';
     if (answer.state === 'moved') return `Moved to ${name}.`;
+    if (answer.state === 'cancelled' && answer.by === 'owner') {
+      const note = typeof answer.note === 'string' ? answer.note.trim().slice(0, MOVE_NOTE_CHARS) : '';
+      return `Refused by the other relay's owner${note ? `: ${note}` : '.'} The project stays here.`;
+    }
     if (answer.state === 'cancelled') return 'Cancelled: the project stays here.';
+    if (answer.state === 'moving' && answer.awaiting === 'owner') return 'Waiting for the other relay\'s owner to accept it. The project stays moving until then.';
     if (answer.state === 'moving') return 'The other relay has not answered yet: the project stays moving, and this relay asks again.';
     return 'Done.';
   }
@@ -145,11 +218,24 @@ export function moveOutcomeText(result) {
   const details = obj(result?.details);
   if (code === 'PROJECT_MOVE_REFUSED') {
     if (toText(details.reason) === 'not_moving') return 'The project is not moving any more.';
-    const why = REFUSED_CODE_TEXT[toText(details.code)] || REFUSED_TEXT[toText(details.reason)] || toText(details.code) || 'it was refused';
+    const why = REFUSED_TARGET_TEXT[toText(details.targetReason)] || REFUSED_CODE_TEXT[toText(details.code)] || REFUSED_TEXT[toText(details.reason)] || toText(details.code) || 'it was refused';
     return `Not moved: ${why}. The project stays here.`;
   }
   if (REFUSED_CODE_TEXT[code]) return `Not moved: ${REFUSED_CODE_TEXT[code]}. The project stays here.`;
   return toText(result?.refusal) || 'No answer from this relay.';
+}
+
+/**
+ * The question before a forced cancel, or '' when the refusal does not
+ * allow one: the other relay cannot be asked at all.
+ */
+export function forceCancelQuestion(result) {
+  const details = obj(result?.details);
+  if (toText(result?.code) !== 'PROJECT_MOVE_UNRESOLVED' || details.forceable !== true) return '';
+  const risk = details.leased === true
+    ? 'That relay\'s person pressed Accept, so it may have taken the project already; then it will be on both relays.'
+    : 'If that relay took the project already, it will be on both relays.';
+  return `${toText(result?.refusal) || 'The other relay can\'t be asked.'} Cancel the move here anyway? ${risk}`;
 }
 
 /** The relays a project can move to, from GET …/move-targets. */
@@ -161,7 +247,7 @@ export function targetsModel(answer) {
     const relayId = toText(row?.relayId);
     if (!relayId) continue;
     const label = toText(row?.name) || shortId(relayId);
-    if (row?.offered === true) offered.push({ relayId, label });
+    if (row?.offered === true) offered.push({ relayId, label: toText(row?.note) ? `${label} (${toText(row.note)})` : label });
     else others.push({ relayId, label, reason: toText(row?.reason) || 'not offered' });
   }
   return { offered, others, emptyText: rows.length ? '' : 'No paired relay to move it to.' };
@@ -198,6 +284,27 @@ function input(doc, name, value, { type = 'text', multiline = false, max = 0 } =
   node.className = 'project-settings-input';
   node.value = value;
   if (max) node.maxLength = max;
+  return node;
+}
+
+// The standing rules: the box, its counter (shown, not read out; in the
+// warning colour at the limit) and the live region that is read out near
+// the limit.
+function rulesNode(doc, rules) {
+  const box = input(doc, 'rules', rules, { multiline: true, max: RULES_MAX });
+  box.defaultValue = rules;
+  box.classList.add('project-settings-rules');
+  const node = el(doc, 'div', 'project-settings-rules-field');
+  const shown = el(doc, 'span', 'project-settings-hint project-settings-count');
+  shown.setAttribute('aria-hidden', 'true');
+  const live = el(doc, 'span', 'project-settings-live');
+  live.setAttribute('aria-live', 'polite');
+  node.append(field(doc, 'Standing rules', box, RULES_HELP_TEXT), shown, live);
+  const now = rulesCount(rules.length);
+  shown.textContent = now.text;
+  shown.dataset.band = now.band;
+  live.dataset.band = now.band;
+  box.addEventListener('input', () => syncRulesCount(node));
   return node;
 }
 
@@ -254,8 +361,11 @@ export function renderProjectSettings(doc, page, { open = false, targets = null,
   if (model.mode === 'moving') {
     fold.open = true;
     fold.append(el(doc, 'p', 'project-settings-moving', model.move.text));
+    if (model.move.awaitingText) fold.append(el(doc, 'p', 'project-settings-moving project-settings-awaiting', model.move.awaitingText));
     if (model.move.stuckText) fold.append(el(doc, 'p', 'project-settings-stuck', model.move.stuckText));
-    fold.append(button(doc, 'Resolve now', 'settings-resolve', { projectId: model.projectId }));
+    const actions = el(doc, 'div', 'project-settings-actions');
+    actions.append(button(doc, 'Resolve now', 'settings-resolve', { projectId: model.projectId }), button(doc, 'Cancel move', 'settings-cancel-move', { projectId: model.projectId }));
+    fold.append(actions);
     return fold;
   }
   if (model.mode === 'archived') {
@@ -283,6 +393,7 @@ export function renderProjectSettings(doc, page, { open = false, targets = null,
   form.append(field(doc, 'Branch', input(doc, 'repoBranch', f.repoBranch)));
   if (model.repoWarning) form.append(el(doc, 'p', 'project-settings-warning', model.repoWarning));
   form.append(field(doc, 'Stale after (days)', input(doc, 'staleDays', f.staleDays, { type: 'number' })));
+  form.append(rulesNode(doc, f.rules));
   const actions = el(doc, 'div', 'project-settings-actions');
   actions.append(button(doc, 'Save', 'settings-save', { projectId: model.projectId }), button(doc, 'Archive', 'settings-archive', { projectId: model.projectId }));
   form.append(actions);
@@ -313,5 +424,9 @@ export const PROJECT_SETTINGS_CSS = `
   .project-settings-button:hover { border-color: var(--accent); color: var(--accent); }
   .project-settings-others { list-style: none; margin: 0; padding: 0; display: grid; gap: calc(4px * var(--ui-scale)); }
   .project-settings-other { display: flex; flex-wrap: wrap; gap: calc(6px * var(--ui-scale)); align-items: baseline; }
+  textarea.project-settings-rules { min-height: calc(120px * var(--ui-scale)); }
+  .project-settings-rules-field { display: grid; gap: calc(2px * var(--ui-scale)); position: relative; }
+  .project-settings-count[data-band="at"] { color: var(--warn); font-weight: 600; }
+  .project-settings-live { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
   @media (max-width: 640px) { .project-settings-button { min-height: calc(32px * var(--ui-scale)); } }
 `;

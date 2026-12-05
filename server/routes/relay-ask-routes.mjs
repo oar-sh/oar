@@ -15,6 +15,13 @@
 //   POST /api/projects/:projectId/verifications/:verificationId/answer
 //                                          Verify or Reject a verification an
 //                                          agent asked for (project-owner-card.mjs)
+//   POST /api/projects/:projectId/rule-proposals/:proposalId/answer
+//                                          Add, Edit and add, or Dismiss a
+//                                          standing rule an agent proposed
+//                                          (project-rule-card.mjs)
+//   POST /api/inbox/project-moves/:moveId/answer
+//                                          Accept or Refuse a project a paired
+//                                          relay moves here (project-move-offer.mjs)
 //
 // An ask of this relay is answered through the question routes
 // (ask-user-routes.mjs), like a card.
@@ -231,6 +238,16 @@ export function registerRelayAskRoutes(app, deps) {
     now = () => Date.now(),
   } = deps;
   const ownerCard = projects?.ownerCard?.({ sessionOf: (id) => sessionOf(id), relayName: () => remoteRelayRegistry?.selfName?.() }) || null;
+  const importCard = projects?.importCard?.() || null;
+  const ruleCard = projects?.ruleCard?.({ sessionOf: (id) => sessionOf(id) }) || null;
+  // Projects paired relays move here, until this relay's person answers.
+  const moveOffers = () => {
+    try {
+      return projects.move().offerItems() || [];
+    } catch {
+      return [];
+    }
+  };
 
   const conversationStmt = db?.prepare?.(`SELECT id, title, origin_json FROM conversations WHERE id = ?`) || null;
   const answeredCardsStmt = db?.prepare?.(`
@@ -395,6 +412,9 @@ export function registerRelayAskRoutes(app, deps) {
       }
     }
     if (ownerCard && (!forRemote || kinds.includes(OWNER_VERIFY_KIND))) items.push(...ownerCard.items({ forRemote }));
+    if (importCard && !forRemote) items.push(...importCard.items());
+    if (ruleCard && !forRemote) items.push(...ruleCard.items());
+    if (projects && !forRemote) items.push(...moveOffers());
     return items.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
   }
 
@@ -530,6 +550,61 @@ export function registerRelayAskRoutes(app, deps) {
     } catch (error) {
       res.status(500).json({ error: 'The answer failed on this relay; see its server log.', code: REMOTE_RELAY_ERROR_CODES.internal });
       console.warn(`[projects] verification answer failed: ${error?.code || error?.name || 'error'}`);
+    }
+  });
+
+  // POST /api/projects/:projectId/rule-proposals/:proposalId/answer —
+  // `{ decision: 'add' | 'edit' | 'dismiss', text }`, by this relay's person
+  // only. Already decided: 409 PROJECT_ALREADY_DECIDED.
+  app.post('/api/projects/:projectId/rule-proposals/:proposalId/answer', auth, (req, res) => {
+    if (refuseRemote(req, res)) return;
+    if (!ruleCard) return res.status(503).json({ error: 'Projects are not available on this relay.', code: REMOTE_RELAY_ERROR_CODES.unsupported });
+    const body = asObject(req.body);
+    try {
+      const out = ruleCard.answer({ projectId: req.params.projectId, proposalId: req.params.proposalId, decision: body.decision, text: body.text });
+      res.status(out.status).json(out.body);
+    } catch (error) {
+      res.status(500).json({ error: 'The answer failed on this relay; see its server log.', code: REMOTE_RELAY_ERROR_CODES.internal });
+      console.warn(`[projects] rule proposal answer failed: ${error?.code || error?.name || 'error'}`);
+    }
+  });
+
+  // POST /api/inbox/project-moves/:moveId/answer — `{ decision: 'accept' |
+  // 'refuse', note }`, by this relay's person only. Answered or withdrawn
+  // already: 409 PROJECT_MOVE_DECIDED.
+  app.post('/api/inbox/project-moves/:moveId/answer', auth, async (req, res) => {
+    if (refuseRemote(req, res)) return;
+    let mover = null;
+    try {
+      mover = projects?.move?.() || null;
+    } catch {}
+    if (!mover?.answerOffer) return res.status(503).json({ error: 'Projects are not available on this relay.', code: REMOTE_RELAY_ERROR_CODES.unsupported });
+    const body = asObject(req.body);
+    try {
+      const out = await mover.answerOffer({ moveId: toText(req.params.moveId), decision: body.decision, note: typeof body.note === 'string' ? body.note : '' });
+      res.status(out.status).json(out.body);
+    } catch (error) {
+      res.status(500).json({ error: 'The answer failed on this relay; see its server log.', code: REMOTE_RELAY_ERROR_CODES.internal });
+      console.warn(`[projects] move answer failed: ${error?.code || error?.name || 'error'}`);
+    }
+  });
+
+  // POST /api/projects/:projectId/import/answer — `{ decision: 'confirm' |
+  // 'discard' }`, by this relay's person only. Decided already or gone: 409
+  // PROJECT_IMPORT_DECIDED.
+  app.post('/api/projects/:projectId/import/answer', auth, (req, res) => {
+    if (refuseRemote(req, res)) return;
+    if (!importCard) return res.status(503).json({ error: 'Projects are not available on this relay.', code: REMOTE_RELAY_ERROR_CODES.unsupported });
+    try {
+      const out = importCard.answer({ projectId: req.params.projectId, decision: asObject(req.body).decision }, {
+        renamed: (ids, title, updatedAt) => {
+          for (const conversationId of ids) projects.emit?.('conversation_title_updated', { conversationId, title, updatedAt, workspaceYamlPath: null });
+        },
+      });
+      res.status(out.status).json(out.body);
+    } catch (error) {
+      res.status(500).json({ error: 'The answer failed on this relay; see its server log.', code: REMOTE_RELAY_ERROR_CODES.internal });
+      console.warn(`[projects] import answer failed: ${error?.code || error?.name || 'error'}`);
     }
   });
 

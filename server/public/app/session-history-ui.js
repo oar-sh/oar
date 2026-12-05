@@ -81,6 +81,8 @@ function overlayDescriptors(closers) {
     { name: 'media', find: () => document.body, isOpen: (el) => !!el?.classList?.contains('media-view-active'), close: backToSession(closers.closeMediaView) },
     // And Projects.
     { name: 'projects', find: () => document.body, isOpen: (el) => !!el?.classList?.contains('projects-view-active'), close: backToSession(closers.closeProjectsView) },
+    // A project's page in it: back shows the list first.
+    { name: 'project-page', find: () => document.body, isOpen: (el) => !!el?.classList?.contains('project-page-open'), close: closers.closeProjectPage },
     { name: 'composer-settings', find: byId('composer-settings'), isOpen: isShown, close: closers.closeComposerSettings },
     { name: 'chat-actions-menu', find: byId('chat-actions-menu'), isOpen: isShown, close: closers.closeChatActionsMenu },
     { name: 'summary-modal', find: byId('summary-modal'), isOpen: isVisible, close: closers.closeSummaryModal },
@@ -169,7 +171,8 @@ function closeStatusViewDefault({ returnTo = '' } = {}) {
 
 export function initSessionHistory({ openConversation, ...given } = {}) {
   if (sessionHistory || typeof window === 'undefined' || !window.history) return sessionHistory;
-  const closers = { closeStatusView: closeStatusViewDefault, ...given };
+  // A project's page: main-views.js installs its closer with the Projects button.
+  const closers = { closeStatusView: closeStatusViewDefault, closeProjectPage: () => window.closeProjectPageView?.(), ...given };
   baseTitle = document.title;
   sessionHistory = createSessionHistory({
     history: window.history,

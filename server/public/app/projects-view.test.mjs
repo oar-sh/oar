@@ -101,9 +101,22 @@ test('each row has the empty slot for open cards and warnings; a paired relay\'s
   const sections = root.querySelectorAll('.projects-section');
   assert.equal(sections[0].querySelector('.projects-open-there'), null);
   const open = sections[1].querySelector('.projects-open-there');
-  assert.equal(open.href, 'https://relay-b.example.test/');
+  assert.equal(open.closest('.project-row'), rows[1], 'on the row, to that project there');
+  assert.equal(open.href, 'https://relay-b.example.test/?project=p-hedge');
   assert.equal(open.rel, 'noopener noreferrer');
   assert.equal(root.querySelector('[data-projects-archived]').checked, false);
+});
+
+test('a row with warnings shows their count as a badge in the slot, here and on a paired relay', () => {
+  const root = renderProjects(doc, { relays: [
+    { id: 'self', name: 'bench-relay', self: true, reachable: true, projects: [project('walnut', { warnings: 2 }), project('sketch', { warnings: 0 })] },
+    { id: 'r-lab', name: 'lab-relay', reachable: true, projects: [project('hedge', { warnings: 1 }), project('fern', { warnings: 'many' })] },
+  ] });
+  const badges = Object.fromEntries([...root.querySelectorAll('.project-row')].map((row) => {
+    const slot = row.querySelector('.project-row-extra[data-slot="cards"]');
+    return [row.dataset.projectId, slot.hidden ? null : slot.querySelector('.project-warn-badge')?.textContent];
+  }));
+  assert.deepEqual(badges, { 'p-walnut': '⚠ 2 warnings', 'p-sketch': null, 'p-hedge': '⚠ 1 warning', 'p-fern': null });
 });
 
 test('"Open there" only for an http(s) address', () => {

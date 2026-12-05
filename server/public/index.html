@@ -595,6 +595,9 @@
     display: flex; flex-direction: column; height: 100%; overflow: hidden;
     transition: transform 0.25s ease, width 0.25s ease, min-width 0.25s ease, flex-basis 0.25s ease, border-color 0.25s ease;
   }
+  /* A drag moves the edge with the pointer: the head's form switches with the
+     width, so a width still easing in would wrap it. */
+  body.sidebar-resizing #sidebar { transition: none; }
   body.sidebar-collapsed #sidebar {
     width: 0;
     min-width: 0;
@@ -932,6 +935,34 @@
     white-space: nowrap;
   }
   #status-btn:hover { border-color: var(--accent); color: var(--accent); }
+  /* Status, Inbox and Projects show an icon and a word. store.js picks the
+     head's form by the list's width: all words; head-short, where + New Chat
+     says + New; head-icons-only (and on a phone), the icon alone (the name
+     stays the button's label and title), and New Chat says New. There every
+     button, ⬇ too, is a 44 px target, and the gaps and side padding are tight
+     so the row stays one row in a phone's drawer at the largest font. */
+  #status-btn, #inbox-btn, #projects-btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: calc(3px * var(--ui-scale));
+  }
+  .head-icon { line-height: 1; }
+  .head-word-phone { display: none; }
+  .sidebar-header.head-short .head-word-wide { display: none; }
+  .sidebar-header.head-short #new-conv-btn { min-width: 44px; }
+  .sidebar-header.head-icons-only .head-word { display: none; }
+  .sidebar-header.head-icons-only .head-word-phone { display: inline; }
+  .sidebar-header.head-icons-only { column-gap: calc(3px * var(--ui-scale)); }
+  .sidebar-header.head-icons-only #new-conv-btn { min-width: 44px; min-height: 44px; padding-left: calc(4px * var(--ui-scale)); padding-right: calc(4px * var(--ui-scale)); }
+  .sidebar-header.head-icons-only #install-btn { min-width: 44px; min-height: 44px; }
+  .sidebar-header.head-icons-only #status-btn,
+  .sidebar-header.head-icons-only #inbox-btn,
+  .sidebar-header.head-icons-only #projects-btn {
+    position: relative; min-width: 44px; min-height: 44px; padding: 0 calc(1px * var(--ui-scale));
+  }
+  .sidebar-header.head-icons-only .head-icon { font-size: 1.3rem; }
+  /* The count sits on the icon's corner, inside the button. */
+  .sidebar-header.head-icons-only #inbox-btn .inbox-count {
+    position: absolute; top: 2px; right: 2px; min-width: 1.4em; padding: 0 0.25em; line-height: 1.4em;
+  }
   body.status-view-active #input-area { display: none; }
   body.status-view-active #chat-title-primary {
     display: flex;
@@ -1233,7 +1264,6 @@
   .relay-ask-stub-container > .msg-ask-stubs { margin-top: 0; }
   /* The phone: one column, buttons the full width. */
   @media (max-width: 680px) {
-    #inbox-btn { min-width: calc(64px * var(--ui-scale)); padding: calc(5px * var(--ui-scale)) calc(6px * var(--ui-scale)); }
     .inbox-item-options, .inbox-item-actions { flex-direction: column; }
     .inbox-choice, .inbox-answer, .inbox-dismiss, .inbox-open-session-button, .inbox-open-there-button {
       width: 100%;
@@ -2382,6 +2412,8 @@
     /* Also makes row offsetTop relative to the scroll content, which the
        separator rail divides by scrollHeight. */
     position: relative;
+    /* A project's pinned Back and Refresh reach over this padding: keep its
+       margins and top at the padding (PROJECT_PAGE_CSS, project-page-view.mjs). */
     flex: 1; overflow-y: auto; padding: calc(10px * var(--ui-scale)) calc(10px * var(--ui-scale));
     display: flex; flex-direction: column; gap: calc(6px * var(--ui-scale));
     overscroll-behavior-y: contain;
@@ -8201,6 +8233,7 @@
     #fullscreen-btn { display: inline-flex; align-items: center; justify-content: center; }
     #sidebar-overlay { display: block; opacity: 0; pointer-events: none; transition: opacity 0.25s; }
     #sidebar-overlay.visible { opacity: 1; pointer-events: all; }
+    /* The project page's toolbar matches this padding in its own 680 px block. */
     #messages { padding: calc(6px * var(--ui-scale)) calc(6px * var(--ui-scale)); gap: calc(5px * var(--ui-scale)); }
     .msg { max-width: 95%; }
     .msg-label { font-size: var(--fs-meta-sm); }
@@ -8975,10 +9008,10 @@
   <div id="sidebar">
     <div class="sidebar-header">
       <span id="cli-dot" title="CLI status"></span>
-      <button id="new-conv-btn" onclick="newConversation()">+ New Chat</button>
-      <button id="status-btn" type="button" onclick="window.toggleStatusView()">Status</button>
-      <button id="inbox-btn" type="button" onclick="window.toggleInboxView()" aria-label="Inbox" aria-pressed="false">Inbox<span id="inbox-count" class="inbox-count"></span></button>
-      <button id="projects-btn" type="button" onclick="window.toggleProjectsView()" aria-pressed="false">Projects</button>
+      <button id="new-conv-btn" onclick="newConversation()"><span class="head-word">+ New<span class="head-word-wide"> Chat</span></span><span class="head-word-phone">New</span></button>
+      <button id="status-btn" type="button" onclick="window.toggleStatusView()" title="Status" aria-label="Status"><span class="head-icon" aria-hidden="true">📋</span><span class="head-word">Status</span></button>
+      <button id="inbox-btn" type="button" onclick="window.toggleInboxView()" title="Inbox" aria-label="Inbox" aria-pressed="false"><span class="head-icon" aria-hidden="true">📥</span><span class="head-word">Inbox</span><span id="inbox-count" class="inbox-count"></span></button>
+      <button id="projects-btn" type="button" onclick="window.toggleProjectsView()" title="Projects" aria-label="Projects" aria-pressed="false"><span class="head-icon" aria-hidden="true">📁</span><span class="head-word">Projects</span></button>
       <div id="sidebar-actions">
         <button id="install-btn" class="header-icon-btn" onclick="promptInstallApp()" title="Install app to home screen" aria-label="Install app">⬇</button>
       </div>

@@ -10,7 +10,7 @@ import { useMathMarkdown } from './markdown-math.mjs';
 import { useStrictStrikethrough } from './markdown-strikethrough.mjs';
 import { parseGroupFoldChoices, pruneGroupFoldChoices } from './conversation-group-state.mjs';
 import { isPhoneLandscapeLayout, shouldCollapseListAfterPick, syncPhoneLandscapeAttribute } from './phone-landscape.mjs';
-import { FONT_SCALE_CHANGE_EVENT } from './font-scaling.js';
+import { FONT_SCALE_CHANGE_EVENT, getUiScale } from './font-scaling.js';
 import { providerSessionLabel, resolveConversationProviderType } from './conversation-provider-indicator.mjs';
 import { appBaseFromPathname } from './app-base.mjs';
 
@@ -195,6 +195,9 @@ const SIDEBAR_WIDTH_PERCENT_MAX = 50;
 const SIDEBAR_WIDTH_PERCENT_FALLBACK = 24;
 const SIDEBAR_WIDTH_PORTRAIT_STORAGE_KEY = 'copilot_sidebar_width_pct_portrait';
 const SIDEBAR_WIDTH_LANDSCAPE_STORAGE_KEY = 'copilot_sidebar_width_pct_landscape';
+// The edge (W or S) a drag last caught the list on, beside each width.
+const SIDEBAR_EDGE_PORTRAIT_STORAGE_KEY = 'copilot_sidebar_width_edge_portrait';
+const SIDEBAR_EDGE_LANDSCAPE_STORAGE_KEY = 'copilot_sidebar_width_edge_landscape';
 const SIDEBAR_COLLAPSED_DESKTOP_STORAGE_KEY = 'copilot_sidebar_collapsed_desktop';
 // The user's fold choices for session groups in the sidebar: { [groupId]: 'open' | 'folded' }.
 const CONVERSATION_GROUP_FOLDS_STORAGE_KEY = 'copilot_conv_group_folds';
@@ -238,6 +241,19 @@ export function setCurrentConv(id) {
   for (const listener of [...currentConvListeners]) {
     try { listener(id, previous); } catch {}
   }
+}
+
+// The views that take the transcript's place (main-views.js), each by its
+// `<name>-view-active` class on <body>.
+export const TRANSCRIPT_VIEWS = Object.freeze(['inbox', 'media', 'status', 'projects']);
+
+/**
+ * True while one of them is up with no conversation open. A refresh of the
+ * transcript (socket reconnect, the app back in front) leaves it alone then.
+ */
+export function transcriptViewHoldsPlace() {
+  if (String(currentConvId || '').trim() || typeof document === 'undefined') return false;
+  return TRANSCRIPT_VIEWS.some((name) => document.body?.classList.contains(`${name}-view-active`));
 }
 
 /**
@@ -1196,8 +1212,8 @@ function measureSidebarHeaderMinWidthPx() {
     sectionCount += 1;
   }
 
-  // These two keep their own width (Inbox grows with its count).
-  for (const id of ['status-btn', 'inbox-btn']) {
+  // These keep their own width (Inbox grows with its count).
+  for (const id of ['status-btn', 'inbox-btn', 'projects-btn']) {
     const headerButton = document.getElementById(id);
     if (!isVisibleElement(headerButton)) continue;
     const buttonStyle = window.getComputedStyle(headerButton);
@@ -1225,11 +1241,84 @@ function measureSidebarHeaderMinWidthPx() {
   return Math.ceil(neededWidth + 4);
 }
 
+// The head takes one of three forms by the docked list's own width, widest
+// first: W (+ New Chat, and Status, Inbox and Projects with their words), S
+// (+ New and the words), I (New and the icons alone, as on a phone). Each
+// form's width is measured with its own classes set, never read off the head
+// as it stands, and kept until the type changes (a resize: the type follows
+// the window; a zoom; the Inbox count): a switch of form cannot switch back.
+// The list goes down to I's row and up to half the window, past that only
+// where I's row needs it (a large font). A list a drag caught on W's or S's
+// width stays on that edge as the row changes (the Inbox count), on a reload
+// too, within half the window; a drag that ends anywhere else lets it go, and
+// so does a resize or a zoom that moves the width off the edge.
+// A phone's drawer is I and fits I's row down to 320 px at the largest font.
+const HEAD_SHORT = 'head-short';
+const HEAD_ICONS_ONLY = 'head-icons-only';
+const HEAD_FORM_CLASSES = { W: [], S: [HEAD_SHORT], I: [HEAD_ICONS_ONLY] };
+// A drag catches at the width where W or S just fits, this close either side,
+// and holds there until it is this far away: a hand resting at the border of
+// the catch does not flip the list between the two widths.
+const SIDEBAR_SNAP_PX = 10;
+const SIDEBAR_SNAP_LET_GO_PX = 14;
+// A caught list follows its edge while its stored width is this close to it
+// (× the font scale): more than the Inbox count's badge adds, empty to four
+// digits. Further off, the width as stored.
+const SIDEBAR_EDGE_HOLD_PX = 40;
+let headFormPx = null;
+
+function viewportWidthPx() {
+  return Math.max(window.innerWidth || 0, document.documentElement.clientWidth || 0, 1);
+}
+
+function headWidthPx(form) {
+  const header = document.querySelector('#sidebar .sidebar-header');
+  if (!header) return 0;
+  const shown = [HEAD_SHORT, HEAD_ICONS_ONLY].filter((name) => header.classList.contains(name));
+  header.classList.remove(HEAD_SHORT, HEAD_ICONS_ONLY);
+  header.classList.add(...HEAD_FORM_CLASSES[form]);
+  const width = measureSidebarHeaderMinWidthPx();
+  header.classList.remove(HEAD_SHORT, HEAD_ICONS_ONLY);
+  header.classList.add(...shown);
+  return width;
+}
+
+function measureHeadForms() {
+  return { W: headWidthPx('W'), S: headWidthPx('S'), I: headWidthPx('I') };
+}
+
+function headForms() {
+  if (!headFormPx?.I) headFormPx = measureHeadForms();
+  return headFormPx;
+}
+
+/** The one decision (drag, resize, zoom, the Inbox count): the head's form for a list this wide. */
+function fitSidebarHead(listPx) {
+  const { W, S } = headForms();
+  const form = isOverlaySidebarViewport() ? 'I' : listPx >= W ? 'W' : listPx >= S ? 'S' : 'I';
+  const header = document.querySelector('#sidebar .sidebar-header');
+  header?.classList.toggle(HEAD_SHORT, form === 'S');
+  header?.classList.toggle(HEAD_ICONS_ONLY, form === 'I');
+}
+
+/**
+ * Near the width where W or S just fits, a dragged list takes that width; the
+ * edge it is caught on (held: the drag's last) keeps it until the let-go.
+ */
+function snapSidebarWidthPercent(percent, held = 0) {
+  const viewportWidth = viewportWidthPx();
+  const px = (percent * viewportWidth) / 100;
+  const { W, S } = headForms();
+  const kept = [W, S].includes(held) && Math.abs(px - held) < SIDEBAR_SNAP_LET_GO_PX ? held : 0;
+  const edge = kept || [W, S].find((width) => width && Math.abs(px - width) < SIDEBAR_SNAP_PX) || 0;
+  return { percent: edge ? (edge / viewportWidth) * 100 : percent, edge };
+}
+
 function sidebarWidthPercentMin() {
-  const viewportWidth = Math.max(window.innerWidth || 0, document.documentElement.clientWidth || 0, 1);
-  const headerMinPx = measureSidebarHeaderMinWidthPx();
-  const headerMinPercent = (headerMinPx / viewportWidth) * 100;
-  return Math.min(SIDEBAR_WIDTH_PERCENT_MAX, Math.max(SIDEBAR_WIDTH_PERCENT_MIN, headerMinPercent));
+  const { I } = headForms();
+  const minPercent = I ? (I / viewportWidthPx()) * 100 : SIDEBAR_WIDTH_PERCENT_MIN;
+  // A phone's list is an overlay: half the window at most there, as before.
+  return isOverlaySidebarViewport() ? Math.min(SIDEBAR_WIDTH_PERCENT_MAX, minPercent) : minPercent;
 }
 
 function clampSidebarWidthPercent(value) {
@@ -1237,7 +1326,7 @@ function clampSidebarWidthPercent(value) {
   if (!Number.isFinite(numeric)) return SIDEBAR_WIDTH_PERCENT_FALLBACK;
   const minPercent = sidebarWidthPercentMin();
   if (numeric <= minPercent) return minPercent;
-  if (numeric >= SIDEBAR_WIDTH_PERCENT_MAX) return SIDEBAR_WIDTH_PERCENT_MAX;
+  if (numeric >= SIDEBAR_WIDTH_PERCENT_MAX) return Math.max(SIDEBAR_WIDTH_PERCENT_MAX, minPercent);
   return Math.round(numeric * 100) / 100;
 }
 
@@ -1253,23 +1342,62 @@ function oppositeSidebarWidthStorageKey() {
     : SIDEBAR_WIDTH_PORTRAIT_STORAGE_KEY;
 }
 
-function readSidebarWidthPercentForCurrentOrientation() {
-  const primary = Number(localStorage.getItem(currentSidebarWidthStorageKey()));
-  if (Number.isFinite(primary)) return clampSidebarWidthPercent(primary);
-  const fallback = Number(localStorage.getItem(oppositeSidebarWidthStorageKey()));
-  if (Number.isFinite(fallback)) return clampSidebarWidthPercent(fallback);
-  return SIDEBAR_WIDTH_PERCENT_FALLBACK;
+function currentSidebarEdgeStorageKey() {
+  return isPortraitViewport()
+    ? SIDEBAR_EDGE_PORTRAIT_STORAGE_KEY
+    : SIDEBAR_EDGE_LANDSCAPE_STORAGE_KEY;
+}
+
+/**
+ * The edge a caught list sits on, as wide as that form's row is now: only for
+ * this orientation's own width, and only while that width is near the edge.
+ * Further off, the stored width as it is (0), and on a resize or a zoom
+ * (letGo) the edge is let go.
+ * At load it is ignored, not let go: the head is not complete yet (the count, the status dot and ⬇ come later).
+ * Until the Inbox count is in, the edge only ever widens the list: a row short
+ * of its count would narrow it for a moment.
+ */
+function caughtSidebarEdgePx(percent, letGo) {
+  if (isOverlaySidebarViewport()) return 0;
+  const edgeKey = currentSidebarEdgeStorageKey();
+  const form = localStorage.getItem(edgeKey);
+  if (!form) return 0;
+  const edge = form === 'W' || form === 'S' ? headForms()[form] : -1;
+  if (!edge) return 0;
+  const px = (percent * viewportWidthPx()) / 100;
+  if (edge > 0 && Math.abs(px - edge) <= SIDEBAR_EDGE_HOLD_PX * getUiScale()) {
+    const counted = document.getElementById('inbox-count')?.hasAttribute('data-loaded') ?? true;
+    return edge < px && !counted ? 0 : edge;
+  }
+  if (letGo || edge < 0) localStorage.removeItem(edgeKey);
+  return 0;
+}
+
+// Nothing stored: the list is as wide as W's row (within half the window).
+function readSidebarWidthPercentForCurrentOrientation(letGo = false) {
+  const own = Number(localStorage.getItem(currentSidebarWidthStorageKey()) || NaN);
+  if (Number.isFinite(own)) {
+    const edge = caughtSidebarEdgePx(own, letGo);
+    return clampSidebarWidthPercent(edge ? (edge / viewportWidthPx()) * 100 : own);
+  }
+  const other = Number(localStorage.getItem(oppositeSidebarWidthStorageKey()) || NaN);
+  return clampSidebarWidthPercent(Number.isFinite(other) ? other : (headForms().W / viewportWidthPx()) * 100);
 }
 
 function persistSidebarWidthPercentForCurrentOrientation(percent) {
   localStorage.setItem(currentSidebarWidthStorageKey(), String(clampSidebarWidthPercent(percent)));
 }
 
+function persistSidebarEdge(form) {
+  if (form) localStorage.setItem(currentSidebarEdgeStorageKey(), form);
+  else localStorage.removeItem(currentSidebarEdgeStorageKey());
+}
+
 function applySidebarWidthPercent(percent, { persist = true } = {}) {
   sidebarWidthPercent = clampSidebarWidthPercent(percent);
-  const viewportWidth = Math.max(window.innerWidth || 0, document.documentElement.clientWidth || 0, 1);
-  const widthPx = Math.round((viewportWidth * sidebarWidthPercent) / 100);
+  const widthPx = Math.round((viewportWidthPx() * sidebarWidthPercent) / 100);
   document.documentElement.style.setProperty('--sidebar-width', `${Math.max(1, widthPx)}px`);
+  fitSidebarHead(widthPx);
   if (persist) {
     persistSidebarWidthPercentForCurrentOrientation(sidebarWidthPercent);
   }
@@ -1293,19 +1421,59 @@ export function isSidebarOpen() {
   return !document.body.classList.contains('sidebar-collapsed');
 }
 
+// A toggle of the list under way: it eases, and syncSidebarLayoutState leaves
+// it easing. Set by the toggles themselves, never read off getAnimations():
+// that call flushes styles, and a window resized across the phone breakpoint
+// would start its easing in that very flush. Over when the sidebar's slide or
+// width ends, or after the fallback (its easing takes 0.25 s).
+const SIDEBAR_TOGGLE_FALLBACK_MS = 1000;
+let sidebarToggle = null;
+
+function endSidebarToggle() {
+  if (!sidebarToggle) return;
+  const { sidebar, end, timer } = sidebarToggle;
+  sidebar.removeEventListener('transitionend', end);
+  sidebar.removeEventListener('transitioncancel', end);
+  clearTimeout(timer);
+  sidebarToggle = null;
+}
+
+function noteSidebarToggle() {
+  const sidebar = document.getElementById('sidebar');
+  if (!sidebar) return;
+  endSidebarToggle();
+  const end = (event) => {
+    if (event.target === sidebar && ['width', 'transform'].includes(event.propertyName)) endSidebarToggle();
+  };
+  sidebar.addEventListener('transitionend', end);
+  sidebar.addEventListener('transitioncancel', end);
+  sidebarToggle = { sidebar, end, timer: setTimeout(endSidebarToggle, SIDEBAR_TOGGLE_FALLBACK_MS) };
+}
+
+// `change()` opens or shuts the list; when it did, the list eases.
+function asToggle(change) {
+  const was = isSidebarOpen();
+  change();
+  if (isSidebarOpen() !== was) noteSidebarToggle();
+}
+
 export function openSidebar() {
-  if (isOverlaySidebarViewport()) {
-    document.body.classList.remove('sidebar-collapsed');
-    document.getElementById('sidebar')?.classList.add('open');
-    document.getElementById('sidebar-overlay')?.classList.add('visible');
-    return;
-  }
-  setDesktopSidebarCollapsed(false);
+  asToggle(() => {
+    if (isOverlaySidebarViewport()) {
+      document.body.classList.remove('sidebar-collapsed');
+      document.getElementById('sidebar')?.classList.add('open');
+      document.getElementById('sidebar-overlay')?.classList.add('visible');
+      return;
+    }
+    setDesktopSidebarCollapsed(false);
+  });
 }
 
 export function closeSidebar() {
-  document.getElementById('sidebar')?.classList.remove('open');
-  document.getElementById('sidebar-overlay')?.classList.remove('visible');
+  asToggle(() => {
+    document.getElementById('sidebar')?.classList.remove('open');
+    document.getElementById('sidebar-overlay')?.classList.remove('visible');
+  });
 }
 
 export function toggleSidebar(forceOpen = null) {
@@ -1316,7 +1484,7 @@ export function toggleSidebar(forceOpen = null) {
     return;
   }
   const nextOpen = typeof forceOpen === 'boolean' ? forceOpen : !isSidebarOpen();
-  setDesktopSidebarCollapsed(!nextOpen);
+  asToggle(() => setDesktopSidebarCollapsed(!nextOpen));
 }
 
 /**
@@ -1336,8 +1504,27 @@ export function collapseSidebarAfterListPick() {
   return collapse;
 }
 
-export function syncSidebarLayoutState() {
-  applySidebarWidthPercent(readSidebarWidthPercentForCurrentOrientation(), { persist: false });
+// A width the list takes without a toggle (the Inbox count, a resize, a zoom,
+// the phone breakpoint crossed) it takes at once, as in a drag: easing in, the
+// list would be narrower than the head's new row for a few frames, and the row
+// would wrap. A toggle under way keeps its easing (noteSidebarToggle).
+export function syncSidebarLayoutState(options) {
+  const sidebar = document.getElementById('sidebar');
+  if (!sidebar || sidebarToggle) {
+    applySidebarLayoutState(options);
+    return;
+  }
+  sidebar.style.transition = 'none';
+  try {
+    applySidebarLayoutState(options);
+    void sidebar.offsetWidth;
+  } finally {
+    sidebar.style.transition = '';
+  }
+}
+
+function applySidebarLayoutState({ letGoOffEdge = false } = {}) {
+  applySidebarWidthPercent(readSidebarWidthPercentForCurrentOrientation(letGoOffEdge), { persist: false });
   if (isOverlaySidebarViewport()) {
     document.body.classList.remove('sidebar-collapsed');
     return;
@@ -1352,14 +1539,17 @@ function beginSidebarResize(pointerDownEvent) {
   if (isOverlaySidebarViewport() || !isSidebarOpen()) return;
   const startX = Number(pointerDownEvent.clientX || 0);
   const startPercent = sidebarWidthPercent;
+  let caughtEdge = 0;
   document.body.classList.add('sidebar-resizing');
   pointerDownEvent.preventDefault();
 
   const onPointerMove = (moveEvent) => {
-    const viewportWidth = Math.max(window.innerWidth || 0, document.documentElement.clientWidth || 0, 1);
     const deltaX = Number(moveEvent.clientX || 0) - startX;
-    const deltaPercent = (deltaX / viewportWidth) * 100;
-    applySidebarWidthPercent(startPercent + deltaPercent, { persist: true });
+    const deltaPercent = (deltaX / viewportWidthPx()) * 100;
+    const snapped = snapSidebarWidthPercent(startPercent + deltaPercent, caughtEdge);
+    caughtEdge = snapped.edge;
+    applySidebarWidthPercent(snapped.percent, { persist: true });
+    persistSidebarEdge(caughtEdge ? (caughtEdge === headForms().W ? 'W' : 'S') : '');
   };
 
   const onPointerUp = () => {
@@ -1385,32 +1575,33 @@ export function initSidebarLayout() {
     handle.addEventListener('pointerdown', beginSidebarResize);
   }
 
-  const resync = () => syncSidebarLayoutState();
+  // The head's forms are measured again: their type follows the window's
+  // width and a zoom; a drag keeps them. A caught list this moves off its edge
+  // is let go.
+  const resync = () => { headFormPx = null; syncSidebarLayoutState({ letGoOffEdge: true }); };
   window.addEventListener('resize', resync, { passive: true });
   window.addEventListener('orientationchange', resync, { passive: true });
-  // A zoom changes the head's buttons, and with them the narrowest list.
   window.addEventListener(FONT_SCALE_CHANGE_EVENT, resync);
   const chatHeader = document.getElementById('chat-header');
   if (chatHeader && typeof ResizeObserver === 'function') {
     const observer = new ResizeObserver(syncMobileSidebarTopOffset);
     observer.observe(chatHeader);
   }
-  // The Inbox count arrives after the first pass (and changes): the list
-  // widens to keep the head on one row where it can. Neither button takes
-  // its width from the list's, so this cannot feed back.
+  // The Inbox count arrives after the first pass (and changes), a font loads:
+  // a form may need another width (and a caught list with it). Only a change
+  // of those counts; a switch of form resizes these too, but not the forms'
+  // widths, so it cannot feed back.
   if (typeof ResizeObserver === 'function') {
-    const headButtons = ['status-btn', 'inbox-btn'].map((id) => document.getElementById(id)).filter(Boolean);
-    const widths = new Map();
-    const headObserver = new ResizeObserver((entries) => {
-      let changed = false;
-      for (const entry of entries) {
-        const width = Math.round(entry.contentRect?.width || 0);
-        if (widths.get(entry.target) !== width) changed = true;
-        widths.set(entry.target, width);
-      }
-      if (changed && !isOverlaySidebarViewport()) syncSidebarLayoutState();
+    const headObserver = new ResizeObserver(() => {
+      const now = measureHeadForms();
+      if (headFormPx && now.W === headFormPx.W && now.S === headFormPx.S && now.I === headFormPx.I) return;
+      headFormPx = now;
+      syncSidebarLayoutState();
     });
-    for (const button of headButtons) headObserver.observe(button);
+    for (const id of ['status-btn', 'inbox-btn', 'projects-btn', 'inbox-count']) {
+      const node = document.getElementById(id);
+      if (node) headObserver.observe(node);
+    }
   }
 }
 

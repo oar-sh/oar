@@ -11,7 +11,8 @@ import { startRelayServer } from "./relay-server-harness.mjs";
  * relay A (where the browser is) and relay B, paired with keys.
  *
  * - The sidebar's Projects button opens the view in the transcript's place:
- *   A's projects first, then B's, read-only with "Open there".
+ *   A's projects first, then B's, read-only, each with "Open there" to its
+ *   page on B.
  * - A project's text is plain text: HTML in its name shows as written.
  * - Attaching a group of A from its menu draws the line under the group's
  *   head; the line opens that project's page, whose Back shows the list at
@@ -121,7 +122,12 @@ test.describe.serial("the Projects view", () => {
     const there = view.locator(".projects-section.is-paired");
     await expect(there.locator(".projects-section-name")).toHaveText("lab-relay");
     await expect(there.locator(".project-row.is-read-only .project-name")).toHaveText("Hedge");
-    expect(new URL(await there.locator(".projects-open-there").getAttribute("href")).host).toBe(new URL(relayB.baseUrl).host);
+    // The row's own "Open there": that project's page on B.
+    const hedge = there.locator(".project-row", { hasText: "Hedge" });
+    const href = new URL(await hedge.locator(".projects-open-there").getAttribute("href"));
+    expect(href.host).toBe(new URL(relayB.baseUrl).host);
+    expect(href.searchParams.get("project")).toBe(await hedge.getAttribute("data-project-id"));
+    await expect(there.locator(".projects-section-head .projects-open-there")).toHaveCount(0);
   });
 
   test("desktop: attach a group, its line opens the project's page, Back shows the list at it, detach takes it away", async ({ page }) => {

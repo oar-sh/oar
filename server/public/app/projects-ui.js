@@ -6,9 +6,14 @@
 // relay's) in the transcript's place, like the Inbox. The sidebar reads this
 // relay's projects only (`?scope=self`, no paired relay is asked): once at
 // boot, and again on every `projects_changed` of the socket. A paired relay's
-// projects are read-only here, with "Open there". A project's name, or a
-// group's project line, opens the project's page (project-page-ui.js) in the
-// list's place; while it is open, the list's reloads read this relay only.
+// projects are read-only here, with "Open there". A tap on a project's row,
+// or a group's project line, opens the project's page (project-page-ui.js) in
+// the list's place; while it is open, the list's reloads read this relay only.
+// Back goes from the page to the list, then to where the view was opened from.
+// A link to a project (`?project=<id>`, a paired relay's "Open there") opens
+// its page once the app is up (openProjectFromAddress).
+// "Import a project" in the view's toolbar opens New Chat in its import mode
+// (project-import-ui.js).
 
 import { apiFetch, readableServerError } from './api-client.js';
 import {
@@ -26,6 +31,7 @@ import {
   groupProjectLines,
   PROJECTS_CSS,
   renderGroupProjectLine,
+  readProjectDeepLink,
   renderProjects,
   selfRelayOf,
 } from './projects-view.mjs';
@@ -35,17 +41,25 @@ import {
   isProjectPageOpen,
   noteProjectPageCards,
   noteProjectPageChanged,
+  noteProjectPageTurn,
   openProjectPage,
   openProjectPageId,
   renderProjectPageInto,
 } from './project-page-ui.js';
+import { buildProjectImportButton, openProjectImport } from './project-import-ui.js';
 
-export { noteProjectPageCards };
+export { noteProjectPageCards, noteProjectPageTurn };
 
 const REFRESH_MS = 60_000;
 const CHANGE_DEBOUNCE_MS = 400;
 const MENU_NAME_MAX = 60;
 const ATTACH_KIND = 'project-attach';
+// A link's project this relay does not hold: the list instead, with a note.
+const NOT_HERE = Object.freeze({
+  PROJECT_NOT_FOUND: 'That project is not on this relay.',
+  PROJECT_DELETED: 'That project was deleted.',
+  PROJECT_INVALID: 'That project is not on this relay.',
+});
 
 let active = false;
 let previousConversationId = '';
@@ -67,8 +81,16 @@ export function isProjectsViewActive() {
   return active;
 }
 
+// Pressed while the view is on the screen (#messages is watched: startProjects).
 function syncButton() {
-  document.getElementById('projects-btn')?.setAttribute('aria-pressed', active ? 'true' : 'false');
+  const button = document.getElementById('projects-btn');
+  const pressed = active && viewShown() ? 'true' : 'false';
+  if (button && button.getAttribute('aria-pressed') !== pressed) button.setAttribute('aria-pressed', pressed);
+}
+
+// On the screen: the list or a project's page fills the transcript's place.
+function viewShown() {
+  return !!document.getElementById('messages')?.querySelector(':scope > .projects-view, :scope > .project-page');
 }
 
 function addStyle() {
@@ -80,6 +102,8 @@ function addStyle() {
 }
 
 function renderNow() {
+  // Back's entry for a project's page (session-history-ui.js) follows this class.
+  document.body.classList.toggle('project-page-open', active && isProjectPageOpen());
   if (!active) return;
   const host = document.getElementById('messages');
   if (!host) return;
@@ -91,7 +115,9 @@ function renderNow() {
     host.scrollTop = top;
     return;
   }
-  host.replaceChildren(renderProjects(document, { relays, loading: !loaded && !failed, failed, showArchived, focusProjectId }));
+  const view = renderProjects(document, { relays, loading: !loaded && !failed, failed, showArchived, focusProjectId });
+  view.querySelector('.projects-toolbar')?.prepend(buildProjectImportButton(document));
+  host.replaceChildren(view);
   const title = document.getElementById('chat-title');
   if (title) title.textContent = 'Projects';
   const focused = focusProjectId ? host.querySelector('.project-row.is-focused') : null;
@@ -162,7 +188,7 @@ export function leaveProjectsView() {
   if (!active) return false;
   active = false;
   closeProjectPage();
-  document.body.classList.remove('projects-view-active');
+  document.body.classList.remove('projects-view-active', 'project-page-open');
   document.getElementById('input-area')?.removeAttribute('hidden');
   document.getElementById('pending-question-banner')?.removeAttribute('hidden');
   syncButton();
@@ -190,29 +216,46 @@ function backToList() {
   void refreshProjects();
 }
 
+/** Back on a project's page: the list, at its row; the view stays open. */
+export function closeProjectPageView() {
+  if (active) backToList();
+}
+
 /**
  * Opens the Projects view, or leaves it for the conversation it was opened
  * from (else `returnTo`, the session history stands on). `focus` (a project
- * id, from a group's line) opens that project's page, and keeps the view open.
+ * id, from a group's line) opens that project's page, and keeps the view open;
+ * the page's first load is what it resolves to then.
  */
 export async function toggleProjectsView({ returnTo = '', focus = '' } = {}) {
   const focusId = String(focus || '').trim();
+  // Open but painted over by something else: one tap shows it again, as from closed.
+  let cameFrom = '';
+  if (active && !viewShown()) {
+    cameFrom = previousConversationId;
+    leaveProjectsView();
+  }
   if (active && focusId) {
     document.getElementById('sidebar')?.classList.remove('open');
     document.getElementById('sidebar-overlay')?.classList.remove('visible');
-    if (openProjectPageId() !== focusId) await showProjectPage(focusId);
-    return;
+    return openProjectPageId() !== focusId ? showProjectPage(focusId) : null;
   }
   if (active) {
-    leaveProjectsView();
     const restoreId = previousConversationId || String(returnTo || '').trim();
     previousConversationId = '';
-    if (restoreId) await window.openConversation?.(restoreId, { restoreScroll: true });
-    else await showNothingOpen();
+    // Opened with the view still up: openConversation leaves it itself
+    // (leaveViewsForTranscript), before its first await, and so draws the
+    // transcript afresh, where the list would stay if the view were left
+    // first. Left here too, before the wait: no-op then, and with no opener
+    // the leave; after it, the view may have been opened again.
+    const opening = restoreId ? window.openConversation?.(restoreId, { restoreScroll: true }) : null;
+    leaveProjectsView();
+    await opening;
+    if (!restoreId) await showNothingOpen();
     return;
   }
   addStyle();
-  previousConversationId = String(currentConvId || '').trim();
+  previousConversationId = String(currentConvId || '').trim() || cameFrom;
   active = true;
   focusProjectId = focusId;
   scrollToFocus = !!focusId;
@@ -232,11 +275,30 @@ export async function toggleProjectsView({ returnTo = '', focus = '' } = {}) {
   syncButton();
   const host = document.getElementById('messages');
   if (host) host.scrollTop = 0;
-  if (focusId) void showProjectPage(focusId);
+  const opening = focusId ? showProjectPage(focusId) : null;
   renderNow();
   document.getElementById('sidebar')?.classList.remove('open');
   document.getElementById('sidebar-overlay')?.classList.remove('visible');
   await refreshProjects();
+  return opening;
+}
+
+/**
+ * Boot, last: `?project=<id>` opens Projects at that project's page, the
+ * session open by then the one it goes back to. The parameter leaves the
+ * address first; a project this relay does not hold shows the list, with a note.
+ */
+export async function openProjectFromAddress({ location = window.location, history = window.history } = {}) {
+  const { projectId, cleanedPath } = readProjectDeepLink(location?.href);
+  if (cleanedPath !== null) history?.replaceState?.(history?.state ?? null, document.title, cleanedPath);
+  if (!projectId || IS_SHARED_VIEW || !window.toggleProjectsView) return false;
+  const result = await window.toggleProjectsView({ focus: projectId });
+  const note = NOT_HERE[result?.code];
+  if (note && active && openProjectPageId() === projectId) {
+    backToList();
+    showTransientRelayNotice(note, 6000);
+  }
+  return true;
 }
 
 /** Back, Escape and the other closers: leave it if it is open. */
@@ -366,13 +428,24 @@ function bindHost() {
   if (hostBound || !host) return;
   hostBound = true;
   bindProjectPageHost(host, { back: backToList });
-  // A project of this relay: its name opens its page.
+  // A project of this relay: a tap anywhere on its row opens its page, but
+  // not on a control of the row, nor at the end of selecting text in it.
   host.addEventListener('click', (event) => {
-    const name = active && !isProjectPageOpen() && event.target instanceof Element ? event.target.closest('.project-row:not(.is-read-only) .project-name') : null;
-    const id = name?.closest('.project-row')?.dataset.projectId || '';
-    if (!id || !name.closest('.projects-view')) return;
+    const onList = active && !isProjectPageOpen() && event.target instanceof Element;
+    const row = onList ? event.target.closest('.project-row:not(.is-read-only)') : null;
+    const id = row?.dataset.projectId || '';
+    if (!id || !row.closest('.projects-view')) return;
+    if (event.target.closest('a, button, input, label, select, textarea, summary')) return;
+    const selection = window.getSelection?.();
+    if (selection && !selection.isCollapsed && row.contains(selection.anchorNode)) return;
     event.preventDefault();
     void showProjectPage(id);
+  });
+  host.addEventListener('click', (event) => {
+    const button = active && event.target instanceof Element ? event.target.closest('[data-project-import]') : null;
+    if (!button || !button.closest('.projects-view')) return;
+    event.preventDefault();
+    void openProjectImport();
   });
   host.addEventListener('change', (event) => {
     const box = event.target;
@@ -389,7 +462,12 @@ export function startProjects() {
   addStyle();
   bindHost();
   syncButton();
+  // The button follows what fills the transcript's place, whoever drew it.
+  const messages = document.getElementById('messages');
+  if (messages && typeof MutationObserver === 'function') new MutationObserver(syncButton).observe(messages, { childList: true });
   void refreshProjects();
+  // Back online (socket-handlers.js): an open project's page reads what it missed, in place.
+  window.addEventListener?.('oar:relay-connected', () => { if (active) noteProjectPageCards(); });
   refreshTimer = setInterval(() => { if (active && !isProjectPageOpen()) void refreshProjects(); }, REFRESH_MS);
   refreshTimer?.unref?.();
 }

@@ -69,7 +69,8 @@ export function labelFromUserAgent(userAgent) {
   else if (/\bOPR\/|\bOpera\b/.test(ua)) browser = 'Opera';
   else if (/\bSamsungBrowser\//.test(ua)) browser = 'Samsung Internet';
   else if (/\bFirefox\/|\bFxiOS\//.test(ua)) browser = 'Firefox';
-  else if (/\bChrome\/|\bCriOS\/|\bChromium\//.test(ua)) browser = 'Chrome';
+  // Headless Chromium (a test run's browser) names itself HeadlessChrome.
+  else if (/\b(?:Headless)?Chrome\/|\bCriOS\/|\bChromium\//.test(ua)) browser = 'Chrome';
   else if (/\bSafari\//.test(ua)) browser = 'Safari';
   else if (/^curl\//i.test(ua)) browser = 'curl';
   let system = '';

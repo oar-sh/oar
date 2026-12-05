@@ -49,6 +49,7 @@ import {
   toggleSidebar,
   hasPendingUserMessageForConversation,
   isMessagesNearBottom,
+  transcriptViewHoldsPlace,
 } from './store.js';
 import { getPendingQuestionCountsByConversation } from './ask-user-view.js';
 import { sendMessage as sendMessageApi, cancelConversationTurn, cancelQueuedConversationTurn, cancelSubagentRun, compactConversation as compactConversationApi, scheduleContextUsageRefresh, loadConversation as loadConversationApi, loadSharedConversation, updateConversationDraft as updateConversationDraftApi, updateMessageShareVisibility, launchSessionWorker } from './api-client.js';
@@ -4168,8 +4169,8 @@ export function renderNoConversationState() {
   if (String(currentConvId || '').trim()) return false;
   const el = getMessagesElement();
   if (!el || el.querySelector('.status-view')) return false;
-  // The global Media view holds the transcript's place with nothing open.
-  if (document.body.classList.contains('media-view-active')) return false;
+  // A view holds the transcript's place with nothing open (store.js).
+  if (transcriptViewHoldsPlace()) return false;
   const existing = el.querySelector('.empty-state');
   // A transcript with rows in it belongs to something else (a render in flight).
   if (!existing && el.children.length) return false;
@@ -4221,9 +4222,8 @@ export function refreshStreamViewLayout() {
 export function renderMessages(msgs, scroll = true, meta = {}) {
   const el = getMessagesElement();
   if (!el) return false;
-  // The global Media view holds the transcript's place with nothing open: a
-  // refresh (socket reconnect, CLI back online) must not clear it.
-  if (!String(currentConvId || '').trim() && document.body.classList.contains('media-view-active')) return false;
+  // A view in the transcript's place: a refresh (reconnect, app back in front) must not clear it.
+  if (transcriptViewHoldsPlace()) return false;
   lastRenderMessagesArgs = { msgs, meta };
   const ordered = sortConversationMessages(msgs || []);
   const snapshotKey = buildMessageSnapshotKey(ordered, meta);

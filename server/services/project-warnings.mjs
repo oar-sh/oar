@@ -1,0 +1,601 @@
+'use strict';
+
+// Project warnings: computed when read, from what the project's relay holds,
+// never stored as state (no migration). Six kinds:
+//
+// - stale_in_progress: an in_progress slice with no activity for the
+//   project's stale days. Activity: the slice's state changes, the claimer's
+//   own notes and links, the claim, the last assistant message of this
+//   relay's sessions that carry the slice (and of the claimer, when it is
+//   here; a compacted session's successor counts), the paired relays' last
+//   answers (their activity no later than when they answered). A turn running
+//   now counts as now. The clock starts no earlier than the last resume and
+//   than the import's confirm.
+// - stale_implemented: an implemented slice not verified for the stale days
+//   (from its implemented time). While a verification waits on the owner it
+//   is shown and not told.
+// - commit_check: a verified slice whose commit check is pending, missing or
+//   not_on_target, or a verification waiting on the owner whose check is
+//   pending; only while the project has a repo. A pending one is told once
+//   its first hourly re-check has passed.
+// - commit_drift: a verified commit that later answered missing or
+//   not_on_target (project-drift-watch.mjs). A warning only: the slice keeps
+//   counting as verified.
+// - unverified_dependency: an in_progress slice with a dependency, in any
+//   milestone, that is neither verified nor dropped (a missing one is fine).
+// - working_while_paused: this relay's sessions of a paused project, made
+//   before the pause, that run a turn started after it which is not an
+//   automated relay event or schedule. Paired relays' sessions are not seen.
+//
+// None for a draft, an archived or a moving project; a paused project only
+// has working_while_paused, a done project only commit_check and
+// commit_drift; a slice of a parked milestone is never stale; a dropped
+// slice none.
+//
+// The sweep (start/stop) evaluates every project now and then and after each
+// write (`evaluate`): a warning newly present is told once as a
+// project_changed event (change `warning`, actor `relay`), at most
+// WARNINGS_EVENTS_MAX per project and evaluation and one more with the
+// `count` of the rest. A warning counts as gone after WARNINGS_HOLD_DOWN_MS
+// absent, so one that comes and goes is told once. What was told is kept in
+// one app setting; a project seen for the first time is taken in silently.
+// Past the bound of projects, one without told warnings goes first, then the
+// least recently evaluated.
+
+import { RELAY_EVENT_LEAD } from '../../shared/relay-events.mjs';
+import { RELAY_SCHEDULE_LEAD_PATTERN } from '../../shared/relay-schedules.mjs';
+import { hasProjectRefColumn } from '../migrations/0045-session-project-ref.mjs';
+
+export const WARNING_KINDS = Object.freeze([
+  'stale_in_progress', 'stale_implemented', 'commit_check', 'commit_drift', 'unverified_dependency', 'working_while_paused',
+]);
+export const WARNINGS_HOLD_DOWN_MS = 60 * 60 * 1000;
+export const WARNINGS_EVENTS_MAX = 5;
+export const WARNINGS_SWEEP_FIRST_MS = 2 * 60 * 1000;
+export const WARNINGS_SWEEP_EVERY_MS = 10 * 60 * 1000;
+// A read reuses a project's warnings this long while its history is unchanged.
+export const WARNINGS_CACHE_MS = 60 * 1000;
+// The told set: at most this many projects, keys per project and bytes of
+// the stored value; past a bound a project without told warnings goes, else
+// the least recently evaluated (taken in silently again when next seen).
+export const WARNINGS_TOLD_PROJECTS_MAX = 200;
+export const WARNINGS_TOLD_KEYS_MAX = 200;
+export const WARNINGS_TOLD_BYTES_MAX = 256 * 1024;
+export const WARNINGS_TOLD_SETTING = 'project_warnings_told';
+// A pending commit check is told once its first hourly re-check has passed.
+const PENDING_TELL_AFTER_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const COMPACT_HOPS = 20;
+// A dependency's state in a warning's text.
+const STATE_WORDS = Object.freeze({ planned: 'planned', ready: 'ready', in_progress: 'in progress', implemented: 'implemented' });
+
+const text = (value) => (typeof value === 'string' ? value.trim() : '');
+
+function ms(value) {
+  const parsed = Date.parse(text(value));
+  return Number.isNaN(parsed) ? null : parsed;
+}
+
+function latest(...values) {
+  let out = null;
+  for (const value of values) if (value != null && (out == null || value > out)) out = value;
+  return out;
+}
+
+function parseJson(value, fallback = null) {
+  try {
+    const parsed = JSON.parse(value);
+    return parsed && typeof parsed === 'object' ? parsed : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+const iso = (value) => new Date(value).toISOString();
+const days = (value) => `${value} day${value === 1 ? '' : 's'}`;
+
+/** The told set's key of a warning. */
+export function warningKey(warning) {
+  return `${warning.kind}:${warning.sliceId || ''}`;
+}
+
+/**
+ * The warnings of one project. `view` is readProject's answer (milestones
+ * with their slices, awaitingOwner on each); `pending` the verifications
+ * waiting on the owner ({ sliceId, evidence }); `activity`:
+ * { lastBySlice: Map(sliceId → ms), runningSlices: Set, resumedAt,
+ *   confirmedAt, pausedAt (ms or null), workingWhilePaused (count) }.
+ * Answers { project: [w], bySlice: Map(sliceId → [w]), all: [w], count };
+ * w = { kind, sliceId?, sliceKey?, since, text, quiet? } (`quiet`: shown, not told).
+ */
+export function warningsOf({ view, pending = [], activity = {}, now = Date.now() } = {}) {
+  const project = view?.project || {};
+  const out = { project: [], bySlice: new Map(), all: [], count: 0 };
+  if (project.state === 'draft' || project.archived || project.moving) return out;
+  const slices = (view.milestones || []).flatMap((milestone) => milestone.slices || []);
+  // A parked milestone's slices are not stale: nobody is meant to work on them.
+  const parked = new Set((view.milestones || []).filter((milestone) => milestone.state === 'parked')
+    .flatMap((milestone) => (milestone.slices || []).map((slice) => slice.id)));
+  const byId = new Map(slices.map((slice) => [slice.id, slice]));
+  const byKey = new Map(slices.map((slice) => [String(slice.key).toLowerCase(), slice]));
+  const done = project.state === 'done';
+  const paused = project.state === 'paused';
+  const staleDays = Number.isInteger(project.staleDays) && project.staleDays > 0 ? project.staleDays : 3;
+  const staleMs = staleDays * DAY_MS;
+  const clockFrom = latest(activity.resumedAt ?? null, activity.confirmedAt ?? null);
+  const waiting = new Map((pending || []).map((item) => [item.sliceId, item]));
+  const add = (slice, warning) => {
+    const made = { ...warning, sliceId: slice.id, sliceKey: slice.key };
+    const list = out.bySlice.get(slice.id) || [];
+    list.push(made);
+    out.bySlice.set(slice.id, list);
+    out.all.push(made);
+  };
+  for (const slice of slices) {
+    // A paused project has only working_while_paused.
+    if (slice.state === 'dropped' || paused) continue;
+    const stale = !done && !parked.has(slice.id);
+    if (stale && slice.state === 'in_progress' && !activity.runningSlices?.has(slice.id)) {
+      const last = latest(activity.lastBySlice?.get(slice.id) ?? null, ms(slice.claimed?.at), clockFrom);
+      if (last != null && now - last >= staleMs) {
+        add(slice, { kind: 'stale_in_progress', since: iso(last + staleMs), text: `In progress with no activity for ${days(staleDays)} or more.` });
+      }
+    }
+    if (stale && slice.state === 'implemented') {
+      const from = latest(ms(slice.implemented?.at), clockFrom);
+      if (from != null && now - from >= staleMs) {
+        const owner = slice.awaitingOwner === true;
+        add(slice, {
+          kind: 'stale_implemented',
+          since: iso(from + staleMs),
+          text: `Implemented and not verified for ${days(staleDays)} or more${owner ? '; the verification waits on the owner' : ''}.`,
+          ...(owner ? { quiet: true } : {}),
+        });
+      }
+    }
+    if (project.repo) {
+      const check = slice.state === 'verified' ? slice.verified?.check || null
+        : slice.state === 'implemented' ? waiting.get(slice.id)?.evidence?.check || null : null;
+      const result = slice.state === 'verified' ? slice.commitCheck : check?.result;
+      if (['pending', 'missing', 'not_on_target'].includes(result) && (slice.state === 'verified' || result === 'pending')) {
+        const at = ms(check?.checkedAt) ?? ms(slice.commitCheckedAt) ?? ms(slice.verified?.at) ?? now;
+        add(slice, {
+          kind: 'commit_check',
+          since: iso(at),
+          text: result === 'pending' ? 'The commit check is still pending.' : result === 'missing' ? 'The commit check did not find the commit.' : 'The commit is not on the target branch.',
+          ...(result === 'pending' && now - at < PENDING_TELL_AFTER_MS ? { quiet: true } : {}),
+        });
+      }
+    }
+    if (slice.state === 'verified' && slice.verified?.drift) {
+      const drift = slice.verified.drift;
+      add(slice, {
+        kind: 'commit_drift',
+        since: iso(ms(drift.checkedAt) ?? now),
+        text: drift.result === 'missing' ? 'The verified commit is no longer found by a later check.' : 'The verified commit is no longer on the target branch.',
+      });
+    }
+    if (!done && slice.state === 'in_progress') {
+      const open = [];
+      for (const dep of Array.isArray(slice.dependsOn) ? slice.dependsOn : []) {
+        const found = byId.get(dep) || byKey.get(String(dep).toLowerCase());
+        if (found && found.state !== 'verified' && found.state !== 'dropped') open.push(`${found.key} (${STATE_WORDS[found.state] || found.state})`);
+      }
+      if (open.length) {
+        add(slice, { kind: 'unverified_dependency', since: iso(ms(slice.claimed?.at) ?? now), text: `Depends on slices not verified: ${open.join(', ')}.` });
+      }
+    }
+  }
+  if (paused && activity.workingWhilePaused > 0) {
+    const count = activity.workingWhilePaused;
+    const warning = {
+      kind: 'working_while_paused',
+      since: iso(activity.pausedAt ?? now),
+      text: `${count} session${count === 1 ? '' : 's'} on this relay ${count === 1 ? 'runs' : 'run'} a turn while the project is paused.`,
+    };
+    out.project.push(warning);
+    out.all.unshift(warning);
+  }
+  out.count = out.all.length;
+  return out;
+}
+
+/**
+ * The evaluator and its sweep. `parts` from createProjectParts (service,
+ * selfRelayId, database); `record(detail)` writes one project_changed event;
+ * `emit(projectId)` tells the browsers; `gather()` the paired relays'
+ * activity (project-activity.mjs), or null.
+ */
+export function createProjectWarnings({
+  parts,
+  record = () => 0,
+  emit = () => {},
+  gather = () => null,
+  now = () => Date.now(),
+  logger = console,
+  firstMs = WARNINGS_SWEEP_FIRST_MS,
+  everyMs = WARNINGS_SWEEP_EVERY_MS,
+  setTimer = (fn, delay) => setTimeout(fn, delay),
+  clearTimer = (timer) => clearTimeout(timer),
+} = {}) {
+  const db = parts.database();
+  let sql = null;
+  // projectId → { seq, at, result }.
+  const cache = new Map();
+  // projectId → { lastBySlice: Map, byConversation: Map } from the paired relays.
+  const paired = new Map();
+  let told = null;
+  let timer = null;
+  let stopped = true;
+
+  function prepare() {
+    if (sql) return sql;
+    const refs = hasProjectRefColumn(db);
+    const ref = (field) => `CASE WHEN json_valid(project_ref_json) THEN json_extract(project_ref_json, '$.${field}') END`;
+    sql = {
+      seq: db.prepare('SELECT MAX(seq) AS seq FROM project_history WHERE project_id = ?'),
+      states: db.prepare(`SELECT slice_id, MAX(at) AS at FROM project_history
+        WHERE project_id = ? AND action = 'slice.state' AND slice_id IS NOT NULL GROUP BY slice_id`),
+      own: db.prepare(`SELECT slice_id, json_extract(actor_json, '$.relayId') AS relay_id,
+          json_extract(actor_json, '$.conversationId') AS conversation_id, MAX(at) AS at
+        FROM project_history WHERE project_id = ? AND action IN ('slice.update', 'link.add')
+          AND slice_id IS NOT NULL AND json_valid(actor_json)
+        GROUP BY slice_id, relay_id, conversation_id`),
+      projectRows: db.prepare(`SELECT at, before_json, after_json FROM project_history
+        WHERE project_id = ? AND action = 'project.update' AND json_valid(after_json)
+          AND json_type(after_json, '$.state') IS NOT NULL ORDER BY seq DESC LIMIT 100`),
+      sessions: refs ? db.prepare(`SELECT id, created_at, ${ref('sliceId')} AS slice_id FROM conversations
+        WHERE ${ref('homeRelayId')} = ? AND ${ref('projectId')} = ? AND status <> 'deleted' LIMIT 500`) : null,
+      next: db.prepare('SELECT compacted_into FROM conversations WHERE id = ?'),
+      lastAssistant: db.prepare(`SELECT MAX(timestamp) AS at FROM messages WHERE conversation_id = ? AND role = 'assistant'`),
+      running: db.prepare(`SELECT processing_at, text FROM queue WHERE conversation_id = ? AND status = 'processing'`),
+      getSetting: db.prepare('SELECT value FROM app_settings WHERE key = ?'),
+      putSetting: db.prepare(`INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`),
+    };
+    return sql;
+  }
+
+  // A session and its compacted successors, in order.
+  function chain(q, id) {
+    const out = [];
+    let current = text(id);
+    while (current && out.length < COMPACT_HOPS && !out.includes(current)) {
+      out.push(current);
+      current = text(q.next.get(current)?.compacted_into);
+    }
+    return out;
+  }
+
+  function sessionActivity(q, id) {
+    let last = null;
+    let running = [];
+    for (const one of chain(q, id)) {
+      last = latest(last, ms(q.lastAssistant.get(one)?.at));
+      running = running.concat(q.running.all(one));
+    }
+    return { last, running };
+  }
+
+  function activityOf(view, self) {
+    const q = prepare();
+    const projectId = view.project.id;
+    const at = now();
+    const lastBySlice = new Map();
+    const bump = (sliceId, value) => {
+      if (sliceId && value != null) lastBySlice.set(sliceId, latest(lastBySlice.get(sliceId) ?? null, value));
+    };
+    for (const row of q.states.all(projectId)) bump(row.slice_id, ms(row.at));
+    const slices = (view.milestones || []).flatMap((milestone) => milestone.slices || []);
+    const claims = new Map(slices.filter((slice) => slice.claimed).map((slice) => [slice.id, slice.claimed]));
+    // The claimer's notes and links; a claimer of this relay's compacted
+    // successors count as it.
+    const lineage = new Map();
+    const claimer = (claim) => {
+      const id = text(claim.conversationId);
+      if (text(claim.relayId) !== self) return [id];
+      if (!lineage.has(id)) lineage.set(id, chain(q, id));
+      return lineage.get(id);
+    };
+    for (const row of q.own.all(projectId)) {
+      const claim = claims.get(row.slice_id);
+      if (claim && text(row.relay_id) === text(claim.relayId) && claimer(claim).includes(text(row.conversation_id))) bump(row.slice_id, ms(row.at));
+    }
+    let pausedAt = null;
+    let resumedAt = null;
+    let confirmedAt = null;
+    for (const row of q.projectRows.all(projectId)) {
+      const before = text(parseJson(row.before_json, {}).state);
+      const after = text(parseJson(row.after_json, {}).state);
+      if (pausedAt == null && after === 'paused' && before !== 'paused') pausedAt = ms(row.at);
+      if (resumedAt == null && before === 'paused' && after && after !== 'paused') resumedAt = ms(row.at);
+      if (confirmedAt == null && before === 'draft' && after && after !== 'draft') confirmedAt = ms(row.at);
+    }
+    const runningSlices = new Set();
+    let workingWhilePaused = 0;
+    const sessions = q.sessions ? q.sessions.all(self, projectId) : [];
+    for (const session of sessions) {
+      const seen = sessionActivity(q, session.id);
+      const sliceId = text(session.slice_id);
+      bump(sliceId, seen.last);
+      if (sliceId && seen.running.length) runningSlices.add(sliceId);
+      if (view.project.state === 'paused' && pausedAt != null && (ms(session.created_at) ?? at) < pausedAt) {
+        const started = seen.running.some((row) => (ms(row.processing_at) ?? 0) > pausedAt
+          && !text(row.text).startsWith(RELAY_EVENT_LEAD) && !RELAY_SCHEDULE_LEAD_PATTERN.test(text(row.text).split('\n')[0]));
+        if (started) workingWhilePaused += 1;
+      }
+    }
+    // The claimer, when it is a session of this relay that does not carry the slice.
+    for (const [sliceId, claim] of claims) {
+      if (text(claim.relayId) !== self) continue;
+      const seen = sessionActivity(q, claim.conversationId);
+      bump(sliceId, seen.last);
+      if (seen.running.length) runningSlices.add(sliceId);
+    }
+    const remote = paired.get(projectId);
+    if (remote) {
+      for (const [sliceId, value] of remote.lastBySlice) bump(sliceId, value);
+      for (const [sliceId, claim] of claims) bump(sliceId, remote.byConversation.get(text(claim.conversationId)) ?? null);
+    }
+    return { lastBySlice, runningSlices, pausedAt, resumedAt, confirmedAt, workingWhilePaused };
+  }
+
+  /** The paired relays' answers about a project (gather's), kept for the evaluation. */
+  function notePaired(projectId, relays) {
+    const lastBySlice = new Map();
+    const byConversation = new Map();
+    for (const relay of Array.isArray(relays) ? relays : []) {
+      const seen = ms(relay?.seenAt);
+      if (seen == null) continue;
+      for (const session of Array.isArray(relay.sessions) ? relay.sessions : []) {
+        const value = session.working ? seen : Math.min(ms(session.lastActivityAt) ?? -Infinity, seen);
+        if (!Number.isFinite(value)) continue;
+        if (session.sliceId) lastBySlice.set(session.sliceId, latest(lastBySlice.get(session.sliceId) ?? null, value));
+        byConversation.set(text(session.id), latest(byConversation.get(text(session.id)) ?? null, value));
+      }
+    }
+    paired.set(projectId, { lastBySlice, byConversation });
+    while (paired.size > WARNINGS_TOLD_PROJECTS_MAX) paired.delete(paired.keys().next().value);
+  }
+
+  /** The warnings of one project now (cached while its history is unchanged). */
+  function compute(projectId, { fresh = false } = {}) {
+    const q = prepare();
+    const service = parts.service();
+    const view = service.readProject(projectId, { historyLimit: 0 });
+    const id = view.project.id;
+    const seq = q.seq.get(id)?.seq ?? 0;
+    const hit = cache.get(id);
+    if (!fresh && hit && hit.seq === seq && now() - hit.at < WARNINGS_CACHE_MS) return { view, result: hit.result };
+    const pending = service.pendingVerifications(id).verifications;
+    const result = warningsOf({ view, pending, activity: activityOf(view, parts.selfRelayId()), now: now() });
+    cache.delete(id);
+    cache.set(id, { seq, at: now(), result, keys: result.all.map(warningKey).sort().join('\n') });
+    while (cache.size > WARNINGS_TOLD_PROJECTS_MAX) cache.delete(cache.keys().next().value);
+    return { view, result, previous: hit };
+  }
+
+  // ─── What was told ─────────────────────────────────────────────────────────
+
+  function loadTold() {
+    if (told) return told;
+    told = new Map();
+    try {
+      const value = parseJson(prepare().getSetting.get(WARNINGS_TOLD_SETTING)?.value, {});
+      for (const [projectId, keys] of Object.entries(value.projects || {})) {
+        told.set(projectId, new Map(Object.entries(keys || {}).slice(0, WARNINGS_TOLD_KEYS_MAX).map(([key, entry]) => [key, { goneAt: Number(entry?.goneAt) || null }])));
+      }
+    } catch {}
+    return told;
+  }
+
+  // Drops one project of the told set, not `keep`: one without told warnings
+  // first, else the least recently evaluated.
+  function evictOne(all, keep = '') {
+    let first = '';
+    for (const [projectId, keys] of all) {
+      if (projectId === keep) continue;
+      if (!keys.size) return all.delete(projectId);
+      if (!first) first = projectId;
+    }
+    return first ? all.delete(first) : false;
+  }
+
+  function saveTold() {
+    const all = loadTold();
+    const encode = () => {
+      const projects = {};
+      for (const [projectId, keys] of all) {
+        projects[projectId] = Object.fromEntries([...keys].map(([key, entry]) => [key, entry.goneAt ? { goneAt: entry.goneAt } : {}]));
+      }
+      return JSON.stringify({ v: 1, projects });
+    };
+    let value = encode();
+    while (value.length > WARNINGS_TOLD_BYTES_MAX && evictOne(all, [...all.keys()].pop())) value = encode();
+    try {
+      prepare().putSetting.run(WARNINGS_TOLD_SETTING, value, iso(now()));
+    } catch (error) {
+      try { logger?.warn?.(`[projects] warnings not saved: ${error?.code || 'error'}`); } catch {}
+    }
+  }
+
+  /** Drops what was told of a project (deleted, or moved to another relay). */
+  function forget(projectId) {
+    const id = text(projectId);
+    cache.delete(id);
+    paired.delete(id);
+    if (loadTold().delete(id)) saveTold();
+  }
+
+  // Updates the told set with the warnings now; answers the ones to tell.
+  function settle(view, result) {
+    const all = loadTold();
+    const id = view.project.id;
+    const at = now();
+    const slices = new Map((view.milestones || []).flatMap((milestone) => milestone.slices || []).map((slice) => [slice.id, slice]));
+    const current = new Map(result.all.filter((w) => !w.quiet).map((w) => [warningKey(w), w]));
+    let keys = all.get(id);
+    if (!keys) {
+      // Seen for the first time: taken in silently.
+      all.set(id, new Map([...current.keys()].slice(0, WARNINGS_TOLD_KEYS_MAX).map((key) => [key, { goneAt: null }])));
+      while (all.size > WARNINGS_TOLD_PROJECTS_MAX && evictOne(all, id));
+      return { fresh: [], changed: true };
+    }
+    all.delete(id);
+    all.set(id, keys);
+    let changed = false;
+    const fresh = [];
+    for (const [key, warning] of current) {
+      const entry = keys.get(key);
+      if (entry) {
+        if (entry.goneAt) { entry.goneAt = null; changed = true; }
+      } else if (keys.size < WARNINGS_TOLD_KEYS_MAX) {
+        keys.set(key, { goneAt: null });
+        fresh.push(warning);
+        changed = true;
+      }
+    }
+    for (const [key, entry] of keys) {
+      if (current.has(key)) continue;
+      const sliceId = key.slice(key.indexOf(':') + 1);
+      const sliceGone = sliceId && (!slices.has(sliceId) || slices.get(sliceId).state === 'dropped');
+      if (sliceGone || (entry.goneAt && at - entry.goneAt >= WARNINGS_HOLD_DOWN_MS)) {
+        keys.delete(key);
+        changed = true;
+      } else if (!entry.goneAt) {
+        entry.goneAt = at;
+        changed = true;
+      }
+    }
+    return { fresh, changed };
+  }
+
+  function tell(view, fresh) {
+    const base = { projectId: view.project.id, projectKey: view.project.key };
+    let made = 0;
+    for (const warning of fresh.slice(0, WARNINGS_EVENTS_MAX)) {
+      made += record({
+        ...base,
+        ...(warning.sliceId ? { sliceId: warning.sliceId, sliceKey: warning.sliceKey } : {}),
+        change: 'warning',
+        warning: warning.kind,
+        actor: 'relay',
+      }) ? 1 : 0;
+    }
+    const rest = fresh.length - WARNINGS_EVENTS_MAX;
+    if (rest > 0) made += record({ ...base, change: 'warning', count: rest, actor: 'relay' }) ? 1 : 0;
+    return made;
+  }
+
+  /**
+   * Evaluates one project: tells its new warnings, and the browsers when its
+   * warnings changed (unless `push` is false: a write told them already).
+   * Never throws. Answers the warnings, or null.
+   */
+  function evaluate(projectId, { push = true } = {}) {
+    try {
+      const { view, result, previous } = compute(projectId, { fresh: true });
+      const project = view.project;
+      if (project.state === 'draft' || project.archived || project.moving) return result;
+      const { fresh, changed } = settle(view, result);
+      if (changed) saveTold();
+      if (fresh.length) tell(view, fresh);
+      const keys = cache.get(project.id)?.keys;
+      if (push && (!previous || previous.keys !== keys)) emit(project.id);
+      return result;
+    } catch (error) {
+      if (!['PROJECT_NOT_FOUND', 'PROJECT_DELETED', 'PROJECT_MOVED'].includes(error?.code)) {
+        try { logger?.warn?.(`[projects] warnings not evaluated: ${error?.code || error?.message || 'error'}`); } catch {}
+      }
+      return null;
+    }
+  }
+
+  /** The number of a project's warnings (a list row), or 0. */
+  function countOf(projectId) {
+    try {
+      return compute(projectId).result.count;
+    } catch {
+      return 0;
+    }
+  }
+
+  /** The read shapes: `warnings` on the answer, and on each slice that has any. */
+  function attach(view) {
+    let result = null;
+    try {
+      result = compute(view.project.id).result;
+    } catch {
+      result = null;
+    }
+    const shown = (w) => ({ kind: w.kind, ...(w.sliceId ? { sliceId: w.sliceId, sliceKey: w.sliceKey } : {}), since: w.since, text: w.text });
+    return {
+      ...view,
+      milestones: (view.milestones || []).map((milestone) => ({
+        ...milestone,
+        slices: (milestone.slices || []).map((slice) => {
+          const list = result?.bySlice.get(slice.id);
+          return list?.length ? { ...slice, warnings: list.map(shown) } : slice;
+        }),
+      })),
+      warnings: (result?.all || []).map(shown),
+    };
+  }
+
+  // ─── The sweep ─────────────────────────────────────────────────────────────
+
+  async function askPaired(projectId, ask) {
+    const g = gather();
+    if (!g) return;
+    try {
+      notePaired(projectId, await g.gather(projectId, { ask }));
+    } catch {}
+  }
+
+  async function sweepOnce({ fromTimer = false } = {}) {
+    let rows = [];
+    try {
+      rows = parts.service().listProjects().projects;
+    } catch {
+      rows = [];
+    }
+    for (const row of rows) {
+      if (fromTimer && stopped) break;
+      if (row.state === 'draft' || row.archived || row.moving) continue;
+      await askPaired(row.id, false);
+      const known = new Set((cache.get(row.id)?.result.all || []).map(warningKey));
+      let staleNew = false;
+      try {
+        staleNew = compute(row.id, { fresh: true }).result.all.some((w) => w.kind === 'stale_in_progress' && !known.has(warningKey(w))
+          && !loadTold().get(row.id)?.has(warningKey(w)));
+      } catch {}
+      // Local data alone would raise it: the paired relays are asked once first.
+      if (staleNew) await askPaired(row.id, true);
+      evaluate(row.id);
+    }
+  }
+
+  function schedule(delay) {
+    if (stopped) return;
+    timer = setTimer(async () => {
+      timer = null;
+      await sweepOnce({ fromTimer: true }).catch(() => {});
+      schedule(everyMs);
+    }, delay);
+    timer?.unref?.();
+  }
+
+  function start() {
+    if (!stopped) return;
+    stopped = false;
+    schedule(firstMs);
+  }
+
+  function stop() {
+    stopped = true;
+    if (timer !== null) clearTimer(timer);
+    timer = null;
+  }
+
+  return { evaluate, countOf, attach, forget, notePaired, sweepOnce, start, stop, toldSize: () => loadTold().size };
+}

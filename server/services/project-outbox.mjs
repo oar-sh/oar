@@ -253,6 +253,11 @@ export function createProjectOutbox({
         AND json_extract(body_json, '$.sliceId') = ? AND state IN ('queued', 'held') ORDER BY seq DESC`),
       lastRecheckOf: db.prepare(`SELECT * FROM ${PROJECT_OUTBOX_TABLE} WHERE kind = 'recheck' AND home_relay_id = ? AND project_id = ?
         AND json_extract(body_json, '$.sliceId') = ? ORDER BY seq DESC LIMIT 1`),
+      // A slice's drift watches still running (project-drift-watch.mjs).
+      watchesOf: db.prepare(`SELECT * FROM ${PROJECT_OUTBOX_TABLE} WHERE kind = 'recheck' AND state = 'applied' AND home_relay_id = ? AND project_id = ?
+        AND json_extract(body_json, '$.sliceId') = ? AND json_valid(outcome_json) AND json_type(outcome_json, '$.watch') = 'object'
+        AND json_type(outcome_json, '$.watch.ended') IS NULL ORDER BY seq`),
+      endWatch: db.prepare(`UPDATE ${PROJECT_OUTBOX_TABLE} SET outcome_json = ? WHERE seq = ? AND state = 'applied'`),
       bySeq: db.prepare(`SELECT * FROM ${PROJECT_OUTBOX_TABLE} WHERE seq = ?`),
       noteCheck: db.prepare(`UPDATE ${PROJECT_OUTBOX_TABLE} SET outcome_json = ? WHERE seq = ? AND state IN ('queued', 'held')`),
       attempt: db.prepare(`UPDATE ${PROJECT_OUTBOX_TABLE} SET attempts = attempts + 1, last_attempt_at = ? WHERE seq = ?`),
@@ -458,16 +463,43 @@ export function createProjectOutbox({
     arm();
   }
 
+  /**
+   * Ends what still runs for a slice on `home`: each live job is settled
+   * `refused` with `{ [reason]: true }`, each drift watch ends with `reason`.
+   * `reason` is `reopened` (the owner reopened the slice) or `replaced` (a
+   * newer verify took over; `watches: false` leaves the watches, which end
+   * at a newer row themselves). Answers how many ended.
+   */
+  function endRechecks(home, projectId, sliceId, { reason = 'reopened', watches = true } = {}) {
+    if (!available()) return 0;
+    const why = reason === 'replaced' ? 'replaced' : 'reopened';
+    const ids = [text(home), text(projectId), text(sliceId)];
+    const at = iso();
+    let ended = 0;
+    db.transaction(() => {
+      for (const row of stmts().recheckOf.all(...ids)) {
+        ended += stmts().settle.run('refused', JSON.stringify({ ...parse(row.outcome_json, {}), [why]: true }), at, row.seq).changes;
+      }
+      if (!watches) return;
+      for (const row of stmts().watchesOf.all(...ids)) {
+        const outcome = parse(row.outcome_json, {});
+        ended += stmts().endWatch.run(JSON.stringify({ ...outcome, watch: { ...outcome.watch, ended: why } }), row.seq).changes;
+      }
+    })();
+    return ended;
+  }
+
   /** The live job of a slice on `home`, or null. */
   function recheckOf(home, projectId, sliceId) {
     if (!available()) return null;
     return stmts().recheckOf.get(text(home), text(projectId), text(sliceId)) || null;
   }
 
+  // A delivered `ok` keeps the drift watch it leaves (project-drift-watch.mjs).
   function settleRecheck(seq, state, result = {}) {
     const row = stmts().bySeq.get(seq);
     const check = heldCheck(row);
-    const outcome = { ...(check ? { check } : {}), ...outcomeOf(result), ...(result.superseded ? { superseded: true } : {}) };
+    const outcome = { ...(check ? { check } : {}), ...outcomeOf(result), ...(result.superseded ? { superseded: true } : {}), ...(isPlainObject(result.watch) ? { watch: result.watch } : {}) };
     stmts().settle.run(state, JSON.stringify(outcome), iso(), seq);
   }
 
@@ -491,6 +523,8 @@ export function createProjectOutbox({
   // A job's definitive result to its home; `stopped` as the write queues use
   // it. Answers whether a request went out (a hold or a refusal here sends none).
   async function deliverRecheck(row, check, stopped) {
+    // Ended while its check ran (the slice was reopened, or a newer verify came).
+    if (!['queued', 'held'].includes(row?.state)) return false;
     const home = row.home_relay_id;
     if (isStopped(stopped, row)) return false;
     const result = await rechecker.deliver(row, check);
@@ -808,6 +842,7 @@ export function createProjectOutbox({
       local = next && typeof next.replay === 'function' && typeof next.home === 'function' ? next : null;
     },
     addRecheck,
+    endRechecks,
     recheckOf,
     heldCheck,
     checkAgain,

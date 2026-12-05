@@ -51,7 +51,9 @@ export const VERIFICATION_ID_PREFIX = 'vrf_';
 const ID_PREFIXES = [PROJECT_ID_PREFIX, MILESTONE_ID_PREFIX, SLICE_ID_PREFIX];
 
 export const PROJECT_STATES = Object.freeze(['draft', 'active', 'paused', 'done']);
-export const MILESTONE_STATES = Object.freeze(['open', 'closed']);
+// A parked milestone counts nowhere: not in the project's progress, never the
+// current one, and next_slice passes its slices by.
+export const MILESTONE_STATES = Object.freeze(['open', 'closed', 'parked']);
 export const SLICE_STATES = Object.freeze(['planned', 'ready', 'in_progress', 'implemented', 'verified', 'dropped']);
 export const LINK_KINDS = Object.freeze(['session', 'ask', 'question', 'board', 'commit', 'pr', 'file', 'url']);
 // Links that point into a relay name it.
@@ -67,7 +69,9 @@ export const PROJECT_LIMITS = Object.freeze({
   notes: 20_000,
   checkNote: 4_000,
   note: 4_000,
-  rules: 20_000,
+  // The owner's standing rules, and one rule an agent proposes for them.
+  rules: 4_000,
+  ruleProposal: 1_000,
   pauseNote: 2_000,
   ref: 2_000,
   url: 2_000,
@@ -102,6 +106,7 @@ export const PROJECT_ERRORS = Object.freeze({
   linkNotFound: 'PROJECT_LINK_NOT_FOUND',
   transition: 'PROJECT_TRANSITION',
   reopenFirst: 'PROJECT_REOPEN_FIRST',
+  notVerified: 'PROJECT_NOT_VERIFIED',
   noteRequired: 'PROJECT_NOTE_REQUIRED',
   evidenceRequired: 'PROJECT_EVIDENCE_REQUIRED',
   notClaimer: 'PROJECT_NOT_CLAIMER',
@@ -113,10 +118,14 @@ export const PROJECT_ERRORS = Object.freeze({
   verificationNotFound: 'PROJECT_VERIFICATION_NOT_FOUND',
   milestoneNotDone: 'PROJECT_MILESTONE_NOT_DONE',
   milestoneClosed: 'PROJECT_MILESTONE_CLOSED',
+  milestoneParked: 'PROJECT_MILESTONE_PARKED',
   dependency: 'PROJECT_DEPENDENCY',
   noRecheck: 'PROJECT_NO_RECHECK',
   recheckExpired: 'PROJECT_RECHECK_EXPIRED',
   paused: 'PROJECT_PAUSED',
+  importOnly: 'PROJECT_IMPORT_ONLY',
+  importFull: 'PROJECT_IMPORT_FULL',
+  proposalsFull: 'PROJECT_PROPOSALS_FULL',
 });
 
 const STATUS = Object.freeze({
@@ -139,6 +148,7 @@ const STATUS = Object.freeze({
   PROJECT_LINK_NOT_FOUND: 404,
   PROJECT_TRANSITION: 409,
   PROJECT_REOPEN_FIRST: 409,
+  PROJECT_NOT_VERIFIED: 409,
   PROJECT_NOTE_REQUIRED: 400,
   PROJECT_EVIDENCE_REQUIRED: 400,
   PROJECT_NOT_CLAIMER: 403,
@@ -150,10 +160,14 @@ const STATUS = Object.freeze({
   PROJECT_VERIFICATION_NOT_FOUND: 404,
   PROJECT_MILESTONE_NOT_DONE: 409,
   PROJECT_MILESTONE_CLOSED: 409,
+  PROJECT_MILESTONE_PARKED: 409,
   PROJECT_DEPENDENCY: 400,
   PROJECT_NO_RECHECK: 404,
   PROJECT_RECHECK_EXPIRED: 410,
   PROJECT_PAUSED: 409,
+  PROJECT_IMPORT_ONLY: 403,
+  PROJECT_IMPORT_FULL: 409,
+  PROJECT_PROPOSALS_FULL: 409,
 });
 
 // Refusals that say where a project is or that it is busy, not what the
@@ -212,6 +226,35 @@ export const SLICE_TRANSITIONS = Object.freeze([
 
 export function sliceTransitionRule(from, to) {
   return SLICE_TRANSITIONS.find((row) => row.to === to && row.from.includes(from)) || null;
+}
+
+// The rule proposals that may wait for the owner at once: per project, and
+// per proposing session.
+export const RULE_PROPOSAL_CAPS = Object.freeze({ perProject: 10, perSession: 3 });
+export const RULE_DECISIONS = Object.freeze(['add', 'edit', 'dismiss']);
+const RULE_PROPOSAL_ID_PREFIX = 'rpr_';
+
+// What a rule's text drops: C0 controls but the line break, C1, bidi marks,
+// embeddings, overrides and isolates, and every character Unicode marks as
+// ignorable (zero-width characters, the BOM, the tag block, variation
+// selectors, the soft hyphen, the Hangul fillers): none of them shows, so a
+// rule could carry text the owner never saw.
+// eslint-disable-next-line no-control-regex
+const RULE_UNSAFE_CHARS = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff\p{Default_Ignorable_Code_Point}]/gu;
+
+/**
+ * A proposed rule's text as it is stored and shown: lines as written (any
+ * line break becomes \n, a tab a space), unsafe characters dropped, no
+ * trailing spaces, at most one empty line in a row, trimmed.
+ */
+export function cleanRuleText(value) {
+  return String(value ?? '')
+    .replace(/\r\n?|[\u2028\u2029]/g, '\n')
+    .replace(/\t/g, ' ')
+    .replace(RULE_UNSAFE_CHARS, '')
+    .split('\n').map((line) => line.trimEnd()).join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
 }
 
 // ---------------------------------------------------------------------------
@@ -408,6 +451,11 @@ export function progressOf(slices) {
 /** The first open milestone by position, or null (a project never becomes done by itself). */
 export function currentMilestoneOf(milestones) {
   return [...(milestones || [])].sort((a, b) => a.position - b.position).find((m) => m.state === 'open') || null;
+}
+
+/** The ids of the parked milestones among `milestones` (rows). */
+function parkedIdsOf(milestones) {
+  return new Set((milestones || []).filter((m) => m.state === 'parked').map((m) => m.id));
 }
 
 /**
@@ -686,6 +734,8 @@ export function createProjectService({
       calledAs: text(actor.calledAs),
       relayName: text(actor.relayName),
       rights: new Set(Array.isArray(actor.rights) || actor.rights instanceof Set ? [...actor.rights] : []),
+      // An import session's agent: the draft it imports (project-import.mjs).
+      importFor: actor.kind === 'agent' && actor.importer === true ? text(actor.importProjectId) : '',
     });
   }
 
@@ -696,6 +746,7 @@ export function createProjectService({
       conversationId: actor.conversationId || null,
       calledAs: actor.calledAs || null,
       relayName: actor.relayName || '',
+      ...(actor.importFor ? { importer: true } : {}),
     };
   }
 
@@ -713,7 +764,7 @@ export function createProjectService({
   }
 
   function needRight(actor, right, what) {
-    if (isPersonActor(actor) || actor.rights.has(right)) return;
+    if (isPersonActor(actor) || actor.importFor || actor.rights.has(right)) return;
     fail(PROJECT_ERRORS.rightRequired, `${what} needs the agent right "${right}"`, { right });
   }
 
@@ -804,7 +855,7 @@ export function createProjectService({
    * person's unarchive), `allowAgentOnClosed` (writes agents may make on a
    * done or draft project: none so far).
    */
-  function write(actorInput, ref, opts, body, { allowArchived = false } = {}) {
+  function write(actorInput, ref, opts, body, { allowArchived = false, allowDone = false } = {}) {
     const actor = normalizeActor(actorInput);
     needWriter(actor);
     const writeId = opts?.writeId == null ? null : limited(opts.writeId, PROJECT_LIMITS.writeId, 'writeId', { required: true });
@@ -826,15 +877,19 @@ export function createProjectService({
         if (prior) return { duplicate: true, outcome: parseJson(prior.outcome_json, {}) };
       }
       pastDedupe = true;
-      if (!isPersonActor(actor)) {
+      // An importer writes to its own draft only; anywhere else, or once the
+      // draft was confirmed, it is a plain agent.
+      const importing = !!actor.importFor && actor.importFor === project.id && project.state === 'draft';
+      const writer = importing || !actor.importFor ? actor : Object.freeze({ ...actor, importFor: '' });
+      if (!isPersonActor(writer) && !importing) {
         if (project.state === 'draft') fail(PROJECT_ERRORS.draft, 'the project is a draft the owner has not confirmed', { projectId });
-        if (project.state === 'done') fail(PROJECT_ERRORS.done, 'the project is done', { projectId });
+        if (project.state === 'done' && !allowDone) fail(PROJECT_ERRORS.done, 'the project is done', { projectId });
       }
       const ctx = {
-        actor,
+        actor: writer,
         project,
         at,
-        record: actorRecord(actor),
+        record: actorRecord(writer),
         log({ action, milestoneId = null, sliceId = null, before = null, after = null }) {
           const seq = repo.insertHistory({
             project_id: project.id,
@@ -975,11 +1030,12 @@ export function createProjectService({
     const onlyMilestone = milestone ? findMilestone(row.id, milestone).id : null;
     const current = currentMilestoneOf(milestones);
     const draft = row.state === 'draft';
+    const parked = parkedIdsOf(milestones);
     const limit = Math.max(0, Math.min(HISTORY_PAGE_MAX, Number(historyLimit) || 0));
     const history = limit ? repo.historyLatest(row.id, limit).reverse().map(historyView) : [];
     return {
       project: { ...projectView(row), ...movingNote(row) },
-      progress: draft ? null : progressOf(slices),
+      progress: draft ? null : progressOf(slices.filter((slice) => !parked.has(slice.milestone_id))),
       currentMilestone: current ? { id: current.id, key: current.key, title: current.title } : null,
       milestones: milestones
         .filter((m) => !onlyMilestone || m.id === onlyMilestone)
@@ -1023,7 +1079,8 @@ export function createProjectService({
       const milestones = repo.milestonesOf(row.id);
       const current = currentMilestoneOf(milestones);
       const draft = row.state === 'draft';
-      const progress = draft ? null : progressOf(repo.slicesOfProject(row.id));
+      const parked = parkedIdsOf(milestones);
+      const progress = draft ? null : progressOf(repo.slicesOfProject(row.id).filter((slice) => !parked.has(slice.milestone_id)));
       if (progress && !row.archived_at) {
         totals.verified += progress.verified;
         totals.total += progress.total;
@@ -1058,16 +1115,18 @@ export function createProjectService({
 
   /**
    * The first `ready` slice in order whose dependencies are all verified,
-   * and what blocks the ready ones before it. A draft project gives none.
+   * and what blocks the ready ones before it; slices of a parked milestone
+   * are passed by. A draft project gives none.
    */
   function nextSlice(ref) {
     const row = locateProject(ref);
     if (row.state === 'draft') return { projectId: row.id, draft: true, slice: null, blocked: [] };
     const slices = repo.slicesOfProject(row.id);
     const byId = new Map(slices.map((slice) => [slice.id, slice]));
+    const parked = parkedIdsOf(repo.milestonesOf(row.id));
     const blocked = [];
     for (const slice of slices) {
-      if (slice.state !== 'ready') continue;
+      if (slice.state !== 'ready' || parked.has(slice.milestone_id)) continue;
       const blockers = [];
       for (const depId of parseJson(slice.depends_on_json, [])) {
         const dep = byId.get(depId);
@@ -1237,7 +1296,8 @@ export function createProjectService({
     return transact(() => {
       const project = locateProject(ref);
       if (project.moving_at) fail(PROJECT_ERRORS.moving, 'the project is moving to another relay; try again later', { projectId: project.id });
-      moved(repo.pendingVerificationsOfProject(project.id).length);
+      // A draft's import card goes with it.
+      moved(repo.pendingVerificationsOfProject(project.id).length || project.state === 'draft');
       repo.deleteProjectRows(project.id);
       repo.insertTombstone(project.id, project.key, at);
       noteChange({ projectId: project.id, projectKey: project.key, historySeq: null, deleted: true, actor: actorRecord(actor) });
@@ -1292,12 +1352,18 @@ export function createProjectService({
       noteChange({ projectId: project.id, historySeq: moveHistory(project.id, at, 'project.move_start', { moveId, toRelayId }, self) });
       return { ...project, moving_at: at };
     },
-    /** The move did not happen: the project takes writes here again. */
-    end(projectId, { moveId, toRelayId, code = null }) {
+    /**
+     * The move did not happen: the project takes writes here again. `note`:
+     * the reason the other relay's person gave for a Refuse; `forced` and
+     * `case`: the person here cancelled it while the other relay could not
+     * be asked.
+     */
+    end(projectId, { moveId, toRelayId, code = null, note = null, forced = false, case: cause = null }) {
       const project = repo.projectById(projectId);
       if (!project?.moving_at) return false;
       repo.updateProject(projectId, { moving_at: null });
-      noteChange({ projectId, historySeq: moveHistory(projectId, iso(), 'project.move_end', { moveId, toRelayId, code }, self) });
+      const after = { moveId, toRelayId, code, ...(typeof note === 'string' ? { note } : {}), ...(forced ? { forced: true, case: cause } : {}) };
+      noteChange({ projectId, historySeq: moveHistory(projectId, iso(), 'project.move_end', after, self) });
       return true;
     },
     /** The other relay holds it: every row goes, a redirect to it stays. */
@@ -1343,6 +1409,60 @@ export function createProjectService({
     /** `(projectId) → {since, toRelayId} | null`: the note a long-unresolved move shows. */
     setNote(fn) {
       moveNote = typeof fn === 'function' ? fn : () => null;
+    },
+  });
+
+  // -- an import's draft (project-import.mjs) ----------------------------------
+  //
+  // The write frame and the rows; the import's rule is project-import.mjs's.
+  // Only the importer of the draft gets past `own`.
+
+  function importWrite(actorInput, ref, opts, body) {
+    return write(actorInput, ref, opts, (ctx) => {
+      if (!ctx.actor.importFor) fail(PROJECT_ERRORS.importOnly, 'only the import session writes this way, to its own draft', { projectId: ctx.project.id });
+      return body(ctx);
+    });
+  }
+
+  const imports = Object.freeze({
+    /**
+     * A slice's state as the importer claims it (`input` as setSliceState's;
+     * `opts.commitCheck` the check of `input.commit`).
+     * `decide({ slice, claim, check, repoValue, record, at })` answers
+     * { next, extra } (the row's new fields and history's) or null for no
+     * change. Logged as slice.import.
+     */
+    sliceState(actorInput, ref, sliceRef, input, opts, decide) {
+      return importWrite(actorInput, ref, opts, (ctx) => {
+        const state = text(input?.state);
+        if (!SLICE_STATES.includes(state)) fail(PROJECT_ERRORS.invalid, `state is one of ${SLICE_STATES.join(', ')}`, { field: 'state' });
+        const claim = {
+          state,
+          note: limited(input.note, PROJECT_LIMITS.note, 'note'),
+          checkNote: limited(input.checkNote, PROJECT_LIMITS.checkNote, 'checkNote'),
+          commit: normalizeCommit(input.commit),
+          branch: normalizeBranch(input.branch),
+        };
+        const slice = findSlice(ctx.project.id, sliceRef);
+        checkVersion(opts.version, slice, 'slice', ctx.project.id);
+        const check = claim.commit ? readCommitCheck(opts.commitCheck, { relayId: ctx.actor.relayId, commit: claim.commit }) : null;
+        const decided = decide({ slice, claim, check, repoValue: parseJson(ctx.project.repo_json), record: ctx.record, at: ctx.at });
+        if (!decided) return { sliceId: slice.id, state: slice.state, version: slice.version, unchanged: true };
+        const milestone = repo.milestoneById(ctx.project.id, slice.milestone_id);
+        return applySliceState(ctx, slice, milestone, decided.next, decided.extra, 'slice.import');
+      });
+    },
+    /** The importer is done: one history row the owner's card reads. */
+    propose(actorInput, ref, opts) {
+      return importWrite(actorInput, ref, opts, (ctx) => {
+        ctx.log({ action: 'project.propose', after: { proposed: true } });
+        moved(true);
+        return { projectId: ctx.project.id, proposed: true };
+      });
+    },
+    /** Inside transact(): the owner's Inbox reloads after the commit (its import card). */
+    inboxChanged() {
+      moved(true);
     },
   });
 
@@ -1421,7 +1541,8 @@ export function createProjectService({
   /**
    * Close a milestone (the `milestones` right): every slice verified or
    * dropped and none awaiting the owner. Pending commit checks do not block;
-   * the answer lists them. An empty milestone only the person closes.
+   * the answer lists them. An empty milestone only the person closes; a
+   * parked one is unparked first.
    */
   function closeMilestone(actorInput, ref, milestoneRef, opts = {}) {
     return write(actorInput, ref, opts, (ctx) => {
@@ -1430,6 +1551,7 @@ export function createProjectService({
       const milestone = findMilestone(project.id, milestoneRef);
       checkVersion(opts.version, milestone, 'milestone', project.id);
       if (milestone.state === 'closed') return { milestoneId: milestone.id, state: 'closed', version: milestone.version, unchanged: true };
+      if (milestone.state === 'parked') fail(PROJECT_ERRORS.milestoneParked, 'the milestone is parked; unpark it first', { milestoneId: milestone.id });
       const slices = repo.slicesOfMilestone(milestone.id);
       if (!slices.length) needPerson(actor, 'closing an empty milestone');
       const open = slices.filter((slice) => !['verified', 'dropped'].includes(slice.state));
@@ -1469,8 +1591,30 @@ export function createProjectService({
       needPerson(ctx.actor, 'reopening a milestone');
       const milestone = findMilestone(ctx.project.id, milestoneRef);
       checkVersion(opts.version, milestone, 'milestone', ctx.project.id);
-      if (milestone.state === 'open') return { milestoneId: milestone.id, state: 'open', version: milestone.version, unchanged: true };
+      if (milestone.state !== 'closed') return { milestoneId: milestone.id, state: milestone.state, version: milestone.version, unchanged: true };
       return { milestoneId: milestone.id, state: 'open', version: reopenMilestoneRow(ctx, milestone) };
+    });
+  }
+
+  /**
+   * Park an open milestone or unpark a parked one (the `milestones` right):
+   * a parked milestone counts nowhere, so taking work out of the progress is
+   * as much the owner's grant as closing it. A closed milestone is reopened
+   * before it is parked.
+   */
+  function setMilestoneParked(actorInput, ref, milestoneRef, parked, opts = {}) {
+    return write(actorInput, ref, opts, (ctx) => {
+      const { actor, project } = ctx;
+      needRight(actor, PROJECT_RIGHTS.milestones, parked ? 'parking a milestone' : 'unparking a milestone');
+      const milestone = findMilestone(project.id, milestoneRef);
+      checkVersion(opts.version, milestone, 'milestone', project.id);
+      const [from, to] = parked ? ['open', 'parked'] : ['parked', 'open'];
+      if (milestone.state === to) return { milestoneId: milestone.id, state: to, version: milestone.version, unchanged: true };
+      if (milestone.state !== from) fail(PROJECT_ERRORS.milestoneClosed, 'the milestone is closed', { milestoneId: milestone.id });
+      const version = milestone.version + 1;
+      repo.updateMilestone(milestone.id, { state: to, version, updated_at: ctx.at });
+      ctx.log({ action: parked ? 'milestone.park' : 'milestone.unpark', milestoneId: milestone.id, before: { state: from }, after: { state: to } });
+      return { milestoneId: milestone.id, state: to, version };
     });
   }
 
@@ -1688,13 +1832,13 @@ export function createProjectService({
 
   // The write of a slice's new state: the row, the withdrawal of its pending
   // verifications, history, and the reopen of a closed milestone it leaves.
-  function applySliceState(ctx, slice, milestone, next, historyExtra = {}) {
+  function applySliceState(ctx, slice, milestone, next, historyExtra = {}, action = 'slice.state') {
     const leavesDone = !['verified', 'dropped'].includes(next.state);
     const version = slice.version + 1;
     repo.updateSlice(slice.id, { ...next, version, updated_at: ctx.at });
     repo.withdrawVerifications(ctx.project.id, slice.id, ctx.at);
     const diff = changedFields(sliceFields(slice), sliceFields({ ...slice, ...next }));
-    ctx.log({ action: 'slice.state', milestoneId: slice.milestone_id, sliceId: slice.id, before: diff.before, after: { ...diff.after, ...historyExtra } });
+    ctx.log({ action, milestoneId: slice.milestone_id, sliceId: slice.id, before: diff.before, after: { ...diff.after, ...historyExtra } });
     let milestoneReopened = false;
     if (milestone.state === 'closed' && leavesDone) {
       reopenMilestoneRow(ctx, milestone);
@@ -1900,7 +2044,8 @@ export function createProjectService({
    * its verification waiting on the owner (the slice and its version stay).
    * A check that is no longer pending, another commit, or a slice that moved
    * on answers `superseded` and changes nothing. It never reopens or
-   * verifies a slice: a failed result keeps it verified.
+   * verifies a slice: a failed result keeps it verified. On a verified
+   * slice whose check is `ok`, a later failed result is its drift (driftOf).
    */
   function applyCommitRecheck(actorInput, ref, sliceRef, input = {}, opts = {}) {
     return write(actorInput, ref, opts, (ctx) => {
@@ -1908,6 +2053,12 @@ export function createProjectService({
       const slice = findSlice(project.id, sliceRef);
       const superseded = { sliceId: slice.id, superseded: true, unchanged: true };
       let target = null;
+      if (slice.state === 'verified') {
+        const verified = parseJson(slice.verified_json);
+        if (verified?.check?.result === 'ok' && !verified.drift) return driftOf(ctx, slice, verified, input) || superseded;
+      }
+      // A done project keeps commit_drift: only the drift above is taken there.
+      if (project.state === 'done' && !isPersonActor(actor)) fail(PROJECT_ERRORS.done, 'the project is done', { projectId: project.id });
       if (slice.state === 'verified') {
         const verified = parseJson(slice.verified_json);
         if (verified?.check?.result === 'pending') target = { check: verified.check, verified };
@@ -1955,7 +2106,33 @@ export function createProjectService({
       repo.updateVerificationEvidence(project.id, verificationId, json({ ...target.evidence, check }));
       ctx.log({ action: 'slice.commit_check', milestoneId: slice.milestone_id, sliceId: slice.id, before: { commitCheck: 'pending' }, after: { ...after, verificationId } });
       return { sliceId: slice.id, state: slice.state, version: slice.version, verificationId, commitCheck: check.result };
-    });
+    }, { allowDone: true });
+  }
+
+  // A verified slice whose `ok` check later answers missing or not_on_target
+  // (the drift watch, project-drift-watch.mjs): stored beside the check as
+  // `drift` (driftFrom 'ok'), one history row, version + 1. The check and
+  // progress stay as they are. Only from the relay and for the commit and
+  // ref of that check, on the project's repo unchanged since; else null.
+  function driftOf(ctx, slice, verified, input) {
+    const { actor, project } = ctx;
+    const stored = verified.check;
+    const commit = normalizeCommit(input.commit);
+    const repoNow = parseJson(project.repo_json);
+    if (text(stored.relayId) !== actor.relayId || !commit || commit !== text(stored.commit).toLowerCase() || !repoNow) return null;
+    const sent = input.check && typeof input.check === 'object' && !Array.isArray(input.check) ? input.check : {};
+    const check = readCommitCheck({ ...sent, commit, relayId: actor.relayId }, { relayId: actor.relayId, commit });
+    if (!check || !['missing', 'not_on_target'].includes(check.result)) return null;
+    if (!text(check.ref) || check.ref !== text(stored.ref) || !check.ref.endsWith(`/${text(repoNow.branch)}`)) return null;
+    const checkedMs = Date.parse(check.checkedAt);
+    if (checkedMs > now() + COMMIT_CHECK_FUTURE_MS || !(checkedMs > Date.parse(stored.checkedAt))) return null;
+    const repoChanged = repo.lastRepoChangeAt(project.id);
+    if (repoChanged && Date.parse(repoChanged) >= Date.parse(stored.checkedAt)) return null;
+    const drift = { result: check.result, checkedAt: check.checkedAt, ...(check.remote ? { remote: check.remote } : {}), ref: check.ref, driftFrom: 'ok' };
+    const version = slice.version + 1;
+    repo.updateSlice(slice.id, { verified_json: json({ ...verified, drift }), version, updated_at: ctx.at });
+    ctx.log({ action: 'slice.commit_check', milestoneId: slice.milestone_id, sliceId: slice.id, before: { commitCheck: 'ok' }, after: { commitCheck: check.result, checkedAt: check.checkedAt, driftFrom: 'ok' } });
+    return { sliceId: slice.id, state: slice.state, version, commitCheck: 'ok', drift: check.result };
   }
 
   /** The verifications waiting on the owner, with their slice's key and title. */
@@ -2003,6 +2180,110 @@ export function createProjectService({
       requestedBy: parseJson(row.requested_by_json, {}) || {},
       createdAt: row.created_at,
     }));
+  }
+
+  // -- standing rules -----------------------------------------------------------
+
+  // A project's rule proposals from its history: { open (oldest first:
+  // { proposalId, text, by, at }), decided (ids) }.
+  function ruleProposalsOf(rows) {
+    const open = new Map();
+    const decided = new Set();
+    for (const row of rows) {
+      const after = parseJson(row.after_json, {}) || {};
+      const id = text(after.proposalId);
+      if (!id) continue;
+      if (row.action === 'rule.propose') {
+        if (!decided.has(id)) open.set(id, { proposalId: id, text: typeof after.text === 'string' ? after.text : '', by: parseJson(row.actor_json, {}) || {}, at: row.at, row });
+      } else {
+        open.delete(id);
+        decided.add(id);
+      }
+    }
+    return { open: [...open.values()], decided };
+  }
+
+  const sameProposer = (a, b) => text(a?.relayId) === text(b?.relayId) && text(a?.conversationId) === text(b?.conversationId);
+
+  /**
+   * An agent's rule for the owner's standing rules (`input.text`, at most
+   * PROJECT_LIMITS.ruleProposal characters once cleaned). Waits as one
+   * Inbox item until the owner decides; at most RULE_PROPOSAL_CAPS wait.
+   * The rules and the version stay as they are.
+   */
+  function proposeRule(actorInput, ref, input = {}, opts = {}) {
+    return write(actorInput, ref, opts, (ctx) => {
+      const { actor, project } = ctx;
+      if (isPersonActor(actor)) fail(PROJECT_ERRORS.invalid, 'the owner changes the rules in the project settings', { field: 'actor' });
+      const rule = limited(cleanRuleText(input.text), PROJECT_LIMITS.ruleProposal, 'text', { required: true });
+      const { open, decided } = ruleProposalsOf(repo.ruleHistoryOfProject(project.id));
+      if (open.length >= RULE_PROPOSAL_CAPS.perProject) {
+        fail(PROJECT_ERRORS.proposalsFull, `${open.length} rule proposals of this project wait for the owner already (at most ${RULE_PROPOSAL_CAPS.perProject}); propose again once the owner answered`, { reason: 'project', max: RULE_PROPOSAL_CAPS.perProject });
+      }
+      const mine = open.filter((item) => sameProposer(item.by, ctx.record)).length;
+      if (mine >= RULE_PROPOSAL_CAPS.perSession) {
+        fail(PROJECT_ERRORS.proposalsFull, `${mine} rule proposals of this session wait for the owner already (at most ${RULE_PROPOSAL_CAPS.perSession} per session); propose again once the owner answered`, { reason: 'session', max: RULE_PROPOSAL_CAPS.perSession });
+      }
+      const proposalId = newId(RULE_PROPOSAL_ID_PREFIX, (id) => decided.has(id) || open.some((item) => item.proposalId === id));
+      ctx.log({ action: 'rule.propose', after: { proposalId, text: rule } });
+      moved(true);
+      return { projectId: project.id, proposalId, state: project.state, version: project.version };
+    });
+  }
+
+  /**
+   * The person's answer to a rule proposal: `decision` add (the text as
+   * proposed), edit (`input.text`, the owner's) or dismiss. An added rule is
+   * appended to the rules on a line of its own; past PROJECT_LIMITS.rules it
+   * is refused. A proposal decided before answers `{ alreadyDecided }`.
+   */
+  function decideRuleProposal(actorInput, ref, proposalId, input = {}, opts = {}) {
+    return write(actorInput, ref, opts, (ctx) => {
+      const { actor, project } = ctx;
+      needPerson(actor, 'deciding a rule proposal');
+      const id = text(proposalId);
+      const decision = text(input.decision);
+      if (!RULE_DECISIONS.includes(decision)) fail(PROJECT_ERRORS.invalid, `decision is one of ${RULE_DECISIONS.join(', ')}`, { field: 'decision' });
+      const { open, decided } = ruleProposalsOf(repo.ruleHistoryOfProject(project.id));
+      const found = open.find((item) => item.proposalId === id);
+      const base = { projectId: project.id, proposalId: id, state: project.state };
+      if (!found) {
+        if (decided.has(id)) return { ...base, version: project.version, alreadyDecided: true };
+        fail(PROJECT_ERRORS.invalid, 'no such rule proposal in this project', { proposalId: id });
+      }
+      moved(true);
+      if (decision === 'dismiss') {
+        ctx.log({ action: 'rule.dismiss', after: { proposalId: id } });
+        return { ...base, decision, version: project.version };
+      }
+      const rule = decision === 'edit' ? limited(cleanRuleText(input.text), PROJECT_LIMITS.ruleProposal, 'text', { required: true }) : found.text;
+      const current = project.rules_md || '';
+      const rules = current.trim() ? `${current.trimEnd()}\n${rule}` : rule;
+      if (rules.length > PROJECT_LIMITS.rules) {
+        fail(PROJECT_ERRORS.tooLong, `The rules would be longer than ${PROJECT_LIMITS.rules.toLocaleString('en-US')} characters; shorten the rules in the project settings or use Edit and add`, { field: 'rules', max: PROJECT_LIMITS.rules });
+      }
+      const version = project.version + 1;
+      repo.updateProject(project.id, { rules_md: rules, version });
+      // `edited` only when the owner's text replaced the proposed one.
+      ctx.log({ action: 'rule.add', after: { proposalId: id, text: rule, ...(decision === 'edit' ? { edited: true } : {}) } });
+      return { ...base, decision, version };
+    });
+  }
+
+  /**
+   * Every rule proposal waiting for the owner, newest first, for the Inbox:
+   * of projects that are neither archived nor drafts, with the project's names.
+   */
+  function inboxRuleProposals({ limit = 100 } = {}) {
+    return repo.pendingRuleProposalsForInbox(limit).flatMap((row) => ruleProposalsOf([row]).open.map((item) => ({
+      proposalId: item.proposalId,
+      projectId: row.project_id,
+      projectKey: row.project_key,
+      projectName: row.project_name,
+      text: item.text,
+      proposedBy: item.by,
+      proposedAt: item.at,
+    })));
   }
 
   // -- links and groups ---------------------------------------------------------
@@ -2086,6 +2367,7 @@ export function createProjectService({
     nextSlice,
     pendingVerifications,
     inboxVerifications,
+    inboxRuleProposals,
     // project
     createProject,
     updateProject,
@@ -2096,6 +2378,8 @@ export function createProjectService({
     reorderMilestones,
     closeMilestone,
     reopenMilestone,
+    parkMilestone: (actor, ref, milestone, opts) => setMilestoneParked(actor, ref, milestone, true, opts),
+    unparkMilestone: (actor, ref, milestone, opts) => setMilestoneParked(actor, ref, milestone, false, opts),
     // slices
     addSlice,
     editSlice,
@@ -2109,11 +2393,16 @@ export function createProjectService({
     removeLink,
     attachGroup,
     detachGroup,
+    // standing rules
+    proposeRule,
+    decideRuleProposal,
     // the write-outcome store's retention (its caller schedules it)
     pruneWriteResults: (olderThanMs, nowMs = now()) => repo.pruneWriteResults(olderThanMs, nowMs),
     // one transaction whose notifications wait for the outermost commit
     transact,
     // a move to another relay (project-move.mjs)
     moves,
+    // an import's draft (project-import.mjs)
+    imports,
   };
 }

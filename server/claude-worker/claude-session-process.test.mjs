@@ -4889,6 +4889,50 @@ test('a mode-append change recycles an idle process but spares one holding tasks
   await settled(runner);
 });
 
+test('the first import delivery to a process spawned without the import hold gets a fresh one, tasks or not', async () => {
+  const stub = makeApiStub();
+  const spawns = [];
+  const turns = [];
+  const logged = [];
+  const runner = makeRunner({
+    stub,
+    dbg: (...parts) => logged.push(parts.join(' ')),
+    startImpl: (params) => {
+      spawns.push(params);
+      const turn = scriptedTurn({ echoPushes: true });
+      turns.push(turn);
+      return turn;
+    },
+  });
+
+  // A plain turn that leaves a background task running.
+  const first = runner.handlePendingPayload({ message: { ...baseMessage } });
+  turns[0].emit(initMessage('native-1'));
+  turns[0].emit(backgroundTasksMessage([{ task_id: 'bash-1', task_type: 'local_bash', description: 'dev server' }]));
+  turns[0].emit(resultMessage('one', 'native-1'));
+  assert.equal(await first, true);
+  assert.equal(spawns[0].readOnlyImport(), false);
+
+  // The import's first delivery: the old CLI is released, task and all.
+  const second = runner.handlePendingPayload({ message: { ...baseMessage, id: 'q-2', readOnlyImport: true } });
+  await waitFor(() => turns.length === 2, { label: 'import spawn' });
+  assert.ok(turns[0].endInputCalls >= 1, 'the process spawned without the hold is released');
+  assert.equal(spawns[1].readOnlyImport(), true, 'the fresh CLI is spawned as an import');
+  assert.ok(logged.some((line) => /releasing claude session process import \(background tasks: 1\)/.test(line)), logged.join('\n'));
+  turns[1].emit(initMessage('native-1'));
+  turns[1].emit(resultMessage('two', 'native-1'));
+  assert.equal(await second, true);
+
+  // Later import deliveries keep that process.
+  const third = runner.handlePendingPayload({ message: { ...baseMessage, id: 'q-3', readOnlyImport: true } });
+  await waitFor(() => turns[1].pushed.length === 2, { label: 'third push on the import process' });
+  turns[1].emit(resultMessage('three', 'native-1'));
+  assert.equal(await third, true);
+  assert.equal(spawns.length, 2, 'one re-spawn, on the first import delivery only');
+  turns[1].endInput();
+  await settled(runner);
+});
+
 test('a failed continuation registration discards the turn without failing the process', async () => {
   const stub = makeApiStub({ failRoutes: new Set(['/api/continuation-turn']) });
   const turn = scriptedTurn();

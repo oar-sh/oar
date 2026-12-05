@@ -10,7 +10,8 @@
  * transaction:
  * - checks the target: the provider usable (a key for the API, the Claude
  *   provider on for the subscription), the monthly cap, the chat's model in
- *   the target's list, and the history rule of decision 23;
+ *   the target's list, and the history rule of decision 23; an import
+ *   session keeps its billing until its draft is confirmed or discarded;
  * - writes the billing, when and by whom;
  * - re-stamps the chat's rows that have not started (`queue.provider`), so
  *   they run on the new billing; a row already running finishes on its own;
@@ -26,6 +27,7 @@
 
 import { randomUUID } from 'node:crypto';
 
+import { isImportSessionProjectRef } from '../../shared/import-session-guard.mjs';
 import { claudeBaseModelId, isClaudeLongContextModelId } from '../../shared/model-id.mjs';
 
 export const CLAUDE_BILLING_PROVIDERS = Object.freeze(['claude', 'claude-api']);
@@ -103,6 +105,7 @@ export function createClaudeBillingSwitchService({
   const queueColumns = new Set(db.prepare(`PRAGMA table_info(queue)`).all().map((column) => column.name));
   const messageColumns = new Set(db.prepare(`PRAGMA table_info(messages)`).all().map((column) => column.name));
   const recordsSwitch = runtimeColumns.has('billing_switched_at') && runtimeColumns.has('billing_switched_by');
+  const conversationColumns = new Set(db.prepare(`PRAGMA table_info(conversations)`).all().map((column) => column.name));
 
   const getRuntime = db.prepare(`SELECT * FROM runtime_sessions WHERE conversation_id = ? LIMIT 1`);
   const setBilling = recordsSwitch
@@ -134,6 +137,10 @@ export function createClaudeBillingSwitchService({
     ? db.prepare(`SELECT id, role, kind, timestamp FROM messages WHERE conversation_id = ? ORDER BY timestamp DESC, rowid DESC LIMIT 1`)
     : null;
   const rewriteNote = db.prepare(`UPDATE messages SET text = ?, timestamp = ? WHERE id = ?`);
+  // An import session's marker (the project start sets it; Confirm and Discard clear it).
+  const getProjectRef = conversationColumns.has('project_ref_json')
+    ? db.prepare(`SELECT project_ref_json FROM conversations WHERE id = ? LIMIT 1`)
+    : null;
 
   function readSettings(read) {
     try {
@@ -166,6 +173,10 @@ export function createClaudeBillingSwitchService({
       });
     }
     if (from === target) return { ok: true, runtime, from, to: target, model: chatModel(runtime), changed: false };
+    if (getProjectRef && isImportSessionProjectRef(getProjectRef.get(runtime.conversation_id)?.project_ref_json)) {
+      return refusal(409, 'CLAUDE_BILLING_IMPORT',
+        'This chat imports a project: its billing stays as it is until the draft is confirmed or discarded.');
+    }
     const settings = target === 'claude-api'
       ? readSettings(getClaudeApiProviderSettings)
       : readSettings(getClaudeProviderSettings);

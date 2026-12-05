@@ -1,3 +1,5 @@
+import { execFile } from 'node:child_process';
+import fs from 'node:fs';
 import os from 'node:os';
 import { loadAgentSdk } from '../agent-sdk-loader.mjs';
 
@@ -7,6 +9,12 @@ import { PERSON_ONLY_QUESTION_SOURCE, SENSITIVE_FILE_QUESTION_KIND } from '../..
 import { MATH_INSTRUCTION_TEXT } from '../../shared/math-instructions.mjs';
 import { MEDIA_EMBED_INSTRUCTION_TEXT } from '../../shared/media-embed-instructions.mjs';
 import { REMOTE_RELAY_TOOL_CALL_TIMEOUT_MS } from '../../shared/remote-relay-tool-core.mjs';
+import {
+  IMPORT_GIT_CONFIG_OVERRIDES,
+  IMPORT_SESSION_REASON,
+  importGitEnv,
+  importToolDecision,
+} from '../../shared/import-session-guard.mjs';
 import { createPreviewToolDefinition } from './claude-preview-tool.mjs';
 import { createRemoteRelayToolDefinition } from './claude-remote-relay-tool.mjs';
 import { watchCliChild } from './claude-cli-process.mjs';
@@ -336,6 +344,19 @@ function liveSettingsBlanks(live) {
   return Object.keys(blanks).length ? blanks : null;
 }
 
+/**
+ * A backend's flag settings for an import spawn: without the backend's
+ * `disableAllHooks`, which would drop the import hold's own PreToolUse hook.
+ * The ban guards against the user's and the folder's hooks, and an import
+ * spawn loads no settings file (settingSources: []), so none of those load.
+ */
+function withImportHooks(settings, importSpawn) {
+  if (!importSpawn || !settings || typeof settings !== 'object' || !('disableAllHooks' in settings)) return settings;
+  const kept = { ...settings };
+  delete kept.disableAllHooks;
+  return kept;
+}
+
 /** The spawn's `settings` with the live settings' blanks on top. */
 function withLiveSettingsBlanks(spawnSettings, live) {
   const blanks = liveSettingsBlanks(live);
@@ -404,6 +425,9 @@ export function startClaudeSession({
   // Whether this process carries `relay_tool` (the worker's registration
   // decision). Fixed for the process: the tool list is part of the spawn.
   remoteRelayTool = false,
+  // Whether the session is a read-only import right now (the latest delivery
+  // says so); read on every tool call by the PreToolUse hook. Null: no hook.
+  readOnlyImport = null,
   // Another endpoint for the CLI (null = Anthropic through the host's Claude
   // login): it builds the CLI's environment and maps model and effort into
   // its terms (../deepseek-worker/deepseek-claude-backend.mjs).
@@ -416,6 +440,8 @@ export function startClaudeSession({
   dbg = () => {},
 } = {}) {
   const normalizedModel = String(model || '').trim().toLowerCase();
+  // The first delivery sets the import flag before it spawns (claude-session-process).
+  const importSpawn = typeof readOnlyImport === 'function' && readOnlyImport() === true;
   // A backend on Claude's own models (the Claude API backend) takes the
   // model and the effort exactly as Claude does; only another provider's
   // backend maps them into its terms.
@@ -432,7 +458,7 @@ export function startClaudeSession({
   // clash.
   const spawnSettings = mergeSpawnSettings(
     claudeSpawnSettings({ ultracode, autoCompactWindow, thinkingEnabled, attribution }),
-    typeof backend?.flagSettings === 'function' ? backend.flagSettings() : null,
+    withImportHooks(typeof backend?.flagSettings === 'function' ? backend.flagSettings() : null, importSpawn),
   );
   // Relay tools need the worker's authenticated API helper; a caller that
   // passes none (tests, probes) gets a session without them.
@@ -460,7 +486,10 @@ export function startClaudeSession({
   // does no answer within liveFlagSettingsTimeoutMs. Their blanks go on the
   // command line as well, for what the CLI does at startup. They are built
   // from the CLI's environment: a pin holds the value the CLI starts with.
-  const liveSettings = typeof backend?.liveFlagSettings === 'function' ? backend.liveFlagSettings(env || process.env) : null;
+  const liveSettings = withImportHooks(
+    typeof backend?.liveFlagSettings === 'function' ? backend.liveFlagSettings(env || process.env) : null,
+    importSpawn,
+  );
   const live = liveSettings && typeof liveSettings === 'object' && Object.keys(liveSettings).length ? liveSettings : null;
   const settings = withLiveSettingsBlanks(spawnSettings, live);
   const options = {
@@ -476,6 +505,12 @@ export function startClaudeSession({
     ...(String(resume || '').trim() ? { resume: String(resume).trim() } : {}),
     ...(abortController ? { abortController } : {}),
     ...(typeof canUseTool === 'function' ? { canUseTool } : {}),
+    ...(typeof readOnlyImport === 'function'
+      ? { hooks: { PreToolUse: [{ hooks: [createImportPreToolUseHook(readOnlyImport, { root: cwd, dbg })] }] } }
+      : {}),
+    // An import session's CLI loads no settings file: no allow rule, no
+    // hooks and no disableAllHooks from the user or the imported folder.
+    ...(importSpawn ? { settingSources: [] } : {}),
     ...(relayMcpServer ? { mcpServers: { [RELAY_MCP_SERVER_NAME]: relayMcpServer } } : {}),
     ...(String(pathToClaudeCodeExecutable || '').trim()
       ? { pathToClaudeCodeExecutable: String(pathToClaudeCodeExecutable).trim() }
@@ -988,6 +1023,123 @@ async function askSensitiveEdit({ askUserBridge, toolName, input, options, signa
   });
 }
 
+// The realpath an import session's reads are resolved with.
+const realpathNative = (target) => fs.realpathSync.native(target);
+
+// Where an import session's folder lies in its git repo, for its git
+// commands (importToolDecision's `gitPrefix`): `''` when the folder is the
+// repo's top, null when that is not known (not inside a working tree, no
+// git, a timeout), which holds git to the rules of a subfolder. A prefix
+// found is kept per folder; after a failed probe the next Bash call probes
+// again, at most once a minute.
+const GIT_PREFIX_RETRY_MS = 60_000;
+const GIT_PREFIX_TIMEOUT_MS = 5_000;
+
+function probeGitPrefix(dir) {
+  return new Promise((resolve) => {
+    execFile(
+      'git',
+      [...IMPORT_GIT_CONFIG_OVERRIDES, 'rev-parse', '--is-inside-work-tree', '--show-prefix'],
+      { cwd: dir, env: importGitEnv(process.env), timeout: GIT_PREFIX_TIMEOUT_MS, windowsHide: true, encoding: 'utf8' },
+      (error, stdout) => {
+        const [inside, prefix = ''] = String(stdout || '').split(/\r?\n/);
+        resolve(!error && inside === 'true' ? prefix : null);
+      },
+    );
+  });
+}
+
+export function createImportGitPrefixProbe({ probe = probeGitPrefix, now = Date.now } = {}) {
+  const found = new Map();
+  const failedAt = new Map();
+  return async function importGitPrefix(dir) {
+    if (typeof dir !== 'string' || !dir) return null;
+    if (found.has(dir)) return found.get(dir);
+    if (failedAt.has(dir) && now() - failedAt.get(dir) < GIT_PREFIX_RETRY_MS) return null;
+    const prefix = await Promise.resolve().then(() => probe(dir)).catch(() => null);
+    if (typeof prefix !== 'string') {
+      failedAt.set(dir, now());
+      return null;
+    }
+    found.set(dir, prefix);
+    failedAt.delete(dir);
+    return prefix;
+  };
+}
+
+const importGitPrefixNative = createImportGitPrefixProbe();
+
+// The refs of the repo an import session's folder lies in, read again for
+// each git command in a subfolder (importToolDecision's `gitRefs`): there a
+// revision may name only these. Null when they cannot be read.
+function probeGitRefs(dir) {
+  return new Promise((resolve) => {
+    execFile(
+      'git',
+      [...IMPORT_GIT_CONFIG_OVERRIDES, 'for-each-ref', '--format=%(refname)'],
+      { cwd: dir, env: importGitEnv(process.env), timeout: GIT_PREFIX_TIMEOUT_MS, windowsHide: true, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 },
+      (error, stdout) => resolve(error ? null : String(stdout || '').split(/\r?\n/).filter(Boolean)),
+    );
+  });
+}
+
+// The `where` of a Bash call: the folder's place in its repo and, in a
+// subfolder, the repo's refs.
+async function importGitWhere(toolName, root, gitPrefix, gitRefs) {
+  if (toolName !== 'Bash') return { gitPrefix: null };
+  const prefix = await gitPrefix(root);
+  if (prefix === '') return { gitPrefix: prefix };
+  const refs = typeof root === 'string' && root ? await Promise.resolve().then(() => gitRefs(root)).catch(() => null) : null;
+  return { gitPrefix: prefix, gitRefs: Array.isArray(refs) ? refs : null };
+}
+
+/**
+ * The PreToolUse hook of every Claude session the worker starts. It runs on
+ * every tool call, sub-agents' included and calls the CLI would allow without
+ * asking canUseTool. Outside an import session it changes nothing (`{}`).
+ * In one, it denies what importToolDecision denies, allows Bash with the
+ * rewritten git command, and leaves the other allowed tools to the normal
+ * flow. A failure while importing denies the call.
+ *
+ * `root` is the folder the CLI was spawned in: reads stay inside it. The
+ * hook's own `cwd` input only resolves relative paths, as the CLI does; it
+ * never widens the root, so the hook and canUseTool (which gets no cwd)
+ * hold the same folder. A Bash call also asks where `root` lies in its git
+ * repo (`gitPrefix`, see createImportGitPrefixProbe) and, in a subfolder,
+ * the repo's refs (`gitRefs`, see probeGitRefs).
+ */
+export function createImportPreToolUseHook(readOnlyImport, {
+  root = '',
+  realpath = realpathNative,
+  gitPrefix = importGitPrefixNative,
+  gitRefs = probeGitRefs,
+  dbg = () => {},
+} = {}) {
+  const denied = (reason) => ({
+    hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason },
+  });
+  return async function importPreToolUse(input) {
+    if (readOnlyImport() !== true) return {};
+    try {
+      const toolName = input?.tool_name;
+      const git = await importGitWhere(String(toolName || '').trim(), root, gitPrefix, gitRefs);
+      const decision = importToolDecision(toolName, input?.tool_input, { root, cwd: input?.cwd, realpath, ...git });
+      if (!decision.allow) return denied(decision.reason);
+      if (!decision.updatedInput) return {};
+      return {
+        hookSpecificOutput: {
+          hookEventName: 'PreToolUse',
+          permissionDecision: 'allow',
+          updatedInput: decision.updatedInput,
+        },
+      };
+    } catch (error) {
+      dbg('import hook failed', error?.message || String(error));
+      return denied(IMPORT_SESSION_REASON);
+    }
+  };
+}
+
 /**
  * Build the `canUseTool` callback for one turn. Everything is auto-allowed
  * (parity with the Copilot workers' `--allow-all` posture) except the asks
@@ -1016,11 +1168,25 @@ const EXIT_PLAN_DENY_NO_BOARD_MESSAGE = 'Plan received, but it could not be show
 export function createCanUseTool({
   askUserBridge,
   onExitPlanMode,
+  // Whether the session is a read-only import right now: its tool calls are
+  // held to importToolDecision before anything else, reads to `importRoot`
+  // (the folder the CLI was spawned in; none: no reads).
+  readOnlyImport = () => false,
+  importRoot = '',
+  realpath = realpathNative,
+  gitPrefix = importGitPrefixNative,
+  gitRefs = probeGitRefs,
   dbg = () => {},
 } = {}) {
   return async function canUseTool(toolName, input, options = {}) {
     const signal = options?.signal;
     const normalizedToolName = String(toolName || '').trim();
+    if (readOnlyImport() === true) {
+      const git = await importGitWhere(normalizedToolName, importRoot, gitPrefix, gitRefs);
+      const decision = importToolDecision(normalizedToolName, input, { root: importRoot, realpath, ...git });
+      if (!decision.allow) return { behavior: 'deny', message: decision.reason };
+      if (decision.updatedInput) return { behavior: 'allow', updatedInput: decision.updatedInput };
+    }
     if (isPersonOnlyAsk(options)) {
       return askPersonOnly({ askUserBridge, toolName: normalizedToolName, input, options, signal, dbg });
     }

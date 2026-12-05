@@ -604,9 +604,10 @@ test('what the input check hands on passes it again unchanged, for every action'
     { action: 'read_project', relay: 'this', project: 'garden', milestone: 'm1' },
     { action: 'next_slice', project: 'garden' },
     { action: 'update_project', project: 'garden', create: true, name: 'Garden', goal: 'A quiet garden' },
-    { action: 'update_project', project: 'garden', milestones: { add: [{ key: 'm1', title: 'Beds', goal: 'Dig', after: 'm0' }], order: ['m1', 'm0'] }, slices: { add: [{ milestone: 'm1', key: 's1', title: 'Soil', notes: 'Loam', spec_ref: 'docs/soil.md', depends_on: ['s0'], after: 's0', state: 'ready' }], milestone: 'm1', order: ['s1', 's0'] }, close_milestone: 'm0' },
+    { action: 'update_project', project: 'garden', milestones: { add: [{ key: 'm1', title: 'Beds', goal: 'Dig', after: 'm0' }], order: ['m1', 'm0'], park: ['m0'], unpark: ['m2'] }, slices: { add: [{ milestone: 'm1', key: 's1', title: 'Soil', notes: 'Loam', spec_ref: 'docs/soil.md', depends_on: ['s0'], after: 's0', state: 'ready' }], milestone: 'm1', order: ['s1', 's0'] }, close_milestone: 'm0' },
     { action: 'update_slice', project: 'garden', slice: 's1', state: 'implemented', note: 'Dug', commit: 'abc1234', branch: 'feat/soil', check_note: 'Tests pass' },
     { action: 'update_slice', project: 'garden', slice: 's1', notes: 'More loam', link: { kind: 'file', ref: 'docs/soil.md', title: 'Soil' } },
+    { action: 'propose_rule', project: 'garden', text: 'Run the tests before a commit.' },
   ];
   for (const input of inputs) {
     const first = validateRemoteRelayToolInput(input);
@@ -1166,10 +1167,10 @@ test('image.preset: a turn names a preset by its shape alone; update_session tak
 
 test('the project actions: permissions, no approval card, and what the text says about the commit check', async () => {
   const contract = await import('./remote-relay-contract.mjs');
-  assert.deepEqual([...contract.REMOTE_RELAY_PROJECT_ACTIONS], ['list_projects', 'read_project', 'update_project', 'update_slice', 'next_slice']);
+  assert.deepEqual([...contract.REMOTE_RELAY_PROJECT_ACTIONS], ['list_projects', 'read_project', 'update_project', 'update_slice', 'next_slice', 'propose_rule']);
   assert.deepEqual(
     Object.fromEntries(contract.REMOTE_RELAY_PROJECT_ACTIONS.map((action) => [action, remoteRelayActionPermission(action)])),
-    { list_projects: 'read', read_project: 'read', update_project: 'full', update_slice: 'prompt', next_slice: 'read' },
+    { list_projects: 'read', read_project: 'read', update_project: 'full', update_slice: 'prompt', next_slice: 'read', propose_rule: 'prompt' },
   );
   for (const action of contract.REMOTE_RELAY_PROJECT_ACTIONS) {
     assert.equal(isRemoteRelayWriteAction(action), false, `${action} gets no approval card`);
@@ -1211,6 +1212,32 @@ test('the project actions: no relay is left for the tool (the session\'s own pro
   // The scheme of a url link is the service's to check (http or https only,
   // project-service.mjs): the contract passes the link on as it came.
   assert.equal(validateRemoteRelayToolInput({ action: 'update_slice', project: 'garden', slice: 's1', link: { kind: 'url', ref: 'javascript:void(0)' } }).ok, true);
+});
+
+test('update_project takes milestones.park and unpark as lists of text, each at most orderMax long', async () => {
+  const contract = await import('./remote-relay-contract.mjs');
+  const max = contract.REMOTE_RELAY_PROJECT_LIMITS.orderMax;
+  const parked = validateRemoteRelayToolInput({ action: 'update_project', project: 'garden', milestones: { park: [' m2 ', ''], unpark: ['m3'] } });
+  assert.equal(parked.ok, true, parked.error);
+  assert.equal(parked.ignored, undefined);
+  assert.deepEqual(parked.args, { project: 'garden', milestones: { park: ['m2'], unpark: ['m3'] } });
+  const refused = [
+    [{ milestones: { park: 'm2' } }, /milestones\.park must be a list of text/],
+    [{ milestones: { unpark: [3] } }, /milestones\.unpark must be a list of text/],
+    [{ milestones: { park: Array.from({ length: max + 1 }, (_, index) => `m${index}`) } }, new RegExp(`milestones\\.park lists at most ${max}`)],
+    [{ milestones: { unpark: Array.from({ length: max + 1 }, (_, index) => `m${index}`) } }, new RegExp(`milestones\\.unpark lists at most ${max}`)],
+  ];
+  for (const [input, error] of refused) {
+    const result = validateRemoteRelayToolInput({ action: 'update_project', project: 'garden', ...input });
+    assert.equal(result.ok, false, JSON.stringify(input).slice(0, 80));
+    assert.match(result.error, error);
+  }
+  const schema = REMOTE_RELAY_TOOL_INPUT_SCHEMA.properties.milestones.properties;
+  for (const field of ['park', 'unpark']) {
+    assert.deepEqual([schema[field].type, schema[field].items.type, schema[field].maxItems], ['array', 'string', max], field);
+  }
+  assert.ok(contract.REMOTE_RELAY_PROJECT_ERROR_CODES.includes('PROJECT_MILESTONE_PARKED'));
+  assert.match(contract.AGENT_RIGHT_DESCRIPTIONS.milestones, /park/);
 });
 
 test('the project actions name what they do not take, top level and inside lists, and hand none of it on', () => {

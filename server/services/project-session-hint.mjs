@@ -19,7 +19,7 @@
  * session's (its summary carries on).
  */
 
-import { readProjectRef } from './session-project-ref.mjs';
+import { importerRef, readProjectRef } from './session-project-ref.mjs';
 import { SLICE_STATES } from './project-service.mjs';
 import { PROJECT_REF_COLUMN } from '../migrations/0045-session-project-ref.mjs';
 
@@ -128,6 +128,8 @@ export function createProjectSessionHint({ db, selfRelayId = () => '', readProje
       const id = String(conversationId || '');
       const row = q.session.get(id);
       if (!row || row.compacted_from) return '';
+      // An import session's prompt is its whole instruction.
+      if (importerRef(row.ref)) return '';
       const ref = readProjectRef(row.ref);
       if (!ref) return '';
       if (q.first.get(id)?.id !== String(messageId || '')) return '';

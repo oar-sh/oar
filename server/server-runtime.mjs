@@ -6551,6 +6551,7 @@ async function requestSessionWorkerSocketDelivery({ sessionId, pid, reason = 'wo
     defaultModel: DEFAULT_MODEL,
     getCursorProviderSettings,
     getClaudeCloudProviderSettings,
+    projectHint: (conversationId, messageId) => projectParts.sessionHint(conversationId, messageId),
   });
   if (out?.ownerSessionId) {
     const worker = sessionWorkerRegistry?.getWorker?.(out.ownerSessionId) || null;

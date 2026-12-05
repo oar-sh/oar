@@ -711,11 +711,13 @@ route POST /api/remote-projects/read
 route POST /api/remote-projects/next-slice
 route POST /api/remote-projects/update-project
 route POST /api/remote-projects/update-slice
+route POST /api/remote-projects/propose-rule
 route POST /api/remote-projects/activity
 route POST /api/remote-projects/commit-check-result
 route POST /api/remote-projects/check-commit
 route POST /api/remote-projects/import
 route POST /api/remote-projects/move-status
+route POST /api/remote-projects/move-check
 route GET /api/settings/remote-relays
 route POST /api/settings/remote-relays
 route GET /api/settings/agent-sessions
@@ -740,6 +742,9 @@ route GET /api/inbox
 route POST /api/inbox/relays/:relayId/asks/:id/answer
 route POST /api/inbox/relays/:relayId/asks/:id/dismiss
 route POST /api/projects/:projectId/verifications/:verificationId/answer
+route POST /api/projects/:projectId/rule-proposals/:proposalId/answer
+route POST /api/inbox/project-moves/:moveId/answer
+route POST /api/projects/:projectId/import/answer
 route POST /api/relay-asks/remote/ask
 route POST /api/relay-asks/remote/status
 route POST /api/relay-asks/remote/withdraw
@@ -752,6 +757,7 @@ route DELETE /api/projects/:projectId/groups/:groupId
 route GET /api/projects/:projectId
 route GET /api/projects/:projectId/history
 route POST /api/projects/:projectId/slices/:sliceId/check-again
+route POST /api/projects/:projectId/slices/:sliceId/reopen
 route PATCH /api/projects/:projectId
 route GET /api/projects/:projectId/move-targets
 route POST /api/projects/:projectId/move
@@ -791,7 +797,7 @@ timer after-start setInterval 86400000ms unref x1
 timer after-start setInterval computed unref x7
 timer after-start setTimeout 30000ms unref x1
 timer after-start setTimeout 60000ms unref x1
-timer after-start setTimeout computed unref x7
+timer after-start setTimeout computed unref x9
 listener after-start process SIGINT x1
 listener after-start process SIGTERM x1
 listener after-start process exit x1
@@ -807,6 +813,7 @@ listener after-start server request x1
 listener after-start server upgrade x5
 timer at-exit setInterval 60000ms unref x1
 timer at-exit setInterval computed unref x1
+timer at-exit setTimeout computed unref x2
 listener at-exit process SIGINT x1
 listener at-exit process SIGTERM x1
 listener at-exit process exit x1

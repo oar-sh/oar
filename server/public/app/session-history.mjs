@@ -193,6 +193,8 @@ export function createSessionHistory({
   let atList = false;
   let listForward = false; // the session entry we came back from lies ahead
   let awaitingPop = false;
+  // Where our own traversal lands: a pop below it took a Back of the user's too.
+  let ownTarget;
   let fallback = null;
   let settleQueued = false;
   let counter = 0;
@@ -202,6 +204,7 @@ export function createSessionHistory({
   const sessionFields = (id, pos) => ({ [SESSION_ENTRY]: id || null, [HISTORY_POSITION]: pos });
   const overlayFields = (key, pos) => ({ [OVERLAY_ENTRY]: key, [HISTORY_POSITION]: pos });
   const entried = () => overlays.filter((overlay) => !overlay.unentered);
+  const isLive = (overlay) => typeof overlay.isOpen !== 'function' || overlay.isOpen() !== false;
 
   function noteOwnEntry(pos) {
     if (pos === undefined) return;
@@ -290,6 +293,7 @@ export function createSessionHistory({
   /** A traversal of our own: its pop opens nothing, and writes wait for it. */
   function traverse(delta) {
     awaitingPop = true;
+    ownTarget = here() + delta;
     fallback = schedule(() => {
       fallback = null;
       if (!awaitingPop) return;
@@ -316,7 +320,7 @@ export function createSessionHistory({
   function settle() {
     if (awaitingPop) return;
     // An overlay the page shows closed, though no one has said so yet.
-    overlays = overlays.filter((overlay) => typeof overlay.isOpen !== 'function' || overlay.isOpen() !== false);
+    overlays = overlays.filter(isLive);
     const top = history.state;
     const topKind = entryKind(top);
     // Ours can only be taken out while the top one is current; under
@@ -466,9 +470,13 @@ export function createSessionHistory({
         awaitingPop = false;
         if (fallback !== null) cancel(fallback);
         fallback = null;
-        resync();
-        settle();
-        return;
+        // Below where ours was to land, the user's Back came with it: it
+        // counts as one, from the entry we left.
+        if (!(pos !== undefined && ownTarget !== undefined && pos < ownTarget)) {
+          resync();
+          settle();
+          return;
+        }
       }
       const direction = pos === undefined || lastPos === undefined ? 0 : Math.sign(pos - lastPos);
       if (pos !== undefined) {
@@ -487,8 +495,13 @@ export function createSessionHistory({
       if (kind === 'overlay') {
         const at = overlays.findIndex((overlay) => overlay.key === state[OVERLAY_ENTRY]);
         if (at >= 0) {
-          closeFrom(at + 1);
+          // Back over the entry of an overlay closed by hand, before our pop
+          // took it out: that entry was ours to drop, the Back closes this one.
+          const live = new Set(entried().filter(isLive).map((overlay) => overlay.key));
+          const closedAbove = direction < 0 && written.some((entry) => entry.pos > pos && !live.has(entry.key));
+          closeFrom(closedAbove ? at : at + 1);
           written = written.filter((entry) => entry.pos <= pos);
+          if (closedAbove) requestSettle();
           return;
         }
         // Its overlay closed since (or a reload came between): step over it.

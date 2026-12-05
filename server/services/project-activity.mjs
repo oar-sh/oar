@@ -10,15 +10,20 @@
 //   their open cards, filed under it, for the asking relay's project only:
 //   ids, kinds, states, times and a session's title cleaned and clipped;
 //   never a card's question, prompt or note.
+//   With them, the usage of the turns its sessions ran under the project
+//   (project-usage.mjs): counts per slice, week, provider and billing.
 // - The home side: each paired relay asked the Inbox's way (5 s, four at a
 //   time), with the last answer kept, so a relay that sleeps shows what it
-//   said last and when. The answers pass only the listed fields.
+//   said last and when. The answers pass only the listed fields. The usage
+//   of an answer is kept in the database too (project_usage_peers), so after
+//   a restart a sleeping relay's last known usage still shows.
 
 import { REMOTE_RELAY_ERROR_CODES, REMOTE_RELAY_PROJECT_PEER_PATHS, remoteRelayOneWayAdvice } from '../../shared/remote-relay-contract.mjs';
 import { PROJECT_ERRORS, ProjectError } from './project-service.mjs';
 import { cleanHintValue } from './project-session-hint.mjs';
 import { TOO_OLD } from './project-remote.mjs';
 import { isMissingRemoteRoute } from './remote-relay-replies.mjs';
+import { cleanUsage, peerKey } from './project-usage.mjs';
 
 export const PROJECT_ACTIVITY_ACTION = 'project_activity';
 // Sessions and cards one relay answers at most.
@@ -95,14 +100,16 @@ function cleanRows(rows, clean, keep = () => true) {
 
 /**
  * One relay's activity under a project, only the listed fields: the
- * sessions (not archived) and the open cards. What a relay answers, and
- * all the home keeps of an answer.
+ * sessions (not archived), the open cards and the usage (left out when it
+ * sent none). What a relay answers, and all the home keeps of an answer.
  */
 export function cleanActivity(value) {
   const body = isPlainObject(value) ? value : {};
+  const usage = cleanUsage(body.usage);
   return {
     sessions: cleanRows(body.sessions, cleanSession, (row) => row?.archived !== true),
     cards: cleanRows(body.cards, cleanCard, (row) => row?.status === 'pending'),
+    ...(usage ? { usage } : {}),
   };
 }
 
@@ -121,25 +128,33 @@ export function createProjectActivityHandlers({ parts }) {
         throw new ProjectError(PROJECT_ERRORS.ownerOnly, 'a relay asks only about the projects it keeps', { field: 'homeRelayId' });
       }
       const filed = parts.filings().ofProject({ homeRelayId: relayId, projectId, withActivity: true });
-      return { projectId, ...cleanActivity(filed) };
+      let usage = null;
+      try {
+        usage = parts.usage?.()?.peerAnswer({ homeRelayId: relayId, projectId }) || null;
+      } catch {
+        usage = null;
+      }
+      return { projectId, ...cleanActivity({ ...filed, usage }) };
     },
   };
 }
 
 /**
  * The home side. `registry` lists the paired relays, `client` asks them;
- * `selfRelayId()` this relay's id.
+ * `selfRelayId()` this relay's id; `usage()` keeps their usage answers
+ * (project-usage.mjs).
  */
 export function createProjectActivityGather({
   registry,
   client,
   selfRelayId,
+  usage = () => null,
   now = () => Date.now(),
   timeoutMs = PROJECT_ACTIVITY_TIMEOUT_MS,
   concurrency = PROJECT_ACTIVITY_CONCURRENCY,
   askEveryMs = PROJECT_ACTIVITY_ASK_EVERY_MS,
 } = {}) {
-  // `${projectId} ${relayId}` → { at, sessions, cards }: the last answer.
+  // `${projectId} ${relayId}` → { at, sessions, cards, usage }: the last answer.
   const kept = new Map();
   // projectId → when its paired relays were last asked.
   const asked = new Map();
@@ -157,14 +172,29 @@ export function createProjectActivityGather({
     return { id: text(relay?.id), relayId: text(relay?.relayId) || null, name: text(relay?.name) || text(relay?.id), url: text(relay?.url) || null, self: false };
   }
 
+  const relayKey = peerKey;
+  const store = () => {
+    try { return (typeof usage === 'function' ? usage() : usage) || null; } catch { return null; }
+  };
+
+  // The usage last known of a relay: its last answer here, else the one kept
+  // in the database (from before a restart). `usageMissing`: it answered
+  // without usage (an older OAR).
+  function usageOf(projectId, relay, last) {
+    if (last) return last.usage ? { usage: last.usage, usageAt: new Date(last.at).toISOString() } : { usage: null, usageAt: null, usageMissing: true };
+    const stored = store()?.keptPeers(projectId).find((entry) => entry.relayId === relayKey(relay)) || null;
+    return { usage: stored ? stored.usage : null, usageAt: stored ? stored.at : null };
+  }
+
   function fromKept(projectId, relay, extra = {}) {
-    const last = kept.get(`${projectId} ${text(relay?.relayId) || text(relay?.id)}`);
+    const last = kept.get(`${projectId} ${relayKey(relay)}`);
     return {
       ...entryOf(relay),
       reachable: true,
       seenAt: last ? new Date(last.at).toISOString() : null,
       sessions: last ? last.sessions : [],
       cards: last ? last.cards : [],
+      ...usageOf(projectId, relay, last),
       ...extra,
     };
   }
@@ -184,7 +214,8 @@ export function createProjectActivityGather({
         timeoutMs,
       });
       const answer = { at: now(), ...cleanActivity(body) };
-      remember(kept, `${projectId} ${text(relay?.relayId) || text(relay?.id)}`, answer);
+      remember(kept, `${projectId} ${relayKey(relay)}`, answer);
+      if (answer.usage) store()?.keepPeer(projectId, relayKey(relay), answer.usage, answer.at);
       return fromKept(projectId, relay);
     } catch (error) {
       if (isMissingRemoteRoute(error)) return fromKept(projectId, relay, { error: TOO_OLD });
@@ -220,8 +251,10 @@ export function createProjectActivityGather({
     const pending = running.get(projectId);
     if (pending) return pending;
     let relays = [];
+    let listed = false;
     try {
       relays = client && registry?.list ? ((await registry.list()) || []) : [];
+      listed = !!(client && registry?.list);
     } catch {
       relays = [];
     }
@@ -232,6 +265,10 @@ export function createProjectActivityGather({
     const due = wantAsk && (last == null || now() - last >= askEveryMs);
     if (!due) return relays.map((relay) => fromKept(projectId, relay));
     remember(asked, projectId, now());
+    // A relay no longer paired leaves no usage behind.
+    if (listed) {
+      try { store()?.prunePeers(projectId, relays.map(relayKey)); } catch {}
+    }
     const run = pool(relays, (relay) => ask(projectId, relay)).finally(() => running.delete(projectId));
     running.set(projectId, run);
     return run;

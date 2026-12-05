@@ -76,6 +76,25 @@ export const PROJECT_SQL = Object.freeze({
   lastHistoryOfProject: `SELECT * FROM project_history WHERE project_id = ? ORDER BY seq DESC LIMIT 1`,
   lastHistoryOfMilestone: `SELECT * FROM project_history WHERE project_id = ? AND milestone_id = ? ORDER BY seq DESC LIMIT 1`,
   lastHistoryOfSlice: `SELECT * FROM project_history WHERE project_id = ? AND slice_id = ? ORDER BY seq DESC LIMIT 1`,
+  lastRepoChangeAt: `
+    SELECT MAX(at) AS at FROM project_history
+    WHERE project_id = ? AND action = 'project.update' AND json_valid(after_json)
+      AND json_type(after_json, '$.repo_json') IS NOT NULL`,
+  // The rows of one project's standing rules' proposals, oldest first.
+  ruleHistoryOfProject: `
+    SELECT * FROM project_history
+    WHERE project_id = ? AND action IN ('rule.propose', 'rule.add', 'rule.dismiss') ORDER BY seq`,
+  // The Inbox's: the proposals no add or dismiss decided, of projects
+  // neither archived nor drafts, newest first, at most ? of them. The
+  // decided ids are read once (a list, not a lookup per proposal).
+  pendingRuleProposalsForInbox: `
+    SELECT h.*, p.key AS project_key, p.name AS project_name
+    FROM project_history h JOIN projects p ON p.id = h.project_id
+    WHERE h.action = 'rule.propose' AND p.archived_at IS NULL AND p.state <> 'draft'
+      AND (h.project_id, json_extract(h.after_json, '$.proposalId')) NOT IN (
+        SELECT d.project_id, json_extract(d.after_json, '$.proposalId') FROM project_history d
+        WHERE d.action IN ('rule.add', 'rule.dismiss') AND json_extract(d.after_json, '$.proposalId') IS NOT NULL)
+    ORDER BY h.at DESC, h.seq DESC LIMIT ?`,
 
   writeResult: `SELECT * FROM project_write_results WHERE project_id = ? AND write_id = ?`,
   writeResultsByWriteId: `SELECT * FROM project_write_results WHERE write_id = ? ORDER BY at, project_id`,
@@ -238,6 +257,10 @@ export function createProjectRepository(db) {
     lastHistoryOfProject: (projectId) => stmt('lastHistoryOfProject').get(projectId) || null,
     lastHistoryOfMilestone: (projectId, milestoneId) => stmt('lastHistoryOfMilestone').get(projectId, milestoneId) || null,
     lastHistoryOfSlice: (projectId, sliceId) => stmt('lastHistoryOfSlice').get(projectId, sliceId) || null,
+    /** When the project's repo was last changed, as its history says; null when never. */
+    lastRepoChangeAt: (projectId) => stmt('lastRepoChangeAt').get(projectId)?.at || null,
+    ruleHistoryOfProject: (projectId) => stmt('ruleHistoryOfProject').all(projectId),
+    pendingRuleProposalsForInbox: (limit) => stmt('pendingRuleProposalsForInbox').all(limit),
 
     writeResult: (projectId, writeId) => stmt('writeResult').get(projectId, writeId) || null,
     /** Every stored outcome under `writeId`, whatever the project (a create has no project yet). */

@@ -33,6 +33,7 @@ export const COMMIT_CHECK_PENDING_REASONS = Object.freeze([
   'not_a_repo',
   'remote_mismatch',
   'ref_missing',
+  'ref_symbolic',
   'shallow',
   'partial_clone',
   'git_unavailable',
@@ -206,6 +207,14 @@ function isAllowedRepoCommand(args) {
   if (args.length === 5 && args[0] === 'merge-base' && args[1] === '--is-ancestor' && args[2] === '--end-of-options') {
     return HEX_RE.test(args[3]) && isRemoteTrackingRef(args[4]);
   }
+  // Whether a remote-tracking ref resolves (a full `refs/remotes/…` name: never an option).
+  if (args.length === 4 && args[0] === 'show-ref' && args[1] === '--verify' && args[2] === '--quiet') {
+    return isRemoteTrackingRef(args[3]);
+  }
+  // Whether that ref is symbolic (a remote's HEAD): read only, one ref name.
+  if (args.length === 3 && args[0] === 'symbolic-ref' && args[1] === '-q') {
+    return isRemoteTrackingRef(args[2]);
+  }
   return false;
 }
 
@@ -358,6 +367,7 @@ const PENDING_WORDING = Object.freeze({
   not_a_repo: "not checked yet: the verifier's working directory is not a git repository",
   remote_mismatch: "not checked yet: the verifier's checkout has no remote for the project's repository",
   ref_missing: "not checked yet: the verifier's checkout has not fetched the target branch",
+  ref_symbolic: "not checked yet: the target branch is a symbolic ref in the verifier's checkout, which proves nothing",
   shallow: "not checked yet: the verifier's checkout is shallow, and its history may not reach the commit",
   partial_clone: "not checked yet: the verifier's checkout is a partial clone, which the check does not read",
   git_unavailable: 'not checked yet: git could not be run or gave an unexpected answer',
@@ -602,7 +612,7 @@ export function createCommitChecker({
     return redactDetail(line, keep).slice(0, DETAIL_MAX);
   }
 
-  async function runCheck({ cwd, branch, target, hex, signal }) {
+  async function runCheck({ cwd, branch, target, hex, signal, refProof = false }) {
     const known = {};
     let keepRoots = [];
     const finish = (result, reason, detail) => ({
@@ -698,6 +708,9 @@ export function createCommitChecker({
       if (['tree', 'blob', 'tag'].includes(type)) throw new CommitCheckInputError('not_a_commit', FULL_COMMIT_TEXT);
       if (type !== 'commit') return unexpected(run, 'git_unavailable');
     } else if (run.code === 128 && /could not get object info|not a valid object name/i.test(run.stderr)) {
+      // The drift watch proves nothing from an absent object: it may be a
+      // pruned or re-cloned checkout. `commit_gone` never leaves this relay.
+      if (refProof) return pending('commit_gone');
       return shallowOr('missing');
     } else {
       return unexpected(run, 'git_unavailable');
@@ -724,6 +737,22 @@ export function createCommitChecker({
         return finish('ok');
       } else if (ancestorRun.code === 1) {
         outcome = { definitive: 'not_on_target' };
+        // The drift watch: only against the remote-tracking ref as last
+        // fetched, which must resolve by its full name and not be symbolic
+        // (a remote's HEAD names whatever branch it points at).
+        if (refProof) {
+          const refRun = await git(['show-ref', '--verify', '--quiet', ref]);
+          const refFailed = failure(refRun, 'git_unavailable');
+          if (refFailed) outcome = { pending: refFailed.reason, detail: refFailed.detail };
+          else if (refRun.code !== 0) outcome = { pending: 'ref_missing' };
+          else {
+            const symRun = await git(['symbolic-ref', '-q', ref]);
+            const symFailed = failure(symRun, 'git_unavailable');
+            if (symFailed) outcome = { pending: symFailed.reason, detail: symFailed.detail };
+            else if (symRun.code === 0) outcome = { pending: 'ref_symbolic' };
+            else if (symRun.code !== 1) outcome = { pending: 'git_unavailable', detail: unexpected(symRun, 'git_unavailable').detail };
+          }
+        }
       } else if (ancestorRun.code === 128 && /not a valid object name/i.test(ancestorRun.stderr) && ancestorRun.stderr.includes(ref)) {
         outcome = { pending: 'ref_missing' };
       } else {
@@ -744,9 +773,13 @@ export function createCommitChecker({
    * Checks `commit` against `repo.branch` of the remote whose URL matches
    * `repo.url`, in the checkout at `cwd` (the relay's own record, never a
    * tool argument). Throws CommitCheckInputError for a bad commit id or
-   * branch; rejects with the abort reason when `signal` aborts.
+   * branch; rejects with the abort reason when `signal` aborts. With
+   * `refProof` (the drift watch) it never answers `missing`: a commit absent
+   * from the checkout is `pending` (commit_gone), and `not_on_target` needs
+   * every matching `refs/remotes/<remote>/<branch>` to resolve and none to be
+   * symbolic (`ref_symbolic`).
    */
-  async function checkCommit({ cwd, repo, commit, signal } = {}) {
+  async function checkCommit({ cwd, repo, commit, signal, refProof = false } = {}) {
     const branch = repo?.branch;
     if (!isValidBranchName(branch)) throw new CommitCheckInputError('invalid_branch', 'the branch is not a valid branch name');
     const target = normalizeRepoUrl(repo?.url);
@@ -755,7 +788,7 @@ export function createCommitChecker({
     if (!HEX_RE.test(hex)) throw new CommitCheckInputError('invalid_commit', FULL_COMMIT_TEXT);
     await limiter.acquire(signal);
     try {
-      return await runCheck({ cwd, branch, target, hex, signal });
+      return await runCheck({ cwd, branch, target, hex, signal, refProof: refProof === true });
     } finally {
       limiter.release();
     }

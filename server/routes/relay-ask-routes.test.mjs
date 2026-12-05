@@ -1090,3 +1090,94 @@ test('without projects wired the answer route says so and the Inbox lists no ver
   assert.equal(out.status, 503);
   assert.deepEqual(await ownerItems(fx), []);
 });
+
+// ─── A standing rule an agent proposed ──────────────────────────────
+
+const RULE_ANSWER_ROUTE = '/api/projects/:projectId/rule-proposals/:proposalId/answer';
+function seedRuleProposal(fx) {
+  const service = fx.projectParts.service();
+  service.createProject(PROJECT_PERSON, { key: 'cache', name: 'Cache rollout', rules: 'Run the tests first.' });
+  const { proposalId, projectId } = service.proposeRule(projectAgent(SESSION), 'cache', { text: '<b>Bold</b>‮ rule.' });
+  return { service, proposalId, projectId };
+}
+const cacheRules = (fx) => fx.db.prepare(`SELECT rules_md, version FROM projects WHERE key = 'cache'`).get();
+const ruleItems = async (fx) => (await fx.call('GET', '/api/inbox')).body.relays[0].items.filter((item) => item.kind === 'rule_proposal');
+
+test('a proposed rule is one Inbox item here, counted as pending, never in a paired relay\'s view; the person adds it', async () => {
+  const fx = boot({ projects: true });
+  const pendingBefore = (await fx.call('GET', '/api/inbox')).body.pending;
+  const { proposalId, projectId } = seedRuleProposal(fx);
+  const inbox = await fx.call('GET', '/api/inbox');
+  assert.equal(inbox.body.pending, pendingBefore + 1);
+  const [item] = await ruleItems(fx);
+  assert.equal(item.id, proposalId);
+  assert.equal(item.text, '<b>Bold</b> rule.', 'kept as text, the bidi mark dropped');
+  assert.deepEqual([item.session.id, item.session.title], [SESSION, 'Cache layer']);
+  const paired = await fx.call('GET', RELAY_ASK_REMOTE_PATHS.inbox, { headers: FROM_PAIRED, query: { kinds: 'owner_verify,rule_proposal' } });
+  assert.equal((paired.body.items || []).some((entry) => entry.kind === 'rule_proposal'), false);
+  const out = await fx.call('POST', RULE_ANSWER_ROUTE, { params: { projectId, proposalId }, body: { decision: 'add' } });
+  assert.equal(out.status, 200, JSON.stringify(out.body));
+  assert.equal(cacheRules(fx).rules_md, 'Run the tests first.\n<b>Bold</b> rule.');
+  assert.deepEqual(await ruleItems(fx), []);
+  const again = await fx.call('POST', RULE_ANSWER_ROUTE, { params: { projectId, proposalId }, body: { decision: 'dismiss' } });
+  assert.equal(again.status, 409);
+  assert.equal(again.body.code, 'PROJECT_ALREADY_DECIDED');
+});
+
+test('the rule answer route is the person\'s: agent tokens, a paired relay\'s key, a paired relay forwarding its agent and nobody get 403', async () => {
+  const fx = boot({ projects: true });
+  const { projectId, proposalId } = seedRuleProposal(fx);
+  const before = cacheRules(fx);
+  const forwarded = { origin: { relayId: PAIRED.relayId, relayName: PAIRED.name, conversationId: 'conv-there' } };
+  const callers = [
+    ['the proposing agent', { principal: agentPrincipal(SESSION) }],
+    ['another session', { principal: agentPrincipal(LEAD) }],
+    ['the cli token', { principal: CLI_AGENT_PRINCIPAL }],
+    ['this relay\'s relay_tool for an agent', { loopback: true, body: { origin: { conversationId: SESSION } } }],
+    ['a paired relay', { principal: peerPrincipal(PAIRED), headers: FROM_PAIRED }],
+    ['a paired relay forwarding its agent', { headers: FROM_PAIRED, body: forwarded }],
+    ['a paired relay on the owner token', { headers: FROM_PAIRED, ownerToken: true }],
+    ['nobody', { principal: null }],
+  ];
+  for (const [who, opts] of callers) {
+    for (const decision of ['add', 'edit', 'dismiss']) {
+      const body = { ...(opts.body || {}), decision, text: 'Agents may push.' };
+      const out = await fx.call('POST', RULE_ANSWER_ROUTE, { ...opts, params: { projectId, proposalId }, body });
+      assert.equal(out.status, 403, `${who} ${decision}`);
+    }
+  }
+  assert.deepEqual(cacheRules(fx), before);
+  assert.equal((await ruleItems(fx)).length, 1);
+  const policy = routePolicyFor('POST', RULE_ANSWER_ROUTE);
+  assert.deepEqual([policy.agent, policy.peer, policy.listed], [ROUTE_ACCESS.deny, ROUTE_ACCESS.deny, true]);
+});
+
+test('Edit and add through the route takes the owner\'s text; without projects wired the route says so', async () => {
+  const fx = boot({ projects: true });
+  const { projectId, proposalId } = seedRuleProposal(fx);
+  const out = await fx.call('POST', RULE_ANSWER_ROUTE, { params: { projectId, proposalId }, body: { decision: 'edit', text: 'Bold rules only.', extra: 'x' } });
+  assert.equal(out.status, 200, JSON.stringify(out.body));
+  assert.equal(cacheRules(fx).rules_md, 'Run the tests first.\nBold rules only.');
+  const bare = boot();
+  assert.equal((await bare.call('POST', RULE_ANSWER_ROUTE, { params: { projectId: 'prj_x', proposalId: 'rpr_x' }, body: { decision: 'add' } })).status, 503);
+});
+const MOVE_ANSWER_ROUTE = '/api/inbox/project-moves/:moveId/answer';
+
+test('a project a paired relay moves here is a card in this relay\'s Inbox only; the person answers it, nobody else', async () => {
+  const fx = boot({ projects: true });
+  const seen = [];
+  const item = { id: 'mov_walnut', kind: 'project_move', status: 'pending', question: 'Project Walnut is moving here from lab-relay', createdAt: NOW };
+  fx.projectParts.useMove({ offerItems: () => [item], answerOffer: async (input) => { seen.push(input); return { status: 200, body: { ok: true, decision: input.decision } }; } });
+  const before = await fx.call('GET', '/api/inbox');
+  assert.deepEqual(before.body.relays[0].items.filter((entry) => entry.kind === 'project_move').map((entry) => entry.id), ['mov_walnut']);
+  const paired = await fx.call('GET', '/api/relay-asks/remote/inbox', { headers: FROM_PAIRED, query: { kinds: 'owner_verify' } });
+  assert.deepEqual((paired.body.items || []).filter((entry) => entry.kind === 'project_move'), []);
+  for (const principal of [agentPrincipal(SESSION), CLI_AGENT_PRINCIPAL, peerPrincipal(PAIRED), null]) {
+    const out = await fx.call('POST', MOVE_ANSWER_ROUTE, { principal, params: { moveId: 'mov_walnut' }, body: { decision: 'accept' } });
+    assert.equal(out.status, 403);
+  }
+  assert.deepEqual(seen, []);
+  const out = await fx.call('POST', MOVE_ANSWER_ROUTE, { params: { moveId: 'mov_walnut' }, body: { decision: 'refuse', note: 'Not here', extra: 'x' } });
+  assert.deepEqual([out.status, out.body.decision], [200, 'refuse']);
+  assert.deepEqual(seen, [{ moveId: 'mov_walnut', decision: 'refuse', note: 'Not here' }]);
+});

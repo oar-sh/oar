@@ -54,6 +54,8 @@ import { migrateSessionProjectRef } from './migrations/0045-session-project-ref.
 import { migrateProjectOutbox } from './migrations/0046-project-outbox.mjs';
 import { migrateProjectFilings } from './migrations/0047-project-filings.mjs';
 import { migrateProjectMoves } from './migrations/0048-project-moves.mjs';
+import { migrateProjectMoveOffers } from './migrations/0049-project-move-offers.mjs';
+import { migrateProjectUsage } from './migrations/0050-project-usage.mjs';
 import { noteCopilotSwitchMigrationFailed } from './services/copilot-settings-service.mjs';
 import { migrateImageConversationSchema } from './repositories/image-conversation-repository.mjs';
 
@@ -1194,6 +1196,24 @@ try {
   migrateProjectMoves(db);
 } catch (error) {
   console.warn(`[projects] migration 0048 failed; retrying on next boot: ${error?.message || error}`);
+}
+
+// A move's offer on the relay it goes to, until its person answers the card.
+// Without it a move to this relay lands at once, as before 0049, so a
+// failure is logged and retried next boot.
+try {
+  migrateProjectMoveOffers(db);
+} catch (error) {
+  console.warn(`[projects] migration 0049 failed; retrying on next boot: ${error?.message || error}`);
+}
+
+// The usage of the turns run under a project. Without it no turn is filed
+// (the booking skips it and the page shows none), so a failure is logged and
+// retried next boot.
+try {
+  migrateProjectUsage(db);
+} catch (error) {
+  console.warn(`[projects] migration 0050 failed; retrying on next boot: ${error?.message || error}`);
 }
 
 const conversationColumns = db.prepare(`PRAGMA table_info(conversations)`).all().map((c) => c.name);

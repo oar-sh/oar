@@ -6,6 +6,8 @@ import { REMOTE_RELAY_ERROR_CODES as CODES, REMOTE_RELAY_PROJECT_PEER_PATHS } fr
 import { applySchema } from '../db-schema.mjs';
 import { PROJECT_REF_COLUMN } from '../migrations/0045-session-project-ref.mjs';
 import { createRelayAskService } from '../services/relay-ask-service.mjs';
+import { createTokenUsageService } from '../services/token-usage-service.mjs';
+import { normalizeTurnTokenUsageReport } from '../../shared/turn-token-usage.mjs';
 import { HISTORY_PAGE, PROJECT_ERRORS as E, ProjectError } from '../services/project-service.mjs';
 import { createProjectParts, createProjectTool } from '../services/project-tool.mjs';
 import { agentPrincipal, peerPrincipal, withPrincipal } from '../services/relay-principal-test-harness.mjs';
@@ -121,6 +123,36 @@ test('?paired=1 asks the paired relays; a paired session\'s title arrives cleane
   assert.ok(!JSON.stringify(body.activity).includes(MARKER), 'no card text of a paired relay');
 });
 
+test('the page counts the usage of the project\'s turns: in all, per slice, and each relay\'s share; a paired relay\'s rows join the sums', async () => {
+  const fx = boot({
+    client: async () => ({
+      ok: true, projectId: 'x', sessions: [], cards: [],
+      usage: {
+        since: '2026-11-30',
+        rows: [{ sliceId: fx.ids.s1, week: '2026-11-30', provider: 'cursor', billing: '', inputTokens: 50 }],
+        sliceTurns: [{ slices: [fx.ids.s1], turns: 2 }],
+        weekTurns: [{ week: '2026-11-30', turns: 2 }],
+      },
+    }),
+  });
+  fx.session('c-soil', 'Digging the soil', { homeRelayId: SELF, projectId: fx.ids.walnut, sliceId: fx.ids.s1, setAt: AT });
+  const tokens = createTokenUsageService({ db: fx.db, logger: quiet });
+  const parsed = normalizeTurnTokenUsageReport({ conversationId: 'c-soil', turnId: 'turn-1', runId: 'run-1', models: [{ model: 'composer-2', inputTokens: 100, outputTokens: 7 }] });
+  tokens.recordTurn({ conversationId: 'c-soil', provider: 'cursor', billing: '', report: parsed.report });
+  const alone = (await fx.call('GET', PAGE, { params: { projectId: 'walnut' } })).body;
+  assert.deepEqual([alone.usage.totals.turns, alone.usage.totals.inputTokens, alone.usage.totals.outputTokens], [1, 100, 7]);
+  assert.deepEqual(alone.usage.slices.map((row) => [row.key, row.turns]), [['s1', 1]]);
+  assert.equal(alone.usage.noSlice, null);
+  assert.deepEqual([alone.activity[0].usage.turns, alone.activity[0].usage.inputTokens], [1, 100]);
+  assert.equal(alone.activity[1].usage, null, 'a relay never asked has no usage yet');
+  const { body } = await fx.call('GET', PAGE, { params: { projectId: 'walnut' }, query: { paired: '1' } });
+  assert.deepEqual([body.usage.totals.turns, body.usage.totals.inputTokens], [3, 150]);
+  assert.deepEqual(body.usage.milestones.map((row) => [row.key, row.turns]), [['m1', 3]]);
+  const lab = body.activity[1];
+  assert.deepEqual([lab.usage.turns, lab.usage.inputTokens, typeof lab.usageAt], [2, 50, 'string']);
+  assert.ok(!('rows' in lab.usage), 'a relay\'s share is its totals; its rows only join the sums');
+});
+
 test('unknown, moved and read-only projects', async () => {
   const fx = boot();
   const missing = await fx.call('GET', PAGE, { params: { projectId: 'nowhere' } });
@@ -129,6 +161,15 @@ test('unknown, moved and read-only projects', async () => {
   const draft = await fx.call('GET', PAGE, { params: { projectId: 'sketch' } });
   assert.equal(draft.status, 200);
   assert.deepEqual([draft.body.readOnly, draft.body.readOnlyReason, draft.body.verifications], [true, 'draft', []]);
+  assert.equal(draft.body.importPending, false, 'a draft no import made: no Confirm or Discard');
+  const at = '2026-12-01T10:00:00.000Z';
+  fx.db.prepare(`INSERT INTO conversations (id, title, created_at, updated_at, project_ref_json) VALUES (?, ?, ?, ?, ?)`)
+    .run('c-import', 'Project import: sketch', at, at, JSON.stringify({ projectId: draft.body.project.id, importer: 1 }));
+  const imported = await fx.call('GET', PAGE, { params: { projectId: 'sketch' } });
+  assert.equal(imported.body.importPending, true, 'an import\'s draft: Discard, and Confirm once proposed');
+  assert.deepEqual([imported.body.importState, imported.body.importConversationId], ['stopped', 'c-import'], 'no turn, not proposed: it waits on the owner');
+  assert.equal(draft.body.importState, null);
+  assert.equal((await fx.call('GET', PAGE, { params: { projectId: 'walnut' } })).body.importPending, false);
   const read = fx.parts.service;
   fx.parts.service = () => ({ ...read(), readProject: () => { throw new ProjectError(E.moved, 'moved', { homeRelayId: PAIRED.relayId }); } });
   const moved = await fx.call('GET', PAGE, { params: { projectId: 'walnut' } });

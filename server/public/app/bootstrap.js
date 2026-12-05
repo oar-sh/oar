@@ -298,7 +298,7 @@ import { questionsTwinLabel } from './questions-view.mjs';
 import { closeRelaySchedulePanel } from './relay-schedules-ui.js';
 import { isInboxViewActive } from './inbox-ui.js';
 import { isMediaViewActive, toggleMediaView } from './media-view.js';
-import { closeProjectsView, leaveViews, startProjectsView } from './main-views.js';
+import { closeProjectsView, leaveViews, openProjectFromAddress, startProjectsView } from './main-views.js';
 import { initScrollbarHover } from './scrollbar-hover.mjs';
 import {
   autoCompactWindowNotes,
@@ -6129,9 +6129,7 @@ async function initApp() {
   startInbox();
   startProjectsView();
   initQuestionsPanel();
-  if (pushConversationId) {
-    await openConversation(pushConversationId, { history: 'replace' }).catch(() => {});
-  }
+  if (pushConversationId) await openConversation(pushConversationId, { history: 'replace' }).catch(() => {});
   await loadRelayQuestions(currentConvId);
   await loadRelayBoards();
   updateCompactButton();
@@ -6148,10 +6146,12 @@ async function initApp() {
   })) {
     document.getElementById('msg-input').focus();
   }
-  // Links that open UI over the app: Settings at a tab, or a question to
-  // answer (a popup from a paired relay's Inbox).
+  // Links that open UI over the app: Settings at a tab, a question to answer
+  // (a popup from a paired relay's Inbox), or a project's page (projects-ui.js:
+  // a paired relay's "Open there"; the session opened above is its way back).
   openSettingsDeepLink(settingsLink);
   void startAnswerThereFromLocation();
+  void openProjectFromAddress();
 }
 
 async function doAuth() {

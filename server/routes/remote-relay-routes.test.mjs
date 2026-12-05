@@ -152,8 +152,10 @@ test('every route is behind auth and static paths come before /:id', () => {
     'POST /api/remote-projects/commit-check-result',
     'POST /api/remote-projects/import',
     'POST /api/remote-projects/list',
+    'POST /api/remote-projects/move-check',
     'POST /api/remote-projects/move-status',
     'POST /api/remote-projects/next-slice',
+    'POST /api/remote-projects/propose-rule',
     'POST /api/remote-projects/read',
     'POST /api/remote-projects/update-project',
     'POST /api/remote-projects/update-slice',
@@ -205,6 +207,7 @@ test('the project routes: 503 without the tracker, else the call and its answer 
     check_commit: 'POST /api/remote-projects/check-commit',
     import_project: 'POST /api/remote-projects/import',
     move_status: 'POST /api/remote-projects/move-status',
+    move_check: 'POST /api/remote-projects/move-check',
     project_activity: 'POST /api/remote-projects/activity',
   };
   for (const [action, key] of Object.entries(paths)) {
@@ -234,7 +237,7 @@ test('GET /api/relay/identity describes this relay', async () => {
     version: '0.9.4',
     platform: 'win32',
     publicUrl: null,
-    remoteRelays: { protocol: 2, inbound: true, imageInputs: true, peerKeys: true, inboundKeys: true, projects: 1 },
+    remoteRelays: { protocol: 2, inbound: true, imageInputs: true, peerKeys: true, inboundKeys: true, projects: 2 },
     capabilities: { answerLink: true },
   });
 });

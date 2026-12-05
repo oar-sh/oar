@@ -541,3 +541,13 @@ test('the zod mirror takes image.preset as text, its description from the contra
   assert.deepEqual(Object.keys(REMOTE_RELAY_TOOL_ZOD_SHAPE.image.unwrap().shape), Object.keys(image), 'every image field mirrored, in order');
   assert.equal(REMOTE_RELAY_TOOL_ZOD_SHAPE.image.unwrap().shape.preset.description, image.preset.description);
 });
+
+test('the zod mirror takes milestones.park and unpark as lists of text, their descriptions from the contract', () => {
+  assert.equal(REMOTE_RELAY_TOOL_ZOD_SCHEMA.safeParse({ action: 'update_project', project: 'garden', milestones: { park: ['m1'], unpark: ['m2'] } }).success, true);
+  assert.equal(REMOTE_RELAY_TOOL_ZOD_SCHEMA.safeParse({ action: 'update_project', project: 'garden', milestones: { park: 'm1' } }).success, false);
+  assert.equal(REMOTE_RELAY_TOOL_ZOD_SCHEMA.safeParse({ action: 'update_project', project: 'garden', milestones: { unpark: [2] } }).success, false);
+  const milestones = REMOTE_RELAY_TOOL_INPUT_SCHEMA.properties.milestones.properties;
+  const shape = REMOTE_RELAY_TOOL_ZOD_SHAPE.milestones.unwrap().shape;
+  assert.deepEqual(Object.keys(shape), Object.keys(milestones), 'every milestones field mirrored, in order');
+  for (const field of ['park', 'unpark']) assert.equal(shape[field].description, milestones[field].description, field);
+});

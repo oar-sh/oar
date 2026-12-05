@@ -10,8 +10,8 @@
 // session's own project there (its project ref): that project only, never
 // another one, its sessions or a new project. Everything else answers that
 // the relay is locked, before anything is read there or created here. Then
-// the pairing's permission (read for reads, prompt for update_slice, full
-// for update_project), the rate limit, and the tracker of that relay
+// the pairing's permission (read for reads, prompt for update_slice and
+// propose_rule, full for update_project), the rate limit, and the tracker of that relay
 // (`remoteRelays.projects` in its identity). The rights a write needs are
 // asked here, before it is sent; an agent's `verified` brings the commit
 // check of this relay's checkout. A write goes once, with one write id, and
@@ -29,6 +29,10 @@
 // goes out again from here (replay), past the same gates at that time but
 // the reach, which was judged when the session made the call; no card, no
 // count.
+//
+// Every read_project answered there refreshes this relay's copy of that
+// project's standing rules (project-rules.mjs: delivered to sessions with
+// their first prompt; read again past RULES_COPY_MAX_AGE_MS, 60 s).
 
 import {
   REMOTE_RELAY_ERROR_CODES,
@@ -226,6 +230,44 @@ export function createProjectRemote({
     return request(ctx, 'POST', PEER_PATHS[action], { body: { ...body, origin: ctx.origin } });
   }
 
+  // Every read_project the home answers renews this relay's copy of the
+  // project's standing rules (project-rules.mjs).
+  function heard(ctx, action, answer) {
+    if (action === 'read_project' && isPlainObject(answer?.project)) {
+      try {
+        parts?.rules?.()?.remember(ctx.relay.relayId, text(answer.project.id), answer.project.rules);
+      } catch {}
+    }
+    return answer;
+  }
+
+  /**
+   * The standing rules of a session's project on the paired relay
+   * `homeRelayId`, read in the background for a prompt (project-rules.mjs):
+   * `{ rules }`, `{ refused: true }` when that relay refused (not paired,
+   * no read permission, its switch off, no such project), or null when it
+   * did not answer.
+   */
+  async function readRules(homeRelayId, projectId) {
+    const entry = ((await registry?.list?.()) || []).find((item) => text(item?.relayId) === text(homeRelayId) && !item.identityHold);
+    if (!entry || !remoteRelayPermissionAllows(entry.permission, 'read_project')) return { refused: true };
+    try {
+      const view = await client.request(entry, 'POST', PEER_PATHS.read_project, { body: { args: { project: projectId } }, hops: 1 });
+      return typeof view?.project?.rules === 'string' ? { rules: view.project.rules } : null;
+    } catch (error) {
+      return isTransientRemoteError(error) ? null : { refused: true };
+    }
+  }
+
+  // propose_rule on the project's relay: sent once (it changes nothing
+  // there until the owner decides), never queued.
+  async function propose(ctx, args, scope) {
+    const project = scope.own ? await ownProject(ctx, scope.own, args.project, 'propose_rule') : args.project;
+    const body = await onHome(ctx, 'propose_rule', { args: { project, text: args.text } }, { callId: idOf(project) });
+    const { ok: _ok, relay: _relay, ...rest } = isPlainObject(body) ? body : {};
+    return { ok: true, relay: ctx.relay.name, ...rest };
+  }
+
   // A project the home says moved, followed only for the project the call is
   // for (`callId`, or the session's own project there) and only past the same
   // gates as the first call, for the action the agent asked (`action`): the
@@ -279,7 +321,7 @@ export function createProjectRemote({
   async function onHome(ctx, action, body, { retry = false, outer = action, callId = null, replay = false } = {}) {
     const once = async () => {
       try {
-        return await post(ctx, action, body);
+        return heard(ctx, action, await post(ctx, action, body));
       } catch (error) {
         if (isRemoteRelayTrackerWriteAction(action) && outboxFailure(error) === 'unsure') ctx.unsure = true;
         throw error;
@@ -649,17 +691,20 @@ export function createProjectRemote({
   /** One project action on the paired relay `relay`: `{ status, body }`; never throws. */
   async function run(call, action, args, relay) {
     const writes = isRemoteRelayTrackerWriteAction(action);
+    const proposes = action === 'propose_rule';
     let ctx = { relay };
     let audit = false;
     let reply;
     try {
       const scope = reach(call, relay, { create: action === 'update_project' && !!args.create, project: action === 'list_projects' ? undefined : args.project ?? '' });
       permit(relay, action);
-      audit = writes;
-      rateLimited(call, writes, relay);
+      audit = writes || proposes;
+      rateLimited(call, writes || proposes, relay);
       ctx = await startCtx(call, relay);
-      await needTracker(ctx, writes ? 'nothing was changed' : 'nothing was read');
-      const body = writes ? await write(call, ctx, action, args, scope) : await read(ctx, action, args, scope);
+      await needTracker(ctx, writes ? 'nothing was changed' : (proposes ? 'nothing was proposed' : 'nothing was read'));
+      let body;
+      if (proposes) body = await propose(ctx, args, scope);
+      else body = writes ? await write(call, ctx, action, args, scope) : await read(ctx, action, args, scope);
       reply = { status: 200, body };
       if (body?.status !== 'queued') outbox?.kick();
     } catch (error) {
@@ -886,7 +931,7 @@ export function createProjectRemote({
   async function listAll(call, selfName) {
     const rows = [];
     try {
-      rows.push({ relay: selfName || REMOTE_RELAY_LOCAL_ALIAS, self: true, ...readAction(parts.service(), 'list_projects', {}) });
+      rows.push({ relay: selfName || REMOTE_RELAY_LOCAL_ALIAS, self: true, ...readAction(parts.service(), 'list_projects', {}, { warnings: parts.warnings?.() }) });
     } catch {
       rows.push({ relay: selfName || REMOTE_RELAY_LOCAL_ALIAS, self: true, unavailable: 'unavailable' });
     }
@@ -966,5 +1011,5 @@ export function createProjectRemote({
     }
   }
 
-  return { run, listAll, settleSessionRef, deliverRecheck, askCheckCommit };
+  return { run, listAll, settleSessionRef, deliverRecheck, askCheckCommit, readRules };
 }

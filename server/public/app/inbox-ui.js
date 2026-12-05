@@ -22,8 +22,17 @@
 // How it is shown (the filters, the Groups picker, folded cards and
 // sections) is one view, kept in `oar_inbox_view` (inbox-view-state.mjs) and
 // shared with the 📓 panel: Unanswered and the card folds apply there too.
+//
+// A project import's card (project-import-view.mjs) is answered with Confirm
+// or Discard (POST /api/projects/:id/import/answer). The relay then lists it
+// no more; this page keeps what was answered for the day, with "Archive the
+// import session".
+//
+// A standing rule an agent proposed is answered with Add, "Edit and add" or
+// Dismiss (POST /api/projects/:id/rule-proposals/:proposal/answer). A rule
+// being edited stays open, with what was typed, over a re-render.
 
-import { apiFetch, answerRelayQuestion, dismissRemoteRelayRefusalNotice } from './api-client.js';
+import { apiFetch, answerRelayQuestion, archiveConversation, dismissRemoteRelayRefusalNotice } from './api-client.js';
 import { currentConvId, IS_SHARED_VIEW, setCurrentConv, showTransientRelayNotice } from './store.js';
 import { isStatusViewActive, leaveStatusView } from './status-view.mjs';
 import { actOnRelayBoard } from './relay-board-view.js';
@@ -33,10 +42,13 @@ import {
   inboxBadge,
   INBOX_FILTERS,
   INBOX_FOLD_SELECTOR,
+  MOVE_NOTE_CHARS,
   noteInboxFold,
   pruneInboxFolds,
   renderInbox,
   restoreInboxFolds,
+  RULE_PROPOSAL_CHARS,
+  setRuleEditing,
 } from './inbox-view.mjs';
 import { captureListAnchor, inboxItemSection, INBOX_ITEM_SELECTOR, restoreListAnchor } from './inbox-scroll-anchor.mjs';
 import {
@@ -49,6 +61,14 @@ import {
   toggleInList,
   writeInboxView,
 } from './inbox-view-state.mjs';
+import {
+  PROJECT_IMPORT_DECIDED,
+  PROJECT_IMPORT_KIND,
+  projectImportAnswerRefusal,
+  projectImportAnswerRequest,
+  projectImportOutcomeKey,
+  withProjectImportOutcomes,
+} from './project-import-view.mjs';
 
 const REFRESH_MS = 60_000;
 const CHANGE_DEBOUNCE_MS = 400;
@@ -57,6 +77,9 @@ let inboxActive = false;
 let previousConversationId = '';
 let relays = [];
 let loaded = false;
+// The relay answered GET /api/inbox once, a refusal or an error included: the
+// badge's count is as known as it gets (store.js waits for it).
+let answered = false;
 // GET /api/inbox's `pairedAnswers`: whether a paired relay's asks are answered from here.
 let pairedAnswers = false;
 // The view (oar_inbox_view): who, Unanswered, This relay, the picked groups,
@@ -75,6 +98,9 @@ const drafts = new Map();
 // re-renders the same way: every socket change and the minute's poll draw
 // the cards anew, closed. Forgotten when the item leaves the list.
 const openFolds = new Set();
+// The project imports answered here: projectImportOutcomeKey → { decision,
+// key, projectId, conversationId, decidedAt, archived, … }.
+const importOutcomes = new Map();
 // Where the Inbox was scrolled when it was last left; the next opening
 // starts there (the first one at the top). The transcript's own scroll
 // height is the transcript's, never the Inbox's.
@@ -177,13 +203,21 @@ export function isInboxViewActive() {
  * The sidebar button's count: everything pending, here and on paired relays;
  * while an urgent ask waits, the urgent count in red.
  */
+// The relays as drawn: with the imports answered here.
+function shownRelays() {
+  return withProjectImportOutcomes(relays, importOutcomes);
+}
+
 function syncInboxBadge() {
-  const { text, urgent, pending: count, urgentCount } = inboxBadge(relays);
+  const { text, urgent, pending: count, urgentCount } = inboxBadge(shownRelays());
   const badge = document.getElementById('inbox-count');
   const buttonEl = document.getElementById('inbox-btn');
   if (badge) {
     badge.textContent = text;
     badge.classList.toggle('is-urgent', urgent);
+    // The count is in, or the relay answered without one (the sidebar's
+    // width waits for it, store.js).
+    badge.toggleAttribute('data-loaded', loaded || answered);
   }
   if (buttonEl) {
     buttonEl.classList.toggle('has-pending', count > 0);
@@ -215,6 +249,9 @@ export function restoreDrafts(host, focusedKey) {
   for (const field of host.querySelectorAll('.inbox-answer-text')) {
     const key = draftKey(field);
     if (drafts.has(key)) field.value = drafts.get(key);
+    // A rule card's box holds a draft only while it is being edited; its
+    // counter counts the draft.
+    if (drafts.has(key) && field.closest('.inbox-rule-edit')) setRuleEditing(field.closest('.inbox-item'), true);
     if (key && key === focusedKey) field.focus({ preventScroll: true });
   }
 }
@@ -241,14 +278,15 @@ function renderInboxNow({ opening = false } = {}) {
   const top = opening ? inboxScrollTop : host.scrollTop;
   // A refresh keeps the cards the reader sees where they were, not the pixels.
   const anchor = opening ? null : captureListAnchor(host, INBOX_ITEM_SELECTOR, { sectionOf: inboxCardSection });
-  host.replaceChildren(renderInbox(document, { relays, filter, now: Date.now(), loading: !loaded, pairedAnswers }));
+  const shown = shownRelays();
+  host.replaceChildren(renderInbox(document, { relays: shown, filter, now: Date.now(), loading: !loaded, pairedAnswers }));
   restoreDrafts(host, focused);
   restoreInboxFolds(openFolds, host);
   host.scrollTop = top;
   restoreListAnchor(host, anchor);
   const title = document.getElementById('chat-title');
   if (title) {
-    const { pending: count, urgentCount } = inboxBadge(relays);
+    const { pending: count, urgentCount } = inboxBadge(shown);
     title.textContent = count ? `Inbox · ${urgentCount ? `${urgentCount} urgent · ` : ''}${count} waiting` : 'Inbox';
   }
 }
@@ -276,7 +314,7 @@ function waitingKey() {
 }
 
 async function loadInbox() {
-  const response = await apiFetch('/api/inbox');
+  const response = await apiFetch('/api/inbox', { onErrorResponse: () => { answered = true; } });
   const waitingBefore = waitingKey();
   if (response && Array.isArray(response.relays)) {
     relays = response.relays;
@@ -323,6 +361,21 @@ export function noteInboxQuestionsChanged() {
 /** Socket (conversation_group_changed): a group's name or members changed here. */
 export function noteInboxGroupsChanged() {
   scheduleRefresh();
+}
+
+/**
+ * Socket (assistant_message): a session's turn ended. When an import card of
+ * this relay is that session's, the Inbox loads again, so the card says where
+ * the import stands now (stopped, proposed) without a reload. Answers whether
+ * one was.
+ */
+export function noteImportTurnEnded(conversationId) {
+  const id = String(conversationId || '').trim();
+  if (!id) return false;
+  const shown = relays.some((relay) => relay?.self === true && (Array.isArray(relay.items) ? relay.items : [])
+    .some((item) => item?.kind === PROJECT_IMPORT_KIND && String(item?.conversationId || '').trim() === id));
+  if (shown) scheduleRefresh();
+  return shown;
 }
 
 export function leaveInboxView() {
@@ -477,6 +530,73 @@ async function answerCard(card, data, { choice = '' } = {}) {
   return true;
 }
 
+// Answers after which the move card is not what the Inbox shows any more.
+const MOVE_STALE_CODES = new Set(['PROJECT_MOVE_DECIDED', 'PROJECT_MOVE_WITHDRAWN', 'PROJECT_MOVE_REFUSED']);
+
+// Accept or Refuse a project a paired relay moves here; Refuse asks first.
+async function answerProjectMove(card, data, decision) {
+  const note = fieldText(card).slice(0, MOVE_NOTE_CHARS);
+  if (decision === 'refuse' && !window.confirm('Refuse this project? It stays on the relay it comes from.')) return false;
+  const result = await postJson(`/api/inbox/project-moves/${encodeURIComponent(data.itemId || '')}/answer`, { decision, note: decision === 'refuse' ? note : '' });
+  if (!result.ok) {
+    showTransientRelayNotice(result.refusal || 'The answer did not go through. Try again.', 6000);
+    if (MOVE_STALE_CODES.has(result.code)) void refreshInbox();
+    return false;
+  }
+  drafts.delete(`self:${data.itemId}`);
+  showTransientRelayNotice(decision === 'accept' ? 'Accepted: the project lives on this relay now.' : 'Refused: the project stays where it was.');
+  return true;
+}
+
+function findImportItem(itemId) {
+  const own = relays.find((relay) => relay?.self === true);
+  return (Array.isArray(own?.items) ? own.items : []).find((entry) => entry?.kind === PROJECT_IMPORT_KIND && entry.id === itemId) || null;
+}
+
+// Confirm or Discard a project import's draft; Discard asks first.
+async function answerProjectImport(data, decision) {
+  const request = projectImportAnswerRequest(data.projectId, decision);
+  if (!request) return false;
+  const key = String(data.key || '').trim();
+  if (decision === 'discard' && !window.confirm(`Discard the draft ${key || 'project'}? It is deleted with its milestones and slices.`)) return false;
+  const result = await postJson(request.url, request.body);
+  if (!result.ok) {
+    showTransientRelayNotice(projectImportAnswerRefusal(result), 6000);
+    // Decided meanwhile: show it as it is now.
+    if (result.code === PROJECT_IMPORT_DECIDED) void refreshInbox();
+    return false;
+  }
+  const item = findImportItem(data.itemId);
+  importOutcomes.set(projectImportOutcomeKey(data.itemId), {
+    decision: String(result.response?.decision || decision),
+    key: key || String(item?.key || ''),
+    name: String(item?.name || ''),
+    projectId: String(data.projectId || ''),
+    conversationId: String(result.response?.conversationId || data.sessionId || item?.conversationId || ''),
+    title: String(result.response?.title || ''),
+    counts: item?.counts || null,
+    createdAt: item?.createdAt || null,
+    decidedAt: new Date().toISOString(),
+    archived: false,
+  });
+  return true;
+}
+
+// "Archive the import session" on an answered import's card.
+async function archiveImportSession(data) {
+  const id = String(data.sessionId || '').trim();
+  const outcome = importOutcomes.get(projectImportOutcomeKey(data.itemId));
+  if (!id) return false;
+  const result = await archiveConversation(id);
+  if (!result || result.ok === false) {
+    showTransientRelayNotice(String(result?.message || result?.error || '') || 'The session could not be archived.', 6000);
+    return false;
+  }
+  if (outcome) outcome.archived = true;
+  void window.refreshConversations?.();
+  return true;
+}
+
 // A plan card's button in the Inbox: the card's own action, with
 // the plan-only question first; a card settled meanwhile just shows so.
 async function actOnPlanItem(data) {
@@ -555,6 +675,18 @@ async function handleAction(target) {
     }
     return;
   }
+  if (data.inboxAction === 'import-open') {
+    // The draft's page, in the Projects view (it leaves the Inbox).
+    const id = String(data.projectId || '').trim();
+    if (!id) return;
+    previousConversationId = '';
+    await window.toggleProjectsView?.({ focus: id });
+    return;
+  }
+  if (data.inboxAction === 'rule-edit' || data.inboxAction === 'rule-edit-cancel') {
+    editRuleProposal(card, data, data.inboxAction === 'rule-edit');
+    return;
+  }
   if (data.inboxAction === 'relay-settings') {
     // The paired relay's entry in Settings → Relays.
     window.openSettingsModal?.('relays');
@@ -572,10 +704,62 @@ async function handleAction(target) {
     else if (data.inboxAction === 'card-answer') done = await answerCard(card, data);
     else if (data.inboxAction === 'plan-action') done = await actOnPlanItem(data);
     else if (data.inboxAction === 'verify' || data.inboxAction === 'reject') done = await answerVerification(card, data, data.inboxAction);
+    else if (data.inboxAction === 'import-confirm') done = await answerProjectImport(data, 'confirm');
+    else if (data.inboxAction === 'import-discard') done = await answerProjectImport(data, 'discard');
+    else if (data.inboxAction === 'import-archive') done = await archiveImportSession(data);
+    else if (data.inboxAction === 'move-accept') done = await answerProjectMove(card, data, 'accept');
+    else if (data.inboxAction === 'move-refuse') done = await answerProjectMove(card, data, 'refuse');
+    else if (data.inboxAction === 'rule-add') done = await answerRuleProposal(card, data, 'add');
+    else if (data.inboxAction === 'rule-edit-add') done = await answerRuleProposal(card, data, 'edit');
+    else if (data.inboxAction === 'rule-dismiss') done = await answerRuleProposal(card, data, 'dismiss');
   } finally {
     if (!done) for (const node of buttons) node.disabled = false;
   }
   if (done) await refreshInbox();
+}
+
+// Answers after which the rule card is not what the Inbox shows any more.
+const RULE_STALE_CODES = new Set(['PROJECT_ALREADY_DECIDED', 'PROJECT_NOT_FOUND', 'PROJECT_ARCHIVED', 'PROJECT_MOVING', 'PROJECT_MOVED']);
+const RULE_DONE_TEXT = Object.freeze({
+  add: 'Added to the project\'s standing rules.',
+  edit: 'Added to the project\'s standing rules, as you edited it.',
+  dismiss: 'Dismissed: the standing rules stay as they are.',
+});
+
+// Add, "Edit and add" (the text in the card's box) or Dismiss on a proposed rule.
+async function answerRuleProposal(card, data, decision) {
+  const text = decision === 'edit' ? fieldText(card).slice(0, RULE_PROPOSAL_CHARS) : '';
+  if (decision === 'edit' && !text) {
+    showTransientRelayNotice('Type the rule to add first, or Cancel.');
+    return false;
+  }
+  const url = `/api/projects/${encodeURIComponent(data.projectId || '')}/rule-proposals/${encodeURIComponent(data.itemId || '')}/answer`;
+  const result = await postJson(url, decision === 'edit' ? { decision, text } : { decision });
+  if (!result.ok) {
+    showTransientRelayNotice(result.refusal || 'The answer did not go through. Try again.', 6000);
+    if (RULE_STALE_CODES.has(result.code)) void refreshInbox();
+    return false;
+  }
+  drafts.delete(`self:${data.itemId}`);
+  showTransientRelayNotice(RULE_DONE_TEXT[decision]);
+  return true;
+}
+
+// "Edit and add" opens the card's box (what it holds counts as typed, so a
+// re-render keeps it open); Cancel closes it and forgets the draft.
+function editRuleProposal(card, data, editing) {
+  const field = setRuleEditing(card, editing);
+  if (!field) return;
+  const key = `self:${data.itemId}`;
+  if (editing) {
+    field.dataset.draftTouched = '1';
+    drafts.set(key, field.value);
+    field.focus({ preventScroll: true });
+  } else {
+    drafts.delete(key);
+    delete field.dataset.draftTouched;
+    field.value = field.defaultValue;
+  }
 }
 
 /**

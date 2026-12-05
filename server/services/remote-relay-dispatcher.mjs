@@ -109,6 +109,7 @@ import {
 import { RELAY_ASK_KIND } from '../../shared/relay-asks.mjs';
 import { RELAY_ASK_REMOTE_PATHS, isMissingRelayAskRoute, relayWithoutAsksText } from './relay-ask-link-service.mjs';
 import { createProjectTool } from './project-tool.mjs';
+import { importRelayRefusal } from './project-import.mjs';
 
 // The one place a `relay_tool` tool call is decided and carried out (plan
 // §5.6). Every provider adapter ends up at POST /api/remote-relays/tool, whose
@@ -3766,12 +3767,13 @@ export function createRemoteRelayDispatcher({
     if (!validation.ok) return failure(400, validation.code, validation.error);
     const requestedConversationId = toText(conversationId);
     let callerConversationId = requestedConversationId;
-    try {
-      callerConversationId = toText(resolveConversationId(requestedConversationId)) || requestedConversationId;
-    } catch {}
+    try { callerConversationId = toText(resolveConversationId(requestedConversationId)) || requestedConversationId; } catch {}
     if (!callerConversationId) {
       return failure(400, REMOTE_RELAY_ERROR_CODES.invalidInput, 'conversationId is required');
     }
+    // An import session: its draft, project reads and list_relays on this relay only; nothing else, before any card.
+    const importRefusal = await importRelayRefusal({ projectRefs, registry, logger }, callerConversationId, validation.action, validation.args);
+    if (importRefusal) return importRefusal;
     const waitNote = validation.waitLimitedFrom
       ? `wait_seconds ${validation.waitLimitedFrom} is more than this relay allows per call (${validation.args.wait_seconds}, set by its owner); it waited at most ${validation.args.wait_seconds} s.`
       : '';
@@ -3806,9 +3808,7 @@ export function createRemoteRelayDispatcher({
         waitNote,
       });
     } catch (error) {
-      try {
-        logger?.warn?.(`${LOG_PREFIX} ${validation.action} failed conv=${shortId(callerConversationId)}: ${toText(error?.message || error).slice(0, 200)}`);
-      } catch {}
+      try { logger?.warn?.(`${LOG_PREFIX} ${validation.action} failed conv=${shortId(callerConversationId)}: ${toText(error?.message || error).slice(0, 200)}`); } catch {}
       return failure(500, REMOTE_RELAY_INTERNAL_ERROR_CODE, 'The remote relay tool failed on this relay; see its server log.');
     }
   }

@@ -12,6 +12,7 @@ import { applySchema } from '../db-schema.mjs';
 import { createAgentRightsService } from './agent-rights-service.mjs';
 import { PROJECT_ERRORS as E } from './project-service.mjs';
 import { pausedBootstrapRefusal } from './project-pause-hold.mjs';
+import { RULES_UNREAD_BLOCK } from './project-rules.mjs';
 import { createProjectPeer } from './project-peer.mjs';
 import { createProjectParts } from './project-tool.mjs';
 import { PROJECTS_CAPABILITY } from './project-remote.mjs';
@@ -304,7 +305,7 @@ test('the home refuses every key but a current pairing\'s, and a closed inbound 
   w.tin.inbound = true;
   const open = await w.tin.peer('read_project', peerWrite(w));
   assert.equal(open.status, 200);
-  assert.equal(lookups, 1);
+  assert.ok(lookups >= 1, 'only an accepted key reads (its warnings read the service too)');
 });
 
 test('the home checks the arguments again, and a write needs its write id, a list of rights and the calling session', async () => {
@@ -968,4 +969,135 @@ test('a relay without the tracker: REMOTE_RELAY_UNSUPPORTED naming the capabilit
     assert.equal(answer.body.capability, PROJECTS_CAPABILITY);
   }
   assert.deepEqual([...new Set(w.sent({ to: 'pine' }).map((row) => row.path))], ['/api/relay/identity']);
+});
+
+// ─── The standing rules of a project on a paired relay ──────────────────────
+
+const settled = () => new Promise((resolve) => setImmediate(resolve));
+const quinceRules = (w, rules) => {
+  const service = w.tin.parts.service();
+  service.updateProject(owner, 'quince', { rules }, { version: service.readProject('quince').project.version });
+};
+const readsOfQuince = (w) => w.sent({ from: 'oak', to: 'tin', path: PEER_PATHS.read_project }).length;
+
+test('rules changed on the home reach a new session set to the project here: the settle reads them', async () => {
+  const w = world();
+  ownQuince(w);
+  quinceRules(w, 'Water at dawn.');
+  await w.oak.run('read_project', { project: 'quince' });
+  assert.equal(w.oak.parts.rules().copyOf(IDS.tin, w.quince.id).rules, 'Water at dawn.');
+  quinceRules(w, 'Water at dusk.');
+  w.oak.unlock('c-b', 'tin');
+  await w.oak.run('create_session', { relay: 'this', text: 'start the beds', project: 'quince', slice: 's1', project_relay: 'tin-test' });
+  addConversation(w.oak.db, 'c-new');
+  w.oak.setRef('c-new', { homeRelayId: IDS.tin, projectId: w.quince.id, sliceId: w.s1.id });
+  const block = w.oak.parts.sessionHint('c-new', 'q-new-1');
+  assert.match(block, /<owner_rules>\n> Water at dusk\.\n<\/owner_rules>/);
+  assert.doesNotMatch(block, /dawn/);
+});
+
+test('a copy older than 60 s: the first prompt gets it as it is, and it is read again in the background', async () => {
+  const w = world();
+  ownQuince(w);
+  quinceRules(w, 'Old rule.');
+  await w.oak.run('read_project', { project: 'quince' });
+  quinceRules(w, 'New rule.');
+  const rules = w.oak.parts.rules();
+  rules.copyOf(IDS.tin, w.quince.id).at -= 61_000;
+  const reads = readsOfQuince(w);
+  addConversation(w.oak.db, 'c-new');
+  w.oak.setRef('c-new', { homeRelayId: IDS.tin, projectId: w.quince.id });
+  assert.match(rules.rulesFor('c-new', 'q-1'), /\n> Old rule\.\n/);
+  for (let i = 0; i < 5; i += 1) await settled();
+  assert.equal(readsOfQuince(w), reads + 1);
+  assert.equal(rules.copyOf(IDS.tin, w.quince.id).rules, 'New rule.');
+  // A copy within its age is not read again.
+  addConversation(w.oak.db, 'c-fresh');
+  w.oak.setRef('c-fresh', { homeRelayId: IDS.tin, projectId: w.quince.id });
+  assert.match(rules.rulesFor('c-fresh', 'q-2'), /\n> New rule\.\n/);
+  for (let i = 0; i < 5; i += 1) await settled();
+  assert.equal(readsOfQuince(w), reads + 1);
+});
+
+test('after a restart there is no copy: the line that the rules could not be read comes once, the next prompt carries them', async () => {
+  const w = world();
+  ownQuince(w);
+  quinceRules(w, 'Mulch the beds.');
+  const rules = w.oak.parts.rules();
+  assert.equal(rules.copyOf(IDS.tin, w.quince.id), null);
+  assert.equal(rules.rulesFor('c-b', 'q-1'), RULES_UNREAD_BLOCK);
+  for (let i = 0; i < 5; i += 1) await settled();
+  assert.equal(readsOfQuince(w), 1);
+  assert.match(rules.rulesFor('c-b', 'q-2'), /\n> Mulch the beds\.\n/);
+  assert.equal(rules.rulesFor('c-b', 'q-3'), '');
+  // The home offline: the line once, then nothing until the copy is there.
+  addConversation(w.oak.db, 'c-late');
+  w.oak.setRef('c-late', { homeRelayId: IDS.tin, projectId: w.plum.id });
+  w.offline.add('tin');
+  assert.equal(rules.rulesFor('c-late', 'q-1'), RULES_UNREAD_BLOCK);
+  for (let i = 0; i < 5; i += 1) await settled();
+  assert.equal(rules.rulesFor('c-late', 'q-2'), '');
+});
+
+test('a definite refusal from the home stops the reads until a read_project fills the copy again', async () => {
+  const w = world();
+  ownQuince(w);
+  quinceRules(w, 'Prune in winter.');
+  w.tin.inbound = false;
+  const rules = w.oak.parts.rules();
+  assert.equal(rules.rulesFor('c-b', 'q-1'), RULES_UNREAD_BLOCK);
+  for (let i = 0; i < 5; i += 1) await settled();
+  assert.deepEqual(rules.copyOf(IDS.tin, w.quince.id), { refused: true });
+  const reads = readsOfQuince(w);
+  assert.equal(rules.rulesFor('c-b', 'q-2'), '');
+  addConversation(w.oak.db, 'c-new');
+  w.oak.setRef('c-new', { homeRelayId: IDS.tin, projectId: w.quince.id });
+  assert.equal(rules.rulesFor('c-new', 'q-1'), RULES_UNREAD_BLOCK, 'a new session gets the line, and no read is made');
+  for (let i = 0; i < 5; i += 1) await settled();
+  assert.equal(readsOfQuince(w), reads, 'no more reads');
+  w.tin.inbound = true;
+  await w.oak.run('read_project', { project: 'quince' });
+  assert.match(rules.rulesFor('c-new', 'q-2'), /\n> Prune in winter\.\n/);
+});
+
+test('propose_rule from a paired relay waits in the home\'s Inbox; the home\'s person adds it', async () => {
+  const w = world();
+  ownQuince(w);
+  const answer = await w.oak.run('propose_rule', { project: 'quince', text: 'Label every row.' });
+  assert.equal(answer.status, 200, JSON.stringify(answer.body));
+  assert.equal(answer.body.relay, 'tin-test');
+  assert.equal(answer.body.status, 'pending');
+  assert.match(answer.body.proposalId, /^rpr_/);
+  const card = w.tin.parts.ruleCard();
+  const [item] = card.items();
+  assert.equal(item.text, 'Label every row.');
+  assert.deepEqual(item.proposedBy, { relayId: IDS.oak, relayName: 'oak-test', conversationId: 'c-b' });
+  assert.equal(item.session.id, '', 'the session is not on the home');
+  assert.deepEqual(w.oak.parts.ruleCard().items(), [], 'not in the calling relay\'s Inbox');
+  assert.equal(card.answer({ projectId: w.quince.id, proposalId: item.id, decision: 'add' }).status, 200);
+  assert.equal(w.tin.project('quince').rules_md, 'Label every row.');
+  // A read-only pairing refuses it before anything is sent.
+  w.oak.entry('tin').permission = 'read';
+  const sent = w.log.length;
+  const refused = await w.oak.run('propose_rule', { project: 'quince', text: 'Another.' });
+  assert.equal(refused.body.code, CODES.forbidden);
+  assert.equal(w.log.length, sent);
+});
+
+test('propose_rule for another project of a paired relay, without a mention: locked, the rule never sent', async () => {
+  const w = world();
+  ownQuince(w);
+  const sent = w.log.length;
+  const byId = await w.oak.run('propose_rule', { relay: 'tin-test', project: w.plum.id, text: 'Stake every row.' });
+  assert.equal(byId.status, 403);
+  assert.equal(byId.body.code, CODES.locked);
+  assert.equal(w.log.length, sent, 'nothing was sent');
+  // A key is looked up in the session's own project there, which is all that goes out.
+  const byKey = await w.oak.run('propose_rule', { relay: 'tin-test', project: 'plum', text: 'Stake every row.' });
+  assert.equal(byKey.status, 403);
+  assert.equal(byKey.body.code, CODES.locked);
+  const out = w.log.slice(sent);
+  assert.ok(out.every((call) => ['/api/relay/identity', '/api/remote-projects/read'].includes(call.path) && !JSON.stringify(call.body ?? '').includes('Stake every row.')
+    && !JSON.stringify(call.body ?? '').includes(w.plum.id)), JSON.stringify(out));
+  assert.deepEqual(w.tin.parts.ruleCard().items(), []);
 });

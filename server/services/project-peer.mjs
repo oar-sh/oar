@@ -34,6 +34,7 @@ import {
   sliceTransitionRule,
 } from './project-service.mjs';
 import { principalOf } from './relay-principal.mjs';
+import { pairedRelayKeys } from './project-usage.mjs';
 import {
   REMOTE_INBOUND_DISABLED_RESPONSE,
   readRemoteRelayRequest,
@@ -79,16 +80,17 @@ export function logCode(error) {
 }
 
 // A project the caller may not write to now, as the service would refuse it.
-export function writable(project) {
+// An import session writes to its own draft (`importing`).
+export function writable(project, importing = false) {
   const where = { projectId: project.id };
   if (project.moving) throw refused(PROJECT_ERRORS.moving, 'the project is moving to another relay; try again later', where);
   if (project.archived) throw refused(PROJECT_ERRORS.archived, 'the project is archived (read-only)', where);
-  if (project.state === 'draft') throw refused(PROJECT_ERRORS.draft, 'the project is a draft the owner has not confirmed', where);
+  if (project.state === 'draft' && !importing) throw refused(PROJECT_ERRORS.draft, 'the project is a draft the owner has not confirmed', where);
   if (project.state === 'done') throw refused(PROJECT_ERRORS.done, 'the project is done', where);
 }
 
-function readable(view) {
-  if (view.project.state === 'draft') {
+function readable(view, importing = false) {
+  if (view.project.state === 'draft' && !importing) {
     throw refused(PROJECT_ERRORS.draft, 'the project is a draft the owner has not confirmed', { projectId: view.project.id });
   }
 }
@@ -118,19 +120,51 @@ export function neededRights(plan) {
     .map((right) => ({ right, detail: clip(`${plan.where}: ${byRight.get(right).join(', ')}`, 200) }));
 }
 
-/** A read action's answer from `service`, without `ok` and `relay`. */
-export function readAction(service, action, args) {
+// A rule proposal's text is for the owner: the history agents read keeps
+// that there was one, not what it said (an added rule is in the rules).
+const RULE_TEXT_HIDDEN = new Set(['rule.propose', 'rule.dismiss']);
+
+function agentHistory(history) {
+  return (Array.isArray(history) ? history : []).map((row) => {
+    if (!RULE_TEXT_HIDDEN.has(row?.action) || !isPlainObject(row.after)) return row;
+    const { text: _text, ...after } = row.after;
+    return { ...row, after };
+  });
+}
+
+/** propose_rule's answer: what was filed, and who decides. */
+export function proposeRuleAnswer(answer) {
+  return {
+    projectId: answer.projectId,
+    proposalId: answer.proposalId,
+    status: 'pending',
+    note: 'The owner decides on it in the Inbox (add, edit or dismiss); read_project shows the rules as they are.',
+  };
+}
+
+/**
+ * A read action's answer from `service`, without `ok` and `relay`.
+ * `warnings` (project-warnings.mjs) adds each list row's count and
+ * read_project's warnings; `usage` (project-usage.mjs) read_project's usage,
+ * with the kept answers of `paired` relays only (their keys, when known).
+ */
+export function readAction(service, action, args, { importing = '', warnings = null, usage = null, paired = null } = {}) {
   if (action === 'list_projects') {
     const { projects, totals } = service.listProjects();
     return {
-      projects: projects.filter((row) => row.state !== 'draft' && !row.archived).map(({ archived: _archived, ...row }) => row),
+      projects: projects.filter((row) => row.state !== 'draft' && !row.archived)
+        .map(({ archived: _archived, ...row }) => (warnings ? { ...row, warnings: warnings.countOf(row.id) } : row)),
       totals,
     };
   }
   if (action === 'read_project') {
-    const view = service.readProject(args.project, { historyLimit: HISTORY_SHOWN, ...(args.milestone ? { milestone: args.milestone } : {}) });
-    readable(view);
-    return { ...view, pendingVerifications: service.pendingVerifications(view.project.id).verifications };
+    const read = service.readProject(args.project, { historyLimit: HISTORY_SHOWN, ...(args.milestone ? { milestone: args.milestone } : {}) });
+    readable(read, !!importing && read.project.id === importing);
+    const view = warnings ? warnings.attach(read) : read;
+    // The usage of the whole project, its lines limited to the milestone asked for.
+    const whole = args.milestone ? service.readProject(view.project.id, { historyLimit: 0 }) : read;
+    const counted = usage?.forRead({ view: whole, homeRelayId: String(service.selfRelayId || ''), milestone: args.milestone ? view.milestones[0]?.id || null : null, pairedRelayIds: paired }) || null;
+    return { ...view, history: agentHistory(view.history), pendingVerifications: service.pendingVerifications(view.project.id).verifications, ...(counted ? { usage: counted } : {}) };
   }
   const found = service.nextSlice(args.project);
   if (found.draft) throw refused(PROJECT_ERRORS.draft, 'the project is a draft the owner has not confirmed', { projectId: found.projectId });
@@ -143,14 +177,15 @@ export function readAction(service, action, args) {
  * Each step is { step, right, what, apply(service, actor, opts, extra) };
  * `verify` ({ repo, commit }) when an agent's `verified` needs the commit
  * check of its relay. Throws the ProjectError the service would.
+ * `importing`: an import session's write to its own draft.
  */
-export function planProjectWrite(action, args, view) {
+export function planProjectWrite(action, args, view, { importing = false } = {}) {
   const state = { projectId: view?.project?.id || null };
   const target = () => state.projectId;
   const steps = [];
   if (action === 'update_slice') {
     const project = view.project;
-    writable(project);
+    writable(project, importing);
     const slice = findSliceIn(view, args.slice);
     if (args.state) {
       // The right is read from the state seen now; the service checks it
@@ -188,6 +223,7 @@ export function planProjectWrite(action, args, view) {
       verify: verifies ? { repo: project.repo, commit: args.commit } : null,
     };
   }
+  if (args.propose !== undefined) throw refused(PROJECT_ERRORS.importOnly, 'propose is for an import session, on its own draft');
   let where = `project "${clip(args.project)}"`;
   if (args.create) {
     const key = normalizeProjectKey(text(args.project));
@@ -203,7 +239,7 @@ export function planProjectWrite(action, args, view) {
       },
     });
   } else {
-    writable(view.project);
+    writable(view.project, importing);
     const changes = {
       ...(args.name !== undefined ? { name: args.name } : {}),
       ...(args.goal !== undefined ? { goal: args.goal } : {}),
@@ -222,6 +258,11 @@ export function planProjectWrite(action, args, view) {
   }
   if (args.milestones?.order) {
     steps.push({ step: 'order_milestones', right: PROJECT_RIGHTS.slices, what: 'reorder its milestones', apply: (service, actor, opts) => service.reorderMilestones(actor, target(), args.milestones.order, opts) });
+  }
+  for (const [field, step, verb] of [['park', 'park_milestone', 'parkMilestone'], ['unpark', 'unpark_milestone', 'unparkMilestone']]) {
+    for (const item of args.milestones?.[field] || []) {
+      steps.push({ step, right: PROJECT_RIGHTS.milestones, what: `${field} milestone "${clip(item)}"`, apply: (service, actor, opts) => service[verb](actor, target(), item, opts) });
+    }
   }
   for (const item of args.slices?.add || []) {
     steps.push({
@@ -359,8 +400,12 @@ export function createProjectPeer({ parts, registry, selfName = async () => '', 
         reply = { status: 200, body: { ok: true, relay: relayName, ...answer } };
       } else if (!validation.ok) {
         reply = failure(400, validation.code, validation.error, { relay: relayName });
+      } else if (action === 'propose_rule') {
+        if (!text(origin?.conversationId)) throw invalid('a rule proposal from a paired relay names its calling session (origin.conversationId)', { field: 'origin' });
+        const answer = parts.service().proposeRule(actorFor(pairing, origin, []), validation.args.project, { text: validation.args.text });
+        reply = { status: 200, body: { ok: true, relay: relayName, ...proposeRuleAnswer(answer) } };
       } else if (!write) {
-        reply = { status: 200, body: { ok: true, relay: relayName, ...readAction(parts.service(), action, validation.args) } };
+        reply = { status: 200, body: { ok: true, relay: relayName, ...readAction(parts.service(), action, validation.args, { warnings: parts.warnings?.(), usage: parts.usage?.(), paired: action === 'read_project' ? await pairedRelayKeys(registry) : null }) } };
       } else {
         const args = validation.args;
         if (!text(origin?.conversationId)) throw invalid('a write from a paired relay names its calling session (origin.conversationId)', { field: 'origin' });

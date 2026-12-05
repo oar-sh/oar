@@ -20,6 +20,10 @@
 // check only for a job it holds for the asking home and that slice
 // (checkCommitFor), at most once per job in 10 minutes, and answers only the
 // result and its time.
+//
+// A check that answered `ok` (at the verify, or delivered by a job) leaves a
+// drift watch instead (project-drift-watch.mjs, `watch()`), which delivers
+// through deliver() too.
 
 import { shortId } from './remote-relay-replies.mjs';
 import { PROJECT_ERRORS, ProjectError } from './project-service.mjs';
@@ -79,9 +83,9 @@ function storedCheck(service, view, slice) {
 /**
  * `parts` from createProjectParts; `outbox` the tracker outbox (or null);
  * `remote()` the paired relays' side (deliverRecheck, askCheckCommit), or
- * null; `registry` the pairings.
+ * null; `registry` the pairings; `watch()` the drift watch, or null.
  */
-export function createProjectRecheck({ parts, outbox, remote = () => null, registry = null, randomUUID, logger = console } = {}) {
+export function createProjectRecheck({ parts, outbox, remote = () => null, registry = null, watch = () => null, randomUUID, logger = console } = {}) {
   function warn(line) {
     try { logger?.warn?.(`${LOG_PREFIX} recheck ${line}`); } catch {}
   }
@@ -89,9 +93,17 @@ export function createProjectRecheck({ parts, outbox, remote = () => null, regis
   /**
    * A `verified` the home took with this relay's commit check: a job when
    * the check is `pending` and the home applied it or keeps it for the
-   * owner. `answer` is the home's (or this relay's) answer to the write.
+   * owner; an `ok` one leaves a drift watch and ends the slice's live job.
+   * `answer` is the home's (or this relay's) answer to the write.
    */
   function noteVerified({ home, projectId, sliceId, commitCheck, repo, conversationId, answer } = {}) {
+    if (commitCheck?.result === 'ok' && watch()) {
+      const root = parts.verifier().verifierContext(text(conversationId)).conversationId || text(conversationId);
+      const watched = watch().watchVerified({ home, projectId, sliceId, commitCheck, repo, conversationId, root, writeId: text(randomUUID()), answer });
+      // The new verify supersedes a job an older one of the slice left here.
+      if (watched) outbox?.endRechecks?.(text(home), text(projectId), text(sliceId), { reason: 'replaced', watches: false });
+      return;
+    }
     if (!outbox?.available() || commitCheck?.result !== 'pending') return;
     const step = (Array.isArray(answer?.done) ? answer.done : []).find((item) => item?.step === 'state') || answer;
     if (!(step?.state === 'verified' || step?.status === 'awaiting_owner')) return;
@@ -151,7 +163,9 @@ export function createProjectRecheck({ parts, outbox, remote = () => null, regis
     else result = { stop: 'home' };
     // Only the code: a check time ahead of the home's clock is refused there.
     if (result?.code) warn(`${shortId(row.write_id)} ended: ${result.code}`);
-    return result;
+    // A job's `ok` that the home took: its row goes on as a drift watch.
+    const watched = result?.applied && !result.superseded ? watch()?.watchOf(sent) : null;
+    return watched ? { ...result, watch: watched } : result;
   }
 
   outbox?.setRechecker({ run, deliver });

@@ -32,9 +32,23 @@
 // and A asks again with a growing pause; a move unresolved for stuckMs
 // shows `moveStuck` on reads.
 //
-// History names ids and relay ids only. The import is no agent write: no
-// per-conversation write limit counts it. A keeps an audit line, C a log
-// line with the code only.
+// A newer C keeps the import as an offer instead (project-move-offer.mjs):
+// its person takes it on an Inbox card. A hears `offered`, keeps the
+// project moving and asks C's move-status path as above until C answers
+// imported (Accept) or refused (Refuse, with the person's reason). C's
+// Accept first asks A's move-check path whether the move is still open; A
+// holds it open for leaseMs then. A C without the offers table (an older
+// OAR, or one before migration 0049) imports at once, as before.
+//
+// The person on A may withdraw an open move (move-status with withdraw: C
+// ends an offer it holds), and cancel it here by force when C cannot be
+// asked at all: no current pairing or key, or an OAR without the
+// move-status path. Never while C answers, and never while C's Accept
+// holds the lease.
+//
+// History names ids and relay ids only, and the reason C's person gave for
+// a Refuse. The import is no agent write: no per-conversation write limit
+// counts it. A keeps an audit line, C a log line with the code only.
 
 import { randomBytes } from 'crypto';
 import { REMOTE_RELAY_ERROR_CODES, REMOTE_RELAY_PROJECT_MOVE_PATHS } from '../../shared/remote-relay-contract.mjs';
@@ -53,6 +67,7 @@ import {
   normalizeProjectKey,
 } from './project-service.mjs';
 import { outboxFailure } from './project-outbox.mjs';
+import { PROJECT_MOVE_OFFER_LIMITS, createProjectMoveOffers, moveNote } from './project-move-offer.mjs';
 import { isRemoteRelayError, shortId } from './remote-relay-replies.mjs';
 
 const LOG_PREFIX = '[remote-relays]';
@@ -65,7 +80,19 @@ export const PROJECT_MOVE_ERRORS = Object.freeze({
   refused: 'PROJECT_MOVE_REFUSED',
   // C did not answer what became of the move: the project stays moving.
   unresolved: 'PROJECT_MOVE_UNRESOLVED',
+  // A took the move back (withdrawn, or cancelled here by force).
+  withdrawn: 'PROJECT_MOVE_WITHDRAWN',
+  // The card on C was answered or withdrawn already.
+  decided: 'PROJECT_MOVE_DECIDED',
 });
+
+// What a move to a paired relay whose OAR has no Accept card (its identity's
+// remoteRelays.projects below PROJECTS_WITH_OFFERS) does: 'at_once' moves it
+// as before, without asking there, and the picker says so; 'refuse' refuses
+// it until that relay is updated. The default of createProjectMove's and
+// createMoveTargets' olderTarget.
+export const MOVE_TO_OLDER_TARGET = 'at_once';
+export const PROJECTS_WITH_OFFERS = 2;
 
 // Why a long-open move waits, as reads show it in `moveStuck.why`.
 export const MOVE_WAIT_CASES = Object.freeze({
@@ -75,7 +102,16 @@ export const MOVE_WAIT_CASES = Object.freeze({
   tooOld: 'too_old',
   // Anything else: no answer, or one that settles nothing.
   noAnswer: 'no_answer',
+  // The other relay's person has not answered its Accept card yet.
+  owner: 'owner',
 });
+// Words for the reasons the other relay gives with PROJECT_MOVE_REFUSED
+// that its person on this relay can act on; others show the code alone.
+export const MOVE_TARGET_REFUSAL_TEXT = Object.freeze({
+  too_many_offers: 'it holds too many moves its person has not answered yet; try again later',
+});
+// The cases in which the person may cancel a move here by force.
+const FORCEABLE = new Set([MOVE_WAIT_CASES.unpaired, MOVE_WAIT_CASES.tooOld]);
 
 export const PROJECT_MOVE_LIMITS = Object.freeze({
   // The whole import request, as JSON, below the server's 20 MB body limit.
@@ -87,6 +123,8 @@ export const PROJECT_MOVE_LIMITS = Object.freeze({
   importTimeoutMs: 60_000,
   statusTimeoutMs: 15_000,
   stuckMs: 60 * MINUTE_MS,
+  // How long C's Accept holds the move open here: no forced cancel meanwhile.
+  leaseMs: 5 * MINUTE_MS,
   retryMs: Object.freeze([MINUTE_MS, 2 * MINUTE_MS, 4 * MINUTE_MS, 8 * MINUTE_MS, 15 * MINUTE_MS]),
 });
 
@@ -355,6 +393,8 @@ export function createProjectMove({
   logger = console,
   now = () => Date.now(),
   limits = PROJECT_MOVE_LIMITS,
+  offerLimits = PROJECT_MOVE_OFFER_LIMITS,
+  olderTarget = MOVE_TO_OLDER_TARGET,
 } = {}) {
   let hasTable = false;
   let sql = null;
@@ -391,6 +431,11 @@ export function createProjectMove({
       openOf: db.prepare(`SELECT * FROM ${PROJECT_MOVES_TABLE} WHERE direction = 'out' AND state = 'moving' AND project_id = ? ORDER BY created_at DESC LIMIT 1`),
       settle: db.prepare(`UPDATE ${PROJECT_MOVES_TABLE} SET state = ?, code = ?, updated_at = ?
         WHERE move_id = ? AND direction = 'out' AND state = 'moving'`),
+      ...(offers.available() ? {
+        note: db.prepare(`UPDATE ${PROJECT_MOVES_TABLE} SET note = ? WHERE move_id = ? AND direction = 'out'`),
+        lease: db.prepare(`UPDATE ${PROJECT_MOVES_TABLE} SET lease_until = ?, updated_at = ?
+          WHERE move_id = ? AND direction = 'out' AND state = 'moving'`),
+      } : {}),
       later: db.prepare(`UPDATE ${PROJECT_MOVES_TABLE} SET attempts = attempts + 1, next_try_at = ?, updated_at = ?
         WHERE move_id = ? AND direction = 'out' AND state = 'moving'`),
     };
@@ -451,13 +496,15 @@ export function createProjectMove({
     return done;
   }
 
-  // The move did not happen: the project takes writes here again.
-  function clear(row, code) {
+  // The move did not happen: the project takes writes here again. `extra`:
+  // the reason C's person gave (`note`), or `forced` and the wait `case`.
+  function clear(row, code, extra = {}) {
     const service = noted();
     return service.transact(() => {
       if (stmts().row.get(row.move_id, 'out')?.state !== 'moving') return false;
-      service.moves.end(row.project_id, { moveId: row.move_id, toRelayId: row.peer_relay_id, code });
+      service.moves.end(row.project_id, { moveId: row.move_id, toRelayId: row.peer_relay_id, code, ...extra });
       stmts().settle.run('cancelled', code, iso(), row.move_id);
+      if (typeof extra.note === 'string') stmts().note?.run(extra.note, row.move_id);
       return true;
     }, { immediate: true });
   }
@@ -470,11 +517,12 @@ export function createProjectMove({
     try { outbox?.kick?.(); } catch {}
   }
 
-  // { held } | { refused: code } | { unsure }
+  // { held } | { offered } | { refused: code } | { unsure }
   async function sendImport(entry, payload) {
     try {
       const answer = await client.request(entry, 'POST', PROJECT_MOVE_PATHS.import_project, { body: payload, hops: 1, timeoutMs: limits.importTimeoutMs });
       if (answer?.ok === true && answer.imported === true && text(answer.moveId) === payload.moveId) return { held: true };
+      if (answer?.ok === true && answer.offered === true && text(answer.moveId) === payload.moveId) return { offered: true };
       return { unsure: true };
     } catch (error) {
       if (isRouteMissing(error, PROJECT_MOVE_PATHS.import_project)) return { refused: REMOTE_RELAY_ERROR_CODES.unsupported };
@@ -484,12 +532,13 @@ export function createProjectMove({
     }
   }
 
-  // What C holds of the move: { held } | { refused: code } | { unsure }.
-  // Only C's own answer settles it. An older OAR's page for a missing
-  // move-status path does not: C may have taken the import before it went
-  // back to that release, and may hold it again after an upgrade.
-  // Each unsure answer notes why (see `why` above).
-  async function askStatus(row) {
+  // What C holds of the move: { held } | { offered } | { refused: code,
+  // note? } | { unsure }. Only C's own answer settles it. An older OAR's
+  // page for a missing move-status path does not: C may have taken the
+  // import before it went back to that release, and may hold it again
+  // after an upgrade. Each unsure answer notes why (see `why` above).
+  // `withdraw`: C ends an offer it still holds (a refusal answers that).
+  async function askStatus(row, { withdraw = false } = {}) {
     const unsure = (cause) => {
       why.set(row.move_id, cause);
       return { unsure: true };
@@ -497,11 +546,19 @@ export function createProjectMove({
     const entry = await pairedEntry(row.peer_relay_id);
     if (!entry || !client) return unsure(MOVE_WAIT_CASES.unpaired);
     try {
-      const answer = await client.request(entry, 'POST', PROJECT_MOVE_PATHS.move_status, { body: { moveId: row.move_id }, hops: 1, timeoutMs: limits.statusTimeoutMs });
+      const answer = await client.request(entry, 'POST', PROJECT_MOVE_PATHS.move_status, { body: { moveId: row.move_id, ...(withdraw ? { withdraw: true } : {}) }, hops: 1, timeoutMs: limits.statusTimeoutMs });
       const state = text(answer?.state);
       if (answer?.ok !== true || text(answer.moveId) !== row.move_id) return unsure(MOVE_WAIT_CASES.noAnswer);
       if (state === 'imported') return { held: true, entry };
-      if (state === 'refused') return { refused: text(answer.code) || PROJECT_MOVE_ERRORS.refused, entry };
+      if (state === 'refused') {
+        // C's person's reason: another relay's text, clipped again here.
+        const owner = text(answer.reason) === 'owner_refused';
+        return { refused: text(answer.code) || PROJECT_MOVE_ERRORS.refused, entry, ...(owner ? { note: moveNote(answer.note) } : {}) };
+      }
+      if (state === 'offered') {
+        why.set(row.move_id, MOVE_WAIT_CASES.owner);
+        return { offered: true, entry };
+      }
       return unsure(MOVE_WAIT_CASES.noAnswer);
     } catch (error) {
       if (isRouteMissing(error, PROJECT_MOVE_PATHS.move_status)) return unsure(MOVE_WAIT_CASES.tooOld);
@@ -515,17 +572,28 @@ export function createProjectMove({
   function settleWith(row, entry, outcome) {
     const base = { projectId: row.project_id, moveId: row.move_id, toRelayId: row.peer_relay_id };
     if (outcome.held || outcome.refused) why.delete(row.move_id);
+    if (outcome.offered) {
+      why.set(row.move_id, MOVE_WAIT_CASES.owner);
+      later(stmts().row.get(row.move_id, 'out') || row);
+      audit(entry, row.project_id, 'offered', true);
+      return { ok: true, ...base, state: 'moving', awaiting: 'owner' };
+    }
     if (outcome.held) {
       commit(row);
       audit(entry, row.project_id, 'moved', true);
       return { ok: true, ...base, state: 'moved', homeRelayId: row.peer_relay_id };
     }
     if (outcome.refused) {
-      clear(row, outcome.refused);
+      const owner = typeof outcome.note === 'string';
+      const reason = outcome.refused === PROJECT_MOVE_ERRORS.refused && isPlainObject(outcome.details) ? text(outcome.details.reason) : '';
+      const words = Object.prototype.hasOwnProperty.call(MOVE_TARGET_REFUSAL_TEXT, reason) ? MOVE_TARGET_REFUSAL_TEXT[reason] : '';
+      clear(row, outcome.refused, owner ? { note: outcome.note } : {});
       audit(entry, row.project_id, outcome.refused, false);
-      throw refusedMove('target_refused', `the other relay did not take the project (${outcome.refused}); it stays here and takes writes again`, {
+      throw refusedMove('target_refused', `the other relay did not take the project (${words || outcome.refused}); it stays here and takes writes again`, {
         ...base,
         code: outcome.refused,
+        ...(words ? { targetReason: reason } : {}),
+        ...(owner ? { by: 'owner', note: outcome.note } : {}),
         ...(isPlainObject(outcome.details) && text(outcome.details.field) ? { field: text(outcome.details.field) } : {}),
       });
     }
@@ -534,11 +602,11 @@ export function createProjectMove({
     return { ok: true, ...base, state: 'moving', unresolved: true };
   }
 
-  async function resolveRow(row) {
+  async function resolveRow(row, { withdraw = false } = {}) {
     if (busy.has(row.move_id)) return { ok: true, projectId: row.project_id, moveId: row.move_id, toRelayId: row.peer_relay_id, state: 'moving', unresolved: true };
     busy.add(row.move_id);
     try {
-      const outcome = await askStatus(row);
+      const outcome = await askStatus(row, { withdraw });
       return settleWith(row, outcome.entry || null, outcome);
     } finally {
       busy.delete(row.move_id);
@@ -572,6 +640,9 @@ export function createProjectMove({
     if (!(Number(identity?.remoteRelays?.projects) >= 1)) {
       throw refusedMove('too_old', 'the other relay runs an OAR without the project tracker for paired relays; nothing was changed', { code: REMOTE_RELAY_ERROR_CODES.unsupported });
     }
+    if (olderTarget === 'refuse' && !(Number(identity.remoteRelays.projects) >= PROJECTS_WITH_OFFERS)) {
+      throw refusedMove('too_old', 'the other relay runs an OAR without the Accept card for moves; update it first. Nothing was changed', { code: REMOTE_RELAY_ERROR_CODES.unsupported });
+    }
     const service = noted();
     const moveId = newMoveId();
     let payload = null;
@@ -600,22 +671,48 @@ export function createProjectMove({
     }
   }
 
+  // Until when C's Accept holds the move open, or '' (none, or over).
+  function leaseOf(row) {
+    const until = text(row?.lease_until);
+    return until && until > iso() ? until : '';
+  }
+
   /**
    * The person asks again about a move still open: resolves as moveProject
    * does once the other relay answers; throws PROJECT_MOVE_UNRESOLVED (the
-   * project stays moving) while it does not.
+   * project stays moving) while it does not, with `details.case` (why it
+   * waits) and `details.forceable`. `withdraw`: the other relay ends an
+   * offer it still holds (a refusal: the move is cancelled). `force` (with
+   * withdraw): when the other relay cannot be asked at all, and no Accept
+   * there holds the move, the move is cancelled here.
    */
-  async function cancelMove(actor, project) {
+  async function cancelMove(actor, project, { withdraw = false, force = false } = {}) {
     const service = noted();
     const view = service.readProject(project, { historyLimit: 0 });
     if (actor?.kind !== 'person') throw new ProjectError(PROJECT_ERRORS.ownerOnly, 'only the person on this relay may ask about a move', {});
     const row = available() ? stmts().openOf.get(view.project.id) : null;
     if (!row) throw refusedMove('not_moving', 'the project is not moving', { projectId: view.project.id });
-    const answer = await resolveRow(row);
-    if (answer.state === 'moving') {
-      throw moveError(PROJECT_MOVE_ERRORS.unresolved, 409, 'the other relay has not answered what became of the move; the project stays moving and this relay asks again', { projectId: row.project_id, moveId: row.move_id, toRelayId: row.peer_relay_id });
+    const answer = await resolveRow(row, { withdraw: withdraw || force });
+    if (answer.state !== 'moving') return answer;
+    const base = { projectId: row.project_id, moveId: row.move_id, toRelayId: row.peer_relay_id };
+    const cause = why.get(row.move_id) || null;
+    const current = stmts().row.get(row.move_id, 'out');
+    const lease = leaseOf(current);
+    const forceable = FORCEABLE.has(cause) && !lease;
+    if (force && forceable && clear(row, PROJECT_MOVE_ERRORS.withdrawn, { forced: true, case: cause })) {
+      why.delete(row.move_id);
+      audit(null, row.project_id, 'forced', true);
+      return { ok: true, ...base, state: 'cancelled', forced: true, case: cause };
     }
-    return answer;
+    // leased: the other relay's Accept held the move once, so it may hold the project already.
+    const details = { ...base, case: cause, forceable, ...(lease ? { leaseUntil: lease } : {}), ...(text(current?.lease_until) ? { leased: true } : {}) };
+    if (cause === MOVE_WAIT_CASES.owner) {
+      throw moveError(PROJECT_MOVE_ERRORS.unresolved, 409, 'the other relay\'s person has not answered the move yet; the project stays moving', details);
+    }
+    if (force && lease) {
+      throw moveError(PROJECT_MOVE_ERRORS.unresolved, 409, 'the other relay\'s person is accepting the move; ask again in a few minutes', details);
+    }
+    throw moveError(PROJECT_MOVE_ERRORS.unresolved, 409, 'the other relay has not answered what became of the move; the project stays moving and this relay asks again', details);
   }
 
   /** The open moves whose next try is due, one at a time. */
@@ -632,8 +729,8 @@ export function createProjectMove({
       } catch (error) {
         if (!(error instanceof ProjectError)) warn(`move ${shortId(row.move_id)} not resolved: ${text(error?.code) || text(error?.name) || 'error'}`);
       }
-      // One line, ids only, once a move is open for stuckMs.
-      if (answer?.state === 'moving' && !told.has(row.move_id) && now() - Date.parse(row.created_at) >= limits.stuckMs) {
+      // One line, ids only, once a move is open for stuckMs (not while a person decides).
+      if (answer?.state === 'moving' && answer.awaiting !== 'owner' && !told.has(row.move_id) && now() - Date.parse(row.created_at) >= limits.stuckMs) {
         told.add(row.move_id);
         warn(`move ${shortId(row.move_id)} of project ${shortId(row.project_id)} to relay ${shortId(row.peer_relay_id)} unresolved since ${row.created_at}`);
       }
@@ -663,13 +760,18 @@ export function createProjectMove({
     return row ? noteOf(row) : null;
   }
 
-  /** The open move of a project: null, or { toRelayId, since, stuck }. */
+  /**
+   * The open move of a project: null, or { toRelayId, since, stuck,
+   * awaiting }; `awaiting: 'owner'` while the other relay's person has its
+   * card (not stuck then).
+   */
   function moveState(projectId) {
     if (!available()) return null;
     const row = stmts().openOf.get(text(projectId));
     if (!row) return null;
-    const note = noteOf(row);
-    return { toRelayId: row.peer_relay_id, since: row.created_at, stuck: note ? { since: note.since, case: note.why } : null };
+    const awaiting = why.get(row.move_id) === MOVE_WAIT_CASES.owner;
+    const note = awaiting ? null : noteOf(row);
+    return { toRelayId: row.peer_relay_id, since: row.created_at, stuck: note ? { since: note.since, case: note.why } : null, awaiting: awaiting ? 'owner' : null };
   }
 
   // ─── C: the move in ────────────────────────────────────────────────────────
@@ -693,6 +795,39 @@ export function createProjectMove({
     }
   }
 
+  // Throws for rows this relay holds already: a key, or an id.
+  function clash(service, rows) {
+    const found = service.moves.clash(rows);
+    if (found?.field === 'key') throw new ProjectError(PROJECT_ERRORS.keyTaken, `a project with the key "${found.id}" exists here`, { key: found.id });
+    if (found) throw refusedMove('id_taken', `this relay holds ${found.field} ${found.id} already`, { field: found.field, id: found.id });
+  }
+
+  // The rows land here and point at this relay, inside the caller's
+  // transaction: the import's history seq.
+  function land(service, moveId, relayId, rows) {
+    if (stmts().row.get(moveId, 'in')) throw refusedMove('refused_before', 'this move was settled here already; start a new move');
+    clash(service, rows);
+    const self = selfId();
+    const projectId = rows.project.id;
+    const at = iso();
+    const inserted = service.moves.insert(rows, { moveId, fromRelayId: relayId });
+    stmts().insert.run(moveId, 'in', projectId, relayId, 'imported', at, at, null);
+    projectRefs?.repoint?.({ oldHome: relayId, projectId, newHome: self, answered: true, sliceIds: rows.slices.map((slice) => slice.id) });
+    parts?.filings?.()?.repoint?.({ oldHome: relayId, projectId, newHome: self });
+    return inserted;
+  }
+
+  const offers = createProjectMoveOffers({
+    db,
+    parts,
+    registry,
+    client,
+    logger,
+    now,
+    limits: offerLimits,
+    deps: { errors: PROJECT_MOVE_ERRORS, refused: refusedMove, clash, land, checkExport, isRouteMissing },
+  });
+
   async function importProject({ relayId, body }) {
     let moveId = '';
     let projectId = '';
@@ -705,8 +840,7 @@ export function createProjectMove({
         return { moveId, imported: true, projectId: kept.project_id, duplicate: true };
       }
       if (kept) throw refusedMove('refused_before', 'this move was refused here already; start a new move', { code: kept.code || null });
-      const self = selfId();
-      if (text(body?.toRelayId) !== self) throw refusedMove('wrong_target', 'the move is meant for another relay');
+      if (text(body?.toRelayId) !== selfId()) throw refusedMove('wrong_target', 'the move is meant for another relay');
       if (text(body?.export?.homeRelayId) !== relayId) throw refusedMove('wrong_home', 'the export does not come from the project\'s home');
       const bytes = moveBytes(body);
       if (bytes > limits.maxBytes) {
@@ -715,18 +849,13 @@ export function createProjectMove({
       const rows = checkExport(body.export);
       projectId = rows.project.id;
       const service = noted();
-      const seq = service.transact(() => {
-        if (stmts().row.get(moveId, 'in')) throw refusedMove('refused_before', 'this move was settled here already; start a new move');
-        const clash = service.moves.clash(rows);
-        if (clash?.field === 'key') throw new ProjectError(PROJECT_ERRORS.keyTaken, `a project with the key "${clash.id}" exists here`, { key: clash.id });
-        if (clash) throw refusedMove('id_taken', `this relay holds ${clash.field} ${clash.id} already`, { field: clash.field, id: clash.id });
-        const at = iso();
-        const inserted = service.moves.insert(rows, { moveId, fromRelayId: relayId });
-        stmts().insert.run(moveId, 'in', projectId, relayId, 'imported', at, at, null);
-        projectRefs?.repoint?.({ oldHome: relayId, projectId, newHome: self, answered: true, sliceIds: rows.slices.map((slice) => slice.id) });
-        parts?.filings?.()?.repoint?.({ oldHome: relayId, projectId, newHome: self });
-        return inserted;
-      }, { immediate: true });
+      // This relay's person takes it on a card first (project-move-offer.mjs).
+      if (offers.available()) {
+        const answer = offers.offer({ moveId, relayId, rows, exported: body.export, bytes });
+        logIn('import_project', relayId, answer.duplicate ? 'ok' : 'offered');
+        return answer;
+      }
+      const seq = service.transact(() => land(service, moveId, relayId, rows), { immediate: true });
       logIn('import_project', relayId, 'ok');
       return { moveId, imported: true, projectId, key: rows.project.key, historySeq: seq };
     } catch (error) {
@@ -737,21 +866,72 @@ export function createProjectMove({
     }
   }
 
-  // What this relay holds of a move; holding nothing, it refuses the move id
-  // for good in the same transaction, so the import can never land after.
+  // What this relay holds of a move: an offer its person has not answered
+  // (`withdraw` ends it), or the move's end. Holding nothing, it refuses the
+  // move id for good in the same transaction, so the import can never land
+  // after.
   async function moveStatus({ relayId, body }) {
     const moveId = moveIdOf(body);
     if (!available()) throw moveError(REMOTE_RELAY_ERROR_CODES.unsupported, 409, 'this relay keeps no moves before a database upgrade');
+    let withdrawn = false;
     const row = db.transaction(() => {
       const kept = stmts().row.get(moveId, 'in');
       if (kept) return kept;
-      const at = iso();
-      stmts().fence.run(moveId, '', relayId, at, at, PROJECT_MOVE_ERRORS.unresolved);
+      const held = offers.available() ? offers.status(moveId, relayId, { withdraw: body?.withdraw === true }) : null;
+      if (held?.offered) return { state: 'offered', peer_relay_id: relayId };
+      if (held?.foreign) return { state: 'refused', peer_relay_id: '' };
+      withdrawn = !!held?.withdrawn;
+      if (!withdrawn) {
+        const at = iso();
+        stmts().fence.run(moveId, '', relayId, at, at, PROJECT_MOVE_ERRORS.unresolved);
+      }
       return stmts().row.get(moveId, 'in');
     }).immediate();
+    if (withdrawn) offers.changed();
     if (row.peer_relay_id !== relayId) return { moveId, state: 'refused', code: PROJECT_MOVE_ERRORS.refused };
     logIn('move_status', relayId, row.state);
-    return { moveId, state: row.state, ...(row.code ? { code: row.code } : {}) };
+    // The person's Refuse carries a note ('' when none was given).
+    const owner = row.state === 'refused' && row.code === PROJECT_MOVE_ERRORS.refused && typeof row.note === 'string';
+    return { moveId, state: row.state, ...(row.code ? { code: row.code } : {}), ...(owner ? { reason: 'owner_refused', note: row.note } : {}) };
+  }
+
+  // ─── A: the other relay's Accept asks ─────────────────────────────────────
+
+  // Whether a move of this relay's to the calling relay is still open.
+  // `step: 'accept'`: its person accepts; while it is open, it stays open
+  // for leaseMs (no forced cancel here). `step: 'decided'`: its person
+  // answered; this relay asks its move-status path now (the call's word is
+  // not taken as the answer). Answers moving, committed, cancelled or
+  // unknown.
+  async function moveCheck({ relayId, body }) {
+    const moveId = moveIdOf(body);
+    const step = text(body?.step);
+    if (step !== 'accept' && step !== 'decided') throw new ProjectError(PROJECT_ERRORS.invalid, 'step is accept or decided', { field: 'step' });
+    const row = available() ? stmts().row.get(moveId, 'out') : null;
+    if (!row || row.peer_relay_id !== relayId) {
+      logIn('move_check', relayId, 'unknown');
+      return { moveId, state: 'unknown' };
+    }
+    if (step === 'accept') {
+      const state = db.transaction(() => {
+        const current = stmts().row.get(moveId, 'out');
+        if (current.state !== 'moving') return current.state;
+        stmts().lease?.run(new Date(now() + limits.leaseMs).toISOString(), iso(), moveId);
+        return 'moving';
+      }).immediate();
+      logIn('move_check', relayId, state);
+      return { moveId, state };
+    }
+    if (row.state === 'moving') {
+      try {
+        await resolveRow(row);
+      } catch (error) {
+        if (!(error instanceof ProjectError)) warn(`move ${shortId(moveId)} not resolved: ${text(error?.code) || text(error?.name) || 'error'}`);
+      }
+    }
+    const state = stmts().row.get(moveId, 'out')?.state || 'unknown';
+    logIn('move_check', relayId, state);
+    return { moveId, state };
   }
 
   // The sweep rides on the outbox's pass (no timer here): the outbox runs
@@ -772,7 +952,9 @@ export function createProjectMove({
     sweep,
     stuckNote,
     moveState,
-    handlers: Object.freeze({ import_project: importProject, move_status: moveStatus }),
+    offerItems: () => offers.items(),
+    answerOffer: (input) => offers.answer(input),
+    handlers: Object.freeze({ import_project: importProject, move_status: moveStatus, move_check: moveCheck }),
     start,
   };
 }
