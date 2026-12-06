@@ -5,6 +5,65 @@ All notable changes to OAR are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.9.37] — 2026-12-06
+
+Highlights: a slice can move to another milestone of its project, from its
+page or by an agent, and keeps everything it has. Projects opens again where
+you left it, and images and links in a markdown file load from that file's
+folder.
+
+### Added
+
+- **Move a slice to another milestone.** A slice on a project's page has **Move to milestone…**: pick an open or parked milestone of the same project and where the slice goes in it; the page then opens that milestone and shows the slice there. Agents move slices with `update_project` (`slices.move`), with the right to plan, and from an open milestone into a parked one with the right to close, park and unpark milestones as well. The slice keeps its id, state, history, links, checks, usage and dependencies, and the project's changes show the move. A closed milestone on either side refuses it. A `project_changed` subscription is told of a move to another milestone; a subscriber whose relay runs an older OAR reads it as `warning on slice "<key>" (<id>)`. A relay on an older OAR that keeps the project refuses an agent's move with "the home relay is older: slices.move was not applied", and a write with a move never waits in the queue while that relay does not answer.
+
+### Changed
+
+- **Projects remembers where you were.** **Projects** opens again at the project you had open, also after a reload or a relay restart, and a milestone you closed stays closed and one you opened stays open (this browser remembers it, per project). Leave a project with **← Projects** or Back and Projects opens at the list next time; a link to a project still wins, and a remembered project that is gone, archived or moved opens the list. If the relay does not answer, the list shows this time and the project is tried again next time.
+
+### Fixed
+
+- **Images and links in a markdown file now load relative to that file's folder.**
+- **A session another relay created before lines were recorded can verify slices again:** the relay asks the creating relay for the missing line of creators, and when that relay cannot answer the refusal says why.
+
+### Upgrade notes
+
+- **No database update and no new packages.** 0.9.37 starts on 0.9.36's
+  database as it is, and its runtime dependencies are the same versions as
+  0.9.36's.
+- **The update into 0.9.37 is run by 0.9.36's updater**, the **Update**
+  button and `oar update` alike: `npm install -g --ignore-scripts
+  @oar-sh/oar@0.9.37` with the npm the relay finds, then a relay restart, as
+  before.
+- **A paired relay that still runs 0.9.36** and keeps a project leaves a
+  move out: an agent's `slices.move` there is answered with "the home relay
+  is older: slices.move was not applied", and the other changes of the same
+  call are made there (the answer lists them). A call that only moves
+  changes nothing there. Moves on this relay's own projects are not
+  affected.
+- **A relay on 0.9.36 that watches a project here** with `project_changed`
+  reads a move to another milestone as `warning on slice "<key>" (<id>)`.
+
+### Downgrade notes
+
+Going back to 0.9.36 is safe: `oar update --to 0.9.36` or `npm install -g
+@oar-sh/oar@0.9.36` (in a git checkout: `git checkout v0.9.36`, `npm ci`,
+then a relay restart). There is no database change to undo. What changes
+back:
+
+- **A moved slice stays where it was moved.** 0.9.36 shows it in the
+  milestone it went to, at its place there, with its id, state, history,
+  links, checks and dependencies; both milestones keep their order.
+- **The project's changes name only where a slice went:** a move shows as
+  "Slice <key> moved to <milestone>", without the milestone it came from.
+- **Slices cannot be moved under 0.9.36.** Its page has no **Move to
+  milestone…**, and an agent's `update_project` leaves `slices.move` out:
+  a call that only moves is refused with "update_project needs something to
+  do: create, name, goal, milestones, slices, close_milestone or propose",
+  and a call that does more makes its other changes and lists
+  `slices.move` as ignored.
+- **A move on a paired relay's project** that runs 0.9.37 reaches a
+  `project_changed` subscription here as `warning on slice "<key>" (<id>)`.
+
 ## [0.9.36] — 2026-12-05
 
 Highlights: projects get easier to start and to steer. **Import a project**

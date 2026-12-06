@@ -4,13 +4,18 @@ import { JSDOM } from 'jsdom';
 import { PROJECTS_CHANGED_EVENT as SHARED_PROJECTS_CHANGED_EVENT } from '../../../shared/relay-asks.mjs';
 import {
   attachChoices,
+  forgetLastProject,
   groupProjectLines,
+  isProjectGone,
+  LAST_PROJECT_KEY,
   openThereUrl,
   PROJECTS_CHANGED_EVENT,
   projectsModel,
   projectStateText,
+  readLastProject,
   renderGroupProjectLine,
   renderProjects,
+  writeLastProject,
 } from './projects-view.mjs';
 
 const { document: doc } = new JSDOM('<!doctype html><body></body>').window;
@@ -179,4 +184,44 @@ test('a group can be attached to this relay\'s projects that are not drafts, not
   assert.deepEqual(attachChoices(selfRelay, 'g-beds').map((choice) => choice.id), ['p-sketch'], 'no draft, no archived');
   assert.deepEqual(attachChoices(selfRelay, 'g-shed').map((choice) => choice.id), ['p-walnut', 'p-sketch']);
   assert.deepEqual(attachChoices(null, 'g-beds'), []);
+});
+
+test('the project open last: one entry with its relay; broken data, an empty id or storage that throws read as none', () => {
+  const map = new Map();
+  const store = { getItem: (key) => (map.has(key) ? map.get(key) : null), setItem: (key, value) => { map.set(key, String(value)); }, removeItem: (key) => { map.delete(key); } };
+  assert.equal(readLastProject(store), null);
+  writeLastProject(store, SELF, ' p-walnut ', 1000);
+  assert.deepEqual(JSON.parse(map.get(LAST_PROJECT_KEY)), { relayId: SELF, projectId: 'p-walnut', at: 1000 });
+  assert.deepEqual(readLastProject(store), { relayId: SELF, projectId: 'p-walnut' });
+  writeLastProject(store, SELF, 'p-hedge', 2000);
+  assert.deepEqual(readLastProject(store), { relayId: SELF, projectId: 'p-hedge' }, 'one entry: the newest');
+  assert.deepEqual([...map.keys()], [LAST_PROJECT_KEY]);
+  writeLastProject(store, SELF, '  ', 3000);
+  assert.equal(readLastProject(store).projectId, 'p-hedge', 'no id: nothing written');
+  forgetLastProject(store);
+  assert.equal(map.has(LAST_PROJECT_KEY), false);
+  assert.equal(readLastProject(store), null);
+  for (const bad of ['{not json', '"p-walnut"', '[]', 'null', JSON.stringify({ projectId: 7 }), JSON.stringify({ projectId: ' ' })]) {
+    map.set(LAST_PROJECT_KEY, bad);
+    assert.equal(readLastProject(store), null, bad);
+  }
+  map.set(LAST_PROJECT_KEY, JSON.stringify({ projectId: 'p-walnut', relayId: 9 }));
+  assert.deepEqual(readLastProject(store), { relayId: '', projectId: 'p-walnut' }, 'an odd relay id reads as none');
+  const refuse = () => { throw new Error('quota'); };
+  const broken = { getItem: refuse, setItem: refuse, removeItem: refuse };
+  assert.equal(readLastProject(broken), null);
+  assert.doesNotThrow(() => writeLastProject(broken, SELF, 'p-walnut'));
+  assert.doesNotThrow(() => forgetLastProject(broken));
+  assert.equal(readLastProject(null), null);
+  assert.doesNotThrow(() => writeLastProject(null, SELF, 'p-walnut'));
+  assert.doesNotThrow(() => forgetLastProject(null));
+});
+
+test('a failed project load is gone for good only on a definite answer', () => {
+  for (const gone of [{ status: 404 }, { status: 404, code: 'PROJECT_DELETED' }, { status: 409, code: 'PROJECT_MOVED' }, { status: 0, code: 'PROJECT_NOT_FOUND' }, { status: 409, code: 'REMOTE_RELAY_UNKNOWN' }]) {
+    assert.equal(isProjectGone(gone), true, JSON.stringify(gone));
+  }
+  for (const unanswered of [null, {}, { status: 0, code: '' }, { status: 500 }, { status: 502 }, { status: 503, code: 'REMOTE_RELAY_OFFLINE' }, { status: 504 }, { status: 401 }, { status: 429, code: 'REMOTE_RELAY_RATE_LIMITED' }]) {
+    assert.equal(isProjectGone(unanswered), false, JSON.stringify(unanswered));
+  }
 });

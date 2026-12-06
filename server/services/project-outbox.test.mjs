@@ -516,6 +516,24 @@ for (const [action, args, path] of [
   });
 }
 
+test('update_project with slices.move whose answer is lost never waits in the queue: the outcome is unknown, read and retry', async () => {
+  const w = world({ levels: { oak: { slices: 'always' } } });
+  w.ownQuince();
+  w.tin.parts.service().addMilestone(owner, 'quince', { key: 'm2', title: 'Pruning' });
+  w.lose(PEER_PATHS.update_project);
+  const answer = await w.oak.run('update_project', { project: w.quince.id, goal: 'More fruit', slices: { move: [{ slice: 's2', milestone: 'm2' }] } });
+  assert.equal(answer.status, 503, JSON.stringify(answer.body));
+  assert.equal(answer.body.code, CODES.offline);
+  assert.match(answer.body.error, /outcome is unknown: read the project and retry \(a write with slices\.move does not wait in the queue\)/);
+  assert.deepEqual(w.oak.rows(), []);
+  // The home did apply it; only its answer was lost.
+  const m2 = w.tin.db.prepare('SELECT id FROM project_milestones WHERE project_id = ? AND key = ?').get(w.quince.id, 'm2');
+  assert.equal(w.tin.slice(w.quince.id, 's2').milestone_id, m2.id);
+  // Without a move the same loss still queues.
+  const plain = await w.oak.run('update_project', { project: w.quince.id, goal: 'Even more fruit' });
+  assert.equal(plain.body.status, 'queued', JSON.stringify(plain.body));
+});
+
 test('only the write request itself may have reached the home: a move whose new home\'s identity times out follows the never-left rules', async () => {
   for (const [action, args, queued] of [
     ['update_slice', (w) => slice(w, w.s1.id, 'in_progress'), true],

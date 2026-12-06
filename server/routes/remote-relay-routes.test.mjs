@@ -157,6 +157,7 @@ test('every route is behind auth and static paths come before /:id', () => {
     'POST /api/remote-projects/next-slice',
     'POST /api/remote-projects/propose-rule',
     'POST /api/remote-projects/read',
+    'POST /api/remote-projects/session-lineage',
     'POST /api/remote-projects/update-project',
     'POST /api/remote-projects/update-slice',
     'POST /api/remote-relays',

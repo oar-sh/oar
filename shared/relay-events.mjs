@@ -52,7 +52,8 @@ const LINK_EVENT_TYPES = Object.freeze([RELAY_EVENT_LINK_LOST_TYPE, RELAY_EVENT_
 export const RELAY_EVENT_RELAY_RESTARTED_TYPE = 'relay_restarted';
 export const RELAY_EVENT_RELAY_LEVEL_TYPES = Object.freeze([RELAY_EVENT_RELAY_RESTARTED_TYPE]);
 // An event of a project on this relay (services/project-changed-events.mjs):
-// a slice changed state, a milestone closed, the project paused or resumed.
+// a slice changed state or moved to another milestone, a milestone closed,
+// the project paused or resumed.
 // Only a subscription that names it with its `project` gets it (never the
 // default); it names nothing else and watches no sessions.
 export const RELAY_EVENT_PROJECT_CHANGED_TYPE = 'project_changed';
@@ -61,8 +62,11 @@ export const RELAY_EVENT_PROJECT_LEVEL_TYPES = Object.freeze([RELAY_EVENT_PROJEC
 // another relay, named by its id in `toRelayId`) are a subscription's last
 // event (it ends with it). `warning` is a project warning newly raised (its
 // kind in `warning`, the slice when it has one), or with `count` how many more
-// were raised than one evaluation tells one by one.
-export const PROJECT_CHANGED_KINDS = Object.freeze(['slice_state', 'milestone_closed', 'paused', 'resumed', 'deleted', 'moved', 'warning']);
+// were raised than one evaluation tells one by one. `slice_moved` is a slice
+// moved to another milestone: `from` and `to` are the milestones' keys, the
+// milestone fields name the one it went to. A relay older than slice_moved
+// reads it as a warning on that slice (its line's last case).
+export const PROJECT_CHANGED_KINDS = Object.freeze(['slice_state', 'slice_moved', 'milestone_closed', 'paused', 'resumed', 'deleted', 'moved', 'warning']);
 // The kinds after which the subscription has ended.
 export const PROJECT_CHANGED_LAST_KINDS = Object.freeze(['deleted', 'moved']);
 // Who made the change, as a class: the owner, an agent of the project's home
@@ -718,7 +722,8 @@ const PROJECT_CHANGED_BY = Object.freeze({
 
 /**
  * A change of a project (services/project-changed-events.mjs): keys, ids,
- * the old and the new state and the actor class only; no title, note or name.
+ * the old and the new state (or milestone key) and the actor class only; no
+ * title, note or name.
  */
 // Bidi controls and zero-width characters too: a paired relay's detail must
 // not reorder or hide what the line says.
@@ -735,7 +740,10 @@ function projectChangedLine(prefix, detail) {
   const change = oneLine(detail.change, 20);
   let what;
   if (change === 'slice_state') what = `${named('slice', detail.sliceKey, detail.sliceId)} ${state(detail.from)} → ${state(detail.to)}`;
-  else if (change === 'milestone_closed') what = `${named('milestone', detail.milestoneKey, detail.milestoneId)} closed`;
+  // Milestone keys, not states: named(), never state().
+  else if (change === 'slice_moved') {
+    what = `${named('slice', detail.sliceKey, detail.sliceId)} moved from ${named('milestone', detail.from, '')} to ${named('milestone', detail.milestoneKey || detail.to, detail.milestoneId)}`;
+  } else if (change === 'milestone_closed') what = `${named('milestone', detail.milestoneKey, detail.milestoneId)} closed`;
   else if (change === 'paused' || change === 'resumed') what = `${change} (${state(detail.from)} → ${state(detail.to)})`;
   else if (change === 'deleted') what = 'deleted';
   else if (change === 'moved') what = `moved to relay ${id(detail.toRelayId) || 'unknown'}`;

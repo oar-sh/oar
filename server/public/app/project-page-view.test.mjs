@@ -4,14 +4,21 @@ import { JSDOM } from 'jsdom';
 import {
   LAST_SEEN_MAX,
   LAST_SEEN_PREFIX,
+  MILESTONE_FOLDS_MAX,
+  MILESTONE_FOLDS_PREFIX,
   PROJECT_PAGE_BLOCKS,
   PROJECT_PAGE_CSS,
   SLICE_FOLDS_MAX,
   SLICE_FOLDS_PREFIX,
   USAGE_GROK_NOTE,
+  fillMovePositions,
+  moveDialogNode,
+  moveTargets,
   pageModel,
+  pruneMilestoneFolds,
   pruneUnfoldedSlices,
   readLastSeen,
+  readMilestoneFolds,
   readUnfoldedSlices,
   renderProjectPage,
   reopenDialogNode,
@@ -20,6 +27,7 @@ import {
   usageTimeText,
   usageTokenText,
   writeLastSeen,
+  writeMilestoneFold,
   writeSliceUnfolded,
 } from './project-page-view.mjs';
 
@@ -339,6 +347,95 @@ test('the Reopen dialog fits a phone: centred, never wider than the screen, its 
   // From 680 px down, with the toolbar's phone offsets (not only from 640).
   const phone = PROJECT_PAGE_CSS.slice(PROJECT_PAGE_CSS.indexOf('@media (max-width: 680px)'), PROJECT_PAGE_CSS.indexOf('@media (max-width: 640px)'));
   assert.match(phone, /\.project-page-toolbar button, \.project-page-reopen, \.project-reopen-actions button \{ min-height: 44px;/);
+});
+
+// ─── Move to milestone… ─────────────────────────────────────────────────────
+
+const LATER = { id: 'mil_3', key: 'later', title: 'Later', state: 'parked', version: 4, progress: { verified: 0, total: 1, dropped: 0, label: '0 of 1 verified' }, slices: [slice('p1')] };
+const moveButtons = (root) => [...root.querySelectorAll('[data-page-action="move"]')];
+
+test('Move to milestone… sits in the body of each slice of an open or parked milestone once another such milestone exists; never in a closed one', () => {
+  const data = page();
+  data.milestones.push(structuredClone(LATER));
+  const root = render(data);
+  const buttons = moveButtons(root);
+  assert.deepEqual(buttons.map((button) => button.closest('.project-slice').dataset.sliceId), ['slc_s2', 'slc_s3', 'slc_p1']);
+  assert.deepEqual({ ...buttons[0].dataset }, { pageAction: 'move', projectId: 'prj_walnut', sliceId: 'slc_s2', sliceKey: 's2', version: '1' });
+  assert.equal(buttons[0].textContent, 'Move to milestone…');
+  assert.equal(buttons[0].type, 'button');
+  assert.ok(buttons[0].closest('.project-slice-body'), 'in the folded part, like Reopen');
+  // p1 has nothing else to fold: the button alone gives it a fold.
+  assert.ok(root.querySelector('[data-slice-id="slc_p1"]').classList.contains('has-fold'));
+  assert.equal(root.querySelector('[data-slice-id="slc_s1"] [data-page-action="move"]'), null, 'a closed milestone keeps its slices');
+});
+
+test('no Move without another open or parked milestone, and none on a read-only page', () => {
+  assert.deepEqual(moveButtons(render()), [], 'the only other milestone is closed');
+  const data = page();
+  data.milestones.push(structuredClone(LATER));
+  for (const reason of ['archived', 'moving', 'draft']) {
+    const root = render({ ...data, readOnly: true, readOnlyReason: reason });
+    assert.deepEqual(moveButtons(root), [], reason);
+  }
+});
+
+test('moveTargets: the other open and parked milestones in order, with the version shown and their slice keys; none from a closed milestone', () => {
+  const data = page();
+  data.milestones[1].version = 7;
+  data.milestones.push(structuredClone(LATER));
+  assert.deepEqual(moveTargets(data, 'slc_s2'), [
+    { id: 'mil_3', key: 'later', title: 'Later', parked: true, version: 4, slices: ['p1'] },
+  ]);
+  assert.deepEqual(moveTargets(data, 'slc_p1'), [
+    { id: 'mil_2', key: 'm2', title: 'Beds', parked: false, version: 7, slices: ['s2', 's3'] },
+  ]);
+  assert.deepEqual(moveTargets(data, 'slc_s1'), [], 'a closed milestone');
+  assert.deepEqual(moveTargets(data, 'slc_gone'), []);
+  assert.deepEqual(moveTargets(null, 'slc_s2'), []);
+});
+
+test('the Move dialog: a native dialog with the milestones (a parked one counts nowhere) and the place in it, Cancel and Move', () => {
+  const targets = [
+    { id: 'mil_2', key: 'm2', title: '<b>Beds</b>', parked: false, version: 7, slices: ['s2', 's3'] },
+    { id: 'mil_3', key: 'later', title: 'Later', parked: true, version: 4, slices: [] },
+  ];
+  const dialog = moveDialogNode(doc, { sliceKey: '<i>p1</i>', targets });
+  assert.equal(dialog.tagName, 'DIALOG');
+  assert.equal(dialog.querySelector('b, i'), null, 'keys and titles are text');
+  assert.equal(dialog.querySelector('#project-move-title').textContent, 'Move <i>p1</i> to milestone');
+  assert.equal(dialog.getAttribute('aria-labelledby'), 'project-move-title');
+  const milestone = dialog.querySelector('select[name="milestone"]');
+  assert.deepEqual([...milestone.options].map((option) => [option.value, option.textContent]), [['mil_2', '<b>Beds</b>'], ['mil_3', 'Later (parked: counts nowhere)']]);
+  assert.equal(dialog.querySelector(`label[for="${milestone.id}"]`).textContent, 'Milestone');
+  const after = dialog.querySelector('select[name="after"]');
+  assert.deepEqual([...after.options].map((option) => [option.value, option.textContent]), [['', 'At the end'], ['s2', 'After s2'], ['s3', 'After s3']]);
+  assert.equal(after.value, '');
+  assert.equal(dialog.querySelector(`label[for="${after.id}"]`).textContent, 'Position');
+  fillMovePositions(doc, after, targets[1]);
+  assert.deepEqual([...after.options].map((option) => option.textContent), ['At the end']);
+  assert.equal(dialog.querySelector('[role="alert"]').hidden, true);
+  assert.deepEqual([...dialog.querySelectorAll('button')].map((button) => [button.textContent, button.type]), [['Cancel', 'button'], ['Move', 'submit']]);
+  // The Reopen dialog's frame: centred, within a phone's width.
+  assert.ok(dialog.classList.contains('project-reopen-dialog'));
+  const phone = PROJECT_PAGE_CSS.slice(PROJECT_PAGE_CSS.indexOf('@media (max-width: 680px)'), PROJECT_PAGE_CSS.indexOf('@media (max-width: 640px)'));
+  assert.match(phone, /\.project-page-move, \.project-move-select \{ min-height: 44px; \}/);
+});
+
+test('a move reads in the changes: from one milestone to another, within one, and an older row with no source', () => {
+  const data = page();
+  data.milestones.push(structuredClone(LATER));
+  const rows = [
+    { seq: 50, at: NOW, action: 'slice.move', who: 'owner', sliceId: 'slc_s2', before: { milestoneId: 'mil_2', position: 0 }, after: { milestoneId: 'mil_3', position: 1 } },
+    { seq: 51, at: NOW, action: 'slice.move', who: 'home_agent', sliceId: 'slc_s3', before: { milestoneId: 'mil_2', position: 1 }, after: { milestoneId: 'mil_2', position: 0 } },
+    { seq: 52, at: NOW, action: 'slice.move', who: 'home_agent', sliceId: 'slc_s3', before: null, after: { milestoneId: 'mil_3' } },
+    { seq: 53, at: NOW, action: 'slice.move', who: 'owner', sliceId: 'slc_s3', before: { milestoneId: 'mil_gone' }, after: { milestoneId: 'mil_2' } },
+  ];
+  assert.deepEqual(pageModel({ ...data, history: { entries: rows, before: 50, more: false } }, { now: NOW }).blocks.changes.rows.map((row) => row.text), [
+    'Slice s3 moved from another milestone to m2',
+    'Slice s3 moved to later',
+    'Slice s3 moved within m2',
+    'Slice s2 moved from m2 to later',
+  ]);
 });
 
 const marks = (node) => [...node.querySelectorAll(':scope > .project-activity-slot > *')].map((mark) => [mark.className, mark.getAttribute('role'), mark.getAttribute('aria-label'), mark.textContent]);
@@ -810,4 +907,56 @@ test('the slices unfolded by hand: storage that throws keeps nothing and throws 
   assert.doesNotThrow(() => writeSliceUnfolded(broken, SELF, 'prj_walnut', 'slc_a', true));
   assert.doesNotThrow(() => pruneUnfoldedSlices(broken, SELF, 'prj_walnut', ['slc_a']));
   assert.deepEqual([...readUnfoldedSlices(null, SELF, 'prj_walnut')], []);
+});
+
+test('the milestones opened or closed by hand: kept per relay and project, the last choice wins, gone milestones pruned, the least recent projects dropped past the limit', () => {
+  const store = memoryStorage();
+  const key = (projectId, relayId = SELF) => `${MILESTONE_FOLDS_PREFIX}${relayId}.${projectId}`;
+  const kept = (projectId, relayId = SELF) => Object.fromEntries(readMilestoneFolds(store, relayId, projectId));
+  assert.deepEqual(kept('prj_walnut'), {});
+  writeMilestoneFold(store, SELF, 'prj_walnut', 'mil_1', false, 1000);
+  writeMilestoneFold(store, SELF, 'prj_walnut', 'mil_2', true, 1001);
+  assert.deepEqual(kept('prj_walnut'), { mil_1: false, mil_2: true });
+  assert.deepEqual(JSON.parse(store.getItem(key('prj_walnut'))), { open: ['mil_2'], closed: ['mil_1'], at: 1001 });
+  writeMilestoneFold(store, SELF, 'prj_walnut', 'mil_1', true, 1002);
+  writeMilestoneFold(store, SELF, 'prj_walnut', 'mil_2', false, 1003);
+  assert.deepEqual(kept('prj_walnut'), { mil_1: true, mil_2: false }, 'the last choice wins');
+  assert.deepEqual(kept('prj_other'), {}, 'another project');
+  assert.deepEqual(kept('prj_walnut', 'instance-lab'), {}, 'another relay');
+  assert.deepEqual(Object.fromEntries(readMilestoneFolds(store, '', 'prj_walnut')), {}, 'no relay id is not this one');
+  assert.deepEqual([...readUnfoldedSlices(store, SELF, 'prj_walnut')], [], 'apart from the slices');
+
+  writeMilestoneFold(store, SELF, 'prj_walnut', 'mil_gone', true, 2000);
+  pruneMilestoneFolds(store, SELF, 'prj_walnut', ['mil_1', 'mil_2', 'mil_3']);
+  assert.deepEqual(JSON.parse(store.getItem(key('prj_walnut'))), { open: ['mil_1'], closed: ['mil_2'], at: 2000 }, 'pruned, its time kept');
+  pruneMilestoneFolds(store, SELF, 'prj_walnut', []);
+  assert.equal(store.getItem(key('prj_walnut')), null, 'all gone: no entry');
+
+  writeMilestoneFold(store, SELF, 'prj_walnut', 'mil_1', false, 3000);
+  writeSliceUnfolded(store, SELF, 'prj_walnut', 'slc_a', true, 1);
+  store.setItem('unrelated', 'x');
+  for (let i = 0; i < MILESTONE_FOLDS_MAX + 10; i += 1) writeMilestoneFold(store, SELF, `prj_${i}`, 'mil_1', true, 4000 + i);
+  assert.equal([...store.map.keys()].filter((name) => name.startsWith(MILESTONE_FOLDS_PREFIX)).length, MILESTONE_FOLDS_MAX);
+  assert.deepEqual(kept('prj_walnut'), {}, 'the least recent went first');
+  assert.equal(store.getItem('unrelated'), 'x');
+  assert.deepEqual([...readUnfoldedSlices(store, SELF, 'prj_walnut')], ['slc_a'], 'the slices are not counted');
+
+  store.setItem(key('prj_bad'), '{not json');
+  assert.deepEqual(kept('prj_bad'), {});
+  store.setItem(key('prj_list'), '["mil_1"]');
+  assert.deepEqual(kept('prj_list'), {});
+  store.setItem(key('prj_odd'), JSON.stringify({ open: ['mil_1', 7, '', null, 'mil_1'], closed: ['mil_1', 'mil_2', {}], at: 'x' }));
+  assert.deepEqual(kept('prj_odd'), { mil_1: true, mil_2: false }, 'odd ids dropped; in both lists counts as open');
+  writeMilestoneFold(store, SELF, 'prj_bad', 'mil_1', false, 5000);
+  assert.deepEqual(kept('prj_bad'), { mil_1: false }, 'broken data is written over');
+});
+
+test('the milestones opened or closed by hand: storage that throws keeps nothing and throws nothing', () => {
+  const refuse = () => { throw new Error('quota'); };
+  const broken = { get length() { return refuse(); }, key: refuse, getItem: refuse, setItem: refuse, removeItem: refuse };
+  assert.deepEqual([...readMilestoneFolds(broken, SELF, 'prj_walnut')], []);
+  assert.doesNotThrow(() => writeMilestoneFold(broken, SELF, 'prj_walnut', 'mil_1', true));
+  assert.doesNotThrow(() => pruneMilestoneFolds(broken, SELF, 'prj_walnut', ['mil_1']));
+  assert.deepEqual([...readMilestoneFolds(null, SELF, 'prj_walnut')], []);
+  assert.doesNotThrow(() => writeMilestoneFold(null, SELF, 'prj_walnut', 'mil_1', true));
 });

@@ -6,12 +6,21 @@ import { fileURLToPath } from 'node:url';
 // The runtime's side of the Copilot switch (it boots a live server on import,
 // so this reads its source, as the other server-runtime-*.test.mjs do).
 const source = fs.readFileSync(fileURLToPath(new URL('./server-runtime.mjs', import.meta.url)), 'utf8');
+// The context command's text, moved out of the runtime.
+const contextTextSource = fs.readFileSync(fileURLToPath(new URL('./services/context-usage-text.mjs', import.meta.url)), 'utf8');
 
 function sliceFunction(name) {
   const start = source.indexOf(`function ${name}(`);
   assert.ok(start >= 0, `${name} is defined`);
   const end = source.indexOf('\n}\n', start);
   return source.slice(start, end + 2);
+}
+
+function sliceContextTextFunction(name) {
+  const start = contextTextSource.indexOf(`export function ${name}(`);
+  assert.ok(start >= 0, `${name} is defined in context-usage-text.mjs`);
+  const end = contextTextSource.indexOf('\n}\n', start);
+  return contextTextSource.slice(start, end + 2);
 }
 
 test('one CLI detector, from the installed-paths resolver, for every reader of the switch', () => {
@@ -64,9 +73,11 @@ test('Copilot off: no SDK session import or model discovery at boot, no ledger l
 });
 
 test('context details name the chat\'s own provider\'s session, never Copilot\'s for every chat', async () => {
-  const details = sliceFunction('buildContextResponseText');
+  const details = sliceContextTextFunction('buildContextResponseText');
   assert.match(details, /const sessionIdLabel = `\$\{providerSessionLabel\(runtimeSession\?\.provider_type\)\} ID`;/);
   assert.equal(details.split('pushDetail(sessionIdLabel, canonicalCopilotSessionId);').length, 3, 'both rows');
+  // Anchored by the label match above: the module that builds the label never names Copilot's.
+  assert.doesNotMatch(contextTextSource, /'Copilot session ID'/);
   assert.doesNotMatch(source, /'Copilot session ID'/);
   const { providerSessionLabel } = await import('./public/app/conversation-provider-indicator.mjs');
   assert.equal(`${providerSessionLabel('claude')} ID`, 'Claude session ID');

@@ -1481,10 +1481,10 @@ export function renderFilePreview() {
     const html = renderMarkdownPreview(rawText, filePreviewState.allowHtml);
     bodyEl.innerHTML = `<article class="file-preview-markdown">${html}</article>`;
     const article = bodyEl.querySelector('.file-preview-markdown');
-    rewriteLocalAssetUrlsInNode(article, {
-      preferDrive: filePreviewState.source === 'drives' || filePreviewState.source === 'session',
-      rewriteAnchors: false,
-    });
+    // Relative images load from the file's own folder, scoped like the file.
+    const { source, path: basePath } = filePreviewState;
+    rewriteLocalAssetUrlsInNode(article, { preferDrive: source === 'drives' || source === 'session', rewriteAnchors: false,
+      ...(source === 'upload' ? {} : { basePath, fileHref: (path) => previewRawHref(source, path, null) }) });
     assignMarkdownHeadingIds(article);
     bodyEl.querySelectorAll('pre code').forEach((block) => hljs.highlightElement(block));
     attachCodeCopyButtons(bodyEl);

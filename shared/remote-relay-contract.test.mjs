@@ -604,7 +604,7 @@ test('what the input check hands on passes it again unchanged, for every action'
     { action: 'read_project', relay: 'this', project: 'garden', milestone: 'm1' },
     { action: 'next_slice', project: 'garden' },
     { action: 'update_project', project: 'garden', create: true, name: 'Garden', goal: 'A quiet garden' },
-    { action: 'update_project', project: 'garden', milestones: { add: [{ key: 'm1', title: 'Beds', goal: 'Dig', after: 'm0' }], order: ['m1', 'm0'], park: ['m0'], unpark: ['m2'] }, slices: { add: [{ milestone: 'm1', key: 's1', title: 'Soil', notes: 'Loam', spec_ref: 'docs/soil.md', depends_on: ['s0'], after: 's0', state: 'ready' }], milestone: 'm1', order: ['s1', 's0'] }, close_milestone: 'm0' },
+    { action: 'update_project', project: 'garden', milestones: { add: [{ key: 'm1', title: 'Beds', goal: 'Dig', after: 'm0' }], order: ['m1', 'm0'], park: ['m0'], unpark: ['m2'] }, slices: { add: [{ milestone: 'm1', key: 's1', title: 'Soil', notes: 'Loam', spec_ref: 'docs/soil.md', depends_on: ['s0'], after: 's0', state: 'ready' }], move: [{ slice: 's2', milestone: 'm1', after: 's1' }, { slice: 's3', milestone: 'm0' }], milestone: 'm1', order: ['s1', 's0'] }, close_milestone: 'm0' },
     { action: 'update_slice', project: 'garden', slice: 's1', state: 'implemented', note: 'Dug', commit: 'abc1234', branch: 'feat/soil', check_note: 'Tests pass' },
     { action: 'update_slice', project: 'garden', slice: 's1', notes: 'More loam', link: { kind: 'file', ref: 'docs/soil.md', title: 'Soil' } },
     { action: 'propose_rule', project: 'garden', text: 'Run the tests before a commit.' },
@@ -1238,6 +1238,37 @@ test('update_project takes milestones.park and unpark as lists of text, each at 
   }
   assert.ok(contract.REMOTE_RELAY_PROJECT_ERROR_CODES.includes('PROJECT_MILESTONE_PARKED'));
   assert.match(contract.AGENT_RIGHT_DESCRIPTIONS.milestones, /park/);
+});
+
+test('update_project takes slices.move: slice and milestone required, after optional, at most addMax, unknown fields named and dropped', async () => {
+  const contract = await import('./remote-relay-contract.mjs');
+  const max = contract.REMOTE_RELAY_PROJECT_LIMITS.addMax;
+  const moved = validateRemoteRelayToolInput({ action: 'update_project', project: 'garden', slices: { move: [{ slice: ' s2 ', milestone: 'm2', after: 's1', state: 'ready' }, { slice: 's3', milestone: 'later' }] } });
+  assert.equal(moved.ok, true, moved.error);
+  assert.deepEqual(moved.args, { project: 'garden', slices: { move: [{ slice: 's2', milestone: 'm2', after: 's1' }, { slice: 's3', milestone: 'later' }] } });
+  assert.deepEqual(moved.ignored, ['slices.move[0].state']);
+  // An empty list is nothing to do, as an empty slices.add is.
+  assert.match(validateRemoteRelayToolInput({ action: 'update_project', project: 'garden', slices: { move: [] } }).error, /needs something to do/);
+  const beside = validateRemoteRelayToolInput({ action: 'update_project', project: 'garden', slices: { move: [], add: [{ milestone: 'm1', key: 's9', title: 'Nine' }] } });
+  assert.deepEqual([beside.ok, beside.args.slices.move], [true, undefined]);
+  const refused = [
+    [{ slices: { move: { slice: 's1', milestone: 'm2' } } }, /slices\.move must be a list of objects/],
+    [{ slices: { move: ['s1'] } }, /slices\.move must be a list of objects/],
+    [{ slices: { move: [{ milestone: 'm2' }] } }, /slices\.move\[0\]\.slice is required/],
+    [{ slices: { move: [{ slice: 's1' }] } }, /slices\.move\[0\]\.milestone is required/],
+    [{ slices: { move: [{ slice: 's1', milestone: 7 }] } }, /slices\.move\[0\]\.milestone/],
+    [{ slices: { move: Array.from({ length: max + 1 }, (_, index) => ({ slice: `s${index}`, milestone: 'm2' })) } }, new RegExp(`slices\\.move takes at most ${max}`)],
+  ];
+  for (const [input, error] of refused) {
+    const result = validateRemoteRelayToolInput({ action: 'update_project', project: 'garden', ...input });
+    assert.equal(result.ok, false, JSON.stringify(input).slice(0, 80));
+    assert.match(result.error, error);
+  }
+  const schema = REMOTE_RELAY_TOOL_INPUT_SCHEMA.properties.slices.properties.move;
+  assert.deepEqual([schema.type, schema.maxItems, schema.items.required], ['array', max, ['slice', 'milestone']]);
+  assert.deepEqual(Object.keys(schema.items.properties).sort(), ['after', 'milestone', 'slice']);
+  assert.match(REMOTE_RELAY_TOOL_DESCRIPTION, /moves slices to another milestone of the project \(move \[\{slice, milestone, after\?\}\]/);
+  assert.match(REMOTE_RELAY_TOOL_DESCRIPTION, /after a move in the same call, order lists that milestone's slices as they are after the move/);
 });
 
 test('the project actions name what they do not take, top level and inside lists, and hand none of it on', () => {

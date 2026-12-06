@@ -46,15 +46,17 @@ test.describe.serial("a slice folds on a project's page", () => {
     await page.waitForFunction(() => typeof window.toggleProjectsView === "function");
     await expect(page.locator("#startup-loading")).toHaveCount(0);
     const view = page.locator(".projects-view");
-    // The app may still open the last conversation after the start, which
-    // leaves the view: open it again until it stays.
-    await expect(async () => {
-      if (!(await view.isVisible())) await page.evaluate(() => window.toggleProjectsView());
-      await expect(view).toBeVisible({ timeout: 2_000 });
-    }).toPass({ timeout: 30_000 });
-    await view.locator(".project-row", { hasText: "Orchard" }).locator(".project-name").click();
     const projectPage = page.locator(".project-page");
-    await expect(projectPage.locator('[data-block="milestones"] .project-slice').first()).toBeVisible();
+    // The app may still open the last conversation after the start, which
+    // leaves the view: open it again until Orchard's page stays. Projects
+    // opens at the list the first time, and at Orchard's page after a reload
+    // (the project open last).
+    await expect(async () => {
+      if (await view.isVisible()) await view.locator(".project-row", { hasText: "Orchard" }).locator(".project-name").click({ timeout: 2_000 });
+      else if (!(await projectPage.isVisible())) await page.evaluate(() => window.toggleProjectsView());
+      await expect(projectPage.locator(".project-page-name")).toHaveText("Orchard", { timeout: 2_000 });
+      await expect(projectPage.locator('[data-block="milestones"] .project-slice').first()).toBeVisible({ timeout: 2_000 });
+    }).toPass({ timeout: 30_000 });
     return projectPage;
   }
 

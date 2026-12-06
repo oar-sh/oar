@@ -30,6 +30,10 @@
 //                                            verified slice ({ state:
 //                                            in_progress | implemented, note,
 //                                            version })
+//   POST   /api/projects/:projectId/slices/:sliceId/move
+//                                            the owner's "Move to milestone…"
+//                                            ({ milestone, after?, version,
+//                                            milestoneVersion })
 //   PATCH  /api/projects/:projectId          the settings ({ version, name?,
 //                                            goal?, key?, state?, pausedUntil?,
 //                                            pauseNote?, repo?, staleDays?,
@@ -436,6 +440,30 @@ export function registerProjectRoutes(app, {
     } catch (error) {
       logged('reopen', req.params.projectId, outcomeOf(error));
       sendError(res, error, 'reopen');
+    }
+  });
+
+  // POST /api/projects/:projectId/slices/:sliceId/move — the owner's "Move to
+  // milestone…": the slice goes to another milestone of the project (after
+  // `after`, else at its end), by the service's own rules. The slice's version
+  // and the target milestone's pin what the dialog showed: a target parked or
+  // reordered since is a conflict, and the page reads it again.
+  app.post('/api/projects/:projectId/slices/:sliceId/move', auth, (req, res) => {
+    if (refuseRemote(req, res)) return;
+    try {
+      const body = isPlainObject(req.body) ? req.body : {};
+      const milestone = toText(body.milestone);
+      if (!milestone) throw new ProjectError(PROJECT_ERRORS.invalid, 'milestone names the milestone it goes to', { field: 'milestone' });
+      if (body.after != null && typeof body.after !== 'string') throw new ProjectError(PROJECT_ERRORS.invalid, 'after names a slice of that milestone', { field: 'after' });
+      if (!Number.isSafeInteger(body.version)) throw new ProjectError(PROJECT_ERRORS.invalid, 'version is the slice\'s version as shown', { field: 'version' });
+      if (!Number.isSafeInteger(body.milestoneVersion)) throw new ProjectError(PROJECT_ERRORS.invalid, 'milestoneVersion is the target milestone\'s version as shown', { field: 'milestoneVersion' });
+      const after = toText(body.after) || null;
+      const answer = parts.service().moveSlice({ kind: 'person' }, req.params.projectId, toText(req.params.sliceId), { milestone, after }, { version: body.version, milestoneVersion: body.milestoneVersion });
+      logged('move slice', req.params.projectId, answer.unchanged ? 'unchanged' : 'ok');
+      res.json({ ok: true, ...answer });
+    } catch (error) {
+      logged('move slice', req.params.projectId, outcomeOf(error));
+      sendError(res, error, 'move slice');
     }
   });
 

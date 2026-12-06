@@ -232,6 +232,7 @@ test('person-only routes, group moves and the queued restart have the classifica
     'GET /api/projects/:projectId/history',
     'POST /api/projects/:projectId/slices/:sliceId/check-again',
     'POST /api/projects/:projectId/slices/:sliceId/reopen',
+    'POST /api/projects/:projectId/slices/:sliceId/move',
     'PATCH /api/projects/:projectId',
     'GET /api/projects/:projectId/move-targets',
     'POST /api/projects/:projectId/move',

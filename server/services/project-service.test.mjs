@@ -552,7 +552,13 @@ test('after any run of writes, positions are exactly 1..n in every milestone', (
       service.addSlice(worker, 'alpha', { milestone, key, title: key, after: after && inThat.includes(after) ? after : null });
       keys.push(key);
     } else if (pick === 1) {
-      service.moveSlice(worker, 'alpha', keys[random(keys.length)], { milestone: milestones[random(3)] });
+      // Across milestones or within one; with after (another slice of the
+      // target) or to the end. Within one and without after, nothing moves.
+      const key = keys[random(keys.length)];
+      const milestone = milestones[random(3)];
+      const others = service.readProject('alpha').milestones.find((m) => m.key === milestone).slices.map((s) => s.key).filter((k) => k !== key);
+      const after = random(2) && others.length ? others[random(others.length)] : null;
+      service.moveSlice(worker, 'alpha', key, { milestone, after });
     } else if (pick === 2) {
       const m = service.readProject('alpha').milestones[random(3)];
       const order = m.slices.map((s) => s.key).reverse();

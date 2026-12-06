@@ -10,6 +10,7 @@ import {
 } from './store.js';
 import { isRemotePreviewSource } from './external-link-policy.mjs';
 import { mathAppliesTo, setMathEnabled, texForKatex } from './markdown-math.mjs';
+import { resolveFilePreviewAsset } from './file-preview-navigation.mjs';
 
 export function workspaceMentionRegex() {
   return /(?:[A-Za-z]:[\\/])?(?:\.{1,2}[\\/])?(?:[A-Za-z0-9._-]+[\\/])*[A-Za-z0-9._-]+\.[A-Za-z0-9]{1,16}/g;
@@ -643,15 +644,39 @@ function resolveLocalAssetUrl(rawValue, { preferDrive = false } = {}) {
   return '';
 }
 
+// `href` (which may carry a query of its own) with a written `?query#hash` after it.
+function withAddressSuffix(href, suffix) {
+  if (!href || !suffix) return href;
+  const hashAt = suffix.indexOf('#');
+  const query = (hashAt >= 0 ? suffix.slice(0, hashAt) : suffix).replace(/^\?/, '');
+  const hash = hashAt >= 0 ? suffix.slice(hashAt) : '';
+  return `${href}${query ? `${href.includes('?') ? '&' : '?'}${query}` : ''}${hash}`;
+}
+
+/**
+ * Points the media of rendered markdown at the relay's file routes.
+ * `basePath` and `fileHref(path)` (a previewed file: its own path, and the
+ * address of another file of its root): a relative `src` is resolved against
+ * that file's folder, and one that climbs out of its root loads nothing.
+ */
 export function rewriteLocalAssetUrlsInNode(root, options = {}) {
   if (!(root instanceof Element)) return;
   const preferDrive = options?.preferDrive === true;
   const rewriteAnchors = options?.rewriteAnchors !== false;
+  const basePath = typeof options?.fileHref === 'function' ? String(options.basePath || '') : '';
   const images = Array.from(root.querySelectorAll('img[src], video[src], audio[src]'));
   for (const img of images) {
     const rawSrc = img.getAttribute('src') || '';
-    const nextSrc = resolveLocalAssetUrl(rawSrc, { preferDrive });
+    const relative = basePath ? resolveFilePreviewAsset(rawSrc, basePath) : { kind: 'keep' };
+    if (relative.kind === 'none') {
+      img.removeAttribute('src');
+      continue;
+    }
+    const nextSrc = relative.kind === 'file'
+      ? withAddressSuffix(options.fileHref(relative.path), relative.suffix)
+      : resolveLocalAssetUrl(rawSrc, { preferDrive });
     if (nextSrc) setFileSrc(img, nextSrc);
+    else if (relative.kind === 'file') img.removeAttribute('src');
   }
   if (!rewriteAnchors) return;
   const anchors = Array.from(root.querySelectorAll('a[href]'));

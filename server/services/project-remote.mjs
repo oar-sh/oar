@@ -142,6 +142,7 @@ export function createProjectRemote({
   auditWrite = () => {},
   askRights,
   checkForVerify = async () => null,
+  ensureLine = async () => null,
   randomUUID,
   outbox = null,
   callerGone = () => false,
@@ -218,10 +219,23 @@ export function createProjectRemote({
       { relay: ctx.relay.name, capability: PROJECTS_CAPABILITY, note: 'Ask the user to update that relay.' });
   }
 
-  async function startCtx(call, relay) {
+  // A write's session line: asked of its creating relay first when it has
+  // none (project-lineage.mjs); `ctx.lineNote` says why it is still unknown.
+  async function lineFor(ctx, conversationId) {
+    let line = null;
+    try {
+      line = await ensureLine(conversationId);
+    } catch {
+      line = null;
+    }
+    if (line && line.known === false && text(line.note)) ctx.lineNote = text(line.note);
+  }
+
+  async function startCtx(call, relay, { write = false } = {}) {
     const caller = { conversationId: call.conversationId, ...((await getCallerContext(call.conversationId, call.req)) || {}) };
     const hops = nonNegativeInt(caller.hops) + 1;
     const ctx = { relay, caller, hops, conversationId: call.conversationId, signal: call.signal };
+    if (write) await lineFor(ctx, call.conversationId);
     ctx.origin = { ...(await buildOrigin(ctx)), ...creatorLineageField(projectRefs, call.conversationId) };
     return ctx;
   }
@@ -389,12 +403,16 @@ export function createProjectRemote({
 
   // A refusal from the project's relay as the agent reads it: the tracker's
   // own words for the tracker's codes, else the dispatcher's.
-  function refusalOf(error, relay, action, args) {
+  // `lineNote`: why this relay could not send the session's line, added to
+  // the home's refusal for want of it.
+  function refusalOf(error, relay, action, args, lineNote = '') {
     const body = isPlainObject(error?.remoteBody) ? error.remoteBody : null;
     const code = text(body?.code);
     if (code && TRACKER_CODES.has(code)) {
       const status = Number(error.status) || 400;
-      return failure(status >= 400 && status < 600 ? status : 400, code, text(body.error) || text(error.message), {
+      const said = text(body.error) || text(error.message);
+      const message = code === PROJECT_ERRORS.lineageUnknown && text(lineNote) ? `${said} This relay could not send the session's line: ${text(lineNote)}.` : said;
+      return failure(status >= 400 && status < 600 ? status : 400, code, message, {
         relay: relay.name,
         ...(isPlainObject(body.details) ? { details: body.details } : {}),
       });
@@ -575,6 +593,11 @@ export function createProjectRemote({
   async function queueSent(call, ctx, action, args, payload, error, { view, plan }) {
     if (!outbox?.available() || !outboxFailure(error)) return null;
     const projectId = view?.project?.id || `key:${keyOf(args.project)}`;
+    if (ctx.unsure && args.slices?.move?.length) {
+      // A move never waits: sent again later it may land on a milestone
+      // that changed meanwhile. Some of its steps may have run.
+      stop(503, REMOTE_RELAY_ERROR_CODES.offline, `${ctx.relay.name} did not answer the write, so its outcome is unknown: read the project and retry (a write with slices.move does not wait in the queue).`, { relay: ctx.relay.name });
+    }
     if (ctx.unsure) {
       const slice = view && plan?.sliceId ? findSliceIn(view, plan.sliceId) : null;
       return enqueue(call, ctx, {
@@ -671,17 +694,27 @@ export function createProjectRemote({
       projectRightsAllowed: granted,
       ...(commitCheck ? { commitCheck } : {}),
     };
+    // An older home knows no slices.move: it drops it unseen and runs the
+    // rest, or, with nothing else to do, refuses the call as empty.
+    const moves = plan.steps.filter((step) => step.step === 'move_slice').length;
+    const olderHome = (done) => stop(409, REMOTE_RELAY_ERROR_CODES.unsupported,
+      `the home relay is older: slices.move was not applied on "${ctx.relay.name}". The other changes in details.done were made there.`,
+      { relay: ctx.relay.name, details: { done }, note: 'Ask the user to update that relay.' });
     ctx.writing = true;
     let body;
     try {
       body = await onHome(ctx, action, payload, { retry: true, callId: view?.project?.id || null });
     } catch (error) {
+      if (moves && remoteCode(error) === REMOTE_RELAY_ERROR_CODES.invalidInput && /needs something to do/.test(text(error?.remoteBody?.error))) olderHome([]);
       const queued = await queueSent(call, ctx, action, args, payload, error, { view, plan });
       if (queued) return queued;
       throw error;
     }
     const { ok: _ok, relay: _home, ...rest } = isPlainObject(body) ? body : {};
     if (view) markVerified(ctx, view.project.id, sliceIdsOf(view));
+    // Each move the home did run is one step in `done`.
+    const moved = Array.isArray(rest.done) ? rest.done.filter((step) => step?.step === 'move_slice').length : 0;
+    if (moved < moves) olderHome(Array.isArray(rest.done) ? rest.done : []);
     if (commitCheck) {
       tookVerified({ home: ctx.relay.relayId, projectId: text(rest.projectId) || view.project.id, sliceId: plan.sliceId, commitCheck, repo: plan.verify.repo, conversationId: call.conversationId, answer: rest });
     }
@@ -700,7 +733,7 @@ export function createProjectRemote({
       permit(relay, action);
       audit = writes || proposes;
       rateLimited(call, writes || proposes, relay);
-      ctx = await startCtx(call, relay);
+      ctx = await startCtx(call, relay, { write: writes });
       await needTracker(ctx, writes ? 'nothing was changed' : (proposes ? 'nothing was proposed' : 'nothing was read'));
       let body;
       if (proposes) body = await propose(ctx, args, scope);
@@ -721,7 +754,7 @@ export function createProjectRemote({
       if (queued) reply = { status: 200, body: queued };
       else if (error instanceof Reply) reply = error.reply;
       else if (error instanceof ProjectError) reply = projectRefusal(ctx.relay.name, error, writes, []);
-      else if (isRemoteRelayError(error)) reply = refusalOf(error, ctx.askedRelay || ctx.relay, action, args);
+      else if (isRemoteRelayError(error)) reply = refusalOf(error, ctx.askedRelay || ctx.relay, action, args, ctx.lineNote);
       else {
         try {
           logger?.warn?.(`${LOG_PREFIX} ${action} on a paired relay failed conv=${shortId(call.conversationId)}: ${logCode(error)}`);
@@ -765,6 +798,7 @@ export function createProjectRemote({
       result = { applied: false, code: REMOTE_RELAY_PROJECT_OUTBOX_CODES.callerGone };
     } else {
       try {
+        await lineFor(ctx, conversationId);
         ctx.origin = { ...(await buildOrigin(ctx)), ...creatorLineageField(projectRefs, conversationId) };
         if (!(await hasTracker(ctx))) {
           result = { applied: false, code: REMOTE_RELAY_ERROR_CODES.unsupported };

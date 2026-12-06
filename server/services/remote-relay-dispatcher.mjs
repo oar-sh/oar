@@ -1948,7 +1948,7 @@ export function createRemoteRelayDispatcher({
     // An image session would make its first images at once: a target whose
     // daily cap of image spend is reached refuses before it is created.
     if (provider === 'openai' && isOpenAIImageModelId(model)) await refuseAtImageCap(ctx);
-    // The caller's line goes along, so the new session's project checks know its creator.
+    await projectTool.ensureLine(ctx.caller.conversationId || ctx.conversationId); // The caller's line goes along (asked of its creating relay when missing; never throws), so the new session's project checks know its creator.
     const origin = { ...await buildOrigin(ctx), ...creatorLineageField(projectRefs, ctx.caller.conversationId || ctx.conversationId) };
 
     // The effort mirrors the caller like the model does: this session's when

@@ -28,6 +28,9 @@ export const SINCE_VISIT_PAGES_MAX = 5;
 export const SLICE_FOLDS_PREFIX = 'oar.projectPage.unfolded.';
 // Projects whose unfolded slices are kept; the least recently changed go first.
 export const SLICE_FOLDS_MAX = 200;
+export const MILESTONE_FOLDS_PREFIX = 'oar.projectPage.milestones.';
+// Projects whose milestones opened or closed by hand are kept; the least recently changed go first.
+export const MILESTONE_FOLDS_MAX = 200;
 
 const SLICE_STATE_TEXT = Object.freeze({
   planned: 'Planned',
@@ -142,23 +145,28 @@ function readFoldsEntry(storage, key) {
   }
 }
 
-// Keeps `open` (none: the entry goes), and drops the least recently changed
-// projects past SLICE_FOLDS_MAX. Storage that throws keeps nothing.
-function keepFolds(storage, key, open, now) {
+// Keeps `value` under `key` (null: the entry goes), and drops the least
+// recently changed projects under `prefix` past `max`. Storage that throws
+// keeps nothing.
+function keepEntry(storage, key, value, prefix, max) {
   try {
-    if (!open.length) {
+    if (!value) {
       storage.removeItem(key);
       return;
     }
-    storage.setItem(key, JSON.stringify({ open, at: now }));
+    storage.setItem(key, JSON.stringify(value));
     const entries = [];
     for (let i = 0; i < storage.length; i += 1) {
       const name = storage.key(i);
-      if (name && name.startsWith(SLICE_FOLDS_PREFIX)) entries.push({ name, at: readFoldsEntry(storage, name)?.at || 0 });
+      if (name && name.startsWith(prefix)) entries.push({ name, at: readFoldsEntry(storage, name)?.at || 0 });
     }
     entries.sort((a, b) => a.at - b.at);
-    for (const entry of entries.slice(0, Math.max(0, entries.length - SLICE_FOLDS_MAX))) storage.removeItem(entry.name);
+    for (const entry of entries.slice(0, Math.max(0, entries.length - max))) storage.removeItem(entry.name);
   } catch {}
+}
+
+function keepFolds(storage, key, open, now) {
+  keepEntry(storage, key, open.length ? { open, at: now } : null, SLICE_FOLDS_PREFIX, SLICE_FOLDS_MAX);
 }
 
 /** The ids of a project's slices unfolded by hand in this browser; every other slice is folded. */
@@ -186,6 +194,65 @@ export function pruneUnfoldedSlices(storage, relayId, projectId, sliceIds) {
   const known = new Set([...sliceIds].map(toText).filter(Boolean));
   const open = entry.open.filter((id) => known.has(id));
   if (open.length !== entry.open.length) keepFolds(storage, key, open, entry.at);
+}
+
+// ─── The milestones opened or closed by hand ────────────────────────────────
+
+function milestoneFoldsKey(relayId, projectId) {
+  return `${MILESTONE_FOLDS_PREFIX}${toText(relayId) || 'self'}.${toText(projectId)}`;
+}
+
+const idList = (value) => list(value).filter((id) => typeof id === 'string' && id);
+
+// { open, closed, at }: an id in both lists counts as open.
+function readMilestonesEntry(storage, key) {
+  try {
+    const value = JSON.parse(storage.getItem(key) || 'null');
+    if (!isPlainObject(value)) return null;
+    const open = [...new Set(idList(value.open))];
+    const closed = [...new Set(idList(value.closed))].filter((id) => !open.includes(id));
+    return { open, closed, at: Number(value.at) || 0 };
+  } catch {
+    return null;
+  }
+}
+
+function keepMilestones(storage, key, { open, closed }, now) {
+  const value = open.length || closed.length ? { open, closed, at: now } : null;
+  keepEntry(storage, key, value, MILESTONE_FOLDS_PREFIX, MILESTONE_FOLDS_MAX);
+}
+
+/**
+ * A project's milestones opened (true) or closed (false) by hand in this
+ * browser, by id; the others keep the page's default.
+ */
+export function readMilestoneFolds(storage, relayId, projectId) {
+  if (!storage || !toText(projectId)) return new Map();
+  const entry = readMilestonesEntry(storage, milestoneFoldsKey(relayId, projectId));
+  return new Map([...(entry?.closed || []).map((id) => [id, false]), ...(entry?.open || []).map((id) => [id, true])]);
+}
+
+/** Keeps a milestone opened (`open` true) or closed by hand. */
+export function writeMilestoneFold(storage, relayId, projectId, milestoneId, open, now = Date.now()) {
+  const id = toText(milestoneId);
+  if (!storage || !toText(projectId) || !id) return;
+  const key = milestoneFoldsKey(relayId, projectId);
+  const entry = readMilestonesEntry(storage, key);
+  const others = (ids) => (ids || []).filter((kept) => kept !== id);
+  const next = { open: others(entry?.open), closed: others(entry?.closed) };
+  next[open ? 'open' : 'closed'].push(id);
+  keepMilestones(storage, key, next, now);
+}
+
+/** Drops the kept milestones that are no longer in `milestoneIds` (all of the project's milestones). */
+export function pruneMilestoneFolds(storage, relayId, projectId, milestoneIds) {
+  if (!storage || !toText(projectId)) return;
+  const key = milestoneFoldsKey(relayId, projectId);
+  const entry = readMilestonesEntry(storage, key);
+  if (!entry) return;
+  const known = new Set([...milestoneIds].map(toText).filter(Boolean));
+  const next = { open: entry.open.filter((id) => known.has(id)), closed: entry.closed.filter((id) => known.has(id)) };
+  if (next.open.length + next.closed.length !== entry.open.length + entry.closed.length) keepMilestones(storage, key, next, entry.at);
 }
 
 // ─── The model ──────────────────────────────────────────────────────────────
@@ -237,6 +304,8 @@ function sliceModel(slice, { links, readOnly, working }) {
     checkAgain: !readOnly && slice?.commitCheck === 'pending',
     // The owner's Reopen of a verified slice, at the version shown.
     reopen: !readOnly && isVerified,
+    // Move to milestone…: set by pageModel, which sees the other milestones.
+    move: false,
     version: Number.isSafeInteger(slice?.version) ? slice.version : null,
     links: links.filter((link) => toText(link?.sliceId) === toText(slice?.id)).map(linkModel),
     // The relay's warnings on this slice (project-warnings.mjs).
@@ -494,7 +563,13 @@ function historyText(entry, keys) {
     case 'milestone.reorder': return 'Milestones reordered';
     case 'slice.add': return `Slice ${slice} added`;
     case 'slice.update': return `Slice ${slice} edited${editedText(entry)}`;
-    case 'slice.move': return `Slice ${slice} moved to ${keys.milestones.get(toText(after.milestoneId)) || 'another milestone'}`;
+    case 'slice.move': {
+      const from = toText(before.milestoneId);
+      const to = toText(after.milestoneId);
+      const name = (id) => keys.milestones.get(id) || 'another milestone';
+      if (from && from === to) return `Slice ${slice} moved within ${name(to)}`;
+      return from ? `Slice ${slice} moved from ${name(from)} to ${name(to)}` : `Slice ${slice} moved to ${name(to)}`;
+    }
     case 'slice.reorder': return `Slices reordered in ${milestone}`;
     case 'slice.state': {
       const from = stateOf(before.state);
@@ -586,6 +661,12 @@ export function pageModel(page, { lastSeen = null, now = Date.now(), formatDate 
       slices,
     };
   });
+  // The owner moves a slice of an open or parked milestone to another one
+  // that is open or parked; a closed milestone keeps its slices.
+  const movable = milestones.filter((milestone) => !milestone.closed && milestone.id);
+  if (!readOnly && movable.length > 1) {
+    for (const milestone of movable) for (const slice of milestone.slices) slice.move = !!slice.id;
+  }
   const verifications = list(data.verifications).filter((item) => toText(item?.id));
   // An import's draft: where the import stands, in place of "Nothing waits on you".
   const importState = data.importPending === true ? projectImportState({ importState: data.importState }) : '';
@@ -722,7 +803,7 @@ export function sliceBodyId(projectId, sliceId) {
 
 // Whether the row has anything beyond its head and owner line to fold away.
 function hasFold(slice) {
-  return !!(slice.commit || slice.checkText || slice.checkAgain || slice.warnings.length || slice.note || slice.links.length || slice.reopen);
+  return !!(slice.commit || slice.checkText || slice.checkAgain || slice.warnings.length || slice.note || slice.links.length || slice.reopen || slice.move);
 }
 
 // A slice folds to its head and owner line (folded unless `open`): the head
@@ -792,6 +873,9 @@ function sliceNode(doc, slice, { projectId, open = false }) {
   if (slice.reopen) {
     body.append(actionButton(doc, 'project-page-reopen', 'Reopen', { pageAction: 'reopen', projectId, sliceId: slice.id, sliceKey: slice.key, version: slice.version ?? '' }));
   }
+  if (slice.move) {
+    body.append(actionButton(doc, 'project-page-move', 'Move to milestone…', { pageAction: 'move', projectId, sliceId: slice.id, sliceKey: slice.key, version: slice.version ?? '' }));
+  }
   row.append(body);
   return row;
 }
@@ -847,6 +931,90 @@ export function reopenDialogNode(doc, { sliceKey = '', noteMax = 4000 } = {}) {
   const cancel = el(doc, 'button', 'project-reopen-cancel', 'Cancel');
   cancel.type = 'button';
   const submit = el(doc, 'button', 'project-reopen-submit', 'Reopen');
+  submit.type = 'submit';
+  actions.append(cancel, submit);
+  form.append(actions);
+  dialog.append(form);
+  return dialog;
+}
+
+/**
+ * Where the owner can move a slice, from the page's answer: the other
+ * milestones that are open or parked, in their order, each with its version
+ * as shown and the keys of its slices (for "After K"). Empty when the slice
+ * is not on the page or sits in a closed milestone.
+ */
+export function moveTargets(page, sliceId) {
+  const id = toText(sliceId);
+  const milestones = list(obj(page).milestones);
+  const home = milestones.find((milestone) => list(milestone?.slices).some((slice) => toText(slice?.id) === id));
+  if (!id || !home || home.state === 'closed') return [];
+  return milestones
+    .filter((milestone) => milestone !== home && toText(milestone?.id) && ['open', 'parked'].includes(milestone?.state))
+    .map((milestone) => ({
+      id: toText(milestone.id),
+      key: toText(milestone.key),
+      title: toText(milestone.title) || toText(milestone.key),
+      parked: milestone.state === 'parked',
+      version: Number.isSafeInteger(milestone.version) ? milestone.version : null,
+      slices: list(milestone.slices).map((slice) => toText(slice?.key)).filter(Boolean),
+    }));
+}
+
+/** Fills the Move dialog's position list for `target`: at the end, or after one of its slices. */
+export function fillMovePositions(doc, select, target) {
+  const options = [['', 'At the end']];
+  for (const key of target?.slices || []) options.push([key, `After ${key}`]);
+  select.replaceChildren(...options.map(([value, label]) => {
+    const option = doc.createElement('option');
+    option.value = value;
+    option.textContent = label;
+    return option;
+  }));
+  select.value = '';
+}
+
+/**
+ * The Move dialog of a slice (a native <dialog>; the caller opens it with
+ * showModal): the milestone it goes to, from `targets` (moveTargets), a
+ * parked one marked as counting nowhere, and where in it.
+ */
+export function moveDialogNode(doc, { sliceKey = '', targets = [] } = {}) {
+  const dialog = el(doc, 'dialog', 'project-reopen-dialog project-move-dialog');
+  dialog.setAttribute('aria-labelledby', 'project-move-title');
+  const form = el(doc, 'form', 'project-reopen-form project-move-form');
+  form.noValidate = true;
+  const title = el(doc, 'h3', 'project-reopen-title', `Move ${toText(sliceKey) || 'the slice'} to milestone`);
+  title.id = 'project-move-title';
+  form.append(title, el(doc, 'p', 'project-reopen-lead', 'It keeps its id, state, history, links and verification.'));
+  const milestoneLabel = el(doc, 'label', 'project-reopen-note-label', 'Milestone');
+  milestoneLabel.htmlFor = 'project-move-milestone';
+  const milestone = doc.createElement('select');
+  milestone.id = 'project-move-milestone';
+  milestone.className = 'project-move-select project-move-milestone';
+  milestone.name = 'milestone';
+  for (const target of targets) {
+    const option = doc.createElement('option');
+    option.value = target.id;
+    option.textContent = target.parked ? `${target.title} (parked: counts nowhere)` : target.title;
+    milestone.append(option);
+  }
+  const positionLabel = el(doc, 'label', 'project-reopen-note-label', 'Position');
+  positionLabel.htmlFor = 'project-move-after';
+  const position = doc.createElement('select');
+  position.id = 'project-move-after';
+  position.className = 'project-move-select project-move-after';
+  position.name = 'after';
+  fillMovePositions(doc, position, targets[0]);
+  form.append(milestoneLabel, milestone, positionLabel, position);
+  const error = el(doc, 'p', 'project-reopen-error');
+  error.setAttribute('role', 'alert');
+  error.hidden = true;
+  form.append(error);
+  const actions = el(doc, 'div', 'project-reopen-actions');
+  const cancel = el(doc, 'button', 'project-reopen-cancel', 'Cancel');
+  cancel.type = 'button';
+  const submit = el(doc, 'button', 'project-reopen-submit', 'Move');
   submit.type = 'submit';
   actions.append(cancel, submit);
   form.append(actions);
@@ -1079,15 +1247,15 @@ export const PROJECT_PAGE_CSS = `
   }
   .project-page-toolbar.is-scrolled { box-shadow: 0 1px 0 var(--border), 0 2px 6px rgb(0 0 0 / 0.18); }
   .project-page-toolbar button, .project-page-check-again, .project-page-older, .project-page-session,
-  .project-page-import-answer, .project-page-reopen, .project-reopen-actions button {
+  .project-page-import-answer, .project-page-reopen, .project-page-move, .project-reopen-actions button {
     background: var(--bg3); color: var(--text); border: 1px solid var(--border); border-radius: calc(6px * var(--ui-scale));
     padding: calc(3px * var(--ui-scale)) calc(8px * var(--ui-scale)); font-size: var(--fs-meta-sm); cursor: pointer; max-width: 100%;
     overflow-wrap: anywhere; text-align: left;
   }
   .project-page-toolbar button:hover, .project-page-check-again:hover, .project-page-older:hover, .project-page-session:hover,
-  .project-page-import-answer:hover, .project-page-reopen:hover, .project-reopen-actions button:hover { border-color: var(--accent); color: var(--accent); }
-  .project-page-reopen { justify-self: start; }
-  .project-page-reopen:focus-visible, .project-reopen-dialog :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .project-page-import-answer:hover, .project-page-reopen:hover, .project-page-move:hover, .project-reopen-actions button:hover { border-color: var(--accent); color: var(--accent); }
+  .project-page-reopen, .project-page-move { justify-self: start; }
+  .project-page-reopen:focus-visible, .project-page-move:focus-visible, .project-reopen-dialog :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   /* The Reopen dialog: modal, centred (the page resets every margin to 0), in the page's colours, within a phone's width. */
   .project-reopen-dialog {
     margin: auto; width: min(calc(440px * var(--ui-scale)), calc(100vw - 24px)); max-height: calc(100dvh - 24px); box-sizing: border-box; overflow: auto;
@@ -1106,6 +1274,11 @@ export const PROJECT_PAGE_CSS = `
   .project-reopen-note {
     width: 100%; box-sizing: border-box; resize: vertical; font: inherit; background: var(--bg); color: var(--text);
     border: 1px solid var(--border); border-radius: calc(6px * var(--ui-scale)); padding: calc(6px * var(--ui-scale));
+  }
+  /* The Move dialog shares the Reopen dialog's frame; its two lists fill the width. */
+  .project-move-select {
+    width: 100%; box-sizing: border-box; font: inherit; background: var(--bg); color: var(--text);
+    border: 1px solid var(--border); border-radius: calc(6px * var(--ui-scale)); padding: calc(4px * var(--ui-scale));
   }
   .project-reopen-error { margin: 0; color: var(--danger); font-size: var(--fs-meta-sm); }
   .project-reopen-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: calc(8px * var(--ui-scale)); }
@@ -1207,6 +1380,7 @@ export const PROJECT_PAGE_CSS = `
     }
     /* A finger's size from the width the phone offsets start at. */
     .project-page-toolbar button, .project-page-reopen, .project-reopen-actions button { min-height: 44px; min-width: 44px; }
+    .project-page-move, .project-move-select { min-height: 44px; }
   }
   @media (max-width: 640px) {
     .project-slice-title { flex-basis: 100%; }

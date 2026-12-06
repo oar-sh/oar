@@ -142,7 +142,14 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 // 829: the tables of that usage (server/migrations/0050-project-usage.mjs).
 // 830: the owner's standing rules in a session's prompts (server/services/project-rules.mjs).
 // 831: the owner's Inbox card for a rule an agent proposed (server/services/project-rule-card.mjs).
-const MAX_ENTRIES = 831;
+// 832: a session's line asked of the relay that created it (server/services/project-lineage.mjs).
+// 833: a message's attachment list, its merge and its summary (server/services/message-attachments.mjs).
+// 834: @file: and @folder: reference tokens in a message's text (server/services/reference-tokens.mjs).
+// 835: the upload store: upload files, their rows and the attachments built from them (server/services/upload-store.mjs).
+// 836: the context command's text builders, the usage grid and context block (server/services/context-usage-text.mjs).
+// 837: the question and board card formatters (server/services/relay-card-formatters.mjs).
+// 838: the app shell and manifest builders (server/services/pwa-shell-pages.mjs).
+const MAX_ENTRIES = 838;
 // 6.25 MiB until 2026-10-07; the pinned messages and the fullscreen file
 // viewer (seven small modules) took the unpacked size to 6.27 MiB. 6.5 MiB
 // until 2026-10-11; the sub-agent records, the event subscriptions and

@@ -32,7 +32,11 @@ const CEILINGS = new Map([
   // Copilot switch's checks at the worker launch and the worker replacement (+3).
   // -2: the registry reads conversation rows itself (liveness, titles).
   // +1: the socket delivery hands the project hint and standing rules on.
-  ['server/server-runtime.mjs', 9290],
+  // -785: the context command's text builders, the question and board card
+  // formatters, the app shell and manifest builders, the message attachment
+  // list, the reference tokens and the upload store moved to their own
+  // modules in server/services/.
+  ['server/server-runtime.mjs', 8505],
   ['server/public/app/bootstrap.js', 6490],
   // -10: the rail's resize observer moved to transcript-rail.mjs.
   ['server/public/app/conversation-view.js', 5262],

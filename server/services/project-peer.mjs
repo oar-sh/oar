@@ -26,11 +26,13 @@ import {
 } from '../../shared/remote-relay-contract.mjs';
 import { failure, shortId } from './remote-relay-replies.mjs';
 import {
+  LINEAGE_MAX,
   PROJECT_ERRORS,
   PROJECT_LIMITS,
   PROJECT_RIGHTS,
   ProjectError,
   normalizeProjectKey,
+  readLineage,
   sliceTransitionRule,
 } from './project-service.mjs';
 import { principalOf } from './relay-principal.mjs';
@@ -106,14 +108,21 @@ export function findSliceIn(view, ref) {
   throw refused(PROJECT_ERRORS.sliceNotFound, 'no such slice in this project', { slice: wanted });
 }
 
+/** A step's rights: its `rights` list, else its one `right` (or none). */
+export function stepRights(step) {
+  if (Array.isArray(step.rights)) return step.rights.filter(Boolean);
+  return step.right ? [step.right] : [];
+}
+
 /** The rights a plan's steps need, in a fixed order: [{ right, detail }]. */
 export function neededRights(plan) {
   const byRight = new Map();
   for (const step of plan.steps) {
-    if (!step.right) continue;
-    const list = byRight.get(step.right) || [];
-    if (!list.includes(step.what)) list.push(step.what);
-    byRight.set(step.right, list);
+    for (const right of stepRights(step)) {
+      const list = byRight.get(right) || [];
+      if (!list.includes(step.what)) list.push(step.what);
+      byRight.set(right, list);
+    }
   }
   return RIGHT_ORDER
     .filter((right) => byRight.has(right))
@@ -281,6 +290,7 @@ export function planProjectWrite(action, args, view, { importing = false } = {})
       }, opts),
     });
   }
+  steps.push(...moveSteps(args, view, target));
   if (args.slices?.order) {
     steps.push({ step: 'order_slices', right: PROJECT_RIGHTS.slices, what: 'reorder slices', apply: (service, actor, opts) => service.reorderSlices(actor, target(), args.slices.milestone, args.slices.order, opts) });
   }
@@ -288,6 +298,68 @@ export function planProjectWrite(action, args, view, { importing = false } = {})
     steps.push({ step: 'close_milestone', right: PROJECT_RIGHTS.milestones, what: `close milestone "${clip(args.close_milestone)}"`, apply: (service, actor, opts) => service.closeMilestone(actor, target(), args.close_milestone, opts) });
   }
   return { where, steps, state, sliceId: null, verify: null };
+}
+
+function findMilestoneOrNull(view, ref) {
+  const wanted = text(ref).toLowerCase();
+  if (!wanted) return null;
+  return (view?.milestones || []).find((milestone) => String(milestone.id).toLowerCase() === wanted || String(milestone.key).toLowerCase() === wanted) || null;
+}
+
+/**
+ * slices.move as steps, one per item, after the slices added and before the
+ * order. Every move needs `slices`; one from an open milestone into a parked
+ * one `milestones` too, read from the milestones as this call leaves them
+ * (its parks and unparks run first) and the slices where its earlier adds
+ * and moves put them. A move whose slice or milestone the view cannot
+ * place asks `slices` alone; the service checks the rights again when it
+ * writes, and refuses what it cannot find.
+ */
+function moveSteps(args, view, target) {
+  const items = args.slices?.move || [];
+  if (!items.length) return [];
+  const parked = new Set((view?.milestones || []).filter((milestone) => milestone.state === 'parked').map((milestone) => milestone.id));
+  for (const ref of args.milestones?.park || []) {
+    const found = findMilestoneOrNull(view, ref);
+    if (found) parked.add(found.id);
+  }
+  for (const ref of args.milestones?.unpark || []) {
+    const found = findMilestoneOrNull(view, ref);
+    if (found) parked.delete(found.id);
+  }
+  // A slice's id by its key (a slice this call adds gets a stand-in), and
+  // the milestone each slice sits in.
+  const idOfKey = new Map();
+  const homeOf = new Map();
+  for (const milestone of view?.milestones || []) {
+    for (const slice of milestone.slices || []) {
+      idOfKey.set(String(slice.key), slice.id.toLowerCase());
+      homeOf.set(slice.id.toLowerCase(), milestone.id);
+    }
+  }
+  for (const item of args.slices?.add || []) {
+    const id = `new:${text(item.key)}`;
+    idOfKey.set(text(item.key), id);
+    const milestone = findMilestoneOrNull(view, item.milestone);
+    if (milestone) homeOf.set(id, milestone.id);
+  }
+  const sliceIdOf = (ref) => {
+    const wanted = text(ref);
+    return wanted.toLowerCase().startsWith(SLICE_ID_PREFIX) ? wanted.toLowerCase() : idOfKey.get(wanted) || null;
+  };
+  return items.map((item) => {
+    const sliceId = sliceIdOf(item.slice);
+    const from = sliceId ? homeOf.get(sliceId) || null : null;
+    const to = findMilestoneOrNull(view, item.milestone);
+    const intoParked = !!from && !!to && from !== to.id && parked.has(to.id) && !parked.has(from);
+    if (sliceId && to) homeOf.set(sliceId, to.id);
+    return {
+      step: 'move_slice',
+      rights: intoParked ? [PROJECT_RIGHTS.slices, PROJECT_RIGHTS.milestones] : [PROJECT_RIGHTS.slices],
+      what: intoParked ? `move slice "${clip(item.slice)}" into parked milestone "${clip(item.milestone)}"` : 'move slices',
+      apply: (service, actor, opts) => service.moveSlice(actor, target(), item.slice, { milestone: item.milestone, after: item.after }, opts),
+    };
+  });
 }
 
 /** Runs a plan's steps in order, `writeId`.1, .2, …; each answer goes to `done`. */
@@ -349,18 +421,61 @@ export function createProjectPeer({ parts, registry, selfName = async () => '', 
   // session itself, its lineage unknown.
   function actorFor(pairing, origin, rights) {
     const calledAs = text(origin?.conversationId);
-    const lineage = Array.isArray(origin?.lineage) ? origin.lineage : null;
-    const rooted = !!lineage?.length && text(lineage[0]?.relayId) === pairing.relayId && !!text(lineage[0]?.conversationId);
+    const sent = Array.isArray(origin?.lineage) ? origin.lineage : null;
+    const rooted = !!sent?.length && text(sent[0]?.relayId) === pairing.relayId && !!text(sent[0]?.conversationId);
+    const lineage = rooted ? ownWalked(sent) : null;
     return {
       kind: 'peer',
       relayId: pairing.relayId,
-      conversationId: rooted ? text(lineage[0].conversationId) : calledAs,
+      conversationId: rooted ? text(sent[0].conversationId) : calledAs,
       calledAs,
       relayName: text(pairing.entry.name),
       rights,
-      lineage: rooted ? lineage : null,
-      lineageUnknown: !rooted,
+      lineage,
+      lineageUnknown: !lineage,
     };
+  }
+
+  // A line a paired relay sent, with each entry that names this relay walked
+  // here from this relay's own rows: a sent line cannot hide an ancestor this
+  // relay recorded. Null (unknown) when this relay cannot read its own id
+  // (which entries name it is then not known), when one is not found here,
+  // its own walk is unknown, or the whole is longer than LINEAGE_MAX.
+  function ownWalked(sent) {
+    const line = readLineage(sent);
+    if (!line) return null;
+    let self = '';
+    try {
+      self = text(parts?.selfRelayId?.());
+    } catch {
+      self = '';
+    }
+    if (!self) return null;
+    if (!line.some((entry) => entry.relayId === self)) return line;
+    const out = [];
+    const add = (entry) => {
+      if (out.some((item) => item.relayId === entry.relayId && item.conversationId === entry.conversationId)) return true;
+      if (out.length >= LINEAGE_MAX) return false;
+      out.push(Object.freeze({ relayId: entry.relayId, conversationId: entry.conversationId }));
+      return true;
+    };
+    for (const entry of line) {
+      if (entry.relayId !== self) {
+        if (!add(entry)) return null;
+        continue;
+      }
+      let context = null;
+      try {
+        context = parts.verifier().verifierContext(entry.conversationId);
+      } catch {
+        context = null;
+      }
+      if (!context || context.lineageUnknown || !context.lineage.length) return null;
+      for (const own of context.lineage) {
+        if (!add(own)) return null;
+      }
+    }
+    return Object.freeze(out);
   }
 
   function writeIdOf(body, pairing, plan) {

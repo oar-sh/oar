@@ -8,10 +8,14 @@
 // the root itself, then the session that created it, then that one's creator,
 // at most LINEAGE_MAX entries. A creator on this relay is walked here; a
 // creator on another relay adds its own entry and the lineage its relay
-// recorded in `origin_json.lineage`. When that is missing or malformed, or the
-// origin was not bound (`verified: false`), or the
-// line is longer than LINEAGE_MAX, or a walk loops, the lineage is unknown and
-// the service refuses the call.
+// recorded in `origin_json.lineage`. An entry of that line that names this
+// relay is not taken on the other relay's word: it is walked here, from this
+// relay's own rows. When the line is missing or malformed, or the origin was
+// not bound (`verified: false`), or the line is longer than LINEAGE_MAX, or a
+// walk loops, or an entry of this relay is not found here, the lineage is
+// unknown and the service refuses the call. lineGap(conversationId) names the
+// row whose bound origin carries no line at all (a session created before
+// lines were recorded): project-lineage.mjs asks its creating relay for it.
 //
 // checkForVerify({conversationId, repo, commit}) runs the commit check of
 // project-commit-check.mjs in the session's checkout: the workspace of the
@@ -96,68 +100,120 @@ export function createProjectVerifier({
   // may be the one that implemented.
   const brokenChain = (walk) => !walk.row || walk.loop || walk.dangling;
 
-  /** The actor fields of a session of this relay: its root and its line. */
-  function verifierContext(conversationId) {
+  // A session's line, walked from this relay's rows. `walk.gap`: the first
+  // row whose bound origin from another relay carries no line (a session
+  // created before lines were recorded), for project-lineage.mjs to ask its
+  // creating relay about.
+  function walkLine(conversationId) {
     const start = text(conversationId);
     const first = follow(start, 'compacted_from');
     const rootId = first.row?.id || start;
-    const lineage = [];
-    let unknown = brokenChain(first);
-    const add = (entry) => {
-      if (lineage.some((item) => sameEntry(item, entry))) return;
-      if (lineage.length >= LINEAGE_MAX) {
-        unknown = true;
-        return;
-      }
-      lineage.push(Object.freeze({ relayId: entry.relayId, conversationId: entry.conversationId }));
-    };
-    if (rootId) add({ relayId: self, conversationId: rootId });
+    const walk = { rootId, lineage: [], unknown: brokenChain(first), gap: null, walked: new Set() };
+    if (rootId) add(walk, { relayId: self, conversationId: rootId });
+    if (first.row) {
+      walk.walked.add(first.row.id);
+      walkFrom(first.row, walk);
+    }
+    return walk;
+  }
 
-    let row = first.row;
-    const walked = new Set(row ? [row.id] : []);
-    while (row && !unknown) {
+  function add(walk, entry) {
+    if (walk.lineage.some((item) => sameEntry(item, entry))) return;
+    if (walk.lineage.length >= LINEAGE_MAX) {
+      walk.unknown = true;
+      return;
+    }
+    walk.lineage.push(Object.freeze({ relayId: entry.relayId, conversationId: entry.conversationId }));
+  }
+
+  // The line from `row` (already walked and added) toward the person.
+  function walkFrom(start, walk) {
+    let row = start;
+    while (row && !walk.unknown) {
       // Only a row without an origin (a person's own session) ends the line;
       // one that cannot be read is not known to have none.
-      if (!text(row.origin_json)) break;
+      if (!text(row.origin_json)) return;
       const origin = parseOrigin(row.origin_json);
       if (!origin) {
-        unknown = true;
-        break;
+        walk.unknown = true;
+        return;
       }
       // An origin no key or loopback bound names a creator nobody checked.
-      if (origin.verified === false) { unknown = true; break; }
+      if (origin.verified === false) {
+        walk.unknown = true;
+        return;
+      }
       const creatorId = text(origin.conversationId);
       const creatorRelay = text(origin.relayId);
       // An origin that names no creator session cannot be followed.
       if (!creatorId) {
-        unknown = true;
-        break;
+        walk.unknown = true;
+        return;
       }
       if (origin.local === true || creatorRelay === self) {
         const creator = follow(creatorId, 'compacted_from');
-        if (brokenChain(creator) || walked.has(creator.row.id)) {
-          unknown = true;
-          break;
+        if (brokenChain(creator) || walk.walked.has(creator.row.id)) {
+          walk.unknown = true;
+          return;
         }
-        walked.add(creator.row.id);
-        add({ relayId: self, conversationId: creator.row.id });
+        walk.walked.add(creator.row.id);
+        add(walk, { relayId: self, conversationId: creator.row.id });
         row = creator.row;
         continue;
       }
       if (!creatorRelay) {
-        unknown = true;
-        break;
+        walk.unknown = true;
+        return;
       }
-      add({ relayId: creatorRelay, conversationId: creatorId });
+      add(walk, { relayId: creatorRelay, conversationId: creatorId });
       const remote = origin.lineage == null ? null : readLineage(origin.lineage);
       if (!remote) {
-        unknown = true;
-        break;
+        walk.unknown = true;
+        if (origin.lineage == null && origin.verified === true && text(origin.entryId) && !walk.gap) {
+          walk.gap = { conversationId: row.id, origin };
+        }
+        return;
       }
-      for (const entry of remote) add(entry);
-      break;
+      for (const entry of remote) {
+        if (walk.unknown) return;
+        if (entry.relayId !== self) {
+          add(walk, entry);
+          continue;
+        }
+        // Another relay's word about a session of this relay is not taken:
+        // this relay walks it from its own rows. One it cannot find, or the
+        // walked session itself named as its own ancestor (a loop), leaves
+        // the line unknown. One walked already (a line that crossed between
+        // the relays more than once names it again) added its line then.
+        const own = follow(entry.conversationId, 'compacted_from');
+        if (brokenChain(own) || own.row.id === walk.rootId) {
+          walk.unknown = true;
+          return;
+        }
+        if (walk.walked.has(own.row.id)) continue;
+        walk.walked.add(own.row.id);
+        add(walk, { relayId: self, conversationId: own.row.id });
+        walkFrom(own.row, walk);
+      }
+      return;
     }
-    return Object.freeze({ conversationId: rootId, lineage: Object.freeze(lineage), lineageUnknown: unknown });
+  }
+
+  /** The actor fields of a session of this relay: its root and its line. */
+  function verifierContext(conversationId) {
+    const walk = walkLine(conversationId);
+    return Object.freeze({ conversationId: walk.rootId, lineage: Object.freeze(walk.lineage), lineageUnknown: walk.unknown });
+  }
+
+  /**
+   * Why a session's line is unknown only for want of a line another relay
+   * holds: `{ conversationId, origin }` of the first row whose bound origin
+   * carries none (null when the line is known, or unknown for another reason).
+   */
+  function lineGap(conversationId) {
+    const walk = walkLine(conversationId);
+    if (!walk.unknown || !walk.gap) return null;
+    return walk.gap;
   }
 
   // The answer of a check as the service stores it: no detail of git's.
@@ -203,5 +259,5 @@ export function createProjectVerifier({
     return answerOf(check, hex);
   }
 
-  return { verifierContext, checkForVerify };
+  return { verifierContext, lineGap, checkForVerify };
 }

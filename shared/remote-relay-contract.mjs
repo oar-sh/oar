@@ -148,6 +148,8 @@ export const REMOTE_RELAY_PROJECT_MOVE_PATHS = Object.freeze({
 });
 // The routes a paired relay's key calls for the tracker actions, on the
 // relay that keeps the project (project-peer.mjs), the re-check's and the move's.
+// session_lineage asks the relay that created a session for its creating
+// session's line (server/services/project-lineage.mjs).
 export const REMOTE_RELAY_PROJECT_PEER_PATHS = Object.freeze({
   list_projects: '/api/remote-projects/list',
   read_project: '/api/remote-projects/read',
@@ -156,6 +158,7 @@ export const REMOTE_RELAY_PROJECT_PEER_PATHS = Object.freeze({
   update_slice: '/api/remote-projects/update-slice',
   propose_rule: '/api/remote-projects/propose-rule',
   project_activity: '/api/remote-projects/activity',
+  session_lineage: '/api/remote-projects/session-lineage',
   ...REMOTE_RELAY_PROJECT_RECHECK_PATHS,
   ...REMOTE_RELAY_PROJECT_MOVE_PATHS,
 });
@@ -507,6 +510,7 @@ export const REMOTE_RELAY_PEER_ROUTES = Object.freeze([
   'POST /api/remote-projects/move-status',
   'POST /api/remote-projects/move-check',
   'POST /api/remote-projects/activity',
+  'POST /api/remote-projects/session-lineage',
 ]);
 
 // The peer-key routes (remote-relay-peer-keys.mjs).
@@ -719,7 +723,7 @@ export const REMOTE_RELAY_TOOL_DESCRIPTION =
   + 'subscribe {events:["relay_restarted"], once:true} to be woken when it is back (your CLI\'s own timers do not '
   + 'survive it; use schedule for those). A restart requested while a turn that relay_restarted woke still runs does not wake that '
   + 'conversation (a once subscription ends with it). '
-  + 'project_changed (only when named, with project: its key or id, no sessions): a slice\'s state, a milestone closed, the project paused or resumed, a new warning (its kind and slice; past 5 at once one more with the count of the rest) (keys, ids, states, who: owner, home_agent, paired_agent, or relay for a warning; it ends when the project is deleted). '
+  + 'project_changed (only when named, with project: its key or id, no sessions): a slice\'s state, a slice moved to another milestone (from, to: milestone keys), a milestone closed, the project paused or resumed, a new warning (its kind and slice; past 5 at once one more with the count of the rest) (keys, ids, states, who: owner, home_agent, paired_agent, or relay for a warning; it ends when the project is deleted). '
   + 'heartbeat_minutes adds a heartbeat '
   + 'while work runs, so you can tell your watching works. Events within 30 s come as one message; past '
   + `${RELAY_EVENT_LIMITS.wakesPerHour} messages an hour the rest comes as a digest every 10 min, questions and errors at once. `
@@ -780,8 +784,11 @@ export const REMOTE_RELAY_TOOL_DESCRIPTION =
   + 'ready slice whose dependencies are verified, and what blocks the ready ones before it. update_project {project, ...} plans one: '
   + 'create:true with name (and goal) creates a project under the key project; name and goal change it; milestones {add, order} adds '
   + 'milestones and puts them in order; milestones {park, unpark} parks milestones and takes them back (a parked milestone counts '
-  + 'nowhere: not in the progress, never the current one, and next_slice passes its slices by); slices {add, milestone, order} adds '
-  + 'slices and puts a milestone\'s slices in order; close_milestone closes a milestone whose slices are all verified or dropped. Each '
+  + 'nowhere: not in the progress, never the current one, and next_slice passes its slices by); slices {add, move, milestone, order} adds '
+  + 'slices, moves slices to another milestone of the project (move [{slice, milestone, after?}]: a slice keeps its id, state, history, '
+  + 'links, checks, usage and dependencies; a closed milestone on either side refuses it; into a parked milestone from an open one it '
+  + 'needs the right to close, park and unpark milestones too) and puts a milestone\'s slices in order (after a move in the same call, '
+  + 'order lists that milestone\'s slices as they are after the move); close_milestone closes a milestone whose slices are all verified or dropped. Each '
   + 'of those is its own change, in that order; a refusal stops the rest, and its details list the '
   + 'changes already made (done). update_slice {project, slice, ...} works on a slice: state moves it (in_progress claims it; '
   + 'implemented takes commit and branch; verified takes check_note, and commit on a project with a repo, and is for another session, '
@@ -1156,6 +1163,22 @@ export const REMOTE_RELAY_TOOL_INPUT_SCHEMA = Object.freeze({
           },
           description: `New slices, in this order (at most ${REMOTE_RELAY_PROJECT_LIMITS.addMax}).`,
         },
+        move: {
+          type: 'array',
+          maxItems: REMOTE_RELAY_PROJECT_LIMITS.addMax,
+          items: {
+            type: 'object',
+            properties: {
+              slice: { type: 'string', description: 'The slice to move, by key or id.' },
+              milestone: { type: 'string', description: 'The milestone of the same project it moves to, by key or id.' },
+              after: { type: 'string', description: 'The slice of that milestone it goes after (default: last).' },
+            },
+            required: ['slice', 'milestone'],
+          },
+          description: `Slices to move to another milestone of the project, in this order (at most ${REMOTE_RELAY_PROJECT_LIMITS.addMax}). `
+            + 'A slice keeps its id, state, history, links, checks, usage and dependencies. Into a parked milestone from an open one '
+            + 'it needs the agent right to close, park and unpark milestones as well. A closed milestone on either side refuses it.',
+        },
         milestone: { type: 'string', description: 'The milestone whose slices order lists.' },
         order: {
           type: 'array',
@@ -1164,7 +1187,7 @@ export const REMOTE_RELAY_TOOL_INPUT_SCHEMA = Object.freeze({
           description: 'Every slice of that milestone, by key or id, in the new order.',
         },
       },
-      description: 'update_project: add slices and put a milestone\'s slices in order.',
+      description: 'update_project: add slices, move slices to another milestone, and put a milestone\'s slices in order.',
     },
     close_milestone: { type: 'string', description: 'update_project: close this milestone (key or id) once its slices are verified or dropped.' },
     state: {
@@ -1936,8 +1959,9 @@ function validateAskAction(action, input, args) {
 const PROJECT_ITEM_FIELDS = Object.freeze({
   milestones: Object.freeze(['add', 'order', 'park', 'unpark']),
   milestone: Object.freeze(['key', 'title', 'goal', 'after']),
-  slices: Object.freeze(['add', 'milestone', 'order']),
+  slices: Object.freeze(['add', 'move', 'milestone', 'order']),
   slice: Object.freeze(['milestone', 'key', 'title', 'notes', 'spec_ref', 'depends_on', 'after', 'state']),
+  move: Object.freeze(['slice', 'milestone', 'after']),
   link: Object.freeze(['kind', 'ref', 'title']),
 });
 
@@ -2044,6 +2068,18 @@ function validateProjectAction(action, input, args) {
       });
       if (!added.ok) return invalid(added.error);
       if (added.value) out.add = added.value;
+      if (key === 'slices') {
+        const moved = projectItems(value, 'move', {
+          itemFields: PROJECT_ITEM_FIELDS.move,
+          kinds: [['slice', 'text'], ['milestone', 'text'], ['after', 'text']],
+          required: ['slice', 'milestone'],
+          max: REMOTE_RELAY_PROJECT_LIMITS.addMax,
+          ignored: ignoredInside,
+          label: 'slices.move',
+        });
+        if (!moved.ok) return invalid(moved.error);
+        if (moved.value) out.move = moved.value;
+      }
       error = copyProjectFields(value, out, key === 'slices' ? [['milestone', 'text'], ['order', 'list']] : [['order', 'list'], ['park', 'list'], ['unpark', 'list']], `${key}.`);
       if (error) return invalid(error);
       for (const field of ['order', 'park', 'unpark']) {

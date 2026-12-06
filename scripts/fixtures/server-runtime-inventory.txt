@@ -713,6 +713,7 @@ route POST /api/remote-projects/update-project
 route POST /api/remote-projects/update-slice
 route POST /api/remote-projects/propose-rule
 route POST /api/remote-projects/activity
+route POST /api/remote-projects/session-lineage
 route POST /api/remote-projects/commit-check-result
 route POST /api/remote-projects/check-commit
 route POST /api/remote-projects/import
@@ -758,6 +759,7 @@ route GET /api/projects/:projectId
 route GET /api/projects/:projectId/history
 route POST /api/projects/:projectId/slices/:sliceId/check-again
 route POST /api/projects/:projectId/slices/:sliceId/reopen
+route POST /api/projects/:projectId/slices/:sliceId/move
 route PATCH /api/projects/:projectId
 route GET /api/projects/:projectId/move-targets
 route POST /api/projects/:projectId/move

@@ -21,7 +21,8 @@ import { startRelayServer } from "./relay-server-harness.mjs";
  *
  * After each: the same project's page, the same milestone open, the Projects
  * button pressed, and one tap on it goes back to the session it came from;
- * the next tap opens the view again. Back walks the page, then the list.
+ * the next tap opens the view again at that page, the milestone still open.
+ * Back walks the page, then the list.
  * However it is left, the session's transcript takes the list's place.
  */
 
@@ -138,15 +139,18 @@ test.describe.serial("Projects when the app comes back", () => {
     }, cause);
   }
 
-  /** One tap leaves for the session it came from; the next opens the view again. */
+  /**
+   * One tap leaves for the session it came from; the next opens the view
+   * again, at the same project's page with the same milestone open.
+   */
   async function oneTapEachWay(page) {
     await tapProjects(page);
     await expect(page.locator("body")).not.toHaveClass(/\bprojects-view-active\b/);
     await expect(projectsButton(page)).toHaveAttribute("aria-pressed", "false");
     await expect.poll(() => convParam(page)).toBe(origin);
     await tapProjects(page);
-    await expect(page.locator("#messages > .projects-view")).toBeVisible();
-    await expect(projectsButton(page)).toHaveAttribute("aria-pressed", "true");
+    await expectSamePage(page);
+    await expect(page.locator("#messages > .projects-view")).toHaveCount(0);
   }
 
   async function openHedgerow(page) {

@@ -51,6 +51,7 @@ import { createProjectRecheck } from './project-recheck.mjs';
 import { createProjectDriftWatch } from './project-drift-watch.mjs';
 import { createProjectMove } from './project-move.mjs';
 import { createProjectActivityGather, createProjectActivityHandlers } from './project-activity.mjs';
+import { createProjectLineage, createProjectLineageHandlers } from './project-lineage.mjs';
 import { createProjectOwnerCard } from './project-owner-card.mjs';
 import { createProjectChangedFeed, projectDeletedDetail } from './project-changed-events.mjs';
 import { createProjectFilings } from './project-filings.mjs';
@@ -320,7 +321,8 @@ export function createProjectTool({
   const handles = (action) => REMOTE_RELAY_PROJECT_ACTIONS.includes(action);
 
   // The writer is the session needWriter let through: always an agent.
-  function actorOf(call, rights) {
+  // `line`: ensureLine's answer, whose note says why a line is unknown.
+  function actorOf(call, rights, line = null) {
     const context = parts.verifier().verifierContext(call.conversationId);
     return {
       kind: 'agent',
@@ -331,7 +333,19 @@ export function createProjectTool({
       rights: [...rights],
       lineage: context.lineage,
       lineageUnknown: context.lineageUnknown,
+      ...(context.lineageUnknown && text(line?.note) ? { lineageNote: line.note } : {}),
     };
+  }
+
+  // A session created before lines were recorded: its creating relay is
+  // asked for the line first (project-lineage.mjs). Never throws.
+  const lineFill = parts?.database?.() ? createProjectLineage({ db: parts.database(), verifier: () => parts.verifier(), registry, client, now: parts.now, logger }) : null;
+  async function ensureLine(conversationId) {
+    try {
+      return (await lineFill?.ensure(conversationId)) || null;
+    } catch {
+      return null;
+    }
   }
 
   // Only a session's own agent token writes, for the conversation it is bound
@@ -399,6 +413,7 @@ export function createProjectTool({
     auditWrite,
     askRights,
     checkForVerify: (input) => parts.verifier().checkForVerify(input),
+    ensureLine,
     randomUUID,
     outbox,
     callerGone: (id) => parts.conversationGone?.(id) ?? false,
@@ -419,7 +434,7 @@ export function createProjectTool({
   // A move of this relay's project to a paired relay, and the import of one
   // moved here (its peer paths go past the same gates as the tracker's).
   const move = createProjectMove({ parts, db: parts?.database?.() || null, registry, client, outbox, projectRefs, auditWrite, logger, now: parts?.now });
-  const handlers = { ...recheck.handlers, ...move.handlers, ...createProjectActivityHandlers({ parts }) };
+  const handlers = { ...recheck.handlers, ...move.handlers, ...createProjectActivityHandlers({ parts }), ...createProjectLineageHandlers({ parts }) };
   const peer = createProjectPeer({ parts, registry, selfName, handlers, logger });
   parts?.useCheckAgain?.((actor, project, slice) => recheck.checkAgain(actor, project, slice));
   parts?.useMove?.({ moveProject: move.moveProject, cancelMove: move.cancelMove, moveState: move.moveState, offerItems: move.offerItems, answerOffer: move.answerOffer });
@@ -462,7 +477,8 @@ export function createProjectTool({
     const commitCheck = plan.verify
       ? await parts.verifier().checkForVerify({ conversationId: call.conversationId, repo: plan.verify.repo, commit: plan.verify.commit, signal: call.signal })
       : null;
-    executeSteps(service, plan, actorOf(call, rights), { writeId: text(randomUUID()), commitCheck }, call.done);
+    const line = await ensureLine(call.conversationId);
+    executeSteps(service, plan, actorOf(call, rights, line), { writeId: text(randomUUID()), commitCheck }, call.done);
     if (commitCheck) {
       try {
         recheck.noteVerified({ home: parts.selfRelayId(), projectId: plan.state.projectId, sliceId: plan.sliceId, commitCheck, repo: plan.verify.repo, conversationId: call.conversationId, answer: { done: call.done } });
@@ -502,6 +518,7 @@ export function createProjectTool({
     }
     const writeId = text(randomUUID());
     const { relay: _relay, ...rest } = args;
+    await ensureLine(call.conversationId);
     const context = parts.verifier().verifierContext(call.conversationId);
     outbox.enqueue({
       home: self,
@@ -541,6 +558,8 @@ export function createProjectTool({
       if (parts.conversationGone?.(conversationId)) {
         result = { applied: false, code: REMOTE_RELAY_PROJECT_OUTBOX_CODES.callerGone };
       } else {
+        // Asked before the project is read: nothing waits between the read and the write.
+        const line = await ensureLine(conversationId);
         const view = service.readProject(row.project_id, { historyLimit: 0 });
         if (view.project.moving) return { stop: 'project' };
         const plan = planProjectWrite(row.action, body.args || {}, view);
@@ -554,6 +573,7 @@ export function createProjectTool({
           rights: Array.isArray(body.rights) ? body.rights : [],
           lineage: context.lineage,
           lineageUnknown: context.lineageUnknown,
+          ...(context.lineageUnknown && text(line?.note) ? { lineageNote: line.note } : {}),
         };
         const commitCheck = body.commitCheck && typeof body.commitCheck === 'object' ? body.commitCheck : null;
         const done = [];
@@ -732,6 +752,8 @@ export function createProjectTool({
     // create_session's bootstrap refused for a paused project: the owner's card, then once more.
     holdPaused: createPauseHold({ requestApproval }),
     peer: (input) => peer.handle(input),
+    // A session's line asked of its creating relay when it has none (create_session's origin). Never throws.
+    ensureLine,
     // The owner's "Check again" of a slice's pending commit check (its route reaches it through parts).
     checkAgain: (actor, project, slice) => recheck.checkAgain(actor, project, slice),
     // The person's move of a project to a paired relay (no route yet).

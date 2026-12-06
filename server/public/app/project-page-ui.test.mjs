@@ -22,6 +22,8 @@ window.openConversation = async (id) => { opened.push(id); };
 
 const SELF = 'instance-bench';
 const NOW = new Date().toISOString();
+// Milestones after the first, for the tests of their folds.
+let moreMilestones = [];
 function pageBody(id) {
   return {
     ok: true,
@@ -33,7 +35,7 @@ function pageBody(id) {
     currentMilestoneId: 'mil_1',
     milestones: [{ id: 'mil_1', key: 'm1', title: 'Beds', state: 'open', progress: { verified: 0, total: 1, dropped: 0, label: '0 of 1 verified' }, slices: [
       { id: 'slc_s1', key: 's1', title: 'Dig', state: 'verified', version: 3, commitCheck: 'pending', claimed: null, awaitingOwner: false, verified: { commit: 'abc1234', note: '', check: { result: 'pending' } } },
-    ] }],
+    ] }, ...moreMilestones],
     links: [],
     groups: [],
     verifications: [{ id: 'ver_1', status: 'pending', projectId: id, projectKey: 'walnut', sliceId: 'slc_s1', sliceKey: 's1', sliceTitle: 'Dig', version: 3, evidence: { note: 'done' }, session: { id: 'c-soil', title: 'Soil' }, createdAt: NOW }],
@@ -47,6 +49,7 @@ const requests = [];
 let checkAnswer = { ok: true, result: 'ok' };
 let verifyRefusal = null;
 let reopenRefusal = null;
+let moveRefusal = null;
 let importDraft = false;
 globalThis.fetch = async (rawUrl, options = {}) => {
   const url = new URL(String(rawUrl), 'http://localhost/');
@@ -60,6 +63,8 @@ globalThis.fetch = async (rawUrl, options = {}) => {
   else if (url.pathname.endsWith('/check-again')) {
     await new Promise((resolve) => setTimeout(resolve, 30));
     body = checkAnswer;
+  } else if (url.pathname.endsWith('/move') && moveRefusal) {
+    return new Response(JSON.stringify(moveRefusal.body), { status: moveRefusal.status, headers: { 'Content-Type': 'application/json' } });
   } else if (url.pathname.endsWith('/reopen') && reopenRefusal) {
     return new Response(JSON.stringify(reopenRefusal.body), { status: reopenRefusal.status, headers: { 'Content-Type': 'application/json' } });
   } else if (url.pathname.endsWith('/answer') && verifyRefusal) {
@@ -277,6 +282,116 @@ test('Reopen: a refusal of the reason stays in the dialog; a stale version close
   reopenRefusal = null;
 });
 
+// The Move dialog: the other open and parked milestones of the page as drawn.
+const moveDialog = () => document.querySelector('body > dialog.project-move-dialog');
+const moveButton = () => host.querySelector('[data-page-action="move"]');
+const BEDS = { id: 'mil_b', key: 'beds', title: 'Raised beds', state: 'open', version: 5, progress: { verified: 0, total: 1, dropped: 0, label: '0 of 1 verified' }, slices: [
+  { id: 'slc_t1', key: 't1', title: 'Frame', state: 'planned', version: 1, commitCheck: 'none', claimed: null, awaitingOwner: false, verified: null },
+] };
+const SHED = { id: 'mil_p', key: 'shed', title: 'Shed', state: 'parked', version: 2, progress: { verified: 0, total: 0, dropped: 0, label: '0 of 0 verified' }, slices: [] };
+const SHUT = { id: 'mil_c', key: 'shut', title: 'Done', state: 'closed', version: 9, progress: { verified: 0, total: 0, dropped: 0, label: '0 of 0 verified' }, slices: [] };
+async function withTargets() {
+  moreMilestones = [BEDS, SHED, SHUT];
+  click('[data-page-action="refresh"]');
+  await wait(50);
+}
+async function openMove() {
+  await wait(DEBOUNCE);
+  clear();
+  host.querySelector('[data-slice-id="slc_s1"] [data-page-action="move"]').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  const dialog = moveDialog();
+  assert.ok(dialog, 'the dialog is open');
+  assert.equal(dialog.open || dialog.hasAttribute('open'), true);
+  return dialog;
+}
+const submitMove = (dialog) => dialog.querySelector('form').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+const pick = (dialog, name, value) => {
+  const select = dialog.querySelector(`select[name="${name}"]`);
+  select.value = value;
+  select.dispatchEvent(new window.Event('change', { bubbles: true }));
+};
+
+test('Move: no button while every other milestone is closed; then a dialog with the other open and parked milestones and their places; Cancel sends nothing and gives focus back', async () => {
+  moreMilestones = [SHUT];
+  click('[data-page-action="refresh"]');
+  await wait(50);
+  assert.equal(moveButton(), null);
+  await withTargets();
+  const dialog = await openMove();
+  assert.equal(dialog.querySelector('#project-move-title').textContent, 'Move s1 to milestone');
+  host.querySelector('[data-page-action="move"]').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  assert.equal(document.querySelectorAll('dialog.project-move-dialog').length, 1, 'one at a time');
+  const options = (name) => [...dialog.querySelectorAll(`select[name="${name}"] option`)].map((option) => option.textContent);
+  assert.deepEqual(options('milestone'), ['Raised beds', 'Shed (parked: counts nowhere)']);
+  assert.deepEqual(options('after'), ['At the end', 'After t1']);
+  pick(dialog, 'milestone', 'mil_p');
+  assert.deepEqual(options('after'), ['At the end'], 'the places follow the milestone');
+  dialog.querySelector('.project-reopen-cancel').click();
+  await wait(20);
+  assert.equal(moveDialog(), null);
+  assert.equal(document.activeElement, host.querySelector('[data-slice-id="slc_s1"] [data-page-action="move"]'));
+  assert.deepEqual(requests, []);
+});
+
+test('Move: posts the target with the slice\'s and the milestone\'s versions as shown, opens the target milestone, keeps the slice unfolded, reloads and focuses the slice', async () => {
+  const { MILESTONE_FOLDS_PREFIX: M, SLICE_FOLDS_PREFIX: S } = await import('./project-page-view.mjs');
+  window.localStorage.removeItem(`${M}${SELF}.prj_walnut`);
+  window.localStorage.removeItem(`${S}${SELF}.prj_walnut`);
+  const fold = () => host.querySelector('.project-milestone-fold[data-milestone-id="mil_b"]');
+  assert.equal(fold().open, false, 'the target is folded before');
+  const dialog = await openMove();
+  pick(dialog, 'after', 't1');
+  submitMove(dialog);
+  await wait(50);
+  assert.deepEqual(requests.map((request) => [request.method, request.path, request.body]), [
+    ['POST', '/api/projects/prj_walnut/slices/slc_s1/move', { milestone: 'mil_b', after: 't1', version: 3, milestoneVersion: 5 }],
+    ['GET', '/api/projects/prj_walnut', null],
+  ]);
+  assert.equal(moveDialog(), null);
+  assert.equal(fold().open, true, 'the target milestone is open after the reload');
+  assert.deepEqual(JSON.parse(window.localStorage.getItem(`${M}${SELF}.prj_walnut`)).open, ['mil_b']);
+  assert.deepEqual(JSON.parse(window.localStorage.getItem(`${S}${SELF}.prj_walnut`)).open, ['slc_s1']);
+  const row = host.querySelector('[data-slice-id="slc_s1"]');
+  assert.equal(row.querySelector('button.project-slice-head').getAttribute('aria-expanded'), 'true');
+  assert.equal(document.activeElement, row, 'the slice\'s row has the focus');
+  // At the end, into the parked one: after is null.
+  const again = await openMove();
+  pick(again, 'milestone', 'mil_p');
+  submitMove(again);
+  await wait(50);
+  assert.deepEqual(requests[0].body, { milestone: 'mil_p', after: null, version: 3, milestoneVersion: 2 });
+  window.localStorage.removeItem(`${M}${SELF}.prj_walnut`);
+  window.localStorage.removeItem(`${S}${SELF}.prj_walnut`);
+});
+
+test('Move: a refusal stays in the dialog; a stale answer closes it, says so and reloads, and opens nothing', async () => {
+  let dialog = await openMove();
+  moveRefusal = { status: 400, body: { ok: false, error: 'after names a slice of that milestone', code: 'PROJECT_INVALID' } };
+  submitMove(dialog);
+  await wait(50);
+  assert.equal(moveDialog(), dialog);
+  assert.match(dialog.querySelector('[role="alert"]').textContent, /after names a slice/);
+  assert.deepEqual(requests.map((request) => request.method), ['POST']);
+  dialog.querySelector('.project-reopen-cancel').click();
+  await wait(20);
+  const { MILESTONE_FOLDS_PREFIX: M } = await import('./project-page-view.mjs');
+  for (const code of ['PROJECT_CONFLICT', 'PROJECT_MILESTONE_CLOSED', 'PROJECT_MILESTONE_NOT_FOUND', 'PROJECT_SLICE_NOT_FOUND']) {
+    dialog = await openMove();
+    moveRefusal = { status: 409, body: { ok: false, error: 'the project changed meanwhile', code } };
+    submitMove(dialog);
+    await wait(50);
+    assert.equal(moveDialog(), null, code);
+    assert.deepEqual(requests.map((request) => [request.method, request.search]), [['POST', ''], ['GET', '']], code);
+    assert.match(document.getElementById('relay-toast')?.textContent || document.getElementById('model-banner')?.textContent || '', /changed meanwhile/);
+    assert.equal(window.localStorage.getItem(`${M}${SELF}.prj_walnut`), null, `${code}: no fold opened`);
+    assert.equal(document.activeElement, host.querySelector('[data-slice-id="slc_s1"] [data-page-action="move"]'), code);
+  }
+  moveRefusal = null;
+  moreMilestones = [];
+  click('[data-page-action="refresh"]');
+  await wait(50);
+});
+
 test('Back and Refresh stay pinned at the top; an edge once the page has scrolled under them, kept through a reload', async () => {
   const toolbar = () => host.querySelector(':scope > .project-page > .project-page-toolbar');
   assert.deepEqual([...toolbar().querySelectorAll('button')].map((node) => node.dataset.pageAction), ['back', 'refresh']);
@@ -409,4 +524,90 @@ test('a browser that keeps nothing (storage refused, or every call throws): the 
     else delete window.localStorage;
   }
   assert.equal(typeof window.localStorage.getItem, 'function');
+});
+
+// ─── A milestone opened or closed by hand ───────────────────────────────────
+
+const { MILESTONE_FOLDS_PREFIX } = await import('./project-page-view.mjs');
+const milestoneKey = (projectId, relayId = SELF) => `${MILESTONE_FOLDS_PREFIX}${relayId}.${projectId}`;
+const milestonesOpen = () => Object.fromEntries([...host.querySelectorAll('.project-milestone-fold[data-milestone-id]')].map((fold) => [fold.dataset.milestoneId, fold.open]));
+const clickMilestone = (id) => click(`.project-milestone-fold[data-milestone-id="${id}"] > summary.project-milestone-head`);
+const MIL_2 = { id: 'mil_2', key: 'm2', title: 'Paths', state: 'open', progress: { verified: 0, total: 0, dropped: 0, label: '0 of 0 verified' }, slices: [] };
+
+test('a milestone: the current one open by default, drawing writes nothing; one closed or opened by hand stays so per relay and project, through a re-render, a reload, a fresh page and a later visit', async () => {
+  window.localStorage.clear();
+  moreMilestones = [MIL_2];
+  try {
+    await ui.openProjectPage('prj_walnut', { repaint });
+    assert.deepEqual(milestonesOpen(), { mil_1: true, mil_2: false }, 'today\'s default: the current milestone open');
+    repaint();
+    assert.equal(window.localStorage.getItem(milestoneKey('prj_walnut')), null, 'drawing the page keeps nothing');
+
+    clickMilestone('mil_1');
+    clickMilestone('mil_2');
+    assert.deepEqual(milestonesOpen(), { mil_1: false, mil_2: true }, 'the browser toggles them');
+    const { open, closed } = JSON.parse(window.localStorage.getItem(milestoneKey('prj_walnut')));
+    assert.deepEqual({ open, closed }, { open: ['mil_2'], closed: ['mil_1'] });
+    repaint();
+    assert.deepEqual(milestonesOpen(), { mil_1: false, mil_2: true }, 'a re-render keeps them');
+    ui.noteProjectPageChanged({ projectId: 'prj_walnut' });
+    await wait(DEBOUNCE);
+    assert.deepEqual(milestonesOpen(), { mil_1: false, mil_2: true }, 'a reload on a change keeps them');
+    ui.closeProjectPage();
+    // A fresh page (a reload of the app, a restart of the relay): nothing on screen to go by.
+    host.replaceChildren();
+    await ui.openProjectPage('prj_walnut', { repaint });
+    assert.deepEqual(milestonesOpen(), { mil_1: false, mil_2: true }, 'a fresh page keeps them');
+
+    ui.closeProjectPage();
+    host.replaceChildren();
+    await ui.openProjectPage('prj_other', { repaint });
+    assert.deepEqual(milestonesOpen(), { mil_1: true, mil_2: false }, 'another project with the same milestone ids: its own state');
+    ui.closeProjectPage();
+    host.replaceChildren();
+    const mine = window.localStorage.getItem(milestoneKey('prj_walnut'));
+    window.localStorage.setItem(milestoneKey('prj_walnut', 'instance-elsewhere'), mine);
+    window.localStorage.removeItem(milestoneKey('prj_walnut'));
+    await ui.openProjectPage('prj_walnut', { repaint });
+    assert.deepEqual(milestonesOpen(), { mil_1: true, mil_2: false }, 'another relay\'s entry for the same project id is not this one\'s');
+    ui.closeProjectPage();
+  } finally {
+    moreMilestones = [];
+    window.localStorage.clear();
+  }
+});
+
+test('a milestone kept that is gone from the project is dropped when the page loads; a new one keeps the default', async () => {
+  window.localStorage.clear();
+  window.localStorage.setItem(milestoneKey('prj_walnut'), JSON.stringify({ open: ['mil_gone'], closed: ['mil_1'], at: 5 }));
+  moreMilestones = [MIL_2];
+  try {
+    host.replaceChildren();
+    await ui.openProjectPage('prj_walnut', { repaint });
+    assert.deepEqual(milestonesOpen(), { mil_1: false, mil_2: false });
+    assert.deepEqual(JSON.parse(window.localStorage.getItem(milestoneKey('prj_walnut'))), { open: [], closed: ['mil_1'], at: 5 });
+    ui.closeProjectPage();
+  } finally {
+    moreMilestones = [];
+    window.localStorage.clear();
+  }
+});
+
+test('a milestone in a browser that keeps nothing: the click still opens or closes it, and a re-render keeps what is on screen', async () => {
+  const proto = Object.getPrototypeOf(window.localStorage);
+  const saved = { getItem: proto.getItem, setItem: proto.setItem, removeItem: proto.removeItem };
+  const refuse = () => { throw new window.DOMException('quota', 'QuotaExceededError'); };
+  try {
+    Object.assign(proto, { getItem: refuse, setItem: refuse, removeItem: refuse });
+    host.replaceChildren();
+    await ui.openProjectPage('prj_walnut', { repaint });
+    assert.deepEqual(milestonesOpen(), { mil_1: true });
+    clickMilestone('mil_1');
+    assert.deepEqual(milestonesOpen(), { mil_1: false });
+    repaint();
+    assert.deepEqual(milestonesOpen(), { mil_1: false }, 'a re-render keeps it');
+    ui.closeProjectPage();
+  } finally {
+    Object.assign(proto, saved);
+  }
 });

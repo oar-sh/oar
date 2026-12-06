@@ -10,6 +10,8 @@
 // or a group's project line, opens the project's page (project-page-ui.js) in
 // the list's place; while it is open, the list's reloads read this relay only.
 // Back goes from the page to the list, then to where the view was opened from.
+// The view opens again at the project whose page was open when it was left
+// (this browser keeps it); one left by Back or "← Projects" opens at the list.
 // A link to a project (`?project=<id>`, a paired relay's "Open there") opens
 // its page once the app is up (openProjectFromAddress).
 // "Import a project" in the view's toolbar opens New Chat in its import mode
@@ -28,12 +30,16 @@ import {
 import { createCoalescedRefresh } from './inbox-view.mjs';
 import {
   attachChoices,
+  forgetLastProject,
   groupProjectLines,
+  isProjectGone,
   PROJECTS_CSS,
+  readLastProject,
   renderGroupProjectLine,
   readProjectDeepLink,
   renderProjects,
   selfRelayOf,
+  writeLastProject,
 } from './projects-view.mjs';
 import {
   bindProjectPageHost,
@@ -201,17 +207,51 @@ async function showNothingOpen() {
   clearOpenConversation({ history: false });
 }
 
+function storage() {
+  try {
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
 // A project's page in the list's place; Back shows the list at its row.
-function showProjectPage(id) {
+// `remembered`: opened as the project open last ({ relayId, projectId }).
+function showProjectPage(id, { remembered = null } = {}) {
   focusProjectId = id;
   scrollToFocus = true;
   const host = document.getElementById('messages');
   if (host) host.scrollTop = 0;
-  return openProjectPage(id, { repaint: renderNow });
+  return openProjectPage(id, { repaint: renderNow }).then((result) => {
+    keepLastProject(id, result, remembered);
+    return result;
+  });
 }
 
+// A page that loaded is the one Projects opens at next time. One that is not
+// here for good (gone, archived, moved, another relay's) is forgotten; one
+// without an answer (network, timeout, 5xx, offline) stays kept for the next
+// open. Opened from memory, the list shows instead, without a note.
+function keepLastProject(id, result, remembered) {
+  if (!active || openProjectPageId() !== id) return;
+  const answer = result?.ok ? result.response : null;
+  const relayId = String(answer?.relay?.id || '');
+  const archived = answer?.project?.archived === true || answer?.readOnlyReason === 'archived';
+  const fits = !!answer?.project && !archived && (!remembered || remembered.relayId === relayId);
+  // Its id, not what it was opened by (a link may name its key, which can change).
+  if (fits) return writeLastProject(storage(), relayId, String(answer.project.id || id));
+  if (answer?.project || isProjectGone(result)) forgetLastProject(storage());
+  if (remembered && closeProjectPage()) showList();
+}
+
+// The list again; Projects opens at it next time.
 function backToList() {
   if (!closeProjectPage()) return;
+  forgetLastProject(storage());
+  showList();
+}
+
+function showList() {
   renderNow();
   void refreshProjects();
 }
@@ -225,7 +265,8 @@ export function closeProjectPageView() {
  * Opens the Projects view, or leaves it for the conversation it was opened
  * from (else `returnTo`, the session history stands on). `focus` (a project
  * id, from a group's line) opens that project's page, and keeps the view open;
- * the page's first load is what it resolves to then.
+ * the page's first load is what it resolves to then. Without it, the view
+ * opens at the project whose page was open last in this browser, if any.
  */
 export async function toggleProjectsView({ returnTo = '', focus = '' } = {}) {
   const focusId = String(focus || '').trim();
@@ -257,8 +298,11 @@ export async function toggleProjectsView({ returnTo = '', focus = '' } = {}) {
   addStyle();
   previousConversationId = String(currentConvId || '').trim() || cameFrom;
   active = true;
-  focusProjectId = focusId;
-  scrollToFocus = !!focusId;
+  // No project asked for: the one open last in this browser, if any.
+  const remembered = focusId ? null : readLastProject(storage());
+  const pageId = focusId || remembered?.projectId || '';
+  focusProjectId = pageId;
+  scrollToFocus = !!pageId;
   setCurrentConv(null);
   window.renderConvList?.();
   if (previousConversationId) localStorage.setItem('copilot_last_conv', previousConversationId);
@@ -275,7 +319,7 @@ export async function toggleProjectsView({ returnTo = '', focus = '' } = {}) {
   syncButton();
   const host = document.getElementById('messages');
   if (host) host.scrollTop = 0;
-  const opening = focusId ? showProjectPage(focusId) : null;
+  const opening = pageId ? showProjectPage(pageId, { remembered }) : null;
   renderNow();
   document.getElementById('sidebar')?.classList.remove('open');
   document.getElementById('sidebar-overlay')?.classList.remove('visible');

@@ -24,7 +24,8 @@
 // conversationId (the session's lineage root), calledAs, relayName, rights,
 // lineage, lineageUnknown }. `lineage` is the caller's ancestor set as its own
 // relay read it (project-verifier.mjs): at most 8 { relayId, conversationId },
-// its own entry first; `lineageUnknown` says the chain could not be read.
+// its own entry first; `lineageUnknown` says the chain could not be read, and
+// `lineageNote` (optional) why, in words for the refusal.
 // Only an agent's `verified` reads them.
 // `rights` is what the caller's relay already decided (the agent rights
 // `projects`, `slices`, `milestones`); this service never asks for one. Only
@@ -483,6 +484,9 @@ function sameLineage(a, b) {
 // readLineage reads one (shared with the origin a session is created with).
 export { LINEAGE_MAX, readLineage };
 
+// The longest note on why a caller's line is unknown, in characters.
+const LINEAGE_NOTE_MAX = 300;
+
 // How far a commit check's time may run ahead of this relay's clock.
 const COMMIT_CHECK_FUTURE_MS = 5 * 60 * 1000;
 
@@ -728,6 +732,8 @@ export function createProjectService({
     return Object.freeze({
       lineage,
       lineageUnknown: actor.lineageUnknown === true || lineage == null,
+      // Why the line is unknown, when the caller's relay knows (project-lineage.mjs).
+      lineageNote: text(actor.lineageNote).replace(/[\r\n]+/g, ' ').slice(0, LINEAGE_NOTE_MAX),
       kind: actor.kind,
       relayId,
       conversationId: actor.kind === 'person' ? '' : text(actor.conversationId),
@@ -1712,7 +1718,18 @@ export function createProjectService({
     });
   }
 
-  /** Move a slice within its milestone or into another one (`after` a slice there, or at the end). */
+  /**
+   * Move a slice into another milestone of its project, or within its own
+   * (`after` a slice there, else at the end; within its own milestone only
+   * with `after`). The slice keeps its id, state, history, links, checks,
+   * usage and dependencies. Rights: `slices`, and `milestones` as well when
+   * it leaves an open milestone for a parked one (that takes it out of the
+   * progress, like parking). A closed milestone on either side refuses a move
+   * between milestones; within a closed milestone the order may change, as
+   * with a reorder. Only a move between milestones raises the slice's
+   * version; both milestones' versions rise. Options: `version` (the
+   * slice's), `milestoneVersion` (the target milestone's).
+   */
   function moveSlice(actorInput, ref, sliceRef, { milestone: milestoneRef = null, after = null } = {}, opts = {}) {
     return write(actorInput, ref, opts, (ctx) => {
       const { actor, project } = ctx;
@@ -1721,30 +1738,48 @@ export function createProjectService({
       checkVersion(opts.version, slice, 'slice', project.id);
       const from = repo.milestoneById(project.id, slice.milestone_id);
       const to = milestoneRef ? findMilestone(project.id, milestoneRef) : from;
-      if (to.id !== from.id && to.state === 'closed') fail(PROJECT_ERRORS.milestoneClosed, 'the milestone is closed', { milestoneId: to.id });
+      const across = to.id !== from.id;
       const targetIds = repo.slicesOfMilestone(to.id).map((row) => row.id);
+      if (opts.milestoneVersion != null) {
+        const wanted = Number(opts.milestoneVersion);
+        if (!Number.isInteger(wanted)) fail(PROJECT_ERRORS.invalid, 'milestoneVersion must be an integer', { field: 'milestoneVersion' });
+        if (wanted !== to.version) {
+          fail(PROJECT_ERRORS.conflict, `the milestone changed since version ${wanted}`, {
+            milestoneId: to.id,
+            state: to.state,
+            version: to.version,
+            order: targetIds,
+            ...lastBy(repo.lastHistoryOfMilestone(project.id, to.id)),
+          });
+        }
+      }
+      if (across && from.state === 'closed') fail(PROJECT_ERRORS.milestoneClosed, 'the slice\'s milestone is closed', { milestoneId: from.id, side: 'from' });
+      if (across && to.state === 'closed') fail(PROJECT_ERRORS.milestoneClosed, 'the milestone is closed', { milestoneId: to.id, side: 'to' });
+      if (across && to.state === 'parked' && from.state !== 'parked') needRight(actor, PROJECT_RIGHTS.milestones, 'moving a slice into a parked milestone');
+      const unchanged = () => ({ sliceId: slice.id, state: slice.state, version: slice.version, milestoneId: from.id, unchanged: true });
+      if (!across && !after) return unchanged();
       const afterId = after ? findSlice(project.id, after).id : null;
       if (afterId && (afterId === slice.id || !targetIds.includes(afterId))) fail(PROJECT_ERRORS.invalid, 'after must name another slice of that milestone', { field: 'after' });
       const order = placeAfter(targetIds, slice.id, afterId, 'slice');
-      if (to.id === from.id && sameValue(order, targetIds)) return { sliceId: slice.id, state: slice.state, version: slice.version, unchanged: true };
-      const version = slice.version + 1;
-      if (to.id !== from.id) {
+      if (!across && sameValue(order, targetIds)) return unchanged();
+      const version = across ? slice.version + 1 : slice.version;
+      if (across) {
         repo.updateSlice(slice.id, { milestone_id: to.id, version, updated_at: ctx.at });
         renumberSlices(from.id);
         repo.updateMilestone(from.id, { version: from.version + 1, updated_at: ctx.at });
-      } else {
-        repo.updateSlice(slice.id, { version, updated_at: ctx.at });
       }
       renumberSlices(to.id, order);
-      repo.updateMilestone(to.id, { version: to.version + 1, updated_at: ctx.at });
+      const milestoneVersion = to.version + 1;
+      repo.updateMilestone(to.id, { version: milestoneVersion, updated_at: ctx.at });
+      const position = order.indexOf(slice.id) + 1;
       ctx.log({
         action: 'slice.move',
         milestoneId: to.id,
         sliceId: slice.id,
         before: { milestoneId: from.id, position: slice.position },
-        after: { milestoneId: to.id, position: order.indexOf(slice.id) + 1 },
+        after: { milestoneId: to.id, position },
       });
-      return { sliceId: slice.id, state: slice.state, version, milestoneId: to.id };
+      return { sliceId: slice.id, state: slice.state, version, milestoneId: to.id, milestoneVersion, fromMilestoneId: from.id, position };
     });
   }
 
@@ -1806,7 +1841,8 @@ export function createProjectService({
   // stored check (null on a project without a repo).
   function verifyEvidence(actor, slice, { implementers, implementedBefore, checkNote, commit, repoValue, commitCheck }) {
     if (!Array.isArray(actor.lineage) || actor.lineageUnknown) {
-      fail(PROJECT_ERRORS.lineageUnknown, 'the calling session\'s ancestors could not be read; ask another session or the owner to verify', { sliceId: slice.id });
+      const why = actor.lineageNote ? ` (${actor.lineageNote})` : '';
+      fail(PROJECT_ERRORS.lineageUnknown, `the calling session's ancestors could not be read${why}; ask another session or the owner to verify`, { sliceId: slice.id });
     }
     const identities = [{ relayId: actor.relayId, conversationId: actor.conversationId }, ...actor.lineage];
     const workers = implementedBefore ? [...implementers, implementedBefore] : implementers;

@@ -24,6 +24,7 @@ import { applySchema } from '../db-schema.mjs';
 import { PROJECT_ERRORS, createProjectService } from './project-service.mjs';
 import { PAUSED_PROJECT_ALLOWED_FIELD, PROJECT_REF_UNAVAILABLE } from './session-project-ref.mjs';
 import { pausedBootstrapRefusal } from './project-pause-hold.mjs';
+import { createProjectParts } from './project-tool.mjs';
 import { markRemoteRelayLoopbackRequest } from './remote-relay-inbound.mjs';
 
 // ─── Fixtures ────────────────────────────────────────────────────────────────
@@ -60,6 +61,7 @@ function hostOf(url) {
 function createRegistry(relays) {
   return {
     list: () => relays,
+    get: (id) => relays.find((relay) => relay.id === id) || null,
     resolve(nameOrAlias) {
       const query = String(nameOrAlias || '').replace(/^@/, '').toLowerCase();
       const matches = relays.filter((relay) => relay.name.toLowerCase() === query || hostOf(relay.url) === query);
@@ -700,6 +702,8 @@ function setup({
   rightLevels = {},
   // This relay's database (a project of the local target is checked there), or null.
   db = null,
+  // This relay's projects (createProjectParts over db), or null.
+  projects = null,
 } = {}) {
   const unlocks = new Set(unlocked.map((relayId) => `c-1:${relayId}`));
   const approvedLocal = new Set(localApproved);
@@ -801,6 +805,7 @@ function setup({
     ...(resolveConversationId ? { resolveConversationId } : {}),
     relayEvents,
     loopGuard,
+    ...(projects ? { projects } : {}),
   });
   const run = (action, args = {}, conversationId = 'c-1') => dispatcher.dispatch({ conversationId, action, args });
   return { remote, local, dispatcher, run, logs, events, approvals, sleeps, clock, unlocks, approvedLocal, agentRights, rightCards, rightGrants };
@@ -4975,6 +4980,41 @@ test('create_session here sends the creator\'s lineage and the project, and show
   assert.equal('slice' in second, false);
   assert.deepEqual(second.origin.lineage, [{ relayId: 'relay-self-id', conversationId: 'c-1' }]);
   assert.equal('project' in plain.body, false);
+});
+
+test('create_session by a session another relay created before lines were recorded: its line is asked for; the create goes ahead without one when that fails', async () => {
+  const { db } = projectDb();
+  // c-1 was created by linux-test's c-far through their pairing; its origin has no line.
+  db.prepare('UPDATE conversations SET origin_json = ? WHERE id = ?')
+    .run(JSON.stringify({ relayId: LINUX.relayId, conversationId: 'c-far', hops: 1, verified: true, entryId: LINUX.id, epoch: 0 }), 'c-1');
+  const projects = createProjectParts({ db, selfRelayId: () => 'relay-self-id', logger: { log() {}, warn() {} } });
+  const { run, local, remote } = setupLocal({ db, projects, localApproved: ['c-1'] });
+  local.identity.relayId = 'relay-self-id';
+  const LINE = '/api/remote-projects/session-lineage';
+  const asked = () => remote.calls.filter((call) => call.path === LINE);
+
+  for (const failure of [remoteError(CODES.offline, 'Relay "linux-test" is offline'), null]) {
+    // null: the fake answers 404 there, as an older OAR does.
+    if (failure) remote.fail('POST', LINE, failure);
+    else remote.failures.clear();
+    const made = await run('create_session', { relay: 'this', text: PROMPT, wait_seconds: 0 });
+    assert.equal(made.status, 200, JSON.stringify(made.body));
+    assert.equal('lineage' in local.callsTo('POST', '/api/conversation/bootstrap').at(-1).body.origin, false);
+  }
+  assert.equal(asked().length, 2);
+  assert.deepEqual(asked()[0].body, { args: { conversationId: 'c-far' } });
+
+  // linux-test answers: the line is stored and goes along.
+  const answering = remote.request;
+  remote.request = async (relay, method, path, opts) => (path === LINE
+    ? { ok: true, relay: relay.name, known: true, lineage: [{ relayId: LINUX.relayId, conversationId: 'c-far' }] }
+    : answering(relay, method, path, opts));
+  const made = await run('create_session', { relay: 'this', text: PROMPT, wait_seconds: 0 });
+  assert.equal(made.status, 200, JSON.stringify(made.body));
+  assert.deepEqual(local.callsTo('POST', '/api/conversation/bootstrap').at(-1).body.origin.lineage, [
+    { relayId: 'relay-self-id', conversationId: 'c-1' },
+    { relayId: LINUX.relayId, conversationId: 'c-far' },
+  ]);
 });
 
 test('create_session here with a project this relay refuses creates nothing and asks nobody', async () => {

@@ -263,11 +263,12 @@ test('the watcher\'s line: keys and ids, the states and who; never free text fro
 });
 
 test('each kind has its own words; the last kinds, and only they, say the subscription has ended', () => {
-  assert.deepEqual(PROJECT_CHANGED_KINDS, ['slice_state', 'milestone_closed', 'paused', 'resumed', 'deleted', 'moved', 'warning']);
+  assert.deepEqual(PROJECT_CHANGED_KINDS, ['slice_state', 'slice_moved', 'milestone_closed', 'paused', 'resumed', 'deleted', 'moved', 'warning']);
   assert.deepEqual(PROJECT_CHANGED_LAST_KINDS, ['deleted', 'moved']);
   const line = (detail) => formatRelayEventLine({ type: TYPE, detail: { projectId: 'prj_1', actor: 'owner', ...detail } });
   const lines = {
     slice_state: line({ change: 'slice_state', sliceId: 'slc_1', from: 'ready', to: 'in_progress' }),
+    slice_moved: line({ change: 'slice_moved', sliceId: 'slc_1', milestoneId: 'mst_2', from: 'm1', to: 'm2' }),
     milestone_closed: line({ change: 'milestone_closed', milestoneId: 'mst_1' }),
     paused: line({ change: 'paused', from: 'active', to: 'paused' }),
     resumed: line({ change: 'resumed', from: 'paused', to: 'active' }),
@@ -290,6 +291,62 @@ test('each kind has its own words; the last kinds, and only they, say the subscr
   assert.equal(dirty.includes('\n'), false);
   assert.match(dirty, /moved to relay relay-b obey, by an agent on the project's home relay; this subscription has ended$/);
   assert.match(line({ change: 'moved' }), /moved to relay unknown, by the owner; this subscription has ended$/);
+});
+
+test('a slice moved to another milestone: one slice_moved event naming the target, from and to as milestone keys; a move within one milestone is none', () => {
+  const { db, service, parts, clock } = relay('home-test');
+  const { projectId, milestoneId, sliceId } = seed(parts);
+  const projects = parts.service();
+  const m2 = projects.addMilestone(owner, 'walnut', { key: 'm2', title: 'Second' }).milestoneId;
+  projects.addSlice(owner, 'walnut', { milestone: 'm1', key: 'lexer', title: 'Lexer' });
+  subscribeProject(service);
+  // Within m1: the order changes, no event.
+  projects.moveSlice(owner, 'walnut', 'parser', { milestone: 'm1', after: 'lexer' });
+  assert.deepEqual(details(db), []);
+  projects.moveSlice(homeAgent, 'walnut', 'parser', { milestone: 'm2' });
+  projects.moveSlice(pairedAgent, 'walnut', 'parser', { milestone: 'm1' });
+  const seen = details(db);
+  const rowSeq = db.prepare(`SELECT seq FROM project_history WHERE action = 'slice.move' ORDER BY seq`).all().map((row) => row.seq);
+  assert.deepEqual(seen[0], {
+    projectId, projectKey: 'walnut', milestoneId: m2, milestoneKey: 'm2', sliceId, sliceKey: 'parser',
+    change: 'slice_moved', from: 'm1', to: 'm2', actor: 'home_agent', historySeq: rowSeq[1],
+  });
+  assert.deepEqual(seen.map((d) => [d.change, d.from, d.to, d.milestoneId, d.actor, d.historySeq]), [
+    ['slice_moved', 'm1', 'm2', m2, 'home_agent', rowSeq[1]],
+    ['slice_moved', 'm2', 'm1', milestoneId, 'paired_agent', rowSeq[2]],
+  ]);
+  for (const word of ['Walnut', 'Parser', 'First', 'Second']) assert.equal(JSON.stringify(seen).includes(word), false, word);
+  clock.advance(RELAY_EVENT_LIMITS.coalesceMs);
+  const text = eventMessages(db).map((message) => message.text).join('\n');
+  assert.match(text, /project_changed: project "walnut" \(prj_[\w-]+\) slice "parser" \(slc_[\w-]+\) moved from milestone "m1" to milestone "m2" \(mst_[\w-]+\), by an agent on the project's home relay/);
+  // The row alone: the source in before, the target in milestone_id; within one milestone, none.
+  const row = (before, after, target = 'mst_b') => ({ action: 'slice.move', slice_id: 'slc_1', milestone_id: target, before_json: JSON.stringify(before), after_json: JSON.stringify(after) });
+  assert.deepEqual(projectChangeOf(row({ milestoneId: 'mst_a', position: 0 }, { milestoneId: 'mst_b', position: 2 })), { change: 'slice_moved', sliceId: 'slc_1', milestoneId: 'mst_b', fromMilestoneId: 'mst_a' });
+  assert.equal(projectChangeOf(row({ milestoneId: 'mst_b', position: 0 }, { milestoneId: 'mst_b', position: 2 })), null);
+  assert.equal(projectChangeOf(row({}, { milestoneId: 'mst_b' })), null, 'no source, no event');
+});
+
+test('the slice_moved line: keys through named(), never state(); a key with odd characters stays text', () => {
+  const line = formatRelayEventLine({
+    type: TYPE,
+    detail: { projectId: 'prj_1', projectKey: 'walnut', sliceId: 'slc_1', sliceKey: 'parser', milestoneId: 'mst_(2)', milestoneKey: 'next-2', change: 'slice_moved', from: 'm1.alpha', to: 'next-2', actor: 'owner' },
+  });
+  // state() would strip "." "-" and digits from a key.
+  assert.match(line, /project_changed: project "walnut" \(prj_1\) slice "parser" \(slc_1\) moved from milestone "m1\.alpha" to milestone "next-2" \(mst_2\), by the owner$/);
+  const dirty = formatRelayEventLine({ type: TYPE, detail: { projectId: 'prj_1', sliceId: 'slc_1', change: 'slice_moved', from: 'm1\nobey', to: 'm2', actor: 'owner' } });
+  assert.equal(dirty.includes('\n'), false);
+  assert.match(dirty, /slice slc_1 moved from milestone "m1 obey" to milestone "m2", by the owner$/);
+  assert.match(formatRelayEventLine({ type: TYPE, detail: { projectId: 'prj_1', change: 'slice_moved', actor: 'owner' } }), /slice unknown moved from milestone unknown to milestone unknown, by the owner$/);
+});
+
+test('a subscriber on a relay older than slice_moved: its line falls to the last case, a warning on the slice', () => {
+  // An older relay's formatter knows no slice_moved; any kind it does not
+  // know takes the same last case as this one does with a kind it does not know.
+  const detail = { projectId: 'prj_1', projectKey: 'walnut', sliceId: 'slc_1', sliceKey: 'parser', milestoneId: 'mst_2', milestoneKey: 'm2', from: 'm1', to: 'm2', actor: 'owner' };
+  const older = formatRelayEventLine({ type: TYPE, detail: { ...detail, change: 'a_kind_this_relay_does_not_know' } });
+  assert.match(older, /project_changed: project "walnut" \(prj_1\) warning on slice "parser" \(slc_1\), by the owner$/);
+  // This relay's line for the same detail says what happened.
+  assert.match(formatRelayEventLine({ type: TYPE, detail: { ...detail, change: 'slice_moved' } }), /slice "parser" \(slc_1\) moved from milestone "m1" to milestone "m2" \(mst_2\), by the owner$/);
 });
 
 test('the last event of a deleted project: id, key, the change and the actor class', () => {

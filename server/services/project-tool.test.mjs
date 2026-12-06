@@ -16,6 +16,7 @@ import { applySchema } from '../db-schema.mjs';
 import { createAgentRightsService } from './agent-rights-service.mjs';
 import { COMMIT_CHECK_LIMIT } from './project-commit-check.mjs';
 import { LINK_KINDS, PROJECT_ERRORS as E, SLICE_STATES } from './project-service.mjs';
+import { neededRights, planProjectWrite, stepRights } from './project-peer.mjs';
 import { createProjectParts, createProjectTool } from './project-tool.mjs';
 import { tagPrincipal } from './relay-principal.mjs';
 import { createRemoteRelayDispatcher } from './remote-relay-dispatcher.mjs';
@@ -486,6 +487,104 @@ test('the right is worked out from the state read before the write, and the serv
   assert.equal(answer.body.code, E.rightRequired);
   assert.deepEqual(ctx.rightCards, [], 'ready → planned needed no card when read');
   assert.equal(ctx.slice('s2').state, 'dropped');
+});
+
+// ─── slices.move ─────────────────────────────────────────────────────────────
+
+const keysOf = (ctx, milestone) => ctx.service.readProject('garden').milestones.find((m) => m.key === milestone).slices.map((s) => s.key);
+
+test('slices.move: after the adds and before the order, each move its own step; the slice keeps its id', async () => {
+  const ctx = setup({ rightLevels: { slices: 'always' } });
+  ctx.service.addMilestone(owner, 'garden', { key: 'm2', title: 'Paths' });
+  const id = ctx.slice('s2').id;
+  const answer = await ctx.run('update_project', {
+    project: 'garden',
+    slices: {
+      add: [{ milestone: 'm2', key: 'p1', title: 'Gravel' }],
+      move: [{ slice: 's2', milestone: 'm2', after: 'p1' }, { slice: 's1', milestone: 'm2' }],
+      milestone: 'm2',
+      order: ['s1', 'p1', 's2'],
+    },
+  });
+  assert.equal(answer.status, 200, JSON.stringify(answer.body));
+  assert.deepEqual(answer.body.done.map((step) => step.step), ['add_slice', 'move_slice', 'move_slice', 'order_slices']);
+  assert.deepEqual(keysOf(ctx, 'm2'), ['s1', 'p1', 's2']);
+  assert.deepEqual(keysOf(ctx, 'm1'), []);
+  assert.equal(ctx.slice('s2').id, id);
+  assert.deepEqual(ctx.rightCards, []);
+});
+
+test('slices.move rights: into a parked milestone from an open one asks milestones too; out of one, or parked to parked, asks slices alone', async () => {
+  const ctx = setup({ rightLevels: { slices: 'always' } });
+  ctx.service.addMilestone(owner, 'garden', { key: 'later', title: 'Some day' });
+  ctx.service.addMilestone(owner, 'garden', { key: 'never', title: 'Not now' });
+  ctx.service.parkMilestone(owner, 'garden', 'later');
+  ctx.service.parkMilestone(owner, 'garden', 'never');
+  const into = await ctx.run('update_project', { project: 'garden', slices: { move: [{ slice: 's1', milestone: 'later' }] } });
+  assert.equal(into.status, 200, JSON.stringify(into.body));
+  assert.deepEqual(ctx.rightCards, ['milestones']);
+  const across = await ctx.run('update_project', { project: 'garden', slices: { move: [{ slice: 's1', milestone: 'never' }] } });
+  assert.equal(across.status, 200, JSON.stringify(across.body));
+  const out = await ctx.run('update_project', { project: 'garden', slices: { move: [{ slice: 's1', milestone: 'm1' }] } });
+  assert.equal(out.status, 200, JSON.stringify(out.body));
+  assert.deepEqual(ctx.rightCards, ['milestones'], 'parked → parked and parked → open showed no card');
+});
+
+test('slices.move rights follow the call\'s own parks, unparks and earlier moves', async () => {
+  // Per step, from the plan: the call's park and unpark, an added slice, an earlier move.
+  const ctx = setup();
+  ctx.service.addMilestone(owner, 'garden', { key: 'later', title: 'Some day' });
+  ctx.service.addMilestone(owner, 'garden', { key: 'never', title: 'Not now' });
+  ctx.service.parkMilestone(owner, 'garden', 'later');
+  ctx.service.parkMilestone(owner, 'garden', 'never');
+  ctx.service.addMilestone(owner, 'garden', { key: 'm2', title: 'Paths' });
+  const view = ctx.service.readProject('garden');
+  const rightsOf = (args) => planProjectWrite('update_project', { project: view.project.id, ...args }, view).steps
+    .filter((step) => step.step === 'move_slice').map((step) => stepRights(step).join('+'));
+  assert.deepEqual(rightsOf({ slices: { move: [{ slice: 's1', milestone: 'later' }, { slice: 's1', milestone: 'never' }] } }), ['slices+milestones', 'slices'], 'the second move starts in a parked milestone');
+  assert.deepEqual(rightsOf({ milestones: { unpark: ['later'] }, slices: { move: [{ slice: 's1', milestone: 'later' }] } }), ['slices'], 'unparked before the move');
+  assert.deepEqual(rightsOf({ milestones: { park: ['m1'] }, slices: { move: [{ slice: 's1', milestone: 'later' }] } }), ['slices'], 'its milestone parked before the move: parked → parked');
+  assert.deepEqual(rightsOf({ milestones: { park: ['m2'] }, slices: { move: [{ slice: 's1', milestone: 'm2' }] } }), ['slices+milestones'], 'the target parked before the move');
+  assert.deepEqual(rightsOf({ slices: { move: [{ slice: 's1', milestone: 'm2' }] } }), ['slices'], 'open → open');
+  assert.deepEqual(rightsOf({ slices: { add: [{ milestone: 'm1', key: 's3', title: 'Water' }], move: [{ slice: 's3', milestone: 'never' }] } }), ['slices+milestones'], 'an added slice starts where it is added');
+  assert.deepEqual(rightsOf({ slices: { move: [{ slice: ctx.slice('s2').id, milestone: 'LATER' }] } }), ['slices+milestones'], 'by id, key in any case');
+  assert.deepEqual(rightsOf({ slices: { move: [{ slice: 'nope', milestone: 'later' }] } }), ['slices'], 'what the view cannot place asks slices; the service decides');
+  const needed = neededRights(planProjectWrite('update_project', { project: view.project.id, slices: { move: [{ slice: 's1', milestone: 'later' }] } }, view));
+  assert.deepEqual(needed.map((entry) => entry.right), ['slices', 'milestones']);
+  assert.match(needed[1].detail, /move slice "s1" into parked milestone "later"/);
+});
+
+test('a slices.move whose target was parked since the read is refused when it writes; the steps before it stay done', async () => {
+  let armed = true;
+  const ctx = setup({
+    rightLevels: { slices: 'always' },
+    rightAnswer: { approved: false },
+    wrapParts: (parts) => ({
+      ...parts,
+      service: () => {
+        const real = parts.service();
+        return {
+          ...real,
+          readProject: (...args) => {
+            const view = real.readProject(...args);
+            if (armed && view.milestones.some((m) => m.key === 'm2')) {
+              armed = false;
+              // The owner parks m2 between the tool's read and its write.
+              real.parkMilestone(owner, 'garden', 'm2');
+            }
+            return view;
+          },
+        };
+      },
+    }),
+  });
+  ctx.service.addMilestone(owner, 'garden', { key: 'm2', title: 'Paths' });
+  const answer = await ctx.run('update_project', { project: 'garden', slices: { add: [{ milestone: 'm1', key: 's3', title: 'Water' }], move: [{ slice: 's1', milestone: 'm2' }] } });
+  assert.equal(answer.status, 403, JSON.stringify(answer.body));
+  assert.equal(answer.body.code, E.rightRequired);
+  assert.deepEqual(answer.body.details.done.map((step) => step.step), ['add_slice']);
+  assert.deepEqual(ctx.rightCards, [], 'm2 was open when read: no milestones card');
+  assert.deepEqual(keysOf(ctx, 'm1'), ['s1', 's2', 's3']);
 });
 
 test('an agent cannot change levels, grants, pause, rules, home, repo, archive or delete through the tool', async () => {

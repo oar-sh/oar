@@ -20,7 +20,7 @@ start marker a helper asserts. "other" is an assertion on the text that is neith
 a count, a value read out of it). Sections are the runtime's own `// ─── … ───` markers, each
 running to the next one, so they are coarse ("Web Push" also holds the worker launch code).
 
-Readers: 35 files, 544 assertions: 415 presence, 34 absence (6 without an anchor), 95 other.
+Readers: 35 files, 542 assertions: 414 presence, 34 absence (6 without an anchor), 94 other.
 
 ## Absence assertions without a positive anchor
 
@@ -29,7 +29,7 @@ Readers: 35 files, 544 assertions: 415 presence, 34 absence (6 without an anchor
 | server/server-runtime-claude-cloud-provider.test.mjs | 53 | `token\|apiKey\|credential\|getAccessToken` | Web Push |
 | server/server-runtime-claude-cloud-provider.test.mjs | 56 | `getAccessToken` | (whole file) |
 | server/server-runtime-claude-cloud-provider.test.mjs | 57 | `CLAUDE_CODE_OAUTH_TOKEN` | (whole file) |
-| server/server-runtime-copilot-switch.test.mjs | 70 | `'Copilot session ID'` | (whole file) |
+| server/server-runtime-copilot-switch.test.mjs | 81 | `'Copilot session ID'` | (whole file) |
 | server/server-runtime-idle-timers.test.mjs | 41 | `setInterval\(pruneSharedViewerPresence` | (whole file) |
 | server/server-runtime-ownerless-launch.test.mjs | 45 | `listPendingClaudeApiRowsForOwner` | (whole file) |
 
@@ -44,7 +44,7 @@ Readers: 35 files, 544 assertions: 415 presence, 34 absence (6 without an anchor
 | Claude Cloud (provider 'claude-cloud') | 5 | 13 | 0 | 1 |
 | Provider CLI install / binary binding | 3 | 1 | 0 | 3 |
 | Web Push | 15 | 49 | 6 | 20 |
-| Queued relay restart / shutdown | 12 | 22 | 0 | 2 |
+| Queued relay restart / shutdown | 12 | 21 | 0 | 1 |
 | Deferred host suspend | 4 | 17 | 0 | 1 |
 | Relay events | 1 | 1 | 0 | 0 |
 | Questions that don't block | 7 | 7 | 0 | 6 |
@@ -271,42 +271,40 @@ Readers: 35 files, 544 assertions: 415 presence, 34 absence (6 without an anchor
 
 | Line | Kind | Reads | Pattern | Section | Anchor |
 | ---: | --- | --- | --- | --- | --- |
-| 18 | presence | source (file) | `const detectCopilotCli = createCopilotCliDetector\(\{ resolveInstalle…` | Config |  |
-| 19 | presence | sliceFunction (slice) | `copilotEnabledFromStmts\(stmts, \{ detectCli: detectCopilotCli \}\)` | Config |  |
-| 22 | presence | routeDeps (slice) | `\n  detectCopilotCli,\n` | Remote Relays |  |
-| 26 | presence | sliceFunction (slice) | `return \{ engine: 'sdk', engines: \['sdk'\], enabled: isCopilotEnable…` | Config |  |
-| 27 | presence | source (file) | `github: \{ enabled: isCopilotEnabled\(\), engine: getCopilotProviderS…` | Remote Relays |  |
-| 28 | absence | source (file) | `github: \{ enabled: true` | (whole file) | same test (line 27) |
-| 33 | presence | binding (slice) | `if \(assignConfiguredProvider && resolvedProviderType === 'github' &&…` | Helpers |  |
-| 35 | other | binding (slice) | `!isCopilotEnabled()` | Questions that don't block |  |
-| 36 | other | binding (slice) | `!isCopilotEnabled()` | Questions that don't block |  |
-| 39 | presence | boot (slice) | `ensureRuntimeSessionBinding\(conversationId, latestModel, now\);` | Helpers |  |
-| 44 | other | boot (slice) | `the boot work is behind the switch` | Start |  |
-| 45 | presence | boot (slice) | `^if \(isCopilotEnabled\(\)\) \{\n    void sdkSessionImportService\.ru…` | Start |  |
-| 47 | other | source (file) |  | (whole file) |  |
-| 48 | other | source (file) |  | (whole file) |  |
-| 54 | presence | source (file) |  | (whole file) |  |
-| 56 | other | records (slice) |  | (imports and paths) |  |
-| 60 | presence | table (slice) | `\n  isCopilotEnabled,\n` | Queued relay restart / shutdown |  |
-| 62 | presence | sliceFunction (slice) | `^function fetchCopilotBillingUsage\(\) \{\n  \/\/ [^\n]*\n  if \(!isC…` | Questions that don't block |  |
-| 63 | presence | sliceFunction (slice) | `^function fetchUsageSummary\(cb\) \{\n  if \(!isCopilotEnabled\(\)\) …` | Questions that don't block |  |
-| 68 | presence | details (slice) | `const sessionIdLabel = '\$\{providerSessionLabel\(runtimeSession\?\.p…` | Queued relay restart / shutdown |  |
-| 69 | other | details (slice) | `pushDetail(sessionIdLabel, canonicalCopilotSessionId);` | Queued relay restart / shutdown |  |
-| 70 | absence | source (file) | `'Copilot session ID'` | (whole file) | none |
-| 79 | presence | delivery (slice) | `onBillingFence: handleClaudeBillingFence,\n[^\n]*\n[^\n]*\n    copilo…` | Express + Socket.io Setup |  |
-| 80 | presence | sliceFunction (slice) | `return isCopilotEnabled\(\) \? null : copilotClaimRefusal\(\);` | Dead-worker detection |  |
-| 82 | presence | fence (slice) | `if \(!row \\|\\| String\(row\.status \\|\\| ''\) !== 'pending'\) return;` | Dead-worker detection |  |
-| 83 | presence | fence (slice) | `failRecoveredRowTerminally\(row, 'copilot-switched-off', \{` | Dead-worker detection |  |
-| 84 | presence | fence (slice) | `code: 'COPILOT_SWITCHED_OFF',\n\s+stableCode: 'relay\.copilot-switche…` | Dead-worker detection |  |
-| 85 | presence | fence (slice) | `failureText: copilotSwitchedOffNoteText\(\),` | Dead-worker detection |  |
-| 87 | absence | fence (slice) | `claudeBillingSwapService\|handleClaudeBillingFence` | Express + Socket.io Setup | slice |
-| 89 | presence | launch (slice) | `if \(isCopilotEnabled\(\)\) return false;` | Dead-worker detection |  |
-| 90 | presence | launch (slice) | `if \(!isCopilotProviderType\(runtime\?\.provider_type\)\) return fals…` | Dead-worker detection |  |
-| 91 | presence | launch (slice) | `for \(const row of stmts\.listPendingRowsForSession\.all\(sdkSessionI…` | Dead-worker detection |  |
-| 92 | presence | source (file) | `failRowsWithoutLaunch: \(sid\) => failClaudeApiRowsWithoutLaunch\(sid…` | Dead-worker detection |  |
-| 100 | other | launch (slice) | `if (!isCopilotProviderType(runtime?.provider_type)) return false;` | Dead-worker detection |  |
-| 101 | absence | launch (slice) | `workerKind\|copilot-sdk` | Web Push | slice |
-| 107 | presence | routeDeps (slice) | `\n  failClaudeApiRowsWithoutLaunch,\n  failCopilotRowsWithoutLaunch,\n` | Remote Relays |  |
+| 27 | presence | source (file) | `const detectCopilotCli = createCopilotCliDetector\(\{ resolveInstalle…` | Config |  |
+| 28 | presence | sliceFunction (slice) | `copilotEnabledFromStmts\(stmts, \{ detectCli: detectCopilotCli \}\)` | Config |  |
+| 31 | presence | routeDeps (slice) | `\n  detectCopilotCli,\n` | Remote Relays |  |
+| 35 | presence | sliceFunction (slice) | `return \{ engine: 'sdk', engines: \['sdk'\], enabled: isCopilotEnable…` | Config |  |
+| 36 | presence | source (file) | `github: \{ enabled: isCopilotEnabled\(\), engine: getCopilotProviderS…` | Remote Relays |  |
+| 37 | absence | source (file) | `github: \{ enabled: true` | (whole file) | same test (line 36) |
+| 42 | presence | binding (slice) | `if \(assignConfiguredProvider && resolvedProviderType === 'github' &&…` | Helpers |  |
+| 44 | other | binding (slice) | `!isCopilotEnabled()` | Questions that don't block |  |
+| 45 | other | binding (slice) | `!isCopilotEnabled()` | Questions that don't block |  |
+| 48 | presence | boot (slice) | `ensureRuntimeSessionBinding\(conversationId, latestModel, now\);` | Helpers |  |
+| 53 | other | boot (slice) | `the boot work is behind the switch` | Start |  |
+| 54 | presence | boot (slice) | `^if \(isCopilotEnabled\(\)\) \{\n    void sdkSessionImportService\.ru…` | Start |  |
+| 56 | other | source (file) |  | (whole file) |  |
+| 57 | other | source (file) |  | (whole file) |  |
+| 63 | presence | source (file) |  | (whole file) |  |
+| 65 | other | records (slice) |  | (imports and paths) |  |
+| 69 | presence | table (slice) | `\n  isCopilotEnabled,\n` | Queued relay restart / shutdown |  |
+| 71 | presence | sliceFunction (slice) | `^function fetchCopilotBillingUsage\(\) \{\n  \/\/ [^\n]*\n  if \(!isC…` | Questions that don't block |  |
+| 72 | presence | sliceFunction (slice) | `^function fetchUsageSummary\(cb\) \{\n  if \(!isCopilotEnabled\(\)\) …` | Questions that don't block |  |
+| 81 | absence | source (file) | `'Copilot session ID'` | (whole file) | none |
+| 90 | presence | delivery (slice) | `onBillingFence: handleClaudeBillingFence,\n[^\n]*\n[^\n]*\n    copilo…` | Express + Socket.io Setup |  |
+| 91 | presence | sliceFunction (slice) | `return isCopilotEnabled\(\) \? null : copilotClaimRefusal\(\);` | Dead-worker detection |  |
+| 93 | presence | fence (slice) | `if \(!row \\|\\| String\(row\.status \\|\\| ''\) !== 'pending'\) return;` | Dead-worker detection |  |
+| 94 | presence | fence (slice) | `failRecoveredRowTerminally\(row, 'copilot-switched-off', \{` | Dead-worker detection |  |
+| 95 | presence | fence (slice) | `code: 'COPILOT_SWITCHED_OFF',\n\s+stableCode: 'relay\.copilot-switche…` | Dead-worker detection |  |
+| 96 | presence | fence (slice) | `failureText: copilotSwitchedOffNoteText\(\),` | Dead-worker detection |  |
+| 98 | absence | fence (slice) | `claudeBillingSwapService\|handleClaudeBillingFence` | Express + Socket.io Setup | slice |
+| 100 | presence | launch (slice) | `if \(isCopilotEnabled\(\)\) return false;` | Dead-worker detection |  |
+| 101 | presence | launch (slice) | `if \(!isCopilotProviderType\(runtime\?\.provider_type\)\) return fals…` | Dead-worker detection |  |
+| 102 | presence | launch (slice) | `for \(const row of stmts\.listPendingRowsForSession\.all\(sdkSessionI…` | Dead-worker detection |  |
+| 103 | presence | source (file) | `failRowsWithoutLaunch: \(sid\) => failClaudeApiRowsWithoutLaunch\(sid…` | Dead-worker detection |  |
+| 111 | other | launch (slice) | `if (!isCopilotProviderType(runtime?.provider_type)) return false;` | Dead-worker detection |  |
+| 112 | absence | launch (slice) | `workerKind\|copilot-sdk` | Web Push | slice |
+| 118 | presence | routeDeps (slice) | `\n  failClaudeApiRowsWithoutLaunch,\n  failCopilotRowsWithoutLaunch,\n` | Remote Relays |  |
 
 ### server/server-runtime-cursor-provider.test.mjs
 

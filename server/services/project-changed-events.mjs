@@ -7,10 +7,12 @@
  * The feed (createProjectChangedFeed) is the project service's onChange: it
  * reads exactly the history rows of that write (`fromSeq..historySeq` of the
  * project, never rows found by time) and makes one event per row that is
- * a source: a slice's state changed, a milestone closed, the project paused
- * or resumed. The event's detail is keys, ids, the old and the new state and
- * the actor class (owner, home_agent, paired_agent); never a title, a note or
- * a name. `warning` events come from project-warnings.mjs, actor `relay`.
+ * a source: a slice's state changed, a slice moved to another milestone
+ * (`slice_moved`: from and to are the milestones' keys; a move within one
+ * milestone is none), a milestone closed, the project paused or resumed. The
+ * event's detail is keys, ids, the old and the new state and the actor class
+ * (owner, home_agent, paired_agent); never a title, a note or a name.
+ * `warning` events come from project-warnings.mjs, actor `relay`.
  *
  * The hooks (createProjectEventHooks) are what relay-event-service.mjs wires
  * in: the subscribe check (`project` goes with project_changed and nothing
@@ -99,7 +101,8 @@ export function projectDeletedDetail({ projectId, projectKey, actor, movedTo = '
 
 /**
  * What one history row tells a watcher, or null: `{ change, from?, to?,
- * sliceId?, milestoneId? }`.
+ * sliceId?, milestoneId?, fromMilestoneId? }` (the last a move's source;
+ * the feed turns it and the target into keys).
  */
 export function projectChangeOf(row) {
   const before = parseJson(row?.before_json, {});
@@ -109,6 +112,12 @@ export function projectChangeOf(row) {
   switch (row?.action) {
     case 'slice.state':
       return from && to && from !== to ? { change: 'slice_state', from, to, sliceId: text(row.slice_id), milestoneId: text(row.milestone_id) } : null;
+    case 'slice.move': {
+      // The row keeps the target in milestone_id; the source is in before.
+      const source = text(before.milestoneId);
+      const target = text(after.milestoneId) || text(row.milestone_id);
+      return source && target && source !== target ? { change: 'slice_moved', sliceId: text(row.slice_id), milestoneId: target, fromMilestoneId: source } : null;
+    }
     case 'milestone.close':
       return { change: 'milestone_closed', milestoneId: text(row.milestone_id) };
     case 'project.update':
@@ -150,10 +159,16 @@ export function createProjectChangedFeed({ db, selfRelayId = () => '', record, l
       for (const row of q.rows.all(project, first, last)) {
         const change = projectChangeOf(row);
         if (!change) continue;
+        const milestoneKey = (id) => q.milestone.get(project, id)?.key || '';
+        // A move's from and to are the milestones' keys (their ids when a key is gone).
+        if (change.fromMilestoneId) {
+          change.from = milestoneKey(change.fromMilestoneId) || change.fromMilestoneId;
+          change.to = milestoneKey(change.milestoneId) || change.milestoneId;
+        }
         const detail = {
           projectId: project,
           ...(projectKey ? { projectKey } : {}),
-          ...(change.milestoneId ? { milestoneId: change.milestoneId, milestoneKey: q.milestone.get(project, change.milestoneId)?.key || '' } : {}),
+          ...(change.milestoneId ? { milestoneId: change.milestoneId, milestoneKey: milestoneKey(change.milestoneId) } : {}),
           ...(change.sliceId ? { sliceId: change.sliceId, sliceKey: q.slice.get(project, change.sliceId)?.key || '' } : {}),
           change: change.change,
           ...(change.from ? { from: change.from, to: change.to } : {}),

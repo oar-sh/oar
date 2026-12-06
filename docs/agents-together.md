@@ -469,14 +469,24 @@ sessions (it watches no session), and it is for this relay only.
 **A project's changes.** An agent can also watch a [project](#projects): `project_changed` in
 `events` with `project` (its key or id). Such a subscription watches that project only: no sessions,
 no `all`, no other events and no heartbeat, and `project_changed` is never part of the default. It
-wakes the watcher when a slice changes state, a milestone is closed, or the project is paused or
-resumed. Its line carries the keys and ids, the old and the new state, and who made the change: the
-owner, an agent on the project's home relay, or an agent on a paired relay. It never carries a
-title, a name or a note:
+wakes the watcher when a slice changes state or moves to another milestone, a milestone is closed,
+or the project is paused or resumed. Its line carries the keys and ids, the old and the new state,
+and who made the change: the owner, an agent on the project's home relay, or an agent on a paired
+relay. It never carries a title, a name or a note:
 
 ```
 [relay event] project_changed: project "walnut" (<project id>) slice "parser" (<slice id>) ready → in_progress, by an agent on the project's home relay
 ```
+
+A slice moved to another milestone names the milestone it left and the one it went to, by key; a
+move within its milestone wakes nobody:
+
+```
+[relay event] project_changed: project "walnut" (<project id>) slice "parser" (<slice id>) moved from milestone "m1" to milestone "m2" (<milestone id>), by the owner
+```
+
+A watcher whose relay runs an older OAR reads such a move as a warning on the slice
+(`… warning on slice "parser" (<slice id>), by the owner`); updating that relay shows the move.
 
 A draft or archived project, or one that is not there, is answered as not found. Deleting the
 project ends its subscriptions, each with a last line first:
@@ -862,6 +872,26 @@ A relay on an older OAR does not know `park` or `unpark`: it leaves them out and
 `ignored` (a call with nothing else to do is refused), and it refuses a project with a parked
 milestone that moves to it.
 
+**Moving a slice to another milestone.** An agent moves slices with `update_project` and
+`"slices": {"move": [{"slice", "milestone", "after"}]}`, which needs the right to plan milestones
+and slices; from an open milestone into a parked one it also needs the right to close, park and
+unpark milestones, since the slice then counts nowhere. The slice keeps its id, state, history,
+links, checks, usage and dependencies. A closed milestone on either side refuses the move (409
+`PROJECT_MILESTONE_CLOSED`); within a milestone, closed or not, `after` only changes the order. A
+move between milestones counts as a change of the slice (its version rises); a move within its
+milestone does not. The history keeps one line per move, kept under the milestone it went to. A
+milestone a move leaves empty stays open; only you close an empty milestone. A relay on an older OAR
+does not know the move: when it keeps the project, the call is refused with "the home relay is
+older: slices.move was not applied", and the other parts it made are listed in `details.done`.
+
+On the project's page, **Move to milestone…** in a slice asks for the milestone (an open or a
+parked one of the same project; a parked one is marked as counting nowhere) and the place in it (at
+the end, or after one of its slices); **Esc** or **Cancel** leaves it. The page then opens that
+milestone and shows the slice there. The button is not on a slice of a closed milestone, nor when
+the project has no other open or parked milestone. When the slice or that milestone changed since
+the page was drawn, nothing moves and the page is drawn again. The project's changes read a move as
+"Slice parser moved from m1 to m2".
+
 **Slices you verify yourself.** On a slice marked **owner verifies**, an agent's `verified` (with
 its check note) verifies nothing: it answers `"status": "awaiting_owner"` and puts a card into your
 Inbox on the relay that keeps the project, **Verify · waits on you**. The card shows the project,
@@ -871,17 +901,20 @@ one who proposed it; **Reject** needs a note saying why and sets the slice back 
 you answer it: agents, the `oar` CLI's token and paired relays cannot. The agent that asked is told
 your decision by a `project_verification` relay event when its session runs on that relay. While a
 card waits, another `verified` of that slice is refused (`PROJECT_AWAITING_OWNER`). When the slice
-is moved or dropped in the meantime, the card goes away; an answer to it then changes nothing. When
-the slice changed after the card was drawn, the answer is refused and the card is drawn again with
-what is current. A paired relay's Inbox lists the card too, read-only, with **Open there**, which
-opens the relay that keeps the project; it is answered there.
+is reopened or dropped in the meantime, the card goes away; an answer to it then changes nothing.
+When the slice changed after the card was drawn (a move to another milestone too), the answer is
+refused and the card is drawn again with what is current. A paired relay's Inbox lists the card
+too, read-only, with **Open there**, which opens the relay that keeps the project; it is answered
+there.
 
 **What needs your leave.** Three agent rights, each set in Settings → Relays → Agent sessions:
 
 - **Create projects**: `update_project` with `create`.
 - **Plan milestones and slices**: change a project's name or goal, add or reorder milestones and
-  slices, drop a slice, take a dropped one back, or change a slice's notes.
-- **Close, park and unpark milestones**: close a milestone, and park and unpark one.
+  slices, move a slice to another milestone, drop a slice, take a dropped one back, or change a
+  slice's notes.
+- **Close, park and unpark milestones**: close a milestone, park and unpark one, and move a slice
+  from an open milestone into a parked one (with the right to plan).
 
 Each works like **Create session groups**: **Ask** (the default) shows a card on the agent's turn
 (**Allow once**, **Allow for this session**, **Always allow**, **No**), and **Always allow** lets

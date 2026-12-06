@@ -13,8 +13,9 @@ import { showTransientRelayNotice } from './store.js';
 import { createCoalescedRefresh } from './inbox-view.mjs';
 import { captureDrafts, restoreDrafts } from './inbox-ui.js';
 import {
-  PROJECT_PAGE_CSS, pruneUnfoldedSlices, readLastSeen, readUnfoldedSlices, renderProjectPage, reopenDialogNode, SINCE_VISIT_PAGES_MAX,
-  writeLastSeen, writeSliceUnfolded,
+  fillMovePositions, moveDialogNode, moveTargets,
+  PROJECT_PAGE_CSS, pruneMilestoneFolds, pruneUnfoldedSlices, readLastSeen, readMilestoneFolds, readUnfoldedSlices, renderProjectPage,
+  reopenDialogNode, SINCE_VISIT_PAGES_MAX, writeLastSeen, writeMilestoneFold, writeSliceUnfolded,
 } from './project-page-view.mjs';
 import { projectThereUrl } from './projects-view.mjs';
 import { captureSettings, renderSettingsNode, restoreSettings, settingsAct } from './project-settings-ui.js';
@@ -27,6 +28,8 @@ const VERIFY_STALE_CODES = new Set(['PROJECT_CONFLICT', 'PROJECT_ALREADY_DECIDED
 const MOVE_CODES = new Set(['PROJECT_MOVING', 'PROJECT_MOVED']);
 // A Reopen answered with these: the slice is not what the dialog was opened on.
 const REOPEN_STALE_CODES = new Set(['PROJECT_CONFLICT', 'PROJECT_NOT_VERIFIED', 'PROJECT_SLICE_NOT_FOUND', 'PROJECT_ARCHIVED', ...MOVE_CODES]);
+// A Move answered with these: the slice or a milestone is not what the dialog showed.
+const MOVE_STALE_CODES = new Set(['PROJECT_CONFLICT', 'PROJECT_SLICE_NOT_FOUND', 'PROJECT_MILESTONE_NOT_FOUND', 'PROJECT_MILESTONE_CLOSED', 'PROJECT_ARCHIVED', ...MOVE_CODES]);
 // An id the address bar would resolve as a path step (`/api/projects/..` is
 // `/api/`): never asked for, it is no project of this relay.
 const PATH_STEP_IDS = new Set(['.', '..']);
@@ -78,13 +81,14 @@ const relayIdOf = (answer) => String(answer?.relay?.id || '');
 
 /**
  * Draws the page into `host` (the transcript); a reload keeps a note typed
- * into a Verify card, and the milestones opened or folded by hand. The
- * slices unfolded by hand are kept in this browser, and those on screen
- * stay as they are even where the browser keeps nothing.
+ * into a Verify card. The milestones opened or closed and the slices unfolded
+ * by hand are kept in this browser, and those on screen stay as they are even
+ * where the browser keeps nothing.
  */
 export function renderProjectPageInto(host) {
   const focused = captureDrafts(host);
-  const folds = new Map([...host.querySelectorAll('.project-page .project-milestone-fold[data-milestone-id]')].map((fold) => [fold.dataset.milestoneId, fold.open]));
+  const folds = readMilestoneFolds(storage(), relayIdOf(page), projectId);
+  for (const fold of host.querySelectorAll('.project-page .project-milestone-fold[data-milestone-id]')) folds.set(fold.dataset.milestoneId, fold.open);
   const unfolded = readUnfoldedSlices(storage(), relayIdOf(page), projectId);
   const shown = host.querySelector(':scope > .project-page');
   if (shown && shown.dataset.projectId === projectId) {
@@ -196,8 +200,9 @@ async function load() {
     }
     const newest = page.history?.entries?.at?.(-1)?.seq;
     if (newest) writeLastSeen(storage(), relayId, id, newest);
-    // The slices kept unfolded that are gone from the project go too.
+    // The milestones and slices kept that are gone from the project go too.
     if (Array.isArray(answer.milestones)) {
+      pruneMilestoneFolds(storage(), relayId, id, answer.milestones.map((milestone) => milestone?.id));
       pruneUnfoldedSlices(storage(), relayId, id, answer.milestones.flatMap((milestone) => (Array.isArray(milestone?.slices) ? milestone.slices : []).map((slice) => slice?.id)));
     }
   } else if (!page || result.code) {
@@ -248,6 +253,7 @@ export function closeProjectPage() {
   if (changeTimer) clearTimeout(changeTimer);
   changeTimer = null;
   closeReopen();
+  closeMove();
   return true;
 }
 
@@ -390,6 +396,102 @@ function openReopen(opener) {
   else dialog.setAttribute('open', '');
 }
 
+// The Move dialog of a slice, one at a time, outside the page like Reopen's.
+// The milestones it offers are those of the page as drawn when it opened; the
+// route checks the slice's and the target's versions as shown. Once moved,
+// the target milestone is open and the slice unfolded, and the slice's row has
+// the focus.
+let moveDialog = null;
+
+function closeMove() {
+  if (!moveDialog) return;
+  if (moveDialog.open && typeof moveDialog.close === 'function') moveDialog.close();
+  else moveDialog.dispatchEvent(new window.Event('close'));
+}
+
+function focusAfterMove(sliceId, opener, moved) {
+  const rows = [...document.querySelectorAll('.project-page .project-slice[data-slice-id]')];
+  const row = rows.find((node) => node.dataset.sliceId === sliceId);
+  if (!moved) {
+    const button = row?.querySelector('[data-page-action="move"]') || (opener.isConnected ? opener : null);
+    if (button) return button.focus();
+  }
+  if (!row) return;
+  row.tabIndex = -1;
+  row.focus();
+}
+
+// Opens the target milestone and keeps the slice unfolded, in this browser
+// and on screen (a reload keeps what is on screen over what is kept).
+function showMoved(sliceId, milestoneId) {
+  writeMilestoneFold(storage(), relayIdOf(page), projectId, milestoneId, true);
+  writeSliceUnfolded(storage(), relayIdOf(page), projectId, sliceId, true);
+  for (const fold of document.querySelectorAll('.project-page .project-milestone-fold[data-milestone-id]')) {
+    if (fold.dataset.milestoneId === milestoneId) fold.open = true;
+  }
+  for (const head of document.querySelectorAll('.project-page button.project-slice-head[data-slice-fold]')) {
+    if (head.dataset.sliceFold === sliceId) head.setAttribute('aria-expanded', 'true');
+  }
+}
+
+function openMove(opener) {
+  if (moveDialog) return;
+  const data = { ...opener.dataset };
+  const targets = moveTargets(page, data.sliceId);
+  if (!targets.length) return;
+  const dialog = moveDialogNode(document, { sliceKey: data.sliceKey, targets });
+  const form = dialog.querySelector('form');
+  const milestone = dialog.querySelector('.project-move-milestone');
+  const after = dialog.querySelector('.project-move-after');
+  const error = dialog.querySelector('.project-reopen-error');
+  const submit = dialog.querySelector('.project-reopen-submit');
+  const say = (text) => {
+    error.textContent = text;
+    error.hidden = !text;
+  };
+  let moved = false;
+  moveDialog = dialog;
+  dialog.addEventListener('close', () => {
+    if (moveDialog !== dialog) return;
+    moveDialog = null;
+    dialog.remove();
+    focusAfterMove(data.sliceId || '', opener, moved);
+  });
+  milestone.addEventListener('change', () => fillMovePositions(document, after, targets.find((target) => target.id === milestone.value)));
+  dialog.querySelector('.project-reopen-cancel').addEventListener('click', closeMove);
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const target = targets.find((item) => item.id === milestone.value);
+    if (!target) return;
+    say('');
+    const version = data.version === undefined || data.version === '' ? null : Number(data.version);
+    const body = { milestone: target.id, after: after.value || null, version, milestoneVersion: target.version };
+    submit.disabled = true;
+    try {
+      const url = projectUrl(data.projectId || projectId, `/slices/${encodeURIComponent(data.sliceId || '')}/move`);
+      const result = await request(url, { method: 'POST', body });
+      if (!result.ok && !MOVE_STALE_CODES.has(result.code)) {
+        say(readableServerError(result.refusal) || 'The move did not go through. Try again.');
+        return;
+      }
+      if (result.ok) {
+        moved = true;
+        showMoved(data.sliceId || '', target.id);
+      }
+      // Drawn as it is now before the dialog closes, so focus lands on the new page.
+      await reload();
+      closeMove();
+      if (!result.ok) showTransientRelayNotice(readableServerError(result.refusal) || 'The project changed meanwhile.', 6000);
+    } finally {
+      submit.disabled = false;
+    }
+  });
+  document.body.append(dialog);
+  if (typeof dialog.showModal === 'function') dialog.showModal();
+  else dialog.setAttribute('open', '');
+}
+
 // Confirm or Discard an import's draft, as its Inbox card does; Discard asks
 // first and goes back to the list, the draft being gone.
 async function answerImport(data, decision, back) {
@@ -413,6 +515,7 @@ async function act(target, { back }) {
   if (action === 'refresh') return reload({ paired: true });
   if (action === 'open' || data.inboxAction === 'open') return data.sessionId ? window.openConversation?.(data.sessionId) : null;
   if (action === 'reopen') return openReopen(target);
+  if (action === 'move') return openMove(target);
   const card = target.closest('.inbox-item');
   const single = action === 'check-again' || action === 'older' || action.startsWith('settings-');
   const buttons = single ? [target] : [...(card?.querySelectorAll('button') || [target])];
@@ -442,6 +545,13 @@ function toggleSlice(head) {
   writeSliceUnfolded(storage(), relayIdOf(page), projectId, head.dataset.sliceFold, open);
 }
 
+// A milestone's head opens or closes it (the browser does), and this browser keeps the choice.
+function noteMilestoneFold(head) {
+  const fold = head.parentElement;
+  if (!fold?.matches('details.project-milestone-fold[data-milestone-id]')) return;
+  writeMilestoneFold(storage(), relayIdOf(page), projectId, fold.dataset.milestoneId, !fold.open);
+}
+
 /** The page's buttons inside `host` (the transcript); `back()` shows the list again. */
 export function bindProjectPageHost(host, { back = () => {} } = {}) {
   if (hostBound || !host) return;
@@ -450,6 +560,12 @@ export function bindProjectPageHost(host, { back = () => {} } = {}) {
     const fold = event.target instanceof Element ? event.target.closest('button.project-slice-head[data-slice-fold]') : null;
     if (fold && fold.closest('.project-page')) {
       toggleSlice(fold);
+      return;
+    }
+    const milestone = event.target instanceof Element ? event.target.closest('summary.project-milestone-head') : null;
+    if (milestone && milestone.closest('.project-page')) {
+      // Before the browser's own toggle, which follows the click.
+      noteMilestoneFold(milestone);
       return;
     }
     const target = event.target instanceof Element ? event.target.closest('[data-page-action], [data-inbox-action="verify"], [data-inbox-action="reject"], [data-inbox-action="open"]') : null;

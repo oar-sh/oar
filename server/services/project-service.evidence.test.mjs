@@ -305,12 +305,20 @@ test('owner verifies: notes, dependencies, a link, a reorder or a move while it 
   service.editSlice(owner, 'alpha', 's1', { dependsOn: ['s2'] });
   service.addLink(owner, 'alpha', { kind: 'url', ref: 'https://example.com/notes', slice: 's1' });
   service.reorderSlices(owner, 'alpha', 'm1', ['s1', 's2']);
+  const drawn = service.inboxVerifications()[0].sliceVersion;
+  // Within its milestone a move keeps the slice's version; across one it moves it.
+  service.moveSlice(owner, 'alpha', 's1', { milestone: 'm1', after: 's2' });
+  assert.equal(service.inboxVerifications()[0].sliceVersion, drawn);
   service.moveSlice(owner, 'alpha', 's1', { milestone: 'm2' });
   // The project's other fields are not its target.
   service.updateProject(owner, 'alpha', { goal: 'a goal', rules: 'be kind', repo: { ...REPO } });
   assert.equal(verifications(db)[0].state, 'pending');
   assert.equal(service.pendingVerifications('alpha').verifications.length, 1);
-  assert.equal(service.decideVerification(owner, 'alpha', verificationId, { decision: 'verify' }).state, 'verified');
+  // A card drawn before the move is stale; the refreshed Inbox card answers.
+  assert.throws(() => service.decideVerification(owner, 'alpha', verificationId, { decision: 'verify' }, { version: drawn }), (error) => error.code === PROJECT_ERRORS.conflict);
+  const refreshed = service.inboxVerifications()[0].sliceVersion;
+  assert.equal(refreshed, drawn + 1);
+  assert.equal(service.decideVerification(owner, 'alpha', verificationId, { decision: 'verify' }, { version: refreshed }).state, 'verified');
   assert.equal(sliceRow(db).state, 'verified');
 });
 

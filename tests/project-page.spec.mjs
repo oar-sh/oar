@@ -18,6 +18,8 @@ import { createRelayAskService } from "../server/services/relay-ask-service.mjs"
  * - Verify on the page settles the card, and the slice shows Verified;
  * - Back shows the list at the project;
  * - a parked milestone reads "parked" in its head;
+ * - Move to milestone… moves a slice out of a parked milestone and back: the
+ *   target opens, the slice stays unfolded with the focus; Esc cancels;
  * - on a phone the page is one column, nothing wider than the screen;
  * - scrolled down a third and to the end, at 1920 and on a Pixel 7, dark and
  *   light: Back and Refresh stay where they were, on the theme's background,
@@ -148,6 +150,53 @@ test.describe.serial("a project's page", () => {
     await expect(paths.locator(".project-slice-title", { hasText: "Gravel" })).toBeVisible();
     const beds = projectPage.locator(".project-milestone-fold", { has: page.locator(".project-milestone-title", { hasText: /^Raised beds$/ }) });
     await expect(beds.locator(".project-milestone-closed")).toHaveCount(0);
+  });
+
+  test("desktop: Move to milestone… moves a slice out of a parked milestone and back; the target opens, the slice stays unfolded with the focus; Esc cancels", async ({ page }) => {
+    const projectPage = await openPage(page, DESKTOP);
+    const foldOf = (title) => projectPage.locator(".project-milestone-fold", { has: page.locator(".project-milestone-title", { hasText: new RegExp(`^${title}$`) }) });
+    const paths = foldOf("Paths");
+    const beds = foldOf("Raised beds");
+    await paths.locator("summary").click();
+    const gravel = () => projectPage.locator('.project-slice', { has: page.locator(".project-slice-key", { hasText: /^gravel$/ }) });
+    await gravel().locator(".project-slice-head").click();
+    const dialog = page.locator("dialog.project-move-dialog");
+
+    // Esc cancels: nothing moves, the focus is back on the button.
+    await gravel().locator('[data-page-action="move"]').click();
+    await expect(dialog).toBeVisible();
+    const milestones = await dialog.locator('select[name="milestone"] option').allTextContents();
+    expect(milestones).toContain("Raised beds");
+    expect(milestones).toContain("Hedge row 1");
+    expect(milestones).not.toContain("Hedge row 24");
+    expect(milestones.some((text) => text.startsWith("Paths"))).toBe(false);
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(gravel().locator('[data-page-action="move"]')).toBeFocused();
+    await expect(paths.locator(".project-slice-key", { hasText: /^gravel$/ })).toHaveCount(1);
+
+    // Into the open milestone, after soil.
+    await gravel().locator('[data-page-action="move"]').click();
+    await dialog.locator('select[name="milestone"]').selectOption({ label: "Raised beds" });
+    await dialog.locator('select[name="after"]').selectOption({ label: "After soil" });
+    await dialog.locator(".project-reopen-submit").click();
+    await expect(dialog).toHaveCount(0);
+    await expect(beds).toHaveJSProperty("open", true);
+    expect(await beds.locator(".project-slice-key").allTextContents()).toEqual(["soil", "gravel", "seeds"]);
+    await expect(gravel().locator(".project-slice-head")).toHaveAttribute("aria-expanded", "true");
+    await expect(gravel()).toBeFocused();
+    await expect(projectPage.locator('[data-block="changes"] .project-page-change').first()).toContainText("Slice gravel moved from paths to beds");
+
+    // And back into the parked one, at the end; it counts nowhere.
+    await gravel().locator('[data-page-action="move"]').click();
+    await dialog.locator('select[name="milestone"]').selectOption({ label: "Paths (parked: counts nowhere)" });
+    await expect(dialog.locator('select[name="after"] option')).toHaveText(["At the end"]);
+    await dialog.locator(".project-reopen-submit").click();
+    await expect(dialog).toHaveCount(0);
+    await expect(paths).toHaveJSProperty("open", true);
+    await expect(paths.locator(".project-slice-key", { hasText: /^gravel$/ })).toHaveCount(1);
+    await expect(gravel()).toBeFocused();
+    await expect(projectPage.locator('[data-block="changes"] .project-page-change').first()).toContainText("Slice gravel moved from beds to paths");
   });
 
   test("desktop: the settings pause and resume the project, archive and unarchive it; the name stays text", async ({ page }) => {

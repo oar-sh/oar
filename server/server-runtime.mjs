@@ -8,7 +8,7 @@ import fs from 'fs';
 import path from 'path';
 import { execFile, execFileSync, spawn } from 'child_process';
 import os from 'os';
-import crypto, { randomUUID as uuidv4 } from 'crypto';
+import { randomUUID as uuidv4 } from 'crypto';
 import Database from 'better-sqlite3';
 import { fileURLToPath } from 'url';
 import {
@@ -28,8 +28,6 @@ import { applyCdnNoStoreHeaders, publicStaticMiddleware, sendOwnFile } from './s
 import { APP_SHELL_CSP } from './services/app-shell-csp.mjs';
 import { pickLiveTurnRowId } from './services/live-turn-picker.mjs';
 import { buildSteerSettleFailure, steerAgentLabelForProvider } from '../shared/steer-settle-failure.mjs';
-import { PLAN_BOARD_APPROVE_ONLY, planBoardShownActions } from '../shared/plan-board-actions.mjs';
-import { readPlanOnly } from './services/conversation-preferences-service.mjs';
 import { createConversationCompactionService } from './services/conversation-compaction-service.mjs';
 import { sanitizeRelayQuestionContext as sanitizeRelayQuestionContextWith } from './services/relay-question-context.mjs';
 import { isRealPathWithinRoot } from './services/workspace-symlink-guard.mjs';
@@ -106,7 +104,16 @@ import { createAgentSdkLaunchGate, staleWorkerLosesAgentSdk } from './services/a
 import { agentSdkFromCheckout } from './services/agent-sdk-paths.mjs';
 import { agentSdkDirEnvName, AgentSdkMissingError, loadAgentSdk, resolveAgentSdkSource, setAgentSdkStore } from './agent-sdk-loader.mjs';
 import { createGrokAuthService } from './services/grok-auth-service.mjs';
-import { sweepUnreferencedUploads, UNREFERENCED_UPLOADS_QUERY } from './services/upload-sweep.mjs';
+import {
+  MAX_IMAGE_DATA_URL_LENGTH,
+  MAX_REFERENCE_IMAGE_ATTACHMENT_BYTES,
+  MAX_UPLOAD_ATTACHMENTS,
+  attachmentSummary,
+  mergeMessageAttachments,
+  parseAttachments,
+} from './services/message-attachments.mjs';
+import { createReferenceTokenResolver } from './services/reference-tokens.mjs';
+import { createUploadStore, isSha256, uploadContentUrlForSha } from './services/upload-store.mjs';
 import webpush from './services/web-push-sender.mjs';
 import { createPushDispatchService, ensurePushVapidKeys } from './services/push-dispatch-service.mjs';
 import { createHostSuspendService } from './services/host-suspend-service.mjs';
@@ -152,7 +159,13 @@ import {
 } from './services/drives-path-helpers.mjs';
 import { DEFAULT_CLAUDE_REASONING_EFFORTS, withClaudeUltracodeTier } from './services/provider-reasoning-effort.mjs';
 import { createPlanUsageService } from './services/plan-usage-service.mjs';
-import { splitFreeAndBufferTokens } from './services/context-usage-view.mjs';
+import { buildContextResponseText } from './services/context-usage-text.mjs';
+import {
+  createRelayCardFormatters,
+  normalizeQuestionChoices,
+  parseQuestionRequest,
+} from './services/relay-card-formatters.mjs';
+import { createPwaShellPages } from './services/pwa-shell-pages.mjs';
 import { normalizeCursorAllowanceSettings } from './services/plan-usage-cursor.mjs';
 import { normalizeGrokAllowanceSettings } from './services/plan-usage-grok.mjs';
 import { createGrokBillingUsageFetcher, readGrokCliAuthKey } from './services/grok-billing-usage.mjs';
@@ -183,7 +196,7 @@ import { createFileCapabilities } from './services/file-capability.mjs';
 import { createMediaTags } from './services/media-tag.mjs';
 import { createProtectedRelayFiles } from './services/relay-protected-files.mjs';
 import { resolveStateLayout } from './services/oar-state-layout.mjs';
-import { ensureDataDirs, resolveDataDir, resolveUploadDir, resolveUploadReadDirs, uploadPathInDirs } from './services/data-dir-resolution.mjs';
+import { ensureDataDirs, resolveDataDir, resolveUploadDir, resolveUploadReadDirs } from './services/data-dir-resolution.mjs';
 import { mergeStrayMigratedUploads } from './services/oar-state-migration-service.mjs';
 import { createSessionWorkerRegistry, normalizeWorkerKind } from './services/session-worker-registry-service.mjs';
 import { createSessionWorkerSupervisor } from './services/session-worker-supervisor-service.mjs';
@@ -211,7 +224,6 @@ import { createSessionRevocationEffects, registerAuthRoutes, requestBaseUrl } fr
 import { createSignInNoticeService, signInNoticeRecipients } from './services/signin-notice-service.mjs';
 import { createOwnerTokenUseTracker } from './services/owner-token-use.mjs';
 import { qrMatrix } from './services/qr-matrix.mjs';
-import { injectAppConfig } from './services/app-shell-config.mjs';
 import { RELAY_SECRETS_UNREADABLE, announceGeneratedToken, createOwnerSecretStore } from './services/owner-secret-store.mjs';
 import { principalOf } from './services/relay-principal.mjs';
 import { AGENT_TOKEN_ENV, AGENT_TOKEN_KINDS, AGENT_TOKEN_PREFIX, isRelayCredential } from '../shared/relay-credentials.mjs';
@@ -276,7 +288,6 @@ import {
 import {
   normalizePwaAppName,
   readPwaAppNameSetting,
-  resolvePwaManifestNames,
 } from '../shared/pwa-app-name.mjs';
 import {
   createUpdateCheckService,
@@ -304,7 +315,6 @@ import {
   readTaskStallMinutesSetting,
 } from '../shared/task-output-text.mjs';
 import { normalizeRelayThoughtList } from './public/app/relay-thoughts.mjs';
-import { providerSessionLabel } from './public/app/conversation-provider-indicator.mjs';
 import {
   capFinishedActivityEntries,
   capRelayActivityEntries,
@@ -318,8 +328,7 @@ import {
   isSafeProviderModelId,
 } from '../shared/model-id.mjs';
 import { createModelVariantCatalogService } from './services/model-variant-catalog-service.mjs';
-import { applyPwaManifestTheme, normalizePwaTheme } from './services/pwa-manifest-theme.mjs';
-import { computePwaShellVersion } from './services/pwa-shell-version.mjs';
+import { normalizePwaTheme } from './services/pwa-manifest-theme.mjs';
 import { mapSubagentRunHeader } from './services/subagent-timeline-service.mjs';
 import { describeExecError, describeSpawnEnvironment, normalizeTempEnv, windowsSystemToolPath } from '../shared/windows-system-tools.mjs';
 
@@ -1664,14 +1673,9 @@ const DEFAULT_RELAY_MODE = 'agent';
 const AUTO_MODEL_SENTINEL = 'auto';
 const SUPPORTED_CONVERSATION_SESSION_MODES = ['isolated', 'shared'];
 const DEFAULT_CONVERSATION_SESSION_MODE = 'isolated';
-const MAX_UPLOAD_ATTACHMENTS = 6;
 // Cloudflare passes bodies up to 100 MB on Free/Pro; 64 MiB leaves headroom.
 const MAX_UPLOAD_BYTES = 64 * 1024 * 1024;
-const MAX_IMAGE_DATA_URL_LENGTH = 12 * 1024 * 1024;
-const MAX_REFERENCE_IMAGE_ATTACHMENT_BYTES = 1 * 1024 * 1024;
 const DEFAULT_SESSION_WORKSPACE_ROOT_KEY = 'default_session_workspace_root_path';
-const REFERENCE_TOKEN_PATTERN_BACKTICK = /`@(file|folder):([^`]+)`/gi;
-const REFERENCE_TOKEN_PATTERN_PLAIN = /(^|[\s(])@(file|folder):([^\s`]+)/gi;
 const WORKSPACE_META_CACHE_TTL_MS = 2_000;
 const MAX_WORKSPACE_PREVIEW_BYTES = 512 * 1024;
 const WORKSPACE_PREVIEW_BINARY_SAMPLE_BYTES = 8 * 1024;
@@ -3820,162 +3824,6 @@ function requestRelayShutdown(options = {}) {
   return result;
 }
 
-function toNullableInt(value) {
-  if (value === null || value === undefined || value === '') return null;
-  const n = Number(value);
-  if (!Number.isFinite(n)) return null;
-  return Math.round(n);
-}
-
-function toNullablePercent(value) {
-  if (value === null || value === undefined || value === '') return null;
-  const n = Number(value);
-  if (!Number.isFinite(n)) return null;
-  return Math.round(n * 100) / 100;
-}
-
-function formatCount(value) {
-  const n = toNullableInt(value);
-  return n === null ? 'unavailable' : String(n);
-}
-
-function formatPercent(value) {
-  const n = toNullablePercent(value);
-  return n === null ? 'unavailable' : `${n}%`;
-}
-
-function formatCompactTokens(value) {
-  const n = toNullableInt(value);
-  if (n === null) return 'unavailable';
-  if (Math.abs(n) < 1000) return String(n);
-  return `${(n / 1000).toFixed(1)}k`;
-}
-
-function buildUsageGrid({ systemPct, messagesPct, freePct, bufferPct }) {
-  const pctToCount = (pct) => {
-    const n = Number(pct);
-    if (!Number.isFinite(n) || n <= 0) return 0;
-    return Math.max(0, Math.min(100, Math.round(n)));
-  };
-
-  let systemCount = pctToCount(systemPct);
-  let messagesCount = pctToCount(messagesPct);
-  let freeCount = pctToCount(freePct);
-  let bufferCount = pctToCount(bufferPct);
-
-  let total = systemCount + messagesCount + freeCount + bufferCount;
-  if (total > 100) {
-    const scale = 100 / total;
-    systemCount = Math.round(systemCount * scale);
-    messagesCount = Math.round(messagesCount * scale);
-    freeCount = Math.round(freeCount * scale);
-    bufferCount = Math.round(bufferCount * scale);
-    total = systemCount + messagesCount + freeCount + bufferCount;
-  }
-  while (total < 100) {
-    if (bufferCount >= freeCount) freeCount += 1;
-    else bufferCount += 1;
-    total += 1;
-  }
-
-  const cells = [
-    ...Array(systemCount).fill('o'),
-    ...Array(messagesCount).fill('O'),
-    ...Array(freeCount).fill('.'),
-    ...Array(bufferCount).fill('@'),
-  ];
-  const rows = [];
-  for (let i = 0; i < 10; i++) {
-    rows.push(cells.slice(i * 10, (i + 1) * 10).join(' '));
-  }
-  return rows;
-}
-
-function buildContextUsageBlock(snapshot, runtimeSession, extraEntries = []) {
-  const model = contextField(snapshot?.model || runtimeSession?.model);
-  const usedTotal = toNullableInt(snapshot?.used_total_tokens);
-  const contextLimit = toNullableInt(snapshot?.max_context_tokens);
-  const usedPct = toNullablePercent(snapshot?.used_percent);
-  const systemTools = toNullableInt(snapshot?.system_tools_tokens);
-  const messages = toNullableInt(snapshot?.messages_tokens);
-  // Disjoint slices: the snapshot's free space still contains the buffer, and
-  // the grid below lays all four out as if they partition the window.
-  const { freeTokens, bufferTokens } = splitFreeAndBufferTokens(snapshot);
-  const cacheRead = toNullableInt(snapshot?.cache_read_tokens);
-  const cacheWrite = toNullableInt(snapshot?.cache_write_tokens);
-
-  const safePct = (part, total) => {
-    const a = Number(part);
-    const b = Number(total);
-    if (!Number.isFinite(a) || !Number.isFinite(b) || b <= 0) return null;
-    return Math.round((a / b) * 10000) / 100;
-  };
-
-  const gridRows = buildUsageGrid({
-    systemPct: safePct(systemTools, contextLimit),
-    messagesPct: safePct(messages, contextLimit),
-    freePct: safePct(freeTokens, contextLimit),
-    bufferPct: safePct(bufferTokens, contextLimit),
-  });
-
-  const labelWidth = 13;
-  const fmtLabel = (label) => `${String(label || '').trim()}:`.padEnd(labelWidth, ' ');
-  const fmtMetric = (icon, label, value, pct = null) => {
-    const base = `${icon} ${fmtLabel(label)} ${value}`;
-    if (pct === null || pct === undefined || pct === '') return base;
-    return `${base} (${pct})`;
-  };
-
-  const rightLines = [
-    `${model}`,
-    `${formatCompactTokens(usedTotal)}/${formatCompactTokens(contextLimit)} tokens (${formatPercent(usedPct)}),`,
-    '',
-    fmtMetric('o', 'System/Tools', formatCompactTokens(systemTools), formatPercent(safePct(systemTools, contextLimit))),
-    fmtMetric('O', 'Messages', formatCompactTokens(messages), formatPercent(safePct(messages, contextLimit))),
-    fmtMetric('.', 'Free Space', formatCompactTokens(freeTokens), formatPercent(safePct(freeTokens, contextLimit))),
-    fmtMetric('@', 'Buffer', formatCompactTokens(bufferTokens), formatPercent(safePct(bufferTokens, contextLimit))),
-    fmtMetric('R', 'Cache Read', formatCompactTokens(cacheRead)),
-    fmtMetric('W', 'Cache Write', formatCompactTokens(cacheWrite)),
-  ];
-
-  const extras = Array.isArray(extraEntries) ? extraEntries : [];
-  if (extras.length) {
-    while (rightLines.length < gridRows.length) {
-      rightLines.push('');
-    }
-    rightLines.push('');
-    for (const entry of extras) {
-      const label = String(entry?.label || '').trim();
-      const value = String(entry?.value || '').trim();
-      if (!label || !value) continue;
-      if (entry?.multiline) {
-        rightLines.push(`${fmtLabel(label)}`);
-        rightLines.push(`  ${value}`);
-      } else {
-        rightLines.push(`${fmtLabel(label)} ${value}`);
-      }
-    }
-  }
-
-  const leftWidth = Math.max(0, ...gridRows.map((row) => String(row || '').length));
-  const rowCount = Math.max(gridRows.length, rightLines.length);
-  const merged = [];
-  for (let i = 0; i < rowCount; i += 1) {
-    const left = String(gridRows[i] || '').padEnd(leftWidth, ' ');
-    const hasLeft = String(gridRows[i] || '').trim().length > 0;
-    const right = String(rightLines[i] || '');
-    if (right) merged.push(hasLeft ? `${left}   ${right}`.trimEnd() : right);
-    else merged.push(left.trimEnd());
-  }
-
-  return merged.join('\n');
-}
-
-function contextField(value) {
-  const text = String(value || '').trim();
-  return text || 'unavailable';
-}
-
 function resolveSessionStateRoot() {
   const envOverride = String(process.env.COPILOT_SESSION_STATE_DIR || '').trim();
   const userProfile = String(process.env.USERPROFILE || '').trim();
@@ -3990,57 +3838,6 @@ function resolveSessionStateRoot() {
     if (candidate && fs.existsSync(candidate)) return candidate;
   }
   return candidates.find(Boolean) || path.join('.copilot', 'session-state');
-}
-
-function buildContextResponseText({ snapshot, runtimeSession, conversationId, eventsPath, error }) {
-  const hasText = (value) => {
-    const text = String(value || '').trim();
-    return !!text && text.toLowerCase() !== 'unavailable';
-  };
-  const detailEntries = [];
-  const pushDetail = (label, value) => {
-    if (!hasText(value)) return;
-    detailEntries.push({ label, value: String(value).trim(), multiline: false });
-  };
-  const pushDetailCount = (label, value) => {
-    const n = toNullableInt(value);
-    if (n === null) return;
-    detailEntries.push({ label, value: formatCompactTokens(n), multiline: false });
-  };
-
-  const canonicalCopilotSessionId = contextField(
-    snapshot?.copilot_session_id
-    || runtimeSession?.sdk_session_id,
-  );
-  // Named for the chat's own provider ("Claude session ID"), "Session ID"
-  // when it is not known, as the title tooltip and the copy toast do.
-  const sessionIdLabel = `${providerSessionLabel(runtimeSession?.provider_type)} ID`;
-
-  if (!snapshot) {
-    const fallbackSnapshot = {
-      ...snapshot,
-      model: String(runtimeSession?.model || '').trim() || null,
-    };
-    pushDetail(sessionIdLabel, canonicalCopilotSessionId);
-    if (hasText(eventsPath)) detailEntries.push({ label: 'Events source', value: contextField(eventsPath), multiline: true });
-    if (hasText(error)) detailEntries.push({ label: 'Note', value: contextField(error), multiline: true });
-    return buildContextUsageBlock(fallbackSnapshot, runtimeSession, detailEntries);
-  }
-
-  pushDetail(sessionIdLabel, canonicalCopilotSessionId);
-  if (snapshot?.estimate_kind === 'assistant-output-lower-bound') {
-    pushDetail('Estimate', 'Lower bound from assistant completion tokens');
-  }
-  pushDetailCount('Prompt/Input', snapshot.used_prompt_tokens);
-  pushDetailCount('Completion/Output', snapshot.used_completion_tokens);
-  pushDetailCount('Reasoning', snapshot.reasoning_tokens);
-  pushDetailCount('System', snapshot.system_tokens);
-  pushDetailCount('Tools', snapshot.tools_tokens);
-  pushDetail('Captured', contextField(snapshot.captured_at));
-  if (hasText(eventsPath)) detailEntries.push({ label: 'Events source', value: contextField(eventsPath), multiline: true });
-  if (hasText(error)) detailEntries.push({ label: 'Note', value: contextField(error), multiline: true });
-
-  return buildContextUsageBlock(snapshot, runtimeSession, detailEntries);
 }
 
 // `transient` is for a turn that never started — the worker was still booting,
@@ -4061,166 +3858,16 @@ function addMsIso(ms) {
   return new Date(Date.now() + ms).toISOString();
 }
 
-function formatQuestionRow(row) {
-  if (!row) return null;
-  const parsedRequest = parseQuestionRequest(row.request);
-  const envelope = normalizeQuestionEnvelope(parsedRequest);
-  const choices = parseQuestionChoices(row.choices);
-  const requestSchema = parseQuestionRequest(row.request_schema);
-  const structuredAnswer = parseQuestionRequest(row.structured_answer);
-  return {
-    id: row.id,
-    queueId: row.queue_id,
-    conversationId: row.conversation_id,
-    sdkSessionId: row.sdk_session_id || null,
-    ownerWorkerId: row.owner_worker_id || null,
-    continuationId: row.continuation_id || null,
-    continuationQuestionId: row.continuation_question_id || null,
-    messageId: row.message_id,
-    mode: normalizeRelayMode(row.relay_mode) || DEFAULT_RELAY_MODE,
-    prompt: row.prompt,
-    choices,
-    request: envelope.request,
-    requestSchema: requestSchema && typeof requestSchema === 'object' ? requestSchema : null,
-    context: envelope.context,
-    allowFreeform: envelope.allowFreeform ?? !choices.length,
-    status: row.status,
-    answer: row.answer || null,
-    structuredAnswer: structuredAnswer && typeof structuredAnswer === 'object' ? structuredAnswer : null,
-    createdAt: row.created_at,
-    answeredAt: row.answered_at || null,
-    expiresAt: row.expires_at,
-  };
-}
-
-function parseBoardActions(rawActions) {
-  if (!rawActions) return [];
-  let input = rawActions;
-  if (typeof rawActions === 'string') {
-    try {
-      input = JSON.parse(rawActions);
-    } catch {
-      return [];
-    }
-  }
-  if (!Array.isArray(input)) return [];
-  return input
-    .map((action) => {
-      if (typeof action === 'string') {
-        const id = action.trim().toLowerCase();
-        return id ? { id, label: id } : null;
-      }
-      if (!action || typeof action !== 'object') return null;
-      const id = String(action.id || action.actionId || action.value || '').trim().toLowerCase();
-      if (!id) return null;
-      const label = String(action.label || action.title || id).trim().slice(0, 120) || id;
-      const mode = normalizeRelayMode(action.mode);
-      const prompt = String(action.prompt || '').trim();
-      return {
-        id,
-        label,
-        mode: mode || null,
-        prompt: prompt || null,
-      };
-    })
-    .filter(Boolean)
-    .slice(0, 8);
-}
-
-function parseBoardContext(rawContext) {
-  if (!rawContext) return null;
-  if (typeof rawContext !== 'string') return rawContext;
-  try {
-    return JSON.parse(rawContext);
-  } catch {
-    return null;
-  }
-}
-
-function formatRelayBoardRow(row) {
-  if (!row) return null;
-  const boardType = String(row.board_type || '').trim().toLowerCase() || 'generic';
-  const status = String(row.status || 'pending').trim().toLowerCase() || 'pending';
-  const planOnly = readPlanOnly(stmts.getConvAnyStatus.get(row.conversation_id));
-  return {
-    id: row.id,
-    queueId: row.queue_id,
-    conversationId: row.conversation_id,
-    messageId: row.message_id,
-    boardType,
-    mode: normalizeRelayMode(row.relay_mode) || DEFAULT_RELAY_MODE,
-    title: String(row.title || '').trim(),
-    body: String(row.body || '').trim(),
-    // A pending plan card stored before "Approve plan" existed shows it too.
-    actions: planBoardShownActions({ boardType, status }, parseBoardActions(row.actions_json)),
-    // On a plan-only session a pending plan card recommends "Approve plan".
-    recommendedAction: (planOnly && status === 'pending' && boardType === 'plan_ready')
-      ? PLAN_BOARD_APPROVE_ONLY
-      : (String(row.recommended_action || '').trim() || null),
-    // The UI asks before an action that leaves plan mode on such a session.
-    planOnly,
-    context: parseBoardContext(row.context_json),
-    status,
-    selectedAction: String(row.selected_action || '').trim() || null,
-    actedAt: row.acted_at || null,
-    createdAt: row.created_at,
-    updatedAt: row.updated_at || row.created_at,
-  };
-}
-
-function parseQuestionChoices(rawChoices) {
-  if (!rawChoices) return [];
-  if (Array.isArray(rawChoices)) return rawChoices;
-  if (typeof rawChoices !== 'string') return [];
-  try {
-    const parsed = JSON.parse(rawChoices);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
-
-function parseQuestionRequest(rawRequest) {
-  if (!rawRequest) return null;
-  if (typeof rawRequest !== 'string') return rawRequest;
-  try {
-    return JSON.parse(rawRequest);
-  } catch {
-    return rawRequest;
-  }
-}
-
-function normalizeQuestionEnvelope(parsedRequest) {
-  if (!parsedRequest || typeof parsedRequest !== 'object' || Array.isArray(parsedRequest)) {
-    return { request: parsedRequest, context: null, allowFreeform: null };
-  }
-  const hasEnvelopeFields =
-    Object.prototype.hasOwnProperty.call(parsedRequest, 'request') ||
-    Object.prototype.hasOwnProperty.call(parsedRequest, 'context') ||
-    Object.prototype.hasOwnProperty.call(parsedRequest, 'allowFreeform');
-  if (!hasEnvelopeFields) {
-    return { request: parsedRequest, context: null, allowFreeform: null };
-  }
-  return {
-    request: Object.prototype.hasOwnProperty.call(parsedRequest, 'request') ? parsedRequest.request : null,
-    context: sanitizeRelayQuestionContext(parsedRequest.context),
-    allowFreeform: typeof parsedRequest.allowFreeform === 'boolean' ? parsedRequest.allowFreeform : null,
-  };
-}
-
-function normalizeQuestionChoices(rawChoices) {
-  const input = Array.isArray(rawChoices) ? rawChoices : [];
-  return input
-    .map((choice) => {
-      if (typeof choice === 'string') return choice.trim();
-      if (choice && typeof choice === 'object') {
-        return String(choice.label || choice.text || choice.value || choice.title || '').trim();
-      }
-      return '';
-    })
-    .filter(Boolean)
-    .slice(0, 8);
-}
+const {
+  formatQuestionRow,
+  parseBoardActions,
+  formatRelayBoardRow,
+} = createRelayCardFormatters({
+  stmts,
+  normalizeRelayMode,
+  defaultRelayMode: DEFAULT_RELAY_MODE,
+  sanitizeRelayQuestionContext,
+});
 
 function appendSetCookie(res, cookieValue) {
   if (!res) return;
@@ -4246,225 +3893,6 @@ function ensureSessionId(req, res) {
     }
   }
   return sessionId;
-}
-
-function parseAttachments(raw) {
-  if (!raw) return [];
-  if (Array.isArray(raw)) return raw;
-  if (typeof raw !== 'string') return [];
-  try {
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
-
-function normalizeReferenceTokenPath(rawPath, { trimTrailingPunctuation = false } = {}) {
-  if (rawPath === null || rawPath === undefined) return '';
-  let value = String(rawPath || '').replace(/\0/g, '').trim();
-  if (!value) return '';
-  if (trimTrailingPunctuation) {
-    value = value.replace(/[),.;!?]+$/g, '').trim();
-  }
-  if (!value) return '';
-  return value.replace(/\\/g, '/').replace(/\/+/g, '/').trim();
-}
-
-function extractReferenceTokensFromText(text) {
-  const source = String(text || '');
-  if (!source) return [];
-  const tokens = [];
-  const seen = new Set();
-
-  let match = null;
-  REFERENCE_TOKEN_PATTERN_BACKTICK.lastIndex = 0;
-  while ((match = REFERENCE_TOKEN_PATTERN_BACKTICK.exec(source)) !== null) {
-    const kind = String(match[1] || '').trim().toLowerCase();
-    const tokenPath = normalizeReferenceTokenPath(match[2], { trimTrailingPunctuation: false });
-    if (!tokenPath) continue;
-    const key = `${kind}:${tokenPath.toLowerCase()}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    tokens.push({ kind, path: tokenPath, wrapped: true });
-  }
-
-  REFERENCE_TOKEN_PATTERN_PLAIN.lastIndex = 0;
-  while ((match = REFERENCE_TOKEN_PATTERN_PLAIN.exec(source)) !== null) {
-    const kind = String(match[2] || '').trim().toLowerCase();
-    const tokenPath = normalizeReferenceTokenPath(match[3], { trimTrailingPunctuation: true });
-    if (!tokenPath) continue;
-    const key = `${kind}:${tokenPath.toLowerCase()}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    tokens.push({ kind, path: tokenPath, wrapped: false });
-  }
-
-  return tokens.filter((token) => token.kind === 'file' || token.kind === 'folder');
-}
-
-function resolveReferenceFolderToken(tokenPath) {
-  const normalized = normalizeReferenceTokenPath(tokenPath);
-  if (!normalized) return null;
-  const looksDrivePath = /^[A-Za-z]:(?:\/|$)/.test(normalized);
-  if (looksDrivePath) {
-    const absolutePath = normalizeDriveAbsolutePath(normalized);
-    if (!absolutePath) return null;
-    try {
-      const stat = fs.statSync(absolutePath);
-      if (!stat.isDirectory()) return null;
-    } catch {
-      return null;
-    }
-    return {
-      source: 'drives',
-      absolutePath,
-      webPath: toDriveWebPath(absolutePath),
-    };
-  }
-
-  const absolutePath = resolveWorkspaceFilePath(normalized);
-  if (!absolutePath) return null;
-  try {
-    const stat = fs.statSync(absolutePath);
-    if (!stat.isDirectory()) return null;
-  } catch {
-    return null;
-  }
-  return {
-    source: 'workspace',
-    absolutePath,
-    webPath: toRepoWebPath(path.relative(currentWorkspaceRootPath(), absolutePath)),
-  };
-}
-
-function resolveReferenceFileToken(tokenPath) {
-  const normalized = normalizeReferenceTokenPath(tokenPath);
-  if (!normalized) return null;
-  const looksDrivePath = /^[A-Za-z]:(?:\/|$)/.test(normalized);
-  if (looksDrivePath) {
-    const absolutePath = normalizeDriveAbsolutePath(normalized);
-    if (!absolutePath) return null;
-    const rootAbsolute = driveRootFromAbsolutePath(absolutePath);
-    if (!rootAbsolute) return null;
-    let meta = null;
-    try {
-      meta = readWorkspaceFileMeta(absolutePath);
-    } catch {
-      return null;
-    }
-    if (!meta || meta.kind !== 'file') return null;
-    return {
-      source: 'drives',
-      absolutePath,
-      webPath: toDriveWebPath(absolutePath),
-      meta,
-    };
-  }
-
-  const absolutePath = resolveWorkspaceFilePath(normalized);
-  if (!absolutePath) return null;
-  let meta = null;
-  try {
-    meta = readWorkspaceFileMeta(absolutePath);
-  } catch {
-    return null;
-  }
-  if (!meta || meta.kind !== 'file') return null;
-  return {
-    source: 'workspace',
-    absolutePath,
-    webPath: toRepoWebPath(path.relative(currentWorkspaceRootPath(), absolutePath)),
-    meta,
-  };
-}
-
-function buildReferenceAttachmentFromResolvedFile(resolvedFile) {
-  if (!resolvedFile || typeof resolvedFile !== 'object') return null;
-  const filePath = String(resolvedFile.absolutePath || '').trim();
-  if (!filePath) return null;
-  const contentType = String(resolvedFile?.meta?.contentType || workspaceContentType(filePath) || '').toLowerCase();
-  if (!contentType.startsWith('image/')) return null;
-
-  const size = Number(resolvedFile?.meta?.size || 0);
-  if (!Number.isFinite(size) || size <= 0 || size > MAX_REFERENCE_IMAGE_ATTACHMENT_BYTES) {
-    return null;
-  }
-
-  const webPath = String(resolvedFile.webPath || '').trim();
-  if (!webPath) return null;
-  const source = resolvedFile.source === 'drives' ? 'drives' : 'workspace';
-  const rawUrl = source === 'drives'
-    ? `${remotePath}/api/drives/file?path=${encodeURIComponent(webPath)}`
-    : `${remotePath}/api/files/${webPath.split('/').map((part) => encodeURIComponent(part)).join('/')}`;
-  return {
-    name: path.basename(filePath),
-    type: contentType,
-    size,
-    path: filePath,
-    source: 'reference',
-    referenceToken: `@file:${webPath}`,
-    contentUrl: rawUrl,
-  };
-}
-
-function collectReferenceAttachmentsFromText(text) {
-  const tokens = extractReferenceTokensFromText(text);
-  const attachments = [];
-  const skipped = [];
-  const seenPaths = new Set();
-
-  for (const token of tokens) {
-    if (token.kind === 'folder') continue;
-    const resolved = resolveReferenceFileToken(token.path);
-    if (!resolved) continue;
-    const imageAttachment = buildReferenceAttachmentFromResolvedFile(resolved);
-    if (!imageAttachment) {
-      const maybeSize = Number(resolved?.meta?.size || 0);
-      const maybeType = String(resolved?.meta?.contentType || '').toLowerCase();
-      if (maybeType.startsWith('image/') && maybeSize > MAX_REFERENCE_IMAGE_ATTACHMENT_BYTES) {
-        skipped.push({
-          token: `@file:${resolved.webPath}`,
-          reason: `image exceeds ${MAX_REFERENCE_IMAGE_ATTACHMENT_BYTES} bytes`,
-        });
-      }
-      continue;
-    }
-    const key = String(imageAttachment.path || '').toLowerCase();
-    if (!key || seenPaths.has(key)) continue;
-    seenPaths.add(key);
-    attachments.push(imageAttachment);
-  }
-
-  return { attachments, skipped };
-}
-
-function mergeMessageAttachments(primary, secondary) {
-  const merged = [];
-  const seen = new Set();
-  for (const candidate of [...(Array.isArray(primary) ? primary : []), ...(Array.isArray(secondary) ? secondary : [])]) {
-    if (!candidate || typeof candidate !== 'object') continue;
-    const key = String(candidate.sha256 || candidate.path || candidate.dataUrl || '').trim().toLowerCase();
-    if (key && seen.has(key)) continue;
-    if (key) seen.add(key);
-    merged.push(candidate);
-    if (merged.length >= MAX_UPLOAD_ATTACHMENTS) break;
-  }
-  return merged;
-}
-
-function isSha256(value) {
-  return /^[a-f0-9]{64}$/.test(String(value || '').trim().toLowerCase());
-}
-
-function uploadPathForSha(sha256) {
-  let expectedSize = null;
-  try { expectedSize = stmts.getUploadFile.get(String(sha256 || '').trim().toLowerCase())?.size_bytes ?? null; } catch {}
-  return uploadPathInDirs(UPLOAD_READ_DIRS, sha256, { expectedSize });
-}
-
-function uploadContentUrlForSha(sha256) {
-  return `/api/upload/${sha256}/content`;
 }
 
 function workspaceContentType(filePath) {
@@ -5105,193 +4533,38 @@ function listWorkspaceRootEntries() {
   }
 }
 
-function hydrateAttachment(raw) {
-  if (!raw || typeof raw !== 'object') return null;
-  const att = { ...raw };
-  const sha256 = String(att.sha256 || '').trim().toLowerCase();
-  if (isSha256(sha256)) {
-    att.sha256 = sha256;
-    att.path = uploadPathForSha(sha256);
-    att.reference = `@${att.path}`;
-    att.contentUrl = uploadContentUrlForSha(sha256);
-  }
-  if (att.generatedImage) {
-    const messageId = String(att.generatedImage.messageId || '').trim();
-    const imageId = String(att.generatedImage.imageId || '').trim();
-    const node = messageId && imageId ? stmts.getNodeByAttachment?.get(messageId, imageId) : null;
-    if (node) {
-      const parentEdge = stmts.getParentEdge?.get(node.id) || null;
-      const parentNode = parentEdge ? stmts.getNode?.get(parentEdge.parent_node_id) : null;
-      att.generatedImage = {
-        ...att.generatedImage,
-        continuity: {
-          nodeId: node.id,
-          imageSessionId: node.image_session_id,
-          operationId: node.operation_id,
-          parentNodeId: parentNode?.id || null,
-          parentMessageId: parentNode?.assistant_message_id || null,
-          parentImageId: parentNode?.attachment_image_id || null,
-          canEdit: true,
-        },
-      };
-    } else {
-      att.generatedImage = {
-        ...att.generatedImage,
-        continuity: {
-          nodeId: null,
-          imageSessionId: null,
-          operationId: null,
-          parentNodeId: null,
-          parentMessageId: null,
-          parentImageId: null,
-          canEdit: true,
-        },
-      };
-    }
-  }
-  return att;
-}
+// @file: references in a message's text (services/reference-tokens.mjs).
+// Built here, below the drive-path aliases above: its deps object names them.
+const { collectReferenceAttachmentsFromText } = createReferenceTokenResolver({
+  normalizeDriveAbsolutePath,
+  driveRootFromAbsolutePath,
+  toDriveWebPath,
+  resolveWorkspaceFilePath,
+  readWorkspaceFileMeta,
+  toRepoWebPath,
+  currentWorkspaceRootPath,
+  workspaceContentType,
+  remotePath,
+});
 
-function persistUploadBuffer(buffer, options = {}) {
-  if (!Buffer.isBuffer(buffer) || !buffer.length) throw new Error('Empty upload');
-  if (buffer.length > MAX_UPLOAD_BYTES) throw new Error('Uploaded file too large');
-  const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
-  // Always kept in the upload dir: the folders of earlier versions can go
-  // (a package update, a clean checkout), so a new reference never relies on
-  // them. An existing file is never overwritten.
-  const filePath = path.join(UPLOAD_DIR, sha256);
-  if (!fs.existsSync(filePath)) {
-    const tmpPath = path.join(UPLOAD_DIR, `${sha256}.${process.pid}.${Date.now()}.tmp`);
-    fs.writeFileSync(tmpPath, buffer);
-    try {
-      fs.renameSync(tmpPath, filePath);
-    } catch (e) {
-      if (fs.existsSync(tmpPath)) {
-        try { fs.unlinkSync(tmpPath); } catch {}
-      }
-      if (!fs.existsSync(filePath)) throw e;
-    }
-  }
-
-  const now = new Date().toISOString();
-  const originalName = typeof options.name === 'string' ? options.name.trim().slice(0, 255) : '';
-  const mimeType = typeof options.type === 'string' ? options.type.trim().toLowerCase().slice(0, 127) : 'application/octet-stream';
-  stmts.insertUploadFile.run(
-    sha256,
-    originalName || null,
-    mimeType || 'application/octet-stream',
-    buffer.length,
-    now,
-  );
-  const row = stmts.getUploadFile.get(sha256);
-  return buildStoredAttachment({
-    sha256,
-    name: row?.original_name || originalName || `upload-${sha256.slice(0, 12)}`,
-    type: row?.mime_type || mimeType || 'application/octet-stream',
-    size: Number(row?.size_bytes || buffer.length),
-  });
-}
-
-function buildStoredAttachment({ sha256, name, type, size }) {
-  const normalizedSha = String(sha256 || '').trim().toLowerCase();
-  if (!isSha256(normalizedSha)) return null;
-  const normalizedName = String(name || '').trim().slice(0, 255) || `upload-${normalizedSha.slice(0, 12)}`;
-  const normalizedType = String(type || '').trim().toLowerCase().slice(0, 127) || 'application/octet-stream';
-  const filePath = uploadPathForSha(normalizedSha);
-  return {
-    name: normalizedName,
-    type: normalizedType,
-    size: Number(size || 0),
-    sha256: normalizedSha,
-    path: filePath,
-    reference: `@${filePath}`,
-    contentUrl: uploadContentUrlForSha(normalizedSha),
-  };
-}
-
-function normalizeAttachments(rawAttachments) {
-  if (!rawAttachments) return [];
-  const input = Array.isArray(rawAttachments) ? rawAttachments : [rawAttachments];
-  const attachments = [];
-
-  for (const raw of input.slice(0, MAX_UPLOAD_ATTACHMENTS)) {
-    if (!raw || typeof raw !== 'object') continue;
-    const referencedSha = String(raw.sha256 || '').trim().toLowerCase();
-    if (isSha256(referencedSha)) {
-      const row = stmts.getUploadFile.get(referencedSha);
-      if (!row) continue;
-      const stored = buildStoredAttachment({
-        sha256: referencedSha,
-        name: raw.name || row.original_name || `upload-${referencedSha.slice(0, 12)}`,
-        type: raw.type || row.mime_type || 'application/octet-stream',
-        size: Number(row.size_bytes || 0),
-      });
-      if (stored) attachments.push(stored);
-      continue;
-    }
-    const name = typeof raw.name === 'string' ? raw.name.trim().slice(0, 120) : 'image';
-    const type = typeof raw.type === 'string' ? raw.type.trim().toLowerCase() : '';
-    const dataUrl = typeof raw.dataUrl === 'string' ? raw.dataUrl.trim() : '';
-    if (!type.startsWith('image/')) continue;
-    if (!dataUrl.startsWith(`data:${type};base64,`) && !dataUrl.startsWith('data:image/')) continue;
-    if (dataUrl.length > MAX_IMAGE_DATA_URL_LENGTH) {
-      throw new Error('Image attachment too large');
-    }
-    attachments.push({ name: name || 'image', type, dataUrl, size: 0 });
-  }
-
-  return attachments;
-}
-
-function attachmentSummary(attachments) {
-  if (!attachments.length) return '';
-  return attachments.map((att) => att.name ? `${att.name} (${att.type})` : att.type).join(', ');
-}
-
-function linkUploadReferences(conversationId, messageId, attachments) {
-  if (!conversationId || !messageId || !Array.isArray(attachments) || !attachments.length) return;
-  const now = new Date().toISOString();
-  for (const att of attachments) {
-    const sha256 = String(att?.sha256 || '').trim().toLowerCase();
-    if (!isSha256(sha256)) continue;
-    stmts.insertUploadRef.run(sha256, conversationId, messageId, now);
-  }
-}
-
-function collectOrphanedUploadsFromConversation(conversationId) {
-  const hashes = stmts.listUploadHashesByConversation.all(conversationId).map((row) => String(row.file_sha256 || '').trim().toLowerCase()).filter(Boolean);
-  if (!hashes.length) return [];
-  stmts.deleteUploadRefsByConversation.run(conversationId);
-  const orphaned = [];
-  for (const sha256 of hashes) {
-    const refs = Number(stmts.countUploadRefsBySha.get(sha256)?.cnt || 0);
-    if (refs > 0) continue;
-    orphaned.push(sha256);
-  }
-  return orphaned;
-}
-
-function deleteOrphanedUploads(hashes) {
-  for (const sha256 of (hashes || [])) {
-    if (!isSha256(sha256)) continue;
-    const refs = Number(stmts.countUploadRefsBySha.get(sha256)?.cnt || 0);
-    if (refs > 0) continue;
-    stmts.deleteUploadFile.run(sha256);
-    // Only the upload dir is swept; the folders of earlier versions are
-    // read-only to the relay.
-    const filePath = path.join(UPLOAD_DIR, sha256);
-    if (fs.existsSync(filePath)) {
-      try { fs.unlinkSync(filePath); } catch {}
-    }
-  }
-}
-
-function sweepUnreferencedUploadBlobs() {
-  return sweepUnreferencedUploads({
-    listUnreferenced: () => db.prepare(UNREFERENCED_UPLOADS_QUERY).all(),
-    deleteUploads: deleteOrphanedUploads,
-  });
-}
+// The upload store (services/upload-store.mjs): built once the database and
+// its statements exist; the boot sweep and its timer below stay here.
+const {
+  uploadPathForSha,
+  hydrateAttachment,
+  persistUploadBuffer,
+  normalizeAttachments,
+  linkUploadReferences,
+  collectOrphanedUploadsFromConversation,
+  deleteOrphanedUploads,
+  sweepUnreferencedUploadBlobs,
+} = createUploadStore({
+  db,
+  stmts,
+  uploadDir: UPLOAD_DIR,
+  uploadReadDirs: UPLOAD_READ_DIRS,
+  maxUploadBytes: MAX_UPLOAD_BYTES,
+});
 
 // Compacting a conversation into a new one on the same provider
 // (conversation-compaction-service.mjs).
@@ -6022,73 +5295,15 @@ function fetchUsageSummary(cb) {
   });
 }
 
-function renderIndexHtmlWithPwaVersion(appConfigOverrides = {}) {
-  const appConfig = {
-    basePath: remotePath,
-    // The sign-in forms' username (agent auth §13.2, 2a): password managers
-    // keep the relay token under the relay's name. Public already through
-    // the manifest; '' while the relay has none of its own.
-    relayName: (() => { try { return getPwaAppName(); } catch { return ''; } })(),
-    ...(appConfigOverrides && typeof appConfigOverrides === 'object' ? appConfigOverrides : {}),
-  };
-  const version = computePwaShellVersion(PUBLIC_DIR);
-  const source = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
-  return injectAppConfig(source, APP_CONFIG_PLACEHOLDER, appConfig)
-    .replace(PWA_VERSION_PLACEHOLDER, `const __PWA_VERSION = '${version}';`);
-}
-
-function loadPwaManifestTemplate() {
-  const fallback = {
-    name: 'OAR',
-    short_name: 'OAR',
-    description: 'OAR — Open Agent Relay: drive your local coding agents from any browser.',
-    display_override: ['standalone'],
-    display: 'standalone',
-    background_color: '#0d1117',
-    theme_color: '#0d1117',
-    icons: [
-      { src: 'app-icon.svg?v=26', sizes: 'any', type: 'image/svg+xml', purpose: 'any' },
-      { src: 'app-icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
-      { src: 'app-icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
-      { src: 'app-icon-maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
-    ],
-  };
-  try {
-    const raw = fs.readFileSync(PWA_MANIFEST_PATH, 'utf8');
-    const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
-  } catch {}
-  return fallback;
-}
-
-function buildScopedPwaManifest({ shared = false, theme = 'dark' } = {}) {
-  const manifest = applyPwaManifestTheme(loadPwaManifestTemplate(), theme);
-  // The custom name must be baked into every served manifest: Android's WebAPK
-  // update check re-fetches this route outside any page session, so a name the
-  // route doesn't know reverts on the phone with an accept-or-uninstall prompt.
-  const names = resolvePwaManifestNames(getPwaAppName(), manifest.name);
-  if (shared) {
-    return {
-      ...manifest,
-      name: names.name,
-      short_name: names.short_name,
-      id: './__copilot_remote_shared__',
-      start_url: './',
-      scope: './',
-      display_override: ['browser'],
-      display: 'browser',
-      prefer_related_applications: false,
-    };
-  }
-  return {
-    ...manifest,
-    name: names.name,
-    short_name: names.short_name,
-    id: './__copilot_remote_pwa__',
-    start_url: './',
-    scope: './',
-  };
-}
+const { renderIndexHtmlWithPwaVersion, buildScopedPwaManifest } = createPwaShellPages({
+  remotePath,
+  getPwaAppName,
+  publicDir: PUBLIC_DIR,
+  indexHtmlPath: INDEX_HTML_PATH,
+  manifestPath: PWA_MANIFEST_PATH,
+  appConfigPlaceholder: APP_CONFIG_PLACEHOLDER,
+  pwaVersionPlaceholder: PWA_VERSION_PLACEHOLDER,
+});
 
 const sessionTranscriptService = createSessionTranscriptService({
   fs,

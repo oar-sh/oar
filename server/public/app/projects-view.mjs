@@ -70,6 +70,50 @@ export function readProjectDeepLink(href) {
   return { projectId, cleanedPath: `${url.pathname}${url.search}${url.hash}` };
 }
 
+// ─── The project open last ──────────────────────────────────────────────────
+
+/** This browser's last open project page: `{ relayId, projectId, at }`, one entry. */
+export const LAST_PROJECT_KEY = 'oar.projects.lastOpen';
+
+/** The project whose page was open last in this browser, or null. Broken data or storage that throws: null. */
+export function readLastProject(storage) {
+  try {
+    const value = JSON.parse(storage?.getItem(LAST_PROJECT_KEY) || 'null');
+    const projectId = toText(value?.projectId);
+    return projectId ? { relayId: toText(value.relayId), projectId } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Keeps `projectId` of relay `relayId` as the project open last. */
+export function writeLastProject(storage, relayId, projectId, now = Date.now()) {
+  const id = toText(projectId);
+  if (!storage || !id) return;
+  try {
+    storage.setItem(LAST_PROJECT_KEY, JSON.stringify({ relayId: toText(relayId), projectId: id, at: now }));
+  } catch {}
+}
+
+/** Forgets the project open last: Projects opens at the list again. */
+export function forgetLastProject(storage) {
+  try {
+    storage?.removeItem(LAST_PROJECT_KEY);
+  } catch {}
+}
+
+// The answers that say a project is not here for good.
+const PROJECT_GONE_CODES = new Set(['PROJECT_NOT_FOUND', 'PROJECT_DELETED', 'PROJECT_MOVED', 'REMOTE_RELAY_UNKNOWN']);
+
+/**
+ * Whether a project page's failed load (`{ status, code }`) says the project
+ * is not here for good: none, deleted, moved, or a relay not paired. A network
+ * error, a timeout, a 5xx or an offline relay says nothing of it.
+ */
+export function isProjectGone(result) {
+  return result?.status === 404 || PROJECT_GONE_CODES.has(toText(result?.code));
+}
+
 export function formatPausedUntil(value) {
   const text = toText(value);
   const date = new Date(text);

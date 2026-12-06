@@ -251,6 +251,7 @@ const TABLE = [
   ['POST', '/api/remote-projects/move-status', D, A],
   ['POST', '/api/remote-projects/move-check', D, A],
   ['POST', '/api/remote-projects/activity', D, A],
+  ['POST', '/api/remote-projects/session-lineage', D, A],
   // The Projects view and attaching a session group: the person's.
   ['GET', '/api/projects', D, D],
   ['POST', '/api/projects/:projectId/groups', D, D],
@@ -259,6 +260,7 @@ const TABLE = [
   ['GET', '/api/projects/:projectId/history', D, D],
   ['POST', '/api/projects/:projectId/slices/:sliceId/check-again', D, D],
   ['POST', '/api/projects/:projectId/slices/:sliceId/reopen', D, D],
+  ['POST', '/api/projects/:projectId/slices/:sliceId/move', D, D],
   ['PATCH', '/api/projects/:projectId', D, D],
   ['GET', '/api/projects/:projectId/move-targets', D, D],
   ['POST', '/api/projects/:projectId/move', D, D],

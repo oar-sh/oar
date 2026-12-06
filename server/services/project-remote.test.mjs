@@ -558,6 +558,81 @@ test('the caller\'s "always allow slices" reorders slices on the home with no gr
   assert.equal(w.tin.lastActor().relayId, IDS.oak);
 });
 
+// ─── slices.move on the home ─────────────────────────────────────────────────
+
+function withMilestones(w) {
+  const service = w.tin.parts.service();
+  service.addMilestone(owner, 'quince', { key: 'm2', title: 'Pruning' });
+  service.addMilestone(owner, 'quince', { key: 'later', title: 'Some day' });
+  service.parkMilestone(owner, 'quince', 'later');
+  const id = (key) => w.tin.db.prepare('SELECT id FROM project_milestones WHERE project_id = ? AND key = ?').get(w.quince.id, key).id;
+  return { m1: id('m1'), m2: id('m2'), later: id('later') };
+}
+
+test('slices.move on the home: slices alone between open milestones, the milestones right too into a parked one, asked by the caller', async () => {
+  const w = world({ levels: { oak: { slices: 'always' } } });
+  w.oak.unlock('c-b', 'tin');
+  const ids = withMilestones(w);
+  const answer = await w.oak.run('update_project', { relay: 'tin-test', project: 'quince', slices: { move: [{ slice: 's2', milestone: 'm2' }] } });
+  assert.equal(answer.status, 200, JSON.stringify(answer.body));
+  assert.deepEqual(answer.body.done.map((step) => [step.step, step.milestoneId]), [['move_slice', ids.m2]]);
+  assert.equal(w.tin.slice(w.quince.id, 's2').milestone_id, ids.m2);
+  assert.deepEqual(w.oak.rightCards, []);
+  assert.deepEqual(w.sent({ to: 'tin', path: PEER_PATHS.update_project })[0].body.projectRightsAllowed, ['slices']);
+
+  const parked = await w.oak.run('update_project', { relay: 'tin-test', project: 'quince', slices: { move: [{ slice: 's1', milestone: 'later' }] } });
+  assert.equal(parked.status, 200, JSON.stringify(parked.body));
+  assert.deepEqual(w.oak.rightCards, ['milestones']);
+  assert.deepEqual([...w.sent({ to: 'tin', path: PEER_PATHS.update_project })[1].body.projectRightsAllowed].sort(), ['milestones', 'slices']);
+  assert.equal(w.tin.slice(w.quince.id, 's1').milestone_id, ids.later);
+});
+
+test('slices.move into a parked milestone without the milestones right: refused on the caller, nothing sent', async () => {
+  const w = world({ levels: { oak: { slices: 'always' } }, rightAnswer: { oak: { approved: false } } });
+  w.oak.unlock('c-b', 'tin');
+  withMilestones(w);
+  const answer = await w.oak.run('update_project', { relay: 'tin-test', project: 'quince', slices: { move: [{ slice: 's1', milestone: 'later' }] } });
+  assert.equal(answer.status, 403, JSON.stringify(answer.body));
+  assert.equal(answer.body.code, E.rightRequired);
+  assert.deepEqual(w.oak.rightCards, ['milestones']);
+  assert.equal(w.sent({ path: PEER_PATHS.update_project }).length, 0);
+});
+
+// An older home's contract knows no slices.move: it drops it unseen and runs the rest.
+function olderHome(w) {
+  w.before.push((record) => {
+    if (record.path === PEER_PATHS.update_project && record.body?.args?.slices) delete record.body.args.slices.move;
+  });
+}
+
+test('an older home drops slices.move: the caller answers that it was not applied, with nothing done', async () => {
+  const w = world({ levels: { oak: { slices: 'always' } } });
+  w.oak.unlock('c-b', 'tin');
+  const ids = withMilestones(w);
+  olderHome(w);
+  const answer = await w.oak.run('update_project', { relay: 'tin-test', project: 'quince', slices: { move: [{ slice: 's2', milestone: 'm2' }] } });
+  assert.equal(answer.status, 409, JSON.stringify(answer.body));
+  assert.equal(answer.body.code, CODES.unsupported);
+  assert.match(answer.body.error, /^the home relay is older: slices\.move was not applied/);
+  assert.deepEqual(answer.body.details.done, []);
+  assert.equal(w.tin.slice(w.quince.id, 's2').milestone_id, ids.m1);
+});
+
+test('an older home drops slices.move next to another change: the other change is done and listed, the move is not', async () => {
+  const w = world({ levels: { oak: { slices: 'always' } } });
+  w.oak.unlock('c-b', 'tin');
+  const ids = withMilestones(w);
+  olderHome(w);
+  const answer = await w.oak.run('update_project', { relay: 'tin-test', project: 'quince', goal: 'Fruit all year', slices: { move: [{ slice: 's2', milestone: 'm2' }] } });
+  assert.equal(answer.status, 409, JSON.stringify(answer.body));
+  assert.equal(answer.body.code, CODES.unsupported);
+  assert.match(answer.body.error, /^the home relay is older: slices\.move was not applied/);
+  assert.equal(answer.body.details.done.length, 1);
+  assert.notEqual(answer.body.details.done[0].step, 'move_slice');
+  assert.equal(w.tin.project('quince').goal, 'Fruit all year');
+  assert.equal(w.tin.slice(w.quince.id, 's2').milestone_id, ids.m1);
+});
+
 test('a rights-gated write: the card is the caller\'s; refused there, nothing is sent; the home offline, no card at all', async () => {
   const refusing = world({ rightAnswer: { oak: { approved: false } } });
   refusing.oak.unlock('c-b', 'tin');
