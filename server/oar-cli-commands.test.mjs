@@ -1573,12 +1573,17 @@ test('a checkout service install warns about relay paths of the shell, and about
     spawnSyncImpl: systemd.impl,
     nodeBin: '/home/dev/.nvm/versions/node/v24.1.0/bin/node',
   });
-  options.env = { ...options.env, COPILOT_WEB_RELAY_DATA_DIR: '/home/dev/scratch' };
+  const shellDataDir = '/home/dev/scratch';
+  options.env = { ...options.env, COPILOT_WEB_RELAY_DATA_DIR: shellDataDir };
   assert.equal((await runService(options)).code, 0);
   assert.match(install.output(), /COPILOT_WEB_RELAY_DATA_DIR is set in this shell; the service does not get it/);
   assert.doesNotMatch(install.output(), /COPILOT_WEB_RELAY_CONFIG is set/);
   assert.match(install.output(), /runs the Node at \/home\/dev\/\.nvm\/versions\/node\/v24\.1\.0\/bin\/node; after switching Node versions, run node bin\/oar\.js service install again/);
-  assert.doesNotMatch(fs.readFileSync(install.unitPath, 'utf8'), /scratch/);
+  // The exact value and the env line: the checkout itself lives under TMPDIR,
+  // whose path may hold any word.
+  const unit = fs.readFileSync(install.unitPath, 'utf8');
+  assert.ok(!unit.includes(shellDataDir), unit);
+  assert.doesNotMatch(unit, /^Environment="?COPILOT_WEB_RELAY_DATA_DIR=/m);
 });
 
 test('a checkout service waits for the lock of the data folder its config names', async (t) => {

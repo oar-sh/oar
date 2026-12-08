@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
@@ -40,6 +41,7 @@ import {
   REMOTE_RELAY_PROJECT_PEER_PATHS,
 } from '../../shared/remote-relay-contract.mjs';
 import { RELAY_ROUTE_POLICY } from '../../shared/relay-route-policy.mjs';
+import { listenOnFetchablePort } from '../../tests/helpers/fetchable-port.mjs';
 
 // Peer keys and origin binding between two (and three) real relays in this
 // process: the registry, client, pairing, key service, `auth` and the routes
@@ -106,9 +108,14 @@ async function startRelay(name, { db = null, port = 0, settings: kept = null, ow
     res.json = (body) => json({ ...body, version: '0.9.26', remoteRelays: { protocol: 1, inbound: true } });
     return next();
   });
-  const server = await new Promise((resolve) => {
-    const listening = app.listen(port, '127.0.0.1', () => resolve(listening));
-  });
+  // A new relay gets a port fetch calls (its peers reach it by fetch); a
+  // restart takes the port it had.
+  const server = port
+    ? await new Promise((resolve) => {
+      const listening = app.listen(port, '127.0.0.1', () => resolve(listening));
+    })
+    : http.createServer(app);
+  if (!port) await listenOnFetchablePort(server, '127.0.0.1');
   const baseUrl = `http://127.0.0.1:${server.address().port}`;
   let instanceCounter = 0;
   const client = createRemoteRelayClient({ getOwnRelayId: () => registry.instanceId() });
@@ -238,7 +245,17 @@ async function pairedRelays() {
   const a = await startRelay('relay-alpha');
   const b = await startRelay('relay-beta');
   const added = await a.pairing.addFromLink({ url: `${b.baseUrl}/?token=${encodeURIComponent(b.state.ownerToken)}` });
-  await settle();
+  // Keyed only once the keys are confirmed: on a loaded host that comes
+  // after any fixed pause.
+  if (added.ok) {
+    try {
+      await until(() => keyedBothWays(a, b), 'keys both ways, each confirmed, the tokens dropped');
+    } catch (error) {
+      await a.close();
+      await b.close();
+      throw error;
+    }
+  }
   return { a, b, added };
 }
 
@@ -373,9 +390,6 @@ test('a key claiming another relay: 403 ORIGIN_MISMATCH, counted, one log line, 
 test('the owner token claiming a keyed relay: 403 PEER_KEY_REQUIRED, counted on it, and no key is issued', async (t) => {
   const { a, b } = await pairedRelays();
   t.after(async () => { await a.close(); await b.close(); });
-  // Keyed only once the keys are confirmed: on a loaded host that comes
-  // after the pairing's short settle.
-  await until(() => keyedBothWays(a, b), 'keys both ways, each confirmed, the tokens dropped');
   const entry = b.entryFor(a);
   const seqBefore = entry.peerKeySeq;
   const refused = await b.call('/api/message', { method: 'POST', headers: { 'x-oar-remote-origin': a.registry.instanceId() }, body: { text: 'x' } });

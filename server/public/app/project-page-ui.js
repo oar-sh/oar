@@ -13,7 +13,7 @@ import { showTransientRelayNotice } from './store.js';
 import { createCoalescedRefresh } from './inbox-view.mjs';
 import { captureDrafts, restoreDrafts } from './inbox-ui.js';
 import {
-  fillMovePositions, moveDialogNode, moveTargets,
+  fillMovePositions, moveDialogNode, moveProjectEntries, moveTargets,
   PROJECT_PAGE_CSS, pruneMilestoneFolds, pruneUnfoldedSlices, readLastSeen, readMilestoneFolds, readUnfoldedSlices, renderProjectPage,
   reopenDialogNode, SINCE_VISIT_PAGES_MAX, writeLastSeen, writeMilestoneFold, writeSliceUnfolded,
 } from './project-page-view.mjs';
@@ -78,6 +78,9 @@ export function openProjectPageId() {
 }
 
 const relayIdOf = (answer) => String(answer?.relay?.id || '');
+// What this browser keeps of the project (folds, the last visit) goes by its
+// id once the page has loaded: a link may have opened it by its key.
+const storeIdOf = (answer) => String(answer?.project?.id || '') || projectId;
 
 /**
  * Draws the page into `host` (the transcript); a reload keeps a note typed
@@ -87,11 +90,11 @@ const relayIdOf = (answer) => String(answer?.relay?.id || '');
  */
 export function renderProjectPageInto(host) {
   const focused = captureDrafts(host);
-  const folds = readMilestoneFolds(storage(), relayIdOf(page), projectId);
+  const folds = readMilestoneFolds(storage(), relayIdOf(page), storeIdOf(page));
   for (const fold of host.querySelectorAll('.project-page .project-milestone-fold[data-milestone-id]')) folds.set(fold.dataset.milestoneId, fold.open);
-  const unfolded = readUnfoldedSlices(storage(), relayIdOf(page), projectId);
+  const unfolded = readUnfoldedSlices(storage(), relayIdOf(page), storeIdOf(page));
   const shown = host.querySelector(':scope > .project-page');
-  if (shown && shown.dataset.projectId === projectId) {
+  if (shown && shown.dataset.projectId === storeIdOf(page)) {
     for (const head of shown.querySelectorAll('button.project-slice-head[data-slice-fold]')) {
       if (head.getAttribute('aria-expanded') === 'true') unfolded.add(head.dataset.sliceFold);
       else unfolded.delete(head.dataset.sliceFold);
@@ -188,22 +191,29 @@ async function load() {
     page = { ...answer, history: withOlder(answer.history, page) };
     failed = '';
     openThere = '';
-    const relayId = String(answer.relay?.id || '');
+    const relayId = relayIdOf(answer);
+    const storeId = storeIdOf(answer);
     if (first) {
-      lastSeen = readLastSeen(storage(), relayId, id);
+      // Opened by its key: what this browser kept under the key joins the id's, once.
+      moveProjectEntries(storage(), relayId, id, storeId);
+      lastSeen = readLastSeen(storage(), relayId, storeId);
       // Back to the last visit, a few pages at most.
       for (let i = 0; lastSeen != null && i < SINCE_VISIT_PAGES_MAX; i += 1) {
         const history = page.history;
         if (!history?.more || !(history.before > lastSeen)) break;
-        if (!(await loadOlder(id, history.before)).ok || id !== projectId) break;
+        if (!(await loadOlder(id, history.before)).ok || id !== projectId || !page) break;
       }
+      // The page switched or closed while older pages were loading (and was
+      // perhaps opened again): this answer is no longer the shown page's, and
+      // `page` is gone with it.
+      if (id !== projectId || !page) return null;
     }
     const newest = page.history?.entries?.at?.(-1)?.seq;
-    if (newest) writeLastSeen(storage(), relayId, id, newest);
+    if (newest) writeLastSeen(storage(), relayId, storeId, newest);
     // The milestones and slices kept that are gone from the project go too.
     if (Array.isArray(answer.milestones)) {
-      pruneMilestoneFolds(storage(), relayId, id, answer.milestones.map((milestone) => milestone?.id));
-      pruneUnfoldedSlices(storage(), relayId, id, answer.milestones.flatMap((milestone) => (Array.isArray(milestone?.slices) ? milestone.slices : []).map((slice) => slice?.id)));
+      pruneMilestoneFolds(storage(), relayId, storeId, answer.milestones.map((milestone) => milestone?.id));
+      pruneUnfoldedSlices(storage(), relayId, storeId, answer.milestones.flatMap((milestone) => (Array.isArray(milestone?.slices) ? milestone.slices : []).map((slice) => slice?.id)));
     }
   } else if (!page || result.code) {
     page = null;
@@ -343,6 +353,24 @@ function focusAfterReopen(sliceId, opener) {
   row.focus();
 }
 
+/**
+ * What the page says after a Reopen: the sessions told of it (the answer's
+ * `told`). A paired relay's are still on their way when it answers.
+ */
+export function reopenToldText(told) {
+  const list = Array.isArray(told) ? told : [];
+  const count = (outcome) => list.filter((entry) => entry?.outcome === outcome).length;
+  const sessions = (n) => `${n} session${n === 1 ? '' : 's'}`;
+  const here = count('told');
+  const pending = count('pending');
+  const gone = list.filter((entry) => entry?.outcome === 'skipped' && entry?.reason !== 'same_session').length;
+  const parts = [];
+  if (here) parts.push(`${sessions(here)} told`);
+  if (pending) parts.push(`${sessions(pending)} on a paired relay being told`);
+  if (gone) parts.push(`${sessions(gone)} archived or gone, not told`);
+  return parts.length ? `Reopened: ${parts.join('; ')}.` : 'Reopened. No agent session worked on it, so none was told.';
+}
+
 function openReopen(opener) {
   if (reopenDialog) return;
   const data = { ...opener.dataset };
@@ -387,6 +415,7 @@ function openReopen(opener) {
       await reload();
       closeReopen();
       if (!result.ok) showTransientRelayNotice(readableServerError(result.refusal) || 'The slice changed meanwhile.', 6000);
+      else showTransientRelayNotice(reopenToldText(result.response?.told), 6000);
     } finally {
       submit.disabled = false;
     }
@@ -394,6 +423,25 @@ function openReopen(opener) {
   document.body.append(dialog);
   if (typeof dialog.showModal === 'function') dialog.showModal();
   else dialog.setAttribute('open', '');
+}
+
+/**
+ * The Inbox's Reopen of a slice on the open page: its milestone open, the
+ * slice unfolded, and its Reopen dialog. False when the page shows no
+ * Reopen for it (not loaded, not verified any more, read-only).
+ */
+export function openSliceReopen(sliceId) {
+  const id = String(sliceId || '').trim();
+  const find = () => [...document.querySelectorAll('.project-page [data-page-action="reopen"]')].find((node) => node.dataset.sliceId === id) || null;
+  const opener = projectId && id ? find() : null;
+  if (!opener) return false;
+  const milestoneId = opener.closest('.project-milestone-fold[data-milestone-id]')?.dataset.milestoneId || '';
+  if (milestoneId) {
+    showMoved(id, milestoneId);
+    paint();
+  }
+  openReopen(find() || opener);
+  return true;
 }
 
 // The Move dialog of a slice, one at a time, outside the page like Reopen's.
@@ -424,8 +472,8 @@ function focusAfterMove(sliceId, opener, moved) {
 // Opens the target milestone and keeps the slice unfolded, in this browser
 // and on screen (a reload keeps what is on screen over what is kept).
 function showMoved(sliceId, milestoneId) {
-  writeMilestoneFold(storage(), relayIdOf(page), projectId, milestoneId, true);
-  writeSliceUnfolded(storage(), relayIdOf(page), projectId, sliceId, true);
+  writeMilestoneFold(storage(), relayIdOf(page), storeIdOf(page), milestoneId, true);
+  writeSliceUnfolded(storage(), relayIdOf(page), storeIdOf(page), sliceId, true);
   for (const fold of document.querySelectorAll('.project-page .project-milestone-fold[data-milestone-id]')) {
     if (fold.dataset.milestoneId === milestoneId) fold.open = true;
   }
@@ -542,14 +590,14 @@ function toggleSlice(head) {
   head.setAttribute('aria-expanded', String(open));
   const body = head.closest('.project-slice')?.querySelector(':scope > .project-slice-body');
   if (body) body.hidden = !open;
-  writeSliceUnfolded(storage(), relayIdOf(page), projectId, head.dataset.sliceFold, open);
+  writeSliceUnfolded(storage(), relayIdOf(page), storeIdOf(page), head.dataset.sliceFold, open);
 }
 
 // A milestone's head opens or closes it (the browser does), and this browser keeps the choice.
 function noteMilestoneFold(head) {
   const fold = head.parentElement;
   if (!fold?.matches('details.project-milestone-fold[data-milestone-id]')) return;
-  writeMilestoneFold(storage(), relayIdOf(page), projectId, fold.dataset.milestoneId, !fold.open);
+  writeMilestoneFold(storage(), relayIdOf(page), storeIdOf(page), fold.dataset.milestoneId, !fold.open);
 }
 
 /** The page's buttons inside `host` (the transcript); `back()` shows the list again. */

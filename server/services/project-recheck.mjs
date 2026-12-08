@@ -93,10 +93,15 @@ export function createProjectRecheck({ parts, outbox, remote = () => null, regis
   /**
    * A `verified` the home took with this relay's commit check: a job when
    * the check is `pending` and the home applied it or keeps it for the
-   * owner; an `ok` one leaves a drift watch and ends the slice's live job.
+   * owner; an `ok` one (also an agent's re-check the home stored) leaves a
+   * drift watch and ends the slice's live job.
    * `answer` is the home's (or this relay's) answer to the write.
    */
   function noteVerified({ home, projectId, sliceId, commitCheck, repo, conversationId, answer } = {}) {
+    // A `verified` again the home did not take (a re-check that did not
+    // count, or a home that knows none) leaves nothing.
+    const taken = (Array.isArray(answer?.done) ? answer.done : []).find((item) => item?.step === 'state') || answer;
+    if (taken?.unchanged === true) return;
     if (commitCheck?.result === 'ok' && watch()) {
       const root = parts.verifier().verifierContext(text(conversationId)).conversationId || text(conversationId);
       const watched = watch().watchVerified({ home, projectId, sliceId, commitCheck, repo, conversationId, root, writeId: text(randomUUID()), answer });

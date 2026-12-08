@@ -28,7 +28,7 @@ import {
   isRemoteRelayTrackerWriteAction,
 } from '../../shared/remote-relay-contract.mjs';
 import { failure, shortId } from './remote-relay-replies.mjs';
-import { PROJECT_ERRORS, ProjectError, createProjectService, normalizeProjectKey } from './project-service.mjs';
+import { PROJECT_ERRORS, ProjectError, createProjectService, normalizeCommit, normalizeProjectKey } from './project-service.mjs';
 import { createProjectVerifier } from './project-verifier.mjs';
 import { createCommitChecker } from './project-commit-check.mjs';
 import { principalOf } from './relay-principal.mjs';
@@ -43,6 +43,7 @@ import {
   proposeRuleAnswer,
   readAction,
   refused,
+  withCommitCheck,
   writeAnswer,
 } from './project-peer.mjs';
 import { createProjectRemote } from './project-remote.mjs';
@@ -52,13 +53,16 @@ import { createProjectDriftWatch } from './project-drift-watch.mjs';
 import { createProjectMove } from './project-move.mjs';
 import { createProjectActivityGather, createProjectActivityHandlers } from './project-activity.mjs';
 import { createProjectLineage, createProjectLineageHandlers } from './project-lineage.mjs';
+import { createProjectReopenHandlers } from './project-reopen-notice.mjs';
 import { createProjectOwnerCard } from './project-owner-card.mjs';
+import { createProjectCommitPendingCard } from './project-commit-pending-card.mjs';
 import { createProjectChangedFeed, projectDeletedDetail } from './project-changed-events.mjs';
 import { createProjectFilings } from './project-filings.mjs';
 import { createProjectUsage, pairedRelayKeys } from './project-usage.mjs';
 import { createProjectSessionHint } from './project-session-hint.mjs';
 import { createProjectRules } from './project-rules.mjs';
 import { createProjectRuleCard } from './project-rule-card.mjs';
+import { createProjectRepoCard, repoHintFor } from './project-repo-card.mjs';
 import { createPauseHold } from './project-pause-hold.mjs';
 import { createProjectImportCard, createProjectImportTool } from './project-import.mjs';
 import { createProjectWarnings } from './project-warnings.mjs';
@@ -145,6 +149,7 @@ export function createProjectParts({
       parts,
       record,
       emit: (projectId) => { try { emit?.(PROJECTS_CHANGED_EVENT, { projectId }); } catch {} },
+      inbox: () => { try { emit?.(INBOX_REMOTE_CHANGED_EVENT); } catch {} },
       gather: () => gatherer,
       now,
       logger,
@@ -220,12 +225,16 @@ export function createProjectParts({
       return outbox;
     },
     database: () => db,
+    // The relay event service, or null (the reopen's notices, project-reopen-notice.mjs).
+    relayEvents: () => relayEvents,
     now,
     selfRelayId: () => current().self,
     service: () => current().service,
     verifier: () => current().verifier,
     ownerCard: (options = {}) => createProjectOwnerCard({ ...options, parts, relayEvents: () => relayEvents, logger }),
     importCard: () => createProjectImportCard({ parts, logger }),
+    // The verified slices whose commit check stays pending (project-commit-pending-card.mjs).
+    commitPendingCard: () => createProjectCommitPendingCard({ parts, now }),
     // A socket event to this relay's browsers (the import card's renames).
     emit: (event, payload) => { try { emit?.(event, payload); } catch {} },
     filings: () => {
@@ -269,6 +278,8 @@ export function createProjectParts({
     // The paired relays' read of the rules (project-remote.mjs), once createProjectTool has set it.
     useRulesRefresh: (read) => { rulesRefresh = read; },
     ruleCard: (options = {}) => createProjectRuleCard({ ...options, parts, logger }),
+    // The waiting repository proposals (project-repo-card.mjs).
+    repoCard: (options = {}) => createProjectRepoCard({ ...options, parts, logger }),
     // The warnings (project-warnings.mjs; null without the database), and the
     // paired relays' activity they and the project page share (set by createProjectTool).
     warnings: warningsOf,
@@ -434,7 +445,8 @@ export function createProjectTool({
   // A move of this relay's project to a paired relay, and the import of one
   // moved here (its peer paths go past the same gates as the tracker's).
   const move = createProjectMove({ parts, db: parts?.database?.() || null, registry, client, outbox, projectRefs, auditWrite, logger, now: parts?.now });
-  const handlers = { ...recheck.handlers, ...move.handlers, ...createProjectActivityHandlers({ parts }), ...createProjectLineageHandlers({ parts }) };
+  const handlers = { ...recheck.handlers, ...move.handlers, ...createProjectActivityHandlers({ parts }), ...createProjectLineageHandlers({ parts }),
+    ...createProjectReopenHandlers({ parts, now: parts?.now }) };
   const peer = createProjectPeer({ parts, registry, selfName, handlers, logger });
   parts?.useCheckAgain?.((actor, project, slice) => recheck.checkAgain(actor, project, slice));
   parts?.useMove?.({ moveProject: move.moveProject, cancelMove: move.cancelMove, moveState: move.moveState, offerItems: move.offerItems, answerOffer: move.answerOffer });
@@ -486,7 +498,13 @@ export function createProjectTool({
         try { logger?.warn?.(`${LOG_PREFIX} recheck not noted conv=${shortId(call.conversationId)}: ${logCode(error)}`); } catch {}
       }
     }
-    return writeAnswer(call.relayName, action, plan, call.done);
+    const answer = withCommitCheck(writeAnswer(call.relayName, action, plan, call.done), call.done, commitCheck);
+    if (action === 'update_project' && args.create && args.repo === undefined) {
+      // A new project without a proposed repository: say so, with the
+      // session's checkout as a suggestion (its origin, without credentials).
+      answer.repoHint = await repoHintFor(parts, call.conversationId);
+    }
+    return answer;
   }
 
   // This relay's project while it is moving, or while updates made then
@@ -510,6 +528,8 @@ export function createProjectTool({
         : 'updates made while the project was moving have not all landed yet; try again later', { projectId });
     }
     const slice = findSliceIn(current, args.slice);
+    // Refused now, as the service would refuse it when it lands.
+    normalizeCommit(args.commit);
     let commitCheck = null;
     let repo = null;
     if (args.state === 'verified') {

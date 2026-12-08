@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 
+import { listenOnFetchablePort } from '../tests/helpers/fetchable-port.mjs';
 import { createApiClient } from './worker-runtime/api-client.mjs';
 import {
   REMOTE_RELAY_CALL_FAILED,
@@ -156,9 +157,9 @@ test('end to end: Stop drops the request the relay is holding open', async (t) =
       res.on('close', () => { if (!res.writableEnded) dropped = true; });
     });
   });
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = await listenOnFetchablePort(server, '127.0.0.1');
   t.after(() => new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); }));
-  const api = createApiClient({ serverUrl: `http://127.0.0.1:${server.address().port}`, token: 'test-token' });
+  const api = createApiClient({ serverUrl: `http://127.0.0.1:${port}`, token: 'test-token' });
   const controller = new AbortController();
 
   const pending = executeRemoteRelayTool(

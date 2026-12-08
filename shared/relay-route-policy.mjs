@@ -221,6 +221,7 @@ const TABLE = [
   ['POST', '/api/inbox/relays/:relayId/asks/:id/dismiss', D, D],
   ['POST', '/api/projects/:projectId/verifications/:verificationId/answer', D, D],
   ['POST', '/api/projects/:projectId/rule-proposals/:proposalId/answer', D, D],
+  ['POST', '/api/projects/:projectId/repo-proposals/:proposalId/answer', D, D],
 
   // ── Paired relays' own routes (with peer keys: peer only)
   ['POST', '/api/relay-asks/remote/ask', D, A],
@@ -252,6 +253,7 @@ const TABLE = [
   ['POST', '/api/remote-projects/move-check', D, A],
   ['POST', '/api/remote-projects/activity', D, A],
   ['POST', '/api/remote-projects/session-lineage', D, A],
+  ['POST', '/api/remote-projects/reopened', D, A],
   // The Projects view and attaching a session group: the person's.
   ['GET', '/api/projects', D, D],
   ['POST', '/api/projects/:projectId/groups', D, D],

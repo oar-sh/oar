@@ -239,13 +239,8 @@ export function createProjectVerifier({
   async function checkForVerify({ conversationId, repo, commit, signal, refProof = false } = {}) {
     if (!repo) return null;
     const hex = text(commit).toLowerCase();
-    const latest = follow(text(conversationId), 'compacted_into').row;
-    const cwd = latest
-      ? text(latest.runtime_workspace_root_path) || text(latest.configured_workspace_root_path)
-      : '';
-    if (!latest || !cwd || NO_CHECKOUT_PROVIDERS.has(providerOf(latest.id))) {
-      return answerOf({ result: 'pending', reason: 'no_checkout' }, hex);
-    }
+    const cwd = checkoutOf(conversationId);
+    if (!cwd) return answerOf({ result: 'pending', reason: 'no_checkout' }, hex);
     let check;
     try {
       check = await checker.checkCommit({ cwd, repo, commit: hex, signal, ...(refProof === true ? { refProof: true } : {}) });
@@ -259,5 +254,21 @@ export function createProjectVerifier({
     return answerOf(check, hex);
   }
 
-  return { verifierContext, lineGap, checkForVerify };
+  /**
+   * The checkout of `conversationId`'s latest session, or '' (none, or a
+   * session whose checkout is not on this machine).
+   */
+  function checkoutOf(conversationId) {
+    const latest = follow(text(conversationId), 'compacted_into').row;
+    const cwd = latest ? text(latest.runtime_workspace_root_path) || text(latest.configured_workspace_root_path) : '';
+    return !latest || !cwd || NO_CHECKOUT_PROVIDERS.has(providerOf(latest.id)) ? '' : cwd;
+  }
+
+  /** The origin and current branch of a checkout, by the checker's read-only git (project-commit-check.mjs). */
+  async function readRepoLine(cwd, options) {
+    if (typeof checker?.readRepoLine !== 'function') return { reason: 'git_unavailable' };
+    return checker.readRepoLine(cwd, options);
+  }
+
+  return { verifierContext, lineGap, checkForVerify, checkoutOf, readRepoLine };
 }

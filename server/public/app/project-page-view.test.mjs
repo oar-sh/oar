@@ -13,6 +13,7 @@ import {
   USAGE_GROK_NOTE,
   fillMovePositions,
   moveDialogNode,
+  moveProjectEntries,
   moveTargets,
   pageModel,
   pruneMilestoneFolds,
@@ -959,4 +960,109 @@ test('the milestones opened or closed by hand: storage that throws keeps nothing
   assert.doesNotThrow(() => pruneMilestoneFolds(broken, SELF, 'prj_walnut', ['mil_1']));
   assert.deepEqual([...readMilestoneFolds(null, SELF, 'prj_walnut')], []);
   assert.doesNotThrow(() => writeMilestoneFold(null, SELF, 'prj_walnut', 'mil_1', true));
+});
+
+// ─── A page opened by the project's key ─────────────────────────────────────
+
+const entryOf = (store, prefix, projectId, relayId = SELF) => JSON.parse(store.getItem(`${prefix}${relayId}.${projectId}`));
+
+test('a page opened by its key: what was kept under the key moves to the id when the id has nothing, and the key entries go', () => {
+  const store = memoryStorage();
+  writeMilestoneFold(store, SELF, 'walnut', 'mil_1', false, 1000);
+  writeMilestoneFold(store, SELF, 'walnut', 'mil_2', true, 1001);
+  writeSliceUnfolded(store, SELF, 'walnut', 'slc_a', true, 1002);
+  writeLastSeen(store, SELF, 'walnut', 7, 1003);
+  moveProjectEntries(store, SELF, 'walnut', 'prj_walnut');
+  assert.deepEqual(entryOf(store, MILESTONE_FOLDS_PREFIX, 'prj_walnut'), { open: ['mil_2'], closed: ['mil_1'], at: 1001 });
+  assert.deepEqual(entryOf(store, SLICE_FOLDS_PREFIX, 'prj_walnut'), { open: ['slc_a'], at: 1002 });
+  assert.deepEqual(entryOf(store, LAST_SEEN_PREFIX, 'prj_walnut'), { seq: 7, at: 1003 });
+  assert.deepEqual([...store.map.keys()].filter((name) => name.endsWith('.walnut')), [], 'the key entries are gone');
+  const before = [...store.map.entries()];
+  moveProjectEntries(store, SELF, 'walnut', 'prj_walnut');
+  assert.deepEqual([...store.map.entries()], before, 'once: a second move finds nothing');
+});
+
+test('a page opened by its key, the id having its own entries: the id\'s choice wins on a milestone, the unfolded slices join, the later visit counts, the later time stays', () => {
+  const store = memoryStorage();
+  writeMilestoneFold(store, SELF, 'prj_walnut', 'mil_1', true, 2000);
+  writeMilestoneFold(store, SELF, 'prj_walnut', 'mil_3', false, 2001);
+  writeMilestoneFold(store, SELF, 'walnut', 'mil_1', false, 3000);
+  writeMilestoneFold(store, SELF, 'walnut', 'mil_2', true, 3001);
+  writeMilestoneFold(store, SELF, 'walnut', 'mil_3', true, 3002);
+  writeSliceUnfolded(store, SELF, 'prj_walnut', 'slc_a', true, 2000);
+  writeSliceUnfolded(store, SELF, 'walnut', 'slc_b', true, 1000);
+  writeSliceUnfolded(store, SELF, 'walnut', 'slc_a', true, 1001);
+  writeLastSeen(store, SELF, 'prj_walnut', 5, 2000);
+  writeLastSeen(store, SELF, 'walnut', 9, 1000);
+  moveProjectEntries(store, SELF, 'walnut', 'prj_walnut');
+  assert.deepEqual(Object.fromEntries(readMilestoneFolds(store, SELF, 'prj_walnut')), { mil_1: true, mil_2: true, mil_3: false }, 'the id entry wins on mil_1 and mil_3');
+  assert.equal(entryOf(store, MILESTONE_FOLDS_PREFIX, 'prj_walnut').at, 3002);
+  assert.deepEqual(entryOf(store, SLICE_FOLDS_PREFIX, 'prj_walnut'), { open: ['slc_a', 'slc_b'], at: 2000 });
+  assert.deepEqual(entryOf(store, LAST_SEEN_PREFIX, 'prj_walnut'), { seq: 9, at: 2000 }, 'the later visit, the higher change number');
+  assert.equal(store.getItem(`${MILESTONE_FOLDS_PREFIX}${SELF}.walnut`), null);
+  assert.equal(store.getItem(`${SLICE_FOLDS_PREFIX}${SELF}.walnut`), null);
+  assert.equal(store.getItem(`${LAST_SEEN_PREFIX}${SELF}.walnut`), null);
+
+  writeLastSeen(store, SELF, 'walnut', 4, 9000);
+  moveProjectEntries(store, SELF, 'walnut', 'prj_walnut');
+  assert.equal(readLastSeen(store, SELF, 'prj_walnut'), 9, 'an earlier visit under the key does not lower it');
+});
+
+test('the last visit merge compares change numbers, not strings: 10 stays over 9', () => {
+  const store = memoryStorage();
+  writeLastSeen(store, SELF, 'prj_walnut', 10, 2000);
+  writeLastSeen(store, SELF, 'walnut', 9, 1000);
+  moveProjectEntries(store, SELF, 'walnut', 'prj_walnut');
+  assert.equal(readLastSeen(store, SELF, 'prj_walnut'), 10);
+});
+
+test('the last visit merge compares change numbers, not strings: 100 stays over 99', () => {
+  const store = memoryStorage();
+  writeLastSeen(store, SELF, 'prj_walnut', 100, 2000);
+  writeLastSeen(store, SELF, 'walnut', 99, 1000);
+  moveProjectEntries(store, SELF, 'walnut', 'prj_walnut');
+  assert.equal(readLastSeen(store, SELF, 'prj_walnut'), 100);
+});
+
+test('a page opened by its key: per relay, never another project\'s entries, and within the caps', () => {
+  const store = memoryStorage();
+  writeSliceUnfolded(store, SELF, 'walnut', 'slc_a', true, 1000);
+  writeSliceUnfolded(store, 'instance-lab', 'walnut', 'slc_b', true, 1000);
+  writeSliceUnfolded(store, SELF, 'prj_hazel', 'slc_c', true, 1000);
+  moveProjectEntries(store, SELF, 'walnut', 'prj_walnut');
+  assert.deepEqual([...readUnfoldedSlices(store, SELF, 'prj_walnut')], ['slc_a']);
+  assert.deepEqual([...readUnfoldedSlices(store, 'instance-lab', 'walnut')], ['slc_b'], 'another relay\'s entry under the key stays');
+  assert.deepEqual([...readUnfoldedSlices(store, 'instance-lab', 'prj_walnut')], []);
+  assert.deepEqual([...readUnfoldedSlices(store, SELF, 'prj_hazel')], ['slc_c'], 'another project stays');
+
+  // A key equal to the id (a page opened by its id): nothing to move. A key
+  // equal to another project's id cannot be: no key starts with prj_.
+  const before = [...store.map.entries()];
+  moveProjectEntries(store, SELF, 'prj_hazel', 'prj_hazel');
+  moveProjectEntries(store, SELF, '', 'prj_hazel');
+  moveProjectEntries(store, SELF, 'walnut', '');
+  moveProjectEntries(null, SELF, 'walnut', 'prj_walnut');
+  assert.deepEqual([...store.map.entries()], before);
+
+  // At the cap, with both entries kept: the merge counts one project, not two.
+  const full = memoryStorage();
+  for (let i = 0; i < SLICE_FOLDS_MAX - 1; i += 1) writeSliceUnfolded(full, SELF, `prj_${i}`, 'slc_a', true, 100 + i);
+  writeSliceUnfolded(full, SELF, 'walnut', 'slc_a', true, 50);
+  assert.equal([...full.map.keys()].filter((name) => name.startsWith(SLICE_FOLDS_PREFIX)).length, SLICE_FOLDS_MAX);
+  moveProjectEntries(full, SELF, 'walnut', 'prj_walnut');
+  assert.equal([...full.map.keys()].filter((name) => name.startsWith(SLICE_FOLDS_PREFIX)).length, SLICE_FOLDS_MAX);
+  assert.deepEqual([...readUnfoldedSlices(full, SELF, 'prj_walnut')], ['slc_a']);
+  assert.deepEqual([...readUnfoldedSlices(full, SELF, 'prj_0')], ['slc_a'], 'no other project pushed out');
+});
+
+test('a page opened by its key: storage that throws moves nothing and throws nothing; a key entry that cannot go stays where it is', () => {
+  const refuse = () => { throw new Error('quota'); };
+  const broken = { get length() { return refuse(); }, key: refuse, getItem: refuse, setItem: refuse, removeItem: refuse };
+  assert.doesNotThrow(() => moveProjectEntries(broken, SELF, 'walnut', 'prj_walnut'));
+  const store = memoryStorage();
+  writeSliceUnfolded(store, SELF, 'walnut', 'slc_a', true, 1000);
+  const stuck = { ...store, get length() { return store.length; }, removeItem: refuse, setItem: refuse };
+  assert.doesNotThrow(() => moveProjectEntries(stuck, SELF, 'walnut', 'prj_walnut'));
+  assert.deepEqual([...readUnfoldedSlices(store, SELF, 'walnut')], ['slc_a']);
+  assert.equal(store.getItem(`${SLICE_FOLDS_PREFIX}${SELF}.prj_walnut`), null);
 });

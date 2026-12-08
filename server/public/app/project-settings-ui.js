@@ -10,6 +10,9 @@
 // other relay to end the move; when that relay cannot be asked at all, it
 // asks before cancelling the move here by force. Standing rules typed while
 // the project changed stay in the box over the repaint, with a warning.
+// A proposed repository is confirmed or dismissed with the line the page
+// showed (a line changed since is refused, and the page reloads); Edit puts
+// it in the repository fields for Save.
 
 import { readableServerError } from './api-client.js';
 import { showTransientRelayNotice } from './store.js';
@@ -129,6 +132,38 @@ async function archive(target, ctx, archived) {
   return patch(target, ctx, { version: model.version, archived }, archived ? 'Archived.' : 'Unarchived.');
 }
 
+// Confirm or Dismiss of the waiting repository proposal, on the confirmed line the page shows.
+async function answerProposal(target, ctx, decision) {
+  const proposalId = String(target.dataset.proposalId || '');
+  if (!proposalId) return null;
+  const repo = ctx.page?.project?.repo;
+  const current = repo && typeof repo === 'object' && repo.url ? { url: String(repo.url), branch: String(repo.branch ?? '') } : null;
+  const result = await ctx.request(urlOf(ctx.projectId, `/repo-proposals/${encodeURIComponent(proposalId)}/answer`), { method: 'POST', body: { decision, current } });
+  if (!result.ok) {
+    showTransientRelayNotice(readableServerError(result.refusal) || 'The answer did not go through. Try again.', NOTICE_MS);
+    await ctx.reload();
+    return result;
+  }
+  const withdrawn = Number(result.response?.verificationsWithdrawn) || 0;
+  const doneText = decision === 'confirm' ? 'Confirmed: commit checks use this repository now.' : 'Dismissed: the repository stays as it is.';
+  showTransientRelayNotice(withdrawn ? `${doneText} ${withdrawn} Verify card${withdrawn === 1 ? ' was' : 's were'} withdrawn.` : doneText, NOTICE_MS);
+  await ctx.reload();
+  return result;
+}
+
+// Edit: the proposed line into the repository fields; Save makes it the line.
+function editProposal(target, ctx) {
+  const fold = target.closest('.project-settings');
+  const proposal = ctx.page?.repoProposal;
+  if (!fold || !proposal) return null;
+  const url = fold.querySelector('.project-settings-form [name="repoUrl"]');
+  const branch = fold.querySelector('.project-settings-form [name="repoBranch"]');
+  if (url) url.value = String(proposal.url || '');
+  if (branch) branch.value = String(proposal.branch || '');
+  url?.focus?.();
+  return { ok: true };
+}
+
 async function loadTargets(ctx) {
   targets = { loading: true };
   targetsOf = ctx.projectId;
@@ -191,5 +226,8 @@ export async function settingsAct(target, ctx) {
   if (action === 'settings-move') return move(target, run);
   if (action === 'settings-resolve') return resolve(run);
   if (action === 'settings-cancel-move') return cancelMove(run);
+  if (action === 'settings-repo-confirm') return answerProposal(target, run, 'confirm');
+  if (action === 'settings-repo-dismiss') return answerProposal(target, run, 'dismiss');
+  if (action === 'settings-repo-edit') return editProposal(target, run);
   return null;
 }

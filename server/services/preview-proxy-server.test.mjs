@@ -18,6 +18,7 @@ import {
   sanitizeResponseHeaders,
   stripRelayCookies,
 } from './preview-proxy-server.mjs';
+import { FETCH_BAD_PORTS } from '../../tests/helpers/fetchable-port.mjs';
 
 const BASE_PATH = `/test_${'a'.repeat(32)}/`;
 const silentLogger = { log() {}, warn() {}, error() {} };
@@ -129,15 +130,27 @@ async function startEchoUpstream() {
   };
 }
 
+// The lane listens on the config's port 0 and the tests fetch it: a proxy that
+// drew a port fetch refuses is stopped and a new one started, a bounded number
+// of times.
+async function startFetchableProxy(makeProxy, attempts = 10) {
+  for (let attempt = 1; ; attempt += 1) {
+    const proxy = makeProxy();
+    const address = await proxy.start();
+    if (!FETCH_BAD_PORTS.has(address.port)) return { proxy, address };
+    await proxy.stop();
+    if (attempt >= attempts) throw new Error(`no port fetch calls after ${attempts} tries (last: ${address.port})`);
+  }
+}
+
 async function startLane(config = previewConfig()) {
   const registry = createPreviewRegistry({ config });
-  const proxy = createPreviewProxyServer({
+  const { proxy, address } = await startFetchableProxy(() => createPreviewProxyServer({
     registry,
     logger: silentLogger,
     httpImpl: trackedHttp,
     relayBearerTokens: ['relay-token'],
-  });
-  const address = await proxy.start();
+  }));
   return {
     registry,
     proxy,
@@ -809,12 +822,11 @@ test('the hit log line names the preview by a hash, never by its token or query'
   const upstream = await startUpstream((_req, res) => res.end('ok'));
   const lines = [];
   const registry = createPreviewRegistry({ config: previewConfig() });
-  const proxy = createPreviewProxyServer({
+  const { proxy, address } = await startFetchableProxy(() => createPreviewProxyServer({
     registry,
     logger: { log: (line) => lines.push(String(line)), warn() {}, error() {} },
     relayBearerTokens: ['relay-token'],
-  });
-  const address = await proxy.start();
+  }));
   t.after(async () => { await proxy.stop(); await upstream.close(); });
   const origin = `http://127.0.0.1:${address.port}`;
 

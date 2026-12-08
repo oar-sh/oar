@@ -11,6 +11,7 @@ import {
 import { isRemotePreviewSource } from './external-link-policy.mjs';
 import { mathAppliesTo, setMathEnabled, texForKatex } from './markdown-math.mjs';
 import { resolveFilePreviewAsset } from './file-preview-navigation.mjs';
+import { isDataUrl, mediaSourceUrl, pictureUrl } from './picture-source.mjs';
 
 export function workspaceMentionRegex() {
   return /(?:[A-Za-z]:[\\/])?(?:\.{1,2}[\\/])?(?:[A-Za-z0-9._-]+[\\/])*[A-Za-z0-9._-]+\.[A-Za-z0-9]{1,16}/g;
@@ -345,9 +346,43 @@ function convertImageToMediaElement(img, mediaTag, src) {
   return media;
 }
 
+// Media the allow-list has no tags for, brought to the ones it has: a
+// <picture> becomes its <img> showing the one address picture-source.mjs
+// picks (OAR's theme, one srcset candidate), an <img srcset> too, and a
+// <video> or <audio> without a src plays the <source> it can play. That
+// address is a plain src and takes the usual path below (remote check, local
+// resolve, safe URL, deferral); srcset, sizes and the sources are dropped.
+function showPickedImage(img, picture = null) {
+  const url = pictureUrl(img, picture);
+  const ownSrc = String(img.getAttribute('src') || '').trim();
+  // A data: address comes only from the img's own src, never from a srcset or
+  // a <source>, whatever the parser let through.
+  if (url && url.trim() !== ownSrc && !isDataUrl(url)) img.setAttribute('src', url);
+  img.removeAttribute('srcset');
+  img.removeAttribute('sizes');
+}
+
+function unwrapMediaSources(root) {
+  for (const picture of Array.from(root.querySelectorAll('picture'))) {
+    const img = picture.querySelector('img');
+    if (!img) continue;
+    // The nearest picture: in a nested one the inner picture's sources count,
+    // as in the browser (pictureUrl uses them only when it is the img's parent).
+    showPickedImage(img, img.closest('picture'));
+    picture.replaceWith(img);
+  }
+  for (const img of Array.from(root.querySelectorAll('img[srcset], img[sizes]'))) showPickedImage(img);
+  for (const media of Array.from(root.querySelectorAll('video, audio'))) {
+    const url = mediaSourceUrl(media);
+    if (url && !String(media.getAttribute('src') || '').trim()) media.setAttribute('src', url);
+  }
+  for (const source of Array.from(root.querySelectorAll('source'))) source.remove();
+}
+
 export function sanitizePreviewHtml(html) {
   const template = document.createElement('template');
   template.innerHTML = String(html || '');
+  unwrapMediaSources(template.content);
   const nodes = Array.from(template.content.querySelectorAll('*'));
   for (const el of nodes) {
     let element = el;
@@ -371,7 +406,9 @@ export function sanitizePreviewHtml(html) {
       const safeSrc = rawSrc && isSafePreviewUrl(rawSrc, tagName === 'img')
         ? rawSrc
         : (looksLocalAbsolute ? resolveLocalAssetUrl(rawSrc) : '');
-      if (safeSrc && safeSrc !== rawSrc) element.setAttribute('src', safeSrc);
+      // The address the checks saw is the one that loads: trimmed as they trim
+      // it, since the browser keeps a leading NBSP or BOM in an address.
+      if (safeSrc && safeSrc !== element.getAttribute('src')) element.setAttribute('src', safeSrc);
       else if (!safeSrc && rawSrc) element.removeAttribute('src');
       if (tagName === 'img') {
         const mediaTag = mediaKindForEmbedSource(safeSrc);
@@ -644,15 +681,6 @@ function resolveLocalAssetUrl(rawValue, { preferDrive = false } = {}) {
   return '';
 }
 
-// `href` (which may carry a query of its own) with a written `?query#hash` after it.
-function withAddressSuffix(href, suffix) {
-  if (!href || !suffix) return href;
-  const hashAt = suffix.indexOf('#');
-  const query = (hashAt >= 0 ? suffix.slice(0, hashAt) : suffix).replace(/^\?/, '');
-  const hash = hashAt >= 0 ? suffix.slice(hashAt) : '';
-  return `${href}${query ? `${href.includes('?') ? '&' : '?'}${query}` : ''}${hash}`;
-}
-
 /**
  * Points the media of rendered markdown at the relay's file routes.
  * `basePath` and `fileHref(path)` (a previewed file: its own path, and the
@@ -672,8 +700,9 @@ export function rewriteLocalAssetUrlsInNode(root, options = {}) {
       img.removeAttribute('src');
       continue;
     }
+    const href = relative.kind === 'file' ? options.fileHref(relative.path) : '';
     const nextSrc = relative.kind === 'file'
-      ? withAddressSuffix(options.fileHref(relative.path), relative.suffix)
+      ? href && `${href}${relative.hash}`
       : resolveLocalAssetUrl(rawSrc, { preferDrive });
     if (nextSrc) setFileSrc(img, nextSrc);
     else if (relative.kind === 'file') img.removeAttribute('src');

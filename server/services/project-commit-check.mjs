@@ -73,6 +73,9 @@ const FIXED_REPO_COMMANDS = Object.freeze([
   ['rev-parse', '--show-toplevel'],
   ['config', '--get-regexp', REMOTE_URL_KEYS],
   ['config', '--get-regexp', PARTIAL_CLONE_KEYS],
+  // The repository hint on a new project: origin and the current branch.
+  ['config', '--get', 'remote.origin.url'],
+  ['symbolic-ref', '--short', 'HEAD'],
 ]);
 
 /** A refused input: `code` for the tool error, `message` for the caller. */
@@ -519,7 +522,7 @@ export function createCommitChecker({
   }
 
   // { code, signal, stdout, stderr, complete } | { timedOut } | { spawnError }
-  function runGit(cwd, args, signal) {
+  function runGit(cwd, args, signal, limitMs = timeoutMs) {
     const argv = buildGitArgs(cwd, args);
     const binary = gitBinary();
     if (!binary) return Promise.resolve({ spawnError: 'no git binary on PATH' });
@@ -588,7 +591,7 @@ export function createCommitChecker({
       timer = setTimeout(() => {
         killTree(child);
         settle(resolve, { timedOut: true });
-      }, timeoutMs);
+      }, limitMs);
       timer.unref?.();
       signal?.addEventListener('abort', onAbort, { once: true });
     });
@@ -794,8 +797,47 @@ export function createCommitChecker({
     }
   }
 
+  /**
+   * The origin URL and current branch of the checkout at `cwd`, as git has
+   * them (credentials included: the caller strips them):
+   * `{ url, branch }`, null where there is none (no origin, a detached HEAD),
+   * or `{ reason }` (no_checkout, not_a_repository, timeout, dubious_ownership,
+   * git_unavailable). Only the two fixed reads, with the hardening flags.
+   */
+  async function readRepoLine(cwd, { timeoutMs: limitMs = timeoutMs, signal } = {}) {
+    if (typeof cwd !== 'string' || !cwd || !pathImpl.isAbsolute(cwd)) return { reason: 'no_checkout' };
+    try {
+      if (!statImpl(cwd).isDirectory()) return { reason: 'no_checkout' };
+    } catch {
+      return { reason: 'no_checkout' };
+    }
+    await limiter.acquire(signal);
+    try {
+      const failed = (run) => {
+        if (run.timedOut) return { reason: 'timeout' };
+        if (run.spawnError) return { reason: 'git_unavailable' };
+        if (/dubious ownership/i.test(run.stderr || '')) return { reason: 'dubious_ownership' };
+        if (/not a git repository/i.test(run.stderr || '')) return { reason: 'not_a_repository' };
+        return null;
+      };
+      const urlRun = await runGit(cwd, ['config', '--get', 'remote.origin.url'], signal, limitMs);
+      let failure = failed(urlRun);
+      if (failure) return failure;
+      if (urlRun.code !== 0 && urlRun.code !== 1) return { reason: 'git_unavailable' };
+      const branchRun = await runGit(cwd, ['symbolic-ref', '--short', 'HEAD'], signal, limitMs);
+      failure = failed(branchRun);
+      if (failure) return failure;
+      const url = urlRun.code === 0 && urlRun.complete ? urlRun.stdout.trim() || null : null;
+      const branch = branchRun.code === 0 && branchRun.complete ? branchRun.stdout.trim() || null : null;
+      return { url, branch };
+    } finally {
+      limiter.release();
+    }
+  }
+
   return {
     checkCommit,
+    readRepoLine,
     gitBinary,
     get running() { return limiter.active; },
     get queued() { return limiter.queued; },
@@ -808,4 +850,10 @@ let defaultChecker = null;
 export function checkCommit(input) {
   defaultChecker ??= createCommitChecker();
   return defaultChecker.checkCommit(input);
+}
+
+/** readRepoLine on this process's checker. */
+export function readRepoLine(cwd, options) {
+  defaultChecker ??= createCommitChecker();
+  return defaultChecker.readRepoLine(cwd, options);
 }

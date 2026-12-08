@@ -87,10 +87,14 @@ export const RELAY_EVENT_PROJECT_OUTBOX_TYPE = 'project_outbox';
 // Nor this: the owner's answer to the verification a session of this relay
 // asked for on an "owner verifies" slice (services/project-owner-card.mjs).
 export const RELAY_EVENT_PROJECT_VERIFICATION_TYPE = 'project_verification';
+// Nor this: the owner's Reopen of a verified slice, told to the sessions
+// that implemented it and booked it verified (services/project-reopen-notice.mjs),
+// on this relay or, through the pairing, on a paired one.
+export const RELAY_EVENT_PROJECT_REOPENED_TYPE = 'project_reopened';
 // The owner's note as that line quotes it.
 export const PROJECT_VERIFICATION_NOTE_CHARS = 200;
 export const RELAY_EVENT_DELIVERY_TYPES = Object.freeze([RELAY_EVENT_LATE_REPLY_TYPE, RELAY_EVENT_REPLY_UNDELIVERED_TYPE,
-  RELAY_EVENT_PROJECT_OUTBOX_TYPE, RELAY_EVENT_PROJECT_VERIFICATION_TYPE]);
+  RELAY_EVENT_PROJECT_OUTBOX_TYPE, RELAY_EVENT_PROJECT_VERIFICATION_TYPE, RELAY_EVENT_PROJECT_REOPENED_TYPE]);
 const ALL_EVENT_TYPES = Object.freeze([...RELAY_EVENT_TYPES, RELAY_EVENT_HEARTBEAT_TYPE, ...LINK_EVENT_TYPES, ...RELAY_EVENT_RELAY_LEVEL_TYPES,
   ...RELAY_EVENT_PROJECT_LEVEL_TYPES, ...RELAY_EVENT_DELIVERY_TYPES]);
 
@@ -757,6 +761,40 @@ function projectChangedLine(prefix, detail) {
   return `${prefix}${RELAY_EVENT_PROJECT_CHANGED_TYPE}: ${named('project', detail.projectKey, detail.projectId)} ${what}, ${by}${ended}`;
 }
 
+// What the session did on the slice, as a reopen's line says it.
+const PROJECT_REOPENED_ROLES = Object.freeze({
+  implemented: 'implemented',
+  verified: 'booked verified',
+  proposed: 'asked the owner to verify',
+});
+
+/**
+ * The owner's Reopen of a slice the session worked on (relay-event-service.mjs
+ * recordProjectReopened): keys, ids, the new state and version, what the
+ * session did on it and the owner's note clipped. A paired relay's detail
+ * comes this way too: bidi and zero-width characters go, every field is one
+ * line.
+ */
+function projectReopenedLine(prefix, detail) {
+  const plain = (value) => String(value ?? '').replace(FORMAT_CHARS, ' ');
+  const id = (value) => oneLine(plain(value), 80).replace(/[()]/g, '');
+  const named = (what, key, value) => {
+    const shown = oneLine(plain(key), 80);
+    return `${what} ${shown ? `${quote(shown, 80)}${id(value) ? ` (${id(value)})` : ''}` : id(value) || 'unknown'}`;
+  };
+  const state = oneLine(detail.state, 20).replace(/[^a-z_]/g, '');
+  const version = Number.isSafeInteger(detail.version) ? ` (version ${detail.version})` : '';
+  const roles = [...new Set((Array.isArray(detail.roles) ? detail.roles : []).map((role) => oneLine(role, 20))
+    .filter((role) => Object.hasOwn(PROJECT_REOPENED_ROLES, role)).map((role) => PROJECT_REOPENED_ROLES[role]))];
+  const now = state === 'implemented'
+    ? `the slice is implemented again${version} and waits for a checker`
+    : `the slice is in progress again${version}: its work is not done`;
+  const note = oneLine(plain(detail.ownerNote), PROJECT_VERIFICATION_NOTE_CHARS);
+  return `${prefix}${RELAY_EVENT_PROJECT_REOPENED_TYPE}: the owner reopened ${named('slice', detail.sliceKey, detail.sliceId)} of `
+    + `${named('project', detail.projectKey, detail.projectId)}${roles.length ? `, which this session ${roles.join(' and ')}` : ''}; ${now}.`
+    + `${note ? ` The owner's note: ${quote(note, PROJECT_VERIFICATION_NOTE_CHARS)}` : ''}`;
+}
+
 /** One line of the event message, the watcher's to read (a late reply: several). */
 export function formatRelayEventLine(event) {
   const type = oneLine(event?.type, 40);
@@ -771,6 +809,7 @@ export function formatRelayEventLine(event) {
   }
   if (type === RELAY_EVENT_PROJECT_OUTBOX_TYPE) return projectOutboxLine(event, detail);
   if (type === RELAY_EVENT_PROJECT_VERIFICATION_TYPE) return projectVerificationLine(detail);
+  if (type === RELAY_EVENT_PROJECT_REOPENED_TYPE) return projectReopenedLine(prefix, detail);
   if (type === RELAY_EVENT_RELAY_RESTARTED_TYPE) return relayRestartedLine(prefix, detail);
   if (type === RELAY_EVENT_PROJECT_CHANGED_TYPE) return projectChangedLine(prefix, detail);
   if (type === RELAY_EVENT_LINK_LOST_TYPE) {

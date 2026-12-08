@@ -11,6 +11,7 @@ import { createQuestionRepository } from '../repositories/question-repository.mj
 import { applySchema } from '../db-schema.mjs';
 import { MAX_THOUGHT_CHARS } from '../../shared/thought-cap.mjs';
 import { makeRouteDeps, postHandler } from './messages-routes-test-harness.mjs';
+import { listenOnFetchablePort } from '../../tests/helpers/fetchable-port.mjs';
 
 // POST /api/thought on a real socket.io server with connection state recovery,
 // as server-runtime.mjs runs it. Every thought update carries the whole
@@ -33,7 +34,9 @@ async function boot(t) {
 
   const httpServer = http.createServer();
   const io = new Server(httpServer, { connectionStateRecovery: { maxDisconnectionDuration: 10 * 60 * 1000, skipMiddlewares: true } });
-  await new Promise((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
+  // The client bundle connects with the global WebSocket, which keeps fetch's
+  // port rules.
+  await listenOnFetchablePort(httpServer, '127.0.0.1');
   const url = `http://127.0.0.1:${httpServer.address().port}`;
   const clients = [];
   t.after(async () => {

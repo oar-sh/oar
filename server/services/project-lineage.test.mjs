@@ -4,8 +4,8 @@ import assert from 'node:assert/strict';
 import { LINEAGE_MAX, REMOTE_RELAY_PROJECT_PEER_PATHS } from '../../shared/remote-relay-contract.mjs';
 import { createRemoteRelayRepository } from '../repositories/remote-relay-repository.mjs';
 import { PROJECT_ERRORS as E } from './project-service.mjs';
-import { PROJECT_LINEAGE_REASONS as WHY, PROJECT_LINEAGE_TIMEOUT_MS, createProjectLineage } from './project-lineage.mjs';
-import { COMMIT, IDS, addConversation, expressMissing, world } from './project-move-test-harness.mjs';
+import { PROJECT_LINEAGE_REASONS as WHY, PROJECT_LINEAGE_TIMEOUT_MS, createProjectLineage, lineageNote } from './project-lineage.mjs';
+import { COMMIT, IDS, addConversation, expressMissing, refusedConnection, timedOut, world } from './project-move-test-harness.mjs';
 import { tagPrincipal } from './relay-principal.mjs';
 import { peerPrincipal } from './relay-principal-test-harness.mjs';
 import { readRemoteRelayRequest } from './remote-relay-inbound.mjs';
@@ -220,6 +220,85 @@ test('tin cannot read its own relay id: a line oak sends is not taken as it came
   assert.equal(k.tin.slice(k.quince.id, 's1').state, 'verified');
 });
 
+test('a well-formed line of oak\'s that tin\'s own walk does not accept is not kept: the next honest answer verifies', async () => {
+  // A tin entry tin has no row for, and the asking session named as its own ancestor.
+  for (const named of ['c-gone', 'c-old']) {
+    const w = tinWorld();
+    createdBy(w, 'tin', 'c-old', 'oak', 'c-b');
+    const raw = rawOrigin(w, 'tin', 'c-old');
+    w.after.push((record, reply) => {
+      if (record.path === LINE) reply.body = { ok: true, known: true, lineage: [at('oak', 'c-b'), at('tin', named)] };
+    });
+    refused(await verifyHere(w, 'c-old'), E.lineageUnknown, /the relay "oak-test" that created it gave a line .* does not accept/);
+    assert.equal(rawOrigin(w, 'tin', 'c-old'), raw, named);
+    assert.equal(w.tin.db.inTransaction, false, named);
+
+    // oak answers its own walk now.
+    w.clear();
+    const reply = await verifyHere(w, 'c-old');
+    assert.equal(reply.status, 200, JSON.stringify(reply.body));
+    assert.equal(w.tin.slice(w.quince.id, 's1').state, 'verified', named);
+    assert.deepEqual(originOf(w, 'tin', 'c-old').lineage, [at('oak', 'c-b')], named);
+    assert.equal(w.sent(LINE).length, 2, named);
+  }
+});
+
+test('a line that crosses two old sessions is filled row by row: a gap at another row further on does not refuse the first line', async () => {
+  // tin c-old ← oak c-b ← tin c-mid ← oak c-r; tin's c-old and c-mid were created before lines were recorded.
+  const w = tinWorld();
+  createdBy(w, 'tin', 'c-mid', 'oak', 'c-r');
+  addConversation(w.oak.db, 'c-r');
+  setOrigin(w, 'oak', 'c-b', { relayId: IDS.tin, conversationId: 'c-mid', verified: true, entryId: 'r-tin', epoch: 0, lineage: [at('tin', 'c-mid')] });
+  createdBy(w, 'tin', 'c-old', 'oak', 'c-b');
+  const reply = await verifyHere(w, 'c-old');
+  assert.equal(reply.status, 200, JSON.stringify(reply.body));
+  assert.deepEqual(w.sent(LINE).map((row) => row.body.args.conversationId), ['c-b', 'c-r']);
+  assert.deepEqual(originOf(w, 'tin', 'c-old').lineage, [at('oak', 'c-b'), at('tin', 'c-mid')]);
+  assert.deepEqual(originOf(w, 'tin', 'c-mid').lineage, [at('oak', 'c-r')]);
+  assert.deepEqual(contextOf(w, 'tin', 'c-old').lineage, [at('tin', 'c-old'), at('oak', 'c-b'), at('tin', 'c-mid'), at('oak', 'c-r')]);
+});
+
+test('a line that runs past LINEAGE_MAX before the gap further on is not kept', async () => {
+  // oak's line for c-b names tin's c-mid last; c-mid's own creator then is
+  // the entry past LINEAGE_MAX (8) with five elm sessions between, not with four.
+  for (const [between, kept] of [[5, false], [4, true]]) {
+    const w = tinWorld();
+    createdBy(w, 'tin', 'c-mid', 'oak', 'c-r');
+    addConversation(w.oak.db, 'c-r');
+    createdBy(w, 'tin', 'c-old', 'oak', 'c-b');
+    const line = [at('oak', 'c-b'), ...Array.from({ length: between }, (_, i) => at('elm', `c-e${i}`)), at('tin', 'c-mid')];
+    w.after.push((record, reply) => {
+      if (record.path === LINE && record.body.args.conversationId === 'c-b') reply.body = { ok: true, known: true, lineage: line };
+    });
+    const outcome = await w.tin.tool().ensureLine('c-old');
+    assert.equal(w.sent(LINE)[0].body.args.conversationId, 'c-b');
+    if (kept) {
+      assert.deepEqual(originOf(w, 'tin', 'c-old').lineage, line);
+    } else {
+      assert.equal(outcome.reason, WHY.notAccepted);
+      assert.equal('lineage' in originOf(w, 'tin', 'c-old'), false);
+      assert.equal(w.sent(LINE).length, 1);
+    }
+  }
+});
+
+test('a line bound when the session was created is never asked for or rewritten, even one tin\'s walk does not accept', async () => {
+  const bound = (line) => ({ relayId: IDS.oak, conversationId: 'c-b', verified: true, entryId: 'r-oak', epoch: 0, hops: 1, lineage: line });
+  for (const [label, line, known] of [['passes', [at('oak', 'c-b')], true], ['fails', [at('oak', 'c-b'), at('tin', 'c-gone')], false]]) {
+    const w = tinWorld();
+    addConversation(w.tin.db, 'c-new');
+    setOrigin(w, 'tin', 'c-new', bound(line));
+    const raw = rawOrigin(w, 'tin', 'c-new');
+    w.after.push((record, reply) => {
+      if (record.path === LINE) reply.body = { ok: true, known: true, lineage: [at('oak', 'c-b')] };
+    });
+    assert.deepEqual(await w.tin.tool().ensureLine('c-new'), { known, filled: false }, label);
+    if (!known) refused(await verifyHere(w, 'c-new'), E.lineageUnknown);
+    assert.equal(w.sent(LINE).length, 0, label);
+    assert.equal(rawOrigin(w, 'tin', 'c-new'), raw, label);
+  }
+});
+
 // ─── No request without the pairing that bound the origin ────────────────────
 
 test('an origin that does not carry weight now asks nobody and is refused', async () => {
@@ -358,17 +437,589 @@ test('one request at a time for a session, at most five seconds, and a store onl
   assert.equal((await capped.ensure('c-slow')).reason, WHY.unreachable);
   assert.equal(calls.at(-1).opts.timeoutMs, PROJECT_LINEAGE_TIMEOUT_MS);
 
-  // The origin changed between the read and the answer: left alone.
+  // The origin changed between the read and the answer: left alone, asked once.
   createdBy(w, 'tin', 'c-raced', 'oak', 'c-b');
-  const changed = { ...originOf(w, 'tin', 'c-raced'), hops: 2 };
-  const racing = asker(w, { request: async () => { setOrigin(w, 'tin', 'c-raced', changed); return { ok: true, known: true, lineage: [at('oak', 'c-b')] }; } });
+  let asks = 0;
+  const racing = asker(w, { request: async () => { asks += 1; setOrigin(w, 'tin', 'c-raced', { ...originOf(w, 'tin', 'c-raced'), hops: 1 + asks }); return { ok: true, known: true, lineage: [at('oak', 'c-b')] }; } });
   const raced = await racing.ensure('c-raced');
-  assert.equal(raced.known, false);
-  assert.deepEqual(originOf(w, 'tin', 'c-raced'), changed);
+  assert.deepEqual(raced, { known: false, filled: true, reason: WHY.notAccepted, relayName: 'oak-test', note: lineageNote(WHY.notAccepted, 'oak-test') });
+  assert.equal(asks, 1);
+  assert.equal(originOf(w, 'tin', 'c-raced').hops, 2);
+  assert.equal('lineage' in originOf(w, 'tin', 'c-raced'), false);
 
   // A throwing client or verifier: ensure never throws.
   const broken = asker(w, { request: () => { throw new Error('sync'); } });
   assert.equal((await broken.ensure('c-raced')).known, false);
   const blind = createProjectLineage({ db: w.tin.db, verifier: () => { throw new Error('no verifier'); }, registry: w.tin.registry, client, logger: { log() {}, warn() {} } });
   assert.deepEqual(await blind.ensure('c-old'), { known: false, filled: false });
+});
+
+test('a line stored once is never replaced: not by a later answer, nor by one that crosses an honest store', async () => {
+  const w = world();
+  createdBy(w, 'tin', 'c-old', 'oak', 'c-b');
+  addConversation(w.tin.db, 'c-x');
+  const answers = [[at('oak', 'c-b')], [at('oak', 'c-b'), at('tin', 'c-x')]];
+  let asks = 0;
+  const ask = asker(w, { request: async () => ({ ok: true, known: true, lineage: answers[asks++] }) });
+  assert.deepEqual(await ask.ensure('c-old'), { known: true, filled: true });
+  const raw = rawOrigin(w, 'tin', 'c-old');
+  assert.deepEqual(await ask.ensure('c-old'), { known: true, filled: false });
+  assert.equal(asks, 1, 'a known line asks nobody');
+  assert.equal(rawOrigin(w, 'tin', 'c-old'), raw);
+
+  // Another store lands while the answer is on its way: the answer is dropped.
+  createdBy(w, 'tin', 'c-two', 'oak', 'c-b');
+  const honest = { ...originOf(w, 'tin', 'c-two'), lineage: [at('oak', 'c-b')] };
+  const crossing = asker(w, { request: async () => { setOrigin(w, 'tin', 'c-two', honest); return { ok: true, known: true, lineage: [at('oak', 'c-b'), at('tin', 'c-x')] }; } });
+  assert.deepEqual(await crossing.ensure('c-two'), { known: true, filled: true });
+  assert.deepEqual(originOf(w, 'tin', 'c-two'), honest);
+});
+
+test('a line is kept only on the walk\'s word: a gap at the row just filled, or a walk that throws, keeps nothing and leaves no transaction open', async () => {
+  // A walk that throws is this relay's own failure, not oak's answer: asked again next time.
+  const cases = [
+    // The walk names the filled row itself as the row without a line.
+    ['gap at the filled row', (real) => ({
+      verifierContext: (id) => ({ ...real.verifierContext(id), lineageUnknown: true }),
+      lineGap: (id) => ({ conversationId: id, origin: { relayId: IDS.oak, conversationId: 'c-b' } }),
+    }), WHY.notAccepted],
+    ['walk throws', () => ({
+      verifierContext: () => { throw Object.assign(new Error('disk'), { code: 'SQLITE_IOERR' }); },
+      lineGap: () => { throw new Error('disk'); },
+    }), WHY.unreachable],
+  ];
+  for (const [label, inside, reason] of cases) {
+    const w = world();
+    createdBy(w, 'tin', 'c-old', 'oak', 'c-b');
+    const raw = rawOrigin(w, 'tin', 'c-old');
+    const logs = [];
+    const real = () => w.tin.parts.verifier();
+    // The real walk outside the store; inside its transaction, the case's.
+    const pick = () => (w.tin.db.inTransaction ? inside(real()) : real());
+    const verifier = () => ({ verifierContext: (id) => pick().verifierContext(id), lineGap: (id) => pick().lineGap(id) });
+    const ask = asker(w, { request: async () => ({ ok: true, known: true, lineage: [at('oak', 'c-b')] }) }, { verifier, logger: { log: (line) => logs.push(line), warn: (line) => logs.push(line) } });
+    const outcome = await ask.ensure('c-old');
+    assert.deepEqual(outcome, { known: false, filled: false, reason, relayName: 'oak-test', note: lineageNote(reason, 'oak-test') }, label);
+    if (reason === WHY.notAccepted) assert.equal(outcome.note, 'the relay "oak-test" that created it gave a line for its creating session that this relay does not accept', label);
+    assert.equal(rawOrigin(w, 'tin', 'c-old'), raw, label);
+    assert.equal(w.tin.db.inTransaction, false, label);
+    assert.equal(logs.some((line) => /line not stored conv=.*: SQLITE_IOERR/.test(line)), label === 'walk throws', logs.join('\n'));
+    assert.equal(logs.some((line) => /line filled/.test(line)), false, label);
+  }
+});
+
+test('the outcomes of answers that are not stored are as they were: older, refused, offline, timed out, unknown there, a line of another relay', async () => {
+  const reject = (error) => async () => { throw error; };
+  const cases = [
+    ['older', reject(expressMissing(LINE)), WHY.older],
+    ['refused', reject(Object.assign(new Error('forbidden'), { status: 403 })), WHY.refused],
+    ['offline', reject(refusedConnection()), WHY.unreachable],
+    ['timed out', reject(timedOut()), WHY.unreachable],
+    ['unknown there', async () => ({ ok: true, known: false, lineage: [] }), WHY.unknownThere],
+    ['first entry on elm', async () => ({ ok: true, known: true, lineage: [at('elm', 'c-a')] }), WHY.notAccepted],
+  ];
+  for (const [label, request, reason] of cases) {
+    const w = world();
+    createdBy(w, 'tin', 'c-old', 'oak', 'c-b');
+    const raw = rawOrigin(w, 'tin', 'c-old');
+    let asks = 0;
+    const ask = asker(w, { request: (...args) => { asks += 1; return request(...args); } });
+    const out = await ask.ensure('c-old');
+    assert.deepEqual(out, { known: false, filled: false, reason, relayName: 'oak-test', note: lineageNote(reason, 'oak-test') }, label);
+    if (reason === WHY.notAccepted) assert.equal(out.note, 'the relay "oak-test" that created it gave a line for its creating session that this relay does not accept', label);
+    assert.equal(asks, 1, label);
+    assert.equal(rawOrigin(w, 'tin', 'c-old'), raw, label);
+  }
+});
+
+// ─── A gap at another row ────────────────────────────────────────────────────
+
+// tin c-old ← oak c-b ← tin c-mid ← oak c-r: both tin sessions created before
+// lines were recorded, so the walk of c-old stops at c-mid's gap.
+function twoOld() {
+  const w = world();
+  createdBy(w, 'tin', 'c-mid', 'oak', 'c-r');
+  createdBy(w, 'tin', 'c-old', 'oak', 'c-b');
+  return w;
+}
+
+// oak answers by the session asked for; one `answers` does not hold is
+// offline. Every ask is recorded, and `onAsk` sees it as it is made.
+function answering(w, answers, asked, { onAsk = () => {}, ...options } = {}) {
+  return asker(w, {
+    request: async (entry, method, path, opts) => {
+      const id = opts.body.args.conversationId;
+      asked.push(id);
+      onAsk(id, opts);
+      if (!(id in answers)) throw refusedConnection();
+      return { ok: true, known: true, lineage: answers[id] };
+    },
+  }, options);
+}
+
+const notAcceptedBy = (name) => ({ known: false, filled: false, reason: WHY.notAccepted, relayName: name, note: lineageNote(WHY.notAccepted, name) });
+
+test('a tail behind a gap at another row is walked before it is kept: the gap row is filled first, and a tail tin\'s walk does not accept keeps nothing', async () => {
+  // From a checker's probe: the walk stopped at c-mid's gap, the entries behind
+  // it were stored unwalked, and the session stayed unknown for good.
+  // An honest answer of eight entries cannot be told from the second tail:
+  // a line that runs past LINEAGE_MAX ends with the too-long note.
+  const tails = [
+    ['a tin session tin has no row for', [at('tin', 'c-gone')], false],
+    ['foreign entries past LINEAGE_MAX', Array.from({ length: 6 }, (_, i) => at('elm', `c-e${i}`)), true],
+    ['the asking session again (a loop)', [at('tin', 'c-old')], false],
+  ];
+  for (const [label, tail, long] of tails) {
+    const w = twoOld();
+    const raw = rawOrigin(w, 'tin', 'c-old');
+    const asked = [];
+    const out = await answering(w, { 'c-b': [at('oak', 'c-b'), at('tin', 'c-mid'), ...tail], 'c-r': [at('oak', 'c-r')] }, asked).ensure('c-old');
+    assert.deepEqual(out, long ? { ...notAcceptedBy('oak-test'), note: lineageNote(WHY.notAccepted, 'oak-test', { tooLong: true }) } : notAcceptedBy('oak-test'), label);
+    if (!long) assert.equal(out.note, 'the relay "oak-test" that created it gave a line for its creating session that this relay does not accept', label);
+    assert.deepEqual(asked, ['c-b', 'c-r'], label);
+    assert.equal(rawOrigin(w, 'tin', 'c-old'), raw, label);
+    assert.equal(w.tin.db.inTransaction, false, label);
+    // c-mid's own line was honest and is kept.
+    assert.deepEqual(originOf(w, 'tin', 'c-mid').lineage, [at('oak', 'c-r')], label);
+
+    // oak answers its own walk now: the session's line is known.
+    const again = [];
+    assert.deepEqual(await answering(w, { 'c-b': [at('oak', 'c-b'), at('tin', 'c-mid')] }, again).ensure('c-old'), { known: true, filled: true }, label);
+    assert.deepEqual(again, ['c-b'], label);
+    assert.deepEqual(contextOf(w, 'tin', 'c-old').lineage, [at('tin', 'c-old'), at('oak', 'c-b'), at('tin', 'c-mid'), at('oak', 'c-r')], label);
+  }
+});
+
+test('the honest line across a gap at another row: that row is filled outside the first row\'s write, then the line held is written and walked again', async () => {
+  const w = twoOld();
+  const asked = [];
+  const during = [];
+  const onAsk = (id) => {
+    if (id === 'c-r') during.push({ inTransaction: w.tin.db.inTransaction, stored: 'lineage' in originOf(w, 'tin', 'c-old') });
+  };
+  const out = await answering(w, { 'c-b': [at('oak', 'c-b'), at('tin', 'c-mid')], 'c-r': [at('oak', 'c-r')] }, asked, { onAsk }).ensure('c-old');
+  assert.deepEqual(out, { known: true, filled: true });
+  // c-b asked once: the line held is written again, not asked for again.
+  assert.deepEqual(asked, ['c-b', 'c-r']);
+  assert.deepEqual(during, [{ inTransaction: false, stored: false }]);
+  assert.deepEqual(originOf(w, 'tin', 'c-old').lineage, [at('oak', 'c-b'), at('tin', 'c-mid')]);
+  assert.deepEqual(originOf(w, 'tin', 'c-mid').lineage, [at('oak', 'c-r')]);
+  assert.deepEqual(contextOf(w, 'tin', 'c-old'), { conversationId: 'c-old', lineage: [at('tin', 'c-old'), at('oak', 'c-b'), at('tin', 'c-mid'), at('oak', 'c-r')], lineageUnknown: false });
+});
+
+test('a gap at another row that cannot be filled (its relay offline): nothing is stored, and a later call tries again', async () => {
+  const w = twoOld();
+  const raw = { old: rawOrigin(w, 'tin', 'c-old'), mid: rawOrigin(w, 'tin', 'c-mid') };
+  const honest = { 'c-b': [at('oak', 'c-b'), at('tin', 'c-mid')], 'c-r': [at('oak', 'c-r')] };
+  const asked = [];
+  const out = await answering(w, { 'c-b': honest['c-b'] }, asked).ensure('c-old');
+  assert.deepEqual(out, { known: false, filled: false, reason: WHY.unreachable, relayName: 'oak-test', note: lineageNote(WHY.unreachable, 'oak-test', { earlier: 'c-mid' }) });
+  assert.deepEqual(asked, ['c-b', 'c-r']);
+  assert.equal(rawOrigin(w, 'tin', 'c-old'), raw.old);
+  assert.equal(rawOrigin(w, 'tin', 'c-mid'), raw.mid);
+  assert.equal(w.tin.db.inTransaction, false);
+
+  const again = [];
+  assert.deepEqual(await answering(w, honest, again).ensure('c-old'), { known: true, filled: true });
+  assert.deepEqual(again, ['c-b', 'c-r']);
+});
+
+test('gaps nested three rows deep: each row is asked for once within the one deadline, and the first row is kept only when its walk is known', async () => {
+  // tin c-old ← oak c-b ← tin c-mid ← oak c-r ← tin c-low ← oak c-q, all three tin sessions old.
+  const nested = () => {
+    const w = twoOld();
+    createdBy(w, 'tin', 'c-low', 'oak', 'c-q');
+    return w;
+  };
+  const answers = { 'c-b': [at('oak', 'c-b'), at('tin', 'c-mid')], 'c-r': [at('oak', 'c-r'), at('tin', 'c-low')], 'c-q': [at('oak', 'c-q')] };
+  const rows = ['c-old', 'c-mid', 'c-low'];
+
+  // The third row is filled: all three are known.
+  const w = nested();
+  const asked = [];
+  assert.deepEqual(await answering(w, answers, asked).ensure('c-old'), { known: true, filled: true });
+  assert.deepEqual(asked, ['c-b', 'c-r', 'c-q']);
+  assert.deepEqual(contextOf(w, 'tin', 'c-old').lineage, [at('tin', 'c-old'), at('oak', 'c-b'), at('tin', 'c-mid'), at('oak', 'c-r'), at('tin', 'c-low'), at('oak', 'c-q')]);
+
+  // The third row cannot be filled: nothing is stored on any of them.
+  const v = nested();
+  const before = rows.map((id) => rawOrigin(v, 'tin', id));
+  const tried = [];
+  const noThird = { 'c-b': answers['c-b'], 'c-r': answers['c-r'] };
+  assert.deepEqual(await answering(v, noThird, tried).ensure('c-old'), { known: false, filled: false, reason: WHY.unreachable, relayName: 'oak-test', note: lineageNote(WHY.unreachable, 'oak-test', { earlier: 'c-low' }) });
+  assert.deepEqual(tried, ['c-b', 'c-r', 'c-q']);
+  assert.deepEqual(rows.map((id) => rawOrigin(v, 'tin', id)), before);
+
+  // Each ask takes three seconds: the nested rows share the first ask's
+  // deadline, so the third is never asked and nothing is stored.
+  const u = nested();
+  const clock = { at: Date.parse('2026-12-01T10:00:00.000Z') };
+  const slow = [];
+  const timeouts = [];
+  const onAsk = (id, opts) => {
+    timeouts.push(opts.timeoutMs);
+    clock.at += 3_000;
+  };
+  const late = await answering(u, answers, slow, { onAsk, now: () => clock.at }).ensure('c-old');
+  assert.deepEqual(late, { known: false, filled: false, reason: WHY.unreachable, relayName: 'oak-test', note: lineageNote(WHY.unreachable, 'oak-test', { earlier: 'c-low' }) });
+  assert.deepEqual(slow, ['c-b', 'c-r']);
+  assert.deepEqual(timeouts, [PROJECT_LINEAGE_TIMEOUT_MS, PROJECT_LINEAGE_TIMEOUT_MS - 3_000]);
+  assert.deepEqual(rows.map((id) => 'lineage' in originOf(u, 'tin', id)), [false, false, false]);
+});
+
+test('a gap row whose walk leads back to a row tried already ends not accepted, each row asked for once', async () => {
+  // oak's line for c-b names tin's c-mid; its line for c-r names tin's c-old,
+  // the row being filled: each walk waits on the other.
+  const w = twoOld();
+  const raw = { old: rawOrigin(w, 'tin', 'c-old'), mid: rawOrigin(w, 'tin', 'c-mid') };
+  const asked = [];
+  const started = Date.now();
+  const out = await answering(w, { 'c-b': [at('oak', 'c-b'), at('tin', 'c-mid')], 'c-r': [at('oak', 'c-r'), at('tin', 'c-old')] }, asked, { timeoutMs: 200 }).ensure('c-old');
+  assert.deepEqual(out, { ...notAcceptedBy('oak-test'), note: lineageNote(WHY.notAccepted, 'oak-test', { earlier: 'c-mid' }) });
+  assert.deepEqual(asked, ['c-b', 'c-r']);
+  assert.ok(Date.now() - started < 2000);
+  assert.equal(rawOrigin(w, 'tin', 'c-old'), raw.old);
+  assert.equal(rawOrigin(w, 'tin', 'c-mid'), raw.mid);
+  assert.equal(w.tin.db.inTransaction, false);
+});
+
+test('a write that throws (a busy database) keeps nothing and is not taken for oak\'s answer: offline-like, asked again next time', async () => {
+  const w = world();
+  createdBy(w, 'tin', 'c-old', 'oak', 'c-b');
+  const raw = rawOrigin(w, 'tin', 'c-old');
+  const real = w.tin.db;
+  const busy = {
+    prepare: (sql) => (/^UPDATE conversations/.test(sql) ? { run: () => { throw Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' }); } } : real.prepare(sql)),
+    transaction: (fn) => real.transaction(fn),
+  };
+  const logs = [];
+  const asked = [];
+  const out = await answering(w, { 'c-b': [at('oak', 'c-b')] }, asked, { db: busy, logger: { log: (line) => logs.push(line), warn: (line) => logs.push(line) } }).ensure('c-old');
+  assert.deepEqual(out, { known: false, filled: false, reason: WHY.unreachable, relayName: 'oak-test', note: lineageNote(WHY.unreachable, 'oak-test') });
+  assert.deepEqual(asked, ['c-b']);
+  assert.equal(rawOrigin(w, 'tin', 'c-old'), raw);
+  assert.equal(real.inTransaction, false);
+  assert.ok(logs.some((line) => /line not stored conv=.*: SQLITE_BUSY/.test(line)), logs.join('\n'));
+
+  const again = [];
+  assert.deepEqual(await answering(w, { 'c-b': [at('oak', 'c-b')] }, again).ensure('c-old'), { known: true, filled: true });
+  assert.deepEqual(again, ['c-b']);
+});
+
+test('a line that lands on the row between the walk and the request is read again: nobody is asked', async () => {
+  const w = world();
+  createdBy(w, 'tin', 'c-old', 'oak', 'c-b');
+  const real = () => w.tin.parts.verifier();
+  const landed = { ...originOf(w, 'tin', 'c-old'), lineage: [at('oak', 'c-b')] };
+  // Another call stores the honest line just after this one's walk named the gap.
+  const verifier = () => ({
+    verifierContext: (id) => real().verifierContext(id),
+    lineGap: (id) => {
+      const gap = real().lineGap(id);
+      if (gap) setOrigin(w, 'tin', gap.conversationId, landed);
+      return gap;
+    },
+  });
+  const asked = [];
+  assert.deepEqual(await answering(w, { 'c-b': [at('oak', 'c-b'), at('tin', 'c-gone')] }, asked, { verifier }).ensure('c-old'), { known: true, filled: true });
+  assert.deepEqual(asked, []);
+  assert.deepEqual(originOf(w, 'tin', 'c-old'), landed);
+});
+
+// ─── One budget per call ─────────────────────────────────────────────────────
+
+// tin t0 ← oak o0 ← tin t1 ← oak o1 ← … ← tin t(n-1) ← oak o(n-1): every tin
+// row created before lines were recorded, and oak answers each one honestly.
+function oldChain(n) {
+  const w = world();
+  const rows = Array.from({ length: n }, (_, i) => `t${i}`);
+  rows.forEach((row, i) => createdBy(w, 'tin', row, 'oak', `o${i}`));
+  const answers = Object.fromEntries(rows.map((_, i) => [`o${i}`, i + 1 < n ? [at('oak', `o${i}`), at('tin', rows[i + 1])] : [at('oak', `o${i}`)]]));
+  return { w, rows, answers };
+}
+
+// tin's database with its store rounds (the compare-and-set writes) counted.
+function countingStores(w) {
+  const real = w.tin.db;
+  const count = { stores: 0 };
+  const db = {
+    prepare: (sql) => {
+      const stmt = real.prepare(sql);
+      if (!/^UPDATE conversations/.test(sql)) return stmt;
+      return { run: (...args) => { count.stores += 1; return stmt.run(...args); } };
+    },
+    transaction: (fn) => real.transaction(fn),
+  };
+  return { db, count };
+}
+
+const ROUNDS = LINEAGE_MAX + 1;
+const tooLong = (relayName) => ({ known: false, filled: false, reason: WHY.notAccepted, relayName, note: lineageNote(WHY.notAccepted, relayName, { tooLong: true }) });
+
+test('one call asks at most LINEAGE_MAX + 1 times however long the chain of old rows: a chain of twelve stores nothing, and a second call is bounded the same', async () => {
+  // From an independent check: each row's ask counted against its own loop,
+  // so twelve old rows took twelve asks in one call.
+  const { w, rows, answers } = oldChain(12);
+  const before = rows.map((id) => rawOrigin(w, 'tin', id));
+  const { db, count } = countingStores(w);
+  const asked = [];
+  const ask = answering(w, answers, asked, { db });
+  const out = await ask.ensure('t0');
+  assert.deepEqual(out, tooLong('oak-test'));
+  assert.equal(out.note, 'this session\'s line goes through more sessions created before lines were recorded than one line can hold, so this relay cannot check it');
+  assert.equal(asked.length <= ROUNDS, true, asked.join());
+  assert.deepEqual(asked, rows.slice(0, ROUNDS).map((_, i) => `o${i}`));
+  assert.equal(count.stores <= 2 * ROUNDS, true, `stores ${count.stores}`);
+  assert.deepEqual(rows.map((id) => rawOrigin(w, 'tin', id)), before);
+  assert.equal(w.tin.db.inTransaction, false);
+
+  // The line is no shorter the next time: bounded again, nothing stored, the same answer.
+  const again = [];
+  assert.deepEqual(await answering(w, answers, again).ensure('t0'), tooLong('oak-test'));
+  assert.equal(again.length <= ROUNDS, true, again.join());
+  assert.deepEqual(rows.map((id) => rawOrigin(w, 'tin', id)), before);
+});
+
+test('the rows a call fills further on spend from its one budget: a chain reached past a line bound at creation ends within it too', async () => {
+  // tin g was created with its line bound (oak og, tin t0); t0 starts a chain of ten old rows.
+  const { w, rows, answers } = oldChain(10);
+  createdBy(w, 'tin', 'g', 'oak', 'og');
+  setOrigin(w, 'tin', 'g', { ...originOf(w, 'tin', 'g'), lineage: [at('oak', 'og'), at('tin', 't0')] });
+  const before = ['g', ...rows].map((id) => rawOrigin(w, 'tin', id));
+  const asked = [];
+  assert.deepEqual(await answering(w, answers, asked).ensure('g'), tooLong('oak-test'));
+  assert.equal(asked.length <= ROUNDS, true, asked.join());
+  assert.equal(asked.includes('og'), false);
+  assert.deepEqual(['g', ...rows].map((id) => rawOrigin(w, 'tin', id)), before);
+});
+
+test('the longest chain of old rows a line can hold is filled in one call; its store rounds take no round of the budget', async () => {
+  // Four old rows: tin t0, oak o0, … tin t3, oak o3 are the eight entries of LINEAGE_MAX.
+  assert.equal(LINEAGE_MAX, 8);
+  const { w, rows, answers } = oldChain(4);
+  const { db, count } = countingStores(w);
+  const asked = [];
+  assert.deepEqual(await answering(w, answers, asked, { db }).ensure('t0'), { known: true, filled: true });
+  assert.deepEqual(asked, ['o0', 'o1', 'o2', 'o3']);
+  // Four first writes, three written again with the line held.
+  assert.equal(count.stores, 7);
+  assert.equal(count.stores <= 2 * ROUNDS, true);
+  assert.deepEqual(contextOf(w, 'tin', 't0').lineage, rows.flatMap((row, i) => [at('tin', row), at('oak', `o${i}`)]));
+  assert.equal(w.tin.db.inTransaction, false);
+});
+
+// ─── Two calls that cross ────────────────────────────────────────────────────
+
+test('two calls that each wait on a row of the other end at their own deadlines: nothing stored, no transaction left, the next honest call is known', async () => {
+  // From an independent check: c-old's line runs through c-mid and c-mid's
+  // back through c-old, asked by two calls at once on one database.
+  const w = twoOld();
+  const raw = { old: rawOrigin(w, 'tin', 'c-old'), mid: rawOrigin(w, 'tin', 'c-mid') };
+  const crossing = { 'c-b': [at('oak', 'c-b'), at('tin', 'c-mid')], 'c-r': [at('oak', 'c-r'), at('tin', 'c-old')] };
+  const asked = [];
+  const ask = asker(w, {
+    request: (entry, method, path, opts) => {
+      const id = opts.body.args.conversationId;
+      asked.push(id);
+      return new Promise((resolve) => { setTimeout(() => resolve({ ok: true, known: true, lineage: crossing[id] }), 40); });
+    },
+  }, { timeoutMs: 300 });
+  const started = Date.now();
+  let guard = null;
+  const both = await Promise.race([
+    Promise.all([ask.ensure('c-old'), ask.ensure('c-mid')]),
+    new Promise((resolve) => { guard = setTimeout(() => resolve('hung'), 3_000); }),
+  ]);
+  clearTimeout(guard);
+  assert.notEqual(both, 'hung', 'a call waited on the other past its own deadline');
+  assert.ok(Date.now() - started < 2_000);
+  assert.deepEqual(both.map((out) => [out.known, out.reason]), [[false, WHY.unreachable], [false, WHY.unreachable]]);
+  assert.deepEqual(asked.sort(), ['c-b', 'c-r']);
+  assert.equal(rawOrigin(w, 'tin', 'c-old'), raw.old);
+  assert.equal(rawOrigin(w, 'tin', 'c-mid'), raw.mid);
+  assert.equal(w.tin.db.inTransaction, false);
+
+  const again = [];
+  assert.deepEqual(await answering(w, { 'c-b': crossing['c-b'], 'c-r': [at('oak', 'c-r')] }, again).ensure('c-old'), { known: true, filled: true });
+  assert.deepEqual(again, ['c-b', 'c-r']);
+});
+
+// oak answers honestly from `answers`; the first ask for `held` is held
+// `ms` before it is answered, and `reached` resolves when it is made.
+function holding(w, answers, asked, held, ms = 50) {
+  let reach;
+  const reached = new Promise((resolve) => { reach = resolve; });
+  let holds = 1;
+  const ask = asker(w, {
+    request: async (entry, method, path, opts) => {
+      const id = opts.body.args.conversationId;
+      asked.push(id);
+      if (id === held && holds > 0) {
+        holds -= 1;
+        reach();
+        await new Promise((resolve) => { setTimeout(resolve, ms); });
+      }
+      return { ok: true, known: true, lineage: answers[id] };
+    },
+  });
+  return { ask, reached };
+}
+const asks = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => `o${from + i}`);
+
+test('a call that waited on a request of another call that ran out of rounds asks for that row itself, from its own budget', async () => {
+  // From an independent check: ensure(t8) waited on ensure(t0)'s request for
+  // t8 and took that call's running out of rounds for its own, though t8's
+  // line (t8 o8 … t11 o11) is eight entries and known alone.
+  const { w, answers } = oldChain(12);
+  const asked = [];
+  const { ask, reached } = holding(w, answers, asked, 'o8');
+  const B = ask.ensure('t0');
+  await reached;
+  const A = ask.ensure('t8');
+  const [b, a] = await Promise.all([B, A]);
+  assert.deepEqual(b, tooLong('oak-test'));
+  assert.deepEqual(asked.slice(0, ROUNDS), asks(0, 8), 'the first call\'s nine rounds');
+  assert.deepEqual(a, { known: true, filled: true });
+  const own = asked.slice(ROUNDS);
+  assert.deepEqual(own, asks(8, 11));
+  assert.equal(own.length <= ROUNDS, true);
+  assert.equal(contextOf(w, 'tin', 't8').lineageUnknown, false);
+  assert.equal(w.tin.db.inTransaction, false);
+});
+
+test('the wait on another call\'s request takes a round of the waiting call\'s own budget', async () => {
+  // ensure(t0) asks for t0, waits on ensure(t1)'s request for t1 (a round),
+  // and after that call ran out asks for t1 … t7 itself: eight asks in nine rounds.
+  const { w, answers } = oldChain(12);
+  const asked = [];
+  const { ask, reached } = holding(w, answers, asked, 'o1');
+  const B = ask.ensure('t1');
+  await reached;
+  const A = ask.ensure('t0');
+  const [a, b] = await Promise.all([A, B]);
+  assert.deepEqual(b, tooLong('oak-test'));
+  assert.deepEqual(a, tooLong('oak-test'));
+  assert.deepEqual(asked, ['o1', 'o0', ...asks(2, 9), ...asks(1, 7)]);
+  assert.equal(asked.length - ROUNDS, 8, 'the waiting call\'s own asks');
+  assert.equal(w.tin.db.inTransaction, false);
+});
+
+test('a line that runs past LINEAGE_MAX within one call ends with the too-long note: no honest answer on it is blamed', async () => {
+  // From an independent check: t8's line was walked known in the call, then
+  // t7's ran past LINEAGE_MAX and the note said oak's honest answer was not accepted.
+  const { w, rows, answers } = oldChain(12);
+  assert.deepEqual(await answering(w, answers, []).ensure('t9'), { known: true, filled: true });
+  const before = rows.map((id) => rawOrigin(w, 'tin', id));
+  const asked = [];
+  const out = await answering(w, answers, asked).ensure('t0');
+  assert.deepEqual(out, tooLong('oak-test'));
+  assert.doesNotMatch(out.note, /earlier session|does not accept/);
+  assert.deepEqual(asked, asks(0, 8));
+  assert.deepEqual(rows.filter((id, i) => rawOrigin(w, 'tin', id) !== before[i]), ['t8']);
+  assert.equal(contextOf(w, 'tin', 't8').lineageUnknown, false);
+  assert.equal(w.tin.db.inTransaction, false);
+
+  const again = [];
+  assert.deepEqual(await answering(w, answers, again).ensure('t0'), tooLong('oak-test'));
+  assert.deepEqual(again, asks(0, 7));
+});
+
+test('a walk that stops at exactly LINEAGE_MAX entries on a row tin has not, or on a loop, is refused as before; a ninth entry that is a row here runs past', async () => {
+  // c-old, c-b and six elm sessions are the eight entries; oak's answer then names one more tin session.
+  const elm = Array.from({ length: 6 }, (_, i) => at('elm', `c-e${i}`));
+  for (const [label, last, long] of [['no row for it', 'c-gone', false], ['the asking session (a loop)', 'c-old', false], ['a row tin has', 'c-x', true]]) {
+    const w = world();
+    createdBy(w, 'tin', 'c-old', 'oak', 'c-b');
+    addConversation(w.tin.db, 'c-x');
+    const raw = rawOrigin(w, 'tin', 'c-old');
+    const asked = [];
+    const out = await answering(w, { 'c-b': [at('oak', 'c-b'), ...elm, at('tin', last)] }, asked).ensure('c-old');
+    assert.deepEqual(out, long ? tooLong('oak-test') : notAcceptedBy('oak-test'), label);
+    if (!long) assert.equal(out.note, 'the relay "oak-test" that created it gave a line for its creating session that this relay does not accept', label);
+    assert.deepEqual(asked, ['c-b'], label);
+    assert.equal(rawOrigin(w, 'tin', 'c-old'), raw, label);
+    assert.equal(w.tin.db.inTransaction, false, label);
+  }
+});
+
+// ─── The note names the row that failed ──────────────────────────────────────
+
+// tin c-old ← elm c-b ← tin c-mid ← oak c-r: c-old's creator is elm, c-mid's is oak.
+function twoCreators() {
+  const w = world();
+  createdBy(w, 'tin', 'c-mid', 'oak', 'c-r');
+  createdBy(w, 'tin', 'c-old', 'elm', 'c-b');
+  return w;
+}
+
+test('an earlier session whose relay is offline is named in the note with that relay, not the calling session\'s creator', async () => {
+  const w = twoCreators();
+  const asked = [];
+  const out = await answering(w, { 'c-b': [at('elm', 'c-b'), at('tin', 'c-mid')] }, asked).ensure('c-old');
+  assert.deepEqual(out, { known: false, filled: false, reason: WHY.unreachable, relayName: 'oak-test', note: lineageNote(WHY.unreachable, 'oak-test', { earlier: 'c-mid' }) });
+  assert.equal(out.note, 'the relay "oak-test" that created the earlier session c-mid on this session\'s line did not answer for the line of its creating session (offline or not reachable); the next call asks again');
+  assert.doesNotMatch(out.note, /elm-test/);
+  assert.deepEqual(asked, ['c-b', 'c-r']);
+});
+
+test('the same failure reached through another call\'s request for that row names the earlier session too', async () => {
+  const w = twoCreators();
+  const asked = [];
+  const ask = asker(w, {
+    request: async (entry, method, path, opts) => {
+      const id = opts.body.args.conversationId;
+      asked.push(id);
+      if (id === 'c-b') return { ok: true, known: true, lineage: [at('elm', 'c-b'), at('tin', 'c-mid')] };
+      await new Promise((resolve) => { setTimeout(resolve, 40); });
+      throw refusedConnection();
+    },
+  });
+  // c-mid's own call asks oak first; c-old's call reaches c-mid and waits on that request.
+  const mid = ask.ensure('c-mid');
+  const old = ask.ensure('c-old');
+  assert.deepEqual(await mid, { known: false, filled: false, reason: WHY.unreachable, relayName: 'oak-test', note: lineageNote(WHY.unreachable, 'oak-test') });
+  assert.deepEqual(await old, { known: false, filled: false, reason: WHY.unreachable, relayName: 'oak-test', note: lineageNote(WHY.unreachable, 'oak-test', { earlier: 'c-mid' }) });
+  assert.deepEqual(asked, ['c-r', 'c-b'], 'c-r asked once');
+});
+
+test('the note names an earlier session by its short id, without quotes or line breaks', () => {
+  assert.equal(lineageNote(WHY.older, 'oak', { earlier: '"abcdefghijkl' }), 'the relay "oak" that created the earlier session abcdefgh on this session\'s line runs an older OAR that does not give a session\'s line; it can once it is updated');
+  assert.equal(lineageNote(WHY.refused, '', { earlier: 'c-mid' }), 'the relay that created the earlier session c-mid on this session\'s line does not accept this request (inbound off or not paired)');
+  assert.equal(lineageNote(WHY.refused, 'oak'), 'the relay "oak" that created it does not accept this request (inbound off or not paired)');
+});
+
+// ─── This relay's own read fails ─────────────────────────────────────────────
+
+test('the read of a row\'s origin throws before anything is asked: offline-like, nothing stored, and the next call asks and stores', async () => {
+  const w = world();
+  createdBy(w, 'tin', 'c-old', 'oak', 'c-b');
+  const raw = rawOrigin(w, 'tin', 'c-old');
+  const real = w.tin.db;
+  let throws = 1;
+  const db = {
+    prepare: (sql) => {
+      const stmt = real.prepare(sql);
+      if (!/^SELECT origin_json/.test(sql)) return stmt;
+      return {
+        get: (...args) => {
+          if (throws > 0) {
+            throws -= 1;
+            throw Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' });
+          }
+          return stmt.get(...args);
+        },
+      };
+    },
+    transaction: (fn) => real.transaction(fn),
+  };
+  const asked = [];
+  const ask = answering(w, { 'c-b': [at('oak', 'c-b')] }, asked, { db });
+  assert.deepEqual(await ask.ensure('c-old'), { known: false, filled: false, reason: WHY.unreachable, relayName: 'oak-test', note: lineageNote(WHY.unreachable, 'oak-test') });
+  assert.deepEqual(asked, []);
+  assert.equal(rawOrigin(w, 'tin', 'c-old'), raw);
+  assert.equal(real.inTransaction, false);
+
+  assert.deepEqual(await ask.ensure('c-old'), { known: true, filled: true });
+  assert.deepEqual(asked, ['c-b']);
+  assert.deepEqual(originOf(w, 'tin', 'c-old').lineage, [at('oak', 'c-b')]);
 });

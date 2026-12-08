@@ -747,6 +747,141 @@ test('a project on the verifier\'s own relay: the job stays in the same table an
   assert.deepEqual(w.log, [], 'nothing went to another relay');
 });
 
+// ─── Verified again: an agent's re-check ────────────────────────────────────
+
+// Another oak session, c-c, books verified again on tin's s1 (no commit: the verified one).
+function againFrom(w, relay = 'oak', conversationId = 'c-c', extra = {}) {
+  addConversation(w[relay].db, conversationId);
+  w[relay].unlock(conversationId, 'tin');
+  return () => w[relay].run('update_slice', { relay: 'tin-test', project: w.quince.id, slice: 's1', state: 'verified', ...extra }, { conversationId });
+}
+
+test('verified answers the commit check on its state step and at the top; a pending one says what follows', async () => {
+  const w = world();
+  const answer = await w.verify();
+  assert.equal(answer.status, 200, JSON.stringify(answer.body));
+  const step = answer.body.done.find((item) => item.step === 'state');
+  assert.deepEqual(answer.body.commitCheck, step.commitCheck);
+  assert.deepEqual(Object.keys(step.commitCheck), ['result', 'reason', 'ref', 'checkedAt', 'text']);
+  assert.equal(step.commitCheck.result, 'pending');
+  assert.equal(step.commitCheck.reason, 'ref_missing');
+  assert.equal(step.commitCheck.text, 'Pending (ref_missing): the check has not answered yet. The relay of the verifying session runs it again hourly for 7 days; after 2 hours it shows as warning commit_pending and as an Inbox item for the owner. Fetch in a checkout of the repo and book verified again to check now.');
+});
+
+test('verified again on a slice whose check is pending runs the check in the caller\'s checkout; an ok is stored, ends the job and leaves a drift watch', async () => {
+  const w = world();
+  const [job] = [await verifiedPending(w)];
+  const before = w.stored();
+  w.results = ['ok'];
+  const checks = w.oak.checks;
+  const answer = await againFrom(w)();
+  assert.equal(answer.status, 200, JSON.stringify(answer.body));
+  assert.equal(w.oak.checks, checks + 1);
+  assert.equal(w.oak.checkArgs.commit, COMMIT, 'the verified commit');
+  const step = answer.body.done.find((item) => item.step === 'state');
+  assert.equal(step.rechecked, true);
+  assert.equal(answer.body.commitCheck.result, 'ok');
+  assert.match(answer.body.commitCheck.text, /^Ok: /);
+  const after = w.stored();
+  assert.equal(after.commit_check, 'ok');
+  assert.equal(after.version, before.version + 1);
+  assert.equal(JSON.parse(after.verified_json).check.relayId, IDS.oak);
+  const rows = w.oak.jobs();
+  assert.equal(rows.find((row) => row.seq === job.seq).state, 'refused');
+  assert.equal(rows.find((row) => row.seq === job.seq).outcome.replaced, true);
+  assert.equal(watches(w.oak).length, 1, 'a drift watch of the ok');
+  assert.equal(watches(w.oak)[0].body.conversationId, 'c-c');
+  await w.oak.outbox.pass();
+  assert.deepEqual(w.sent(RECHECK_PATHS.commit_check_result), [], 'the ended job sends nothing');
+});
+
+test('verified again that is not stored leaves no job and no watch: pending, missing, another commit; the answer shows the check, not stored', async () => {
+  const w = world();
+  await verifiedPending(w);
+  const again = againFrom(w);
+  for (const result of ['pending', 'missing']) {
+    w.results = [result];
+    const answer = await again();
+    assert.equal(answer.status, 200, JSON.stringify(answer.body));
+    const step = answer.body.done.find((item) => item.step === 'state');
+    assert.equal(step.unchanged, true);
+    assert.match(step.note, /still pending/);
+    assert.equal(answer.body.commitCheck.result, result);
+    assert.match(answer.body.commitCheck.text, /Not stored\.$/);
+  }
+  const checks = w.oak.checks;
+  const other = await againFrom(w, 'oak', 'c-d', { commit: COMMIT_TWO })();
+  assert.equal(other.status, 200, JSON.stringify(other.body));
+  assert.equal(w.oak.checks, checks, 'another commit runs no check');
+  assert.match(other.body.done[0].note, /is not the verified commit/);
+  assert.equal(other.body.commitCheck, undefined);
+  assert.deepEqual(w.oak.jobs().map((row) => row.state), ['queued'], 'only the first job, still live');
+  assert.equal(w.stored().commit_check, 'pending');
+});
+
+test('an old job whose check ran while a re-check stored ok sends nothing and makes no drift', async () => {
+  const w = world();
+  await verifiedPending(w);
+  const again = againFrom(w);
+  let inner = false;
+  // The job's git runs; meanwhile c-c's re-check answers ok and is stored.
+  w.during = async (name) => {
+    if (name !== 'oak' || inner) return;
+    inner = true;
+    const answer = await again();
+    assert.equal(answer.body.done[0].rechecked, true);
+  };
+  w.results = ['ok', 'missing'];
+  await w.oak.outbox.pass();
+  w.during = null;
+  const stored = w.stored();
+  assert.equal(stored.commit_check, 'ok');
+  assert.equal(JSON.parse(stored.verified_json).drift, undefined);
+  assert.deepEqual(w.sent(RECHECK_PATHS.commit_check_result), []);
+  // A late missing sent anyway (a delivery already on its way) is no drift either.
+  const [old] = w.oak.jobs();
+  w.clock.now += 60 * 1000;
+  const late = await w.tin.peerFrom('oak', RECHECK_ACTION, {
+    args: { project: w.quince.id, slice: w.s1.id }, commit: COMMIT, writeId: old.write_id, origin: { conversationId: 'c-b' },
+    check: { result: 'missing', checkedAt: new Date(w.clock.now).toISOString(), remote: 'origin', ref: 'refs/remotes/origin/main' },
+  });
+  assert.equal(late.status, 200, JSON.stringify(late.body));
+  assert.equal(late.body.superseded, true);
+  assert.equal(JSON.parse(w.stored().verified_json).drift, undefined);
+});
+
+test('verified again from another relay: its ok is stored as that relay\'s check; the first relay\'s job is superseded at its next result', async () => {
+  const w = world();
+  await verifiedPending(w);
+  w.results = ['ok'];
+  const answer = await againFrom(w, 'elm', 'c-e')();
+  assert.equal(answer.status, 200, JSON.stringify(answer.body));
+  assert.match(answer.body.done[0].note, /The re-checks of the relay that made the pending check are superseded\./);
+  assert.equal(JSON.parse(w.stored().verified_json).check.relayId, IDS.elm);
+  w.results = ['missing'];
+  await w.oak.outbox.pass();
+  const [job] = w.oak.jobs();
+  assert.equal(job.outcome.superseded, true);
+  assert.equal(JSON.parse(w.stored().verified_json).drift, undefined);
+  assert.equal(w.stored().commit_check, 'ok');
+});
+
+test('verified again on this relay\'s own project: the same, its job ends here', async () => {
+  const w = world();
+  medlar(w);
+  addConversation(w.oak.db, 'c-c');
+  const book = (conversationId) => w.oak.run('update_slice', { relay: 'this', project: 'medlar', slice: 'x1', state: 'verified', check_note: 'ran it', commit: COMMIT }, { conversationId });
+  assert.equal((await book('c-b')).status, 200);
+  const [job] = w.oak.jobs();
+  w.results = ['ok'];
+  const answer = await w.oak.run('update_slice', { relay: 'this', project: 'medlar', slice: 'x1', state: 'verified' }, { conversationId: 'c-c' });
+  assert.equal(answer.status, 200, JSON.stringify(answer.body));
+  assert.equal(answer.body.commitCheck.result, 'ok');
+  assert.equal(w.oak.jobs().find((row) => row.seq === job.seq).outcome.replaced, true);
+  assert.equal(w.oak.slice(job.project_id, 'x1').commit_check, 'ok');
+  assert.deepEqual(w.log, []);
+});
+
 // ─── The sweep ───────────────────────────────────────────────────────────────
 
 test('a pass runs at most a few jobs, one at a time, and a slow check never overlaps the next sweep', async () => {

@@ -2,11 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
 import Database from 'better-sqlite3';
 
+import { listenOnFetchablePort } from '../../tests/helpers/fetchable-port.mjs';
 import { AUTH_FAILURE_LIMIT, UPGRADE_PENDING_MS, createAuthFailureLockout, createRelayAuth } from './relay-auth.mjs';
 import { createOwnerSecretStore } from './owner-secret-store.mjs';
 import { BROWSER_SESSION_IDLE_MS, BROWSER_SESSION_TOUCH_INTERVAL_MS, createBrowserSessionService, createSignInCodes } from './browser-session-service.mjs';
@@ -117,10 +119,9 @@ async function startRelay({ trustProxy = 'loopback' } = {}) {
   // A file-by-path route: counts the requests it is reached by.
   const reached = { files: 0 };
   app.get('/api/drives/file', relayAuth.auth, (req, res) => { reached.files += 1; whoami(req, res); });
-  const server = await new Promise((resolve) => {
-    const listening = app.listen(0, '127.0.0.1', () => resolve(listening));
-  });
-  const base = `http://127.0.0.1:${server.address().port}`;
+  const server = http.createServer(app);
+  const port = await listenOnFetchablePort(server, '127.0.0.1');
+  const base = `http://127.0.0.1:${port}`;
   const call = (route, { method = 'GET', headers = {}, body } = {}) => fetch(`${base}${route}`, {
     method,
     headers: { 'User-Agent': UA, ...(body ? { 'Content-Type': 'application/json' } : {}), ...headers },

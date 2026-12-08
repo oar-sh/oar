@@ -30,7 +30,6 @@ import { pickLiveTurnRowId } from './services/live-turn-picker.mjs';
 import { buildSteerSettleFailure, steerAgentLabelForProvider } from '../shared/steer-settle-failure.mjs';
 import { createConversationCompactionService } from './services/conversation-compaction-service.mjs';
 import { sanitizeRelayQuestionContext as sanitizeRelayQuestionContextWith } from './services/relay-question-context.mjs';
-import { isRealPathWithinRoot } from './services/workspace-symlink-guard.mjs';
 import { applySchema } from './db-schema.mjs';
 import { createSessionRepository } from './repositories/session-repository.mjs';
 import { createMessageRepository, settleFailedRowControlsAndCards } from './repositories/message-repository.mjs';
@@ -71,10 +70,6 @@ import { createProjectParts } from './services/project-tool.mjs';
 import { createDeleteArchiveService } from './services/delete-archive-service.mjs';
 import { createStatusEventService } from './services/status-event-service.mjs';
 import { createClaudeAuthService } from './services/claude-auth-service.mjs';
-import { createClaudeCloudCredentials } from '../shared/claude-cloud/credentials.mjs';
-import { createClaudeCloudClient } from '../shared/claude-cloud/api-client.mjs';
-import { resolveClaudeCloudBaseUrl } from '../shared/claude-cloud/base-url.mjs';
-import { createClaudeCloudSettingsService } from './services/claude-cloud-settings-service.mjs';
 import { DEEPSEEK_API_KEY_SETTING_KEY, createDeepSeekSettingsService } from './services/deepseek-settings-service.mjs';
 import { createWorkerPostRedaction } from './services/worker-secret-redaction.mjs';
 import { createDeepSeekBalanceService } from './services/deepseek-balance-service.mjs';
@@ -82,6 +77,9 @@ import { deepseekCardCurrency } from './services/plan-usage-deepseek.mjs';
 import { createDeepSeekUsageImportService } from './services/deepseek-usage-import.mjs';
 import { CLAUDE_API_KEY_SETTING_KEY, createClaudeApiSettingsService } from './services/claude-api-settings-service.mjs';
 import { createProviderModelStateStore } from './services/provider-model-state.mjs';
+import { OPENAI_API_KEY_SETTING_KEY, createOpenAIProviderSettings } from './services/openai-provider-settings.mjs';
+import { createClaudeProviderSettings } from './services/claude-provider-settings.mjs';
+import { createClaudeCloudProvider } from './services/claude-cloud-provider.mjs';
 import { buildProviderRefreshTable, createModelRefreshLedger, createModelRefreshSettings, refreshProviderModels } from './services/provider-model-refresh.mjs';
 import { createModelRefreshScheduler } from './services/model-refresh-scheduler.mjs';
 import { createClaudeBillingSwitchService, normalizeClaudeBilling } from './services/claude-billing-switch-service.mjs';
@@ -94,8 +92,6 @@ import { createTokenUsageService } from './services/token-usage-service.mjs';
 import { createOpenAIImageSpendService } from './services/openai-image-spend-service.mjs';
 import { createClaudeApiCapWatch, createClaudeApiPlanUsage, createClaudeApiStopNoteLedger } from './services/plan-usage-claude-api.mjs';
 import { DEEPSEEK_DEFAULT_AUTO_COMPACT_WINDOW, deepseekModelLabel } from '../shared/deepseek-models.mjs';
-import { createClaudeCloudSessionService } from './services/claude-cloud-session-service.mjs';
-import { createClaudeCloudRepoService, listRecentCloudSourcesFromStatements } from './services/claude-cloud-repo-service.mjs';
 import { createClaudeAccountUsageService } from './services/claude-account-usage-service.mjs';
 import { createGitRemoteService } from './services/git-remote-service.mjs';
 import { createCliInstallService, writeCliBinariesToConfigFile } from './services/cli-install-service.mjs';
@@ -134,11 +130,9 @@ import { createRelayAskService } from './services/relay-ask-service.mjs';
 import { createRelayAskLinkService } from './services/relay-ask-link-service.mjs';
 import { createRemoteInboxWatchService } from './services/remote-inbox-watch-service.mjs';
 import { createRelayEventLinkService } from './services/relay-event-link-service.mjs';
-import { buildClaudeAttributionSettings, normalizeClaudeAttributionMode, resolveClaudeAttributionMode, DEFAULT_CLAUDE_ATTRIBUTION_MODE } from '../shared/claude-attribution.mjs';
+import { buildClaudeAttributionSettings, normalizeClaudeAttributionMode, resolveClaudeAttributionMode } from '../shared/claude-attribution.mjs';
 import {
   claudeBackgroundCommandLimitMinutesToMs,
-  parseClaudeBackgroundCommandLimitUpdate,
-  readClaudeBackgroundCommandLimitSetting,
 } from '../shared/claude-background-command-limit.mjs';
 import { createWorkerLaunchNoteService } from './services/worker-launch-note-service.mjs';
 import { createGitHubCiActivityService } from './services/github-ci-activity-service.mjs';
@@ -152,12 +146,38 @@ import { createAboutService } from './services/about-service.mjs';
 import { resolveBuildId } from '../shared/build-id.mjs';
 import { createImageOperationService } from './services/image-operation-service.mjs';
 import {
-  normalizeDriveAbsolutePath as _normalizeDriveAbsolutePath,
-  driveRootFromAbsolutePath as _driveRootFromAbsolutePath,
-  toDriveWebPath as _toDriveWebPath,
-  normalizeLinuxAbsolutePath as _normalizeLinuxAbsolutePath,
+  normalizeDriveAbsolutePath,
+  driveRootFromAbsolutePath,
+  toDriveWebPath,
+  normalizeLinuxAbsolutePath,
 } from './services/drives-path-helpers.mjs';
-import { DEFAULT_CLAUDE_REASONING_EFFORTS, withClaudeUltracodeTier } from './services/provider-reasoning-effort.mjs';
+import {
+  driveDisplayName,
+  fetchBrowsableDrives,
+  fetchDriveDirectoryEntries,
+  fetchLinuxDirectoryEntries,
+  mapDriveDirectoryEntry,
+  mapLinuxDirectoryEntry,
+} from './services/drive-browsing.mjs';
+import { createWorkspaceFiles, normalizeWorkspaceRelativePath } from './services/workspace-files.mjs';
+import {
+  MAX_REPO_TREE_NODES,
+  compareRepoDirEntries,
+  createWorkspaceTree,
+  parseBooleanQueryFlag,
+  shouldSkipRepoEntryName,
+  toRepoWebPath,
+} from './services/workspace-tree.mjs';
+import { createWorkspaceFileWatcher } from './services/workspace-file-watcher.mjs';
+import {
+  MAX_WORKSPACE_PREVIEW_BYTES,
+  isLikelyBinaryPreviewBuffer,
+  isLikelyTextContentType,
+  previewLanguageForWorkspaceFile,
+  readWorkspaceFilePreviewBuffer,
+  workspaceContentType,
+  workspacePreviewKindForMeta,
+} from './services/workspace-file-types.mjs';
 import { createPlanUsageService } from './services/plan-usage-service.mjs';
 import { buildContextResponseText } from './services/context-usage-text.mjs';
 import {
@@ -298,10 +318,6 @@ import {
   createUpdateInstallService,
   reconcileUpdateAttempt,
 } from './services/update-install-service.mjs';
-import {
-  mergeClaudeModelEfforts,
-  mergeDiscoveredClaudeModels,
-} from '../shared/claude-model-catalog.mjs';
 import { parseAutoCompactWindow } from '../shared/auto-compact-window.mjs';
 import { parseThinkingDisplay, parseThinkingEnabled } from '../shared/claude-thinking.mjs';
 import {
@@ -321,11 +337,8 @@ import {
   inFlightActivityCap,
 } from './public/app/activity-replay-state.mjs';
 import {
-  isOpenAIModelId,
-  isSafeClaudeModelId,
   isSafeCursorModelId,
   isSafeGrokModelId,
-  isSafeProviderModelId,
 } from '../shared/model-id.mjs';
 import { createModelVariantCatalogService } from './services/model-variant-catalog-service.mjs';
 import { normalizePwaTheme } from './services/pwa-manifest-theme.mjs';
@@ -439,335 +452,6 @@ const modelRefreshLedger = createModelRefreshLedger({
   }[provider]?.() || []),
 });
 
-async function refreshOpenAIProviderModels() {
-  const settings = getOpenAIProviderSettings();
-  if (!settings.enabled) return { ok: false, models: [], error: 'OpenAI API key is not configured' };
-  let response;
-  try {
-    response = await fetch(`${settings.baseUrl}/models`, {
-      headers: {
-        Authorization: `Bearer ${settings.apiKey}`,
-      },
-      signal: AbortSignal.timeout(10_000),
-    });
-  } catch (error) {
-    return { ok: false, models: settings.models, error: error?.message || 'OpenAI model discovery failed' };
-  }
-  if (!response.ok) {
-    const detail = String(await response.text().catch(() => '')).trim().slice(0, 240);
-    return {
-      ok: false,
-      models: settings.models,
-      error: `OpenAI model discovery failed (${response.status})${detail ? `: ${detail}` : ''}`,
-    };
-  }
-  let payload;
-  try {
-    payload = await response.json();
-  } catch {
-    return { ok: false, models: settings.models, error: 'OpenAI model discovery returned invalid JSON' };
-  }
-  const models = Array.from(new Set([
-    settings.model,
-    ...(Array.isArray(payload?.data) ? payload.data : [])
-      .map((entry) => String(entry?.id || '').trim())
-      .filter((modelId) => isOpenAIModelId(modelId)),
-  ])).filter(Boolean);
-  stmts.upsertAppSetting.run(OPENAI_MODELS_SETTING_KEY, JSON.stringify(models), new Date().toISOString());
-  const { added } = providerModelState.reconcile('openai', { availableModels: getOpenAIProviderSettings().availableModels });
-  return { ok: true, models, newModels: added, error: null };
-}
-
-function getOpenAIProviderSettings() {
-  const apiKey = readAppSettingValue(OPENAI_API_KEY_SETTING_KEY);
-  const enabledSetting = readAppSettingValue(OPENAI_ENABLED_SETTING_KEY);
-  const enabled = !!apiKey && (enabledSetting === '' || enabledSetting === 'true');
-  const model = readAppSettingValue(OPENAI_MODEL_SETTING_KEY) || DEFAULT_OPENAI_MODEL;
-  let models = [];
-  try {
-    const parsed = JSON.parse(readAppSettingValue(OPENAI_MODELS_SETTING_KEY) || '[]');
-    if (Array.isArray(parsed)) {
-      models = parsed.map((value) => String(value || '').trim()).filter(Boolean);
-    }
-  } catch {
-    models = [];
-  }
-  const availableModels = Array.from(new Set([model, ...models]));
-  // Every discovered model was offered before the model map: an upgrade
-  // keeps them all on.
-  const enabledModels = providerModelState.resolve('openai', { availableModels, defaultModel: model });
-  return {
-    configured: !!apiKey,
-    enabled,
-    apiKey,
-    model,
-    models: enabledModels.models,
-    availableModels,
-    enabledModels: enabledModels.models,
-    autoEnableNew: enabledModels.autoEnableNew,
-    fallback: enabledModels.fallback,
-    unseenModels: enabledModels.unseen,
-    baseUrl: readAppSettingValue(OPENAI_BASE_URL_SETTING_KEY) || DEFAULT_OPENAI_BASE_URL,
-    providerType: 'openai',
-  };
-}
-
-function setOpenAIProviderSettings(update = {}) {
-  const payload = update && typeof update === 'object' ? update : {};
-  const apiKey = payload.apiKey;
-  const model = payload.model;
-  const enabled = payload.enabled;
-  const enabledModels = payload.enabledModels;
-  const remove = payload.remove === true;
-  const hasBaseUrl = Object.prototype.hasOwnProperty.call(payload, 'baseUrl');
-  const baseUrl = hasBaseUrl ? payload.baseUrl : '';
-  if (typeof stmts?.upsertAppSetting?.run !== 'function' || typeof stmts?.deleteAppSetting?.run !== 'function') {
-    return { ok: false, error: 'OpenAI settings are unavailable' };
-  }
-  const existing = getOpenAIProviderSettings();
-  const normalizedModel = String(model || existing.model || '').trim() || DEFAULT_OPENAI_MODEL;
-  if (!isSafeProviderModelId(normalizedModel)) {
-    return { ok: false, error: 'Invalid OpenAI model ID' };
-  }
-  const nowIso = new Date().toISOString();
-  if (remove) {
-    const providerCandidates = Array.isArray(stmts?.listRuntimeSessionProviderCandidates?.all?.())
-      ? stmts.listRuntimeSessionProviderCandidates.all()
-      : [];
-    const startedConversationCount = providerCandidates.filter((row) => (
-      String(row?.provider_type || 'github').trim().toLowerCase() === 'openai'
-      && Number(row?.message_count || 0) > 0
-    )).length;
-    const activeQueueConversationCount = providerCandidates.filter((row) => (
-      String(row?.provider_type || 'github').trim().toLowerCase() === 'openai'
-      && Number(row?.active_queue_count || 0) > 0
-    )).length;
-    const activeConversationCount = providerCandidates.filter((row) => (
-      String(row?.provider_type || 'github').trim().toLowerCase() === 'openai'
-      && (Number(row?.message_count || 0) > 0 || Number(row?.active_queue_count || 0) > 0)
-    )).length;
-    if (activeConversationCount > 0) {
-      return {
-        ok: false,
-        code: 'openai-key-removal-blocked',
-        error: `Cannot remove OpenAI API key while ${activeConversationCount} active OpenAI conversation(s) still exist. Disable OpenAI for new conversations instead.`,
-        activeConversationCount,
-        startedConversationCount,
-        activeQueueConversationCount,
-      };
-    }
-    // The model map stays: a key added again finds its models as they were.
-    stmts.deleteAppSetting.run(OPENAI_API_KEY_SETTING_KEY);
-    stmts.deleteAppSetting.run(OPENAI_MODELS_SETTING_KEY);
-    stmts.upsertAppSetting.run(OPENAI_ENABLED_SETTING_KEY, 'false', nowIso);
-    stmts.upsertAppSetting.run(OPENAI_MODEL_SETTING_KEY, normalizedModel, nowIso);
-  } else {
-    const normalizedApiKey = String(apiKey || '').trim();
-    if (normalizedApiKey) {
-      stmts.deleteAppSetting.run(OPENAI_MODELS_SETTING_KEY);
-      stmts.upsertAppSetting.run(OPENAI_API_KEY_SETTING_KEY, normalizedApiKey, nowIso);
-    }
-    const hasApiKey = !!(normalizedApiKey || existing.apiKey);
-    const nextEnabled = typeof enabled === 'boolean' ? enabled : (normalizedApiKey ? true : existing.enabled);
-    if (nextEnabled && !hasApiKey) return { ok: false, error: 'OpenAI API key is not configured' };
-    stmts.upsertAppSetting.run(OPENAI_ENABLED_SETTING_KEY, nextEnabled ? 'true' : 'false', nowIso);
-    stmts.upsertAppSetting.run(OPENAI_MODEL_SETTING_KEY, normalizedModel, nowIso);
-    if (hasBaseUrl) {
-      const normalizedBaseUrl = String(baseUrl || '').trim();
-      if (normalizedBaseUrl && normalizedBaseUrl !== DEFAULT_OPENAI_BASE_URL) {
-        stmts.upsertAppSetting.run(OPENAI_BASE_URL_SETTING_KEY, normalizedBaseUrl, nowIso);
-      } else {
-        stmts.deleteAppSetting.run(OPENAI_BASE_URL_SETTING_KEY);
-      }
-    }
-    if (Array.isArray(enabledModels) || typeof payload.autoEnableNew === 'boolean') {
-      // The models Select Models showed are set as ticked; an empty list
-      // leaves the default model alone, never all.
-      providerModelState.select('openai', {
-        enabledModels: Array.isArray(enabledModels)
-          ? enabledModels.map((value) => String(value || '').trim()).filter((value) => value && isSafeProviderModelId(value))
-          : undefined,
-        // The rows the browser drew; an older page sends none.
-        shownModels: Array.isArray(payload.shownModels)
-          ? payload.shownModels.map((value) => String(value || '').trim()).filter((value) => value && isSafeProviderModelId(value))
-          : getOpenAIProviderSettings().availableModels,
-        defaultModel: normalizedModel,
-        autoEnableNew: payload.autoEnableNew,
-      });
-    }
-  }
-  const current = getOpenAIProviderSettings();
-  return {
-    ok: true,
-    configured: current.configured,
-    enabled: current.enabled,
-    model: current.model,
-    models: current.models,
-    availableModels: current.availableModels,
-    autoEnableNew: current.autoEnableNew,
-    baseUrl: current.baseUrl,
-  };
-}
-
-function readClaudeModelListSetting(settingKey) {
-  try {
-    const parsed = JSON.parse(readAppSettingValue(settingKey) || '[]');
-    if (!Array.isArray(parsed)) return [];
-    return parsed.map((value) => String(value || '').trim()).filter(Boolean);
-  } catch {
-    return [];
-  }
-}
-
-function readClaudeModelEffortsSetting() {
-  try {
-    const parsed = JSON.parse(readAppSettingValue(CLAUDE_MODEL_EFFORTS_SETTING_KEY) || '{}');
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
-    const out = {};
-    for (const [modelId, efforts] of Object.entries(parsed)) {
-      const key = String(modelId || '').trim().toLowerCase();
-      if (!key) continue;
-      const levels = (Array.isArray(efforts) ? efforts : [])
-        .map((value) => String(value || '').trim().toLowerCase())
-        .filter((value) => CLAUDE_EFFORT_LEVELS.has(value));
-      out[key] = levels;
-    }
-    return out;
-  } catch {
-    return {};
-  }
-}
-
-function getClaudeProviderSettings() {
-  const enabledSetting = readAppSettingValue(CLAUDE_ENABLED_SETTING_KEY);
-  const enabled = enabledSetting === 'true';
-  const model = readAppSettingValue(CLAUDE_MODEL_SETTING_KEY) || DEFAULT_CLAUDE_MODEL;
-  const discovered = readClaudeModelListSetting(CLAUDE_MODELS_SETTING_KEY);
-  const modelsDiscovered = discovered.length > 0;
-  const availableModels = Array.from(new Set([
-    model,
-    ...(discovered.length ? discovered : DEFAULT_CLAUDE_MODELS),
-  ])).filter(Boolean);
-  // The models that are on (Select Models and the model map) drive the
-  // catalog and composers; the default model always is.
-  const enabledModels = providerModelState.resolve('claude', {
-    availableModels,
-    defaultModel: model,
-    legacyAllowlist: () => readClaudeModelListSetting(CLAUDE_ENABLED_MODELS_SETTING_KEY),
-  });
-  const models = enabledModels.models;
-  const storedEfforts = readClaudeModelEffortsSetting();
-  const effortsByModel = {};
-  for (const availableModel of availableModels) {
-    const key = String(availableModel || '').trim().toLowerCase();
-    if (!key) continue;
-    const discoveredEfforts = storedEfforts[key];
-    // 'none' (SDK default) is always offered; discovered levels follow, with
-    // the derived 'ultracode' tier on xhigh-capable models. When a model was
-    // never discovered, offer the full ladder — the SDK silently downgrades
-    // unsupported levels.
-    effortsByModel[key] = Array.isArray(discoveredEfforts) && discoveredEfforts.length
-      ? withClaudeUltracodeTier(['none', ...discoveredEfforts])
-      : [...DEFAULT_CLAUDE_REASONING_EFFORTS];
-  }
-  return {
-    // The Claude runtime authenticates through the host's logged-in Claude
-    // credentials (~/.claude); enablement is the only configuration step.
-    configured: enabled,
-    enabled,
-    model,
-    models,
-    availableModels,
-    enabledModels: models,
-    autoEnableNew: enabledModels.autoEnableNew,
-    fallback: enabledModels.fallback,
-    unseenModels: enabledModels.unseen,
-    effortsByModel,
-    modelsDiscovered,
-    attributionMode: normalizeClaudeAttributionMode(readAppSettingValue(CLAUDE_ATTRIBUTION_SETTING_KEY)) || DEFAULT_CLAUDE_ATTRIBUTION_MODE,
-    backgroundCommandLimitMinutes: getClaudeBackgroundCommandLimitMinutes(),
-    providerType: 'claude',
-  };
-}
-
-function getClaudeBackgroundCommandLimitMinutes() {
-  return readClaudeBackgroundCommandLimitSetting(readAppSettingValue(CLAUDE_BACKGROUND_COMMAND_LIMIT_SETTING_KEY));
-}
-
-function setClaudeProviderSettings(update = {}) {
-  const payload = update && typeof update === 'object' ? update : {};
-  const enabled = payload.enabled;
-  const model = payload.model;
-  const models = payload.models;
-  const enabledModels = payload.enabledModels;
-  if (typeof stmts?.upsertAppSetting?.run !== 'function') {
-    return { ok: false, error: 'Claude settings are unavailable' };
-  }
-  const existing = getClaudeProviderSettings();
-  const normalizedModel = String(model || existing.model || '').trim() || DEFAULT_CLAUDE_MODEL;
-  if (!isSafeClaudeModelId(normalizedModel)) {
-    return { ok: false, error: 'Invalid Claude model ID' };
-  }
-  const attributionMode = payload.attributionMode === undefined
-    ? undefined
-    : normalizeClaudeAttributionMode(payload.attributionMode);
-  if (attributionMode === null) {
-    return { ok: false, error: 'Invalid Claude attribution mode' };
-  }
-  const backgroundCommandLimit = payload.backgroundCommandLimitMinutes === undefined
-    ? null
-    : parseClaudeBackgroundCommandLimitUpdate(payload.backgroundCommandLimitMinutes);
-  if (backgroundCommandLimit && !backgroundCommandLimit.ok) {
-    return { ok: false, error: backgroundCommandLimit.error };
-  }
-  const nowIso = new Date().toISOString();
-  const nextEnabled = typeof enabled === 'boolean' ? enabled : existing.enabled;
-  stmts.upsertAppSetting.run(CLAUDE_ENABLED_SETTING_KEY, nextEnabled ? 'true' : 'false', nowIso);
-  stmts.upsertAppSetting.run(CLAUDE_MODEL_SETTING_KEY, normalizedModel, nowIso);
-  if (attributionMode) {
-    stmts.upsertAppSetting.run(CLAUDE_ATTRIBUTION_SETTING_KEY, attributionMode, nowIso);
-  }
-  if (backgroundCommandLimit) {
-    stmts.upsertAppSetting.run(CLAUDE_BACKGROUND_COMMAND_LIMIT_SETTING_KEY, String(backgroundCommandLimit.minutes), nowIso);
-  }
-  if (Array.isArray(models)) {
-    const normalizedModels = models
-      .map((value) => String(value || '').trim())
-      .filter((value) => value && isSafeClaudeModelId(value));
-    if (normalizedModels.length) {
-      stmts.upsertAppSetting.run(CLAUDE_MODELS_SETTING_KEY, JSON.stringify(normalizedModels), nowIso);
-    } else {
-      stmts.deleteAppSetting.run(CLAUDE_MODELS_SETTING_KEY);
-    }
-  }
-  if (Array.isArray(enabledModels) || typeof payload.autoEnableNew === 'boolean') {
-    // The models Select Models showed are set as ticked; an empty list
-    // leaves the default model alone, never all.
-    providerModelState.select('claude', {
-      enabledModels: Array.isArray(enabledModels)
-        ? enabledModels.map((value) => String(value || '').trim()).filter((value) => value && isSafeClaudeModelId(value))
-        : undefined,
-      // The rows the browser drew; an older page sends none.
-      shownModels: Array.isArray(payload.shownModels)
-        ? payload.shownModels.map((value) => String(value || '').trim()).filter((value) => value && isSafeClaudeModelId(value))
-        : getClaudeProviderSettings().availableModels,
-      defaultModel: normalizedModel,
-      autoEnableNew: payload.autoEnableNew,
-    });
-  }
-  const current = getClaudeProviderSettings();
-  return {
-    ok: true,
-    configured: current.configured,
-    enabled: current.enabled,
-    model: current.model,
-    models: current.models,
-    availableModels: current.availableModels,
-    autoEnableNew: current.autoEnableNew,
-    attributionMode: current.attributionMode,
-  };
-}
-
 /** The folder override of a workspace root, or null (inherit); tolerant of a missing table. */
 function workspaceRootAttributionMode(rootPath) {
   const root = String(rootPath || '').trim();
@@ -776,109 +460,6 @@ function workspaceRootAttributionMode(rootPath) {
     return normalizeClaudeAttributionMode(stmts.getWorkspaceRootSettings.get(normalizeWorkspaceRootKey(root))?.attribution_mode);
   } catch {
     return null;
-  }
-}
-
-/**
- * What a Claude session's commits and PRs say: the provider setting, the
- * folder override of the conversation's workspace root on top, and the
- * model's name in the trailer. null = the CLI's own attribution.
- */
-function claudeAttributionForConversation(conv, modelId, { relayFolderFallback = true } = {}) {
-  // A Claude Cloud chat works in a sandbox, not in the relay's folder: only
-  // the folder it was started from (if any) can speak for it.
-  const root = String(conv?.runtime_workspace_root_path || conv?.configured_workspace_root_path || '').trim()
-    || (relayFolderFallback ? currentWorkspaceRootPath() : '');
-  const mode = resolveClaudeAttributionMode({
-    providerMode: getClaudeProviderSettings().attributionMode,
-    folderMode: workspaceRootAttributionMode(root),
-  });
-  return buildClaudeAttributionSettings({ mode, modelId });
-}
-
-const CLAUDE_MODEL_DISCOVERY_TIMEOUT_MS = 20_000;
-
-// Discover the models the Claude Agent SDK can serve by asking a short-lived
-// idle query for `supportedModels()` (mirrors refreshOpenAIProviderModels).
-async function refreshClaudeProviderModels() {
-  const settings = getClaudeProviderSettings();
-  if (typeof stmts?.upsertAppSetting?.run !== 'function') {
-    return { ok: false, models: settings.models, error: 'Claude settings are unavailable' };
-  }
-  if (settings.enabled !== true) {
-    return { ok: false, models: settings.models, error: 'Claude provider is disabled' };
-  }
-  let claudeQuery = null;
-  let releaseInputGate = () => {};
-  try {
-    const { query } = await loadAgentSdk('claude');
-    const inputGate = new Promise((resolve) => { releaseInputGate = resolve; });
-    claudeQuery = query({
-      // Streaming-input mode with a gated (never-yielding) prompt keeps the
-      // CLI idle so the supportedModels control request can be served.
-      prompt: (async function* neverPrompt() { await inputGate; })(),
-      options: { cwd: os.tmpdir() },
-    });
-    const modelInfos = await Promise.race([
-      claudeQuery.supportedModels(),
-      new Promise((_resolve, reject) => {
-        const timer = setTimeout(
-          () => reject(new Error(`timed out after ${CLAUDE_MODEL_DISCOVERY_TIMEOUT_MS}ms`)),
-          CLAUDE_MODEL_DISCOVERY_TIMEOUT_MS,
-        );
-        timer.unref?.();
-      }),
-    ]);
-    const discovered = [];
-    const effortsByModel = {};
-    for (const entry of (Array.isArray(modelInfos) ? modelInfos : [])) {
-      const effortLevels = entry?.supportsEffort !== false && Array.isArray(entry?.supportedEffortLevels)
-        ? entry.supportedEffortLevels
-            .map((value) => String(value || '').trim().toLowerCase())
-            .filter((value) => CLAUDE_EFFORT_LEVELS.has(value))
-        : [];
-      for (const candidate of [entry?.value, entry?.resolvedModel]) {
-        const modelId = String(candidate || '').trim();
-        // Keep explicit claude-* ids (including "[1m]" capability variants) and
-        // drop bare aliases like "default"/"sonnet" that duplicate them.
-        if (!modelId.toLowerCase().startsWith('claude-') || !isSafeClaudeModelId(modelId)) continue;
-        discovered.push(modelId);
-        const key = modelId.toLowerCase();
-        if (effortLevels.length && !(effortsByModel[key]?.length)) {
-          effortsByModel[key] = effortLevels;
-        }
-      }
-    }
-    if (!discovered.length) {
-      return { ok: false, models: settings.models, error: 'Claude model discovery returned no models' };
-    }
-    const nowIso = new Date().toISOString();
-    // Merge rather than replace: supportedModels() reports only the current
-    // lineup, so replacing would drop a model mid-use the moment a successor
-    // ships (Fable 5 -> Fable 5.1). Retained ids still run via `--model`.
-    const models = mergeDiscoveredClaudeModels({
-      defaultModel: settings.model,
-      discovered,
-      previouslyKnown: readClaudeModelListSetting(CLAUDE_MODELS_SETTING_KEY),
-    });
-    const mergedEfforts = mergeClaudeModelEfforts(readClaudeModelEffortsSetting(), effortsByModel);
-    stmts.upsertAppSetting.run(CLAUDE_MODELS_SETTING_KEY, JSON.stringify(models), nowIso);
-    stmts.upsertAppSetting.run(CLAUDE_MODEL_EFFORTS_SETTING_KEY, JSON.stringify(mergedEfforts), nowIso);
-    const { added } = providerModelState.reconcile('claude', { availableModels: getClaudeProviderSettings().availableModels });
-    return { ok: true, models, newModels: added, error: null };
-  } catch (error) {
-    // No SDK installed yet: nothing is asked, the stored catalogue stays.
-    if (error instanceof AgentSdkMissingError) {
-      return { ok: false, models: settings.models, sdkMissing: true, error: `Claude model discovery waits for the SDK: ${error.message}` };
-    }
-    return {
-      ok: false,
-      models: settings.models,
-      error: `Claude model discovery failed: ${String(error?.message || error || 'unknown error')}`,
-    };
-  } finally {
-    releaseInputGate();
-    try { claudeQuery?.close?.(); } catch { /* subprocess cleanup is best-effort */ }
   }
 }
 
@@ -1611,33 +1192,6 @@ const DEFAULT_CONFIG = {
 const DEFAULT_PROCESSING_TIMEOUT_MS = 10 * 60 * 1000;
 const TURN_CEILING_SETTING_KEY = 'turn_ceiling_minutes';
 const DEFAULT_MODEL = 'gpt-5.4-mini';
-const DEFAULT_OPENAI_MODEL = 'gpt-4o';
-const OPENAI_API_KEY_SETTING_KEY = 'openai_api_key';
-const OPENAI_ENABLED_SETTING_KEY = 'openai_enabled';
-const OPENAI_MODEL_SETTING_KEY = 'openai_model';
-const OPENAI_MODELS_SETTING_KEY = 'openai_models';
-const OPENAI_BASE_URL_SETTING_KEY = 'openai_base_url';
-const DEFAULT_OPENAI_BASE_URL = 'https://api.openai.com/v1';
-const CLAUDE_ENABLED_SETTING_KEY = 'claude_enabled';
-const CLAUDE_MODEL_SETTING_KEY = 'claude_model';
-const CLAUDE_MODELS_SETTING_KEY = 'claude_models';
-// The allowlists before 0.9.24 (Claude, Cursor, Grok): read once to build
-// the model map, then left as they are so an older version still finds them.
-const CLAUDE_ENABLED_MODELS_SETTING_KEY = 'claude_enabled_models';
-const CLAUDE_MODEL_EFFORTS_SETTING_KEY = 'claude_model_efforts';
-// oar | vanilla | off — what commits and PRs made in Claude sessions say
-// (shared/claude-attribution.mjs); absent means oar.
-const CLAUDE_ATTRIBUTION_SETTING_KEY = 'claude_attribution_mode';
-// Minutes a backgrounded Bash command of a Claude session may run without its
-// own timeout (shared/claude-background-command-limit.mjs); absent means 2 h.
-const CLAUDE_BACKGROUND_COMMAND_LIMIT_SETTING_KEY = 'claude_background_command_limit_minutes';
-// The set of levels the SDK itself can report/accept as EffortLevel values.
-// Discovery results are filtered through this, so it must NOT contain the
-// relay's derived 'ultracode' sentinel — supportedModels() never reports it
-// and getClaudeProviderSettings derives it from 'xhigh' instead.
-const CLAUDE_EFFORT_LEVELS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
-const DEFAULT_CLAUDE_MODEL = 'claude-sonnet-5';
-const DEFAULT_CLAUDE_MODELS = ['claude-opus-5', 'claude-sonnet-5', 'claude-haiku-4-5'];
 const CURSOR_API_KEY_SETTING_KEY = 'cursor_api_key';
 const CURSOR_SESSION_TOKEN_SETTING_KEY = 'cursor_session_token';
 const CURSOR_ENABLED_SETTING_KEY = 'cursor_enabled';
@@ -1676,266 +1230,7 @@ const DEFAULT_CONVERSATION_SESSION_MODE = 'isolated';
 // Cloudflare passes bodies up to 100 MB on Free/Pro; 64 MiB leaves headroom.
 const MAX_UPLOAD_BYTES = 64 * 1024 * 1024;
 const DEFAULT_SESSION_WORKSPACE_ROOT_KEY = 'default_session_workspace_root_path';
-const WORKSPACE_META_CACHE_TTL_MS = 2_000;
-const MAX_WORKSPACE_PREVIEW_BYTES = 512 * 1024;
-const WORKSPACE_PREVIEW_BINARY_SAMPLE_BYTES = 8 * 1024;
 const MAX_RECENT_WORKSPACE_ROOTS = 12;
-const WORKSPACE_RECURSIVE_WATCH_SUPPORTED = process.platform === 'win32' || process.platform === 'darwin';
-const WORKSPACE_CONTENT_TYPES = Object.freeze({
-  '.md': 'text/markdown; charset=utf-8',
-  '.mdx': 'text/markdown; charset=utf-8',
-  '.markdown': 'text/markdown; charset=utf-8',
-  '.txt': 'text/plain; charset=utf-8',
-  '.rst': 'text/plain; charset=utf-8',
-  '.adoc': 'text/plain; charset=utf-8',
-  '.asciidoc': 'text/plain; charset=utf-8',
-  '.tex': 'text/plain; charset=utf-8',
-  '.bib': 'text/plain; charset=utf-8',
-  '.json': 'application/json; charset=utf-8',
-  '.jsonl': 'text/plain; charset=utf-8',
-  '.ndjson': 'text/plain; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8',
-  '.mjs': 'text/javascript; charset=utf-8',
-  '.cjs': 'text/javascript; charset=utf-8',
-  '.ts': 'text/plain; charset=utf-8',
-  '.tsx': 'text/plain; charset=utf-8',
-  '.jsx': 'text/plain; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.scss': 'text/plain; charset=utf-8',
-  '.sass': 'text/plain; charset=utf-8',
-  '.less': 'text/plain; charset=utf-8',
-  '.vue': 'text/plain; charset=utf-8',
-  '.svelte': 'text/plain; charset=utf-8',
-  '.html': 'text/html; charset=utf-8',
-  '.xml': 'application/xml; charset=utf-8',
-  '.yml': 'text/yaml; charset=utf-8',
-  '.yaml': 'text/yaml; charset=utf-8',
-  '.toml': 'text/plain; charset=utf-8',
-  '.ini': 'text/plain; charset=utf-8',
-  '.conf': 'text/plain; charset=utf-8',
-  '.cfg': 'text/plain; charset=utf-8',
-  '.properties': 'text/plain; charset=utf-8',
-  '.csv': 'text/csv; charset=utf-8',
-  '.tsv': 'text/tab-separated-values; charset=utf-8',
-  '.sql': 'text/plain; charset=utf-8',
-  '.graphql': 'text/plain; charset=utf-8',
-  '.gql': 'text/plain; charset=utf-8',
-  '.proto': 'text/plain; charset=utf-8',
-  '.thrift': 'text/plain; charset=utf-8',
-  '.sol': 'text/plain; charset=utf-8',
-  '.ps1': 'text/plain; charset=utf-8',
-  '.psm1': 'text/plain; charset=utf-8',
-  '.sh': 'text/plain; charset=utf-8',
-  '.bash': 'text/plain; charset=utf-8',
-  '.zsh': 'text/plain; charset=utf-8',
-  '.fish': 'text/plain; charset=utf-8',
-  '.bat': 'text/plain; charset=utf-8',
-  '.cmd': 'text/plain; charset=utf-8',
-  '.go': 'text/plain; charset=utf-8',
-  '.py': 'text/plain; charset=utf-8',
-  '.java': 'text/plain; charset=utf-8',
-  '.rb': 'text/plain; charset=utf-8',
-  '.php': 'text/plain; charset=utf-8',
-  '.c': 'text/plain; charset=utf-8',
-  '.h': 'text/plain; charset=utf-8',
-  '.cpp': 'text/plain; charset=utf-8',
-  '.hpp': 'text/plain; charset=utf-8',
-  '.cc': 'text/plain; charset=utf-8',
-  '.cxx': 'text/plain; charset=utf-8',
-  '.hh': 'text/plain; charset=utf-8',
-  '.hxx': 'text/plain; charset=utf-8',
-  '.cs': 'text/plain; charset=utf-8',
-  '.kt': 'text/plain; charset=utf-8',
-  '.kts': 'text/plain; charset=utf-8',
-  '.swift': 'text/plain; charset=utf-8',
-  '.m': 'text/plain; charset=utf-8',
-  '.mm': 'text/plain; charset=utf-8',
-  '.scala': 'text/plain; charset=utf-8',
-  '.groovy': 'text/plain; charset=utf-8',
-  '.dart': 'text/plain; charset=utf-8',
-  '.zig': 'text/plain; charset=utf-8',
-  '.ex': 'text/plain; charset=utf-8',
-  '.exs': 'text/plain; charset=utf-8',
-  '.erl': 'text/plain; charset=utf-8',
-  '.hrl': 'text/plain; charset=utf-8',
-  '.fs': 'text/plain; charset=utf-8',
-  '.fsx': 'text/plain; charset=utf-8',
-  '.vb': 'text/plain; charset=utf-8',
-  '.pl': 'text/plain; charset=utf-8',
-  '.pm': 'text/plain; charset=utf-8',
-  '.lua': 'text/plain; charset=utf-8',
-  '.r': 'text/plain; charset=utf-8',
-  '.clj': 'text/plain; charset=utf-8',
-  '.cljs': 'text/plain; charset=utf-8',
-  '.hs': 'text/plain; charset=utf-8',
-  '.ml': 'text/plain; charset=utf-8',
-  '.mli': 'text/plain; charset=utf-8',
-  '.rs': 'text/plain; charset=utf-8',
-  '.lock': 'text/plain; charset=utf-8',
-  '.log': 'text/plain; charset=utf-8',
-  '.svg': 'image/svg+xml',
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.gif': 'image/gif',
-  '.webp': 'image/webp',
-  '.ico': 'image/x-icon',
-  '.bmp': 'image/bmp',
-  '.avif': 'image/avif',
-  '.mp3': 'audio/mpeg',
-  '.wav': 'audio/wav',
-  '.m4a': 'audio/mp4',
-  '.aac': 'audio/aac',
-  '.ogg': 'audio/ogg',
-  '.oga': 'audio/ogg',
-  '.opus': 'audio/ogg',
-  '.flac': 'audio/flac',
-  '.weba': 'audio/webm',
-  '.mp4': 'video/mp4',
-  '.m4v': 'video/mp4',
-  '.mov': 'video/quicktime',
-  '.webm': 'video/webm',
-  '.mkv': 'video/x-matroska',
-  '.avi': 'video/x-msvideo',
-  '.ogv': 'video/ogg',
-  '.wmv': 'video/x-ms-wmv',
-  '.pdf': 'application/pdf',
-});
-const WORKSPACE_CONTENT_TYPES_BY_FILENAME = Object.freeze({
-  '.dockerignore': 'text/plain; charset=utf-8',
-  '.editorconfig': 'text/plain; charset=utf-8',
-  '.env': 'text/plain; charset=utf-8',
-  '.gitignore': 'text/plain; charset=utf-8',
-  '.npmrc': 'text/plain; charset=utf-8',
-  'authors': 'text/plain; charset=utf-8',
-  'changelog': 'text/plain; charset=utf-8',
-  'cmakelists.txt': 'text/plain; charset=utf-8',
-  'containerfile': 'text/plain; charset=utf-8',
-  'dockerfile': 'text/plain; charset=utf-8',
-  'gnumakefile': 'text/plain; charset=utf-8',
-  'license': 'text/plain; charset=utf-8',
-  'makefile': 'text/plain; charset=utf-8',
-  'readme': 'text/plain; charset=utf-8',
-});
-const WORKSPACE_MARKDOWN_EXTENSIONS = new Set(['.md', '.mdx', '.markdown']);
-const WORKSPACE_PREVIEW_LANGUAGE_BY_EXTENSION = Object.freeze({
-  '.md': 'markdown',
-  '.mdx': 'markdown',
-  '.markdown': 'markdown',
-  '.txt': 'plaintext',
-  '.rst': 'plaintext',
-  '.adoc': 'plaintext',
-  '.asciidoc': 'plaintext',
-  '.tex': 'plaintext',
-  '.bib': 'plaintext',
-  '.json': 'json',
-  '.jsonl': 'plaintext',
-  '.ndjson': 'plaintext',
-  '.js': 'javascript',
-  '.mjs': 'javascript',
-  '.cjs': 'javascript',
-  '.ts': 'typescript',
-  '.tsx': 'typescript',
-  '.jsx': 'javascript',
-  '.css': 'css',
-  '.scss': 'scss',
-  '.sass': 'scss',
-  '.less': 'less',
-  '.vue': 'xml',
-  '.svelte': 'xml',
-  '.html': 'xml',
-  '.xml': 'xml',
-  '.yml': 'yaml',
-  '.yaml': 'yaml',
-  '.toml': 'toml',
-  '.ini': 'ini',
-  '.conf': 'plaintext',
-  '.cfg': 'plaintext',
-  '.properties': 'plaintext',
-  '.csv': 'plaintext',
-  '.tsv': 'plaintext',
-  '.sql': 'sql',
-  '.graphql': 'graphql',
-  '.gql': 'graphql',
-  '.proto': 'plaintext',
-  '.thrift': 'plaintext',
-  '.sol': 'plaintext',
-  '.ps1': 'powershell',
-  '.psm1': 'powershell',
-  '.sh': 'bash',
-  '.bash': 'bash',
-  '.zsh': 'bash',
-  '.fish': 'bash',
-  '.bat': 'dos',
-  '.cmd': 'dos',
-  '.go': 'go',
-  '.py': 'python',
-  '.java': 'java',
-  '.rb': 'ruby',
-  '.php': 'php',
-  '.c': 'c',
-  '.h': 'c',
-  '.cpp': 'cpp',
-  '.hpp': 'cpp',
-  '.cc': 'cpp',
-  '.cxx': 'cpp',
-  '.hh': 'cpp',
-  '.hxx': 'cpp',
-  '.cs': 'csharp',
-  '.kt': 'kotlin',
-  '.kts': 'kotlin',
-  '.swift': 'swift',
-  '.m': 'objectivec',
-  '.mm': 'objectivec',
-  '.scala': 'plaintext',
-  '.groovy': 'plaintext',
-  '.dart': 'plaintext',
-  '.zig': 'plaintext',
-  '.ex': 'plaintext',
-  '.exs': 'plaintext',
-  '.erl': 'plaintext',
-  '.hrl': 'plaintext',
-  '.fs': 'plaintext',
-  '.fsx': 'plaintext',
-  '.vb': 'plaintext',
-  '.pl': 'plaintext',
-  '.pm': 'plaintext',
-  '.lua': 'lua',
-  '.r': 'r',
-  '.clj': 'plaintext',
-  '.cljs': 'plaintext',
-  '.hs': 'plaintext',
-  '.ml': 'plaintext',
-  '.mli': 'plaintext',
-  '.rs': 'rust',
-  '.lock': 'plaintext',
-  '.log': 'plaintext',
-});
-const WORKSPACE_PREVIEW_LANGUAGE_BY_FILENAME = Object.freeze({
-  '.dockerignore': 'plaintext',
-  '.editorconfig': 'ini',
-  '.env': 'plaintext',
-  '.gitignore': 'plaintext',
-  '.npmrc': 'ini',
-  'authors': 'plaintext',
-  'changelog': 'plaintext',
-  'cmakelists.txt': 'plaintext',
-  'containerfile': 'plaintext',
-  'dockerfile': 'plaintext',
-  'gnumakefile': 'plaintext',
-  'license': 'plaintext',
-  'makefile': 'plaintext',
-  'readme': 'plaintext',
-});
-const WORKSPACE_CODE_EXTENSIONS = new Set(Object.keys(WORKSPACE_PREVIEW_LANGUAGE_BY_EXTENSION)
-  .filter((ext) => !WORKSPACE_MARKDOWN_EXTENSIONS.has(ext)));
-const WORKSPACE_IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.ico', '.bmp', '.avif']);
-const WORKSPACE_VIDEO_EXTENSIONS = new Set(['.mp4', '.m4v', '.mov', '.webm', '.mkv', '.avi', '.ogv', '.wmv']);
-const WORKSPACE_AUDIO_EXTENSIONS = new Set(['.mp3', '.wav', '.m4a', '.aac', '.ogg', '.oga', '.opus', '.flac', '.weba']);
-const REPO_HEAVY_DIR_NAMES = new Set(['.git', 'node_modules']);
-const MAX_REPO_TREE_NODES = 20_000;
-const MAX_REPO_TREE_DEPTH = 64;
-const DRIVE_ROOT_PATTERN = /\b([A-Z]):\\/g;
 const CURATED_MODEL_IDS = [
   'gpt-5.4',
   'gpt-5.4-mini',
@@ -2200,7 +1495,14 @@ const COOKIE_PATH = remotePath || '/';
 
 
 const workspaceFileMetaCache = new Map();
-let workspaceFileWatcher = null;
+// The workspace file watcher (services/workspace-file-watcher.mjs) owns its
+// fs.watch handle; it is started below once the root's helpers exist, restarted
+// by applyWorkspaceRoot and stopped at shutdown.
+const { startWorkspaceFileWatcher, stopWorkspaceFileWatcher } = createWorkspaceFileWatcher({
+  currentWorkspaceRootPath,
+  workspaceFileMetaCache,
+});
+
 let workspaceRootPath = INITIAL_WORKSPACE_ROOT;
 let workspaceRootName = workspaceRootDisplayName(INITIAL_WORKSPACE_ROOT);
 
@@ -2626,14 +1928,6 @@ function normalizeWorkspaceRootPath(candidatePath) {
   return resolved;
 }
 
-function stopWorkspaceFileWatcher() {
-  if (!workspaceFileWatcher) return;
-  try {
-    workspaceFileWatcher.close();
-  } catch {}
-  workspaceFileWatcher = null;
-}
-
 function applyWorkspaceRoot(nextRootPath, options = {}) {
   const normalized = normalizeWorkspaceRootPath(nextRootPath);
   if (!normalized) {
@@ -2982,51 +2276,17 @@ const claudeAuthService = createClaudeAuthService();
 // group.
 const grokAuthService = createGrokAuthService();
 
+// The OpenAI provider settings (services/openai-provider-settings.mjs).
+const { refreshOpenAIProviderModels, getOpenAIProviderSettings, setOpenAIProviderSettings } = createOpenAIProviderSettings({ readAppSettingValue, stmts, providerModelState });
+// The Claude provider settings (services/claude-provider-settings.mjs); the
+// workspace root is read through a closure, at each call.
+const { getClaudeProviderSettings, getClaudeBackgroundCommandLimitMinutes, setClaudeProviderSettings, claudeAttributionForConversation, refreshClaudeProviderModels } = createClaudeProviderSettings({ readAppSettingValue, stmts, providerModelState, workspaceRootAttributionMode, currentWorkspaceRootPath: () => currentWorkspaceRootPath() });
+
 // ─── Claude Cloud (provider `claude-cloud`) ───────────────────────────────────
-// One credentials reader and one cloud client for the whole relay: the
-// settings tab (environments), and the archive of a deleted or archived
-// conversation's cloud session. The reader hands the Claude CLI's login to
-// the client only; nothing here stores, logs or forwards it, and the workers
-// read the credentials file themselves (the launch service hands a cloud
-// worker the login only where the relay itself runs on an environment token,
-// and then through the secret file, never a plain launch environment).
-// An expired login is nudged by letting the CLI look at its own status.
-const claudeCloudCredentials = createClaudeCloudCredentials({
-  nudge: async () => { await claudeAuthService.getStatus({ force: true }); },
-});
-// The Anthropic API, unless OAR_CLAUDE_CLOUD_API_BASE_URL names a fake one on
-// this machine (tests): base-url.mjs ignores every host that is not loopback.
-const claudeCloudClient = createClaudeCloudClient({
-  credentials: claudeCloudCredentials,
-  baseUrl: resolveClaudeCloudBaseUrl(process.env),
-});
-const claudeCloudSettingsService = createClaudeCloudSettingsService({
-  readSetting: readAppSettingValue,
-  writeSetting: (key, value) => stmts.upsertAppSetting.run(key, String(value), new Date().toISOString()),
-  deleteSetting: (key) => stmts.deleteAppSetting.run(key),
-  getClaudeProviderSettings,
-  claudeAuthService,
-  credentials: claudeCloudCredentials,
-  cloud: claudeCloudClient,
-  // A closure: the socket server is created further down the file.
-  emit: (event, payload) => io.emit(event, payload),
-});
-function getClaudeCloudProviderSettings() {
-  return claudeCloudSettingsService.getSettings();
-}
-const claudeCloudSessionService = createClaudeCloudSessionService({
-  stmts,
-  getCloudClient: () => claudeCloudClient,
-  emit: (event, payload) => io.emit(event, payload),
-});
-// The suggestions of the New Chat repository and branch fields: Anthropic's
-// list of what the Claude GitHub app can reach (while the provider is on),
-// the repositories of earlier cloud chats, and `git ls-remote` on the host.
-const claudeCloudRepoService = createClaudeCloudRepoService({
-  cloud: claudeCloudClient,
-  isEnabled: () => claudeCloudSettingsService.getSettings().enabled === true,
-  listRecentCloudSources: () => listRecentCloudSourcesFromStatements(stmts),
-});
+// One credentials reader, one cloud client and the settings, session and
+// repository services on them, built once (services/claude-cloud-provider.mjs).
+// emit is a closure: the socket server is created further down the file.
+const { claudeCloudCredentials, claudeCloudClient, claudeCloudSettingsService, getClaudeCloudProviderSettings, claudeCloudSessionService, claudeCloudRepoService } = createClaudeCloudProvider({ stmts, readAppSettingValue, getClaudeProviderSettings, claudeAuthService, emit: (event, payload) => io.emit(event, payload) });
 // What a session worker posts loses every key a provider saved in Settings
 // (worker-secret-redaction.mjs). Built here, at the start, so it reads the
 // saved keys now, and the DeepSeek and Claude API saves below note each key
@@ -3895,646 +3155,32 @@ function ensureSessionId(req, res) {
   return sessionId;
 }
 
-function workspaceContentType(filePath) {
-  const ext = path.extname(String(filePath || '')).toLowerCase();
-  const filename = path.basename(String(filePath || '')).toLowerCase();
-  return WORKSPACE_CONTENT_TYPES[ext]
-    || WORKSPACE_CONTENT_TYPES_BY_FILENAME[filename]
-    || 'application/octet-stream';
-}
+// Workspace file paths, their metadata cache and the root's entries
+// (services/workspace-files.mjs). Built here, above the reference-token
+// resolver and the routes' deps, which take its functions as values.
+const {
+  resolveWorkspaceFileTargetPath,
+  resolveWorkspaceFilePath,
+  readWorkspaceFileMeta,
+  listWorkspaceRootEntries,
+} = createWorkspaceFiles({
+  currentWorkspaceRootPath,
+  normalizeConversationWorkspaceRootPath,
+  workspaceFileMetaCache,
+});
 
-function normalizeWorkspaceRelativePath(rawPath) {
-  const value = String(rawPath || '').trim();
-  if (!value) return '';
-  let decoded = value;
-  try {
-    decoded = decodeURIComponent(value);
-  } catch {
-    return '';
-  }
-  const withoutNulls = decoded.replace(/\0/g, '');
-  const normalized = withoutNulls
-    .replace(/\\/g, '/')
-    .replace(/^\/+/, '')
-    .replace(/\/+/g, '/')
-    .trim();
-  if (!normalized) return '';
-  const parts = normalized.split('/').filter(Boolean);
-  if (!parts.length) return '';
-  if (parts.some((part) => part === '.' || part === '..')) return '';
-  return parts.join(path.sep);
-}
-
-// `{ absolutePath, root }` of a workspace-relative path, by its string alone
-// (no link resolved, nothing under the root read); null for one outside it.
-function workspaceFileTarget(rawPath, rootPath = null) {
-  const normalized = normalizeWorkspaceRelativePath(rawPath);
-  if (!normalized) return null;
-  const activeWorkspaceRoot = normalizeConversationWorkspaceRootPath(rootPath) || currentWorkspaceRootPath();
-  const absolutePath = path.resolve(activeWorkspaceRoot, normalized);
-  const relativeToRoot = path.relative(activeWorkspaceRoot, absolutePath);
-  if (!relativeToRoot || relativeToRoot === '.') return null;
-  if (relativeToRoot.startsWith('..') || path.isAbsolute(relativeToRoot)) return null;
-  return { absolutePath, root: activeWorkspaceRoot };
-}
-
-// The path GET /api/files/* is asked for, as a string: what a file
-// capability is checked against before any link is resolved.
-function resolveWorkspaceFileTargetPath(rawPath, rootPath = null) {
-  return workspaceFileTarget(rawPath, rootPath)?.absolutePath || null;
-}
-
-function resolveWorkspaceFilePath(rawPath, rootPath = null) {
-  const target = workspaceFileTarget(rawPath, rootPath);
-  if (!target) return null;
-  const { absolutePath, root: activeWorkspaceRoot } = target;
-  // Lexical containment is not enough: a symlink inside the workspace resolves to
-  // a real path outside it and the serve path follows it. Match the tree/list
-  // walkers' symlink rejection by verifying the real path stays within the root.
-  if (!isRealPathWithinRoot(absolutePath, activeWorkspaceRoot)) return null;
-  return absolutePath;
-}
-
-function cacheWorkspaceFileMeta(filePath, value) {
-  workspaceFileMetaCache.set(filePath, { cachedAt: Date.now(), value });
-  return value;
-}
-
-function readWorkspaceFileMeta(filePath) {
-  const cached = workspaceFileMetaCache.get(filePath);
-  if (cached && (Date.now() - cached.cachedAt) <= WORKSPACE_META_CACHE_TTL_MS) {
-    return cached.value;
-  }
-
-  let stat = null;
-  try {
-    stat = fs.statSync(filePath);
-  } catch (error) {
-    if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') {
-      return cacheWorkspaceFileMeta(filePath, { kind: 'missing' });
-    }
-    throw error;
-  }
-
-  if (!stat.isFile()) {
-    return cacheWorkspaceFileMeta(filePath, { kind: 'not_file' });
-  }
-
-  return cacheWorkspaceFileMeta(filePath, {
-    kind: 'file',
-    size: Number(stat.size || 0),
-    mtimeMs: Number(stat.mtimeMs || 0),
-    contentType: workspaceContentType(filePath),
-  });
-}
-
-function previewLanguageForWorkspaceFile(filePath) {
-  const ext = path.extname(String(filePath || '')).toLowerCase();
-  const filename = path.basename(String(filePath || '')).toLowerCase();
-  return WORKSPACE_PREVIEW_LANGUAGE_BY_EXTENSION[ext]
-    || WORKSPACE_PREVIEW_LANGUAGE_BY_FILENAME[filename]
-    || null;
-}
-
-function readWorkspaceFilePreviewBuffer(filePath, size) {
-  const safeSize = Number.isFinite(Number(size)) ? Math.max(0, Number(size)) : 0;
-  const targetBytes = Math.min(MAX_WORKSPACE_PREVIEW_BYTES + 1, Math.max(1, safeSize));
-  const fd = fs.openSync(filePath, 'r');
-  try {
-    const buffer = Buffer.allocUnsafe(targetBytes);
-    const bytesRead = fs.readSync(fd, buffer, 0, targetBytes, 0);
-    return buffer.subarray(0, bytesRead);
-  } finally {
-    fs.closeSync(fd);
-  }
-}
-
-function isLikelyBinaryPreviewBuffer(buffer) {
-  if (!Buffer.isBuffer(buffer) || !buffer.length) return false;
-  const sampleLength = Math.min(buffer.length, WORKSPACE_PREVIEW_BINARY_SAMPLE_BYTES);
-  if (!sampleLength) return false;
-  let suspicious = 0;
-  for (let i = 0; i < sampleLength; i += 1) {
-    const byte = buffer[i];
-    if (byte === 0) return true;
-    if (byte < 9) suspicious += 1;
-    else if (byte > 13 && byte < 32) suspicious += 1;
-  }
-  return (suspicious / sampleLength) > 0.3;
-}
-
-function isLikelyTextContentType(contentType) {
-  const value = String(contentType || '').toLowerCase();
-  if (!value) return false;
-  if (value.startsWith('text/')) return true;
-  return value.includes('json')
-    || value.includes('javascript')
-    || value.includes('xml')
-    || value.includes('yaml')
-    || value.includes('toml');
-}
-
-function parseBooleanQueryFlag(value, fallback = false) {
-  if (value === undefined || value === null || value === '') return fallback;
-  const normalized = String(value).trim().toLowerCase();
-  if (normalized === '1' || normalized === 'true' || normalized === 'yes' || normalized === 'on') return true;
-  if (normalized === '0' || normalized === 'false' || normalized === 'no' || normalized === 'off') return false;
-  return fallback;
-}
-
-function workspacePreviewKindForMeta(filePath, contentType) {
-  const normalizedPath = String(filePath || '');
-  const normalizedExt = path.extname(normalizedPath).toLowerCase();
-  const filename = path.basename(normalizedPath).toLowerCase();
-  const normalizedType = String(contentType || '').toLowerCase();
-  if (WORKSPACE_MARKDOWN_EXTENSIONS.has(normalizedExt)) return 'markdown';
-  if (WORKSPACE_IMAGE_EXTENSIONS.has(normalizedExt) || normalizedType.startsWith('image/')) return 'image';
-  if (WORKSPACE_VIDEO_EXTENSIONS.has(normalizedExt) || normalizedType.startsWith('video/')) return 'video';
-  if (WORKSPACE_AUDIO_EXTENSIONS.has(normalizedExt) || normalizedType.startsWith('audio/')) return 'audio';
-  if (normalizedExt === '.pdf' || normalizedType === 'application/pdf') return 'pdf';
-  if (WORKSPACE_CODE_EXTENSIONS.has(normalizedExt) || WORKSPACE_PREVIEW_LANGUAGE_BY_FILENAME[filename]) return 'code';
-  if (isLikelyTextContentType(normalizedType)) return 'text';
-  return 'binary';
-}
-
-function shouldSkipRepoEntryName(entryName, { includeHidden = false, includeHeavy = false } = {}) {
-  const name = String(entryName || '').trim();
-  if (!name || name === '.' || name === '..') return true;
-  const lower = name.toLowerCase();
-  if (!includeHeavy && REPO_HEAVY_DIR_NAMES.has(lower)) return true;
-  if (!includeHidden && name.startsWith('.')) return true;
-  return false;
-}
-
-function compareRepoDirEntries(a, b) {
-  const typeA = a.isDirectory() ? 0 : 1;
-  const typeB = b.isDirectory() ? 0 : 1;
-  if (typeA !== typeB) return typeA - typeB;
-  return String(a.name || '').localeCompare(String(b.name || ''), undefined, { sensitivity: 'base' });
-}
-
-function toRepoWebPath(value) {
-  return String(value || '').replace(/\\/g, '/');
-}
-
-const normalizeDriveAbsolutePath = _normalizeDriveAbsolutePath;
-const driveRootFromAbsolutePath = _driveRootFromAbsolutePath;
-const toDriveWebPath = _toDriveWebPath;
-
-function driveDisplayName(drive) {
-  const id = String(drive?.drive || '').trim();
-  const label = String(drive?.label || '').trim();
-  if (!id) return 'Drive';
-  return label ? `${id} (${label})` : id;
-}
-
-function mapDriveDirectoryEntry(entry) {
-  if (!entry || typeof entry !== 'object') return null;
-  const absolutePath = normalizeDriveAbsolutePath(entry.fullPath);
-  if (!absolutePath) return null;
-  const webPath = toDriveWebPath(absolutePath);
-  if (!webPath) return null;
-  const type = String(entry.type || '').toLowerCase() === 'dir' ? 'dir' : 'file';
-  const node = {
-    path: webPath,
-    name: String(entry.name || path.win32.basename(absolutePath) || webPath),
-    type,
-    mtime: entry.mtime ? String(entry.mtime) : null,
-  };
-  if (type === 'dir') {
-    node.children = [];
-    node.lazy = true;
-    node.childrenLoaded = false;
-    return node;
-  }
-  const ext = path.extname(absolutePath).toLowerCase();
-  const contentType = workspaceContentType(absolutePath);
-  node.ext = ext || null;
-  node.size = Number(entry.size || 0);
-  node.contentType = contentType;
-  node.previewKind = workspacePreviewKindForMeta(absolutePath, contentType);
-  return node;
-}
-
-function fetchBrowsableDrives(cb) {
-  execFile('fsutil.exe', ['fsinfo', 'drives'], { windowsHide: true }, (err, stdout, stderr) => {
-    if (err) return cb(new Error(`drive enumeration failed: ${stderr || err.message}`));
-
-    const text = String(stdout || '').trim().toUpperCase();
-    if (!text) return cb(null, []);
-
-    const drives = [];
-    const seen = new Set();
-    DRIVE_ROOT_PATTERN.lastIndex = 0;
-    let match = null;
-    while ((match = DRIVE_ROOT_PATTERN.exec(text)) !== null) {
-      const driveId = String(match[1] || '').trim().toUpperCase();
-      if (!/^[A-Z]$/.test(driveId) || seen.has(driveId)) continue;
-      seen.add(driveId);
-      const rootAbsolute = `${driveId}:\\`;
-      drives.push({
-        drive: `${driveId}:`,
-        rootAbsolute,
-        webPath: toDriveWebPath(rootAbsolute),
-        label: '',
-        driveType: null,
-        sizeBytes: 0,
-        freeBytes: 0,
-      });
-    }
-    cb(null, drives);
-  });
-}
-
-function fetchDriveDirectoryEntries(absoluteDirPath, { includeHidden = false } = {}, cb) {
-  const normalizedDirPath = normalizeDriveAbsolutePath(absoluteDirPath);
-  if (!normalizedDirPath) return cb(new Error('Invalid drive path'));
-  const escapedPath = normalizedDirPath.replace(/'/g, "''");
-  const forceFlag = includeHidden ? '-Force' : '';
-  const psScript = [
-    `$target = '${escapedPath}';`,
-    `$rows = @(Get-ChildItem -LiteralPath $target ${forceFlag} -ErrorAction Stop`,
-    '| Sort-Object @{Expression = { if ($_.PSIsContainer) { 0 } else { 1 } }}, Name',
-    '| ForEach-Object {',
-    '  $isDir = [bool]$_.PSIsContainer;',
-    '  [pscustomobject]@{',
-    '    name = [string]$_.Name;',
-    '    fullPath = [string]$_.FullName;',
-    '    type = if ($isDir) { "dir" } else { "file" };',
-    '    ext = if ($isDir) { "" } else { [string]$_.Extension };',
-    '    size = if ($isDir) { $null } else { [int64]$_.Length };',
-    '    mtime = if ($_.LastWriteTimeUtc) { $_.LastWriteTimeUtc.ToString("o") } else { $null };',
-    '  }',
-    '});',
-    '$rows | ConvertTo-Json -Depth 4 -Compress',
-  ].join(' ');
-
-  execFile(windowsSystemToolPath('powershell.exe'), ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', psScript], { windowsHide: true }, (err, stdout, stderr) => {
-    if (err) return cb(new Error(`drive list failed: ${stderr || err.message}`));
-    const text = String(stdout || '').trim();
-    if (!text) return cb(null, []);
-    try {
-      const parsed = JSON.parse(text);
-      const list = Array.isArray(parsed) ? parsed : (parsed ? [parsed] : []);
-      cb(null, list);
-    } catch (parseErr) {
-      cb(new Error(`drive list parse failed: ${parseErr.message}`));
-    }
-  });
-}
-
-// ---------------------------------------------------------------------------
-// Linux root browsing helpers
-// ---------------------------------------------------------------------------
-
-const normalizeLinuxAbsolutePath = _normalizeLinuxAbsolutePath;
-
-function fetchLinuxDirectoryEntries(absoluteDirPath, { includeHidden = false } = {}, cb) {
-  const normalized = normalizeLinuxAbsolutePath(absoluteDirPath);
-  if (!normalized) return cb(new Error('Invalid Linux path'));
-  fs.readdir(normalized, { withFileTypes: true }, (err, dirents) => {
-    if (err) return cb(new Error(`Linux dir list failed: ${err.message}`));
-    const entries = [];
-    let pending = dirents.length;
-    if (pending === 0) return cb(null, []);
-    for (const dirent of dirents) {
-      const name = dirent.name;
-      if (!includeHidden && name.startsWith('.')) {
-        pending -= 1;
-        if (pending === 0) cb(null, entries.filter(Boolean).sort((a, b) => {
-          if (a.type !== b.type) return a.type === 'dir' ? -1 : 1;
-          return a.name.localeCompare(b.name);
-        }));
-        continue;
-      }
-      const fullPath = path.posix.join(normalized, name);
-      fs.stat(fullPath, (statErr, stat) => {
-        if (!statErr && stat) {
-          entries.push({
-            name,
-            fullPath,
-            type: stat.isDirectory() ? 'dir' : 'file',
-            ext: stat.isDirectory() ? '' : path.extname(name).toLowerCase(),
-            size: stat.isDirectory() ? null : stat.size,
-            mtime: stat.mtime ? stat.mtime.toISOString() : null,
-          });
-        }
-        pending -= 1;
-        if (pending === 0) {
-          cb(null, entries.filter(Boolean).sort((a, b) => {
-            if (a.type !== b.type) return a.type === 'dir' ? -1 : 1;
-            return a.name.localeCompare(b.name);
-          }));
-        }
-      });
-    }
-  });
-}
-
-function mapLinuxDirectoryEntry(entry) {
-  if (!entry || typeof entry !== 'object') return null;
-  const absolutePath = normalizeLinuxAbsolutePath(entry.fullPath);
-  if (!absolutePath) return null;
-  const type = String(entry.type || '').toLowerCase() === 'dir' ? 'dir' : 'file';
-  const node = {
-    path: absolutePath,
-    name: String(entry.name || path.posix.basename(absolutePath) || absolutePath),
-    type,
-    mtime: entry.mtime ? String(entry.mtime) : null,
-  };
-  if (type === 'dir') {
-    node.children = [];
-    node.lazy = true;
-    node.childrenLoaded = false;
-    return node;
-  }
-  const ext = path.extname(absolutePath).toLowerCase();
-  const contentType = workspaceContentType(absolutePath);
-  node.ext = ext || null;
-  node.size = Number(entry.size || 0);
-  node.contentType = contentType;
-  node.previewKind = workspacePreviewKindForMeta(absolutePath, contentType);
-  return node;
-}
-
-// ---------------------------------------------------------------------------
-
-function fetchWorkspaceDirectoryEntries(requestedPath, {
-  includeHidden = false,
-  includeHeavy = false,
-  rootPath = null,
-} = {}, cb) {
-  const activeWorkspaceRoot = normalizeConversationWorkspaceRootPath(rootPath) || currentWorkspaceRootPath();
-  if (!activeWorkspaceRoot) {
-    const error = new Error('Workspace root unavailable');
-    error.statusCode = 500;
-    cb(error);
-    return;
-  }
-
-  const rawPath = String(requestedPath || '').trim();
-  const normalizedRelativePath = rawPath
-    ? normalizeWorkspaceRelativePath(rawPath)
-    : '';
-  if (rawPath && !normalizedRelativePath) {
-    const error = new Error('Invalid workspace path');
-    error.statusCode = 400;
-    cb(error);
-    return;
-  }
-
-  const absolutePath = normalizedRelativePath
-    ? resolveWorkspaceFilePath(normalizedRelativePath, activeWorkspaceRoot)
-    : activeWorkspaceRoot;
-  if (!absolutePath) {
-    const error = new Error('Invalid workspace path');
-    error.statusCode = 400;
-    cb(error);
-    return;
-  }
-
-  let stat = null;
-  try {
-    stat = fs.statSync(absolutePath);
-  } catch (error) {
-    if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') {
-      const notFound = new Error('Path not found');
-      notFound.statusCode = 404;
-      cb(notFound);
-      return;
-    }
-    const failed = new Error(error?.message || 'Failed to read path metadata');
-    failed.statusCode = 500;
-    cb(failed);
-    return;
-  }
-  if (!stat.isDirectory()) {
-    const error = new Error('Path must reference a directory');
-    error.statusCode = 400;
-    cb(error);
-    return;
-  }
-
-  let entries = [];
-  try {
-    entries = fs.readdirSync(absolutePath, { withFileTypes: true });
-  } catch (error) {
-    const failed = new Error(error?.message || 'Failed to list directory');
-    failed.statusCode = 500;
-    cb(failed);
-    return;
-  }
-
-  const children = [];
-  const visibleEntries = entries
-    .filter((entry) => !shouldSkipRepoEntryName(entry?.name, { includeHidden, includeHeavy }))
-    .sort(compareRepoDirEntries);
-  for (const entry of visibleEntries) {
-    const childName = String(entry?.name || '').trim();
-    if (!childName) continue;
-    const childAbsolutePath = path.join(absolutePath, childName);
-
-    let childStat = null;
-    try {
-      childStat = fs.lstatSync(childAbsolutePath);
-    } catch {
-      continue;
-    }
-    if (!childStat || childStat.isSymbolicLink()) continue;
-
-    const childRelativePath = normalizedRelativePath
-      ? path.join(normalizedRelativePath, childName)
-      : childName;
-    const childWebPath = toRepoWebPath(childRelativePath);
-    const childType = childStat.isDirectory() ? 'dir' : 'file';
-    const childNode = {
-      path: childWebPath,
-      name: childName,
-      type: childType,
-      mtime: childStat.mtime ? childStat.mtime.toISOString() : null,
-    };
-    if (childType === 'dir') {
-      childNode.children = [];
-      childNode.lazy = true;
-      childNode.childrenLoaded = false;
-      children.push(childNode);
-      continue;
-    }
-
-    const ext = path.extname(childAbsolutePath).toLowerCase();
-    const contentType = workspaceContentType(childAbsolutePath);
-    childNode.ext = ext || null;
-    childNode.size = Number(childStat.size || 0);
-    childNode.contentType = contentType;
-    childNode.previewKind = workspacePreviewKindForMeta(childAbsolutePath, contentType);
-    children.push(childNode);
-  }
-
-  const nodePath = toRepoWebPath(normalizedRelativePath);
-  const nodeName = normalizedRelativePath
-    ? (path.basename(absolutePath) || nodePath)
-    : workspaceRootDisplayName(activeWorkspaceRoot);
-  cb(null, {
-    node: {
-      path: nodePath,
-      name: nodeName,
-      type: 'dir',
-      children,
-      childrenLoaded: true,
-      lazy: false,
-    },
-    rootPath: activeWorkspaceRoot,
-    rootName: workspaceRootDisplayName(activeWorkspaceRoot),
-    includeHidden,
-    includeHeavy,
-  });
-}
-
-function buildRepositoryTreeSnapshot({
-  includeHidden = false,
-  includeHeavy = false,
-  maxNodes = MAX_REPO_TREE_NODES,
-  rootPath = null,
-  rootName = null,
-} = {}) {
-  const activeWorkspaceRoot = normalizeConversationWorkspaceRootPath(rootPath) || currentWorkspaceRootPath();
-  const activeWorkspaceRootName = String(rootName || '').trim() || workspaceRootDisplayName(activeWorkspaceRoot);
-  const safeMaxNodes = Number.isFinite(Number(maxNodes))
-    ? Math.max(500, Math.min(Number(maxNodes), MAX_REPO_TREE_NODES))
-    : MAX_REPO_TREE_NODES;
-
-  let nodeCount = 0;
-  let truncated = false;
-
-  function walk(absolutePath, relativePath, depth = 0) {
-    if (truncated || nodeCount >= safeMaxNodes) {
-      truncated = true;
-      return null;
-    }
-
-    let stat = null;
-    try {
-      stat = fs.lstatSync(absolutePath);
-    } catch {
-      return null;
-    }
-    if (!stat) return null;
-    if (stat.isSymbolicLink()) return null;
-
-    const node = {
-      path: toRepoWebPath(relativePath),
-      name: relativePath ? path.basename(absolutePath) : activeWorkspaceRootName,
-      type: stat.isDirectory() ? 'dir' : 'file',
-      mtime: stat.mtime ? stat.mtime.toISOString() : null,
-    };
-    nodeCount += 1;
-
-    if (node.type === 'file') {
-      const ext = path.extname(absolutePath).toLowerCase();
-      const contentType = workspaceContentType(absolutePath);
-      node.ext = ext || null;
-      node.size = Number(stat.size || 0);
-      node.contentType = contentType;
-      node.previewKind = workspacePreviewKindForMeta(absolutePath, contentType);
-      return node;
-    }
-
-    if (depth >= MAX_REPO_TREE_DEPTH) {
-      node.children = [];
-      node.depthLimited = true;
-      return node;
-    }
-
-    let entries = [];
-    try {
-      entries = fs.readdirSync(absolutePath, { withFileTypes: true });
-    } catch {
-      node.children = [];
-      node.readError = true;
-      return node;
-    }
-
-    const visibleEntries = entries
-      .filter((entry) => !shouldSkipRepoEntryName(entry?.name, { includeHidden, includeHeavy }))
-      .sort(compareRepoDirEntries);
-
-    node.children = [];
-    for (const entry of visibleEntries) {
-      if (nodeCount >= safeMaxNodes) {
-        truncated = true;
-        break;
-      }
-      const childName = String(entry?.name || '').trim();
-      if (!childName) continue;
-      const childAbsolutePath = path.join(absolutePath, childName);
-      const childRelativePath = relativePath ? path.join(relativePath, childName) : childName;
-      const childNode = walk(childAbsolutePath, childRelativePath, depth + 1);
-      if (childNode) node.children.push(childNode);
-    }
-
-    return node;
-  }
-
-  const root = walk(activeWorkspaceRoot, '', 0) || {
-    path: '',
-    name: activeWorkspaceRootName,
-    type: 'dir',
-    children: [],
-  };
-
-  return {
-    root,
-    nodeCount,
-    truncated,
-    maxNodes: safeMaxNodes,
-    includeHidden,
-    includeHeavy,
-    rootName: activeWorkspaceRootName,
-    rootPath: activeWorkspaceRoot,
-  };
-}
-
-function startWorkspaceFileWatcher() {
-  if (workspaceFileWatcher) return;
-  const rootForWatch = currentWorkspaceRootPath();
-  const watchOptions = WORKSPACE_RECURSIVE_WATCH_SUPPORTED ? { recursive: true } : {};
-  try {
-    workspaceFileWatcher = fs.watch(rootForWatch, watchOptions, (eventType, changedPath) => {
-      if (!changedPath) {
-        workspaceFileMetaCache.clear();
-        return;
-      }
-      const absoluteChangedPath = path.resolve(rootForWatch, String(changedPath));
-      workspaceFileMetaCache.delete(absoluteChangedPath);
-      if (eventType === 'rename') {
-        workspaceFileMetaCache.delete(path.normalize(absoluteChangedPath));
-      }
-    });
-    workspaceFileWatcher.on('error', (error) => {
-      console.warn(`[server] Workspace watcher error: ${error?.message || String(error)}; clearing file cache`);
-      workspaceFileMetaCache.clear();
-    });
-    console.log(`[server] Workspace file watcher enabled at: ${rootForWatch}`);
-  } catch (error) {
-    console.warn(`[server] Workspace file watcher unavailable: ${error?.message || String(error)}`);
-  }
-}
+// One directory's entries and the whole-tree snapshot (services/workspace-tree.mjs),
+// built here, above the routes' deps, which take both as values.
+const { fetchWorkspaceDirectoryEntries, buildRepositoryTreeSnapshot } = createWorkspaceTree({
+  currentWorkspaceRootPath,
+  normalizeConversationWorkspaceRootPath,
+  resolveWorkspaceFilePath,
+});
 
 startWorkspaceFileWatcher();
 
-function listWorkspaceRootEntries() {
-  try {
-    return fs.readdirSync(currentWorkspaceRootPath()).filter((name) => {
-      const value = String(name || '').trim();
-      return value && value !== '.' && value !== '..';
-    });
-  } catch {
-    return [];
-  }
-}
-
 // @file: references in a message's text (services/reference-tokens.mjs).
-// Built here, below the drive-path aliases above: its deps object names them.
+// Its deps object names the drive-path helpers imported from drives-path-helpers.mjs.
 const { collectReferenceAttachmentsFromText } = createReferenceTokenResolver({
   normalizeDriveAbsolutePath,
   driveRootFromAbsolutePath,

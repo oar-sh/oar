@@ -2,11 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
 import Database from 'better-sqlite3';
 
+import { listenOnFetchablePort } from '../../tests/helpers/fetchable-port.mjs';
 import { registerAuthRoutes, createSessionRevocationEffects, affectedRelaysOf, requestBaseUrl, signInLink, AUTH_NOTICE_IDS } from './auth-routes.mjs';
 import { createRelayAuth } from '../services/relay-auth.mjs';
 import { createOwnerSecretStore, OWNER_HASH_SETTING_KEY } from '../services/owner-secret-store.mjs';
@@ -169,10 +171,9 @@ async function startRelay({ legacyToken = crypto.randomUUID(), paired = [], dir:
     logger,
   });
   app.get('/api/status', relayAuth.auth, (_req, res) => res.json({ ok: true }));
-  const server = await new Promise((resolve) => {
-    const listening = app.listen(0, '127.0.0.1', () => resolve(listening));
-  });
-  const base = `http://127.0.0.1:${server.address().port}`;
+  const server = http.createServer(app);
+  const port = await listenOnFetchablePort(server, '127.0.0.1');
+  const base = `http://127.0.0.1:${port}`;
   const call = (route, { method = 'GET', headers = {}, body } = {}) => fetch(`${base}${route}`, {
     method,
     headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...headers },

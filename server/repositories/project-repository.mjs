@@ -95,6 +95,27 @@ export const PROJECT_SQL = Object.freeze({
         SELECT d.project_id, json_extract(d.after_json, '$.proposalId') FROM project_history d
         WHERE d.action IN ('rule.add', 'rule.dismiss') AND json_extract(d.after_json, '$.proposalId') IS NOT NULL)
     ORDER BY h.at DESC, h.seq DESC LIMIT ?`,
+  // The rows of one project's repository proposals, oldest first: the
+  // proposals, and every row that ends one (a dismiss, a supersede, or a
+  // project change with the proposal's id).
+  repoHistoryOfProject: `
+    SELECT * FROM project_history
+    WHERE project_id = ? AND (action IN ('repo.propose', 'repo.dismiss', 'repo.supersede')
+      OR (action LIKE 'project.%' AND json_extract(after_json, '$.proposalId') IS NOT NULL))
+    ORDER BY seq`,
+  // The Inbox's: per project its newest proposal, when no later row ended
+  // it, of projects neither archived nor drafts, newest first, at most ? of them.
+  pendingRepoProposalsForInbox: `
+    SELECT h.*, p.key AS project_key, p.name AS project_name, p.repo_json AS project_repo_json
+    FROM project_history h JOIN projects p ON p.id = h.project_id
+    WHERE h.action = 'repo.propose' AND p.archived_at IS NULL AND p.state <> 'draft'
+      AND h.seq = (SELECT MAX(x.seq) FROM project_history x WHERE x.project_id = h.project_id AND x.action = 'repo.propose')
+      AND NOT EXISTS (
+        SELECT 1 FROM project_history d
+        WHERE d.project_id = h.project_id AND d.seq > h.seq
+          AND (d.action IN ('repo.dismiss', 'repo.supersede') OR d.action LIKE 'project.%')
+          AND json_extract(d.after_json, '$.proposalId') = json_extract(h.after_json, '$.proposalId'))
+    ORDER BY h.seq DESC LIMIT ?`,
 
   writeResult: `SELECT * FROM project_write_results WHERE project_id = ? AND write_id = ?`,
   writeResultsByWriteId: `SELECT * FROM project_write_results WHERE write_id = ? ORDER BY at, project_id`,
@@ -261,6 +282,8 @@ export function createProjectRepository(db) {
     lastRepoChangeAt: (projectId) => stmt('lastRepoChangeAt').get(projectId)?.at || null,
     ruleHistoryOfProject: (projectId) => stmt('ruleHistoryOfProject').all(projectId),
     pendingRuleProposalsForInbox: (limit) => stmt('pendingRuleProposalsForInbox').all(limit),
+    repoHistoryOfProject: (projectId) => stmt('repoHistoryOfProject').all(projectId),
+    pendingRepoProposalsForInbox: (limit) => stmt('pendingRepoProposalsForInbox').all(limit),
 
     writeResult: (projectId, writeId) => stmt('writeResult').get(projectId, writeId) || null,
     /** Every stored outcome under `writeId`, whatever the project (a create has no project yet). */

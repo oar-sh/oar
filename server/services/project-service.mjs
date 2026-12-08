@@ -42,7 +42,9 @@ import {
   COMMIT_CHECK_PENDING_REASONS,
   COMMIT_CHECK_RESULTS,
   commitCheckEvidence,
+  normalizeRepoUrl,
 } from './project-commit-check.mjs';
+import { openDependencies, verifiedBeforeDependencyNote } from './project-warnings.mjs';
 import { notPerson, principalOf } from './relay-principal.mjs';
 
 export const PROJECT_ID_PREFIX = 'prj_';
@@ -235,6 +237,11 @@ export const RULE_PROPOSAL_CAPS = Object.freeze({ perProject: 10, perSession: 3 
 export const RULE_DECISIONS = Object.freeze(['add', 'edit', 'dismiss']);
 const RULE_PROPOSAL_ID_PREFIX = 'rpr_';
 
+// An agent's proposal of the repository line: the owner confirms it as
+// proposed, edits it or dismisses it.
+export const REPO_DECISIONS = Object.freeze(['confirm', 'edit', 'dismiss']);
+const REPO_PROPOSAL_ID_PREFIX = 'rep_';
+
 // What a rule's text drops: C0 controls but the line break, C1, bidi marks,
 // embeddings, overrides and isolates, and every character Unicode marks as
 // ignorable (zero-width characters, the BOM, the tag block, variation
@@ -242,6 +249,10 @@ const RULE_PROPOSAL_ID_PREFIX = 'rpr_';
 // rule could carry text the owner never saw.
 // eslint-disable-next-line no-control-regex
 const RULE_UNSAFE_CHARS = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff\p{Default_Ignorable_Code_Point}]/gu;
+// What a repository line may not hold: the same characters, which the Inbox
+// card drops when it shows the line, so the line the owner confirms is the
+// line they saw.
+const REPO_UNSAFE_CHAR = new RegExp(RULE_UNSAFE_CHARS.source, 'u');
 
 /**
  * A proposed rule's text as it is stored and shown: lines as written (any
@@ -334,12 +345,19 @@ export function isValidBranchName(value) {
   return name.split('/').every((part) => part && !part.startsWith('.') && !part.endsWith('.lock'));
 }
 
-/** A full commit id: 40 hex (sha1) or 64 hex (sha256), lowercased. */
+/**
+ * A full commit id: 40 hex (sha1) or 64 hex (sha256), lowercased. A short
+ * hash is refused, and so is a full-length id ending in 12 or more zeros: a
+ * short hash padded to length, which no real commit is (1 in 2^48).
+ */
 export function normalizeCommit(value) {
   const commit = text(value).toLowerCase();
   if (!commit) return '';
   if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(commit)) {
-    fail(PROJECT_ERRORS.invalid, 'pass the full commit id (40 or 64 hex characters)', { field: 'commit' });
+    fail(PROJECT_ERRORS.invalid, 'pass the full commit id (40 or 64 hex characters), not a short hash: git rev-parse <hex> prints it', { field: 'commit' });
+  }
+  if (/0{12}$/.test(commit)) {
+    fail(PROJECT_ERRORS.invalid, 'looks padded with zeros: pass the real full id (git rev-parse <hex>)', { field: 'commit' });
   }
   return commit;
 }
@@ -352,13 +370,16 @@ function normalizeBranch(value) {
 }
 
 /**
- * A repo's remote URL without credentials. URL forms lose their userinfo
- * (`https://token@host/x` → `https://host/x`); the scp-like form
- * (`git@host:path`) stays as given (its user is the SSH login).
+ * A repo's remote URL without credentials. URL forms lose their userinfo,
+ * query and fragment (`https://token@host/x?access_token=…` →
+ * `https://host/x`); the scp-like form (`git@host:path`) keeps its user, the
+ * SSH login, and loses a password (`user:token@host:path` → `user@host:path`).
+ * Either form with an invisible or bidi control character is refused.
  */
 export function stripRepoUrl(value) {
   const raw = limited(value, PROJECT_LIMITS.url, 'repo url', { required: true });
   if (/[\s\x00-\x1f\x7f]/.test(raw)) fail(PROJECT_ERRORS.invalid, 'repo url has spaces or control characters', { field: 'repo url' });
+  if (REPO_UNSAFE_CHAR.test(raw)) fail(PROJECT_ERRORS.invalid, 'repo url has invisible or bidi control characters', { field: 'repo url' });
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) {
     let url;
     try {
@@ -368,18 +389,28 @@ export function stripRepoUrl(value) {
     }
     url.username = '';
     url.password = '';
+    url.search = '';
+    url.hash = '';
     return url.toString();
+  }
+  const withPassword = /^([A-Za-z0-9._-]+):[^@\s/]*@([A-Za-z0-9.-]+:[^\s]+)$/.exec(raw);
+  if (withPassword) return `${withPassword[1]}@${withPassword[2]}`;
+  if (/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(raw)) {
+    fail(PROJECT_ERRORS.invalid, 'repo url must be a full URL or user@host:path, not owner/repo (for example https://example.com/owner/repo.git)', { field: 'repo url' });
   }
   if (/^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:[^\s]+$/.test(raw) || /^[A-Za-z0-9.-]+:[^\s/:][^\s]*$/.test(raw)) return raw;
   fail(PROJECT_ERRORS.invalid, 'repo url must be a URL or user@host:path', { field: 'repo url' });
 }
 
-function normalizeRepo(value) {
+export function normalizeRepo(value) {
   if (value == null) return null;
   if (typeof value !== 'object') fail(PROJECT_ERRORS.invalid, 'repo is { url, branch }', { field: 'repo' });
   const url = stripRepoUrl(value.url);
   const branch = text(value.branch);
   if (!branch) fail(PROJECT_ERRORS.invalid, 'repo branch is required', { field: 'repo branch' });
+  // A Unicode space too: the card would show it as a plain one.
+  if (/[\s\x00-\x1f\x7f]/u.test(branch)) fail(PROJECT_ERRORS.invalid, 'repo branch has spaces or control characters', { field: 'repo branch' });
+  if (REPO_UNSAFE_CHAR.test(branch)) fail(PROJECT_ERRORS.invalid, 'repo branch has invisible or bidi control characters', { field: 'repo branch' });
   if (!isValidBranchName(branch)) fail(PROJECT_ERRORS.invalid, 'repo branch is not a valid branch name', { field: 'repo branch' });
   return { url, branch };
 }
@@ -404,6 +435,16 @@ const SLICE_DEFINING_COLUMNS = Object.freeze(['title', 'spec_ref', 'owner_verifi
 // What a project's commit checks run against: its repo's url and branch.
 function repoTarget(repoValue) {
   return repoValue && typeof repoValue === 'object' ? JSON.stringify([repoValue.url ?? null, repoValue.branch ?? null]) : 'null';
+}
+
+/** Whether two repo lines name one repo and branch, in any spelling of the URL (both empty: the same too). */
+export function sameRepoLine(a, b) {
+  const line = (value) => (value && typeof value === 'object' && typeof value.url === 'string' ? value : null);
+  const left = line(a);
+  const right = line(b);
+  if (!left || !right) return !left && !right;
+  const key = normalizeRepoUrl(left.url);
+  return !!key && key === normalizeRepoUrl(right.url) && text(left.branch) === text(right.branch);
 }
 
 /** The fields that differ, as {before, after}, texts clipped for history. */
@@ -489,6 +530,11 @@ const LINEAGE_NOTE_MAX = 300;
 
 // How far a commit check's time may run ahead of this relay's clock.
 const COMMIT_CHECK_FUTURE_MS = 5 * 60 * 1000;
+// The end of the write id a drift watch delivers under (project-drift-watch.mjs).
+export const DRIFT_WRITE_SUFFIX = ':drift';
+// How far an agent's re-check of a verified slice may run behind its
+// verification on this clock (a paired relay's clock) and still count.
+const RECHECK_BEHIND_MS = 5 * 60 * 1000;
 
 const ISO_TIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
 
@@ -1040,7 +1086,7 @@ export function createProjectService({
     const limit = Math.max(0, Math.min(HISTORY_PAGE_MAX, Number(historyLimit) || 0));
     const history = limit ? repo.historyLatest(row.id, limit).reverse().map(historyView) : [];
     return {
-      project: { ...projectView(row), ...movingNote(row) },
+      project: { ...projectView(row), ...movingNote(row), repoProposal: repoProposalView(repoProposalsOf(repo.repoHistoryOfProject(row.id)).pending) },
       progress: draft ? null : progressOf(slices.filter((slice) => !parked.has(slice.milestone_id))),
       currentMilestone: current ? { id: current.id, key: current.key, title: current.title } : null,
       milestones: milestones
@@ -1230,67 +1276,83 @@ export function createProjectService({
       if ('name' in changes || 'goal' in changes) needRight(actor, PROJECT_RIGHTS.slices, 'changing the name or goal');
       for (const field of ownerFields) if (field in changes) needPerson(actor, `changing ${field}`);
       checkVersion(opts.version, project, 'project', project.id);
-
-      const next = {};
-      if ('name' in changes) next.name = limited(changes.name, PROJECT_LIMITS.name, 'name', { required: true });
-      if ('goal' in changes) next.goal = limited(changes.goal, PROJECT_LIMITS.goal, 'goal');
-      if ('key' in changes) {
-        next.key = normalizeProjectKey(changes.key);
-        const other = repo.projectByKey(next.key);
-        if (other && other.id !== project.id) fail(PROJECT_ERRORS.keyTaken, `a project with the key "${next.key}" exists`, { key: next.key });
-      }
-      if ('state' in changes) {
-        const state = text(changes.state);
-        if (!PROJECT_STATES.includes(state)) fail(PROJECT_ERRORS.invalid, 'state is draft, active, paused or done', { field: 'state' });
-        if (state === 'draft' && project.state !== 'draft') fail(PROJECT_ERRORS.invalid, 'a project does not go back to draft', { field: 'state' });
-        next.state = state;
-        if (state !== 'paused' && project.state === 'paused') {
-          next.paused_until = null;
-          next.pause_note = '';
-        }
-      }
-      const pausedAfter = (next.state || project.state) === 'paused';
-      if ('pausedUntil' in changes) {
-        const until = text(changes.pausedUntil);
-        if (until && (!pausedAfter || Number.isNaN(Date.parse(until)))) {
-          fail(PROJECT_ERRORS.invalid, 'pausedUntil is a date, on a paused project', { field: 'pausedUntil' });
-        }
-        next.paused_until = until ? new Date(Date.parse(until)).toISOString() : null;
-      }
-      if ('pauseNote' in changes) {
-        if (!pausedAfter && text(changes.pauseNote)) fail(PROJECT_ERRORS.invalid, 'pauseNote is for a paused project', { field: 'pauseNote' });
-        next.pause_note = limited(changes.pauseNote, PROJECT_LIMITS.pauseNote, 'pauseNote');
-      }
-      if ('rules' in changes) next.rules_md = limited(changes.rules, PROJECT_LIMITS.rules, 'rules');
-      if ('repo' in changes) next.repo_json = json(normalizeRepo(changes.repo));
-      if ('staleDays' in changes) {
-        const days = Number(changes.staleDays);
-        if (!Number.isInteger(days) || days < 1 || days > 365) fail(PROJECT_ERRORS.invalid, 'staleDays is 1 to 365', { field: 'staleDays' });
-        next.stale_days = days;
-      }
-      if ('archived' in changes) next.archived_at = changes.archived ? (project.archived_at || ctx.at) : null;
-
-      const before = {};
-      const after = {};
-      for (const [column, value] of Object.entries(next)) {
-        if (sameValue(project[column], value)) continue;
-        before[column] = column === 'repo_json' ? parseJson(project[column]) : project[column];
-        after[column] = column === 'repo_json' ? parseJson(value) : value;
-      }
-      if (!Object.keys(after).length) return { projectId: project.id, state: project.state, version: project.version, unchanged: true };
-      const version = project.version + 1;
-      const columns = Object.fromEntries(Object.keys(after).map((column) => [column, next[column]]));
-      repo.updateProject(project.id, { ...columns, version });
-      // The checks of pending verifications were made against the old target.
-      const targetChanged = 'repo_json' in after && repoTarget(before.repo_json) !== repoTarget(after.repo_json);
-      const withdrawn = targetChanged ? repo.withdrawProjectVerifications(project.id, ctx.at) : 0;
-      // The Inbox leaves out an archived project's verifications.
-      if ('archived_at' in after) moved(repo.pendingVerificationsOfProject(project.id).length);
-      const diff = changedFields(before, after);
-      const action = 'archived_at' in after ? (after.archived_at ? 'project.archive' : 'project.unarchive') : 'project.update';
-      ctx.log({ action, before: diff.before, after: { ...diff.after, ...(withdrawn ? { verificationsWithdrawn: withdrawn } : {}) } });
-      return { projectId: project.id, state: next.state || project.state, version, ...(withdrawn ? { verificationsWithdrawn: withdrawn } : {}) };
+      return applyProjectChanges(ctx, changes);
     }, { allowArchived: unarchiveOnly });
+  }
+
+  /**
+   * The changes of a write already checked, logged as one project change.
+   * `extra` goes into the row's after: a repo proposal it ends
+   * (`proposalId`, `edited`). A Settings save of the waiting proposal's line
+   * ends that proposal too.
+   */
+  function applyProjectChanges(ctx, changes, extra = {}) {
+    const { project } = ctx;
+    const next = {};
+    if ('name' in changes) next.name = limited(changes.name, PROJECT_LIMITS.name, 'name', { required: true });
+    if ('goal' in changes) next.goal = limited(changes.goal, PROJECT_LIMITS.goal, 'goal');
+    if ('key' in changes) {
+      next.key = normalizeProjectKey(changes.key);
+      const other = repo.projectByKey(next.key);
+      if (other && other.id !== project.id) fail(PROJECT_ERRORS.keyTaken, `a project with the key "${next.key}" exists`, { key: next.key });
+    }
+    if ('state' in changes) {
+      const state = text(changes.state);
+      if (!PROJECT_STATES.includes(state)) fail(PROJECT_ERRORS.invalid, 'state is draft, active, paused or done', { field: 'state' });
+      if (state === 'draft' && project.state !== 'draft') fail(PROJECT_ERRORS.invalid, 'a project does not go back to draft', { field: 'state' });
+      next.state = state;
+      if (state !== 'paused' && project.state === 'paused') {
+        next.paused_until = null;
+        next.pause_note = '';
+      }
+    }
+    const pausedAfter = (next.state || project.state) === 'paused';
+    if ('pausedUntil' in changes) {
+      const until = text(changes.pausedUntil);
+      if (until && (!pausedAfter || Number.isNaN(Date.parse(until)))) {
+        fail(PROJECT_ERRORS.invalid, 'pausedUntil is a date, on a paused project', { field: 'pausedUntil' });
+      }
+      next.paused_until = until ? new Date(Date.parse(until)).toISOString() : null;
+    }
+    if ('pauseNote' in changes) {
+      if (!pausedAfter && text(changes.pauseNote)) fail(PROJECT_ERRORS.invalid, 'pauseNote is for a paused project', { field: 'pauseNote' });
+      next.pause_note = limited(changes.pauseNote, PROJECT_LIMITS.pauseNote, 'pauseNote');
+    }
+    if ('rules' in changes) next.rules_md = limited(changes.rules, PROJECT_LIMITS.rules, 'rules');
+    if ('repo' in changes) next.repo_json = json(normalizeRepo(changes.repo));
+    if ('staleDays' in changes) {
+      const days = Number(changes.staleDays);
+      if (!Number.isInteger(days) || days < 1 || days > 365) fail(PROJECT_ERRORS.invalid, 'staleDays is 1 to 365', { field: 'staleDays' });
+      next.stale_days = days;
+    }
+    if ('archived' in changes) next.archived_at = changes.archived ? (project.archived_at || ctx.at) : null;
+
+    const before = {};
+    const after = {};
+    for (const [column, value] of Object.entries(next)) {
+      if (sameValue(project[column], value)) continue;
+      before[column] = column === 'repo_json' ? parseJson(project[column]) : project[column];
+      after[column] = column === 'repo_json' ? parseJson(value) : value;
+    }
+    if (!Object.keys(after).length) return { projectId: project.id, state: project.state, version: project.version, unchanged: true };
+    const version = project.version + 1;
+    const columns = Object.fromEntries(Object.keys(after).map((column) => [column, next[column]]));
+    repo.updateProject(project.id, { ...columns, version });
+    // The checks of pending verifications were made against the old target.
+    const targetChanged = 'repo_json' in after && repoTarget(before.repo_json) !== repoTarget(after.repo_json);
+    const withdrawn = targetChanged ? repo.withdrawProjectVerifications(project.id, ctx.at) : 0;
+    // The Inbox leaves out an archived project's verifications.
+    if ('archived_at' in after) moved(repo.pendingVerificationsOfProject(project.id).length);
+    const diff = changedFields(before, after);
+    const action = 'archived_at' in after ? (after.archived_at ? 'project.archive' : 'project.unarchive') : 'project.update';
+    let ended = extra;
+    if ('repo_json' in after && !('proposalId' in extra)) {
+      const { pending } = repoProposalsOf(repo.repoHistoryOfProject(project.id));
+      if (pending && sameRepoLine(pending, after.repo_json)) ended = { proposalId: pending.proposalId };
+    }
+    if ('proposalId' in ended) moved(true);
+    ctx.log({ action, before: diff.before, after: { ...diff.after, ...ended, ...(withdrawn ? { verificationsWithdrawn: withdrawn } : {}) } });
+    return { projectId: project.id, state: next.state || project.state, version, ...(withdrawn ? { verificationsWithdrawn: withdrawn } : {}) };
   }
 
   /** Delete a project and every row of it (the person's alone, confirmed); a tombstone stays. */
@@ -1912,6 +1974,10 @@ export function createProjectService({
       const implementedBefore = parseJson(slice.implemented_json);
       const evidenceUpdate = from === 'implemented' && to === 'implemented'
         && ((commit && commit !== implementedBefore?.commit) || (branch && branch !== implementedBefore?.branch));
+      if (from === 'verified' && to === 'verified' && !isPersonActor(actor)) {
+        const rechecked = recheckVerified(ctx, slice, { commit, implementedBefore, commitCheck: opts.commitCheck, recheckOf: opts.recheckOf });
+        if (rechecked) return rechecked;
+      }
       if (from === to && !evidenceUpdate) return answerOf(slice, { unchanged: true });
       const rule = sliceTransitionRule(from, to);
       if (!rule) {
@@ -1976,8 +2042,68 @@ export function createProjectService({
           : [];
       }
       next.implementers_json = json(implementers);
-      return applySliceState(ctx, slice, milestone, next, note ? { note: clipValue(note) } : {});
+      const answer = applySliceState(ctx, slice, milestone, next, note ? { note: clipValue(note) } : {});
+      if (to !== 'verified') return answer;
+      // Verified before its dependencies: answered with a note, never refused
+      // (the warning verified_before_dependency, project-warnings.mjs).
+      const byId = new Map(repo.slicesOfProject(project.id).map((row) => [row.id, row]));
+      const open = openDependencies(parseJson(slice.depends_on_json, []), (id) => byId.get(id) || null, { dropped: true });
+      // Joined with a note the answer has, never over it.
+      return open.length ? { ...answer, note: [answer.note, verifiedBeforeDependencyNote(open)].filter(Boolean).join(' ') } : answer;
     });
+  }
+
+  // An agent's `verified` on a verified slice whose commit check is pending
+  // (null otherwise: plainly unchanged): the commit check its relay ran now,
+  // for the verified commit. Only `ok` is stored: the check replaced,
+  // version + 1, one history row. Any other result, and a check that cannot
+  // count (another commit, the implementer's line, an unknown line, a newer
+  // verification than the one the check began on, no or an older check)
+  // answers `unchanged` with a note on why; it is never refused.
+  function recheckVerified(ctx, slice, { commit, implementedBefore, commitCheck, recheckOf }) {
+    const { actor, project } = ctx;
+    const verified = parseJson(slice.verified_json);
+    const stored = verified?.check;
+    if (!parseJson(project.repo_json) || stored?.result !== 'pending') return null;
+    const unchanged = (why) => ({ sliceId: slice.id, state: slice.state, version: slice.version, unchanged: true, note: `The commit check is still pending: ${why}.` });
+    const verifiedCommit = text(stored.commit).toLowerCase();
+    if (commit && commit !== verifiedCommit) return unchanged(`${commit.slice(0, 12)} is not the verified commit ${verifiedCommit.slice(0, 12)}, so no check ran; leave out commit to check the verified one`);
+    if (!Array.isArray(actor.lineage) || actor.lineageUnknown) return unchanged('the calling session\'s ancestors could not be read, so its check does not count');
+    const identities = [{ relayId: actor.relayId, conversationId: actor.conversationId }, ...actor.lineage];
+    const workers = [...parseJson(slice.implementers_json, []), ...(implementedBefore ? [implementedBefore] : [])];
+    if (workers.some((item) => identities.some((identity) => sameLineage(item, identity)))) {
+      return unchanged('a session that implemented this slice, or one of its line, cannot check it; ask another session or the owner');
+    }
+    if (recheckOf !== undefined && recheckOf !== verified.at) return unchanged('the slice was verified again after the check began, so it does not count; book verified again to check now');
+    const check = readCommitCheck(commitCheck, { relayId: actor.relayId, commit: verifiedCommit });
+    if (!check) return unchanged('no commit check of the calling session\'s relay came with the call');
+    const checkedMs = Date.parse(check.checkedAt);
+    if (checkedMs > now() + COMMIT_CHECK_FUTURE_MS) return unchanged('the check time is in the future');
+    if (checkedMs < Date.parse(verified.at) - RECHECK_BEHIND_MS) return unchanged('the check is older than the verification, so it does not count');
+    if (check.result === 'pending') return unchanged(`the check answered pending (${check.reason}) again`);
+    if (check.result !== 'ok') {
+      return unchanged(`the check answered ${check.result}; only ok is stored, so the slice stays verified with its pending check. The owner can Reopen it`);
+    }
+    const version = slice.version + 1;
+    const kept = { ...check, rechecked: { by: ctx.record, at: ctx.at } };
+    repo.updateSlice(slice.id, {
+      verified_json: json({ ...verified, check: kept }),
+      commit_check: check.result,
+      commit_checked_at: check.checkedAt,
+      version,
+      updated_at: ctx.at,
+    });
+    ctx.log({ action: 'slice.commit_check', milestoneId: slice.milestone_id, sliceId: slice.id, before: { commitCheck: 'pending' }, after: { commitCheck: check.result, checkedAt: check.checkedAt, rechecked: true } });
+    // The pending check's own re-checks end: here at once, on its relay (when
+    // that is another one) as superseded at their next result.
+    const elsewhere = text(stored.relayId) && text(stored.relayId) !== actor.relayId;
+    return {
+      sliceId: slice.id,
+      state: slice.state,
+      version,
+      rechecked: true,
+      note: `The commit check is ok now and stored. ${elsewhere ? 'The re-checks of the relay that made the pending check are superseded.' : 'This relay\'s re-check of the pending check ended.'}`,
+    };
   }
 
   // An agent's `verified` on an "owner verifies" slice, its evidence checked:
@@ -2091,7 +2217,7 @@ export function createProjectService({
       let target = null;
       if (slice.state === 'verified') {
         const verified = parseJson(slice.verified_json);
-        if (verified?.check?.result === 'ok' && !verified.drift) return driftOf(ctx, slice, verified, input) || superseded;
+        if (verified?.check?.result === 'ok' && !verified.drift) return driftOf(ctx, slice, verified, input, opts) || superseded;
       }
       // A done project keeps commit_drift: only the drift above is taken there.
       if (project.state === 'done' && !isPersonActor(actor)) fail(PROJECT_ERRORS.done, 'the project is done', { projectId: project.id });
@@ -2150,12 +2276,16 @@ export function createProjectService({
   // `drift` (driftFrom 'ok'), one history row, version + 1. The check and
   // progress stay as they are. Only from the relay and for the commit and
   // ref of that check, on the project's repo unchanged since; else null.
-  function driftOf(ctx, slice, verified, input) {
+  function driftOf(ctx, slice, verified, input, opts = {}) {
     const { actor, project } = ctx;
     const stored = verified.check;
     const commit = normalizeCommit(input.commit);
     const repoNow = parseJson(project.repo_json);
     if (text(stored.relayId) !== actor.relayId || !commit || commit !== text(stored.commit).toLowerCase() || !repoNow) return null;
+    // An agent's re-check replaced a pending check: only a drift watch of
+    // the ok (write id …:drift) is a drift, never a late result of a re-check
+    // job the pending check left on that relay.
+    if (stored.rechecked && !text(opts.writeId).endsWith(DRIFT_WRITE_SUFFIX)) return null;
     const sent = input.check && typeof input.check === 'object' && !Array.isArray(input.check) ? input.check : {};
     const check = readCommitCheck({ ...sent, commit, relayId: actor.relayId }, { relayId: actor.relayId, commit });
     if (!check || !['missing', 'not_on_target'].includes(check.result)) return null;
@@ -2322,6 +2452,129 @@ export function createProjectService({
     })));
   }
 
+  // -- repository proposals ------------------------------------------------------
+
+  // A project's repository proposals from its history: { pending (the newest
+  // proposal while no later row ended it: { proposalId, url, branch, by, at }),
+  // decided (ids: ended, or replaced by a later proposal) }.
+  function repoProposalsOf(rows) {
+    let pending = null;
+    const decided = new Set();
+    for (const row of rows) {
+      const after = parseJson(row.after_json, {}) || {};
+      const id = text(after.proposalId);
+      if (!id) continue;
+      if (row.action === 'repo.propose') {
+        if (pending) decided.add(pending.proposalId);
+        pending = { proposalId: id, url: text(after.url), branch: text(after.branch), by: parseJson(row.actor_json, {}) || {}, at: row.at };
+      } else {
+        if (pending?.proposalId === id) pending = null;
+        decided.add(id);
+      }
+    }
+    return { pending, decided };
+  }
+
+  // What read_project and the pages show of a waiting proposal.
+  function repoProposalView(pending) {
+    if (!pending) return null;
+    const by = pending.by || {};
+    return {
+      proposalId: pending.proposalId,
+      url: pending.url,
+      branch: pending.branch,
+      proposedBy: { relayId: text(by.relayId) || null, relayName: text(by.relayName) || null, conversationId: text(by.conversationId) || null },
+      proposedAt: pending.at,
+    };
+  }
+
+  /**
+   * An agent's proposal of the project's repository line (`input.url`,
+   * `input.branch`). It is stored, not active: the commit checks read the
+   * confirmed line alone until the owner confirms it. One waits per project,
+   * the newest; `status` answers pending (filed), unchanged (the waiting one
+   * already, in any spelling of the URL) or current (the confirmed line
+   * already: a waiting one is closed as superseded). The version stays.
+   */
+  function proposeRepo(actorInput, ref, input = {}, opts = {}) {
+    return write(actorInput, ref, opts, (ctx) => {
+      const { actor, project } = ctx;
+      if (isPersonActor(actor)) fail(PROJECT_ERRORS.invalid, 'the owner sets the repository in the project settings', { field: 'actor' });
+      if (project.state === 'draft') fail(PROJECT_ERRORS.draft, 'the project is a draft the owner has not confirmed', { projectId: project.id });
+      const line = normalizeRepo({ url: input.url, branch: input.branch });
+      const base = { projectId: project.id, state: project.state, version: project.version };
+      const { pending, decided } = repoProposalsOf(repo.repoHistoryOfProject(project.id));
+      if (sameRepoLine(parseJson(project.repo_json), line)) {
+        if (pending) {
+          ctx.log({ action: 'repo.supersede', after: { proposalId: pending.proposalId } });
+          moved(true);
+        }
+        return { ...base, proposalId: null, status: 'current' };
+      }
+      if (pending && sameRepoLine(pending, line)) return { ...base, proposalId: pending.proposalId, status: 'unchanged' };
+      const proposalId = newId(REPO_PROPOSAL_ID_PREFIX, (id) => decided.has(id) || pending?.proposalId === id);
+      ctx.log({ action: 'repo.propose', after: { proposalId, url: line.url, branch: line.branch } });
+      moved(true);
+      return { ...base, proposalId, status: 'pending' };
+    });
+  }
+
+  /**
+   * The person's answer to the waiting repository proposal: `decision`
+   * confirm (the line as proposed), edit (`input.url`, `input.branch`, the
+   * owner's) or dismiss. A confirm is a repo change like a Settings save: one
+   * project.update with the proposal's id, a new version, and the waiting
+   * verifications withdrawn when the target changes. `input.current` is the
+   * confirmed line the answer was given on (null for none): a line changed
+   * since is a conflict. A proposal ended or replaced before answers
+   * `{ alreadyDecided }`.
+   */
+  function decideRepoProposal(actorInput, ref, proposalId, input = {}, opts = {}) {
+    return write(actorInput, ref, opts, (ctx) => {
+      const { actor, project } = ctx;
+      needPerson(actor, 'deciding a repository proposal');
+      const id = text(proposalId);
+      const decision = text(input.decision);
+      if (!REPO_DECISIONS.includes(decision)) fail(PROJECT_ERRORS.invalid, `decision is one of ${REPO_DECISIONS.join(', ')}`, { field: 'decision' });
+      const { pending, decided } = repoProposalsOf(repo.repoHistoryOfProject(project.id));
+      const base = { projectId: project.id, proposalId: id, state: project.state };
+      if (pending?.proposalId !== id) {
+        if (decided.has(id)) return { ...base, version: project.version, alreadyDecided: true };
+        fail(PROJECT_ERRORS.invalid, 'no such repository proposal in this project', { proposalId: id });
+      }
+      const active = parseJson(project.repo_json);
+      if (input.current !== undefined && !sameRepoLine(input.current, active)) {
+        fail(PROJECT_ERRORS.conflict, 'the repository line changed since this proposal was shown; look at it again', { projectId: project.id, repo: active });
+      }
+      moved(true);
+      if (decision === 'dismiss') {
+        ctx.log({ action: 'repo.dismiss', after: { proposalId: id } });
+        return { ...base, decision, version: project.version };
+      }
+      const line = decision === 'edit' ? normalizeRepo({ url: input.url, branch: input.branch }) : { url: pending.url, branch: pending.branch };
+      const out = applyProjectChanges(ctx, { repo: line }, { proposalId: id, ...(decision === 'edit' ? { edited: true } : {}) });
+      if (out.unchanged) {
+        // That very line is the repo already: nothing changes, the proposal ends.
+        ctx.log({ action: 'repo.supersede', after: { proposalId: id } });
+        return { ...base, decision, version: project.version };
+      }
+      return { ...base, decision, version: out.version, ...(out.verificationsWithdrawn ? { verificationsWithdrawn: out.verificationsWithdrawn } : {}) };
+    });
+  }
+
+  /**
+   * The waiting repository proposals for the Inbox, newest first, one per
+   * project: of projects neither archived nor drafts, with the project's
+   * names and its confirmed line as it is now (`current`).
+   */
+  function inboxRepoProposals({ limit = 100 } = {}) {
+    return repo.pendingRepoProposalsForInbox(limit).flatMap((row) => {
+      const view = repoProposalView(repoProposalsOf([row]).pending);
+      if (!view) return [];
+      return [{ ...view, projectId: row.project_id, projectKey: row.project_key, projectName: row.project_name, current: parseJson(row.project_repo_json) }];
+    });
+  }
+
   // -- links and groups ---------------------------------------------------------
 
   /** Append a link (any writer); only the person removes one. */
@@ -2404,6 +2657,7 @@ export function createProjectService({
     pendingVerifications,
     inboxVerifications,
     inboxRuleProposals,
+    inboxRepoProposals,
     // project
     createProject,
     updateProject,
@@ -2432,6 +2686,8 @@ export function createProjectService({
     // standing rules
     proposeRule,
     decideRuleProposal,
+    proposeRepo,
+    decideRepoProposal,
     // the write-outcome store's retention (its caller schedules it)
     pruneWriteResults: (olderThanMs, nowMs = now()) => repo.pruneWriteResults(olderThanMs, nowMs),
     // one transaction whose notifications wait for the outermost commit

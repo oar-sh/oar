@@ -31,6 +31,11 @@
 // A standing rule an agent proposed is answered with Add, "Edit and add" or
 // Dismiss (POST /api/projects/:id/rule-proposals/:proposal/answer). A rule
 // being edited stays open, with what was typed, over a re-render.
+//
+// A repository line an agent proposed is answered with Confirm, Edit or
+// Dismiss (POST /api/projects/:id/repo-proposals/:proposal/answer), with the
+// confirmed line the card was drawn with: a line changed since is refused.
+// An Edit being typed stays open over a re-render, as a rule's does.
 
 import { apiFetch, answerRelayQuestion, archiveConversation, dismissRemoteRelayRefusalNotice } from './api-client.js';
 import { currentConvId, IS_SHARED_VIEW, setCurrentConv, showTransientRelayNotice } from './store.js';
@@ -47,7 +52,10 @@ import {
   pruneInboxFolds,
   renderInbox,
   restoreInboxFolds,
+  REPO_BRANCH_CHARS,
+  REPO_URL_CHARS,
   RULE_PROPOSAL_CHARS,
+  setRepoEditing,
   setRuleEditing,
 } from './inbox-view.mjs';
 import { captureListAnchor, inboxItemSection, INBOX_ITEM_SELECTOR, restoreListAnchor } from './inbox-scroll-anchor.mjs';
@@ -241,6 +249,11 @@ export function captureDrafts(host) {
     const key = draftKey(field);
     if (key && field.dataset.draftTouched === '1') drafts.set(key, field.value);
   }
+  // A repository card's Edit: its two fields, while it is open.
+  for (const field of host.querySelectorAll('.inbox-repo-edit:not([hidden]) .inbox-repo-field')) {
+    const key = draftKey(field);
+    if (key) drafts.set(`${key}:${field.name}`, field.value);
+  }
   const active = document.activeElement;
   return active?.classList?.contains('inbox-answer-text') && host.contains(active) ? draftKey(active) : '';
 }
@@ -253,6 +266,12 @@ export function restoreDrafts(host, focusedKey) {
     // counter counts the draft.
     if (drafts.has(key) && field.closest('.inbox-rule-edit')) setRuleEditing(field.closest('.inbox-item'), true);
     if (key && key === focusedKey) field.focus({ preventScroll: true });
+  }
+  for (const field of host.querySelectorAll('.inbox-repo-field')) {
+    const key = `${draftKey(field)}:${field.name}`;
+    if (!drafts.has(key)) continue;
+    field.value = drafts.get(key);
+    setRepoEditing(field.closest('.inbox-item'), true);
   }
 }
 
@@ -480,6 +499,27 @@ async function answerVerification(card, data, decision) {
   return true;
 }
 
+// What "Check again" answered, as the project page says it.
+export const COMMIT_CHECK_AGAIN_TEXT = Object.freeze({
+  ok: 'Checked: the commit is on the target branch.',
+  not_on_target: 'Checked: the commit is not on the target branch.',
+  missing: 'Checked: the commit is not in the checkout.',
+  pending: 'Not checked yet: the checkout could not say. Try again later.',
+});
+
+// "Check again" on a pending commit check's card: the project page's route.
+async function checkCommitAgain(data) {
+  const url = `/api/projects/${encodeURIComponent(data.projectId || '')}/slices/${encodeURIComponent(data.sliceId || '')}/check-again`;
+  const result = await postJson(url, {});
+  if (!result.ok) {
+    showTransientRelayNotice(result.refusal || 'The check did not run. Try again.', 6000);
+    return true;
+  }
+  const answer = result.response || {};
+  showTransientRelayNotice(answer.superseded ? 'Checked, but the slice changed meanwhile.' : (COMMIT_CHECK_AGAIN_TEXT[answer.result] || 'Checked.'), 6000);
+  return true;
+}
+
 function fieldText(card) {
   return String(card?.querySelector('.inbox-answer-text')?.value || '').trim();
 }
@@ -683,8 +723,36 @@ async function handleAction(target) {
     await window.toggleProjectsView?.({ focus: id });
     return;
   }
+  if (data.inboxAction === 'commit-reopen') {
+    // The project's page, with the slice's Reopen dialog open (it leaves the Inbox).
+    const id = String(data.projectId || '').trim();
+    if (!id) return;
+    previousConversationId = '';
+    await window.toggleProjectsView?.({ focus: id });
+    if (!window.openProjectSliceReopen?.(String(data.sliceId || ''))) {
+      showTransientRelayNotice(`${data.sliceKey || 'That slice'} shows no Reopen now: it may have changed meanwhile.`, 6000);
+    }
+    return;
+  }
+  if (data.inboxAction === 'commit-check-again') {
+    // Its own button only: one that is off stays off.
+    if (target.disabled) return;
+    target.disabled = true;
+    let done = false;
+    try {
+      done = await checkCommitAgain(data);
+    } finally {
+      if (target.isConnected) target.disabled = false;
+    }
+    if (done) await refreshInbox();
+    return;
+  }
   if (data.inboxAction === 'rule-edit' || data.inboxAction === 'rule-edit-cancel') {
     editRuleProposal(card, data, data.inboxAction === 'rule-edit');
+    return;
+  }
+  if (data.inboxAction === 'repo-edit' || data.inboxAction === 'repo-edit-cancel') {
+    editRepoProposal(card, data, data.inboxAction === 'repo-edit');
     return;
   }
   if (data.inboxAction === 'relay-settings') {
@@ -712,6 +780,9 @@ async function handleAction(target) {
     else if (data.inboxAction === 'rule-add') done = await answerRuleProposal(card, data, 'add');
     else if (data.inboxAction === 'rule-edit-add') done = await answerRuleProposal(card, data, 'edit');
     else if (data.inboxAction === 'rule-dismiss') done = await answerRuleProposal(card, data, 'dismiss');
+    else if (data.inboxAction === 'repo-confirm') done = await answerRepoProposal(card, data, 'confirm');
+    else if (data.inboxAction === 'repo-edit-confirm') done = await answerRepoProposal(card, data, 'edit');
+    else if (data.inboxAction === 'repo-dismiss') done = await answerRepoProposal(card, data, 'dismiss');
   } finally {
     if (!done) for (const node of buttons) node.disabled = false;
   }
@@ -760,6 +831,69 @@ function editRuleProposal(card, data, editing) {
     delete field.dataset.draftTouched;
     field.value = field.defaultValue;
   }
+}
+
+// Answers after which the repository card is not what the Inbox shows any
+// more: decided, gone, or the confirmed line changed since it was drawn.
+const REPO_STALE_CODES = new Set([...RULE_STALE_CODES, 'PROJECT_CONFLICT']);
+const REPO_DONE_TEXT = Object.freeze({
+  confirm: 'Confirmed: commit checks use this repository now.',
+  edit: 'Confirmed as you edited it: commit checks use it now.',
+  dismiss: 'Dismissed: the repository stays as it is.',
+});
+
+// The confirmed line the card was drawn with (null for none).
+function drawnRepoLine(card) {
+  try {
+    const line = JSON.parse(card?.dataset?.current || 'null');
+    return line && typeof line === 'object' ? { url: String(line.url ?? ''), branch: String(line.branch ?? '') } : null;
+  } catch {
+    return null;
+  }
+}
+
+function repoFieldText(card, name, max) {
+  return String(card?.querySelector(`.inbox-repo-field[name="${name}"]`)?.value || '').trim().slice(0, max);
+}
+
+// Confirm, Edit's Confirm (the line in the card's fields) or Dismiss on a proposed repository.
+async function answerRepoProposal(card, data, decision) {
+  const body = { decision, current: drawnRepoLine(card) };
+  if (decision === 'edit') {
+    body.url = repoFieldText(card, 'url', REPO_URL_CHARS);
+    body.branch = repoFieldText(card, 'branch', REPO_BRANCH_CHARS);
+    if (!body.url || !body.branch) {
+      showTransientRelayNotice('Type the repository URL and its branch first, or Cancel.');
+      return false;
+    }
+  }
+  const url = `/api/projects/${encodeURIComponent(data.projectId || '')}/repo-proposals/${encodeURIComponent(data.itemId || '')}/answer`;
+  const result = await postJson(url, body);
+  if (!result.ok) {
+    showTransientRelayNotice(result.refusal || 'The answer did not go through. Try again.', 6000);
+    if (REPO_STALE_CODES.has(result.code)) void refreshInbox();
+    return false;
+  }
+  forgetRepoDraft(data);
+  showTransientRelayNotice(REPO_DONE_TEXT[decision]);
+  return true;
+}
+
+function forgetRepoDraft(data) {
+  for (const name of ['url', 'branch']) drafts.delete(`self:${data.itemId}:${name}`);
+}
+
+// Edit opens the card's fields (kept over a re-render while open); Cancel
+// closes them and puts back the line as proposed.
+function editRepoProposal(card, data, editing) {
+  const field = setRepoEditing(card, editing);
+  if (!field) return;
+  if (editing) {
+    field.focus({ preventScroll: true });
+    return;
+  }
+  forgetRepoDraft(data);
+  for (const input of card.querySelectorAll('.inbox-repo-field')) input.value = input.defaultValue;
 }
 
 /**

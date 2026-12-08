@@ -5,6 +5,98 @@ All notable changes to OAR are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.9.38] — 2026-12-08
+
+Highlights: agents propose a project's repository and you confirm it with
+one click. A commit check that stays pending, a slice verified before the
+slices it depends on, and a slice you reopen now get your attention or tell
+the agents that worked on it. Markdown previews show the right `<picture>`
+source for your theme and play `<video>` and `<audio>` sources, long
+messages with many maths markers render faster, and code highlighting is
+updated to fix a page hang.
+
+### Added
+
+- **A commit check still pending gets your attention.** A verified slice whose commit check is still pending 2 hours after the verify now has the warning `commit_pending` (told once; before that it shows quietly), and the Inbox shows one **Commit check · waits on you** card per project listing those slices, each with **Check again** and **Reopen** (Reopen opens the project's page at the slice's dialog). Check again is off, with the reason, once the slice's week of re-checks has ended or the check cannot answer. The card goes by itself once each check answers ok; a paired relay's Inbox shows it to open there. An agent can now check a pending commit at once by sending `verified` again on the slice: only an ok is stored, and every `verified` with a repo answers the check it ran as `commitCheck`.
+- **A reopened slice tells the agents that worked on it.** When you reopen a verified slice, the session that implemented it and the one that verified it (or asked you to) get a message with the slice, its new state and your reason, on a paired relay too; archived sessions are skipped. The page says how many were told, and the slice shows **Reopened by the owner** (the warning `reopened`, shown and not told) until it is verified again or dropped.
+- **Agents propose a project's repository; you confirm it with one click.** An agent's `update_project` with `repo` and `branch` used to come back with them under `ignored`; it now files a repository proposal. It is stored but not in use: commit checks use only the line you confirmed. The project's page shows **Proposed by …** with **Confirm**, **Edit** and **Dismiss**, and the Inbox has a **Repository · waits on you** card; only you decide it, and a line proposed again after a confirm waits for a new confirm. A proposed URL loses its user name, password, query and fragment, a `user@host:path` line keeps its user (the SSH login) and loses only a password, and `owner/repo` is refused: a full URL or `user@host:path` is needed. An agent that creates a project without a repository gets the warning "no repository proposed", with its checkout's origin and branch as a suggestion. A relay on an older OAR that keeps the project answers "the home relay is older: the repository proposal was not applied".
+
+- **A slice verified before its dependencies gets a warning.** A verified slice that depends on a slice that is not verified (or was dropped) now has the warning `verified_before_dependency` on the project's page and in `read_project`, told once to a `project_changed` subscription; it goes once the dependency is verified or the dependency is removed, and comes back when the dependency is reopened. The `update_slice` that verifies such a slice is still taken, and its answer carries a `note` naming the open dependencies.
+
+### Fixed
+
+- **A proposed repository is the one you see, the hint stays quick, and an import keeps its call.** A repository URL or branch with an invisible or bidi control character (a zero-width space, a direction mark, a soft hyphen, a control character) is refused, and so is a branch with any space, because the Inbox card cannot show them as they are. This holds for every repository line, an agent's proposal and the one you set yourself alike, so a branch name with an invisible joiner, as some emoji have, is refused too. The suggestion a new project gets from its checkout now gives up after 3 seconds even while other git reads are busy. An import session's `repo` and `branch` come back under `ignored` again instead of refusing its whole `update_project`.
+- **A picture in a markdown file's HTML preview shows the variant that matches OAR's theme.** A `<picture>` with a dark and a light `<source>` (the usual README logo) now shows the one for OAR's light or dark theme instead of its fallback image, and an image with `srcset` shows one of its candidates. A `<video>` or `<audio>` plays the first `<source>` it can play.
+- **Long messages with many `$` signs, or with unclosed `\begin{…}` environments, render faster.** The search for the next formula no longer reads the rest of the message at every `$`, and a paragraph of unclosed environments is searched once instead of once per line. What is shown as a formula is unchanged.
+- **Long messages with many `\begin{…}` environments that an `\end{…}` nearby never closes render faster.** Each paragraph's environments are now paired with their ends in one pass, instead of searched from every `\begin` to the size limit. What is shown as a formula is unchanged.
+- **Long messages with many unclosed maths blocks render faster.** A `\begin{…}`, `$$` or `\[` that starts a block and that no closer ends (for example, one before every heading) is searched once now, instead of each time to the size limit. What is shown as a formula is unchanged.
+- **A relative image in a markdown file ignores a query written after it.** `x.png?v=2` loads `x.png` from the file's folder. Before, the query was added to the relay's own address of the file: on a drive it was refused, in the workspace it could load the file from the wrong folder. An anchor (`chart.svg#part`) is kept.
+- **A relative image of `.`, `..` or a folder (`img/`) in a markdown file loads nothing**, instead of asking the relay for a folder and being refused.
+- **A `<picture>` in a markdown file shows an image, and a `<video>` or `<audio>` with `<source>` children plays one of them.** Both showed nothing before; which one is picked is in the entry about the theme above.
+- **An image wrapped in another element inside a `<picture>` shows the image a browser would.** It now shows its own address instead of the picture's `<source>`, and an image in a `<picture>` inside another `<picture>` shows the inner picture's source. An image address that starts with a non-breaking space or a byte order mark now loads without it.
+- **A slice's commit must be its full id.** `update_slice` refuses a short hash, as before, now naming `git rev-parse <hex>` to get the full id, and also refuses a full-length id ending in 12 or more zeros (a short hash padded to length), at implemented and verified, on a paired relay and in an import too. The tool's description no longer says a short hash is taken.
+- **A headless Chromium browser is named Chrome** (since 0.9.36, whose notes left it out). A browser that a script or a test run drives without a window calls itself HeadlessChrome; it now signs in as "Chrome on Linux" (or its system) in **Settings → Security → Browsers signed in** and in the *New browser signed in* notice, where it was "Safari on …" before. A browser that signed in earlier keeps the name it got then until you **Rename** it.
+- **A project's page opened from a link remembers the same as one opened from the list.** A link may name the project by its key, and the milestones opened or closed, the slices unfolded and the last visit were then kept apart from the page opened from the list. They are kept once per project now; what a page opened by a link kept before joins them when you next open it, and where the two disagree on a milestone, the list's page wins.
+- **A paired relay's wrong answer about where a session came from no longer blocks that session's project checks for good.** When a session was created on another relay before such lines were recorded, OAR asks that relay for the session's line of creators. It now keeps the answer only when its own check of the whole line agrees, first filling in any other such older session the line runs through, so the next answer can still make the session verify.
+- **The 0.9.36 notes on folding a slice, completed.** A folded slice's head also keeps its activity spinner, while a session works on it, and its **⚠** badge with the count of its warnings; the 0.9.36 entry "Fold a slice on a project's page" left both out. The app is unchanged.
+- **A crafted C or C++ code block can no longer make the page hang while it is highlighted.** Code highlighting uses highlight.js 11.12.0 (was 11.9.0), which fixes it: a long run of words took seconds and more to highlight. A `<script>` block inside an HTML code sample is now always highlighted as JavaScript.
+- **The project page no longer gets stuck on loading when you switch projects, or close and reopen one, while older history is still loading.** A switch (or close) while the page was paging back to your last visit left the next page on "Loading the project…" until a manual Refresh, and so did opening the same project again; the stale answer is now left behind and the new page loads.
+
+### Upgrade notes
+
+- **No database update and no new packages.** 0.9.38 starts on 0.9.37's
+  database as it is, and its runtime dependencies are the same versions as
+  0.9.37's. The new warnings are worked out when a project is read, not
+  stored; a repository proposal is kept in the project's changes.
+- **The update into 0.9.38 is run by 0.9.37's updater**, the **Update**
+  button and `oar update` alike: `npm install -g --ignore-scripts
+  @oar-sh/oar@0.9.38` with the npm the relay finds, then a relay restart, as
+  before.
+- **A repository line saved under 0.9.37 stays as it is**, also one with an
+  invisible or bidi control character or with a non-ASCII space in its
+  branch, and commit checks keep using it. Saving such a line again, or
+  proposing one, is refused.
+- **A paired relay that still runs 0.9.37** and keeps a project does not
+  take a repository proposal: an agent's `update_project` with `repo` and
+  `branch` is answered with "the home relay is older: the repository
+  proposal was not applied", and the other changes of the same call are made
+  there (the answer lists them).
+- **A session on a paired relay that still runs 0.9.37** is not told when
+  you reopen a slice it worked on: that relay does not take the message.
+  The page still counts it as "on a paired relay being told"; that it was
+  skipped because that relay is older shows only in this relay's log.
+- **A relay on 0.9.37 that watches a project here** with `project_changed`
+  reads the new warnings by their names, for example `warning
+  verified_before_dependency on slice "<key>" (<id>)`.
+
+### Downgrade notes
+
+Going back to 0.9.37 is safe: `oar update --to 0.9.37` or `npm install -g
+@oar-sh/oar@0.9.37` (in a git checkout: `git checkout v0.9.37`, `npm ci`,
+then a relay restart). There is no database change to undo. What changes
+back:
+
+- **A repository proposal waits unseen.** 0.9.37 shows no **Proposed by …**
+  on the project's page and no **Repository · waits on you** card, and it
+  cannot be confirmed or dismissed there. Commit checks keep using the
+  repository you confirmed. Back on 0.9.38 the waiting proposal shows again
+  as it was. Under 0.9.37 an agent's `repo` and `branch` come back under
+  `ignored` again, and a call with nothing else is refused as having
+  nothing to do.
+- **The new warnings go.** A verified slice whose commit check is still
+  pending shows `commit_check` ("The commit check is still pending.") again,
+  told once after its first hourly re-check, and there is no **Commit check
+  · waits on you** card; `reopened` and `verified_before_dependency` are not
+  shown. An agent's `verified` on a verified slice is answered as unchanged
+  and runs no check.
+- **A repository line with an invisible or bidi control character**, or a
+  branch with a non-ASCII space, can be saved again under 0.9.37.
+- **A project's page opened by a link with the project's key** keeps its
+  opened milestones, unfolded slices and last visit apart from the page
+  opened from the list again; what 0.9.38 already joined stays with the page
+  from the list.
+- **Lines of creators 0.9.38 filled in stay**, and 0.9.37 uses them.
+
 ## [0.9.37] — 2026-12-06
 
 Highlights: a slice can move to another milestone of its project, from its

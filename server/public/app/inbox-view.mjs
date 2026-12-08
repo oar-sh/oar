@@ -54,6 +54,8 @@ const VERIFY_NOTE_CHARS = 4_000;
 const VERIFY_FIELD_CHARS = 200;
 // A project import waiting on the person (Confirm or Discard its draft).
 export const INBOX_IMPORT_KIND = PROJECT_IMPORT_KIND;
+// Verified slices whose commit check stays pending (server/services/project-commit-pending-card.mjs).
+export const INBOX_COMMIT_PENDING_KIND = 'commit_pending';
 // A project a paired relay moves here (server/services/project-move-offer.mjs).
 export const INBOX_MOVE_KIND = 'project_move';
 // A Refuse's reason, at most (the server clips it the same).
@@ -61,6 +63,11 @@ export const MOVE_NOTE_CHARS = 500;
 const MOVE_FIELD_CHARS = 120;
 // A standing rule an agent proposed (server/services/project-rule-card.mjs).
 export const INBOX_RULE_KIND = 'rule_proposal';
+// A repository line an agent proposed (server/services/project-repo-card.mjs).
+export const INBOX_REPO_KIND = 'repo_proposal';
+// The longest repository URL (the server's PROJECT_LIMITS.url) and branch the card shows or takes.
+export const REPO_URL_CHARS = 2000;
+export const REPO_BRANCH_CHARS = 200;
 // The longest proposed rule, and the longest the owner's edit may be.
 export const RULE_PROPOSAL_CHARS = 1000;
 // Dropped from an agent's rule before it is shown: control and bidi
@@ -315,7 +322,7 @@ export function canAnswerThere(item, relay) {
   if (toText(item?.status) !== 'pending') return false;
   if (!ANSWER_THERE_QID_PATTERN.test(toText(item?.id))) return false;
   const kind = toText(item?.kind);
-  if (kind === 'plan' || kind === 'relay_notice' || kind === INBOX_VERIFY_KIND || kind === INBOX_IMPORT_KIND || kind === INBOX_MOVE_KIND || kind === INBOX_RULE_KIND || item?.structured || item?.multiSelect) return false;
+  if (kind === 'plan' || kind === 'relay_notice' || kind === INBOX_VERIFY_KIND || kind === INBOX_COMMIT_PENDING_KIND || kind === INBOX_IMPORT_KIND || kind === INBOX_MOVE_KIND || kind === INBOX_RULE_KIND || kind === INBOX_REPO_KIND || item?.structured || item?.multiSelect) return false;
   // A paired relay's approval comes without its choices: one button, the
   // choice is made there.
   if (kind === 'approval') return true;
@@ -595,6 +602,52 @@ export function buildVerificationItem(doc, item, { relay = null, now = Date.now(
 }
 
 /**
+ * Verified slices of a project whose commit check stays pending: each with
+ * Check again (off, with why, once it cannot answer) and Reopen (the
+ * project page's dialog). It goes when the warnings clear; nothing
+ * dismisses it. A paired relay's lists the slices alone, with "Open there".
+ */
+export function buildCommitPendingItem(doc, item, { relay = null, now = Date.now() } = {}) {
+  const card = el(doc, 'article', 'inbox-item inbox-card inbox-commit-pending');
+  card.dataset.itemId = toText(item.id);
+  card.dataset.kind = INBOX_COMMIT_PENDING_KIND;
+  if (relay?.id) card.dataset.relayId = relay.id;
+  card.dataset.status = toText(item.status) || 'pending';
+  card.append(headLine(doc, item, { relay, now, label: 'Commit check · waits on you' }));
+  const short = (value) => toText(value).slice(0, VERIFY_FIELD_CHARS);
+  card.append(el(doc, 'div', 'inbox-item-header', `Project ${short(item.projectName) || short(item.projectKey) || '?'}`));
+  card.append(el(doc, 'p', 'inbox-item-question', toText(item.question)));
+  const own = relay?.self === true;
+  const list = el(doc, 'ul', 'inbox-commit-pending-slices');
+  for (const slice of Array.isArray(item.slices) ? item.slices : []) {
+    const row = el(doc, 'li', 'inbox-commit-pending-slice');
+    const name = [short(slice?.sliceKey), short(slice?.sliceTitle)].filter(Boolean).join(' · ') || '?';
+    row.append(el(doc, 'span', 'inbox-commit-pending-name', `${name}${short(slice?.reason) ? ` (pending: ${short(slice.reason)})` : ''}`));
+    if (own && toText(slice?.sliceId)) {
+      const data = { relayId: 'self', projectId: toText(item.projectId), sliceId: toText(slice.sliceId), sliceKey: short(slice.sliceKey) };
+      const actions = el(doc, 'div', 'inbox-item-actions');
+      const off = toText(slice?.checkAgain?.off);
+      const check = button(doc, 'inbox-choice inbox-commit-pending-check', 'Check again', { ...data, inboxAction: 'commit-check-again' });
+      if (off) {
+        check.disabled = true;
+        check.dataset.off = off;
+        check.title = toText(slice.checkAgain.text);
+      }
+      actions.append(check);
+      actions.append(button(doc, 'inbox-choice inbox-commit-pending-reopen', 'Reopen', { ...data, inboxAction: 'commit-reopen' }));
+      if (off) actions.append(el(doc, 'span', 'inbox-item-note', toText(slice.checkAgain.text)));
+      row.append(actions);
+    }
+    list.append(row);
+  }
+  const more = Number.isInteger(item.more) && item.more > 0 ? item.more : 0;
+  if (more) list.append(el(doc, 'li', 'inbox-commit-pending-more', `and ${more} more`));
+  card.append(list);
+  if (!own && item.status === 'pending') card.append(openThereActions(doc, { ...item, session: { id: '' } }, relay));
+  return card;
+}
+
+/**
  * A project import: the draft's counts, and Open (the project's page), Open
  * the session, Discard, and Confirm once the importer proposed the draft;
  * before that a line says whether it works, asks, or stopped.
@@ -717,6 +770,9 @@ export function syncRuleEditCount(card) {
 // box's label and counter (the warning colour at the limit).
 export const INBOX_RULE_CSS = `
   .inbox-rule .inbox-rule-dismiss { color: var(--text); }
+  .inbox-repo .inbox-repo-dismiss { color: var(--text); }
+  .inbox-repo-url { overflow-wrap: anywhere; }
+  .inbox-repo-edit { display: grid; gap: calc(4px * var(--ui-scale)); }
   .inbox-rule-edit-field { display: grid; gap: calc(2px * var(--ui-scale)); }
   .inbox-rule-edit-label { font-size: var(--fs-meta-sm); color: var(--text); }
   .inbox-rule-count { color: var(--muted); font-size: var(--fs-meta-sm); }
@@ -817,6 +873,100 @@ export function setRuleEditing(card, editing) {
   return edit.querySelector('textarea');
 }
 
+/** A proposed repository URL or branch as the card shows it: one line of text, unsafe characters dropped, clipped. */
+export function repoLineText(value, max = REPO_URL_CHARS) {
+  return String(value ?? '').replace(RULE_UNSAFE_CHARS, '').replace(/\s+/g, ' ').trim().slice(0, max);
+}
+
+// "<url> on <branch>", or the absence of a line.
+function repoLineWords(line) {
+  const url = repoLineText(line?.url);
+  if (!url) return 'no repository set';
+  const branch = repoLineText(line?.branch, REPO_BRANCH_CHARS);
+  return branch ? `${url} on ${branch}` : url;
+}
+
+/**
+ * A repository line an agent proposed for a project of this relay: the URL
+ * and branch as proposed, the line it would replace, who proposed it, and
+ * Confirm, Edit (the line in two fields to change first, with Confirm and
+ * Cancel) and Dismiss. The URL is shown as text, never as a link; the card
+ * keeps the line it was drawn with (`current`), which each answer sends.
+ */
+export function buildRepoProposalItem(doc, item, { relay = null, now = Date.now() } = {}) {
+  addRuleStyle(doc);
+  const card = el(doc, 'article', 'inbox-item inbox-card inbox-repo');
+  const id = toText(item.id);
+  card.dataset.itemId = id;
+  card.dataset.kind = INBOX_REPO_KIND;
+  if (relay?.id) card.dataset.relayId = relay.id;
+  card.dataset.status = toText(item.status) || 'pending';
+  const current = item.current && typeof item.current === 'object' && toText(item.current.url)
+    ? { url: String(item.current.url), branch: String(item.current.branch ?? '') }
+    : null;
+  card.dataset.current = JSON.stringify(current);
+  card.append(headLine(doc, item, { relay, now, label: 'Repository · waits on you' }));
+  const short = (value) => repoLineText(value, MOVE_FIELD_CHARS);
+  const name = short(item.projectName) || short(item.projectKey) || '?';
+  card.append(el(doc, 'div', 'inbox-item-header', `Project ${name}`));
+  card.append(el(doc, 'p', 'inbox-item-question', `Use this repository for ${name}?`));
+  const url = repoLineText(item.url);
+  const branch = repoLineText(item.branch, REPO_BRANCH_CHARS);
+  const proposed = el(doc, 'div', 'inbox-item-question inbox-repo-line');
+  proposed.append(el(doc, 'code', 'inbox-repo-url', url), ' on ', el(doc, 'code', 'inbox-repo-branch', branch));
+  card.append(proposed);
+  card.append(el(doc, 'div', 'inbox-item-detail inbox-repo-current', `Now: ${repoLineWords(current)}. Commit checks use only the confirmed line.`));
+  const sessionId = toText(item?.session?.id);
+  const line = el(doc, 'div', 'inbox-item-session');
+  if (sessionId && relay?.self) {
+    line.append('Proposed by ', button(doc, 'inbox-open-session', short(item?.session?.title) || 'a session', { inboxAction: 'open', sessionId }), ' on this relay');
+  } else {
+    line.append(`Proposed by ${short(item.proposedByText) || 'an agent on another relay'}`);
+  }
+  card.append(line);
+  if (!relay?.self || item.status !== 'pending') return card;
+  const data = { relayId: 'self', itemId: id, projectId: toText(item.projectId) };
+  const actions = el(doc, 'div', 'inbox-item-actions inbox-repo-actions');
+  actions.append(button(doc, 'inbox-answer inbox-repo-confirm', 'Confirm', { ...data, inboxAction: 'repo-confirm' }));
+  actions.append(button(doc, 'inbox-choice inbox-repo-edit-open', 'Edit', { ...data, inboxAction: 'repo-edit' }));
+  actions.append(button(doc, 'inbox-dismiss inbox-rule-dismiss inbox-repo-dismiss', 'Dismiss', { ...data, inboxAction: 'repo-dismiss' }));
+  card.append(actions);
+  // Edit: folded away until asked for.
+  const edit = el(doc, 'div', 'inbox-repo-edit');
+  edit.hidden = true;
+  const field = (name, label, value, max) => {
+    const input = el(doc, 'input', 'inbox-repo-field');
+    input.type = 'text';
+    input.name = name;
+    input.maxLength = max;
+    input.spellcheck = false;
+    input.autocomplete = 'off';
+    input.defaultValue = value;
+    input.value = value;
+    const wrap = el(doc, 'label', 'inbox-rule-edit-field');
+    wrap.append(el(doc, 'span', 'inbox-rule-edit-label', label), input);
+    return wrap;
+  };
+  edit.append(field('url', 'Repository URL', url, REPO_URL_CHARS), field('branch', 'Branch', branch, REPO_BRANCH_CHARS));
+  const editActions = el(doc, 'div', 'inbox-item-actions');
+  editActions.append(button(doc, 'inbox-answer inbox-repo-edit-confirm', 'Confirm', { ...data, inboxAction: 'repo-edit-confirm' }));
+  editActions.append(button(doc, 'inbox-choice inbox-repo-edit-cancel', 'Cancel', { ...data, inboxAction: 'repo-edit-cancel' }));
+  edit.append(editActions);
+  card.append(edit);
+  return card;
+}
+
+/** Opens or closes a repository card's Edit fields; answers the URL field. */
+export function setRepoEditing(card, editing) {
+  const edit = card?.querySelector?.('div.inbox-repo-edit');
+  const actions = card?.querySelector?.('.inbox-repo-actions');
+  if (!edit || !actions) return null;
+  edit.hidden = !editing;
+  actions.hidden = !!editing;
+  actions.style.display = editing ? 'none' : '';
+  return edit.querySelector('input[name="url"]');
+}
+
 /**
  * This relay's own notice of a paired relay's refused claim (origin binding):
  * what happened, a way to the relay's entry in Settings → Relays, Dismiss.
@@ -843,9 +993,11 @@ function buildItem(doc, item, relay, now, pairedAnswers = false) {
   }
   if (item.kind === 'plan') return buildPlanItem(doc, item, { relay, now });
   if (item.kind === INBOX_VERIFY_KIND) return buildVerificationItem(doc, item, { relay, now });
+  if (item.kind === INBOX_COMMIT_PENDING_KIND) return buildCommitPendingItem(doc, item, { relay, now });
   if (item.kind === INBOX_IMPORT_KIND) return buildProjectImportItem(doc, item, { relay, now });
   if (item.kind === INBOX_MOVE_KIND) return buildProjectMoveItem(doc, item, { relay, now });
   if (item.kind === INBOX_RULE_KIND) return buildRuleProposalItem(doc, item, { relay, now });
+  if (item.kind === INBOX_REPO_KIND) return buildRepoProposalItem(doc, item, { relay, now });
   return buildCardItem(doc, item, { relay, now });
 }
 
@@ -875,9 +1027,11 @@ function foldedKindLabel(item) {
   if (kind === 'plan') return 'Plan';
   if (kind === 'relay_notice') return 'Relay notice';
   if (kind === INBOX_VERIFY_KIND) return 'Verify';
+  if (kind === INBOX_COMMIT_PENDING_KIND) return 'Commit check';
   if (kind === INBOX_IMPORT_KIND) return 'Import';
   if (kind === INBOX_MOVE_KIND) return 'Move';
   if (kind === INBOX_RULE_KIND) return 'Rule';
+  if (kind === INBOX_REPO_KIND) return 'Repository';
   if (kind !== 'approval') return 'Question';
   const variant = toText(item.variant);
   return (toText(item.summary) && Object.hasOwn(INBOX_APPROVAL_VARIANT_LABELS, variant) && INBOX_APPROVAL_VARIANT_LABELS[variant]) || 'Approval';

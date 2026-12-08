@@ -40,8 +40,9 @@
 //   GET  /api/relay-asks/remote/inbox      what its Inbox shows of this relay;
 //                                          `?push=1`: it can push, and each
 //                                          card a turn waits on says who does
-//                                          (`notice`); `?kinds=owner_verify`:
-//                                          it shows verifications, to open here
+//                                          (`notice`); `?kinds=owner_verify,commit_pending`:
+//                                          it shows verifications and pending
+//                                          commit checks, to open here
 //
 // Every text of an ask or card is an agent's: it goes out as data, and the
 // browser shows it as plain text.
@@ -56,6 +57,7 @@ import { RELAY_ASK_REMOTE_PATHS, isMissingRelayAskRoute } from '../services/rela
 import { notPerson } from '../services/relay-principal.mjs';
 import { AUTH_ERROR_CODES } from '../../shared/relay-route-policy.mjs';
 import { OWNER_VERIFY_KIND } from '../services/project-owner-card.mjs';
+import { COMMIT_PENDING_KIND } from '../services/project-commit-pending-card.mjs';
 
 // Whether a paired relay's questions can be answered over the pairing (this
 // relay's Inbox answering there, a paired relay answering here). Off: a
@@ -239,7 +241,9 @@ export function registerRelayAskRoutes(app, deps) {
   } = deps;
   const ownerCard = projects?.ownerCard?.({ sessionOf: (id) => sessionOf(id), relayName: () => remoteRelayRegistry?.selfName?.() }) || null;
   const importCard = projects?.importCard?.() || null;
+  const pendingCard = projects?.commitPendingCard?.() || null;
   const ruleCard = projects?.ruleCard?.({ sessionOf: (id) => sessionOf(id) }) || null;
+  const repoCard = projects?.repoCard?.({ sessionOf: (id) => sessionOf(id) }) || null;
   // Projects paired relays move here, until this relay's person answers.
   const moveOffers = () => {
     try {
@@ -374,8 +378,9 @@ export function registerRelayAskRoutes(app, deps) {
 
   /**
    * What an Inbox shows of this relay: its asks, the cards turns wait on,
-   * and the verifications waiting on its person (for a paired relay only
-   * when it asks for `kinds`: an older one would show them as answerable).
+   * and the verifications and pending commit checks waiting on its person
+   * (for a paired relay only when it asks for their `kinds`: an older one
+   * would show them as answerable).
    * `read`, when given, learns whether the pending cards could be read
    * (`read.pendingCards`): a failed read lists none, which is not "none pending".
    */
@@ -412,8 +417,10 @@ export function registerRelayAskRoutes(app, deps) {
       }
     }
     if (ownerCard && (!forRemote || kinds.includes(OWNER_VERIFY_KIND))) items.push(...ownerCard.items({ forRemote }));
+    if (pendingCard && (!forRemote || kinds.includes(COMMIT_PENDING_KIND))) items.push(...pendingCard.items({ forRemote }));
     if (importCard && !forRemote) items.push(...importCard.items());
     if (ruleCard && !forRemote) items.push(...ruleCard.items());
+    if (repoCard && !forRemote) items.push(...repoCard.items());
     if (projects && !forRemote) items.push(...moveOffers());
     return items.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
   }
@@ -453,7 +460,7 @@ export function registerRelayAskRoutes(app, deps) {
       };
     }
     try {
-      const response = await remoteRelayClient.request(relay, 'GET', `${RELAY_ASK_REMOTE_PATHS.inbox}?kinds=${OWNER_VERIFY_KIND}`, { timeoutMs: INBOX_REMOTE_TIMEOUT_MS });
+      const response = await remoteRelayClient.request(relay, 'GET', `${RELAY_ASK_REMOTE_PATHS.inbox}?kinds=${OWNER_VERIFY_KIND},${COMMIT_PENDING_KIND}`, { timeoutMs: INBOX_REMOTE_TIMEOUT_MS });
       const items = (Array.isArray(response?.items) ? response.items : []).slice(0, RELAY_ASK_LIMITS.listMax);
       return { ...entry, reachable: true, items };
     } catch (error) {
@@ -566,6 +573,31 @@ export function registerRelayAskRoutes(app, deps) {
     } catch (error) {
       res.status(500).json({ error: 'The answer failed on this relay; see its server log.', code: REMOTE_RELAY_ERROR_CODES.internal });
       console.warn(`[projects] rule proposal answer failed: ${error?.code || error?.name || 'error'}`);
+    }
+  });
+
+  // POST /api/projects/:projectId/repo-proposals/:proposalId/answer —
+  // `{ decision: 'confirm' | 'edit' | 'dismiss', url, branch, current }`, by
+  // this relay's person only; `current` is the confirmed line the card showed
+  // (null for none). Already decided: 409 PROJECT_ALREADY_DECIDED; the line
+  // changed since: 409 PROJECT_CONFLICT.
+  app.post('/api/projects/:projectId/repo-proposals/:proposalId/answer', auth, (req, res) => {
+    if (refuseRemote(req, res)) return;
+    if (!repoCard) return res.status(503).json({ error: 'Projects are not available on this relay.', code: REMOTE_RELAY_ERROR_CODES.unsupported });
+    const body = asObject(req.body);
+    try {
+      const out = repoCard.answer({
+        projectId: req.params.projectId,
+        proposalId: req.params.proposalId,
+        decision: body.decision,
+        url: body.url,
+        branch: body.branch,
+        current: body.current,
+      });
+      res.status(out.status).json(out.body);
+    } catch (error) {
+      res.status(500).json({ error: 'The answer failed on this relay; see its server log.', code: REMOTE_RELAY_ERROR_CODES.internal });
+      console.warn(`[projects] repository proposal answer failed: ${error?.code || error?.name || 'error'}`);
     }
   });
 

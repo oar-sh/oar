@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import http from 'node:http';
 
+import { listenOnFetchablePort } from '../../tests/helpers/fetchable-port.mjs';
 import webPushSender, {
   MAX_PAYLOAD_BYTES,
   WebPushError,
@@ -264,8 +265,8 @@ async function startPushService(handler) {
       handler(request, res);
     });
   });
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const origin = `http://127.0.0.1:${server.address().port}`;
+  const port = await listenOnFetchablePort(server, '127.0.0.1');
+  const origin = `http://127.0.0.1:${port}`;
   return {
     origin,
     endpoint: `${origin}/push/sub-1`,

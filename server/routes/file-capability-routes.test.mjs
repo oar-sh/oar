@@ -8,11 +8,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
 import Database from 'better-sqlite3';
 
+import { listenOnFetchablePort } from '../../tests/helpers/fetchable-port.mjs';
 import { captureRoutes, makeRouteDeps } from './messages-routes-test-harness.mjs';
 import { createAuthFailureLockout, createRelayAuth } from '../services/relay-auth.mjs';
 import { createOwnerSecretStore } from '../services/owner-secret-store.mjs';
@@ -155,11 +157,10 @@ async function startRelay(t, { filePlatform = HOST_PLATFORM, drives = null } = {
     assert.equal(typeof handler, 'function', key);
     app[method.toLowerCase()](routePath, relayAuth.auth, handler);
   }
-  const server = await new Promise((resolve) => {
-    const listening = app.listen(0, '127.0.0.1', () => resolve(listening));
-  });
+  const server = http.createServer(app);
+  const port = await listenOnFetchablePort(server, '127.0.0.1');
   t.after(() => new Promise((resolve) => server.close(resolve)));
-  const base = `http://127.0.0.1:${server.address().port}`;
+  const base = `http://127.0.0.1:${port}`;
   const call = (route, { method = 'GET', headers = {}, body } = {}) => fetch(`${base}${route}`, {
     method,
     headers: { 'Sec-Fetch-Site': 'same-origin', ...(body ? { 'Content-Type': 'application/json' } : {}), ...headers },

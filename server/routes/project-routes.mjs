@@ -29,7 +29,7 @@
 //                                            the owner's "Reopen" of a
 //                                            verified slice ({ state:
 //                                            in_progress | implemented, note,
-//                                            version })
+//                                            version }); answers who is told
 //   POST   /api/projects/:projectId/slices/:sliceId/move
 //                                            the owner's "Move to milestone…"
 //                                            ({ milestone, after?, version,
@@ -64,6 +64,7 @@ import { PROJECT_ERRORS, PROJECT_LIMITS, PROJECT_STATES, ProjectError } from '..
 import { TOO_OLD } from '../services/project-remote.mjs';
 import { createProjectRepository } from '../repositories/project-repository.mjs';
 import { createProjectActivityGather } from '../services/project-activity.mjs';
+import { createProjectReopenNotice } from '../services/project-reopen-notice.mjs';
 import { createProjectPage, pageHistory } from '../services/project-page.mjs';
 import { createMoveTargets, isUnresolvedMove, resolvedMove, settingsChanges, unresolvedMoveText } from '../services/project-settings.mjs';
 
@@ -381,6 +382,14 @@ export function registerProjectRoutes(app, {
     } catch {}
   };
   const outcomeOf = (error) => toText(error?.code) || 'error';
+  // The sessions that worked on a reopened slice are told (project-reopen-notice.mjs).
+  const reopenNotice = createProjectReopenNotice({
+    parts,
+    registry: remoteRelayRegistry,
+    client: remoteRelayClient,
+    relayName: () => remoteRelayRegistry?.selfName?.() || '',
+    logger,
+  });
 
   // One check per slice at a time: a second click, or another tab, waits for it.
   const checking = new Map();
@@ -414,6 +423,10 @@ export function registerProjectRoutes(app, {
   // of a verified slice, by the service's own rule. The slice's version pins
   // the state read here; what still runs for the old verify on this relay
   // (its re-check job, its drift watch) ends with it.
+  // The sessions that implemented it and booked it verified are told once it
+  // is written: `told` lists them, this relay's as told or skipped, a paired
+  // relay's as pending (the answer never waits on them; how they ended goes
+  // to the log).
   app.post('/api/projects/:projectId/slices/:sliceId/reopen', auth, (req, res) => {
     if (refuseRemote(req, res)) return;
     try {
@@ -435,8 +448,16 @@ export function registerProjectRoutes(app, {
       } catch (error) {
         logged('reopen', project.id, `rechecks not ended: ${outcomeOf(error)}`);
       }
+      let told = [];
+      try {
+        const notice = reopenNotice.tell({ project, slice, answer, note: body.note });
+        told = notice.told;
+        notice.done.catch(() => {});
+      } catch (error) {
+        logged('reopen', project.id, `not told: ${outcomeOf(error)}`);
+      }
       logged('reopen', project.id, 'ok');
-      res.json({ ok: true, projectId: project.id, ...answer });
+      res.json({ ok: true, projectId: project.id, ...answer, told });
     } catch (error) {
       logged('reopen', req.params.projectId, outcomeOf(error));
       sendError(res, error, 'reopen');

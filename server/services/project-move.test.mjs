@@ -533,6 +533,24 @@ test('an update of a tin session while the project moves waits on tin and lands 
   assert.equal(w.tin.outbox.waiting(IDS.elm, w.quince.id), 0);
 });
 
+test('a commit id padded with zeros on tin while the project moves is refused at once, never queued', async () => {
+  const w = world();
+  w.fault(IMPORT, timedOut(), { after: true });
+  w.fault(STATUS, timedOut());
+  const tool = w.tin.tool();
+  await w.move(tool);
+  const padded = `bbbf8c85${'0'.repeat(32)}`;
+  for (const state of ['implemented', 'verified']) {
+    const refused = await w.tin.run('update_slice', { relay: 'this', project: 'quince', slice: 's2', state, commit: padded, check_note: 'ran it' });
+    assert.equal(refused.status, 400, JSON.stringify(refused.body));
+    assert.equal(refused.body.code, E.invalid);
+    assert.match(refused.body.error, /Looks padded with zeros: pass the real full id \(git rev-parse <hex>\)/);
+  }
+  assert.equal(w.tin.outbox.waiting(IDS.tin, w.quince.id), 0);
+  const claimed = await w.tin.run('update_slice', { relay: 'this', project: 'quince', slice: 's2', state: 'in_progress' });
+  assert.equal(claimed.body.status, 'queued', 'a write without a commit still waits');
+});
+
 test('a move that did not happen runs the waiting update on tin', async () => {
   const w = world();
   w.fault(IMPORT, timedOut());

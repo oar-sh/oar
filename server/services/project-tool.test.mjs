@@ -587,16 +587,17 @@ test('a slices.move whose target was parked since the read is refused when it wr
   assert.deepEqual(keysOf(ctx, 'm1'), ['s1', 's2', 's3']);
 });
 
-test('an agent cannot change levels, grants, pause, rules, home, repo, archive or delete through the tool', async () => {
+test('an agent cannot change levels, grants, pause, rules, home, repo, archive or delete through the tool; a repo is only proposed', async () => {
   const ctx = setup({ rightLevels: { slices: 'always' } });
   const answer = await ctx.run('update_project', {
     project: 'garden',
     name: 'Garden plot',
-    state: 'paused', paused_until: '2027-01-01', repo: 'https://example.com/other.git', archived: true, delete: true,
+    state: 'paused', paused_until: '2027-01-01', repo: 'https://example.com/other.git', branch: 'main', archived: true, delete: true,
     levels: { projects: 'always' }, grants: [{ conversationId: 'c-1', right: 'projects' }], rules: 'anything goes', home: 'relay-far',
   });
   assert.equal(answer.status, 200, JSON.stringify(answer.body));
-  assert.deepEqual(answer.body.ignored.sort(), ['archived', 'delete', 'grants', 'home', 'levels', 'paused_until', 'repo', 'rules', 'state'].sort());
+  assert.deepEqual(answer.body.ignored.sort(), ['archived', 'delete', 'grants', 'home', 'levels', 'paused_until', 'rules', 'state'].sort());
+  assert.equal(answer.body.repoProposal.status, 'pending');
   const row = ctx.project('garden');
   assert.equal(row.name, 'Garden plot');
   assert.equal(row.state, 'active');
@@ -770,7 +771,7 @@ test('update_project: each step its own write with its own id; a refusal partway
   assert.equal(partway.status >= 400, true);
   assert.equal(typeof partway.body.code, 'string');
   assert.deepEqual(partway.body.details.done.map((step) => step.step), ['add_milestone']);
-  assert.match(partway.body.error, /The step before it stays? done \(details\.done\); nothing after it was changed\./);
+  assert.match(partway.body.error, /The step before it stays done \(details\.done\); nothing after it was changed\./);
   assert.equal(ctx.history(), before + 1);
 });
 
@@ -791,6 +792,31 @@ test('an agent\'s verified runs this relay\'s check from the caller\'s checkout;
   assert.equal(cloud.slice('s2').state, 'verified');
   assert.equal(cloud.slice('s2').commit_check, 'pending', 'verified with the check still to come');
   assert.equal(JSON.parse(cloud.slice('s2').verified_json).check.reason, 'no_checkout');
+});
+
+test('a commit id padded with zeros is refused at implemented and at verified, before any commit check', async () => {
+  const checker = fakeChecker();
+  const ctx = setup({ repo: REPO, checker });
+  implementedByWorker(ctx);
+  const padded = `bbbf8c85${'0'.repeat(32)}`;
+  const before = ctx.history();
+  assert.equal((await ctx.run('update_slice', { project: 'garden', slice: 's1', state: 'in_progress' })).status, 200);
+  for (const [slice, state] of [['s1', 'implemented'], ['s2', 'verified']]) {
+    const refused = await ctx.run('update_slice', { project: 'garden', slice, state, check_note: 'x', commit: padded });
+    assert.equal(refused.status, 400, JSON.stringify(refused.body));
+    assert.equal(refused.body.code, E.invalid);
+    assert.match(refused.body.error, /Looks padded with zeros: pass the real full id \(git rev-parse <hex>\)/);
+  }
+  assert.equal(checker.calls.length, 0, 'no checkout is read for it');
+  assert.equal(ctx.history(), before + 1, 'only the claim was written');
+  assert.equal(ctx.slice('s1').state, 'in_progress');
+  assert.equal(ctx.slice('s2').state, 'implemented');
+  const short = await ctx.run('update_slice', { project: 'garden', slice: 's1', state: 'implemented', commit: 'bbbf8c85' });
+  assert.equal(short.body.code, E.invalid);
+  assert.match(short.body.error, /not a short hash: git rev-parse <hex> prints it/);
+  const real = `${'e'.repeat(37)}000`;
+  assert.equal((await ctx.run('update_slice', { project: 'garden', slice: 's1', state: 'implemented', commit: real })).status, 200);
+  assert.equal(JSON.parse(ctx.slice('s1').implemented_json).commit, real);
 });
 
 test('update_slice: a slice by id or key, an archived project refused before any card', async () => {
@@ -913,4 +939,69 @@ test('propose_rule: at most 3 waiting per session and 10 per project, each refus
   assert.equal(full.status, 409);
   assert.equal(full.body.code, E.proposalsFull);
   assert.match(full.body.error, /10 rule proposals of this project wait for the owner already \(at most 10\)/);
+});
+
+// ─── A repository proposal, and the hint when a create has none ─────────────
+
+// The commit checker with its read-only git read of a checkout's line.
+function lineChecker(line) {
+  const checker = fakeChecker();
+  checker.reads = [];
+  checker.readRepoLine = async (cwd, options) => {
+    checker.reads.push({ cwd, timeoutMs: options?.timeoutMs });
+    return typeof line === 'function' ? line(cwd) : line;
+  };
+  return checker;
+}
+
+test('a create without a repository warns "no repository proposed" and suggests the checkout\'s origin, without credentials, and its branch', async () => {
+  const checker = lineChecker({ url: 'https://fake-user:fake-token@example.com/orchard.git?x=1#top', branch: 'feat/x' });
+  const ctx = setup({ rightLevels: { projects: 'always' }, checker });
+  const created = await ctx.run('update_project', { project: 'orchard', create: true, name: 'Orchard' });
+  assert.equal(created.status, 200, JSON.stringify(created.body));
+  assert.equal(created.body.repoHint.warning, 'no repository proposed');
+  assert.deepEqual(created.body.repoHint.suggestedRepo, { url: 'https://example.com/orchard.git', branch: 'feat/x' });
+  assert.match(created.body.repoHint.note, /update_project again with repo and branch \(no create\)/);
+  assert.equal(JSON.stringify(created.body).includes('fake-token'), false);
+  assert.deepEqual(checker.reads, [{ cwd: WORKSPACE, timeoutMs: 3000 }]);
+  assert.equal(created.body.repoHint.cwd, undefined, 'no path in the answer');
+  assert.equal(JSON.stringify(created.body).includes(WORKSPACE), false);
+  assert.equal(ctx.service.readProject('orchard').project.repo, null, 'a suggestion only: nothing is proposed');
+});
+
+test('the hint without a usable checkout: a detached HEAD suggests the url alone; no git, or a cloud session, the warning alone', async () => {
+  const detached = setup({ rightLevels: { projects: 'always' }, checker: lineChecker({ url: 'git@example.com:example-org/orchard.git', branch: null }) });
+  const one = await detached.run('update_project', { project: 'orchard', create: true, name: 'Orchard' });
+  assert.deepEqual(one.body.repoHint.suggestedRepo, { url: 'git@example.com:example-org/orchard.git' });
+  assert.match(one.body.repoHint.note, /detached/);
+  const none = setup({ rightLevels: { projects: 'always' }, checker: lineChecker({ reason: 'not_a_repository' }) });
+  const two = await none.run('update_project', { project: 'orchard', create: true, name: 'Orchard' });
+  assert.deepEqual(two.body.repoHint, { warning: 'no repository proposed' });
+  const plain = setup({ rightLevels: { projects: 'always' } });
+  assert.deepEqual((await plain.run('update_project', { project: 'orchard', create: true, name: 'Orchard' })).body.repoHint, { warning: 'no repository proposed' });
+  const checker = lineChecker({ url: 'https://example.com/orchard.git', branch: 'main' });
+  const cloud = setup({ rightLevels: { projects: 'always' }, checker, callerProvider: 'claude-cloud' });
+  const three = await cloud.run('update_project', { project: 'orchard', create: true, name: 'Orchard' });
+  assert.deepEqual(three.body.repoHint, { warning: 'no repository proposed' });
+  assert.deepEqual(checker.reads, [], 'no checkout is read');
+});
+
+test('a create with repo and branch files the proposal: stored, not active, pending for the owner; no hint', async () => {
+  const checker = lineChecker({ url: 'https://example.com/elsewhere.git', branch: 'main' });
+  const ctx = setup({ rightLevels: { projects: 'always' }, checker });
+  const created = await ctx.run('update_project', { project: 'orchard', create: true, name: 'Orchard', repo: 'https://example.com/orchard.git', branch: 'main' });
+  assert.equal(created.status, 200, JSON.stringify(created.body));
+  assert.deepEqual(created.body.done.map((step) => step.step), ['create', 'propose_repo']);
+  assert.equal(created.body.repoProposal.status, 'pending');
+  assert.equal(created.body.repoHint, undefined);
+  assert.deepEqual(checker.reads, []);
+  const { project } = ctx.service.readProject('orchard');
+  assert.equal(project.repo, null);
+  assert.deepEqual([project.repoProposal.url, project.repoProposal.branch], ['https://example.com/orchard.git', 'main']);
+  // The same line again is the waiting one, unchanged; owner/repo is refused.
+  const again = await ctx.run('update_project', { project: 'orchard', repo: 'https://example.com/orchard.git', branch: 'main' });
+  assert.equal(again.body.repoProposal.status, 'unchanged');
+  const short = await ctx.run('update_project', { project: 'orchard', repo: 'example-org/orchard', branch: 'main' });
+  assert.equal(short.status, 400, JSON.stringify(short.body));
+  assert.equal(short.body.code, E.invalid);
 });

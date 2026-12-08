@@ -25,6 +25,14 @@ test('no settings change moves a chat to another provider: the empty-chat rebind
   assert.doesNotMatch(source, /reconcileUnstartedConversationProviders|provider_rebind_failed/);
   const routes = fs.readFileSync(fileURLToPath(new URL('./routes/settings-routes.mjs', import.meta.url)), 'utf8');
   assert.doesNotMatch(routes, /reconcileUnstartedConversationProviders|updateRuntimeSessionProvider/);
+  // The OpenAI settings live in their own module: no rebind there either.
+  const openai = fs.readFileSync(fileURLToPath(new URL('./services/openai-provider-settings.mjs', import.meta.url)), 'utf8');
+  assert.match(openai, /function setOpenAIProviderSettings\(/);
+  assert.doesNotMatch(openai, /reconcileUnstartedConversationProviders|provider_rebind_failed/);
+  // Nor in the Claude settings module.
+  const claude = fs.readFileSync(fileURLToPath(new URL('./services/claude-provider-settings.mjs', import.meta.url)), 'utf8');
+  assert.match(claude, /function setClaudeProviderSettings\(/);
+  assert.doesNotMatch(claude, /reconcileUnstartedConversationProviders|provider_rebind_failed/);
   // Changing an empty OpenAI chat's model keeps its provider, and stays.
   assert.match(source, /async function rebindUnstartedOpenAIConversationModel\(/);
 });

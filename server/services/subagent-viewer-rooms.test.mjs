@@ -6,6 +6,7 @@ import { createRequire } from 'node:module';
 import { Server } from 'socket.io';
 
 import { createSubagentTimelinePublisher, createSubagentViewerRooms, subagentViewerRoom } from './subagent-viewer-rooms.mjs';
+import { listenOnFetchablePort } from '../../tests/helpers/fetchable-port.mjs';
 
 // The viewer rooms on a real socket.io server with real clients: who joins,
 // what is refused, and that a record batch sent the way the relay sends it
@@ -29,7 +30,9 @@ async function boot(t) {
   const io = new Server(httpServer, { connectionStateRecovery: { maxDisconnectionDuration: 60_000, skipMiddlewares: true } });
   const rooms = createSubagentViewerRooms({ getRun: (id) => RUNS.get(id) || null });
   io.on('connection', (socket) => rooms.registerSocket(socket));
-  await new Promise((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
+  // The client bundle connects with the global WebSocket, which keeps fetch's
+  // port rules.
+  await listenOnFetchablePort(httpServer, '127.0.0.1');
   const url = `http://127.0.0.1:${httpServer.address().port}`;
   const clients = [];
   t.after(async () => {

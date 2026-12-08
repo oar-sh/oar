@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
@@ -8,6 +9,7 @@ import express from 'express';
 
 import crypto from 'node:crypto';
 
+import { listenOnFetchablePort } from '../../tests/helpers/fetchable-port.mjs';
 import { applySchema } from '../db-schema.mjs';
 import { registerMediaRoutes } from './media-routes.mjs';
 import { createMediaRepository } from '../repositories/media-repository.mjs';
@@ -57,11 +59,10 @@ async function startRelay(t, { authorized = true, isProtectedFile, auth = null, 
     isProtectedFile: count('isProtectedFile', (filePath) => (isProtectedFile ? isProtectedFile(dir, filePath) : false)),
     resolveGeneratedImagePath: count('resolveGeneratedImagePath', () => null),
   });
-  const server = await new Promise((resolve) => {
-    const s = app.listen(0, '127.0.0.1', () => resolve(s));
-  });
+  const server = http.createServer(app);
+  const port = await listenOnFetchablePort(server, '127.0.0.1');
   t.after(() => new Promise((resolve) => server.close(resolve)));
-  const base = `http://127.0.0.1:${server.address().port}`;
+  const base = `http://127.0.0.1:${port}`;
   const get = (url, init) => fetch(`${base}${url}`, init);
   const json = async (url) => {
     const response = await get(url);
@@ -273,11 +274,10 @@ test('Windows: a stored path on a drive the relay does not list is hidden and no
       callback(null, [{ rootAbsolute: 'Q:\\' }]);
     },
   });
-  const server = await new Promise((resolve) => {
-    const s = app.listen(0, '127.0.0.1', () => resolve(s));
-  });
+  const server = http.createServer(app);
+  const port = await listenOnFetchablePort(server, '127.0.0.1');
   t.after(() => new Promise((resolve) => server.close(resolve)));
-  const base = `http://127.0.0.1:${server.address().port}`;
+  const base = `http://127.0.0.1:${port}`;
   const body = await (await fetch(`${base}/api/media`)).json();
   assert.deepEqual(body.items, []);
   assert.equal(body.missingHidden, 1);

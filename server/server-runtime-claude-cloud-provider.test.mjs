@@ -17,6 +17,9 @@ import {
 // source as text instead of importing it (as the other provider suites do).
 const sourcePath = fileURLToPath(new URL('./server-runtime.mjs', import.meta.url));
 const source = fs.readFileSync(sourcePath, 'utf8').replace(/\r\n/g, '\n');
+// The cloud credentials, client and services are built in their own module.
+const cloudProviderPath = fileURLToPath(new URL('./services/claude-cloud-provider.mjs', import.meta.url));
+const cloudProviderSource = fs.readFileSync(cloudProviderPath, 'utf8').replace(/\r\n/g, '\n');
 
 function sliceBetween(startMarker, endMarker) {
   const start = source.indexOf(startMarker);
@@ -55,6 +58,10 @@ test('the cloud launch environment is the kind and the model: no login, no key',
   // only the cloud client does, inside shared/claude-cloud.
   assert.doesNotMatch(source, /getAccessToken/);
   assert.doesNotMatch(source, /CLAUDE_CODE_OAUTH_TOKEN/);
+  // Nor the module that builds the client.
+  assert.match(cloudProviderSource, /const claudeCloudClient = createClaudeCloudClient\(/);
+  assert.doesNotMatch(cloudProviderSource, /getAccessToken/);
+  assert.doesNotMatch(cloudProviderSource, /CLAUDE_CODE_OAUTH_TOKEN/);
 });
 
 test('the clear chain the runtime runs removes a stale cloud kind before binding another provider', () => {
@@ -102,16 +109,20 @@ test('unstarted conversations are never rebound to or from the cloud by a provid
 });
 
 test('the cloud services are built once and handed to the routes', () => {
-  assert.match(source, /const claudeCloudCredentials = createClaudeCloudCredentials\(/);
+  // The runtime builds the cloud provider once, in services/claude-cloud-provider.mjs.
+  assert.equal(source.match(/createClaudeCloudProvider\(/g).length, 1);
+  assert.equal(source.match(/createClaudeCloudClient\(|createClaudeCloudCredentials\(/g), null);
+  assert.match(cloudProviderSource, /const claudeCloudCredentials = createClaudeCloudCredentials\(/);
   // The base URL comes from the one loopback-only resolver, never from the
   // environment variable read in place.
   assert.match(
-    source,
+    cloudProviderSource,
     /const claudeCloudClient = createClaudeCloudClient\(\{\s*credentials: claudeCloudCredentials,\s*baseUrl: resolveClaudeCloudBaseUrl\(process\.env\),\s*\}\);/,
   );
   assert.doesNotMatch(source, /process\.env\.OAR_CLAUDE_CLOUD_API_BASE_URL|env\??\.OAR_CLAUDE_CLOUD_API_BASE_URL/);
-  assert.equal(source.match(/createClaudeCloudClient\(/g).length, 1);
-  assert.equal(source.match(/createClaudeCloudCredentials\(/g).length, 1);
+  assert.doesNotMatch(cloudProviderSource, /process\.env\.OAR_CLAUDE_CLOUD_API_BASE_URL|env\??\.OAR_CLAUDE_CLOUD_API_BASE_URL/);
+  assert.equal(cloudProviderSource.match(/createClaudeCloudClient\(/g).length, 1);
+  assert.equal(cloudProviderSource.match(/createClaudeCloudCredentials\(/g).length, 1);
   const depsSource = sliceBetween(
     'const sharedRouteDeps = {',
     '\nregisterMessagesRoutes(app, sharedRouteDeps);',

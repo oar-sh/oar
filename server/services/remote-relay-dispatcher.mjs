@@ -3757,10 +3757,10 @@ export function createRemoteRelayDispatcher({
       sendProviders: REMOTE_RELAY_SEND_PROVIDERS,
     });
     const result = await runValidated({ conversationId, req, signal }, validation);
-    // The arguments the action does not take, named on the answer (a call
-    // that came through a worker's tool had them named there already).
+    // The arguments the action does not take, named on the answer after its own, an import's repo
+    // and branch (a call that came through a worker's tool had them named there already).
     if (!validation.ignored?.length || !isPlainObject(result?.body)) return result;
-    return { ...result, body: { ...result.body, ignored: validation.ignored } };
+    return { ...result, body: { ...result.body, ignored: [...new Set([...(result.body.ignored || []), ...validation.ignored])] } };
   }
 
   async function runValidated({ conversationId, req, signal }, validation) {

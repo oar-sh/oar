@@ -611,6 +611,26 @@ for (const reopened of [false, true]) {
   });
 }
 
+test('a commit id padded with zeros, sent while the home is off, is refused at once and never queued', async () => {
+  const w = world();
+  w.ownQuince();
+  const tin = w.tin.parts.service();
+  tin.setSliceState(owner, w.quince.id, w.s1.id, { state: 'in_progress' });
+  tin.setSliceState(owner, w.quince.id, w.s1.id, { state: 'implemented', commit: COMMIT, branch: 'main' });
+  assert.equal((await w.oak.run('read_project', { project: 'quince' })).status, 200);
+  w.offline.add('tin');
+  const padded = `bbbf8c85${'0'.repeat(32)}`;
+  for (const state of ['implemented', 'verified']) {
+    const answer = await w.oak.run('update_slice', { project: 'quince', slice: 's1', state, commit: padded, check_note: 'ran it' });
+    assert.equal(answer.status, 400, JSON.stringify(answer.body));
+    assert.equal(answer.body.code, E.invalid);
+    assert.match(answer.body.error, /Looks padded with zeros: pass the real full id \(git rev-parse <hex>\)/);
+  }
+  assert.deepEqual(w.oak.rows(), []);
+  const real = await w.oak.run('update_slice', { project: 'quince', slice: 's1', state: 'verified', commit: COMMIT, check_note: 'ran it' });
+  assert.equal(real.body.status, 'queued', 'a real id still waits');
+});
+
 // ─── Moved and unpaired ──────────────────────────────────────────────────────
 
 test('a queue whose home answers PROJECT_MOVED lands on the new home once; the refs and the rows follow after it answered', async () => {
@@ -1098,4 +1118,30 @@ test('a drain waits for the rows, not for a move-status a hanging peer holds up'
   release();
   await whole;
   assert.equal(ended, true);
+});
+
+test('update_project with a repository proposal whose answer is lost never waits in the queue: the outcome is unknown, read and retry', async () => {
+  const w = world({ levels: { oak: { slices: 'always' } } });
+  w.ownQuince();
+  w.lose(PEER_PATHS.update_project);
+  const answer = await w.oak.run('update_project', { project: w.quince.id, goal: 'More fruit', repo: 'https://example.com/quince.git', branch: 'main' });
+  assert.equal(answer.status, 503, JSON.stringify(answer.body));
+  assert.equal(answer.body.code, CODES.offline);
+  assert.match(answer.body.error, /outcome is unknown: read the project and retry \(a write with a repository proposal does not wait in the queue\)/);
+  assert.deepEqual(w.oak.rows(), []);
+  // The home did file it; only its answer was lost.
+  assert.equal(w.tin.parts.service().readProject(w.quince.id, { historyLimit: 0 }).project.repoProposal.url, 'https://example.com/quince.git');
+  // Without a proposal the same loss still queues.
+  const plain = await w.oak.run('update_project', { project: w.quince.id, goal: 'Even more fruit' });
+  assert.equal(plain.body.status, 'queued', JSON.stringify(plain.body));
+});
+
+test('a new project with a proposal whose answer is lost is not queued either', async () => {
+  const w = world({ levels: { oak: { projects: 'always' } } });
+  w.oak.unlock('c-b', 'tin');
+  w.lose(PEER_PATHS.update_project);
+  const answer = await w.oak.run('update_project', { relay: 'tin-test', project: 'walnut', create: true, name: 'Walnut', repo: 'https://example.com/walnut.git', branch: 'main' });
+  assert.equal(answer.status, 503, JSON.stringify(answer.body));
+  assert.match(answer.body.error, /outcome is unknown: read the project and retry/);
+  assert.deepEqual(w.oak.rows(), []);
 });

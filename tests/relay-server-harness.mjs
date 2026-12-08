@@ -24,6 +24,7 @@ import { fileURLToPath } from "node:url";
 
 import { resolveDatabaseFile } from "../server/services/database-file.mjs";
 import { redactSecretsInText } from "../server/services/worker-secret-redaction.mjs";
+import { FETCH_BAD_PORTS } from "./helpers/fetchable-port.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -87,6 +88,41 @@ export function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+const TEST_FILE = /\.(test|spec)\.m?[jt]s$/;
+
+/** The files of the calls that led here, innermost first (async callers included). */
+function callStackFiles() {
+  const prepare = Error.prepareStackTrace;
+  const limit = Error.stackTraceLimit;
+  try {
+    Error.stackTraceLimit = 50;
+    Error.prepareStackTrace = (_, frames) => frames;
+    const frames = new Error().stack;
+    if (!Array.isArray(frames)) return [];
+    return frames.map((frame) => {
+      const name = String(frame.getFileName?.() || "");
+      return name.startsWith("file:") ? fileURLToPath(name) : name;
+    });
+  } catch {
+    return [];
+  } finally {
+    Error.prepareStackTrace = prepare;
+    Error.stackTraceLimit = limit;
+  }
+}
+
+/**
+ * The test or spec file that asked, or "": the nearest one on the call stack,
+ * else the script this process runs. The stack comes first because a
+ * Playwright worker or run-e2e.mjs runs the spec from a script of its own.
+ */
+export function callerLabel({ script = process.argv[1] } = {}) {
+  for (const file of [...callStackFiles(), String(script || "")]) {
+    if (TEST_FILE.test(file)) return path.relative(repoRoot, file);
+  }
+  return "";
+}
+
 function reserveAnyFreePort() {
   return new Promise((resolve, reject) => {
     const server = net.createServer();
@@ -107,36 +143,74 @@ function reserveAnyFreePort() {
 /**
  * A free port on 127.0.0.1. `RELAY_E2E_PORT_FLOOR` (e.g. 40000) keeps the
  * test relays above a range the host's own services use: the OS is asked
- * again until it hands out a port at or above it.
+ * again until it hands out a port at or above it. The relay on that port is
+ * reached by fetch, so a port fetch refuses is passed over the same way.
  */
 export async function reserveFreePort() {
-  const floor = Number(process.env.RELAY_E2E_PORT_FLOOR || 0);
-  if (!Number.isInteger(floor) || floor <= 0) return reserveAnyFreePort();
+  const setFloor = Number(process.env.RELAY_E2E_PORT_FLOOR || 0);
+  const floor = Number.isInteger(setFloor) && setFloor > 0 ? setFloor : 0;
   for (let attempt = 0; attempt < 200; attempt += 1) {
     const port = await reserveAnyFreePort();
-    if (port >= floor) return port;
+    if (port >= floor && !FETCH_BAD_PORTS.has(port)) return port;
   }
-  throw new Error(`No free test port at or above ${floor}`);
+  throw new Error(floor
+    ? `No free test port at or above ${floor}`
+    : "No free test port that fetch calls");
 }
 
-export async function waitForServerReady(baseUrl, authToken, proc, timeoutMs = 30_000) {
-  const deadline = Date.now() + timeoutMs;
+/**
+ * Waits until the relay answers /api/status; a relay that exits fails at once.
+ *
+ * With `windows` above 1 the wait runs in windows of `timeoutMs`: a window in
+ * which the relay showed it is still starting (output since the window began,
+ * as `progressAt()` tells, or a 5xx answer from /api/status) is followed by
+ * another, up to `windows` in all, each extension logged with `label`. A
+ * relay silent for a whole window fails at that window's end. Any other answer
+ * that is not ready (a 401 for a wrong token, a 404) does not change with
+ * waiting, so it earns no extension.
+ */
+export async function waitForServerReady(baseUrl, authToken, proc, timeoutMs = 30_000, {
+  windows = 1,
+  progressAt = () => 0,
+  label = "",
+  log = (line) => process.stderr.write(`${line}\n`),
+} = {}) {
+  const started = Date.now();
   const statusUrl = `${baseUrl}/api/status`;
+  const named = label ? ` (${label})` : "";
+  const seconds = (ms) => (ms / 1000).toFixed(1);
+  let windowStart = started;
+  let deadline = started + timeoutMs;
+  let extensions = 0;
+  let answeredAt = 0;
 
-  while (Date.now() < deadline) {
+  for (;;) {
     if (proc.exitCode !== null) {
-      throw new Error(`Server exited before readiness (code=${proc.exitCode})`);
+      throw new Error(`Server exited before readiness (code=${proc.exitCode})${named}`);
     }
     try {
       const response = await fetch(statusUrl, {
         headers: { Authorization: `Bearer ${authToken}` },
       });
       if (response.ok) return;
+      if (response.status >= 500) answeredAt = Date.now();
     } catch {}
-    await sleep(250);
+    const now = Date.now();
+    if (now >= deadline) {
+      const lastProgress = Math.max(answeredAt, Number(progressAt()) || 0);
+      if (extensions + 1 >= windows || lastProgress < windowStart) break;
+      extensions += 1;
+      windowStart = deadline;
+      deadline += timeoutMs;
+      log(`[relay-server-harness] ${statusUrl}${named} not ready after ${seconds(now - started)} s, still starting `
+        + `(last output or answer ${seconds(Math.max(0, now - lastProgress))} s ago): waiting up to ${seconds(deadline - started)} s`);
+      continue;
+    }
+    await sleep(Math.min(250, deadline - now));
   }
 
-  throw new Error(`Timed out waiting for server readiness at ${statusUrl}`);
+  const extended = extensions ? `, extended ${extensions}× for a relay still starting` : "";
+  throw new Error(`Timed out waiting for server readiness at ${statusUrl}${named} after ${seconds(Date.now() - started)} s${extended}`);
 }
 
 export function stopProcess(proc) {
@@ -422,8 +496,12 @@ export async function startRelayServer({
   // restarts on the same database and settings. Pass its port too.
   state = null,
   // How long a start may take: longer for a relay that backs its database
-  // up or compares two database files first (fsyncs on a loaded disk).
+  // up or compares two database files first (fsyncs on a loaded disk). On a
+  // slow run a relay still starting (output in the last window) gets up to
+  // three more windows as long.
   readyTimeoutMs = 30_000,
+  // Who waits, for the lines of a slow or failed start: the test file.
+  label = callerLabel(),
   // A relay given its token on the command line recommends a new one: the
   // banner "Your relay token was readable by agents…" sits in the page's
   // flow above the transcript. It is dismissed once the relay is ready, so
@@ -463,6 +541,7 @@ export async function startRelayServer({
 
   let stdout = "";
   let stderr = "";
+  let lastOutputAt = 0;
 
   const proc = spawn(
     process.execPath,
@@ -486,12 +565,14 @@ export async function startRelayServer({
   const stderrLog = createRedactingLineWriter(writeLog, [token]);
   proc.stdout?.on("data", (chunk) => {
     const text = String(chunk || "");
+    lastOutputAt = Date.now();
     stdout = tailFromLineStart(stdout + text, tailBytes);
     stdoutLog.push(text);
   });
   proc.stdout?.on("end", () => stdoutLog.end());
   proc.stderr?.on("data", (chunk) => {
     const text = String(chunk || "");
+    lastOutputAt = Date.now();
     stderr = tailFromLineStart(stderr + text, tailBytes);
     stderrLog.push(text);
   });
@@ -522,7 +603,7 @@ export async function startRelayServer({
   };
 
   try {
-    await waitForServerReady(baseUrl, token, proc, readyTimeoutMs);
+    await waitForServerReady(baseUrl, token, proc, readyTimeoutMs, { windows: 4, progressAt: () => lastOutputAt, label });
   } catch (error) {
     await stopProcess(proc);
     removeStateRoot(paths.stateRoot);

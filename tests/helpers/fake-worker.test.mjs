@@ -294,12 +294,17 @@ test("on a relay that launches its workers, the worker says its kind when asked,
 test("presence without a turn: a heartbeat now and on every interval until stopped", async () => {
   const relay = fakeRelay();
   const presence = relayPresence({ baseUrl: "http://relay.test", token: "token-fixture", everyMs: 5, fetchImpl: relay.fetchImpl });
-  await new Promise((resolve) => setTimeout(resolve, 40));
+  // Waits for the beats rather than counting them in a fixed window: a loaded
+  // host may run the 5 ms timer only every few tens of ms, but it runs it.
+  const deadline = Date.now() + 5_000;
+  while (relay.of("/api/heartbeat").length < 3 && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
   presence.stop();
   const sent = relay.of("/api/heartbeat").length;
-  assert.ok(sent >= 3, `several heartbeats (${sent})`);
+  assert.ok(sent >= 3, `several heartbeats within 5 s (${sent})`);
   assert.equal(relay.of("/api/heartbeat")[0].headers["x-relay-session-id"], undefined);
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  await new Promise((resolve) => setTimeout(resolve, 50));
   assert.equal(relay.of("/api/heartbeat").length, sent);
   assert.equal(await presence.beat(), true);
 });

@@ -1,6 +1,7 @@
 'use strict';
 
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -8,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 import express from 'express';
 
+import { listenOnFetchablePort } from '../../tests/helpers/fetchable-port.mjs';
 import { summarizeRemoteRelayCall } from '../../shared/remote-relay-contract.mjs';
 import { cleanTaskOutput } from '../../shared/task-output-text.mjs';
 import { createDeepSeekSettingsService } from './deepseek-settings-service.mjs';
@@ -512,11 +514,9 @@ test('behind express.json, a route sees the redacted body; a key saved later app
     seen.push(req.body);
     res.json({ ok: true });
   });
-  const server = await new Promise((resolve) => {
-    const listening = app.listen(0, '127.0.0.1', () => resolve(listening));
-  });
+  const server = http.createServer(app);
+  const port = await listenOnFetchablePort(server, '127.0.0.1');
   try {
-    const { port } = server.address();
     const post = (routePath, body, headers = WORKER_HEADERS) => fetch(`http://127.0.0.1:${port}${routePath}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...headers },

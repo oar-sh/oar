@@ -20,15 +20,15 @@ start marker a helper asserts. "other" is an assertion on the text that is neith
 a count, a value read out of it). Sections are the runtime's own `// ─── … ───` markers, each
 running to the next one, so they are coarse ("Web Push" also holds the worker launch code).
 
-Readers: 35 files, 542 assertions: 414 presence, 34 absence (6 without an anchor), 94 other.
+Readers: 34 files, 535 assertions: 407 presence, 35 absence (6 without an anchor), 93 other.
 
 ## Absence assertions without a positive anchor
 
 | File | Line | Pattern | Section |
 | --- | ---: | --- | --- |
-| server/server-runtime-claude-cloud-provider.test.mjs | 53 | `token\|apiKey\|credential\|getAccessToken` | Web Push |
-| server/server-runtime-claude-cloud-provider.test.mjs | 56 | `getAccessToken` | (whole file) |
-| server/server-runtime-claude-cloud-provider.test.mjs | 57 | `CLAUDE_CODE_OAUTH_TOKEN` | (whole file) |
+| server/server-runtime-claude-cloud-provider.test.mjs | 56 | `token\|apiKey\|credential\|getAccessToken` | Web Push |
+| server/server-runtime-claude-cloud-provider.test.mjs | 59 | `getAccessToken` | (whole file) |
+| server/server-runtime-claude-cloud-provider.test.mjs | 60 | `CLAUDE_CODE_OAUTH_TOKEN` | (whole file) |
 | server/server-runtime-copilot-switch.test.mjs | 81 | `'Copilot session ID'` | (whole file) |
 | server/server-runtime-idle-timers.test.mjs | 41 | `setInterval\(pruneSharedViewerPresence` | (whole file) |
 | server/server-runtime-ownerless-launch.test.mjs | 45 | `listPendingClaudeApiRowsForOwner` | (whole file) |
@@ -38,13 +38,13 @@ Readers: 35 files, 542 assertions: 414 presence, 34 absence (6 without an anchor
 | Section | Files | Presence | Absence | Other |
 | --- | ---: | ---: | ---: | ---: |
 | (imports and paths) | 7 | 8 | 0 | 2 |
-| Config | 14 | 52 | 2 | 10 |
+| Config | 13 | 51 | 2 | 10 |
 | SQLite Setup | 2 | 3 | 0 | 2 |
 | Prepared Statements | 3 | 3 | 0 | 2 |
-| Claude Cloud (provider 'claude-cloud') | 5 | 13 | 0 | 1 |
+| Claude Cloud (provider 'claude-cloud') | 5 | 12 | 0 | 1 |
 | Provider CLI install / binary binding | 3 | 1 | 0 | 3 |
 | Web Push | 15 | 49 | 6 | 20 |
-| Queued relay restart / shutdown | 12 | 21 | 0 | 1 |
+| Queued relay restart / shutdown | 9 | 16 | 0 | 1 |
 | Deferred host suspend | 4 | 17 | 0 | 1 |
 | Relay events | 1 | 1 | 0 | 0 |
 | Questions that don't block | 7 | 7 | 0 | 6 |
@@ -60,7 +60,7 @@ Readers: 35 files, 542 assertions: 414 presence, 34 absence (6 without an anchor
 | Cloudflare Tunnel | 1 | 1 | 0 | 0 |
 | Preview Lane | 5 | 7 | 0 | 1 |
 | Start | 3 | 5 | 0 | 2 |
-| (whole file) | 19 | 9 | 21 | 26 |
+| (whole file) | 19 | 9 | 22 | 25 |
 
 ## Every assertion, by file
 
@@ -130,14 +130,13 @@ Readers: 35 files, 542 assertions: 414 presence, 34 absence (6 without an anchor
 | 56 | presence | source (file) | `res\.setHeader\('Content-Security-Policy', APP_SHELL_CSP\)` | Dead-worker detection |  |
 | 61 | other | shellRenders (slice) |  | (imports and paths) |  |
 | 64 | presence | source (file) |  | (whole file) |  |
-| 73 | presence | source (file) | `isRealPathWithinRoot\(absolutePath, activeWorkspaceRoot\)` | Queued relay restart / shutdown |  |
-| 77 | presence | source (file) | `app\.set\('trust proxy', config\.trustProxy \?\? 'loopback'\)` | Express + Socket.io Setup |  |
-| 82 | presence | source (file) | `resolveTunnelMarkerHeaders\(\s*config\.tunnelMarkerHeaders,\s*process…` | Express + Socket.io Setup |  |
-| 83 | absence | source (file) | `config\.tunnelMarkerHeaders\s*\\|\\|` | (whole file) | same test (line 82) |
-| 85 | presence | source (file) | `createTunnelWorkerPathGuard\(\{\s*pathPrefix: remotePath,\s*localRequ…` | Express + Socket.io Setup |  |
-| 86 | presence | source (file) | `isTrulyLocalRequest: localRequestCheck\.isTrulyLocal,` | Remote Relays |  |
-| 90 | absence | source (file) | `cors: \{ origin: '\*' \}` | (whole file) | same test (line 91) |
-| 91 | presence | source (file) | `allowRequest: \(req, callback\) => \{\s*if \(isSameOriginRequest\(exp…` | Express + Socket.io Setup |  |
+| 79 | presence | source (file) | `app\.set\('trust proxy', config\.trustProxy \?\? 'loopback'\)` | Express + Socket.io Setup |  |
+| 84 | presence | source (file) | `resolveTunnelMarkerHeaders\(\s*config\.tunnelMarkerHeaders,\s*process…` | Express + Socket.io Setup |  |
+| 85 | absence | source (file) | `config\.tunnelMarkerHeaders\s*\\|\\|` | (whole file) | same test (line 84) |
+| 87 | presence | source (file) | `createTunnelWorkerPathGuard\(\{\s*pathPrefix: remotePath,\s*localRequ…` | Express + Socket.io Setup |  |
+| 88 | presence | source (file) | `isTrulyLocalRequest: localRequestCheck\.isTrulyLocal,` | Remote Relays |  |
+| 92 | absence | source (file) | `cors: \{ origin: '\*' \}` | (whole file) | same test (line 93) |
+| 93 | presence | source (file) | `allowRequest: \(req, callback\) => \{\s*if \(isSameOriginRequest\(exp…` | Express + Socket.io Setup |  |
 
 ### server/server-runtime-claude-api-provider.test.mjs
 
@@ -216,31 +215,29 @@ Readers: 35 files, 542 assertions: 414 presence, 34 absence (6 without an anchor
 
 | Line | Kind | Reads | Pattern | Section | Anchor |
 | ---: | --- | --- | --- | --- | --- |
-| 38 | presence | cloudBranch (slice) |  | Web Push |  |
-| 39 | presence | claudeBranch (slice) |  | Web Push |  |
-| 40 | presence | copilotFallThrough (slice) |  | Web Push |  |
-| 41 | other | cloudBranch (slice) | `the cloud branch returns before the Copilot path` | Web Push |  |
-| 43 | presence | branch (slice) | `return applyClaudeCloudProviderEnvironment\(cleared, \{\s*enabled: tr…` | Web Push |  |
-| 45 | presence | launchEnvSource (slice) | `if \(providerType === 'claude'\) \{\s*const claudeSettings = getClaud…` | Web Push |  |
-| 53 | absence | cloudBranch (slice) | `token\|apiKey\|credential\|getAccessToken` | Web Push | none |
-| 56 | absence | source (file) | `getAccessToken` | (whole file) | none |
-| 57 | absence | source (file) | `CLAUDE_CODE_OAUTH_TOKEN` | (whole file) | none |
-| 61 | presence | launchEnvSource (slice) | `const cleared = applyClaudeApiProviderEnvironment\(applyDeepSeekProvi…` | Web Push |  |
-| 82 | presence | bindingSource (slice) | `normalizedRequestedProviderType === 'claude-cloud'\s*\?\s*'claude-clo…` | Helpers |  |
-| 83 | presence | bindingSource (slice) | `resolvedProviderType === 'claude-cloud'` | Helpers |  |
-| 100 | presence | source (file) | `async function rebindUnstartedOpenAIConversationModel\(` | Web Push |  |
-| 101 | absence | source (file) | `reconcileUnstartedConversationProviders\|managedProvider = \[` | (whole file) | same test (line 100) |
-| 105 | presence | source (file) | `const claudeCloudCredentials = createClaudeCloudCredentials\(` | Claude Cloud (provider 'claude-cloud') |  |
-| 108 | presence | source (file) | `const claudeCloudClient = createClaudeCloudClient\(\{\s*credentials: …` | Claude Cloud (provider 'claude-cloud') |  |
-| 112 | absence | source (file) | `process\.env\.OAR_CLAUDE_CLOUD_API_BASE_URL\|env\??\.OAR_CLAUDE_CLOUD_…` | (whole file) | same test (line 105) |
+| 41 | presence | cloudBranch (slice) |  | Web Push |  |
+| 42 | presence | claudeBranch (slice) |  | Web Push |  |
+| 43 | presence | copilotFallThrough (slice) |  | Web Push |  |
+| 44 | other | cloudBranch (slice) | `the cloud branch returns before the Copilot path` | Web Push |  |
+| 46 | presence | branch (slice) | `return applyClaudeCloudProviderEnvironment\(cleared, \{\s*enabled: tr…` | Web Push |  |
+| 48 | presence | launchEnvSource (slice) | `if \(providerType === 'claude'\) \{\s*const claudeSettings = getClaud…` | Web Push |  |
+| 56 | absence | cloudBranch (slice) | `token\|apiKey\|credential\|getAccessToken` | Web Push | none |
+| 59 | absence | source (file) | `getAccessToken` | (whole file) | none |
+| 60 | absence | source (file) | `CLAUDE_CODE_OAUTH_TOKEN` | (whole file) | none |
+| 68 | presence | launchEnvSource (slice) | `const cleared = applyClaudeApiProviderEnvironment\(applyDeepSeekProvi…` | Web Push |  |
+| 89 | presence | bindingSource (slice) | `normalizedRequestedProviderType === 'claude-cloud'\s*\?\s*'claude-clo…` | Helpers |  |
+| 90 | presence | bindingSource (slice) | `resolvedProviderType === 'claude-cloud'` | Helpers |  |
+| 107 | presence | source (file) | `async function rebindUnstartedOpenAIConversationModel\(` | Web Push |  |
+| 108 | absence | source (file) | `reconcileUnstartedConversationProviders\|managedProvider = \[` | (whole file) | same test (line 107) |
 | 113 | other | source (file) |  | (whole file) |  |
-| 114 | other | source (file) |  | (whole file) |  |
-| 119 | presence | depsSource (slice) | `\n  getClaudeCloudProviderSettings,\n  claudeCloudSettingsService,\n …` | Remote Relays |  |
-| 120 | presence | depsSource (slice) | `\n  gitRemoteService,\n` | Remote Relays |  |
-| 123 | absence | depsSource (slice) | `claudeCloudClient\|claudeCloudCredentials` | Remote Relays | slice |
-| 124 | presence | depsSource (slice) | `claudeCloudLoginStatus: \{ describe: \(\) => claudeCloudCredentials\.…` | Remote Relays |  |
-| 125 | presence | source (file) | `\nregisterClaudeCloudRoutes\(app, sharedRouteDeps\);\n` | Remote Relays |  |
-| 130 | presence | dequeueSource (slice) | `getClaudeCloudProviderSettings,` | Queued relay restart / shutdown |  |
+| 114 | absence | source (file) |  | (whole file) | same test (line 136) |
+| 122 | absence | source (file) | `process\.env\.OAR_CLAUDE_CLOUD_API_BASE_URL\|env\??\.OAR_CLAUDE_CLOUD_…` | (whole file) | same test (line 136) |
+| 130 | presence | depsSource (slice) | `\n  getClaudeCloudProviderSettings,\n  claudeCloudSettingsService,\n …` | Remote Relays |  |
+| 131 | presence | depsSource (slice) | `\n  gitRemoteService,\n` | Remote Relays |  |
+| 134 | absence | depsSource (slice) | `claudeCloudClient\|claudeCloudCredentials` | Remote Relays | slice |
+| 135 | presence | depsSource (slice) | `claudeCloudLoginStatus: \{ describe: \(\) => claudeCloudCredentials\.…` | Remote Relays |  |
+| 136 | presence | source (file) | `\nregisterClaudeCloudRoutes\(app, sharedRouteDeps\);\n` | Remote Relays |  |
+| 141 | presence | dequeueSource (slice) | `getClaudeCloudProviderSettings,` | Claude Cloud (provider 'claude-cloud') |  |
 
 ### server/server-runtime-copilot-cli-install.test.mjs
 
@@ -410,15 +407,6 @@ Readers: 35 files, 542 assertions: 414 presence, 34 absence (6 without an anchor
 | 143 | presence | sweep (slice) | `db\.transaction\(\(\) => \(stmts\.dropStaleContinuation\.run\(row\.id…` | Dead-worker detection |  |
 | 144 | presence | sweep (slice) | `announceCancelledQuestions\(cardIds\);` | Dead-worker detection |  |
 
-### server/server-runtime-file-preview-types.test.mjs
-
-| Line | Kind | Reads | Pattern | Section | Anchor |
-| ---: | --- | --- | --- | --- | --- |
-| 69 | presence | source (file) | `const WORKSPACE_AUDIO_EXTENSIONS = new Set\(\[[^\]]*'\.mp3'[^\]]*'\.f…` | Config |  |
-| 70 | presence | source (file) | `if \(WORKSPACE_AUDIO_EXTENSIONS\.has\(normalizedExt\) \\|\\| normalized…` | Queued relay restart / shutdown |  |
-| 77 | presence | source (file) | `if \(normalizedExt === '\.pdf' \\|\\| normalizedType === 'application\/…` | Queued relay restart / shutdown |  |
-| 84 | presence | source (file) | `WORKSPACE_CODE_EXTENSIONS\.has\(normalizedExt\)\s*\\|\\|\s*WORKSPACE_PR…` | Queued relay restart / shutdown |  |
-
 ### server/server-runtime-grok-provider.test.mjs
 
 | Line | Kind | Reads | Pattern | Section | Anchor |
@@ -585,8 +573,8 @@ Readers: 35 files, 542 assertions: 414 presence, 34 absence (6 without an anchor
 | ---: | --- | --- | --- | --- | --- |
 | 13 | other | start (slice) | `both anchors are in the runtime` | Web Push |  |
 | 17 | presence | inactiveBranch (slice) | `clearRestartSchedule\?\.\(sessionId,\s*\{\s*resetKilledMarker:\s*true…` | Web Push |  |
-| 25 | absence | source (file) | `reconcileUnstartedConversationProviders\|provider_rebind_failed` | (whole file) | same test (line 29) |
-| 29 | presence | source (file) | `async function rebindUnstartedOpenAIConversationModel\(` | Web Push |  |
+| 25 | absence | source (file) | `reconcileUnstartedConversationProviders\|provider_rebind_failed` | (whole file) | same test (line 37) |
+| 37 | presence | source (file) | `async function rebindUnstartedOpenAIConversationModel\(` | Web Push |  |
 
 ### server/server-runtime-retired-copilot-extension.test.mjs
 
@@ -798,6 +786,7 @@ Readers: 35 files, 542 assertions: 414 presence, 34 absence (6 without an anchor
 - server/routes/relay-route-policy-walk.test.mjs
 - server/server-runtime-boot.test.mjs
 - server/server-runtime-conversation-create.test.mjs
+- server/server-runtime-file-preview-types.test.mjs
 - server/server-runtime.model-catalog.test.mjs
 - server/services/claude-session-root-service.test.mjs
 - server/services/conversation-compaction-service.test.mjs

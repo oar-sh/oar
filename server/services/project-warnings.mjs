@@ -1,7 +1,7 @@
 'use strict';
 
 // Project warnings: computed when read, from what the project's relay holds,
-// never stored as state (no migration). Six kinds:
+// never stored as state (no migration). Nine kinds:
 //
 // - stale_in_progress: an in_progress slice with no activity for the
 //   project's stale days. Activity: the slice's state changes, the claimer's
@@ -14,23 +14,37 @@
 // - stale_implemented: an implemented slice not verified for the stale days
 //   (from its implemented time). While a verification waits on the owner it
 //   is shown and not told.
-// - commit_check: a verified slice whose commit check is pending, missing or
+// - commit_check: a verified slice whose commit check is missing or
 //   not_on_target, or a verification waiting on the owner whose check is
 //   pending; only while the project has a repo. A pending one is told once
-//   its first hourly re-check has passed.
+//   its first hourly re-check has passed. A verified slice whose check is
+//   pending has it shown and not told for COMMIT_PENDING_AFTER_MS from the
+//   verification (the home's clock), then has commit_pending instead.
+// - commit_pending: a verified slice whose commit check is still pending
+//   COMMIT_PENDING_AFTER_MS after the verification: nothing has confirmed the
+//   commit is on the target branch. Told once; a slice already told as
+//   commit_check counts it as told. Gone with a definitive check or when the
+//   slice leaves verified.
 // - commit_drift: a verified commit that later answered missing or
 //   not_on_target (project-drift-watch.mjs). A warning only: the slice keeps
 //   counting as verified.
 // - unverified_dependency: an in_progress slice with a dependency, in any
 //   milestone, that is neither verified nor dropped (a missing one is fine).
+// - verified_before_dependency: a verified slice with a dependency, in any
+//   milestone, that is not verified; a dropped one counts, a missing one does
+//   not. Since the later of the slice's verification and the last move of
+//   one of those dependencies off verified. Gone once they are verified or
+//   the edge is removed.
 // - working_while_paused: this relay's sessions of a paused project, made
 //   before the pause, that run a turn started after it which is not an
 //   automated relay event or schedule. Paired relays' sessions are not seen.
+// - reopened: the owner reopened the verified slice and it is not verified or
+//   dropped since. Shown, not told.
 //
 // None for a draft, an archived or a moving project; a paused project only
-// has working_while_paused, a done project only commit_check and
-// commit_drift; a slice of a parked milestone is never stale; a dropped
-// slice none.
+// has working_while_paused, a done project only commit_check, commit_pending,
+// commit_drift, verified_before_dependency and reopened; a slice of a parked
+// milestone is never stale; a dropped slice none.
 //
 // The sweep (start/stop) evaluates every project now and then and after each
 // write (`evaluate`): a warning newly present is told once as a
@@ -47,7 +61,8 @@ import { RELAY_SCHEDULE_LEAD_PATTERN } from '../../shared/relay-schedules.mjs';
 import { hasProjectRefColumn } from '../migrations/0045-session-project-ref.mjs';
 
 export const WARNING_KINDS = Object.freeze([
-  'stale_in_progress', 'stale_implemented', 'commit_check', 'commit_drift', 'unverified_dependency', 'working_while_paused',
+  'stale_in_progress', 'stale_implemented', 'commit_check', 'commit_pending', 'commit_drift', 'unverified_dependency', 'working_while_paused',
+  'reopened', 'verified_before_dependency',
 ]);
 export const WARNINGS_HOLD_DOWN_MS = 60 * 60 * 1000;
 export const WARNINGS_EVENTS_MAX = 5;
@@ -64,10 +79,13 @@ export const WARNINGS_TOLD_BYTES_MAX = 256 * 1024;
 export const WARNINGS_TOLD_SETTING = 'project_warnings_told';
 // A pending commit check is told once its first hourly re-check has passed.
 const PENDING_TELL_AFTER_MS = 60 * 60 * 1000;
+// A verified slice whose commit check is still pending this long after the
+// verification has the warning commit_pending.
+export const COMMIT_PENDING_AFTER_MS = 2 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const COMPACT_HOPS = 20;
 // A dependency's state in a warning's text.
-const STATE_WORDS = Object.freeze({ planned: 'planned', ready: 'ready', in_progress: 'in progress', implemented: 'implemented' });
+const STATE_WORDS = Object.freeze({ planned: 'planned', ready: 'ready', in_progress: 'in progress', implemented: 'implemented', dropped: 'dropped' });
 
 const text = (value) => (typeof value === 'string' ? value.trim() : '');
 
@@ -94,6 +112,52 @@ function parseJson(value, fallback = null) {
 const iso = (value) => new Date(value).toISOString();
 const days = (value) => `${value} day${value === 1 ? '' : 's'}`;
 
+/** The text of the warning commit_pending; `reason` the check's pending reason. */
+export function commitPendingText(reason) {
+  const why = text(reason) ? ` (${text(reason)})` : '';
+  return `Verified, but the commit check is still pending after ${COMMIT_PENDING_AFTER_MS / (60 * 60 * 1000)} hours${why}: nothing has confirmed the commit is on the target branch. `
+    + 'The owner can Check again or Reopen; an agent in a checkout of the repo can book verified again to run the check.';
+}
+
+/**
+ * The text of the warning reopened, by the slice's state now: an implemented
+ * one waits for a checker, one in progress is not done.
+ */
+export function reopenedText(state) {
+  if (state === 'implemented') return 'Reopened by the owner; waits for a checker.';
+  if (state === 'in_progress') return 'Reopened by the owner; in progress again, its work is not done.';
+  return `Reopened by the owner; ${STATE_WORDS[state] || text(state) || 'open'} again.`;
+}
+
+/**
+ * A slice's dependencies that are not verified, in its order: [{ id, key,
+ * state }]. `find(ref)` answers the slice a dependency names (id or key), or
+ * null: a missing one is left out. A dropped one counts only with `dropped`.
+ */
+export function openDependencies(dependsOn, find, { dropped = false } = {}) {
+  const open = [];
+  for (const dep of Array.isArray(dependsOn) ? dependsOn : []) {
+    const found = find(dep);
+    if (!found || found.state === 'verified' || (found.state === 'dropped' && !dropped)) continue;
+    if (!open.some((item) => item.id === found.id)) open.push({ id: found.id, key: found.key, state: found.state });
+  }
+  return open;
+}
+
+const dependencyList = (open) => open.map((dep) => `${dep.key} (${STATE_WORDS[dep.state] || dep.state})`).join(', ');
+
+/** The text of the warning verified_before_dependency; `open` from openDependencies. */
+export function verifiedBeforeDependencyText(open) {
+  return `Verified while slices it depends on are not: ${dependencyList(open)}.`;
+}
+
+/** The note an update_slice verified answers with when dependencies are open. */
+export function verifiedBeforeDependencyNote(open) {
+  return `Verified, but slices it depends on are not verified: ${dependencyList(open)}. `
+    + 'The project shows the warning verified_before_dependency on this slice until they are verified or the dependency is removed. '
+    + 'If the check relied on them, ask the owner to reopen this slice.';
+}
+
 /** The told set's key of a warning. */
 export function warningKey(warning) {
   return `${warning.kind}:${warning.sliceId || ''}`;
@@ -104,7 +168,10 @@ export function warningKey(warning) {
  * with their slices, awaitingOwner on each); `pending` the verifications
  * waiting on the owner ({ sliceId, evidence }); `activity`:
  * { lastBySlice: Map(sliceId → ms), runningSlices: Set, resumedAt,
- *   confirmedAt, pausedAt (ms or null), workingWhilePaused (count) }.
+ *   confirmedAt, pausedAt (ms or null), workingWhilePaused (count),
+ *   reopenedBySlice: Map(sliceId → ms of the owner's last Reopen not
+ *   settled since), leftVerifiedBySlice: Map(sliceId → ms of its last move
+ *   off verified) }.
  * Answers { project: [w], bySlice: Map(sliceId → [w]), all: [w], count };
  * w = { kind, sliceId?, sliceKey?, since, text, quiet? } (`quiet`: shown, not told).
  */
@@ -118,6 +185,7 @@ export function warningsOf({ view, pending = [], activity = {}, now = Date.now()
     .flatMap((milestone) => (milestone.slices || []).map((slice) => slice.id)));
   const byId = new Map(slices.map((slice) => [slice.id, slice]));
   const byKey = new Map(slices.map((slice) => [String(slice.key).toLowerCase(), slice]));
+  const find = (ref) => byId.get(ref) || byKey.get(String(ref).toLowerCase()) || null;
   const done = project.state === 'done';
   const paused = project.state === 'paused';
   const staleDays = Number.isInteger(project.staleDays) && project.staleDays > 0 ? project.staleDays : 3;
@@ -157,7 +225,16 @@ export function warningsOf({ view, pending = [], activity = {}, now = Date.now()
       const check = slice.state === 'verified' ? slice.verified?.check || null
         : slice.state === 'implemented' ? waiting.get(slice.id)?.evidence?.check || null : null;
       const result = slice.state === 'verified' ? slice.commitCheck : check?.result;
-      if (['pending', 'missing', 'not_on_target'].includes(result) && (slice.state === 'verified' || result === 'pending')) {
+      if (slice.state === 'verified' && result === 'pending') {
+        // Pending since the verification, on the home's clock: a queued
+        // write, an owner's decision or a slow clock make checkedAt older.
+        const at = ms(slice.verified?.at) ?? ms(check?.checkedAt) ?? ms(slice.commitCheckedAt) ?? now;
+        if (now - at < COMMIT_PENDING_AFTER_MS) {
+          add(slice, { kind: 'commit_check', since: iso(at), text: 'The commit check is still pending.', quiet: true });
+        } else {
+          add(slice, { kind: 'commit_pending', since: iso(at + COMMIT_PENDING_AFTER_MS), text: commitPendingText(check?.reason) });
+        }
+      } else if (['pending', 'missing', 'not_on_target'].includes(result) && (slice.state === 'verified' || result === 'pending')) {
         const at = ms(check?.checkedAt) ?? ms(slice.commitCheckedAt) ?? ms(slice.verified?.at) ?? now;
         add(slice, {
           kind: 'commit_check',
@@ -175,14 +252,22 @@ export function warningsOf({ view, pending = [], activity = {}, now = Date.now()
         text: drift.result === 'missing' ? 'The verified commit is no longer found by a later check.' : 'The verified commit is no longer on the target branch.',
       });
     }
+    // The owner reopened it and no one has verified it since: shown on the
+    // slice, not told (its sessions had their own message, a project_changed
+    // subscription the state change).
+    const reopenedAt = slice.state !== 'verified' ? activity.reopenedBySlice?.get(slice.id) ?? null : null;
+    if (reopenedAt != null) add(slice, { kind: 'reopened', since: iso(reopenedAt), text: reopenedText(slice.state), quiet: true });
     if (!done && slice.state === 'in_progress') {
-      const open = [];
-      for (const dep of Array.isArray(slice.dependsOn) ? slice.dependsOn : []) {
-        const found = byId.get(dep) || byKey.get(String(dep).toLowerCase());
-        if (found && found.state !== 'verified' && found.state !== 'dropped') open.push(`${found.key} (${STATE_WORDS[found.state] || found.state})`);
-      }
+      const open = openDependencies(slice.dependsOn, find);
       if (open.length) {
-        add(slice, { kind: 'unverified_dependency', since: iso(ms(slice.claimed?.at) ?? now), text: `Depends on slices not verified: ${open.join(', ')}.` });
+        add(slice, { kind: 'unverified_dependency', since: iso(ms(slice.claimed?.at) ?? now), text: `Depends on slices not verified: ${dependencyList(open)}.` });
+      }
+    }
+    if (slice.state === 'verified') {
+      const open = openDependencies(slice.dependsOn, find, { dropped: true });
+      if (open.length) {
+        const from = latest(ms(slice.verified?.at), ...open.map((dep) => activity.leftVerifiedBySlice?.get(dep.id) ?? null)) ?? now;
+        add(slice, { kind: 'verified_before_dependency', since: iso(from), text: verifiedBeforeDependencyText(open) });
       }
     }
   }
@@ -203,13 +288,15 @@ export function warningsOf({ view, pending = [], activity = {}, now = Date.now()
 /**
  * The evaluator and its sweep. `parts` from createProjectParts (service,
  * selfRelayId, database); `record(detail)` writes one project_changed event;
- * `emit(projectId)` tells the browsers; `gather()` the paired relays'
- * activity (project-activity.mjs), or null.
+ * `emit(projectId)` tells the browsers; `inbox(projectId)` tells them the
+ * Inbox changed (a project's commit_pending warnings came or went);
+ * `gather()` the paired relays' activity (project-activity.mjs), or null.
  */
 export function createProjectWarnings({
   parts,
   record = () => 0,
   emit = () => {},
+  inbox = () => {},
   gather = () => null,
   now = () => Date.now(),
   logger = console,
@@ -224,6 +311,8 @@ export function createProjectWarnings({
   const cache = new Map();
   // projectId → { lastBySlice: Map, byConversation: Map } from the paired relays.
   const paired = new Map();
+  // projectId → its commit_pending keys as the Inbox was last told.
+  const inboxKeys = new Map();
   let told = null;
   let timer = null;
   let stopped = true;
@@ -236,6 +325,25 @@ export function createProjectWarnings({
       seq: db.prepare('SELECT MAX(seq) AS seq FROM project_history WHERE project_id = ?'),
       states: db.prepare(`SELECT slice_id, MAX(at) AS at FROM project_history
         WHERE project_id = ? AND action = 'slice.state' AND slice_id IS NOT NULL GROUP BY slice_id`),
+      // The owner's last move of each slice off verified, and the last row
+      // that made one verified or dropped: by seq, the history's own order
+      // (a moved project keeps the old home's times).
+      reopens: db.prepare(`SELECT slice_id, MAX(seq) AS seq, at FROM project_history
+        WHERE project_id = ? AND action = 'slice.state' AND slice_id IS NOT NULL
+          AND json_valid(actor_json) AND json_valid(before_json) AND json_valid(after_json)
+          AND json_extract(actor_json, '$.kind') = 'person' AND json_extract(before_json, '$.state') = 'verified'
+          AND json_extract(after_json, '$.state') IN ('in_progress', 'implemented')
+        GROUP BY slice_id`),
+      // Each slice's last move off verified (a reopen), by seq.
+      leftVerified: db.prepare(`SELECT slice_id, MAX(seq) AS seq, at FROM project_history
+        WHERE project_id = ? AND action = 'slice.state' AND slice_id IS NOT NULL
+          AND json_valid(before_json) AND json_valid(after_json)
+          AND json_extract(before_json, '$.state') = 'verified' AND json_extract(after_json, '$.state') <> 'verified'
+        GROUP BY slice_id`),
+      settled: db.prepare(`SELECT slice_id, MAX(seq) AS seq FROM project_history
+        WHERE project_id = ? AND action IN ('slice.state', 'slice.import') AND slice_id IS NOT NULL
+          AND json_valid(after_json) AND json_extract(after_json, '$.state') IN ('verified', 'dropped')
+        GROUP BY slice_id`),
       own: db.prepare(`SELECT slice_id, json_extract(actor_json, '$.relayId') AS relay_id,
           json_extract(actor_json, '$.conversationId') AS conversation_id, MAX(at) AS at
         FROM project_history WHERE project_id = ? AND action IN ('slice.update', 'link.add')
@@ -337,7 +445,13 @@ export function createProjectWarnings({
       for (const [sliceId, value] of remote.lastBySlice) bump(sliceId, value);
       for (const [sliceId, claim] of claims) bump(sliceId, remote.byConversation.get(text(claim.conversationId)) ?? null);
     }
-    return { lastBySlice, runningSlices, pausedAt, resumedAt, confirmedAt, workingWhilePaused };
+    const settled = new Map(q.settled.all(projectId).map((row) => [row.slice_id, row.seq]));
+    const reopenedBySlice = new Map();
+    for (const row of q.reopens.all(projectId)) {
+      if (row.seq > (settled.get(row.slice_id) ?? 0)) reopenedBySlice.set(row.slice_id, ms(row.at) ?? at);
+    }
+    const leftVerifiedBySlice = new Map(q.leftVerified.all(projectId).map((row) => [row.slice_id, ms(row.at) ?? at]));
+    return { lastBySlice, runningSlices, pausedAt, resumedAt, confirmedAt, workingWhilePaused, reopenedBySlice, leftVerifiedBySlice };
   }
 
   /** The paired relays' answers about a project (gather's), kept for the evaluation. */
@@ -424,6 +538,7 @@ export function createProjectWarnings({
     const id = text(projectId);
     cache.delete(id);
     paired.delete(id);
+    if (inboxKeys.delete(id)) inbox(id);
     if (loadTold().delete(id)) saveTold();
   }
 
@@ -445,18 +560,25 @@ export function createProjectWarnings({
     all.set(id, keys);
     let changed = false;
     const fresh = [];
+    // A told commit_check stays told while its pending check is shown quiet,
+    // and counts the commit_pending it turns into as told.
+    const held = new Set(result.all.filter((w) => w.quiet && w.kind === 'commit_check').map(warningKey));
     for (const [key, warning] of current) {
       const entry = keys.get(key);
       if (entry) {
         if (entry.goneAt) { entry.goneAt = null; changed = true; }
       } else if (keys.size < WARNINGS_TOLD_KEYS_MAX) {
         keys.set(key, { goneAt: null });
-        fresh.push(warning);
+        if (!(warning.kind === 'commit_pending' && keys.has(`commit_check:${warning.sliceId}`))) fresh.push(warning);
         changed = true;
       }
     }
     for (const [key, entry] of keys) {
       if (current.has(key)) continue;
+      if (held.has(key)) {
+        if (entry.goneAt) { entry.goneAt = null; changed = true; }
+        continue;
+      }
       const sliceId = key.slice(key.indexOf(':') + 1);
       const sliceGone = sliceId && (!slices.has(sliceId) || slices.get(sliceId).state === 'dropped');
       if (sliceGone || (entry.goneAt && at - entry.goneAt >= WARNINGS_HOLD_DOWN_MS)) {
@@ -487,6 +609,15 @@ export function createProjectWarnings({
     return made;
   }
 
+  // The Inbox's commit_pending card follows the warnings: told when they change.
+  function noteInbox(projectId, result) {
+    const keys = result.all.filter((w) => w.kind === 'commit_pending').map(warningKey).sort().join('\n');
+    if ((inboxKeys.get(projectId) || '') === keys) return;
+    if (keys) inboxKeys.set(projectId, keys);
+    else inboxKeys.delete(projectId);
+    try { inbox(projectId); } catch {}
+  }
+
   /**
    * Evaluates one project: tells its new warnings, and the browsers when its
    * warnings changed (unless `push` is false: a write told them already).
@@ -496,6 +627,7 @@ export function createProjectWarnings({
     try {
       const { view, result, previous } = compute(projectId, { fresh: true });
       const project = view.project;
+      noteInbox(project.id, result);
       if (project.state === 'draft' || project.archived || project.moving) return result;
       const { fresh, changed } = settle(view, result);
       if (changed) saveTold();

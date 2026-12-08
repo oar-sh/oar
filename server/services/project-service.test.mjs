@@ -685,6 +685,32 @@ test('a repo project needs a commit or branch at implemented and a commit at ver
   assert.equal(service.setSliceState(agent('conv-check'), 'alpha', 's1', { state: 'verified', checkNote: 'ok', commit: COMMIT }, { commitCheck }).state, 'verified');
 });
 
+test('a short hash is refused, naming git rev-parse; so is a full-length id padded with zeros, at implemented and at verified', () => {
+  const { service, db } = seeded({ repo: { url: 'https://example.com/demo.git', branch: 'main' } });
+  const refused = (pattern) => (error) => code(E.invalid)(error) && pattern.test(error.message) && error.details?.field === 'commit';
+  const shortText = /^pass the full commit id \(40 or 64 hex characters\), not a short hash: git rev-parse <hex> prints it$/;
+  const paddedText = /^looks padded with zeros: pass the real full id \(git rev-parse <hex>\)$/;
+  service.setSliceState(agent('conv-impl'), 'alpha', 's1', { state: 'in_progress' });
+  assert.throws(() => service.setSliceState(agent('conv-impl'), 'alpha', 's1', { state: 'implemented', commit: 'bbbf8c85' }), refused(shortText));
+  // A short hash padded to a full id's length: 40 or 64 hex, ending in 12 or more zeros.
+  const padded = [`bbbf8c85${'0'.repeat(32)}`, `${'c'.repeat(28)}${'0'.repeat(12)}`, `ABC1234${'0'.repeat(57)}`];
+  for (const commit of padded) {
+    assert.throws(() => service.setSliceState(agent('conv-impl'), 'alpha', 's1', { state: 'implemented', commit }), refused(paddedText), commit);
+  }
+  assert.equal(sliceRow(db, 's1').state, 'in_progress');
+  // A real full id may end in a few zeros: 11 here, and 3 below.
+  const implemented = `${'c'.repeat(29)}${'0'.repeat(11)}`;
+  assert.equal(service.setSliceState(agent('conv-impl'), 'alpha', 's1', { state: 'implemented', commit: implemented }).state, 'implemented');
+  const checked = (commit) => ({ commitCheck: { result: 'ok', ref: 'refs/remotes/origin/main', commit, checkedAt: '2026-12-01T10:00:00.000Z', relayId: SELF } });
+  for (const commit of padded) {
+    const lower = commit.toLowerCase();
+    assert.throws(() => service.setSliceState(agent('conv-check'), 'alpha', 's1', { state: 'verified', checkNote: 'ok', commit }, checked(lower)), refused(paddedText), commit);
+  }
+  assert.equal(sliceRow(db, 's1').state, 'implemented');
+  const real = `${'d'.repeat(37)}000`;
+  assert.equal(service.setSliceState(agent('conv-check'), 'alpha', 's1', { state: 'verified', checkNote: 'ok', commit: real }, checked(real)).state, 'verified');
+});
+
 test('agents append links; only the person removes them', () => {
   const { service } = seeded();
   const { linkId } = service.addLink(agent('conv-a'), 'alpha', { kind: 'session', ref: 'conv-a', slice: 's1' });

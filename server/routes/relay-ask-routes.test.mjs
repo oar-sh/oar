@@ -1062,7 +1062,7 @@ test('a paired relay\'s verification is listed read-only here and counted; neith
   const fx = boot({
     projects: true,
     client: (_relay, method, path) => {
-      if (method === 'GET' && path === `${RELAY_ASK_REMOTE_PATHS.inbox}?kinds=owner_verify`) return { items: [remoteItem] };
+      if (method === 'GET' && path === `${RELAY_ASK_REMOTE_PATHS.inbox}?kinds=owner_verify,commit_pending`) return { items: [remoteItem] };
       throw new Error(`unexpected ${method} ${path}`);
     },
   });
@@ -1082,6 +1082,59 @@ test('a paired relay\'s verification is listed read-only here and counted; neith
   assert.equal(overPairing.status, 403);
   assert.equal(overPairing.body.code, 'REMOTE_RELAY_PEER_SCOPE');
   assert.equal(parserSlice(fx).state, 'implemented');
+});
+
+// A slice verified by an agent with a pending commit check, 3 hours ago: the
+// warning commit_pending, and its project's Inbox item.
+function seedCommitPending(fx) {
+  const service = fx.projectParts.service();
+  service.createProject(PROJECT_PERSON, { key: 'cache', name: 'Cache rollout', repo: SEED_REPO });
+  service.addMilestone(PROJECT_PERSON, 'cache', { key: 'm1', title: 'First' });
+  service.addSlice(PROJECT_PERSON, 'cache', { milestone: 'm1', key: 'parser', title: 'Split the parser' });
+  service.setSliceState(projectAgent(LEAD), 'cache', 'parser', { state: 'in_progress' });
+  service.setSliceState(projectAgent(LEAD), 'cache', 'parser', { state: 'implemented', commit: SEED_COMMIT });
+  service.setSliceState(projectAgent(SESSION), 'cache', 'parser', { state: 'verified', checkNote: 'all green', commit: SEED_COMMIT }, { commitCheck: SEED_CHECK });
+  const at = new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString();
+  fx.db.prepare(`UPDATE project_slices SET verified_json = json_set(verified_json, '$.at', ?) WHERE key = 'parser'`).run(at);
+  const projectId = service.readProject('cache').project.id;
+  fx.projectParts.warnings().evaluate(projectId);
+  return { service, projectId };
+}
+
+test('a verified slice whose commit check stays pending is one Inbox item here, counted; a paired relay gets it read-only, only when it asks for the kind', async () => {
+  const fx = boot({ projects: true });
+  const pendingBefore = (await fx.call('GET', '/api/inbox')).body.pending;
+  const { projectId } = seedCommitPending(fx);
+  const inbox = await fx.call('GET', '/api/inbox');
+  const items = inbox.body.relays[0].items.filter((item) => item.kind === 'commit_pending');
+  assert.equal(items.length, 1);
+  assert.equal(inbox.body.pending, pendingBefore + 1);
+  const [item] = items;
+  assert.equal(item.id, `commit_pending:${projectId}`);
+  assert.equal(item.projectId, projectId);
+  assert.deepEqual(item.slices.map((slice) => [slice.sliceKey, slice.reason, slice.commit, slice.checkAgain.off]), [['parser', 'ref_missing', SEED_COMMIT, null]]);
+
+  const plain = await fx.call('GET', RELAY_ASK_REMOTE_PATHS.inbox, { headers: FROM_PAIRED, query: { kinds: 'owner_verify' } });
+  assert.equal(plain.body.items.some((entry) => entry.kind === 'commit_pending'), false, 'an older relay would show it with buttons');
+  const asked = await fx.call('GET', RELAY_ASK_REMOTE_PATHS.inbox, { headers: FROM_PAIRED, query: { kinds: 'owner_verify,commit_pending' } });
+  const remote = asked.body.items.find((entry) => entry.kind === 'commit_pending');
+  assert.ok(remote);
+  assert.equal(asked.body.pending, plain.body.pending + 1);
+  // Only these keys, so a new field reaches a paired relay only on purpose.
+  assert.deepEqual(Object.keys(remote).sort(), ['createdAt', 'id', 'kind', 'more', 'projectKey', 'projectName', 'question', 'slices', 'status']);
+  assert.deepEqual(Object.keys(remote.slices[0]).sort(), ['since', 'sliceKey', 'sliceTitle']);
+  const copy = JSON.stringify(remote.slices);
+  for (const text of ['all green', SEED_COMMIT, 'ref_missing', SEED_CHECK.ref, SEED_CHECK.remote, SEED_REPO.url, SESSION, 'slc_']) assert.equal(copy.includes(text), false, text);
+});
+
+test('the commit_pending item goes once the slice is reopened; without projects wired the Inbox lists none', async () => {
+  const fx = boot({ projects: true });
+  const { service, projectId } = seedCommitPending(fx);
+  const [item] = (await fx.call('GET', '/api/inbox')).body.relays[0].items.filter((entry) => entry.kind === 'commit_pending');
+  service.setSliceState(PROJECT_PERSON, projectId, item.slices[0].sliceId, { state: 'in_progress', note: 'not on main' }, { version: item.slices[0].version });
+  assert.deepEqual((await fx.call('GET', '/api/inbox')).body.relays[0].items.filter((entry) => entry.kind === 'commit_pending'), []);
+  const bare = boot();
+  assert.deepEqual((await bare.call('GET', '/api/inbox')).body.relays[0].items.filter((entry) => entry.kind === 'commit_pending'), []);
 });
 
 test('without projects wired the answer route says so and the Inbox lists no verification', async () => {
@@ -1180,4 +1233,91 @@ test('a project a paired relay moves here is a card in this relay\'s Inbox only;
   const out = await fx.call('POST', MOVE_ANSWER_ROUTE, { params: { moveId: 'mov_walnut' }, body: { decision: 'refuse', note: 'Not here', extra: 'x' } });
   assert.deepEqual([out.status, out.body.decision], [200, 'refuse']);
   assert.deepEqual(seen, [{ moveId: 'mov_walnut', decision: 'refuse', note: 'Not here' }]);
+});
+
+// ─── A repository line an agent proposed ────────────────────────────
+
+const REPO_ANSWER_ROUTE = '/api/projects/:projectId/repo-proposals/:proposalId/answer';
+const REPO_PROPOSED = { url: 'https://fake-user:fake-pass@example.com/cache.git?private=1#top', branch: 'main' };
+function seedRepoProposal(fx) {
+  const service = fx.projectParts.service();
+  service.createProject(PROJECT_PERSON, { key: 'cache', name: 'Cache rollout' });
+  const { proposalId, projectId } = service.proposeRepo(projectAgent(SESSION), 'cache', REPO_PROPOSED);
+  return { service, proposalId, projectId };
+}
+const cacheRepo = (fx) => fx.db.prepare(`SELECT repo_json, version FROM projects WHERE key = 'cache'`).get();
+const repoItems = async (fx) => (await fx.call('GET', '/api/inbox')).body.relays[0].items.filter((item) => item.kind === 'repo_proposal');
+
+test('a proposed repository is one Inbox item here, without credentials, never in a paired relay\'s view; Confirm makes it the line', async () => {
+  const fx = boot({ projects: true });
+  const pendingBefore = (await fx.call('GET', '/api/inbox')).body.pending;
+  const { proposalId, projectId } = seedRepoProposal(fx);
+  assert.equal(cacheRepo(fx).repo_json, null, 'stored, not active');
+  const inbox = await fx.call('GET', '/api/inbox');
+  assert.equal(inbox.body.pending, pendingBefore + 1);
+  const [item] = await repoItems(fx);
+  assert.equal(item.id, proposalId);
+  assert.deepEqual([item.url, item.branch, item.current], ['https://example.com/cache.git', 'main', null]);
+  assert.equal(JSON.stringify(item).includes('fake-pass'), false);
+  assert.equal(item.question, 'Use this repository for Cache rollout?');
+  assert.deepEqual([item.session.id, item.proposedByText], [SESSION, 'Cache layer']);
+  const paired = await fx.call('GET', RELAY_ASK_REMOTE_PATHS.inbox, { headers: FROM_PAIRED, query: { kinds: 'owner_verify,repo_proposal' } });
+  assert.equal((paired.body.items || []).some((entry) => entry.kind === 'repo_proposal'), false);
+  const out = await fx.call('POST', REPO_ANSWER_ROUTE, { params: { projectId, proposalId }, body: { decision: 'confirm', current: null } });
+  assert.equal(out.status, 200, JSON.stringify(out.body));
+  assert.deepEqual(JSON.parse(cacheRepo(fx).repo_json), { url: 'https://example.com/cache.git', branch: 'main' });
+  assert.deepEqual(await repoItems(fx), []);
+  const again = await fx.call('POST', REPO_ANSWER_ROUTE, { params: { projectId, proposalId }, body: { decision: 'dismiss', current: { url: 'https://example.com/cache.git', branch: 'main' } } });
+  assert.equal(again.status, 409);
+  assert.equal(again.body.code, 'PROJECT_ALREADY_DECIDED');
+});
+
+test('the repository answer route is the person\'s: agent tokens, a paired relay\'s key, a paired relay forwarding its agent and nobody get 403', async () => {
+  const fx = boot({ projects: true });
+  const { projectId, proposalId } = seedRepoProposal(fx);
+  const before = cacheRepo(fx);
+  const forwarded = { origin: { relayId: PAIRED.relayId, relayName: PAIRED.name, conversationId: 'conv-there' } };
+  const callers = [
+    ['the proposing agent', { principal: agentPrincipal(SESSION) }],
+    ['another session', { principal: agentPrincipal(LEAD) }],
+    ['the cli token', { principal: CLI_AGENT_PRINCIPAL }],
+    ['this relay\'s relay_tool for an agent', { loopback: true, body: { origin: { conversationId: SESSION } } }],
+    ['a paired relay', { principal: peerPrincipal(PAIRED), headers: FROM_PAIRED }],
+    ['a paired relay forwarding its agent', { headers: FROM_PAIRED, body: forwarded }],
+    ['a paired relay on the owner token', { headers: FROM_PAIRED, ownerToken: true }],
+    ['nobody', { principal: null }],
+  ];
+  for (const [who, opts] of callers) {
+    for (const decision of ['confirm', 'edit', 'dismiss']) {
+      const body = { ...(opts.body || {}), decision, current: null, url: 'https://example.com/other.git', branch: 'main' };
+      const out = await fx.call('POST', REPO_ANSWER_ROUTE, { ...opts, params: { projectId, proposalId }, body });
+      assert.equal(out.status, 403, `${who} ${decision}`);
+    }
+  }
+  assert.deepEqual(cacheRepo(fx), before);
+  assert.equal((await repoItems(fx)).length, 1);
+  const policy = routePolicyFor('POST', REPO_ANSWER_ROUTE);
+  assert.deepEqual([policy.agent, policy.peer, policy.listed], [ROUTE_ACCESS.deny, ROUTE_ACCESS.deny, true]);
+});
+
+test('Edit takes the owner\'s line; a line changed since the card was drawn is PROJECT_CONFLICT; without projects wired the route says so', async () => {
+  const fx = boot({ projects: true });
+  const { service, projectId, proposalId } = seedRepoProposal(fx);
+  service.updateProject(PROJECT_PERSON, 'cache', { repo: { url: 'https://example.com/set-meanwhile.git', branch: 'main' } });
+  const stale = await fx.call('POST', REPO_ANSWER_ROUTE, { params: { projectId, proposalId }, body: { decision: 'confirm', current: null } });
+  assert.equal(stale.status, 409, JSON.stringify(stale.body));
+  assert.equal(stale.body.code, 'PROJECT_CONFLICT');
+  assert.match(stale.body.error, /changed since this proposal was shown/);
+  // A body without `current` is drawn on no line: still pinned.
+  assert.equal((await fx.call('POST', REPO_ANSWER_ROUTE, { params: { projectId, proposalId }, body: { decision: 'confirm' } })).status, 409);
+  const [item] = await repoItems(fx);
+  assert.deepEqual(item.current, { url: 'https://example.com/set-meanwhile.git', branch: 'main' });
+  const out = await fx.call('POST', REPO_ANSWER_ROUTE, {
+    params: { projectId, proposalId },
+    body: { decision: 'edit', current: item.current, url: 'https://example.com/owner.git', branch: 'release', extra: 'x' },
+  });
+  assert.equal(out.status, 200, JSON.stringify(out.body));
+  assert.deepEqual(JSON.parse(cacheRepo(fx).repo_json), { url: 'https://example.com/owner.git', branch: 'release' });
+  const bare = boot();
+  assert.equal((await bare.call('POST', REPO_ANSWER_ROUTE, { params: { projectId: 'prj_x', proposalId: 'rpo_x' }, body: { decision: 'confirm' } })).status, 503);
 });

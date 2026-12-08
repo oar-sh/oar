@@ -3,8 +3,10 @@
 // was with express 4's req.params[0].
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import express from 'express';
 
+import { listenOnFetchablePort } from '../../tests/helpers/fetchable-port.mjs';
 import { splatPath } from './file-routes.mjs';
 import { captureRoutes, makeRouteDeps } from './messages-routes-test-harness.mjs';
 
@@ -28,11 +30,10 @@ async function startApp(t) {
     assert.equal(typeof handler, 'function', `registered: GET ${route}`);
     app.get(route, handler);
   }
-  const server = await new Promise((resolve) => {
-    const listening = app.listen(0, '127.0.0.1', () => resolve(listening));
-  });
+  const server = http.createServer(app);
+  const port = await listenOnFetchablePort(server, '127.0.0.1');
   t.after(() => new Promise((resolve) => server.close(resolve)));
-  const base = `http://127.0.0.1:${server.address().port}`;
+  const base = `http://127.0.0.1:${port}`;
   return {
     asked,
     get: async (urlPath) => {

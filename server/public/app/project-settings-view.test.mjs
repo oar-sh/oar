@@ -296,3 +296,29 @@ test('rules typed while the project changed stay in the box of the newer version
   assert.equal(plain.querySelector('.project-settings-rules-kept'), null);
   assert.equal(plain.querySelector('textarea[name="rules"]').value, 'Theirs');
 });
+
+test('a waiting repository proposal: who proposed it, the line as text, Confirm, Edit, Dismiss; none without one', () => {
+  const proposal = { proposalId: 'rpo_quince01', url: 'https://example.com/fork.git', branch: 'release', proposedByText: 'Setup pass' };
+  const fold = renderProjectSettings(doc, page({}, { repoProposal: proposal }), { open: true });
+  const node = fold.querySelector('.project-settings-proposal');
+  assert.ok(node);
+  assert.equal(node.dataset.proposalId, 'rpo_quince01');
+  assert.equal(node.querySelector('.project-settings-proposal-line').textContent, 'Proposed by Setup pass: https://example.com/fork.git on release');
+  assert.match(node.textContent, /Not in use until you confirm it: commit checks use the repository below/);
+  assert.equal(node.querySelector('a'), null, 'never a link');
+  assert.deepEqual([...node.querySelectorAll('button')].map((b) => [b.textContent, b.dataset.pageAction, b.dataset.projectId, b.dataset.proposalId]), [
+    ['Confirm', 'settings-repo-confirm', 'p-quince-0001', 'rpo_quince01'],
+    ['Edit', 'settings-repo-edit', 'p-quince-0001', 'rpo_quince01'],
+    ['Dismiss', 'settings-repo-dismiss', 'p-quince-0001', 'rpo_quince01'],
+  ]);
+  // It comes before the confirmed line's fields, which stay as they are.
+  assert.ok(node.compareDocumentPosition(fold.querySelector('[name="repoUrl"]')) & window.Node.DOCUMENT_POSITION_FOLLOWING);
+  assert.equal(fold.querySelector('[name="repoUrl"]').value, 'https://git.example.test/orchard.git');
+  // Hostile text stays one line of text.
+  const hostile = renderProjectSettings(doc, page({}, { repoProposal: { ...proposal, url: `${HOSTILE}‮\nx`, proposedByText: HOSTILE } }));
+  assert.equal(hostile.querySelector('img'), null);
+  assert.equal(hostile.querySelector('.project-settings-proposal-url').textContent, `${HOSTILE} x`);
+  for (const none of [undefined, null, {}, { proposalId: 'rpo_x' }, { url: 'https://example.com/a.git' }]) {
+    assert.equal(renderProjectSettings(doc, page({}, { repoProposal: none })).querySelector('.project-settings-proposal'), null, JSON.stringify(none));
+  }
+});

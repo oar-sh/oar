@@ -465,42 +465,42 @@
     },
     {
       "package": "@highlightjs/cdn-assets",
-      "version": "11.9.0",
+      "version": "11.12.0",
       "path": "highlight.min.js",
-      "sha256": "837a6fa5b0c736b52bbde2b2b6190f305da3fc9ed41681db5321507057b5c846",
-      "integrity": "sha384-F/bZzf7p3Joyp5psL90p/p89AZJsndkSoGwRpXcZhleCWhd8SnRuoYo4d0yirjJp"
+      "sha256": "8ab71eb09c51f501e5e25157d9cff100e46cc29bcbfc744d0b746d451fca7f53",
+      "integrity": "sha384-wjfDDhOPPdjtva8vWBhWeVprSpmxisEu5aYT3q1JyACqXpdKpo3PWZTMVq24MBix"
     },
     {
       "package": "@highlightjs/cdn-assets",
-      "version": "11.9.0",
+      "version": "11.12.0",
       "path": "languages/nginx.min.js",
-      "sha256": "4e3c62ed48196293549cebe75315c75bd05c5e5943b14441a7016d96366041fb",
-      "integrity": "sha384-p6UV3HZc7zs9wUF6j4Knk3bpx1/JnhlwDoFnKJAOogB1cUi32u31NlnZ2s2dW8IR"
+      "sha256": "8c53cc63ce0cf4ec0ad80b77273de23dec6974ab069d46d14d5c75febe880e1f",
+      "integrity": "sha384-fTqzvE/t2lypa5UdKpG8P3qlAUy1xlle9ZtJj8r+9V9aRP/ePjUW7IWAHlU8phrY"
     },
     {
       "package": "@highlightjs/cdn-assets",
-      "version": "11.9.0",
+      "version": "11.12.0",
       "path": "languages/powershell.min.js",
-      "sha256": "9812f1ea7bf1e4da7dcb4408cb46f3b5be3aa5bb46a01406b4092a9828a51275",
-      "integrity": "sha384-LWJZQx0dgGhEK7snfNYrQs5K+QKD1sOmE02sOQCz4br9UmqSJDvPLoUVFaUyFnjq"
+      "sha256": "fc298b3e0db362e531e6d58988b7a78f83da19df6b5d74db75bc961b2bfbfd3d",
+      "integrity": "sha384-jigawbLJjSW9uklht6/lvMBC7b00t25Id0RQW+qORcsF6B+LARvlTLfzyIaNolYG"
     },
     {
       "package": "@highlightjs/cdn-assets",
-      "version": "11.9.0",
+      "version": "11.12.0",
       "path": "languages/x86asm.min.js",
-      "sha256": "73c8d6a927617d6096981fd608b6173ddde27771adf893b3deadf1eeabaa235d",
-      "integrity": "sha384-eKsHYF6apOh4wN/zUOnYUx5s4086rCTH2ZG0R09R49HLu6/1Kn/6J7Zn6M8++8On"
+      "sha256": "364f595481fbb9c75fcb0907c534f904aa9cbf5ec27b36f70addf4d54c0fcfcf",
+      "integrity": "sha384-Cf3xzgfOHCjwxHFvuO1cpP6GHSth3EMwNXmQ1fdOonZL5fHRQx6cICV3YkQ74oVu"
     },
     {
       "package": "@highlightjs/cdn-assets",
-      "version": "11.9.0",
+      "version": "11.12.0",
       "path": "styles/github-dark.min.css",
       "sha256": "9f208d022102b1d0c7aebfecd8e42ca7997d5de636649d2b31ea63093d809019",
       "integrity": "sha384-wH75j6z1lH97ZOpMOInqhgKzFkAInZPPSPlZpYKYTOqsaizPvhQZmAtLcPKXpLyH"
     },
     {
       "package": "@highlightjs/cdn-assets",
-      "version": "11.9.0",
+      "version": "11.12.0",
       "path": "LICENSE",
       "sha256": "6c081431591d9df696c82dc598fe1423765b8a299b200ed00b281afd0f64c490",
       "integrity": "sha384-PdMCsAZNy5AH7gGEL6XVxHEXIrtvn5oA704FTocp7whxdzCQ+AuammKPDLS1ubFV"

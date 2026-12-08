@@ -1293,3 +1293,42 @@ test('the project actions name what they do not take, top level and inside lists
   for (const key of Object.keys(crafted)) assert.equal(slice.args[key], undefined, key);
   assert.equal(slice.args.link.actor, undefined);
 });
+
+test('update_project takes a proposed repository: repo and branch together, as text', () => {
+  const both = validateRemoteRelayToolInput({ action: 'update_project', project: 'alpha', repo: 'https://example.com/demo.git', branch: 'main' });
+  assert.equal(both.ok, true);
+  assert.deepEqual([both.args.repo, both.args.branch], ['https://example.com/demo.git', 'main']);
+  assert.equal(both.ignored, undefined, 'no longer ignored');
+  const withCreate = validateRemoteRelayToolInput({ action: 'update_project', project: 'alpha', create: true, name: 'Alpha', repo: 'git@example.com:example-org/demo.git', branch: 'main' });
+  assert.equal(withCreate.ok, true);
+  for (const half of [{ repo: 'https://example.com/demo.git' }, { branch: 'main' }]) {
+    const out = validateRemoteRelayToolInput({ action: 'update_project', project: 'alpha', ...half });
+    assert.equal(out.ok, false, JSON.stringify(half));
+    assert.match(out.error, /repo and branch together/);
+  }
+  const wrong = validateRemoteRelayToolInput({ action: 'update_project', project: 'alpha', repo: 7, branch: 'main' });
+  assert.equal(wrong.ok, false);
+});
+
+test('no relay_tool argument decides a repository proposal', () => {
+  const out = validateRemoteRelayToolInput({ action: 'update_project', project: 'alpha', repo: 'https://example.com/demo.git', branch: 'main', decision: 'confirm', confirm: true });
+  assert.equal(out.ok, true);
+  assert.deepEqual([...out.ignored].sort(), ['confirm', 'decision']);
+});
+
+test('the tool description tells an agent to propose the repository when it creates a project', () => {
+  assert.match(REMOTE_RELAY_TOOL_DESCRIPTION, /create:true[^.]*repo and branch/);
+  assert.match(REMOTE_RELAY_TOOL_DESCRIPTION, /the owner confirms/);
+});
+
+test('the repo and branch descriptions name update_project, its full URL and that only the owner makes it active', () => {
+  const { repo, branch } = REMOTE_RELAY_TOOL_INPUT_SCHEMA.properties;
+  assert.match(repo.description, /update_project: [^.]*propos/);
+  assert.match(repo.description, /full URL/);
+  assert.match(repo.description, /not owner\/repo/, 'create_session takes owner/repo; update_project does not');
+  assert.match(repo.description, /owner confirms/);
+  assert.match(branch.description, /update_project: /);
+  // The create_session and update_slice lines stay.
+  assert.match(repo.description, /claude-cloud/);
+  assert.match(branch.description, /update_slice with state implemented/);
+});

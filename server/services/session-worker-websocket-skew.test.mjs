@@ -12,6 +12,7 @@ import { WebSocketServer } from 'ws';
 
 import { createSessionWorkerWebSocketService } from './session-worker-websocket-service.mjs';
 import { createWorkerWebSocketLink } from '../../shared/worker-runtime/worker-websocket-link.mjs';
+import { listenOnFetchablePort } from '../../tests/helpers/fetchable-port.mjs';
 import {
   BUSY_KEEPALIVE_MS,
   IDLE_KEEPALIVE_MS,
@@ -38,7 +39,9 @@ class OldRelayWebSocketServer extends WebSocketServer {
 
 async function startRelay(t, { offers = [], WebSocketServerImpl = WebSocketServer } = {}) {
   const httpServer = http.createServer();
-  await new Promise((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
+  // The link's WebSocket and the one at the raw socket test are the global
+  // WebSocket, which keeps fetch's port rules.
+  await listenOnFetchablePort(httpServer, '127.0.0.1');
   const requested = [];
   const service = createSessionWorkerWebSocketService({
     WebSocketServerImpl,

@@ -182,6 +182,8 @@ const MATHS = [
   ['Text\n~~~ math\nx^2\n~~~\nmore', ['x^2']],
   ['Water: $\\ce{2H2 + O2 -> 2H2O}$', ['\\ce{2H2 + O2 -> 2H2O}']],
   ['$$\\begin{pmatrix} a & b \\\\ c & d \\end{pmatrix}$$', ['\\begin{pmatrix} a & b \\\\ c & d \\end{pmatrix}']],
+  // A backslash opener right behind a dollar sign is inside that formula.
+  ['Let $\\begin{pmatrix} a \\end{pmatrix}$ be.', ['\\begin{pmatrix} a \\end{pmatrix}']],
   ['$$\n\\begin{align}\na &= b \\\\\nc &= d\n\\end{align}\n$$', ['\\begin{align}\na &= b \\\\\nc &= d\n\\end{align}']],
   // Bare environments at the start of a line, their source untouched.
   [BARE_ALIGN, [BARE_ALIGN]],
@@ -199,6 +201,10 @@ const MATHS = [
   ['> \\begin{align}\n> x\n> \\end{align}', ['\\begin{align}\nx\n\\end{align}']],
   ['\\begin{align}\nx\n\\end{align}\n\\begin{align}\ny\n\\end{align}', ['\\begin{align}\nx\n\\end{align}', '\\begin{align}\ny\n\\end{align}']],
   ['Costs $5 and\n\\begin{align}\nx\n\\end{align}', ['\\begin{align}\nx\n\\end{align}']],
+  // Inside a paragraph: an end of another name or an escaped one is not the end.
+  ['Text\n\\begin{align}\n\\begin{pmatrix}\nx\n\\end{align}', ['\\begin{align}\n\\begin{pmatrix}\nx\n\\end{align}']],
+  ['Text\n\\begin{align}\nx\n\\\\end{align}\n\\end{align}', ['\\begin{align}\nx\n\\\\end{align}\n\\end{align}']],
+  ['Text\n\\begin{align}\nx \\\\\\end{align}', ['\\begin{align}\nx \\\\\\end{align}']],
 ];
 
 test('formulas are found between their delimiters, with their TeX untouched', () => {
@@ -369,6 +375,36 @@ test('a bare environment is a display block up to its matching end, the source a
   // Inside a paragraph it is read by the inline rule, where it starts its line only.
   assert.equal(inline('\\begin{align}\nx\n\\end{align}', '\n')?.tex, '\\begin{align}\nx\n\\end{align}');
   assert.equal(inline('\\begin{align}\nx\n\\end{align}', ' ', { atLineStart: false }), null);
+  // The rule pairs each environment with its own end: none for the first
+  // takes nothing from the second.
+  assert.deepEqual(formulasIn('\\begin{align}\nx\n\\begin{pmatrix}\nx\n\\end{pmatrix}'), ['\\begin{pmatrix}\nx\n\\end{pmatrix}']);
+  // The block rule reads each text on its own: an unclosed environment read
+  // before takes nothing from a closed one of the same length.
+  const closed = '\\begin{align}\nx\n\\end{align}';
+  const unclosed = `\\begin{align}\n${'y'.repeat(closed.length - 14)}`;
+  assert.equal(unclosed.length, closed.length);
+  assert.equal(matchMathBlock(unclosed), null);
+  assert.equal(matchMathBlock(closed)?.tex, closed);
+  // The inline rule pairs a paragraph's environments once and keeps the pairs
+  // for the rest of it; a longer text handed over with the same memo is
+  // paired anew.
+  const memo = {};
+  assert.equal(matchInlineMath(closed, '\n', { memo })?.tex, closed);
+  assert.equal(matchInlineMath(`${unclosed}\n${closed}`, '\n', { memo }), null);
+  assert.equal(matchInlineMath(closed, '\n', { memo })?.tex, closed);
+  // With the pairs, too, a blank line or a code fence before the end ends the search.
+  for (const stop of ['\n', ' \n', '    ```\n', '```']) {
+    assert.equal(matchInlineMath(`\\begin{align}\nx\n${stop}\\end{align}`, '\n', { memo: {} }), null, JSON.stringify(stop));
+  }
+  assert.deepEqual(formulasIn('Text\n\\begin{align}\nx\n \n\\end{align}'), []);
+  // The size cap inside a paragraph: the closing line may start 10,000
+  // characters after the opener, not one more.
+  for (const [closingLineAt, found] of [[10_000, true], [10_001, false]]) {
+    const opener = '\\begin{align}\n';
+    const environment = `${opener}${'x'.repeat(closingLineAt - opener.length - 1)}\n\\end{align}`;
+    assert.equal(environment.indexOf('\\end{align}'), closingLineAt);
+    assert.deepEqual(formulasIn(`Text\n${environment}`), found ? [environment] : [], `closing line at ${closingLineAt}`);
+  }
   for (const environment of MATH_ENVIRONMENTS) {
     assert.equal(matchMathBlock(`\\begin{${environment}}\nx\n\\end{${environment}}`)?.tex, `\\begin{${environment}}\nx\n\\end{${environment}}`, environment);
   }
@@ -385,6 +421,80 @@ test('a fenced math block is a display once it is closed', () => {
   assert.equal(matchMathBlock('```mathematica\nx\n```'), null);
   assert.equal(matchMathBlock('```tex\nx\n```'), null);
   assert.equal(matchMathBlock('```math\n\n```'), null);
+});
+
+test('the block rule\'s memo holds only where a text ends the one it was made from', () => {
+  // The library hands a quote with lines that run on without `>` to the rule
+  // in parts, into one token list: the second part of the same length as the
+  // first is a text of its own.
+  const parts = (open, close, first) => `> ${open}\n> ${first}\n${open}\nx\n${close}\n`;
+  assert.deepEqual(formulasIn(parts('\\begin{align}', '\\end{align}', 'y'.repeat(13))), ['\\begin{align}\nx\n\\end{align}']);
+  assert.deepEqual(formulasIn(parts('\\[', '\\]', 'y'.repeat(4))), ['x']);
+  // What a search for one closer found says nothing about the other.
+  assert.deepEqual(formulasIn('\\[\n# h\n$$\nx\n$$\n'), ['x']);
+  assert.deepEqual(formulasIn('$$ a\n# h\n\\[\nx\n\\]\n'), ['x']);
+  // (Where the block rule fails, the inline rule finds these; ask it directly.)
+  for (const [first, then] of [['\\[ a', '$$ b\nx $$\n'], ['$$ a', '\\[ b\nx \\]\n']]) {
+    const memo = {};
+    const display = matchMathBlock(then);
+    assert.ok(display);
+    assert.equal(matchMathBlock(`${first}\n# h\n${then}`, { memo }), null);
+    assert.deepEqual(matchMathBlock(then, { memo }), display);
+  }
+  // The same, handed over directly; one memo for both paths keeps them apart.
+  // (What the inline path keeps there speaks for one text, so it sees one.)
+  const pairs = [
+    ['\\begin{align}\nx\n\\end{align}', `\\begin{align}\n${'y'.repeat(13)}`],
+    ['\\[\nx\n\\]', '\\[\nyyyy'],
+    ['$$\nx\n$$', '$$\nyyyy'],
+    // A closer inside the line ends the search there; the line is read.
+    ['\\[\nx\n\\]    ', '\\[\nx\na \\] b'],
+    // A code fence before the end, where the other text has a line of its own.
+    ['\\begin{align}\nx\nxxx\n\\end{align}', '\\begin{align}\nx\n```\n\\end{align}'],
+  ];
+  for (const [closed, unclosed] of pairs) {
+    assert.equal(unclosed.length, closed.length);
+    const tex = matchMathBlock(closed).tex;
+    const memo = {};
+    assert.equal(matchMathBlock(unclosed, { memo }), null, unclosed);
+    assert.equal(matchMathBlock(closed, { memo })?.tex, tex);
+    assert.equal(matchMathBlock(unclosed, { memo }), null, unclosed);
+    assert.equal(matchInlineMath(closed, '\n', { memo })?.tex, tex);
+    assert.equal(matchMathBlock(unclosed, { memo }), null, unclosed);
+    assert.equal(matchMathBlock(closed, { memo })?.tex, tex);
+  }
+  // Two texts that differ only on the last line a search reads: one that
+  // starts within the size cap and holds the place two characters behind it.
+  for (const [open, close] of [['\\begin{align}', '\\end{align}'], ['\\[', '\\]']]) {
+    const lead = `${open}\n${'x'.repeat(9_997 - open.length - 2)}\n`;
+    const last = `${close}${' '.repeat(10)}`;
+    const memo = {};
+    assert.equal(matchMathBlock(`${lead}${'z'.repeat(last.length)}`, { memo }), null);
+    assert.equal(matchMathBlock(`${lead}${last}`, { memo })?.source, `${lead}${close}`);
+  }
+});
+
+test('the block rule does not keep a failed search past the text it read', () => {
+  const memo = {};
+  assert.equal(matchMathBlock('\\[\na\n\n\\[\na+b\n\\]\n', { memo }), null);
+  assert.equal(matchMathBlock('\\[\nbbbbbbbb\n\n', { memo }), null);
+  assert.deepEqual(matchMathBlock('\\[\na+b\n\\]\n', { memo }), matchMathBlock('\\[\na+b\n\\]\n'));
+});
+
+test('on the block path a closing line may start as far from the opener as on the inline path, not further', () => {
+  // 10,000 characters behind a `\begin`, 10,000 behind the two characters of a `\[`.
+  for (const [open, close, limit] of [['\\begin{align}', '\\end{align}', 10_000], ['\\[', '\\]', 10_002]]) {
+    for (const [at, found] of [[limit, true], [limit + 1, false]]) {
+      const filler = 'x'.repeat(at - open.length - 2);
+      const display = `${open}\n${filler}\n${close}`;
+      assert.equal(display.lastIndexOf(close), at);
+      // Alone, and behind openers no closer ends, whose searches the memo keeps.
+      for (const lead of ['', `${open}\n# h\n`.repeat(3)]) {
+        const expected = found ? [open === '\\[' ? filler : display] : [];
+        assert.deepEqual(formulasIn(`${lead}${display}\n`), expected, `${open}, closing line at ${at}${lead ? ', behind openers' : ''}`);
+      }
+    }
+  }
 });
 
 test('a bare percent sign is escaped for KaTeX in a one-line formula', () => {
@@ -444,6 +554,62 @@ test('the library asks an inline rule at every step of its inline loop', () => {
 
 // ─── Speed ────────────────────────────────────────────────────────────
 
+test('the search for the next opener reads no further than the next dollar', () => {
+  // Looking for a backslash past the next `$` read the rest of the message
+  // on every dollar: about 0.1 s at 100,000 characters, too little for the
+  // timing below to tell apart. The characters the backslash searches pass
+  // over are counted instead.
+  const source = '$a '.repeat(30_000);
+  setMathEnabled(true);
+  const { indexOf } = String.prototype;
+  let passed = 0;
+  String.prototype.indexOf = function countedIndexOf(search, from) {
+    const at = indexOf.call(this, search, from);
+    if (search === '\\') passed += (at < 0 ? this.length : at) - Math.max(0, Math.trunc(from) || 0);
+    return at;
+  };
+  try {
+    markdown.parse(source);
+  } finally {
+    String.prototype.indexOf = indexOf;
+  }
+  assert.ok(passed > 0, 'the rules searched for no backslash');
+  assert.ok(passed < 10 * source.length, `${passed} characters passed over for ${source.length}`);
+});
+
+test('openers of blocks that no closer ends are searched once, not each to the size cap', () => {
+  // A heading after each opener ends its paragraph, so the block rule is
+  // asked at every opener. A search from each to the size cap read 10,000
+  // characters per opener: about 1 s at 100,000 characters for environments,
+  // which the timing below tells apart only just. The characters the line
+  // searches pass over are counted instead.
+  const { indexOf } = String.prototype;
+  const shapes = [
+    '\\begin{align}\n# h\n',
+    `${'\\begin{align}\n# h\n'.repeat(49)}\\end{align}\n`,
+    '\\[\n# h\n',
+    '> \\begin{align}\n> # h\n',
+    '- \\[\n  # h\n',
+  ];
+  setMathEnabled(true);
+  for (const unit of shapes) {
+    const source = unit.repeat(Math.ceil(30_000 / unit.length)).slice(0, 30_000);
+    let passed = 0;
+    String.prototype.indexOf = function countedIndexOf(search, from) {
+      const at = indexOf.call(this, search, from);
+      if (search === '\n') passed += Math.max(0, (at < 0 ? this.length : at) - Math.max(0, Math.trunc(from) || 0));
+      return at;
+    };
+    try {
+      markdown.parse(source);
+    } finally {
+      String.prototype.indexOf = indexOf;
+    }
+    assert.ok(passed > 0, `${JSON.stringify(unit)}: the rules searched for no line break`);
+    assert.ok(passed < 10 * source.length, `${JSON.stringify(unit)}: ${passed} characters passed over for ${source.length}`);
+  }
+});
+
 test('no shape of 100,000 characters takes the rules long', () => {
   const shapes = [
     ['ordinary prose with prices', 'Plain prose that costs $5 with (some_id_1) here.\n\n'],
@@ -455,25 +621,89 @@ test('no shape of 100,000 characters takes the rules long', () => {
     ['bare display openers, one per line', '$$\n'],
     ['unclosed bracket openers, one per line', '\\[ x\n'],
     ['unclosed environment openers, one per line', '\\begin{align}\nx\n'],
+    ['an environment closed, then unclosed openers', '\\begin{align}\nx\n', 'text\n\\begin{align}\nx\n\\end{align}\n'],
+    // An end in reach of every opener that never brings its count back to zero.
+    ['environment openers, an end for every 50', `${'\\begin{align}\nx\n'.repeat(49)}\\end{align}\n`],
     ['environments opened and closed on their lines', '\\begin{align}\nx\n\\end{align}\n'],
     ['displays between text lines, no blank line', 'text\n$$\nx^2\n$$\n'],
+    // A heading after each opener: the block rule is asked at every one.
+    ['unclosed environment blocks, a heading after each', '\\begin{align}\n# h\n'],
+    ['environment blocks, a heading after each, an end for every 50', `${'\\begin{align}\n# h\n'.repeat(49)}\\end{align}\n`],
+    ['unclosed bracket blocks, a heading after each', '\\[\n# h\n'],
     ['real formulas', 'Let $x_i^2$ and \\(\\frac{a}{b}\\) be.\n\n'],
     // One delimiter switches the rules on; the rest of the paragraph holds none.
     ['a formula, then one paragraph of paths', 'C:\\Users\\dev\\x ', '$x$ '],
     ['a price, then one paragraph of emphasis signs', 'a * b _ c ', 'Cost $5.\n'],
     ['a price, then one paragraph of code spans', '`a` b ', 'Cost $5.\n'],
   ];
+  // The measure is not a bound in milliseconds: one that holds on a slow host
+  // lets a quadratic walk through on a fast one. Each shape is read as ten messages of n
+  // characters and as one message of 10·n, the same amount of text. Rules
+  // whose work grows with the length take about as long either way; a walk
+  // over the rest of the message from every opener takes ten times as long
+  // in the one message. Below the size cap of a display search (n = 1,000)
+  // that catches a search that forgets what it found, above it (n = 10,000)
+  // a scan of the rest of the message.
+  //
+  // Measured on a slow shared host, the rules grew up to 2.1 times (unclosed
+  // bracket openers, where the library's own time is most of the reading);
+  // such walks grew 6 to 8 times at n = 1,000 and 9 to 10 times above it.
+  const factor = 10;
+  const maxGrowth = 5;
+  // A walk that grows slower passes the ratio: one of 20·√length characters
+  // from every opener grows about 3 times. A loose bound in processor time
+  // backs the ratio up: 10 µs a character, 1 s for 100,000. On that host no
+  // shape's share came near 0.2 s; such a walk took 1.4 to 2.8 s on five.
+  // The bound catches such walks on a slow host, and on a fast one only just:
+  // there the same walk came 1.2 times over it.
+  const backstopMsPerChar = 0.01;
+  // A share of the rules under 5 µs a character, or under the library's own
+  // time, is too small for a stable ratio (one garbage collection moves it),
+  // and too small to matter.
+  const smallMsPerChar = 0.005;
+  // The processor time this process spent, not the time on the clock: on a
+  // loaded host the clock runs on while the process waits for a core (a
+  // 0.4 s shape took 3.4 s that way), but the work it does stays the same.
+  const cpuMs = () => {
+    const { user, system } = process.cpuUsage();
+    return (user + system) / 1000;
+  };
+  const timeOf = (md, source, times) => {
+    const start = cpuMs();
+    for (let i = 0; i < times; i += 1) md.parse(source);
+    return cpuMs() - start;
+  };
   setMathEnabled(true);
   for (const [name, unit, lead = ''] of shapes) {
-    const source = (lead + unit.repeat(Math.ceil(MATH_MESSAGE_MAX_CHARS / unit.length))).slice(0, MATH_MESSAGE_MAX_CHARS);
-    const baselineStart = performance.now();
-    plainMarkdown.parse(source);
-    const baseline = performance.now() - baselineStart;
-    const start = performance.now();
-    markdown.parse(source);
-    const took = performance.now() - start;
-    // Generous for a loaded CI runner: the quadratic walks this guards
-    // against took 4 to 140 seconds.
-    assert.ok(took < 3000 + baseline * 3, `${name}: ${Math.round(took)} ms (the library alone: ${Math.round(baseline)} ms)`);
+    const text = (length) => (lead + unit.repeat(Math.ceil(length / unit.length))).slice(0, length);
+    for (const n of [1_000, 10_000]) {
+      const short = text(n);
+      const long = text(n * factor);
+      // A first reading of a shape pays for compiling its code paths.
+      timeOf(markdown, short, factor);
+      timeOf(plainMarkdown, short, factor);
+      // The least of two or three readings: a core shared with another process
+      // or a garbage collection reads slow now and then, never fast. The
+      // library's own time is taken off; on some shapes it grows faster than
+      // the length itself.
+      const best = { short: Infinity, shortLibrary: Infinity, long: Infinity, longLibrary: Infinity };
+      let shortMs;
+      let longMs;
+      const holds = () => longMs < smallMsPerChar * long.length || longMs < best.longLibrary || longMs < maxGrowth * shortMs;
+      const withinBackstop = () => longMs < backstopMsPerChar * long.length;
+      for (let reading = 1; reading <= 3; reading += 1) {
+        best.short = Math.min(best.short, timeOf(markdown, short, factor));
+        best.shortLibrary = Math.min(best.shortLibrary, timeOf(plainMarkdown, short, factor));
+        best.long = Math.min(best.long, timeOf(markdown, long, 1));
+        best.longLibrary = Math.min(best.longLibrary, timeOf(plainMarkdown, long, 1));
+        shortMs = Math.max(0, best.short - best.shortLibrary);
+        longMs = Math.max(0, best.long - best.longLibrary);
+        if (reading >= 2 && holds() && withinBackstop()) break;
+      }
+      const report = `${name}: ${Math.round(shortMs)} ms of the rules' processor time for ${factor} × ${n} characters, `
+        + `${Math.round(longMs)} ms for ${long.length} (the library alone: ${Math.round(best.longLibrary)} ms)`;
+      assert.ok(holds(), report);
+      assert.ok(withinBackstop(), `${report}, over ${Math.round(backstopMsPerChar * long.length)} ms`);
+    }
   }
 });

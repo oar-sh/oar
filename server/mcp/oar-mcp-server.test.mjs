@@ -22,6 +22,7 @@ import {
 } from '../../shared/remote-relay-contract.mjs';
 import { PREVIEW_TOOL_DESCRIPTION, PREVIEW_TOOL_INPUT_SCHEMA } from '../../shared/preview-tool-core.mjs';
 import { mintAgentTokenWithKey } from '../../shared/relay-credentials.mjs';
+import { listenOnFetchablePort } from '../../tests/helpers/fetchable-port.mjs';
 
 const TOKEN = 'test-token-oar-mcp';
 const LOCKED = {
@@ -59,8 +60,8 @@ async function startFakeRelay({ remoteCount = 1, hangTool = false, token = TOKEN
       return answer(404, { error: 'not found' });
     });
   });
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const { port } = server.address();
+  // The spawned MCP server reaches it by fetch.
+  const port = await listenOnFetchablePort(server, '127.0.0.1');
   return {
     url: `http://127.0.0.1:${port}`,
     requests,

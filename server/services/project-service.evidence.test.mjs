@@ -22,14 +22,14 @@ const peer = (conversationId) => ({
 });
 const check = (result, extra = {}) => ({ result, commit: COMMIT, checkedAt: AT, relayId: SELF, ref: 'refs/remotes/origin/main', ...extra });
 
-function setup({ repo = REPO, ownerVerifies = false } = {}) {
+function setup({ repo = REPO, ownerVerifies = false, clock = { now: Date.parse('2026-12-01T10:00:00Z') } } = {}) {
   const db = new Database(':memory:');
   migrateProjects(db);
   let n = 0;
   const service = createProjectService({
     db,
     selfRelayId: SELF,
-    now: () => Date.parse('2026-12-01T10:00:00Z'),
+    now: () => clock.now,
     randomId: (prefix) => `${prefix}${String((n += 1)).padStart(4, '0')}`,
   });
   service.createProject(owner, { key: 'alpha', name: 'Alpha', repo });
@@ -470,4 +470,137 @@ test('a decision goes through the write frame: write id dedupe and the version c
   assert.equal(first.state, 'verified');
   assert.equal(second.duplicate, true);
   assert.equal(sliceRow(db).version, version + 1);
+});
+
+// ─── verified again: an agent's re-check of a pending commit check ──────────
+
+const MIN = 60 * 1000;
+function pendingVerified({ ownerVerifies = false } = {}) {
+  const clock = { now: Date.parse('2026-12-01T10:00:00Z') };
+  const { db, service } = setup({ clock, ownerVerifies });
+  implementedBy(service, agent('conv-impl'));
+  clock.now += 10 * MIN;
+  const at = () => new Date(clock.now).toISOString();
+  verify(service, agent('conv-check'), { commitCheck: check('pending', { reason: 'ref_missing', checkedAt: at() }) });
+  const verifiedAt = JSON.parse(sliceRow(db).verified_json)?.at;
+  clock.now += 3 * 60 * MIN;
+  const recheck = (actor, result, { input = {}, opts = {}, extra = {} } = {}) => service.setSliceState(actor, 'alpha', 's1', { state: 'verified', ...input },
+    { commitCheck: check(result, { checkedAt: at(), ...(result === 'pending' ? { reason: 'ref_missing' } : {}), ...extra }), recheckOf: verifiedAt, ...opts });
+  return { db, service, clock, at, verifiedAt, recheck };
+}
+
+test('verified again on a verified slice whose check is pending: another session\'s ok is stored (the check replaced, version + 1, one history row); pending, missing and not_on_target are not', () => {
+  const { db, service, verifiedAt, recheck } = pendingVerified();
+  const before = sliceRow(db);
+  const rows = historyCount(db);
+  for (const result of ['pending', 'missing', 'not_on_target']) {
+    const answer = recheck(agent('conv-later'), result);
+    assert.equal(answer.unchanged, true, result);
+    assert.equal(answer.version, before.version);
+    assert.match(answer.note, result === 'pending' ? /answered pending \(ref_missing\) again/ : new RegExp(`answered ${result}; only ok is stored`));
+  }
+  assert.deepEqual(sliceRow(db), before);
+  assert.equal(historyCount(db), rows);
+
+  const answer = recheck(agent('conv-later'), 'ok');
+  assert.equal(answer.rechecked, true);
+  assert.equal(answer.version, before.version + 1);
+  assert.match(answer.note, /ok now and stored\. This relay's re-check of the pending check ended\./);
+  const row = sliceRow(db);
+  assert.equal(row.state, 'verified');
+  assert.equal(row.commit_check, 'ok');
+  const verified = JSON.parse(row.verified_json);
+  assert.equal(verified.at, verifiedAt, 'the booking stays');
+  assert.equal(verified.by.conversationId, 'conv-check', 'the verifier stays');
+  assert.equal(verified.check.result, 'ok');
+  assert.equal(verified.check.relayId, SELF);
+  assert.equal(verified.check.rechecked.by.conversationId, 'conv-later');
+  assert.equal(historyCount(db), rows + 1);
+  const last = db.prepare('SELECT * FROM project_history ORDER BY seq DESC LIMIT 1').get();
+  assert.equal(last.action, 'slice.commit_check');
+  assert.deepEqual(JSON.parse(last.after_json), { commitCheck: 'ok', checkedAt: verified.check.checkedAt, rechecked: true });
+  // Not pending any more: verified again is plainly unchanged.
+  const again = recheck(agent('conv-later'), 'ok');
+  assert.deepEqual([again.unchanged, again.version, again.note, again.rechecked], [true, row.version, undefined, undefined]);
+});
+
+test('verified again whose check cannot count answers unchanged with a note on why, never an error, and stores nothing', () => {
+  const { db, service, clock, recheck } = pendingVerified();
+  const before = sliceRow(db);
+  const cases = [
+    [() => recheck(agent('conv-later'), 'ok', { input: { commit: 'd'.repeat(40) } }), /dddddddddddd is not the verified commit cccccccccccc, so no check ran/],
+    [() => recheck(agent('conv-impl'), 'ok'), /implemented this slice/],
+    [() => recheck(agent('conv-later', [], { lineageUnknown: true }), 'ok'), /ancestors could not be read/],
+    [() => recheck(agent('conv-later', null), 'ok'), /ancestors could not be read/],
+    [() => recheck(agent('conv-later'), 'ok', { opts: { commitCheck: undefined } }), /no commit check of the calling session's relay/],
+    [() => recheck(agent('conv-later'), 'ok', { extra: { relayId: OTHER_RELAY } }), /no commit check of the calling session's relay/],
+    [() => recheck(agent('conv-later'), 'ok', { extra: { checkedAt: new Date(clock.now + 6 * MIN).toISOString() } }), /check time is in the future/],
+    [() => recheck(agent('conv-later'), 'ok', { extra: { checkedAt: new Date(Date.parse(JSON.parse(before.verified_json).at) - 6 * MIN).toISOString() } }), /older than the verification/],
+    [() => recheck(agent('conv-later'), 'ok', { opts: { recheckOf: '2026-12-01T09:00:00.000Z' } }), /verified again after the check began/],
+  ];
+  for (const [run, note] of cases) {
+    const answer = run();
+    assert.equal(answer.unchanged, true);
+    assert.match(answer.note, note);
+  }
+  assert.deepEqual(sliceRow(db), before);
+  // The commit given in another case, and the person: plainly unchanged as before.
+  assert.equal(recheck(agent('conv-later'), 'ok', { input: { commit: 'C'.repeat(40) } }).rechecked, true);
+  const person = service.setSliceState(owner, 'alpha', 's1', { state: 'verified' });
+  assert.deepEqual([person.unchanged, person.note, person.rechecked], [true, undefined, undefined]);
+});
+
+test('a re-check pinned to its booking: after a reopen and a new verify, an ok begun on the old one does not land', () => {
+  const { db, service, clock, at, verifiedAt, recheck } = pendingVerified();
+  service.setSliceState(owner, 'alpha', 's1', { state: 'implemented', note: 'look again' });
+  clock.now += MIN;
+  verify(service, agent('conv-check2'), { commitCheck: check('pending', { reason: 'shallow', checkedAt: at() }) });
+  const answer = recheck(agent('conv-later'), 'ok');
+  assert.equal(answer.unchanged, true);
+  assert.match(answer.note, /verified again after the check began/);
+  assert.equal(sliceRow(db).commit_check, 'pending');
+  // A check from before the new booking does not count either, with no pin.
+  const newAt = JSON.parse(sliceRow(db).verified_json).at;
+  assert.notEqual(newAt, verifiedAt);
+  const old = service.setSliceState(agent('conv-later'), 'alpha', 's1', { state: 'verified' }, { commitCheck: check('ok', { checkedAt: new Date(Date.parse(newAt) - 6 * MIN).toISOString() }) });
+  assert.match(old.note, /older than the verification/);
+  assert.equal(service.setSliceState(agent('conv-later'), 'alpha', 's1', { state: 'verified' }, { commitCheck: check('ok', { checkedAt: new Date(Date.parse(newAt) - 4 * MIN).toISOString() }) }).rechecked, true, 'within five minutes behind it counts');
+});
+
+test('after a re-check ok, a late missing of the pending check\'s job is no drift; only the ok\'s drift watch (write id …:drift) is', () => {
+  const { db, service, clock, at, recheck } = pendingVerified();
+  recheck(agent('conv-later'), 'ok');
+  const stored = sliceRow(db);
+  clock.now += MIN;
+  const late = { commit: COMMIT, check: { result: 'missing', checkedAt: at(), ref: 'refs/remotes/origin/main' } };
+  const job = service.applyCommitRecheck(agent('conv-check'), 'alpha', 's1', late, { writeId: 'job-1' });
+  assert.equal(job.superseded, true);
+  assert.deepEqual(sliceRow(db), stored);
+  const drift = service.applyCommitRecheck(agent('conv-later'), 'alpha', 's1', late, { writeId: 'watch-1:drift' });
+  assert.equal(drift.drift, 'missing');
+  assert.equal(JSON.parse(sliceRow(db).verified_json).drift.result, 'missing');
+});
+
+test('a re-check ok from another relay than the pending check\'s says that relay\'s re-checks are superseded; their later results are', () => {
+  const { db, service, clock, at, verifiedAt } = pendingVerified();
+  const answer = service.setSliceState(peer('conv-far'), 'alpha', 's1', { state: 'verified' }, { commitCheck: check('ok', { relayId: OTHER_RELAY, checkedAt: at() }), recheckOf: verifiedAt });
+  assert.equal(answer.rechecked, true);
+  assert.match(answer.note, /The re-checks of the relay that made the pending check are superseded\./);
+  assert.equal(JSON.parse(sliceRow(db).verified_json).check.relayId, OTHER_RELAY);
+  clock.now += MIN;
+  const late = service.applyCommitRecheck(agent('conv-check'), 'alpha', 's1', { commit: COMMIT, check: { result: 'not_on_target', checkedAt: at(), ref: 'refs/remotes/origin/main' } }, { writeId: 'job-2:drift' });
+  assert.equal(late.superseded, true);
+});
+
+test('verified again on an "owner verifies" slice verified with a pending check re-checks it the same way', () => {
+  const { db, service, clock, at } = pendingVerified({ ownerVerifies: true });
+  const waiting = verifications(db)[0];
+  assert.equal(waiting.state, 'pending');
+  service.decideVerification(owner, 'alpha', waiting.id, { decision: 'verify' });
+  const verifiedAt = JSON.parse(sliceRow(db).verified_json).at;
+  clock.now += MIN;
+  const answer = service.setSliceState(agent('conv-later'), 'alpha', 's1', { state: 'verified' }, { commitCheck: check('ok', { checkedAt: at() }), recheckOf: verifiedAt });
+  assert.equal(answer.rechecked, true);
+  assert.equal(sliceRow(db).commit_check, 'ok');
+  assert.equal(JSON.parse(sliceRow(db).verified_json).proposedBy.conversationId, 'conv-check');
 });

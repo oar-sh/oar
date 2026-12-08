@@ -24,7 +24,7 @@
 // after 30 days.
 
 import { PROJECT_OUTBOX_TABLE } from '../migrations/0046-project-outbox.mjs';
-import { ProjectError } from './project-service.mjs';
+import { DRIFT_WRITE_SUFFIX, ProjectError } from './project-service.mjs';
 import { RECHECK_ACTION } from './project-outbox.mjs';
 import { shortId } from './remote-relay-replies.mjs';
 
@@ -34,7 +34,7 @@ export const DRIFT_WATCH_EVERY_MS = 24 * HOUR_MS;
 export const DRIFT_WATCH_FIRST_MS = 5 * 60 * 1000;
 export const DRIFT_WATCH_TICK_MS = HOUR_MS;
 export const DRIFT_WATCH_PER_TICK = 3;
-export const DRIFT_WRITE_SUFFIX = ':drift';
+export { DRIFT_WRITE_SUFFIX };
 const DRIFTED = new Set(['missing', 'not_on_target']);
 const LOG_PREFIX = '[remote-relays]';
 const PROJECT_ID_RE = /^prj_[A-Za-z0-9_-]{1,190}$/;

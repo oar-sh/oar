@@ -155,7 +155,11 @@ else if (key === 'config --get-regexp') {
   if (mode === 'unclean-then-ok' && ref.includes('/backup/')) fail(2, 'error: something unexpected\n');
   if (ref.includes('/backup/')) process.exit(1);
   process.exit(0);
-} else { fail(129, 'fake git: unknown command ' + cmd.join(' ') + '\n'); }
+} else if (key === 'config --get') {
+  if (mode === 'hang') setInterval(() => {}, 1000);
+  else { out('https://user:fake-token@example.com/example-org/demo.git\n'); process.exit(0); }
+} else if (key === 'symbolic-ref --short') { out('feat/x\n'); process.exit(0); }
+else { fail(129, 'fake git: unknown command ' + cmd.join(' ') + '\n'); }
 `;
 
 const FAKE_DIR = scratch('fake-git');
@@ -857,4 +861,53 @@ test('at most 2 checks run at a time; the rest queue', async () => {
   assert.equal(peak, 2);
   assert.equal(checker.running, 0);
   assert.equal(checker.queued, 0);
+});
+
+// --- the repository hint's reads -----------------------------------------
+
+test('buildGitArgs: the repo line reads are allowed with the hardening flags; nothing else of config or symbolic-ref', () => {
+  const cwd = '/home/dev/repo';
+  const prefix = ['--no-pager', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=', '-c', 'core.untrackedCache=false', '-C', cwd];
+  for (const args of [['config', '--get', 'remote.origin.url'], ['symbolic-ref', '--short', 'HEAD']]) {
+    assert.deepEqual(buildGitArgs(cwd, args), [...prefix, ...args]);
+  }
+  for (const args of [
+    ['config', '--get', 'core.sshCommand'],
+    ['config', '--get', 'remote.origin.url', '--show-origin'],
+    ['config', 'remote.origin.url', 'https://example.com/x.git'],
+    ['symbolic-ref', '--short', 'refs/heads/main'],
+    ['symbolic-ref', 'HEAD', 'refs/heads/main'],
+  ]) {
+    assert.throws(() => buildGitArgs(cwd, args), { code: 'command_not_allowed' }, JSON.stringify(args));
+  }
+});
+
+test('readRepoLine: origin and the current branch of a real checkout; detached gives a null branch; no repo gives a reason', async () => {
+  const dir = scratch('repo-line');
+  git(dir, 'init', '-q', '-b', 'feat/x');
+  git(dir, 'remote', 'add', 'origin', 'https://user:fake-token@example.com/example-org/demo.git');
+  git(dir, 'commit', '-q', '--allow-empty', '-m', 'first');
+  const checker = createCommitChecker();
+  assert.deepEqual(await checker.readRepoLine(dir), { url: 'https://user:fake-token@example.com/example-org/demo.git', branch: 'feat/x' },
+    'the raw line: the hint strips it');
+  git(dir, 'checkout', '-q', '--detach');
+  assert.deepEqual(await checker.readRepoLine(dir), { url: 'https://user:fake-token@example.com/example-org/demo.git', branch: null });
+  git(dir, 'remote', 'remove', 'origin');
+  assert.deepEqual(await checker.readRepoLine(dir), { url: null, branch: null });
+  assert.equal((await checker.readRepoLine(scratch('not-a-repo'))).reason, 'not_a_repository');
+});
+
+test('readRepoLine runs only the hardened argv, with the hint\'s short timeout, and ends a hanging git', async () => {
+  const cwd = scratch('repo-line-fake');
+  const { checker, entries } = fakeChecker('origin', { gitVersion: 'git version 2.50.0' });
+  assert.deepEqual(await checker.readRepoLine(cwd), { url: 'https://user:fake-token@example.com/example-org/demo.git', branch: 'feat/x' });
+  const argv = entries().filter((entry) => entry.phase === 'start').map((entry) => entry.args);
+  const prefix = ['--no-pager', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=', '-c', 'core.untrackedCache=false', '-C', cwd];
+  assert.deepEqual(argv, [[...prefix, 'config', '--get', 'remote.origin.url'], [...prefix, 'symbolic-ref', '--short', 'HEAD']]);
+
+  const hanging = fakeChecker('hang', { gitVersion: 'git version 2.50.0' });
+  const started = Date.now();
+  assert.equal((await hanging.checker.readRepoLine(cwd, { timeoutMs: 300 })).reason, 'timeout');
+  assert.ok(Date.now() - started < 5000);
+  assert.equal(hanging.checker.running, 0);
 });

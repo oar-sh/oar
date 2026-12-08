@@ -32,6 +32,8 @@
 import http from "node:http";
 import zlib from "node:zlib";
 
+import { listenOnFetchablePort } from "./helpers/fetchable-port.mjs";
+
 export const FAKE_OPENAI_KEY = "sk-e2e-images-0000";
 
 // What GET /models lists, in this order. The relay keeps the ids that look
@@ -207,7 +209,7 @@ async function readImageRequest(req, body) {
  * `failFirst` answers the first image requests with 503.
  * Resolves `{ baseUrl, seen, imageRequests(path?), failNext(), hangNext(), close() }`.
  */
-export function startFakeOpenAIImages({
+export async function startFakeOpenAIImages({
   delayMs = 400,
   keys = [FAKE_OPENAI_KEY],
   models = FAKE_OPENAI_MODELS,
@@ -357,29 +359,28 @@ export function startFakeOpenAIImages({
     }
   });
 
-  return new Promise((resolve) => {
-    server.listen(0, "127.0.0.1", () => resolve({
-      server,
-      seen,
-      baseUrl: `http://127.0.0.1:${server.address().port}`,
-      /** The image requests (generations and edits), or those to one path. */
-      imageRequests: (path = "") => seen.filter((entry) => (
-        entry.method === "POST" && (path ? entry.path === path : entry.path.startsWith("/images/"))
-      )),
-      /** The next `count` image requests are answered with `status`. */
-      failNext: ({ status = 503, count = 1 } = {}) => {
-        for (let index = 0; index < count; index += 1) failures.push({ status });
-      },
-      /** The next `count` image requests get no answer at all. */
-      hangNext: ({ count = 1 } = {}) => {
-        hangs += count;
-      },
-      close: () => {
-        for (const timer of timers) clearTimeout(timer);
-        timers.clear();
-        server.closeAllConnections?.();
-        return new Promise((done) => server.close(done));
-      },
-    }));
-  });
+  const port = await listenOnFetchablePort(server, "127.0.0.1");
+  return {
+    server,
+    seen,
+    baseUrl: `http://127.0.0.1:${port}`,
+    /** The image requests (generations and edits), or those to one path. */
+    imageRequests: (path = "") => seen.filter((entry) => (
+      entry.method === "POST" && (path ? entry.path === path : entry.path.startsWith("/images/"))
+    )),
+    /** The next `count` image requests are answered with `status`. */
+    failNext: ({ status = 503, count = 1 } = {}) => {
+      for (let index = 0; index < count; index += 1) failures.push({ status });
+    },
+    /** The next `count` image requests get no answer at all. */
+    hangNext: ({ count = 1 } = {}) => {
+      hangs += count;
+    },
+    close: () => {
+      for (const timer of timers) clearTimeout(timer);
+      timers.clear();
+      server.closeAllConnections?.();
+      return new Promise((done) => server.close(done));
+    },
+  };
 }

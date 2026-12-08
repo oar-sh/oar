@@ -106,6 +106,7 @@ import {
   RELAY_EVENT_LINK_RESTORED_TYPE,
   RELAY_EVENT_MESSAGE_KIND,
   RELAY_EVENT_PROJECT_OUTBOX_TYPE,
+  RELAY_EVENT_PROJECT_REOPENED_TYPE,
   RELAY_EVENT_PROJECT_VERIFICATION_TYPE,
   RELAY_EVENT_QUESTION_ANSWERED_TYPE,
   RELAY_EVENT_RELAY_LEVEL_TYPES,
@@ -2428,6 +2429,32 @@ export function createRelayEventService({
     conversationId, deliveryId: `verification:${toText(verificationId)}`, relay, detail, type: RELAY_EVENT_PROJECT_VERIFICATION_TYPE,
   });
 
+  /**
+   * The owner's Reopen of a slice, told to the sessions that worked on it
+   * (project-reopen-notice.mjs): one owed project_reopened row each, in its
+   * live successor, with what that session did on the slice. Answers per
+   * session { conversationId, to } (to: null when archived or gone; same:
+   * true when an earlier one led to the same session, told once).
+   */
+  function recordProjectReopened({ sessions = [], deliveryId, relay = {}, detail = {} } = {}) {
+    const seen = new Set();
+    return (Array.isArray(sessions) ? sessions : []).map((session) => {
+      const conversationId = toText(session?.conversationId);
+      const to = available && conversationId ? liveSuccessor(conversationId) : null;
+      if (!to) return { conversationId, to: null };
+      if (seen.has(to)) return { conversationId, to: null, same: true };
+      seen.add(to);
+      recordProjectOutbox({
+        conversationId,
+        deliveryId: `reopen:${toText(deliveryId)}`,
+        relay: { id: toText(relay.id) || RELAY_EVENT_SELF_RELAY_ID, name: relay.name },
+        detail: { ...detail, roles: Array.isArray(session?.roles) ? session.roles : [] },
+        type: RELAY_EVENT_PROJECT_REOPENED_TYPE,
+      });
+      return { conversationId, to };
+    });
+  }
+
   // The sweeper (relay-late-reply-service.mjs too) over the ledger above,
   // delivering through it.
   const lateReplies = lateSql ? createLateReplyService({
@@ -2924,6 +2951,7 @@ export function createRelayEventService({
     recordLateReply,
     recordProjectOutbox,
     recordProjectVerification,
+    recordProjectReopened,
     ...projectHooks.api({ isAvailable: () => available, localWatchRows, wants, buildEvent, enqueueForRows, endSubscription, broadcast, log }),
     areOptionsAvailable: () => optionsAvailable,
     noteTurnEnd,

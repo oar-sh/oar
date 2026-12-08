@@ -12,6 +12,11 @@
 // (the server's limit, RULES_MAX). Their counter updates as the person types;
 // a screen reader hears it only near the limit and at it. Rules typed while
 // the project changed are kept over the repaint, with a warning.
+//
+// A repository line an agent proposed shows above the repository fields,
+// with who proposed it, as text: Confirm and Dismiss answer it as its Inbox
+// card does; Edit puts it in the fields, and Save makes it the line. Until
+// then the fields hold the confirmed line, the one commit checks use.
 
 import { formatPausedUntil } from './projects-view.mjs';
 
@@ -60,6 +65,17 @@ function toText(value) {
 
 function obj(value) {
   return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+}
+
+// A proposed repository line's parts as the fold shows them: one line, the
+// control and direction characters an agent's text could carry dropped.
+const PROPOSAL_URL_CHARS = 2000;
+const PROPOSAL_BRANCH_CHARS = 200;
+const PROPOSAL_BY_CHARS = 120;
+const UNSAFE_CHARS = /[\u0000-\u001f\u007f-\u009f\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g;
+
+function oneLine(value, max) {
+  return toText(typeof value === 'string' ? value.replace(UNSAFE_CHARS, ' ').replace(/\s+/g, ' ') : '').slice(0, max);
 }
 
 function shortId(id) {
@@ -120,9 +136,24 @@ export function settingsModel(page, { formatDate = formatPausedUntil } = {}) {
       rules: typeof project.rules === 'string' ? project.rules : '',
     },
     states: SETTINGS_STATES.map((value) => ({ value, text: STATE_TEXT[value] })),
+    proposal: proposalModel(data.repoProposal),
     repoWarning: pending
       ? `${pending} Verify card${pending === 1 ? '' : 's'} wait${pending === 1 ? 's' : ''} on you. A new repository or branch withdraws ${pending === 1 ? 'it' : 'them'}: the commit checks were made against the old one.`
       : '',
+  };
+}
+
+// The waiting repository proposal as the fold shows it, or null.
+function proposalModel(value) {
+  const proposal = obj(value);
+  const proposalId = toText(proposal.proposalId);
+  const url = oneLine(proposal.url, PROPOSAL_URL_CHARS);
+  if (!proposalId || !url) return null;
+  return {
+    proposalId,
+    url,
+    branch: oneLine(proposal.branch, PROPOSAL_BRANCH_CHARS),
+    byText: oneLine(proposal.proposedByText, PROPOSAL_BY_CHARS) || 'an agent',
   };
 }
 
@@ -389,6 +420,7 @@ export function renderProjectSettings(doc, page, { open = false, targets = null,
   form.append(field(doc, 'State', state, 'Paused: an agent\'s new session on it waits for your Allow.'));
   form.append(field(doc, 'Paused until', input(doc, 'pausedUntil', f.pausedUntil, { type: 'date' })));
   form.append(field(doc, 'Pause note', input(doc, 'pauseNote', f.pauseNote, { multiline: true })));
+  if (model.proposal) form.append(proposalNode(doc, model));
   form.append(field(doc, 'Repository URL', input(doc, 'repoUrl', f.repoUrl), 'A user name or password in the URL is not kept.'));
   form.append(field(doc, 'Branch', input(doc, 'repoBranch', f.repoBranch)));
   if (model.repoWarning) form.append(el(doc, 'p', 'project-settings-warning', model.repoWarning));
@@ -402,6 +434,27 @@ export function renderProjectSettings(doc, page, { open = false, targets = null,
   return fold;
 }
 
+// "Proposed by …": the proposed line as text, never a link, and its answers.
+function proposalNode(doc, model) {
+  const { proposal } = model;
+  const node = el(doc, 'div', 'project-settings-proposal');
+  node.dataset.proposalId = proposal.proposalId;
+  const line = el(doc, 'p', 'project-settings-proposal-line');
+  line.append(`Proposed by ${proposal.byText}: `, el(doc, 'code', 'project-settings-proposal-url', proposal.url));
+  if (proposal.branch) line.append(' on ', el(doc, 'code', 'project-settings-proposal-branch', proposal.branch));
+  node.append(line);
+  node.append(el(doc, 'p', 'project-settings-hint', 'Not in use until you confirm it: commit checks use the repository below. Edit puts it in the fields; Save then makes it the repository.'));
+  const data = { projectId: model.projectId, proposalId: proposal.proposalId };
+  const actions = el(doc, 'div', 'project-settings-actions');
+  actions.append(
+    button(doc, 'Confirm', 'settings-repo-confirm', data),
+    button(doc, 'Edit', 'settings-repo-edit', data),
+    button(doc, 'Dismiss', 'settings-repo-dismiss', data),
+  );
+  node.append(actions);
+  return node;
+}
+
 /** The inputs of the fold by name (what the person typed). */
 export function readSettingsForm(fold) {
   const form = {};
@@ -412,6 +465,9 @@ export function readSettingsForm(fold) {
 export const PROJECT_SETTINGS_CSS = `
   .project-settings { border: 1px solid var(--border); border-radius: calc(8px * var(--ui-scale)); background: var(--bg2); padding: calc(6px * var(--ui-scale)) calc(8px * var(--ui-scale)); }
   .project-settings-head { cursor: pointer; font-weight: 600; }
+  .project-settings-proposal { border: 1px dashed var(--border); border-radius: calc(6px * var(--ui-scale)); padding: calc(4px * var(--ui-scale)) calc(6px * var(--ui-scale)); display: grid; gap: calc(4px * var(--ui-scale)); }
+  .project-settings-proposal-line { margin: 0; }
+  .project-settings-proposal-url { overflow-wrap: anywhere; }
   .project-settings-form, .project-settings-home { display: grid; gap: calc(6px * var(--ui-scale)); margin-top: calc(6px * var(--ui-scale)); }
   .project-settings-field { display: grid; gap: calc(2px * var(--ui-scale)); min-width: 0; }
   .project-settings-label { font-size: var(--fs-meta-sm); color: var(--muted); }

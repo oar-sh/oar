@@ -714,6 +714,7 @@ route POST /api/remote-projects/update-slice
 route POST /api/remote-projects/propose-rule
 route POST /api/remote-projects/activity
 route POST /api/remote-projects/session-lineage
+route POST /api/remote-projects/reopened
 route POST /api/remote-projects/commit-check-result
 route POST /api/remote-projects/check-commit
 route POST /api/remote-projects/import
@@ -744,6 +745,7 @@ route POST /api/inbox/relays/:relayId/asks/:id/answer
 route POST /api/inbox/relays/:relayId/asks/:id/dismiss
 route POST /api/projects/:projectId/verifications/:verificationId/answer
 route POST /api/projects/:projectId/rule-proposals/:proposalId/answer
+route POST /api/projects/:projectId/repo-proposals/:proposalId/answer
 route POST /api/inbox/project-moves/:moveId/answer
 route POST /api/projects/:projectId/import/answer
 route POST /api/relay-asks/remote/ask

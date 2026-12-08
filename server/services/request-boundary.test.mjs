@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import express from 'express';
 
+import { listenOnFetchablePort } from '../../tests/helpers/fetchable-port.mjs';
 import {
   createLocalRequestCheck,
   expressRequestView,
@@ -115,9 +116,8 @@ test('an Express view works on a real IncomingMessage', async () => {
     const view = expressRequestView(app, rawReq);
     res.end(JSON.stringify({ ip: view.ip, host: requestHostOf(view), local: createLocalRequestCheck().isTrulyLocal(rawReq) }));
   });
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = await listenOnFetchablePort(server, '127.0.0.1');
   try {
-    const { port } = server.address();
     const plain = await (await fetch(`http://127.0.0.1:${port}/`)).json();
     assert.deepEqual(plain, { ip: '127.0.0.1', host: `127.0.0.1:${port}`, local: true });
     const proxied = await (await fetch(`http://127.0.0.1:${port}/`, { headers: { 'x-forwarded-for': '203.0.113.9' } })).json();
@@ -135,9 +135,8 @@ test('a socket.io server gated with isSameOriginRequest refuses a foreign origin
     path: '/relay/socket.io',
     allowRequest: (rawReq, callback) => callback(null, isSameOriginRequest(expressRequestView(app, rawReq))),
   });
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = await listenOnFetchablePort(server, '127.0.0.1');
   try {
-    const { port } = server.address();
     const handshake = (headers) => fetch(`http://127.0.0.1:${port}/relay/socket.io/?EIO=4&transport=polling`, { headers });
     assert.equal((await handshake({ origin: 'https://evil.example.test' })).status, 403);
     assert.equal((await handshake({ origin: `http://127.0.0.1:${port}` })).status, 200);

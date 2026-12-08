@@ -3,21 +3,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
 
+import { listenOnFetchablePort } from '../../tests/helpers/fetchable-port.mjs';
 import { sendOwnFile } from './file-serving.mjs';
 
 async function serve(t, routes) {
   const app = express();
   for (const [route, handler] of Object.entries(routes)) app.get(route, handler);
-  const server = await new Promise((resolve) => {
-    const listening = app.listen(0, '127.0.0.1', () => resolve(listening));
-  });
+  const server = http.createServer(app);
+  const port = await listenOnFetchablePort(server, '127.0.0.1');
   t.after(() => new Promise((resolve) => server.close(resolve)));
   return async (route) => {
-    const response = await fetch(`http://127.0.0.1:${server.address().port}${route}`);
+    const response = await fetch(`http://127.0.0.1:${port}${route}`);
     return { status: response.status, type: response.headers.get('content-type'), text: await response.text() };
   };
 }

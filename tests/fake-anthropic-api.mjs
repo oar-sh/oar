@@ -24,6 +24,8 @@
 
 import http from "node:http";
 
+import { listenOnFetchablePort } from "./helpers/fetchable-port.mjs";
+
 export const FAKE_ANTHROPIC_KEY = "sk-ant-api03-e2e-0000";
 export const FAKE_ANTHROPIC_SECOND_KEY = "sk-ant-api03-e2e-1111";
 export const FAKE_ANTHROPIC_API_VERSION = "2023-06-01";
@@ -106,7 +108,7 @@ function sendJson(res, status, body) {
  * to the name of the refusal `/v1/models` gives it; `pages` replaces the
  * model list. Resolves `{ server, seen, baseUrl, close() }`.
  */
-export function startFakeAnthropicApi({
+export async function startFakeAnthropicApi({
   keys = [FAKE_ANTHROPIC_KEY, FAKE_ANTHROPIC_SECOND_KEY],
   refusingKeys = {},
   pages = FAKE_ANTHROPIC_MODEL_PAGES,
@@ -137,15 +139,14 @@ export function startFakeAnthropicApi({
     const page = pages[index] || { data: [], has_more: false, last_id: null };
     sendJson(res, 200, page);
   });
-  return new Promise((resolve) => {
-    server.listen(0, "127.0.0.1", () => resolve({
-      server,
-      seen,
-      baseUrl: `http://127.0.0.1:${server.address().port}`,
-      close: () => {
-        server.closeAllConnections?.();
-        return new Promise((done) => server.close(done));
-      },
-    }));
-  });
+  const port = await listenOnFetchablePort(server, "127.0.0.1");
+  return {
+    server,
+    seen,
+    baseUrl: `http://127.0.0.1:${port}`,
+    close: () => {
+      server.closeAllConnections?.();
+      return new Promise((done) => server.close(done));
+    },
+  };
 }

@@ -332,6 +332,50 @@ test('the home checks the arguments again, and a write needs its write id, a lis
   assert.equal(w.tin.history(), before);
 });
 
+test('a commit id padded with zeros is refused by the caller before it is sent, and by the home', async () => {
+  const w = world();
+  w.oak.unlock('c-b', 'tin');
+  const padded = `bbbf8c85${'0'.repeat(32)}`;
+  const paddedText = /Looks padded with zeros: pass the real full id \(git rev-parse <hex>\)/;
+  assert.equal((await w.oak.run('update_slice', { relay: 'tin-test', project: 'quince', slice: 's2', state: 'in_progress' })).status, 200);
+  const before = w.tin.history();
+  const sentBefore = w.sent({ to: 'tin', path: PEER_PATHS.update_slice }).length;
+  for (const [slice, state] of [['s2', 'implemented'], ['s2', 'verified']]) {
+    const refused = await w.oak.run('update_slice', { relay: 'tin-test', project: 'quince', slice, state, check_note: 'x', commit: padded });
+    assert.equal(refused.status, 400, JSON.stringify(refused.body));
+    assert.equal(refused.body.code, E.invalid);
+    assert.match(refused.body.error, paddedText);
+  }
+  assert.equal(w.sent({ to: 'tin', path: PEER_PATHS.update_slice }).length, sentBefore, 'nothing was sent');
+  // Sent anyway, the home refuses it too.
+  const atHome = await w.tin.peer('update_slice', peerWrite(w, { args: { project: w.quince.id, slice: 's2', state: 'implemented', commit: padded } }));
+  assert.equal(atHome.body.code, E.invalid);
+  assert.match(atHome.body.error, paddedText);
+  assert.equal(w.tin.history(), before);
+  assert.equal(w.tin.slice(w.quince.id, 's2').state, 'in_progress');
+  const real = `${'f'.repeat(37)}000`;
+  const taken = await w.oak.run('update_slice', { relay: 'tin-test', project: 'quince', slice: 's2', state: 'implemented', commit: real });
+  assert.equal(taken.status, 200, JSON.stringify(taken.body));
+  assert.equal(JSON.parse(w.tin.slice(w.quince.id, 's2').implemented_json).commit, real);
+});
+
+test('a verify before its dependencies on a paired relay: the home takes it, and its note comes back on the state step and at the top', async () => {
+  const w = world();
+  w.tin.parts.service().editSlice(owner, 'quince', 's2', { dependsOn: ['s1'] });
+  w.oak.unlock('c-b', 'tin');
+  w.oak.unlock('c-other', 'tin');
+  for (const state of ['in_progress', 'implemented']) {
+    const moved = await w.oak.run('update_slice', { relay: 'tin-test', project: 'quince', slice: 's2', state });
+    assert.equal(moved.status, 200, JSON.stringify(moved.body));
+    assert.equal(moved.body.note, undefined);
+  }
+  const verified = await w.oak.run('update_slice', { relay: 'tin-test', project: 'quince', slice: 's2', state: 'verified', check_note: 'ran it' }, { conversationId: 'c-other' });
+  assert.equal(verified.status, 200, JSON.stringify(verified.body));
+  assert.equal(w.tin.slice(w.quince.id, 's2').state, 'verified');
+  assert.match(verified.body.note, /^Verified, but slices it depends on are not verified: s1 \(planned\)\. The project shows the warning verified_before_dependency/);
+  assert.equal(verified.body.done[0].note, verified.body.note);
+});
+
 test('write ids: the same id twice is one write; another relay\'s copy of an id is its own write', async () => {
   const w = world();
   const before = w.tin.history();
@@ -596,6 +640,22 @@ test('slices.move into a parked milestone without the milestones right: refused 
   assert.equal(answer.body.code, E.rightRequired);
   assert.deepEqual(w.oak.rightCards, ['milestones']);
   assert.equal(w.sent({ path: PEER_PATHS.update_project }).length, 0);
+});
+
+test('slices.move into a parked milestone with only the slices right granted: the home refuses the whole write before any step', async () => {
+  const w = world();
+  const ids = withMilestones(w);
+  const goalBefore = w.tin.project('quince').goal;
+  const answer = await w.tin.peer('update_project', peerWrite(w, {
+    args: { project: w.quince.id, goal: 'Fruit all year', slices: { move: [{ slice: 's1', milestone: 'later' }] } },
+    projectRightsAllowed: ['slices'],
+  }));
+  assert.equal(answer.status, 403, JSON.stringify(answer.body));
+  assert.equal(answer.body.code, E.rightRequired);
+  assert.match(answer.body.error, /calling relay did not grant the agent right "milestones"/);
+  assert.deepEqual(answer.body.details.done, []);
+  assert.equal(w.tin.project('quince').goal, goalBefore, 'the goal change before the move is not applied');
+  assert.equal(w.tin.slice(w.quince.id, 's1').milestone_id, ids.m1);
 });
 
 // An older home's contract knows no slices.move: it drops it unseen and runs the rest.
@@ -1175,4 +1235,109 @@ test('propose_rule for another project of a paired relay, without a mention: loc
   assert.ok(out.every((call) => ['/api/relay/identity', '/api/remote-projects/read'].includes(call.path) && !JSON.stringify(call.body ?? '').includes('Stake every row.')
     && !JSON.stringify(call.body ?? '').includes(w.plum.id)), JSON.stringify(out));
   assert.deepEqual(w.tin.parts.ruleCard().items(), []);
+});
+
+// ─── repository proposals on the home ────────────────────────────────────────
+
+const PROPOSED = { repo: 'https://example.com/quince.git', branch: 'main' };
+
+test('a paired relay\'s agent proposes the repository: stored on the home, not active, no right asked', async () => {
+  const w = world();
+  w.oak.unlock('c-b', 'tin');
+  const answer = await w.oak.run('update_project', { relay: 'tin-test', project: 'quince', ...PROPOSED });
+  assert.equal(answer.status, 200, JSON.stringify(answer.body));
+  assert.deepEqual(answer.body.done.map((step) => step.step), ['propose_repo']);
+  assert.equal(answer.body.repoProposal.status, 'pending');
+  assert.deepEqual(w.oak.rightCards, []);
+  assert.deepEqual(w.sent({ to: 'tin', path: PEER_PATHS.update_project })[0].body.projectRightsAllowed, []);
+  assert.equal(w.tin.project('quince').repo_json, null);
+  const shown = w.tin.parts.service().readProject('quince', { historyLimit: 0 }).project.repoProposal;
+  assert.equal(shown.url, PROPOSED.repo);
+  assert.equal(shown.proposedBy.relayId, IDS.oak);
+});
+
+test('a bad url is refused on the caller before any change is sent, a create with it too', async () => {
+  const w = world({ levels: { oak: { projects: 'always' } } });
+  w.oak.unlock('c-b', 'tin');
+  const before = w.log.length;
+  for (const args of [
+    { relay: 'tin-test', project: 'quince', repo: 'example-org/quince', branch: 'main' },
+    { relay: 'tin-test', project: 'walnut', create: true, name: 'Walnut', repo: 'not a url', branch: 'main' },
+  ]) {
+    const answer = await w.oak.run('update_project', args);
+    assert.equal(answer.status, 400, JSON.stringify(answer.body));
+    assert.equal(answer.body.code, E.invalid);
+  }
+  const out = w.log.slice(before);
+  assert.ok(out.every((call) => ['/api/relay/identity', '/api/remote-projects/read'].includes(call.path)), JSON.stringify(out.map((call) => call.path)));
+  assert.equal(w.tin.db.prepare(`SELECT COUNT(*) AS n FROM projects WHERE key = 'walnut'`).get().n, 0);
+});
+
+// An older home's contract knows no repo or branch on update_project: it lists
+// them as ignored and runs the rest. The caller tells by the missing
+// propose_repo step in `done`, asked only when it sent a proposal.
+function olderRepoHome(w) {
+  w.before.push((record) => {
+    if (record.path === PEER_PATHS.update_project && record.body?.args) {
+      delete record.body.args.repo;
+      delete record.body.args.branch;
+    }
+  });
+}
+
+test('an older home drops the repository proposal: the caller answers that it was not applied, with nothing done', async () => {
+  const w = world();
+  w.oak.unlock('c-b', 'tin');
+  olderRepoHome(w);
+  const answer = await w.oak.run('update_project', { relay: 'tin-test', project: 'quince', ...PROPOSED });
+  assert.equal(answer.status, 409, JSON.stringify(answer.body));
+  assert.equal(answer.body.code, CODES.unsupported);
+  assert.match(answer.body.error, /^the home relay is older: the repository proposal was not applied/);
+  assert.match(answer.body.note, /project's settings/);
+  assert.deepEqual(answer.body.details.done, []);
+});
+
+test('an older home drops the proposal next to another change: the other change is done and listed', async () => {
+  const w = world({ levels: { oak: { slices: 'always' } } });
+  w.oak.unlock('c-b', 'tin');
+  olderRepoHome(w);
+  const answer = await w.oak.run('update_project', { relay: 'tin-test', project: 'quince', goal: 'Fruit all year', ...PROPOSED });
+  assert.equal(answer.status, 409, JSON.stringify(answer.body));
+  assert.match(answer.body.error, /^the home relay is older: the repository proposal was not applied/);
+  assert.deepEqual(answer.body.details.done.map((step) => step.step), ['update']);
+  assert.match(answer.body.error, /The other changes in details\.done were made there/);
+  assert.equal(w.tin.project('quince').goal, 'Fruit all year');
+  assert.equal(w.tin.project('quince').repo_json, null);
+});
+
+test('an older home drops the proposal of a new project: the answer says the project was created, without the proposal', async () => {
+  const w = world({ levels: { oak: { projects: 'always' } } });
+  w.oak.unlock('c-b', 'tin');
+  olderRepoHome(w);
+  const answer = await w.oak.run('update_project', { relay: 'tin-test', project: 'walnut', create: true, name: 'Walnut', ...PROPOSED });
+  assert.equal(answer.status, 409, JSON.stringify(answer.body));
+  assert.equal(answer.body.code, CODES.unsupported);
+  assert.match(answer.body.error, /^the home relay is older: the repository proposal was not applied on "tin-test"; the project was created there without it/);
+  assert.deepEqual(answer.body.details.done.map((step) => step.step), ['create']);
+  assert.equal(w.tin.project('walnut').repo_json, null);
+  // Retrying the create would fail on the key: the answer says not to.
+  assert.match(answer.body.note, /do not create it again/);
+});
+
+test('without a proposal an older home is not suspected: a plain change is done as before', async () => {
+  const w = world({ levels: { oak: { slices: 'always' } } });
+  w.oak.unlock('c-b', 'tin');
+  olderRepoHome(w);
+  const answer = await w.oak.run('update_project', { relay: 'tin-test', project: 'quince', goal: 'Fruit all year' });
+  assert.equal(answer.status, 200, JSON.stringify(answer.body));
+});
+
+test('nothing on the peer route decides a proposal: a decision field is ignored, the line stays the owner\'s', async () => {
+  const w = world();
+  w.oak.unlock('c-b', 'tin');
+  await w.oak.run('update_project', { relay: 'tin-test', project: 'quince', ...PROPOSED });
+  const answer = await w.oak.run('update_project', { relay: 'tin-test', project: 'quince', decision: 'confirm', confirm: true, ...PROPOSED });
+  assert.equal(answer.body.repoProposal?.status, 'unchanged');
+  assert.ok(answer.body.ignored.includes('decision'));
+  assert.equal(w.tin.project('quince').repo_json, null);
 });

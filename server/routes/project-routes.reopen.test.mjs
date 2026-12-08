@@ -3,10 +3,14 @@ import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
 
 import { REMOTE_RELAY_ERROR_CODES as CODES, REMOTE_RELAY_PROJECT_ERROR_CODES } from '../../shared/remote-relay-contract.mjs';
+import { RELAY_EVENT_PROJECT_REOPENED_TYPE } from '../../shared/relay-events.mjs';
 import { applySchema } from '../db-schema.mjs';
+import { createMessageRepository } from '../repositories/message-repository.mjs';
+import { createSessionRepository } from '../repositories/session-repository.mjs';
 import { pageHistoryRow } from '../services/project-page.mjs';
 import { PROJECT_ERRORS as E, PROJECT_LIMITS, ProjectError } from '../services/project-service.mjs';
 import { createProjectParts } from '../services/project-tool.mjs';
+import { createRelayEventService } from '../services/relay-event-service.mjs';
 import { CLI_AGENT_PRINCIPAL, agentPrincipal, peerPrincipal, withPrincipal } from '../services/relay-principal-test-harness.mjs';
 import { registerProjectRoutes } from './project-routes.mjs';
 
@@ -24,11 +28,21 @@ const PAGE = '/api/projects/:projectId';
 const REOPEN = '/api/projects/:projectId/slices/:sliceId/reopen';
 
 // walnut: m1 with s1 verified by the owner at COMMIT, its commit check ok,
-// and s2 implemented.
-function boot() {
+// and s2 implemented. With `events`, this relay's relay event service; with
+// `client`, the paired relay's answers.
+function boot({ events = false, client = null } = {}) {
   const db = new Database(':memory:');
   applySchema(db);
-  const parts = createProjectParts({ db, selfRelayId: () => SELF, logger: quiet });
+  const relayEvents = events ? createRelayEventService({
+    db,
+    stmts: { ...createSessionRepository(db), ...createMessageRepository(db) },
+    relayName: () => 'bench-relay',
+    now: () => Date.parse(AT),
+    setTimer: () => null,
+    clearTimer() {},
+    logger: quiet,
+  }) : null;
+  const parts = createProjectParts({ db, selfRelayId: () => SELF, relayEvents, logger: quiet });
   const service = parts.service();
   service.createProject(owner, { key: 'walnut', name: 'Walnut', goal: 'A quiet garden' });
   service.addMilestone(owner, 'walnut', { key: 'm1', title: 'Beds' });
@@ -54,7 +68,7 @@ function boot() {
     parts,
     conversationGroups: null,
     remoteRelayRegistry: { selfName: () => 'bench-relay', list: () => [PAIRED] },
-    remoteRelayClient: { async request() { throw new Error('no paired relay in this test'); } },
+    remoteRelayClient: client || { async request() { throw new Error('no paired relay in this test'); } },
     remoteRelayInbound: { listRelays: () => [PAIRED], selfNames: () => ['bench-relay'], inboundEnabled: () => true },
     logger: quiet,
   });
@@ -88,7 +102,7 @@ test('Reopen to in_progress: the slice is the owner\'s again; its commit and che
   const answer = await fx.reopen({ state: 'in_progress', note: NOTE, version: before.version });
   assert.equal(answer.status, 200, JSON.stringify(answer.body));
   const { historySeq, ...rest } = answer.body;
-  assert.deepEqual(rest, { ok: true, projectId: fx.service.readProject('walnut').project.id, sliceId: before.id, state: 'in_progress', version: before.version + 1 });
+  assert.deepEqual(rest, { ok: true, projectId: fx.service.readProject('walnut').project.id, sliceId: before.id, state: 'in_progress', version: before.version + 1, told: [] });
   assert.ok(Number.isInteger(historySeq) && historySeq > lastSeq, `historySeq ${historySeq} follows ${lastSeq}`);
   const after = fx.slice('s1');
   assert.deepEqual([after.state, after.verified, after.commitCheck, after.commitCheckedAt], ['in_progress', null, 'none', null]);
@@ -314,4 +328,52 @@ test('the reopen stands when ending the re-checks fails', async () => {
   const answer = await fx.reopen({ state: 'implemented', note: NOTE, version: fx.slice('s1').version });
   assert.equal(answer.status, 200, JSON.stringify(answer.body));
   assert.equal(fx.slice('s1').state, 'implemented');
+});
+
+// s3 worked by agents: c-maker here implemented it, a session of the paired
+// relay booked it verified.
+function agentSlice(fx, { maker = 'c-maker', checker = { relayId: PAIRED.relayId, conversationId: 'c-lab' } } = {}) {
+  for (const id of [maker, checker.relayId === SELF ? checker.conversationId : null].filter(Boolean)) {
+    fx.db.prepare(`INSERT INTO conversations (id, title, preferred_relay_mode, created_at, updated_at) VALUES (?, ?, 'agent', ?, ?)`).run(id, id, AT, AT);
+  }
+  fx.service.addSlice(owner, 'walnut', { milestone: 'm1', key: 's3', title: 'Water' });
+  fx.service.setSliceState({ kind: 'agent', relayId: SELF, conversationId: maker }, 'walnut', 's3', { state: 'in_progress' });
+  fx.service.setSliceState({ kind: 'agent', relayId: SELF, conversationId: maker }, 'walnut', 's3', { state: 'implemented', commit: COMMIT, branch: 'feat/water' });
+  fx.service.setSliceState({ kind: 'agent', ...checker, lineage: [] }, 'walnut', 's3', { state: 'verified', commit: COMMIT, checkNote: 'ran it' });
+}
+const reopenedRows = (fx) => fx.db.prepare('SELECT watcher_conversation_id AS to_id FROM relay_events WHERE type = ? ORDER BY id').all(RELAY_EVENT_PROJECT_REOPENED_TYPE).map((row) => row.to_id);
+
+test('Reopen tells the sessions that worked on the slice: this relay\'s at once by a relay event, a paired relay\'s pending through the pairing; the answer names them', async () => {
+  const requests = [];
+  const fx = boot({ events: true, client: { async request(entry, method, path, options) { requests.push({ relayId: entry.relayId, method, path, args: options.body.args }); return { ok: true, told: true }; } } });
+  agentSlice(fx);
+  const s3 = fx.slice('s3');
+  const answer = await fx.reopen({ state: 'implemented', note: NOTE, version: s3.version }, { key: 's3' });
+  assert.equal(answer.status, 200, JSON.stringify(answer.body));
+  assert.deepEqual(answer.body.told.map((entry) => [entry.relay, entry.conversationId, entry.outcome]), [['this', 'c-maker', 'told'], ['paired', 'c-lab', 'pending']]);
+  assert.deepEqual(reopenedRows(fx), ['c-maker']);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(requests.map((call) => [call.relayId, call.method, call.path]), [[PAIRED.relayId, 'POST', '/api/remote-projects/reopened']]);
+  assert.deepEqual([requests[0].args.conversationId, requests[0].args.roles, requests[0].args.state, requests[0].args.ownerNote, requests[0].args.homeRelayId], ['c-lab', ['verified'], 'implemented', NOTE, SELF]);
+});
+
+test('Reopen: an archived session is skipped without an error; a failing paired relay never fails the reopen; an agent\'s own state moves tell nobody', async () => {
+  const fx = boot({ events: true, client: { async request() { throw new Error('socket hang up'); } } });
+  agentSlice(fx, { checker: { relayId: SELF, conversationId: 'c-check' } });
+  fx.db.prepare('UPDATE conversations SET archived = 1 WHERE id = ?').run('c-maker');
+  const answer = await fx.reopen({ state: 'in_progress', note: NOTE, version: fx.slice('s3').version }, { key: 's3' });
+  assert.equal(answer.status, 200, JSON.stringify(answer.body));
+  assert.deepEqual(answer.body.told.map((entry) => [entry.conversationId, entry.outcome, entry.reason ?? null]), [['c-maker', 'skipped', 'gone'], ['c-check', 'told', null]]);
+  assert.deepEqual(reopenedRows(fx), ['c-check']);
+  // The agents take it on again, verify it and move it: no notice.
+  const maker = { kind: 'agent', relayId: SELF, conversationId: 'c-other' };
+  fx.service.setSliceState(maker, 'walnut', 's3', { state: 'implemented', commit: COMMIT, branch: 'feat/water' });
+  fx.service.setSliceState({ kind: 'agent', relayId: SELF, conversationId: 'c-check', lineage: [] }, 'walnut', 's3', { state: 'verified', commit: COMMIT, checkNote: 'ran it again' });
+  assert.deepEqual(reopenedRows(fx), ['c-check']);
+  // A paired relay that fails: the reopen stands, its session pending.
+  const fx2 = boot({ events: true, client: { async request() { throw new Error('socket hang up'); } } });
+  agentSlice(fx2);
+  const other = await fx2.reopen({ state: 'implemented', note: NOTE, version: fx2.slice('s3').version }, { key: 's3' });
+  assert.equal(other.status, 200, JSON.stringify(other.body));
+  assert.equal(fx2.slice('s3').state, 'implemented');
 });

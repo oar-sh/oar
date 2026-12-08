@@ -31,7 +31,9 @@ import {
   PROJECT_LIMITS,
   PROJECT_RIGHTS,
   ProjectError,
+  normalizeCommit,
   normalizeProjectKey,
+  normalizeRepo,
   readLineage,
   sliceTransitionRule,
 } from './project-service.mjs';
@@ -186,7 +188,8 @@ export function readAction(service, action, args, { importing = '', warnings = n
  * Each step is { step, right, what, apply(service, actor, opts, extra) };
  * `verify` ({ repo, commit }) when an agent's `verified` needs the commit
  * check of its relay. Throws the ProjectError the service would.
- * `importing`: an import session's write to its own draft.
+ * `importing`: an import session's write to its own draft; a draft takes no
+ * repository proposal, so its repo and branch come back in `ignored`.
  */
 export function planProjectWrite(action, args, view, { importing = false } = {}) {
   const state = { projectId: view?.project?.id || null };
@@ -195,7 +198,12 @@ export function planProjectWrite(action, args, view, { importing = false } = {})
   if (action === 'update_slice') {
     const project = view.project;
     writable(project, importing);
+    // The commit as the service would refuse it, before any commit check runs.
+    normalizeCommit(args.commit);
     const slice = findSliceIn(view, args.slice);
+    // `verified` again on a verified slice whose commit check is pending: a
+    // re-check of the verified commit, pinned to that verification.
+    const recheck = recheckOf(args, slice, project);
     if (args.state) {
       // The right is read from the state seen now; the service checks it
       // again against the state it finds when it writes.
@@ -210,7 +218,7 @@ export function planProjectWrite(action, args, view, { importing = false } = {})
           commit: args.commit,
           branch: args.branch,
           checkNote: args.check_note,
-        }, { ...opts, ...(commitCheck ? { commitCheck } : {}) }),
+        }, { ...opts, ...(commitCheck ? { commitCheck } : {}), ...(recheck ? { recheckOf: recheck.verifiedAt } : {}) }),
       });
     }
     if (args.notes !== undefined) {
@@ -229,7 +237,7 @@ export function planProjectWrite(action, args, view, { importing = false } = {})
       steps,
       state,
       sliceId: slice.id,
-      verify: verifies ? { repo: project.repo, commit: args.commit } : null,
+      verify: verifies ? { repo: project.repo, commit: args.commit } : recheck ? { repo: project.repo, commit: recheck.commit } : null,
     };
   }
   if (args.propose !== undefined) throw refused(PROJECT_ERRORS.importOnly, 'propose is for an import session, on its own draft');
@@ -256,6 +264,17 @@ export function planProjectWrite(action, args, view, { importing = false } = {})
     if (Object.keys(changes).length) {
       steps.push({ step: 'update', right: PROJECT_RIGHTS.slices, what: 'change its name or goal', apply: (service, actor, opts) => service.updateProject(actor, target(), changes, opts) });
     }
+  }
+  // A proposed repository line: checked here, before any step, so a bad one
+  // leaves no new project behind. It needs no right; the owner confirms it.
+  // An import's draft takes none: they are named in `ignored`, as the
+  // arguments an action does not take are.
+  const ignored = [];
+  if (importing) {
+    ignored.push(...['branch', 'repo'].filter((name) => args[name] !== undefined));
+  } else if (args.repo !== undefined || args.branch !== undefined) {
+    const line = normalizeRepo({ url: args.repo, branch: args.branch });
+    steps.push({ step: 'propose_repo', right: null, apply: (service, actor, opts) => service.proposeRepo(actor, target(), line, opts) });
   }
   for (const item of args.milestones?.add || []) {
     steps.push({
@@ -297,7 +316,55 @@ export function planProjectWrite(action, args, view, { importing = false } = {})
   if (args.close_milestone) {
     steps.push({ step: 'close_milestone', right: PROJECT_RIGHTS.milestones, what: `close milestone "${clip(args.close_milestone)}"`, apply: (service, actor, opts) => service.closeMilestone(actor, target(), args.close_milestone, opts) });
   }
-  return { where, steps, state, sliceId: null, verify: null };
+  return { where, steps, state, sliceId: null, verify: null, ...(ignored.length ? { ignored } : {}) };
+}
+
+// An update_slice `verified` on a verified slice whose commit check is
+// pending, for its verified commit (or none given): { commit, verifiedAt }.
+// Null otherwise; another commit gets no check (the service says why).
+function recheckOf(args, slice, project) {
+  const check = slice.verified?.check;
+  if (args.state !== 'verified' || slice.state !== 'verified' || !project.repo || slice.commitCheck !== 'pending' || check?.result !== 'pending') return null;
+  const commit = text(check.commit).toLowerCase();
+  if (!commit || (text(args.commit) && text(args.commit).toLowerCase() !== commit)) return null;
+  return { commit, verifiedAt: slice.verified.at ?? null };
+}
+
+/**
+ * A commit check as an agent's answer shows it: { result, reason?, ref?,
+ * checkedAt, text }. `stored` false: a re-check's result the slice did not
+ * take.
+ */
+export function commitCheckAnswer(check, { stored = true } = {}) {
+  if (!isPlainObject(check) || !text(check.result)) return null;
+  const result = text(check.result);
+  const reason = result === 'pending' ? text(check.reason) : '';
+  const words = {
+    ok: 'Ok: the commit is on the target branch.',
+    pending: `Pending${reason ? ` (${reason})` : ''}: the check has not answered yet. The relay of the verifying session runs it again hourly for 7 days; after 2 hours it shows as warning commit_pending and as an Inbox item for the owner. Fetch in a checkout of the repo and book verified again to check now.`,
+    missing: 'Missing: the check did not find the commit.',
+    not_on_target: 'Not on target: the commit is not on the target branch.',
+  };
+  return {
+    result,
+    ...(reason ? { reason } : {}),
+    ...(text(check.ref) ? { ref: check.ref } : {}),
+    checkedAt: text(check.checkedAt) || null,
+    text: `${words[result] || result}${stored ? '' : ' Not stored.'}`,
+  };
+}
+
+/**
+ * A write's answer with the commit check its relay ran: on the `state`
+ * step that took or kept it, and at the top. Changes `done` in place.
+ */
+export function withCommitCheck(answer, done, check) {
+  const step = (Array.isArray(done) ? done : []).find((item) => item?.step === 'state');
+  if (!step) return answer;
+  const shown = commitCheckAnswer(check, { stored: step.unchanged !== true });
+  if (!shown) return answer;
+  step.commitCheck = shown;
+  return { ...answer, commitCheck: shown };
 }
 
 function findMilestoneOrNull(view, ref) {
@@ -371,14 +438,41 @@ export function executeSteps(service, plan, actor, { writeId, commitCheck = null
 }
 
 export function writeAnswer(relayName, action, plan, done) {
-  return { ok: true, relay: relayName, projectId: plan.state.projectId, ...(action === 'update_slice' ? { sliceId: plan.sliceId } : {}), done };
+  const proposed = done.find((item) => item.step === 'propose_repo');
+  // A verify's note (verified before its dependencies) at the top as well.
+  const verified = action === 'update_slice'
+    ? done.find((item) => item.step === 'state' && item.state === 'verified' && !item.unchanged && !item.rechecked && text(item.note))
+    : null;
+  return {
+    ok: true,
+    relay: relayName,
+    projectId: plan.state.projectId,
+    ...(action === 'update_slice' ? { sliceId: plan.sliceId } : {}),
+    done,
+    ...(verified ? { note: verified.note } : {}),
+    ...(proposed ? { repoProposal: repoProposalAnswer(proposed) } : {}),
+    ...(plan.ignored ? { ignored: plan.ignored } : {}),
+  };
+}
+
+/**
+ * What an update_project answer says of a repository proposal it filed:
+ * pending waits for the owner, unchanged is the one waiting already, current
+ * is the project's repository already.
+ */
+export function repoProposalAnswer(step) {
+  const status = text(step.status);
+  const note = status === 'current'
+    ? 'this is the project\'s repository already'
+    : 'stored, not active: the owner confirms it before the commit checks use it';
+  return { status, proposalId: step.proposalId || null, note };
 }
 
 /** A ProjectError as relay_tool's refusal; a write's `done` steps go with it. */
 export function projectRefusal(relayName, error, write, done) {
   const count = done.length;
   const tail = !write ? '' : count
-    ? ` The ${count === 1 ? 'step' : `${count} steps`} before it stay done (details.done); nothing after it was changed.`
+    ? ` The ${count === 1 ? 'step before it stays' : `${count} steps before it stay`} done (details.done); nothing after it was changed.`
     : ' Nothing was changed.';
   const details = { ...(error.details || {}), ...(write ? { done } : {}) };
   return failure(error.status, error.code, `${sentence(error.message)}${tail}`, {

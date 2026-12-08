@@ -149,7 +149,19 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 // 836: the context command's text builders, the usage grid and context block (server/services/context-usage-text.mjs).
 // 837: the question and board card formatters (server/services/relay-card-formatters.mjs).
 // 838: the app shell and manifest builders (server/services/pwa-shell-pages.mjs).
-const MAX_ENTRIES = 838;
+// 839: the owner's Inbox card of commit checks still pending (server/services/project-commit-pending-card.mjs).
+// 840: the owner's Reopen told to the sessions that worked on the slice (server/services/project-reopen-notice.mjs).
+// 841: the owner's Inbox card of a proposed repository line (server/services/project-repo-card.mjs).
+// 842: the file preview's pick of one picture source and srcset candidate (server/public/app/picture-source.mjs).
+// 843: the workspace file types and preview helpers (server/services/workspace-file-types.mjs).
+// 844: the drive and Linux root browsing helpers (server/services/drive-browsing.mjs).
+// 845: the workspace file paths and metadata cache readers (server/services/workspace-files.mjs).
+// 846: the workspace directory listing and tree snapshot (server/services/workspace-tree.mjs).
+// 847: the workspace file watcher that keeps the metadata cache fresh (server/services/workspace-file-watcher.mjs).
+// 848: the OpenAI provider settings and model discovery (server/services/openai-provider-settings.mjs).
+// 849: the Claude provider settings, attribution and model discovery (server/services/claude-provider-settings.mjs).
+// 850: the Claude Cloud credentials, client and services, built once (server/services/claude-cloud-provider.mjs).
+const MAX_ENTRIES = 850;
 // 6.25 MiB until 2026-10-07; the pinned messages and the fullscreen file
 // viewer (seven small modules) took the unpacked size to 6.27 MiB. 6.5 MiB
 // until 2026-10-11; the sub-agent records, the event subscriptions and

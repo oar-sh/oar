@@ -157,6 +157,7 @@ test('every route is behind auth and static paths come before /:id', () => {
     'POST /api/remote-projects/next-slice',
     'POST /api/remote-projects/propose-rule',
     'POST /api/remote-projects/read',
+    'POST /api/remote-projects/reopened',
     'POST /api/remote-projects/session-lineage',
     'POST /api/remote-projects/update-project',
     'POST /api/remote-projects/update-slice',
@@ -210,6 +211,7 @@ test('the project routes: 503 without the tracker, else the call and its answer 
     move_status: 'POST /api/remote-projects/move-status',
     move_check: 'POST /api/remote-projects/move-check',
     project_activity: 'POST /api/remote-projects/activity',
+    project_reopened: 'POST /api/remote-projects/reopened',
   };
   for (const [action, key] of Object.entries(paths)) {
     const req = { body: { args: { project: 'quince' } } };

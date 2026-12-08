@@ -35,16 +35,27 @@ function resolveRelativePath(currentPath, hrefPath) {
   return baseParts.length ? `${root}${baseParts.join('/')}` : '';
 }
 
-// `path?query#fragment` of a relative address, its path decoded (a file
-// name written `my%20shot.png` names `my shot.png`).
+// `path#fragment` of a relative address (its query left out), the path
+// decoded (a file name written `my%20shot.png` names `my shot.png`).
 function splitAddress(value) {
   const hashIndex = value.indexOf('#');
   const head = hashIndex >= 0 ? value.slice(0, hashIndex) : value;
   const hash = hashIndex >= 0 ? value.slice(hashIndex) : '';
   const queryIndex = head.indexOf('?');
   const pathPart = queryIndex >= 0 ? head.slice(0, queryIndex) : head;
-  const query = queryIndex >= 0 ? head.slice(queryIndex) : '';
-  return { path: decodeFragment(pathPart), query, hash };
+  return { path: decodeFragment(pathPart), hash };
+}
+
+// A decoded path that starts at a root (`%2Fetc/x` written escaped) is no
+// file of the current folder.
+function startsAtRoot(path) {
+  return /^[\\/]/.test(path);
+}
+
+// `.`, `..` or a trailing slash: the path names a folder, not a file.
+function namesFolder(path) {
+  const last = path.replace(/\\/g, '/').split('/').pop();
+  return last === '' || last === '.' || last === '..';
 }
 
 export function resolveFilePreviewLink(rawHref, currentPath) {
@@ -55,7 +66,7 @@ export function resolveFilePreviewLink(rawHref, currentPath) {
 
   const { path: pathPart, hash } = splitAddress(href);
   const fragment = hash ? decodeFragment(hash.slice(1)) : '';
-  if (/^[\\/]/.test(pathPart)) return { kind: 'none' };
+  if (startsAtRoot(pathPart)) return { kind: 'none' };
 
   const path = resolveRelativePath(currentPath, pathPart);
   return path ? { kind: 'file', path, fragment } : { kind: 'none' };
@@ -63,11 +74,13 @@ export function resolveFilePreviewLink(rawHref, currentPath) {
 
 /**
  * A relative `src` in a previewed markdown file, resolved against that
- * file's own folder (as GitHub does): `{ kind: 'file', path, suffix }` with
- * the query and fragment as written. Absolute, `data:`, protocol-relative,
- * root-relative and fragment-only addresses are `{ kind: 'keep' }` (left to
- * the page's usual handling); a path that climbs above the file's root is
- * `{ kind: 'none' }` and loads nothing.
+ * file's own folder (as GitHub does): `{ kind: 'file', path, hash }` with
+ * the fragment as written. Its query is dropped: a file is served as it is,
+ * and the file routes' own parameters never come from the markdown.
+ * Absolute, `data:`, protocol-relative, root-relative and fragment-only
+ * addresses are `{ kind: 'keep' }` (left to the page's usual handling); a
+ * path that climbs above the file's root, starts at a root once decoded, or
+ * names a folder is `{ kind: 'none' }` and loads nothing.
  */
 export function resolveFilePreviewAsset(rawSrc, currentPath) {
   const src = String(rawSrc || '').trim();
@@ -75,10 +88,11 @@ export function resolveFilePreviewAsset(rawSrc, currentPath) {
     return { kind: 'keep' };
   }
   if (!String(currentPath || '').trim()) return { kind: 'keep' };
-  const { path: pathPart, query, hash } = splitAddress(src);
+  const { path: pathPart, hash } = splitAddress(src);
   if (!pathPart) return { kind: 'keep' };
+  if (startsAtRoot(pathPart) || namesFolder(pathPart)) return { kind: 'none' };
   const path = resolveRelativePath(currentPath, pathPart);
-  return path ? { kind: 'file', path, suffix: `${query}${hash}` } : { kind: 'none' };
+  return path ? { kind: 'file', path, hash } : { kind: 'none' };
 }
 
 export function markdownHeadingId(text) {

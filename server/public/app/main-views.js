@@ -13,6 +13,7 @@ import {
   startProjects,
   toggleProjectsView,
 } from './projects-ui.js';
+import { openSliceReopen } from './project-page-ui.js';
 import { sessionHistoryConversation } from './session-history-ui.js';
 
 export { closeProjectsView, openProjectFromAddress };
@@ -52,5 +53,7 @@ export function startProjectsView() {
   };
   // Back on a project's page (session-history-ui.js): the list first.
   window.closeProjectPageView = closeProjectPageView;
+  // The Inbox's Reopen of a slice whose commit check stays pending, once its page is open.
+  window.openProjectSliceReopen = openSliceReopen;
   startProjects();
 }

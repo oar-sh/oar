@@ -255,6 +255,62 @@ export function pruneMilestoneFolds(storage, relayId, projectId, milestoneIds) {
   if (next.open.length + next.closed.length !== entry.open.length + entry.closed.length) keepMilestones(storage, key, next, entry.at);
 }
 
+// ─── A page opened by the project's key ─────────────────────────────────────
+
+/**
+ * Moves what this browser keeps of a project under `fromId` (the key a link
+ * opened its page by) to `toId` (its prj_ id, which the page keeps it under
+ * once loaded), merged with what is kept there, and drops the `fromId`
+ * entries; per relay, like every entry. A key never names another project's
+ * id: the relay refuses a key that starts with prj_, and every id does.
+ *
+ * The merge: a milestone opened in one entry and closed in the other keeps
+ * the `toId` entry's choice; the slices unfolded in either stay unfolded
+ * (only unfolded ones are kept, so the two cannot disagree); of the last
+ * visits the later one counts, the higher change number. Each merged entry
+ * keeps the later of the two times and goes through the same caps as any
+ * write; the page's load then drops the milestones and slices gone from the
+ * project. The `fromId` entry goes first, so the merge never counts one more
+ * project against a cap. Storage that throws keeps what it has.
+ */
+export function moveProjectEntries(storage, relayId, fromId, toId) {
+  const from = toText(fromId);
+  const to = toText(toId);
+  if (!storage || !from || !to || from === to) return;
+  const take = (key, read) => {
+    const entry = read(storage, key);
+    if (!entry) return null;
+    try {
+      storage.removeItem(key);
+      return entry;
+    } catch {
+      return null;
+    }
+  };
+
+  const milestones = take(milestoneFoldsKey(relayId, from), readMilestonesEntry);
+  if (milestones) {
+    const key = milestoneFoldsKey(relayId, to);
+    const kept = readMilestonesEntry(storage, key) || { open: [], closed: [], at: 0 };
+    const known = new Set([...kept.open, ...kept.closed]);
+    const next = {
+      open: [...kept.open, ...milestones.open.filter((id) => !known.has(id))],
+      closed: [...kept.closed, ...milestones.closed.filter((id) => !known.has(id))],
+    };
+    keepMilestones(storage, key, next, Math.max(kept.at, milestones.at));
+  }
+
+  const slices = take(sliceFoldsKey(relayId, from), readFoldsEntry);
+  if (slices) {
+    const key = sliceFoldsKey(relayId, to);
+    const kept = readFoldsEntry(storage, key) || { open: [], at: 0 };
+    keepFolds(storage, key, [...new Set([...kept.open, ...slices.open])], Math.max(kept.at, slices.at));
+  }
+
+  const seen = take(lastSeenKey(relayId, from), readEntry);
+  if (seen) writeLastSeen(storage, relayId, to, seen.seq, Math.max(readEntry(storage, lastSeenKey(relayId, to))?.at || 0, seen.at));
+}
+
 // ─── The model ──────────────────────────────────────────────────────────────
 
 // An ok check of a commit that later drifted (project-drift-watch.mjs) says

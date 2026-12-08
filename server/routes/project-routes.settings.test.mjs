@@ -485,3 +485,20 @@ test('a move that waits for elm\'s owner: the page says so, Resolve now keeps it
   assert.equal(v.project().moving, false);
   assert.equal(v.tin.logs.filter((line) => line.startsWith('[projects] move resolve')).at(-1), `[projects] move resolve project=${v.quince.id.slice(0, 8)} → forced`);
 });
+
+test('a repository an agent proposed: the page shows it, not in use; a Settings save of that line makes it the repository and ends the proposal', async () => {
+  const w = world();
+  const agent = { kind: 'agent', relayId: IDS.tin, conversationId: 'c-setup', relayName: 'tin', calledAs: 'c-setup', rights: [], lineage: [{ relayId: IDS.tin, conversationId: 'c-setup' }] };
+  const { proposalId } = w.tin.service().proposeRepo(agent, 'quince', { url: 'https://token-user:fake-secret@example.test/fork.git', branch: 'release' });
+  const page = await w.call('GET', PATH, { params: { projectId: 'quince' } });
+  assert.equal(page.status, 200, JSON.stringify(page.body));
+  const shown = page.body.repoProposal;
+  assert.deepEqual([shown.proposalId, shown.url, shown.branch, shown.proposedByText], [proposalId, 'https://example.test/fork.git', 'release', 'an agent on this relay']);
+  assert.equal(JSON.stringify(page.body).includes('fake-secret'), false);
+  assert.deepEqual(page.body.project.repo, { url: 'https://example.test/quince.git', branch: 'main' }, 'the confirmed line is unchanged');
+  const saved = await w.patch({ version: w.version(), repo: { url: 'https://example.test/fork.git', branch: 'release' } });
+  assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  const after = await w.call('GET', PATH, { params: { projectId: 'quince' } });
+  assert.equal(after.body.repoProposal, null);
+  assert.deepEqual(after.body.project.repo, { url: 'https://example.test/fork.git', branch: 'release' });
+});

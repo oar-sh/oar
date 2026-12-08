@@ -18,7 +18,18 @@
 //   relay. Entries that name this relay are walked here from this relay's own
 //   rows each time the line is read (project-verifier.mjs);
 // - it is stored compare-and-set: the origin as read gets `lineage` and
-//   nothing else; an origin changed meanwhile is left alone;
+//   nothing else; an origin changed meanwhile is left alone, and a line once
+//   stored (or bound when the session was created) is never replaced;
+// - it is stored only when this relay's own walk of that row is known: the
+//   line is written and walked in one transaction and rolled back otherwise.
+//   A walk that stops at another old row further on (one created before lines
+//   were recorded) leaves the rest of the line unwalked, so that row is filled
+//   first, outside the transaction, and the line held is then written and
+//   walked again. Every row of one call is tried once, all within its one
+//   deadline and its one budget of LINEAGE_MAX + 1 rounds (an ask, or a wait
+//   on another call's ask, each takes one; when the other call ran out of
+//   its rounds, this one asks for the row itself); a call that runs out
+//   stores nothing it has not walked known;
 // - a relay that is offline, not paired now, runs an older OAR, does not
 //   know the line or gives one that is not accepted: nothing is stored, the
 //   line stays unknown and the next call asks again (no retry of its own).
@@ -48,6 +59,15 @@ export const PROJECT_LINEAGE_REASONS = Object.freeze({
 });
 
 const LOG_PREFIX = '[projects]';
+
+// Thrown to roll a write back: the walk did not accept the line. `gap`: the
+// row further on whose line the walk waits for, when filling it may help.
+class NotAccepted {
+  constructor(gap, full = false) {
+    this.gap = gap;
+    this.full = full;
+  }
+}
 const CONVERSATION_ID_RE = /^[\x21-\x7e]{1,200}$/;
 const NAME_MAX = 80;
 
@@ -69,10 +89,21 @@ function parseObject(raw) {
   }
 }
 
-/** The words of a refusal for a line that could not be had. */
-export function lineageNote(reason, relayName = '') {
+/**
+ * The words of a refusal for a line that could not be had. `earlier`: the
+ * row whose line could not be had, when it is an earlier session on the
+ * calling session's line rather than that session itself. `tooLong`: the
+ * walk ran past LINEAGE_MAX, or the call ran out of rounds, so the line is
+ * longer than one line can hold.
+ */
+export function lineageNote(reason, relayName = '', { earlier = '', tooLong = false } = {}) {
+  if (tooLong && reason === PROJECT_LINEAGE_REASONS.notAccepted) {
+    return 'this session\'s line goes through more sessions created before lines were recorded than one line can hold, so this relay cannot check it';
+  }
   const name = text(relayName).replace(/["\r\n]+/g, ' ').slice(0, NAME_MAX);
-  const relay = name ? `the relay "${name}" that created it` : 'the relay that created it';
+  const row = text(earlier) ? shortId(text(earlier).replace(/["\r\n]+/g, '')) : '';
+  const creator = name ? `the relay "${name}"` : 'the relay';
+  const relay = row ? `${creator} that created the earlier session ${row} on this session's line` : `${creator} that created it`;
   switch (reason) {
     case PROJECT_LINEAGE_REASONS.unpaired:
       return `${relay} is not a current pairing of this relay, so the line of its creating session cannot be asked for`;
@@ -113,7 +144,8 @@ export function createProjectLineageHandlers({ parts }) {
 
 /**
  * The asking side. `db` this relay's database; `verifier()` its project
- * verifier (lineGap); `registry` the pairings (get by entry id); `client`
+ * verifier (lineGap, and the walk a line must pass to be stored), on the same
+ * connection; `registry` the pairings (get by entry id); `client`
  * asks a paired relay. ensure(conversationId) resolves
  * `{ known, filled, reason, relayName, note }` and never throws.
  */
@@ -131,6 +163,7 @@ export function createProjectLineage({
   const running = new Map();
   let readStmt = null;
   let writeStmt = null;
+  let existsStmt = null;
 
   function lookup(entryId) {
     try {
@@ -145,32 +178,104 @@ export function createProjectLineage({
     return readStmt.get(rowId)?.origin_json ?? null;
   }
 
-  // The origin as read, with `lineage` added; false when it changed meanwhile.
-  function store(rowId, raw, lineage) {
-    const origin = parseObject(raw);
-    if (!origin || origin.lineage != null) return false;
-    writeStmt ??= db.prepare('UPDATE conversations SET origin_json = ? WHERE id = ? AND origin_json = ?');
-    const next = JSON.stringify({ ...origin, lineage: lineage.map((entry) => ({ relayId: entry.relayId, conversationId: entry.conversationId })) });
-    return writeStmt.run(next, rowId, raw).changes === 1;
+  // The row further on whose line the walk from `rowId` waits for, when
+  // filling it may make that walk known: another row than `rowId`, whose
+  // creator made it onto the line (a walk that ran out of room before it,
+  // LINEAGE_MAX, stays unknown however much is filled). Else null.
+  function gapFurtherOn(walker, rowId, context) {
+    const gap = walker.lineGap(rowId);
+    if (!gap || gap.conversationId === rowId) return null;
+    const creator = { relayId: text(gap.origin?.relayId), conversationId: text(gap.origin?.conversationId) };
+    return context.lineage.some((entry) => entry.relayId === creator.relayId && entry.conversationId === creator.conversationId) ? gap : null;
   }
 
-  const failed = (reason, entry) => ({ ok: false, reason, relayName: text(entry?.name) });
+  // An unknown walk from `rowId` that holds LINEAGE_MAX entries stops there
+  // only with more of the line to walk: the line runs past LINEAGE_MAX. Not
+  // when the answer names a session of this relay that is no row here, or
+  // the row itself (a loop): that answer is refused as before.
+  function runsPast(walker, rowId, context, lineage) {
+    if (context.lineage.length < LINEAGE_MAX) return false;
+    const self = context.lineage[0]?.relayId;
+    existsStmt ??= db.prepare('SELECT id FROM conversations WHERE id = ?');
+    return !lineage.some((entry) => entry.relayId === self && (!existsStmt.get(entry.conversationId) || walker.verifierContext(entry.conversationId).conversationId === rowId));
+  }
+
+  // The origin as read, with `lineage` added, kept only when the walk from
+  // that row is known. 'stored'; 'changed' when the origin changed meanwhile
+  // or has a line already (never replaced); `{ gap }` when the walk waits for
+  // another row's line further on; 'full' when the line runs past
+  // LINEAGE_MAX (runsPast); 'rejected' when it is unknown otherwise;
+  // and 'failed' when the write or the walk throws: in those nothing is kept.
+  //
+  // Called only after an await, never from inside a transaction of this
+  // module, and synchronous throughout (better-sqlite3's transactions are):
+  // no transaction spans an await, and the row a walk waits for is filled
+  // after this one's write was rolled back. Under a caller's open transaction
+  // it would nest as a savepoint, and a reject rolls back to that savepoint.
+  function store(rowId, raw, lineage) {
+    const origin = parseObject(raw);
+    if (!origin || origin.lineage != null) return 'changed';
+    writeStmt ??= db.prepare('UPDATE conversations SET origin_json = ? WHERE id = ? AND origin_json = ?');
+    const next = JSON.stringify({ ...origin, lineage: lineage.map((entry) => ({ relayId: entry.relayId, conversationId: entry.conversationId })) });
+    try {
+      const walker = verifier();
+      return db.transaction(() => {
+        if (writeStmt.run(next, rowId, raw).changes !== 1) return 'changed';
+        const context = walker.verifierContext(rowId);
+        if (context.lineageUnknown) throw new NotAccepted(gapFurtherOn(walker, rowId, context), runsPast(walker, rowId, context, lineage));
+        return 'stored';
+      })();
+    } catch (error) {
+      if (error instanceof NotAccepted) return error.gap ? { gap: error.gap } : error.full ? 'full' : 'rejected';
+      try {
+        logger?.warn?.(`${LOG_PREFIX} line not stored conv=${shortId(rowId)}: ${text(error?.code) || 'error'}`);
+      } catch {}
+      return 'failed';
+    }
+  }
+
+  // A row whose line could not be had: why, the relay that created that row
+  // (its pairing's name) and the row, so the note can name an earlier
+  // session on the line instead of blaming the calling session's creator.
+  const failed = (reason, entry, row) => ({ ok: false, reason, relayName: text(entry?.name), row: text(row) });
+  // The line runs past LINEAGE_MAX: no answer on it is at fault.
+  const tooLong = (entry, row) => ({ ...failed(PROJECT_LINEAGE_REASONS.notAccepted, entry, row), tooLong: true });
+  // The call ran out of rounds before this row was walked known: its line
+  // is longer than one line can hold too. Another call that waited on this
+  // one fills the row itself.
+  const exhausted = (entry, row) => ({ ...tooLong(entry, row), exhausted: true });
+
+  // One round of the call's budget, taken before a row's ask or the wait on
+  // another call's ask for it starts. Store rounds take none: each pass of
+  // fill's loop ends it or starts a nested fillOnce, which takes a round, so
+  // a call makes at most 2 × (LINEAGE_MAX + 1) store rounds.
+  function spend(call) {
+    if (call.budget.rounds <= 0) return false;
+    call.budget.rounds -= 1;
+    return true;
+  }
 
   // One request for the line of `gap`'s creator, through the entry that
-  // bound its origin. `{ ok }` or `{ ok: false, reason, relayName }`.
-  async function fill(gap, deadline) {
-    const raw = originRaw(gap.conversationId);
+  // bound its origin, then the rows its walk waits for. `call` holds the
+  // call's own deadline, `tried` (the rows asked for) and budget, shared by
+  // every row it fills; `who` names the row and its creating relay for a
+  // call that waits on this one. `{ ok }` or `{ ok: false, reason,
+  // relayName, row }`.
+  async function fill(gap, call, who) {
+    const row = who.row;
+    const raw = originRaw(row);
     const origin = parseObject(raw);
     // Read again: the row may have changed since the walk.
     if (!origin || origin.lineage != null) return { ok: true };
     const entry = lookup(origin.entryId);
-    if (!originCarriesWeight(origin, lookup) || !entry || entry.inboundOnly) return failed(PROJECT_LINEAGE_REASONS.unpaired, entry);
+    if (entry) who.relayName = text(entry.name);
+    if (!originCarriesWeight(origin, lookup) || !entry || entry.inboundOnly) return failed(PROJECT_LINEAGE_REASONS.unpaired, entry, row);
     const relayId = text(entry.relayId);
     const creatorId = text(origin.conversationId);
-    if (!relayId || relayId !== text(origin.relayId) || !creatorId) return failed(PROJECT_LINEAGE_REASONS.unpaired, entry);
-    if (!client?.request) return failed(PROJECT_LINEAGE_REASONS.unreachable, entry);
-    const left = Math.min(deadline - now(), limit);
-    if (left <= 0) return failed(PROJECT_LINEAGE_REASONS.unreachable, entry);
+    if (!relayId || relayId !== text(origin.relayId) || !creatorId) return failed(PROJECT_LINEAGE_REASONS.unpaired, entry, row);
+    if (!client?.request) return failed(PROJECT_LINEAGE_REASONS.unreachable, entry, row);
+    const left = Math.min(call.deadline - now(), limit);
+    if (left <= 0) return failed(PROJECT_LINEAGE_REASONS.unreachable, entry, row);
     let answer;
     let timer = null;
     try {
@@ -186,50 +291,106 @@ export function createProjectLineage({
         }),
       ]);
     } catch (error) {
-      if (isMissingRemoteRoute(error)) return failed(PROJECT_LINEAGE_REASONS.older, entry);
-      if (Number(error?.status) === 403) return failed(PROJECT_LINEAGE_REASONS.refused, entry);
-      return failed(PROJECT_LINEAGE_REASONS.unreachable, entry);
+      if (isMissingRemoteRoute(error)) return failed(PROJECT_LINEAGE_REASONS.older, entry, row);
+      if (Number(error?.status) === 403) return failed(PROJECT_LINEAGE_REASONS.refused, entry, row);
+      return failed(PROJECT_LINEAGE_REASONS.unreachable, entry, row);
     } finally {
       if (timer) clearTimeout(timer);
     }
-    if (answer?.known !== true) return failed(PROJECT_LINEAGE_REASONS.unknownThere, entry);
+    if (answer?.known !== true) return failed(PROJECT_LINEAGE_REASONS.unknownThere, entry, row);
     const lineage = readLineage(answer.lineage);
     // A relay speaks for its own sessions only.
-    if (!lineage || !lineage.length || lineage[0].relayId !== relayId) return failed(PROJECT_LINEAGE_REASONS.notAccepted, entry);
-    if (store(gap.conversationId, raw, lineage)) {
-      try {
-        logger?.log?.(`${LOG_PREFIX} line filled conv=${shortId(gap.conversationId)} relay=${shortId(relayId)} entries=${lineage.length}`);
-      } catch {}
+    if (!lineage || !lineage.length || lineage[0].relayId !== relayId) return failed(PROJECT_LINEAGE_REASONS.notAccepted, entry, row);
+    // A walk that stops at another old row leaves the rest of this line
+    // unwalked: that row is filled first, this row's write already rolled
+    // back, and the line held is written and walked again (asked once). Each
+    // pass ends, or fills a row not tried before with a round of the budget.
+    for (;;) {
+      const stored = store(row, raw, lineage);
+      if (stored === 'changed') return { ok: true };
+      if (stored === 'stored') {
+        try {
+          logger?.log?.(`${LOG_PREFIX} line filled conv=${shortId(row)} relay=${shortId(relayId)} entries=${lineage.length}`);
+        } catch {}
+        return { ok: true };
+      }
+      // This relay's own database or walk failed, not the answer: asked again next time.
+      if (stored === 'failed') return failed(PROJECT_LINEAGE_REASONS.unreachable, entry, row);
+      if (stored === 'full') return tooLong(entry, row);
+      // A row tried already in this call (this one among them) is a loop.
+      if (stored === 'rejected' || call.tried.has(stored.gap.conversationId)) break;
+      call.tried.add(stored.gap.conversationId);
+      // eslint-disable-next-line no-await-in-loop -- the next write walks the row this one fills
+      const further = await fillOnce(stored.gap, call);
+      // Out of rounds further on: this row is not walked known either.
+      if (!further.ok) return further.exhausted ? exhausted(entry, row) : further;
     }
-    return { ok: true };
+    return failed(PROJECT_LINEAGE_REASONS.notAccepted, entry, row);
   }
 
-  function fillOnce(gap, deadline) {
-    const pending = running.get(gap.conversationId);
-    if (pending) return pending;
-    const run = fill(gap, deadline)
-      .catch(() => failed(PROJECT_LINEAGE_REASONS.unreachable, null))
-      .finally(() => running.delete(gap.conversationId));
-    running.set(gap.conversationId, run);
+  // The call's deadline, as a request that has not answered by then: the
+  // row waited for, and its creating relay, as that request named them.
+  function until(deadline, pending) {
+    let timer = null;
+    const late = new Promise((resolve) => {
+      timer = setTimeout(() => resolve(failed(PROJECT_LINEAGE_REASONS.unreachable, { name: pending.who.relayName }, pending.who.row)), Math.max(deadline - now(), 0));
+      timer.unref?.();
+    });
+    return Promise.race([pending.run, late]).finally(() => clearTimeout(timer));
+  }
+
+  function fillOnce(gap, call) {
+    const row = text(gap.conversationId);
+    const entry = lookup(gap.origin?.entryId);
+    // A round of the budget before the ask, or the wait, starts.
+    if (!spend(call)) return Promise.resolve(exhausted(entry, row));
+    // Another call's request for this row: waited for no longer than this
+    // call's own deadline (two calls may each wait on a row of the other).
+    // Its rounds running out are its own: this call then fills the row
+    // itself, with a round of its own budget, within its own deadline.
+    const pending = running.get(row);
+    if (pending) return until(call.deadline, pending).then((outcome) => (outcome.exhausted ? fillOnce(gap, call) : outcome));
+    const who = { row, relayName: text(entry?.name) };
+    const run = fill(gap, call, who)
+      .catch(() => failed(PROJECT_LINEAGE_REASONS.unreachable, { name: who.relayName }, row))
+      .finally(() => running.delete(row));
+    running.set(row, { run, who });
     return run;
+  }
+
+  // The answer for a line that could not be had. A row other than the
+  // calling session's own is named in the note as an earlier session.
+  function refusal(id, filled, outcome) {
+    const { reason, relayName } = outcome;
+    let earlier = '';
+    if (!outcome.tooLong && outcome.row) {
+      let own = id;
+      try {
+        own = verifier().verifierContext(id).conversationId || id;
+      } catch {}
+      if (outcome.row !== own) earlier = outcome.row;
+    }
+    return { known: false, filled, reason, relayName, note: lineageNote(reason, relayName, { earlier, tooLong: outcome.tooLong === true }) };
   }
 
   async function ensure(conversationId) {
     const id = text(conversationId);
     if (!id || !db) return { known: false, filled: false };
-    const deadline = now() + limit;
-    const tried = new Set();
+    // The call's own: one deadline, the rows tried, and one budget of rounds
+    // shared by every row it fills, nested rows and waits included.
+    const call = { deadline: now() + limit, tried: new Set(), budget: { rounds: LINEAGE_MAX + 1 } };
     let filled = false;
     try {
-      // Each round fills one row; a line may cross several old sessions.
-      for (let round = 0; round <= LINEAGE_MAX; round += 1) {
+      // Each round fills one row not tried before; a line may cross several
+      // old sessions. The rounds end with the budget, never on their own count.
+      for (;;) {
         const gap = verifier().lineGap(id);
         if (!gap) break;
-        if (tried.has(gap.conversationId)) return { known: false, filled, reason: PROJECT_LINEAGE_REASONS.notAccepted, note: lineageNote(PROJECT_LINEAGE_REASONS.notAccepted) };
-        tried.add(gap.conversationId);
+        if (call.tried.has(gap.conversationId)) return refusal(id, filled, failed(PROJECT_LINEAGE_REASONS.notAccepted, lookup(gap.origin?.entryId), gap.conversationId));
+        call.tried.add(gap.conversationId);
         // eslint-disable-next-line no-await-in-loop -- each round reads the walk the last one filled
-        const outcome = await fillOnce(gap, deadline);
-        if (!outcome.ok) return { known: false, filled, reason: outcome.reason, relayName: outcome.relayName, note: lineageNote(outcome.reason, outcome.relayName) };
+        const outcome = await fillOnce(gap, call);
+        if (!outcome.ok) return refusal(id, filled, outcome);
         filled = true;
       }
       const context = verifier().verifierContext(id);

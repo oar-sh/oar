@@ -1,13 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import Database from 'better-sqlite3';
 
 import { applySchema } from '../db-schema.mjs';
 import { RELAY_EVENT_LEAD } from '../../shared/relay-events.mjs';
 import { buildRelayScheduleMessageText } from '../../shared/relay-schedules.mjs';
 import { createProjectParts } from './project-tool.mjs';
-import { readAction } from './project-peer.mjs';
+import { readAction, writeAnswer } from './project-peer.mjs';
+import { REMOTE_RELAY_TOOL_DESCRIPTION } from '../../shared/remote-relay-contract.mjs';
 import {
+  COMMIT_PENDING_AFTER_MS,
   WARNINGS_EVENTS_MAX,
   WARNINGS_HOLD_DOWN_MS,
   WARNINGS_SWEEP_EVERY_MS,
@@ -16,6 +19,9 @@ import {
   WARNINGS_TOLD_KEYS_MAX,
   WARNINGS_TOLD_PROJECTS_MAX,
   WARNINGS_TOLD_SETTING,
+  WARNING_KINDS,
+  commitPendingText,
+  verifiedBeforeDependencyText,
   warningsOf,
 } from './project-warnings.mjs';
 
@@ -68,20 +74,49 @@ test('stale_implemented: from its implemented time; waiting on the owner it is s
   assert.match(owner.all[0].text, /waits on the owner/);
 });
 
-test('commit_check: a verified slice\'s pending, missing or not_on_target check, only with a repo; a pending one is told after an hour', () => {
+test('commit_check: a verified slice\'s missing or not_on_target check, only with a repo; a pending one is shown quiet until commit_pending', () => {
   const repo = { url: 'https://example.com/demo.git', branch: 'main' };
   const verified = (commitCheck, checkedAt = iso(T0)) => ({ state: 'verified', commitCheck, commitCheckedAt: checkedAt, verified: { at: iso(T0), check: { result: commitCheck, checkedAt } } });
   assert.deepEqual(kinds(warningsOf({ view: view({ repo, slices: [verified('missing'), verified('not_on_target'), verified('ok')] }), now: T0 })), ['commit_check:s1', 'commit_check:s2']);
   assert.deepEqual(kinds(warningsOf({ view: view({ slices: [verified('missing')] }), now: T0 })), []);
-  const early = warningsOf({ view: view({ repo, slices: [verified('pending')] }), now: T0 + 60 * 60 * 1000 - 1 });
+  const early = warningsOf({ view: view({ repo, slices: [verified('pending')] }), now: T0 + COMMIT_PENDING_AFTER_MS - 1 });
+  assert.deepEqual(kinds(early), ['commit_check:s1']);
   assert.equal(early.all[0].quiet, true);
-  const late = warningsOf({ view: view({ repo, slices: [verified('pending')] }), now: T0 + 60 * 60 * 1000 });
-  assert.equal(late.all[0].quiet, undefined);
-  // A verification waiting on the owner whose evidence check is pending.
+  assert.equal(early.all[0].since, iso(T0));
+  // A verification waiting on the owner whose evidence check is pending:
+  // told after an hour, from the check's time.
   const waiting = view({ repo, slices: [{ state: 'implemented', implemented: { at: iso(T0) }, awaitingOwner: true }] });
   const pending = [{ sliceId: 'slc_1', evidence: { check: { result: 'pending', checkedAt: iso(T0) } } }];
   assert.deepEqual(kinds(warningsOf({ view: waiting, pending, now: T0 })), ['commit_check:s1']);
+  assert.equal(warningsOf({ view: waiting, pending, now: T0 + 60 * 60 * 1000 - 1 }).all[0].quiet, true);
+  assert.equal(warningsOf({ view: waiting, pending, now: T0 + 60 * 60 * 1000 }).all[0].quiet, undefined);
+  assert.deepEqual(kinds(warningsOf({ view: waiting, pending, now: T0 + 9 * DAY })), ['stale_implemented:s1', 'commit_check:s1']);
   assert.deepEqual(kinds(warningsOf({ view: waiting, pending: [{ sliceId: 'slc_1', evidence: { check: { result: 'missing' } } }], now: T0 })), []);
+});
+
+test('commit_pending: a verified slice whose check is still pending 2 hours after the verification, on the home\'s clock; gone with a definitive check or off verified', () => {
+  const repo = { url: 'https://example.com/demo.git', branch: 'main' };
+  // The check ran a day before the booking (a queued write): the verification counts.
+  const pendingSlice = (extra = {}) => ({ state: 'verified', commitCheck: 'pending', commitCheckedAt: iso(T0 - DAY), verified: { at: iso(T0), check: { result: 'pending', reason: 'ref_missing', checkedAt: iso(T0 - DAY) } }, ...extra });
+  assert.equal(COMMIT_PENDING_AFTER_MS, 2 * 60 * 60 * 1000);
+  const before = warningsOf({ view: view({ repo, slices: [pendingSlice()] }), now: T0 + COMMIT_PENDING_AFTER_MS - 1 });
+  assert.deepEqual(kinds(before), ['commit_check:s1']);
+  assert.equal(before.all[0].quiet, true);
+  const after = warningsOf({ view: view({ repo, slices: [pendingSlice()] }), now: T0 + COMMIT_PENDING_AFTER_MS });
+  assert.deepEqual(kinds(after), ['commit_pending:s1']);
+  assert.equal(after.all[0].quiet, undefined);
+  assert.equal(after.all[0].since, iso(T0 + COMMIT_PENDING_AFTER_MS));
+  assert.equal(after.all[0].text, commitPendingText('ref_missing'));
+  assert.match(after.all[0].text, /^Verified, but the commit check is still pending after 2 hours \(ref_missing\): nothing has confirmed the commit is on the target branch\. The owner can Check again or Reopen; an agent in a checkout of the repo can book verified again to run the check\.$/);
+  assert.match(commitPendingText(''), /pending after 2 hours: nothing/);
+  // A done project keeps it; no repo, a definitive check or another state: none.
+  assert.deepEqual(kinds(warningsOf({ view: view({ repo, state: 'done', slices: [pendingSlice()] }), now: T0 + DAY })), ['commit_pending:s1']);
+  assert.deepEqual(kinds(warningsOf({ view: view({ slices: [pendingSlice()] }), now: T0 + DAY })), []);
+  assert.deepEqual(kinds(warningsOf({ view: view({ repo, slices: [pendingSlice({ commitCheck: 'ok', verified: { at: iso(T0), check: { result: 'ok', checkedAt: iso(T0 + DAY) } } })] }), now: T0 + DAY })), []);
+  assert.deepEqual(kinds(warningsOf({ view: view({ repo, slices: [pendingSlice({ commitCheck: 'missing', verified: { at: iso(T0), check: { result: 'missing', checkedAt: iso(T0 + DAY) } } })] }), now: T0 + DAY })), ['commit_check:s1']);
+  assert.deepEqual(kinds(warningsOf({ view: view({ repo, slices: [pendingSlice({ state: 'implemented', implemented: { at: iso(T0) } })] }), now: T0 + DAY })), []);
+  assert.deepEqual(kinds(warningsOf({ view: view({ repo, slices: [pendingSlice({ state: 'dropped' })] }), now: T0 + DAY })), []);
+  assert.deepEqual(kinds(warningsOf({ view: view({ repo, state: 'paused', slices: [pendingSlice()] }), now: T0 + DAY })), []);
 });
 
 test('commit_drift: a verified commit a later check no longer finds; the slice stays verified', () => {
@@ -296,6 +331,101 @@ test('activity: a note of the claimer\'s compacted successor here counts as the 
   assert.deepEqual(w.evaluate(ctx.projectId).all.map((x) => `${x.kind}:${x.since}`), [`stale_in_progress:${iso(T0 + 4 * DAY)}`]);
 });
 
+// A verified slice with a pending commit check: the project gets a repo,
+// the slice is implemented by conv-worker and verified by conv-check.
+const COMMIT = 'c'.repeat(40);
+const HOUR = 60 * 60 * 1000;
+const pendingCheck = (ctx, result = 'pending') => ({
+  result, ...(result === 'pending' ? { reason: 'ref_missing' } : {}), commit: COMMIT, checkedAt: iso(ctx.clock.now), relayId: SELF, ref: 'refs/remotes/origin/main',
+});
+function withRepo(ctx) {
+  ctx.db.prepare('UPDATE projects SET repo_json = ? WHERE id = ?').run(JSON.stringify({ url: 'https://example.com/demo.git', branch: 'main' }), ctx.projectId);
+}
+function verifiedPending(ctx, key, { ownerVerifies = false } = {}) {
+  ctx.service.addSlice(owner, 'walnut', { milestone: 'm1', key, title: key, ownerVerifies });
+  ctx.service.setSliceState(agent('conv-worker'), 'walnut', key, { state: 'in_progress' });
+  ctx.service.setSliceState(agent('conv-worker'), 'walnut', key, { state: 'implemented', commit: COMMIT });
+  return ctx.service.setSliceState(agent('conv-check'), 'walnut', key, { state: 'verified', checkNote: 'ran the tests', commit: COMMIT }, { commitCheck: pendingCheck(ctx) });
+}
+const toldKeys = (ctx) => Object.keys(JSON.parse(ctx.db.prepare('SELECT value FROM app_settings WHERE key = ?').get(WARNINGS_TOLD_SETTING).value).projects[ctx.projectId] || {});
+
+test('commit_pending: told once at 2 hours after the verification; before, the pending check is shown and not told; a stored ok clears it', () => {
+  const ctx = relay();
+  withRepo(ctx);
+  const w = ctx.parts.warnings();
+  w.evaluate(ctx.projectId);
+  const { sliceId } = verifiedPending(ctx, 'parser');
+  assert.deepEqual(w.evaluate(ctx.projectId).all.map((x) => `${x.kind}:${!!x.quiet}`), ['commit_check:true']);
+  ctx.clock.now = T0 + 2 * HOUR - 1;
+  w.evaluate(ctx.projectId);
+  assert.equal(warningEvents(ctx).length, 0);
+  ctx.clock.now = T0 + 2 * HOUR;
+  const now = w.evaluate(ctx.projectId);
+  assert.deepEqual(now.all.map((x) => x.kind), ['commit_pending']);
+  assert.deepEqual(warningEvents(ctx).map(({ warning, sliceKey, actor }) => ({ warning, sliceKey, actor })), [{ warning: 'commit_pending', sliceKey: 'parser', actor: 'relay' }]);
+  w.evaluate(ctx.projectId);
+  assert.equal(warningEvents(ctx).length, 1, 'told once');
+  // read_project shows it on the slice.
+  const read = readAction(ctx.service, 'read_project', { project: 'walnut' }, { warnings: w });
+  assert.deepEqual(read.milestones[0].slices[0].warnings.map((x) => [x.kind, x.since]), [['commit_pending', iso(T0 + 2 * HOUR)]]);
+  // Another session's re-check answers ok: stored, the warning is gone.
+  const verifiedAt = ctx.service.readProject('walnut', { historyLimit: 0 }).milestones[0].slices[0].verified.at;
+  const answer = ctx.service.setSliceState(agent('conv-later'), 'walnut', 'parser', { state: 'verified' }, { commitCheck: pendingCheck(ctx, 'ok'), recheckOf: verifiedAt });
+  assert.equal(answer.rechecked, true);
+  assert.equal(answer.sliceId, sliceId);
+  assert.deepEqual(w.evaluate(ctx.projectId).all, []);
+});
+
+test('commit_pending after a told commit_check of the same slice is not told again (an upgrade); the told key is held while the check is shown quiet', () => {
+  const ctx = relay();
+  withRepo(ctx);
+  const w = ctx.parts.warnings();
+  w.evaluate(ctx.projectId);
+  const { sliceId } = verifiedPending(ctx, 'parser');
+  // What a relay before this told after an hour: commit_check of the slice.
+  ctx.db.prepare('INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)')
+    .run(WARNINGS_TOLD_SETTING, JSON.stringify({ v: 1, projects: { [ctx.projectId]: { [`commit_check:${sliceId}`]: {} } } }), iso(T0));
+  const fresh = createProjectParts({ db: ctx.db, selfRelayId: () => SELF, relayEvents: { useProjects() {}, recordProjectChanged: (d) => { ctx.events.push(d); return 1; } }, now: () => ctx.clock.now, logger: quiet });
+  ctx.clock.now = T0 + 60 * 1000;
+  fresh.warnings().evaluate(ctx.projectId);
+  // Past the hold-down while still shown quiet: the told key stays.
+  ctx.clock.now = T0 + 60 * 1000 + WARNINGS_HOLD_DOWN_MS;
+  fresh.warnings().evaluate(ctx.projectId);
+  assert.deepEqual(toldKeys(ctx), [`commit_check:${sliceId}`]);
+  ctx.clock.now = T0 + 2 * HOUR;
+  assert.deepEqual(fresh.warnings().evaluate(ctx.projectId).all.map((x) => x.kind), ['commit_pending']);
+  assert.equal(warningEvents(ctx).length, 0);
+  assert.deepEqual(toldKeys(ctx).sort(), [`commit_check:${sliceId}`, `commit_pending:${sliceId}`]);
+
+  // Without such a told key, the same switch is told.
+  const other = relay();
+  withRepo(other);
+  other.parts.warnings().evaluate(other.projectId);
+  verifiedPending(other, 'parser');
+  other.clock.now = T0 + 2 * HOUR;
+  other.parts.warnings().evaluate(other.projectId);
+  assert.deepEqual(warningEvents(other).map((e) => e.warning), ['commit_pending']);
+});
+
+test('the owner-verifies wait: its pending commit_check told after an hour counts the commit_pending after the owner\'s verify as told', () => {
+  const ctx = relay();
+  withRepo(ctx);
+  const w = ctx.parts.warnings();
+  w.evaluate(ctx.projectId);
+  const asked = verifiedPending(ctx, 'parser', { ownerVerifies: true });
+  assert.equal(asked.status, 'awaiting_owner');
+  ctx.clock.now = T0 + HOUR;
+  w.evaluate(ctx.projectId);
+  assert.deepEqual(warningEvents(ctx).map((e) => e.warning), ['commit_check']);
+  ctx.clock.now = T0 + 90 * 60 * 1000;
+  ctx.service.decideVerification(owner, 'walnut', asked.verificationId, { decision: 'verify' });
+  const after = w.evaluate(ctx.projectId);
+  assert.deepEqual(after.all.map((x) => `${x.kind}:${!!x.quiet}:${x.since}`), [`commit_check:true:${iso(T0 + 90 * 60 * 1000)}`], 'pending since the owner\'s verify');
+  ctx.clock.now = T0 + 90 * 60 * 1000 + 2 * HOUR;
+  assert.deepEqual(w.evaluate(ctx.projectId).all.map((x) => x.kind), ['commit_pending']);
+  assert.deepEqual(warningEvents(ctx).map((e) => e.warning), ['commit_check'], 'no second tell');
+});
+
 test('working_while_paused: this relay\'s sessions made before the pause running a turn started after it, not automated ones', () => {
   const ctx = relay();
   addSlices(ctx, ['parser']);
@@ -429,4 +559,332 @@ test('the told set past its bound drops a project without told warnings first, n
   assert.ok(ids.includes(ctx.projectId));
   later.stop();
   ctx.parts.stop();
+});
+
+// The owner's Reopen (reopened). A slice through to verified by agents: conv-maker implements, conv-checker verifies.
+function verifiedByAgents(ctx, key) {
+  ctx.service.addSlice(owner, 'walnut', { milestone: 'm1', key, title: key });
+  ctx.service.setSliceState(agent('conv-maker'), 'walnut', key, { state: 'in_progress' });
+  ctx.service.setSliceState(agent('conv-maker'), 'walnut', key, { state: 'implemented', commit: 'c'.repeat(40), branch: 'feat/x' });
+  ctx.service.setSliceState(agent('conv-checker'), 'walnut', key, { state: 'verified', checkNote: 'ran it' });
+}
+const reopenedOf = (result) => result.all.filter((w) => w.kind === 'reopened').map((w) => [w.sliceKey, w.text, !!w.quiet]);
+
+test('reopened: the owner\'s Reopen of a verified slice shows on it, not told; its text follows the state; verified again or dropped clears it', () => {
+  const ctx = relay();
+  const w = ctx.parts.warnings();
+  w.evaluate(ctx.projectId);
+  verifiedByAgents(ctx, 'parser');
+  assert.deepEqual(reopenedOf(w.evaluate(ctx.projectId)), []);
+  ctx.clock.now = T0 + 60_000;
+  ctx.service.setSliceState(owner, 'walnut', 'parser', { state: 'implemented', note: 'the import drops a row' });
+  const shown = w.evaluate(ctx.projectId);
+  assert.deepEqual(reopenedOf(shown), [['parser', 'Reopened by the owner; waits for a checker.', true]]);
+  assert.equal(shown.all.find((x) => x.kind === 'reopened').since, iso(T0 + 60_000));
+  assert.equal(warningEvents(ctx).length, 0, 'shown, not told: the agents had their message');
+  const read = readAction(ctx.service, 'read_project', { project: 'walnut' }, { warnings: w });
+  assert.deepEqual(read.milestones[0].slices[0].warnings.map((x) => x.kind), ['reopened']);
+  // An agent's moves keep it; the text says the state as it is now.
+  ctx.service.setSliceState(agent('conv-maker'), 'walnut', 'parser', { state: 'in_progress', note: 'fixing the import' });
+  assert.deepEqual(reopenedOf(w.evaluate(ctx.projectId)), [['parser', 'Reopened by the owner; in progress again, its work is not done.', true]]);
+  ctx.service.setSliceState(agent('conv-maker'), 'walnut', 'parser', { state: 'implemented', commit: 'd'.repeat(40), branch: 'feat/x' });
+  assert.deepEqual(reopenedOf(w.evaluate(ctx.projectId)).map(([, text]) => text), ['Reopened by the owner; waits for a checker.']);
+  // A checker verifies it again: gone.
+  ctx.service.setSliceState(agent('conv-checker'), 'walnut', 'parser', { state: 'verified', checkNote: 'ran it again' });
+  assert.deepEqual(reopenedOf(w.evaluate(ctx.projectId)), []);
+  // Reopened again, then dropped: gone.
+  ctx.service.setSliceState(owner, 'walnut', 'parser', { state: 'in_progress', note: 'still wrong' });
+  assert.deepEqual(reopenedOf(w.evaluate(ctx.projectId)).map(([, text]) => text), ['Reopened by the owner; in progress again, its work is not done.']);
+  ctx.service.setSliceState(owner, 'walnut', 'parser', { state: 'dropped', note: 'not needed' });
+  assert.deepEqual(reopenedOf(w.evaluate(ctx.projectId)), []);
+});
+
+test('reopened: reopened, dropped, then taken back to planned shows none; the drop settled the reopen', () => {
+  // A dropped slice shows no warnings at all, so only the way back to planned
+  // shows whether the drop itself cleared the reopen.
+  const ctx = relay();
+  const w = ctx.parts.warnings();
+  verifiedByAgents(ctx, 'parser');
+  ctx.service.setSliceState(owner, 'walnut', 'parser', { state: 'in_progress', note: 'still wrong' });
+  assert.deepEqual(reopenedOf(w.evaluate(ctx.projectId)).map(([key]) => key), ['parser']);
+  ctx.service.setSliceState(owner, 'walnut', 'parser', { state: 'dropped', note: 'not needed' });
+  ctx.service.setSliceState(owner, 'walnut', 'parser', { state: 'planned', note: 'needed after all' });
+  const read = ctx.service.readProject('walnut', { historyLimit: 0 }).milestones[0].slices.find((slice) => slice.key === 'parser');
+  assert.equal(read.state, 'planned');
+  assert.deepEqual(reopenedOf(w.evaluate(ctx.projectId)), []);
+});
+
+test('reopened: only the owner\'s move off verified; an implemented slice taken back, an agent\'s move and a paused project show none; a done project keeps it', () => {
+  const ctx = relay();
+  const w = ctx.parts.warnings();
+  addSlices(ctx, ['lexer'], 'none');
+  ctx.service.setSliceState(agent('conv-maker'), 'walnut', 'lexer', { state: 'in_progress' });
+  ctx.service.setSliceState(agent('conv-maker'), 'walnut', 'lexer', { state: 'implemented', commit: 'c'.repeat(40), branch: 'feat/x' });
+  ctx.service.setSliceState(owner, 'walnut', 'lexer', { state: 'in_progress', note: 'not yet' });
+  assert.deepEqual(reopenedOf(w.evaluate(ctx.projectId)), [], 'not off verified');
+  verifiedByAgents(ctx, 'parser');
+  ctx.service.setSliceState(owner, 'walnut', 'parser', { state: 'implemented', note: 'check again' });
+  assert.deepEqual(reopenedOf(w.evaluate(ctx.projectId)).map(([key]) => key), ['parser']);
+  ctx.service.updateProject(owner, 'walnut', { state: 'done' });
+  assert.deepEqual(reopenedOf(w.evaluate(ctx.projectId)).map(([key]) => key), ['parser'], 'a done project keeps it');
+  ctx.service.updateProject(owner, 'walnut', { state: 'paused' });
+  assert.deepEqual(reopenedOf(w.evaluate(ctx.projectId)), []);
+});
+
+test('reopened: the history read by its order, not its times; an import that set the slice verified clears it', () => {
+  const ctx = relay();
+  const w = ctx.parts.warnings();
+  verifiedByAgents(ctx, 'parser');
+  ctx.service.setSliceState(owner, 'walnut', 'parser', { state: 'implemented', note: 'check again' });
+  const sliceId = ctx.service.readProject('walnut', { historyLimit: 0 }).milestones[0].slices[0].id;
+  // A later row with an earlier time (a slow clock) that set the slice verified.
+  const last = ctx.db.prepare('SELECT * FROM project_history WHERE slice_id = ? ORDER BY seq DESC LIMIT 1').get(sliceId);
+  ctx.db.prepare(`INSERT INTO project_history (project_id, milestone_id, slice_id, at, action, actor_json, before_json, after_json)
+    VALUES (?, ?, ?, ?, 'slice.import', ?, ?, ?)`).run(ctx.projectId, last.milestone_id, sliceId, iso(T0 - DAY), JSON.stringify(agent('conv-import')),
+    JSON.stringify({ state: 'implemented' }), JSON.stringify({ state: 'verified' }));
+  assert.deepEqual(reopenedOf(w.evaluate(ctx.projectId)), []);
+});
+
+// ─── verified_before_dependency ──────────────────────────────────────────────
+
+const verifiedAt = (at, extra = {}) => ({ state: 'verified', verified: { at: iso(at) }, ...extra });
+const dependencyOf = (result) => result.all.filter((w) => w.kind === 'verified_before_dependency').map((w) => [w.sliceKey, w.text]);
+
+test('verified_before_dependency: a verified slice whose dependency, by id or by key, is not verified; a dropped one counts, a missing one and a verified chain do not', () => {
+  const slices = [
+    { state: 'implemented' },
+    { state: 'dropped' },
+    verifiedAt(T0),
+    verifiedAt(T0, { dependsOn: ['slc_1'] }),
+    verifiedAt(T0, { dependsOn: ['S1'] }),
+    verifiedAt(T0, { dependsOn: ['slc_2', 'slc_99'] }),
+    verifiedAt(T0, { dependsOn: ['slc_3', 's4'] }),
+    verifiedAt(T0, { dependsOn: ['slc_99'] }),
+    { state: 'planned' },
+    { state: 'ready' },
+    { state: 'in_progress', claimed: { at: iso(T0) } },
+    verifiedAt(T0, { dependsOn: ['s9', 'slc_10', 's11', 's3', 'slc_9'] }),
+  ];
+  const result = warningsOf({ view: view({ slices }), now: T0 });
+  assert.deepEqual(dependencyOf(result), [
+    ['s4', 'Verified while slices it depends on are not: s1 (implemented).'],
+    ['s5', 'Verified while slices it depends on are not: s1 (implemented).'],
+    ['s6', 'Verified while slices it depends on are not: s2 (dropped).'],
+    ['s12', 'Verified while slices it depends on are not: s9 (planned), s10 (ready), s11 (in progress).'],
+  ]);
+  const one = result.all.find((w) => w.sliceKey === 's4');
+  assert.equal(one.since, iso(T0));
+  assert.equal(one.quiet, undefined, 'told');
+  assert.deepEqual(result.bySlice.get('slc_4').map((w) => w.kind), ['verified_before_dependency']);
+  assert.equal(verifiedBeforeDependencyText([{ id: 'slc_1', key: 'a', state: 'dropped' }]), 'Verified while slices it depends on are not: a (dropped).');
+
+  // The dependency verified: gone, by id and by key alike.
+  const done = slices.map((slice, i) => (i === 0 ? verifiedAt(T0) : slice));
+  assert.deepEqual(dependencyOf(warningsOf({ view: view({ slices: done }), now: T0 })).map(([key]) => key), ['s6', 's12']);
+  // The edge removed: gone.
+  const cut = slices.map((slice, i) => (i === 3 || i === 4 ? { ...slice, dependsOn: [] } : slice));
+  assert.deepEqual(dependencyOf(warningsOf({ view: view({ slices: cut }), now: T0 })).map(([key]) => key), ['s6', 's12']);
+});
+
+test('verified_before_dependency: across milestones, parked ones on either side; a done project keeps it, a paused one not; the slice taken back has unverified_dependency instead', () => {
+  const two = (first, second, { parked = '' } = {}) => ({
+    project: { id: 'prj_1', key: 'walnut', state: 'active', staleDays: 3 },
+    milestones: [
+      { id: 'mil_1', key: 'm1', state: parked === 'm1' ? 'parked' : 'open', slices: [{ id: 'slc_1', key: 'a', dependsOn: [], ...first }] },
+      { id: 'mil_2', key: 'm2', state: parked === 'm2' ? 'parked' : 'open', slices: [{ id: 'slc_2', key: 'b', dependsOn: ['slc_1'], ...second }] },
+    ],
+  });
+  const open = { state: 'implemented' };
+  for (const parked of ['', 'm1', 'm2']) {
+    assert.deepEqual(kinds(warningsOf({ view: two(open, verifiedAt(T0), { parked }), now: T0 })), ['verified_before_dependency:b'], `parked ${parked || 'none'}`);
+  }
+  const done = two(open, verifiedAt(T0));
+  done.project.state = 'done';
+  assert.deepEqual(kinds(warningsOf({ view: done, now: T0 })), ['verified_before_dependency:b']);
+  const paused = two(open, verifiedAt(T0));
+  paused.project.state = 'paused';
+  assert.deepEqual(kinds(warningsOf({ view: paused, now: T0 })), []);
+  // Taken back to in progress: the old kind, which lets a dropped one pass.
+  assert.deepEqual(kinds(warningsOf({ view: two(open, { state: 'in_progress', claimed: { at: iso(T0) } }), now: T0 })), ['unverified_dependency:b']);
+  assert.deepEqual(kinds(warningsOf({ view: two({ state: 'dropped' }, { state: 'in_progress', claimed: { at: iso(T0) } }), now: T0 })), []);
+  assert.deepEqual(kinds(warningsOf({ view: two(open, { state: 'implemented' }), now: T0 })), []);
+  // Since: the later of the verification and a dependency's last move off verified.
+  const since = (left) => warningsOf({ view: two(open, verifiedAt(T0)), activity: { leftVerifiedBySlice: new Map([['slc_1', left]]) }, now: T0 + 2 * DAY }).all[0].since;
+  assert.equal(since(T0 + DAY), iso(T0 + DAY));
+  assert.equal(since(T0 - DAY), iso(T0));
+});
+
+test('verified_before_dependency on the relay: raised by the verify, told once, cleared by the dependency\'s verify and by the edge\'s removal; a reopen brings it back from then; dropped says so', () => {
+  const ctx = relay();
+  const w = ctx.parts.warnings();
+  w.evaluate(ctx.projectId);
+  ctx.service.addSlice(owner, 'walnut', { milestone: 'm1', key: 'lexer', title: 'lexer' });
+  const lexerId = ctx.service.readProject('walnut', { historyLimit: 0 }).milestones[0].slices[0].id;
+  // One by key, one by id.
+  ctx.service.addSlice(owner, 'walnut', { milestone: 'm1', key: 'parser', title: 'parser', dependsOn: ['lexer'] });
+  ctx.service.addSlice(owner, 'walnut', { milestone: 'm1', key: 'printer', title: 'printer', dependsOn: [lexerId] });
+  for (const key of ['lexer', 'parser', 'printer']) {
+    ctx.service.setSliceState(agent('conv-maker'), 'walnut', key, { state: 'in_progress' });
+    ctx.service.setSliceState(agent('conv-maker'), 'walnut', key, { state: 'implemented', commit: 'c'.repeat(40), branch: 'feat/x' });
+  }
+  const verified = ctx.service.setSliceState(agent('conv-checker'), 'walnut', 'parser', { state: 'verified', checkNote: 'ran it' });
+  assert.equal(verified.state, 'verified', 'taken, never refused');
+  assert.match(verified.note, /^Verified, but slices it depends on are not verified: lexer \(implemented\)\. The project shows the warning verified_before_dependency on this slice until they are verified or the dependency is removed\./);
+  ctx.service.setSliceState(agent('conv-checker'), 'walnut', 'printer', { state: 'verified', checkNote: 'ran it' });
+  assert.deepEqual(dependencyOf(w.evaluate(ctx.projectId)), [
+    ['parser', 'Verified while slices it depends on are not: lexer (implemented).'],
+    ['printer', 'Verified while slices it depends on are not: lexer (implemented).'],
+  ]);
+  // Implemented before: unverified_dependency was told then.
+  const told = () => warningEvents(ctx).filter((e) => e.warning === 'verified_before_dependency');
+  assert.deepEqual(told().map((e) => e.sliceKey), ['parser', 'printer']);
+  w.evaluate(ctx.projectId);
+  assert.equal(told().length, 2, 'told once');
+  const read = readAction(ctx.service, 'read_project', { project: 'walnut' }, { warnings: w });
+  assert.deepEqual(read.milestones[0].slices.map((slice) => (slice.warnings || []).map((x) => x.kind).join()), ['', 'verified_before_dependency', 'verified_before_dependency']);
+  assert.deepEqual(read.warnings.map((x) => x.sliceKey), ['parser', 'printer']);
+
+  // The dependency verified: gone, with no note on its own verify.
+  const lexer = ctx.service.setSliceState(agent('conv-checker'), 'walnut', 'lexer', { state: 'verified', checkNote: 'ran it' });
+  assert.equal(lexer.note, undefined);
+  assert.deepEqual(dependencyOf(w.evaluate(ctx.projectId)), []);
+  ctx.clock.now = T0 + 2 * 60 * 60 * 1000;
+  w.evaluate(ctx.projectId);
+
+  // The owner reopens the dependency a day later: back, since then, told anew.
+  ctx.clock.now = T0 + DAY;
+  ctx.service.setSliceState(owner, 'walnut', 'lexer', { state: 'implemented', note: 'the lexer drops a token' });
+  const back = w.evaluate(ctx.projectId);
+  assert.deepEqual(dependencyOf(back).map(([key]) => key), ['parser', 'printer']);
+  assert.equal(back.all.find((x) => x.kind === 'verified_before_dependency').since, iso(T0 + DAY));
+  assert.equal(told().length, 4);
+
+  // The edge removed: gone on that slice only.
+  ctx.service.editSlice(owner, 'walnut', 'parser', { dependsOn: [] });
+  assert.deepEqual(dependencyOf(w.evaluate(ctx.projectId)).map(([key]) => key), ['printer']);
+
+  // The dependency dropped: it stays, and says so.
+  ctx.service.setSliceState(owner, 'walnut', 'lexer', { state: 'dropped', note: 'not needed' });
+  assert.deepEqual(dependencyOf(w.evaluate(ctx.projectId)), [['printer', 'Verified while slices it depends on are not: lexer (dropped).']]);
+
+  // The verified slice itself taken back: gone.
+  ctx.service.setSliceState(owner, 'walnut', 'printer', { state: 'implemented', note: 'check again' });
+  assert.deepEqual(dependencyOf(w.evaluate(ctx.projectId)), []);
+});
+
+test('the note of a verify before its dependencies: on the state step and at the top of the answer; none when they are verified, none while the owner decides', () => {
+  const ctx = relay();
+  for (const key of ['lexer', 'parser', 'printer']) ctx.service.addSlice(owner, 'walnut', { milestone: 'm1', key, title: key, ...(key === 'lexer' ? {} : { dependsOn: ['lexer'] }) });
+  ctx.service.editSlice(owner, 'walnut', 'printer', { ownerVerifies: true });
+  for (const key of ['lexer', 'parser', 'printer']) {
+    ctx.service.setSliceState(agent('conv-maker'), 'walnut', key, { state: 'in_progress' });
+    ctx.service.setSliceState(agent('conv-maker'), 'walnut', key, { state: 'implemented', commit: 'c'.repeat(40), branch: 'feat/x' });
+  }
+  const waiting = ctx.service.setSliceState(agent('conv-checker'), 'walnut', 'printer', { state: 'verified', checkNote: 'ran it' });
+  assert.equal(waiting.status, 'awaiting_owner');
+  assert.equal(waiting.note, undefined);
+  const done = [{ step: 'state', ...ctx.service.setSliceState(agent('conv-checker'), 'walnut', 'parser', { state: 'verified', checkNote: 'ran it' }) }];
+  const answer = writeAnswer('home', 'update_slice', { state: { projectId: ctx.projectId }, sliceId: done[0].sliceId }, done);
+  assert.match(answer.note, /^Verified, but slices it depends on are not verified: lexer \(implemented\)\./);
+  assert.equal(answer.done[0].note, answer.note);
+  // Not on another state, nor an update_project's answer.
+  assert.equal(writeAnswer('home', 'update_slice', { state: {} }, [{ step: 'state', state: 'implemented', note: 'x' }]).note, undefined);
+  assert.equal(writeAnswer('home', 'update_project', { state: {} }, [{ step: 'state', state: 'verified', note: 'x' }]).note, undefined);
+  const lexer = ctx.service.setSliceState(agent('conv-checker'), 'walnut', 'lexer', { state: 'verified', checkNote: 'ran it' });
+  assert.equal(writeAnswer('home', 'update_slice', { state: {} }, [{ step: 'state', ...lexer }]).note, undefined);
+});
+
+test('the note of a verify before its dependencies loses no other note: the move\'s own note stays in history, the check note in the verification', () => {
+  const ctx = relay();
+  for (const key of ['lexer', 'parser', 'printer']) ctx.service.addSlice(owner, 'walnut', { milestone: 'm1', key, title: key, ...(key === 'lexer' ? {} : { dependsOn: ['lexer'] }) });
+  for (const key of ['parser', 'printer']) {
+    ctx.service.setSliceState(agent('conv-maker'), 'walnut', key, { state: 'in_progress' });
+    ctx.service.setSliceState(agent('conv-maker'), 'walnut', key, { state: 'implemented', commit: 'c'.repeat(40), branch: 'feat/x' });
+  }
+  const byAgent = ctx.service.setSliceState(agent('conv-checker'), 'walnut', 'parser', { state: 'verified', checkNote: 'ran it', note: 'lexer next' });
+  const byOwner = ctx.service.setSliceState(owner, 'walnut', 'printer', { state: 'verified', checkNote: 'looked at it', note: 'fine for now' });
+  const lastRow = (sliceId) => ctx.db.prepare('SELECT * FROM project_history WHERE slice_id = ? ORDER BY seq DESC LIMIT 1').get(sliceId);
+  for (const [answer, moveNote, checkNote] of [[byAgent, 'lexer next', 'ran it'], [byOwner, 'fine for now', 'looked at it']]) {
+    assert.equal(answer.state, 'verified');
+    assert.match(answer.note, /^Verified, but slices it depends on are not verified: lexer \(planned\)\./);
+    const row = lastRow(answer.sliceId);
+    assert.equal(JSON.parse(row.after_json).note, moveNote);
+    const slice = ctx.service.readProject('walnut', { historyLimit: 0 }).milestones[0].slices.find((item) => item.id === answer.sliceId);
+    assert.equal(slice.verified.note, checkNote);
+  }
+});
+
+test('verified_before_dependency: since follows the last of several moves of a dependency off verified', () => {
+  const ctx = relay();
+  const w = ctx.parts.warnings();
+  ctx.service.addSlice(owner, 'walnut', { milestone: 'm1', key: 'lexer', title: 'lexer' });
+  ctx.service.addSlice(owner, 'walnut', { milestone: 'm1', key: 'parser', title: 'parser', dependsOn: ['lexer'] });
+  for (const key of ['lexer', 'parser']) {
+    ctx.service.setSliceState(agent('conv-maker'), 'walnut', key, { state: 'in_progress' });
+    ctx.service.setSliceState(agent('conv-maker'), 'walnut', key, { state: 'implemented', commit: 'c'.repeat(40), branch: 'feat/x' });
+  }
+  ctx.service.setSliceState(agent('conv-checker'), 'walnut', 'parser', { state: 'verified', checkNote: 'ran it' });
+  ctx.clock.now = T0 + DAY / 2;
+  ctx.service.setSliceState(agent('conv-checker'), 'walnut', 'lexer', { state: 'verified', checkNote: 'ran it' });
+  ctx.clock.now = T0 + DAY;
+  ctx.service.setSliceState(owner, 'walnut', 'lexer', { state: 'implemented', note: 'first reopen' });
+  ctx.clock.now = T0 + 2 * DAY;
+  ctx.service.setSliceState(owner, 'walnut', 'lexer', { state: 'verified', checkNote: 'again' });
+  assert.deepEqual(dependencyOf(w.evaluate(ctx.projectId)), []);
+  ctx.clock.now = T0 + 3 * DAY;
+  ctx.service.setSliceState(owner, 'walnut', 'lexer', { state: 'in_progress', note: 'second reopen' });
+  ctx.clock.now = T0 + 4 * DAY;
+  const found = w.evaluate(ctx.projectId).all.filter((x) => x.kind === 'verified_before_dependency');
+  assert.deepEqual(found.map((x) => [x.sliceKey, x.since, x.text]), [['parser', iso(T0 + 3 * DAY), 'Verified while slices it depends on are not: lexer (in progress).']]);
+});
+
+test('no note at the top for a recheck or an unchanged verify', () => {
+  const steps = [
+    [{ step: 'state', state: 'verified', rechecked: true, note: 'The commit check is ok now and stored.' }],
+    [{ step: 'state', state: 'verified', unchanged: true, note: 'The commit check is still pending: x.' }],
+  ];
+  for (const done of steps) assert.equal(writeAnswer('home', 'update_slice', { state: {} }, done).note, undefined);
+});
+
+test('the note of a verify names a dropped dependency', () => {
+  const ctx = relay();
+  for (const key of ['lexer', 'parser']) ctx.service.addSlice(owner, 'walnut', { milestone: 'm1', key, title: key, ...(key === 'lexer' ? {} : { dependsOn: ['lexer'] }) });
+  ctx.service.setSliceState(owner, 'walnut', 'lexer', { state: 'dropped', note: 'not needed' });
+  ctx.service.setSliceState(agent('conv-maker'), 'walnut', 'parser', { state: 'in_progress' });
+  ctx.service.setSliceState(agent('conv-maker'), 'walnut', 'parser', { state: 'implemented', commit: 'c'.repeat(40), branch: 'feat/x' });
+  const verified = ctx.service.setSliceState(agent('conv-checker'), 'walnut', 'parser', { state: 'verified', checkNote: 'ran it' });
+  assert.equal(verified.state, 'verified');
+  assert.match(verified.note, /^Verified, but slices it depends on are not verified: lexer \(dropped\)\./);
+});
+
+test('no "Verified, but" note on a move to another state, its dependencies open', () => {
+  const ctx = relay();
+  for (const key of ['lexer', 'parser']) ctx.service.addSlice(owner, 'walnut', { milestone: 'm1', key, title: key, ...(key === 'lexer' ? {} : { dependsOn: ['lexer'] }) });
+  for (const state of ['in_progress', 'implemented']) {
+    const moved = ctx.service.setSliceState(agent('conv-maker'), 'walnut', 'parser', { state, ...(state === 'implemented' ? { commit: 'c'.repeat(40), branch: 'feat/x' } : {}) });
+    assert.equal(moved.state, state);
+    assert.equal(moved.note, undefined, state);
+  }
+});
+
+test('the docs list exactly the warning kinds of the code', () => {
+  const listed = (region) => {
+    let flat = region;
+    while (/\([^()]*\)/.test(flat)) flat = flat.replace(/\([^()]*\)/g, '');
+    return flat.split(/,|\band\b/).map((part) => part.trim()).filter(Boolean).sort();
+  };
+  const between = (whole, from, to) => {
+    const start = whole.indexOf(from);
+    assert.ok(start >= 0, from);
+    const end = whole.indexOf(to, start + from.length);
+    assert.ok(end > start, to);
+    return whole.slice(start + from.length, end);
+  };
+  const kindsSorted = [...WARNING_KINDS].sort();
+  assert.deepEqual(listed(between(REMOTE_RELAY_TOOL_DESCRIPTION, 'a slice that has any lists its own): ', '; and usage')), kindsSorted, 'the tool description');
+  const tools = readFileSync(new URL('../relay-tools.md', import.meta.url), 'utf8');
+  assert.deepEqual(listed(between(tools, 'a slice that has any lists its own): ', '. A paused project')), kindsSorted, 'server/relay-tools.md');
+  const guide = readFileSync(new URL('../../docs/agents-together.md', import.meta.url), 'utf8');
+  const bullets = between(guide, 'The kinds:\n', '\n\n').match(/^- `([a-z_]+)`:/gm).map((line) => line.slice(3, line.indexOf('`', 3))).sort();
+  assert.deepEqual(bullets, kindsSorted, 'docs/agents-together.md');
 });

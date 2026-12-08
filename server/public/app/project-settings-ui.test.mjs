@@ -25,9 +25,11 @@ window.confirm = (text) => { confirms.push(text); return confirmAnswer; };
 const SELF = 'instance-bench';
 let project = null;
 let pending = 0;
+let proposal = null;
 function resetProject() {
   project = { id: 'prj_walnut', key: 'walnut', name: 'Walnut', goal: 'Beds', state: 'active', version: 4, pausedUntil: null, pauseNote: null, archived: false, moving: false, repo: { url: 'https://git.example.test/walnut.git', branch: 'main' }, staleDays: 14 };
   pending = 0;
+  proposal = null;
 }
 resetProject();
 let move = null;
@@ -50,6 +52,7 @@ function pageBody() {
     home: { self: true, relayId: SELF },
     move: project.moving ? move : null,
     pendingVerifications: pending,
+    repoProposal: proposal,
   };
 }
 
@@ -283,4 +286,52 @@ test('a refused move says why, and the project stays', async () => {
   await settle();
   assert.match(notice(), /Not moved: that relay is not paired with this one now\. The project stays here\./);
   assert.equal(fold().dataset.mode, 'edit');
+});
+
+const PROPOSAL = { proposalId: 'rpo_walnut01', url: 'https://example.com/fork.git', branch: 'release', proposedByText: 'Setup pass', status: 'pending' };
+async function openWithProposal() {
+  await openFresh();
+  proposal = { ...PROPOSAL };
+  await ui.openProjectPage('prj_walnut', { repaint });
+  await settle();
+  requests.length = 0;
+}
+
+test('a waiting repository proposal: Confirm posts the answer with the confirmed line shown, and the page reloads', async () => {
+  await openWithProposal();
+  assert.ok(fold().querySelector('.project-settings-proposal'));
+  answers.set('POST /api/projects/prj_walnut/repo-proposals/rpo_walnut01/answer', [200, { ok: true, decision: 'confirm', version: 5, verificationsWithdrawn: 1 }]);
+  click('[data-page-action="settings-repo-confirm"]');
+  await settle();
+  assert.deepEqual(writes(), [{
+    method: 'POST',
+    path: '/api/projects/prj_walnut/repo-proposals/rpo_walnut01/answer',
+    body: { decision: 'confirm', current: { url: 'https://git.example.test/walnut.git', branch: 'main' } },
+  }]);
+  assert.match(notice(), /Confirmed: commit checks use this repository now\. 1 Verify card was withdrawn\./);
+  assert.ok(requests.some((request) => request.method === 'GET' && request.path === '/api/projects/prj_walnut'), 'the page was read again');
+});
+
+test('Dismiss posts dismiss; a line changed meanwhile says so and reloads', async () => {
+  await openWithProposal();
+  answers.set('POST /api/projects/prj_walnut/repo-proposals/rpo_walnut01/answer', [409, { ok: false, error: 'the repository line changed since this proposal was shown; look at it again', code: 'PROJECT_CONFLICT' }]);
+  click('[data-page-action="settings-repo-dismiss"]');
+  await settle();
+  assert.deepEqual(writes().map((request) => request.body), [{ decision: 'dismiss', current: { url: 'https://git.example.test/walnut.git', branch: 'main' } }]);
+  assert.match(notice(), /changed since this proposal was shown/);
+  assert.ok(requests.some((request) => request.method === 'GET' && request.path === '/api/projects/prj_walnut'));
+});
+
+test('Edit puts the proposed line in the repository fields and sends nothing; Save then sends it as a repo change', async () => {
+  await openWithProposal();
+  fold().open = true;
+  click('[data-page-action="settings-repo-edit"]');
+  await settle();
+  assert.deepEqual(writes(), []);
+  assert.equal(fold().querySelector('[name="repoUrl"]').value, 'https://example.com/fork.git');
+  assert.equal(fold().querySelector('[name="repoBranch"]').value, 'release');
+  answers.set('PATCH /api/projects/prj_walnut', [200, { ok: true, projectId: 'prj_walnut', version: 5 }]);
+  click('[data-page-action="settings-save"]');
+  await settle();
+  assert.deepEqual(writes()[0].body, { repo: { url: 'https://example.com/fork.git', branch: 'release' }, version: 4 });
 });

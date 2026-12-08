@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import express from 'express';
 import { once } from 'node:events';
 
+import { listenOnFetchablePort } from '../../tests/helpers/fetchable-port.mjs';
 import {
   createPreviewRegistry,
   normalizePreviewsConfig,
@@ -65,9 +67,8 @@ async function startApi({
     ...(resolveConversationScope ? { resolveConversationScope } : {}),
   });
 
-  const server = app.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  const origin = `http://127.0.0.1:${server.address().port}`;
+  const server = http.createServer(app);
+  const origin = `http://127.0.0.1:${await listenOnFetchablePort(server, '127.0.0.1')}`;
 
   async function call(path, { method = 'GET', body, token = AUTH_TOKEN, headers = {} } = {}) {
     const response = await fetch(`${origin}${path}`, {

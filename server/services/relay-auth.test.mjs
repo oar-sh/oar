@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import express from 'express';
 import Database from 'better-sqlite3';
 
+import { listenOnFetchablePort } from '../../tests/helpers/fetchable-port.mjs';
 import { createBrowserSessionService } from './browser-session-service.mjs';
 import { migrateBrowserSessions } from '../migrations/0041-browser-sessions.mjs';
 import {
@@ -67,10 +69,9 @@ async function startApp({ clock = null, routes = null } = {}) {
   app.get('/api/status', relayAuth.auth, (_req, res) => res.json({ ok: true }));
   app.get('/api/files/{*splat}', relayAuth.auth, (_req, res) => res.type('text').send('file'));
   if (routes) routes(app, relayAuth);
-  const server = await new Promise((resolve) => {
-    const listening = app.listen(0, '127.0.0.1', () => resolve(listening));
-  });
-  const base = `http://127.0.0.1:${server.address().port}`;
+  const server = http.createServer(app);
+  const port = await listenOnFetchablePort(server, '127.0.0.1');
+  const base = `http://127.0.0.1:${port}`;
   const call = (path, { method = 'GET', headers = {}, body } = {}) => fetch(`${base}${path}`, {
     method,
     headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...headers },

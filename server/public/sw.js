@@ -44,11 +44,11 @@ const STATIC_ASSETS = [
   'vendor/katex@0.19.1/dist/fonts/KaTeX_Size3-Regular.woff2',
   'vendor/katex@0.19.1/dist/fonts/KaTeX_Size4-Regular.woff2',
   'vendor/katex@0.19.1/dist/fonts/KaTeX_Typewriter-Regular.woff2',
-  'vendor/@highlightjs/cdn-assets@11.9.0/highlight.min.js',
-  'vendor/@highlightjs/cdn-assets@11.9.0/languages/nginx.min.js',
-  'vendor/@highlightjs/cdn-assets@11.9.0/languages/powershell.min.js',
-  'vendor/@highlightjs/cdn-assets@11.9.0/languages/x86asm.min.js',
-  'vendor/@highlightjs/cdn-assets@11.9.0/styles/github-dark.min.css',
+  'vendor/@highlightjs/cdn-assets@11.12.0/highlight.min.js',
+  'vendor/@highlightjs/cdn-assets@11.12.0/languages/nginx.min.js',
+  'vendor/@highlightjs/cdn-assets@11.12.0/languages/powershell.min.js',
+  'vendor/@highlightjs/cdn-assets@11.12.0/languages/x86asm.min.js',
+  'vendor/@highlightjs/cdn-assets@11.12.0/styles/github-dark.min.css',
 ];
 
 function sameOrigin(url) {

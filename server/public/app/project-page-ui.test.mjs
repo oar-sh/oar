@@ -24,10 +24,17 @@ const SELF = 'instance-bench';
 const NOW = new Date().toISOString();
 // Milestones after the first, for the tests of their folds.
 let moreMilestones = [];
+// A key the relay resolves to its project's id (a link may name the key).
+let keyIds = { walnut: 'prj_walnut' };
+// The relay that answers the page.
+let pageRelay = SELF;
+// Older pages of the history, for the since-visit paging tests.
+let olderBefore = null;
+let olderMore = false;
 function pageBody(id) {
   return {
     ok: true,
-    relay: { id: SELF },
+    relay: { id: pageRelay },
     project: { id, key: 'walnut', name: 'Walnut', state: 'active', pausedUntil: null, archived: false },
     readOnly: false,
     readOnlyReason: null,
@@ -40,7 +47,7 @@ function pageBody(id) {
     groups: [],
     verifications: [{ id: 'ver_1', status: 'pending', projectId: id, projectKey: 'walnut', sliceId: 'slc_s1', sliceKey: 's1', sliceTitle: 'Dig', version: 3, evidence: { note: 'done' }, session: { id: 'c-soil', title: 'Soil' }, createdAt: NOW }],
     activity: [{ id: 'self', self: true, reachable: true, sessions: [{ id: 'c-soil', title: 'Soil', sliceKey: 's1', working: true, lastActivityAt: NOW }], cards: [] }],
-    history: { entries: [{ seq: 4, at: NOW, action: 'slice.state', who: 'owner', sliceId: 'slc_s1', before: { state: 'implemented' }, after: { state: 'verified' } }], before: null, more: false },
+    history: { entries: [{ seq: 4, at: NOW, action: 'slice.state', who: 'owner', sliceId: 'slc_s1', before: { state: 'implemented' }, after: { state: 'verified' } }], before: olderBefore, more: olderMore },
     moveStuck: null,
   };
 }
@@ -49,17 +56,24 @@ const requests = [];
 let checkAnswer = { ok: true, result: 'ok' };
 let verifyRefusal = null;
 let reopenRefusal = null;
+let reopenAnswer = { ok: true };
 let moveRefusal = null;
 let importDraft = false;
+// A held older-page request, for the switch-during-paging test.
+let heldOlder = null;
 globalThis.fetch = async (rawUrl, options = {}) => {
   const url = new URL(String(rawUrl), 'http://localhost/');
   requests.push({ method: options.method || 'GET', path: url.pathname, search: url.search, body: options.body ? JSON.parse(options.body) : null });
+  if (url.pathname.endsWith('/history') && heldOlder) return heldOlder.promise;
   let body = { ok: true };
   // A route that is not a project's: a plain 404, no code.
   if (url.pathname === '/api/projects/p-gone') return new Response('Cannot GET', { status: 404 });
   const pageMatch = url.pathname.match(/^\/api\/projects\/([^/]+)$/);
   const draft = importDraft ? { readOnly: true, readOnlyReason: 'draft', importPending: true, importState: 'proposed' } : {};
-  if (pageMatch) body = { ...pageBody(decodeURIComponent(pageMatch[1])), ...draft };
+  if (pageMatch) {
+    const asked = decodeURIComponent(pageMatch[1]);
+    body = { ...pageBody(keyIds[asked] || asked), ...draft };
+  }
   else if (url.pathname.endsWith('/check-again')) {
     await new Promise((resolve) => setTimeout(resolve, 30));
     body = checkAnswer;
@@ -67,6 +81,8 @@ globalThis.fetch = async (rawUrl, options = {}) => {
     return new Response(JSON.stringify(moveRefusal.body), { status: moveRefusal.status, headers: { 'Content-Type': 'application/json' } });
   } else if (url.pathname.endsWith('/reopen') && reopenRefusal) {
     return new Response(JSON.stringify(reopenRefusal.body), { status: reopenRefusal.status, headers: { 'Content-Type': 'application/json' } });
+  } else if (url.pathname.endsWith('/reopen')) {
+    body = reopenAnswer;
   } else if (url.pathname.endsWith('/answer') && verifyRefusal) {
     return new Response(JSON.stringify(verifyRefusal), { status: 409, headers: { 'Content-Type': 'application/json' } });
   }
@@ -76,6 +92,7 @@ globalThis.fetch = async (rawUrl, options = {}) => {
 const ui = await import('./project-page-ui.js');
 const host = document.getElementById('messages');
 const wait = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
+const deferred = () => { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; };
 const DEBOUNCE = 450;
 const repaint = () => ui.renderProjectPageInto(host);
 const pageReads = () => requests.filter((request) => /^\/api\/projects\/[^/]+$/.test(request.path));
@@ -248,14 +265,30 @@ test('Reopen: no reason, no request; a reload while open keeps the reason; Reope
   assert.equal(reopenDialog(), dialog, 'a reload leaves the dialog');
   assert.equal(dialog.querySelector('textarea').value, '  The import drops a row  ');
   clear();
+  reopenAnswer = { ok: true, told: [{ relay: 'this', conversationId: 'c-soil', outcome: 'told' }, { relay: 'paired', conversationId: 'c-lab', outcome: 'pending' }] };
   submitReopen(dialog);
   await wait(50);
+  reopenAnswer = { ok: true };
   assert.deepEqual(requests.map((request) => [request.method, request.path, request.body]), [
     ['POST', '/api/projects/prj_walnut/slices/slc_s1/reopen', { state: 'implemented', note: 'The import drops a row', version: 3 }],
     ['GET', '/api/projects/prj_walnut', null],
   ]);
   assert.equal(reopenDialog(), null);
   assert.equal(document.activeElement, reopenButton(), 'the slice drawn anew, its button has the focus');
+  assert.match(document.getElementById('relay-toast')?.textContent || document.getElementById('model-banner')?.textContent || '',
+    /Reopened: 1 session told; 1 session on a paired relay being told\./);
+});
+
+test('Reopen\'s notice says whom it told: here, on a paired relay, archived or gone; one session in two records counts once; none when no agent worked on it', () => {
+  assert.equal(ui.reopenToldText([
+    { relay: 'this', conversationId: 'c-a', outcome: 'told' },
+    { relay: 'this', conversationId: 'c-b', outcome: 'told' },
+    { relay: 'this', conversationId: 'c-c', outcome: 'skipped', reason: 'same_session' },
+    { relay: 'this', conversationId: 'c-d', outcome: 'skipped', reason: 'gone' },
+    { relay: 'paired', conversationId: 'c-e', outcome: 'pending' },
+  ]), 'Reopened: 2 sessions told; 1 session on a paired relay being told; 1 session archived or gone, not told.');
+  assert.equal(ui.reopenToldText([]), 'Reopened. No agent session worked on it, so none was told.');
+  assert.equal(ui.reopenToldText(undefined), 'Reopened. No agent session worked on it, so none was told.');
 });
 
 test('Reopen: a refusal of the reason stays in the dialog; a stale version closes it, says so and reloads', async () => {
@@ -501,6 +534,18 @@ test('a slice kept unfolded that is gone from the project is dropped when the pa
   window.localStorage.clear();
 });
 
+test('a slice unfolded or a milestone kept under the key that is gone from the project is pruned after the move to the id', async () => {
+  const { MILESTONE_FOLDS_PREFIX: M } = await import('./project-page-view.mjs');
+  window.localStorage.clear();
+  window.localStorage.setItem(foldKey('walnut'), JSON.stringify({ open: ['slc_gone', 'slc_s1'], at: 5 }));
+  window.localStorage.setItem(`${M}${SELF}.walnut`, JSON.stringify({ open: ['mil_gone'], closed: ['mil_1'], at: 5 }));
+  await ui.openProjectPage('walnut', { repaint });
+  assert.deepEqual(JSON.parse(window.localStorage.getItem(foldKey('prj_walnut'))), { open: ['slc_s1'], at: 5 });
+  assert.deepEqual(JSON.parse(window.localStorage.getItem(`${M}${SELF}.prj_walnut`)), { open: [], closed: ['mil_1'], at: 5 });
+  ui.closeProjectPage();
+  window.localStorage.clear();
+});
+
 test('a browser that keeps nothing (storage refused, or every call throws): the page draws folded, a click still unfolds, and a re-render keeps what is on screen', async () => {
   const proto = Object.getPrototypeOf(window.localStorage);
   const saved = { getItem: proto.getItem, setItem: proto.setItem, removeItem: proto.removeItem };
@@ -609,5 +654,294 @@ test('a milestone in a browser that keeps nothing: the click still opens or clos
     ui.closeProjectPage();
   } finally {
     Object.assign(proto, saved);
+  }
+});
+
+test('the Inbox\'s Reopen of a slice: on the open page, its slice unfolded and the dialog open; nothing for a slice the page shows no Reopen for', async () => {
+  try {
+    host.replaceChildren();
+    assert.equal(ui.openSliceReopen('slc_s1'), false, 'no page open');
+    await ui.openProjectPage('prj_walnut', { repaint });
+    assert.equal(ui.openSliceReopen('slc_nope'), false);
+    assert.equal(reopenDialog(), null);
+    clear();
+    assert.equal(ui.openSliceReopen('slc_s1'), true);
+    const dialog = reopenDialog();
+    assert.ok(dialog, 'the dialog is open');
+    assert.equal(dialog.querySelector('#project-reopen-title').textContent, 'Reopen s1');
+    assert.equal(host.querySelector('button.project-slice-head[data-slice-fold="slc_s1"]').getAttribute('aria-expanded'), 'true', 'its slice unfolded');
+    assert.equal(host.querySelector('.project-milestone-fold[data-milestone-id="mil_1"]').open, true);
+    assert.deepEqual(requests, [], 'opening it sends nothing');
+    dialog.querySelector('.project-reopen-cancel').click();
+    await wait(20);
+    assert.equal(reopenDialog(), null);
+    assert.equal(document.activeElement, reopenButton());
+    ui.closeProjectPage();
+  } finally {
+    window.localStorage.clear();
+  }
+});
+
+// ─── A page opened by the project's key ─────────────────────────────────────
+
+const { LAST_SEEN_PREFIX } = await import('./project-page-view.mjs');
+const seenKey = (projectId, relayId = SELF) => `${LAST_SEEN_PREFIX}${relayId}.${projectId}`;
+const keptNames = () => Object.keys(window.localStorage).sort();
+const sinceText = () => host.querySelector('.project-page')?.textContent.match(/(\d+ changes?|Nothing new) since your last visit/)?.[0] || '';
+// What a page opened by the key `walnut` kept before it went by the id.
+function keepUnderKey(relayId = SELF) {
+  window.localStorage.setItem(milestoneKey('walnut', relayId), JSON.stringify({ open: ['mil_2'], closed: ['mil_1'], at: 5 }));
+  window.localStorage.setItem(foldKey('walnut', relayId), JSON.stringify({ open: ['slc_s1'], at: 5 }));
+  window.localStorage.setItem(seenKey('walnut', relayId), JSON.stringify({ seq: 2, at: 5 }));
+}
+
+test('opened by its key (a link), then by its id: what the key kept moves to the id once, and both pages show and keep the same', async () => {
+  window.localStorage.clear();
+  moreMilestones = [MIL_2];
+  try {
+    host.replaceChildren();
+    keepUnderKey();
+    await ui.openProjectPage('walnut', { repaint });
+    assert.equal(ui.openProjectPageId(), 'walnut', 'the page still answers to what it was opened by');
+    assert.deepEqual(milestonesOpen(), { mil_1: false, mil_2: true }, 'the milestones kept under the key');
+    assert.deepEqual(isOpen(), ['true', false], 'the slice kept under the key');
+    assert.equal(sinceText(), '1 change since your last visit', 'the last visit kept under the key');
+    assert.deepEqual(keptNames(), [foldKey('prj_walnut'), milestoneKey('prj_walnut'), seenKey('prj_walnut')].sort(), 'all of it under the id now');
+    assert.equal(JSON.parse(window.localStorage.getItem(seenKey('prj_walnut'))).seq, 4);
+
+    clickMilestone('mil_1');
+    click('button.project-slice-head[data-slice-fold="slc_s1"]');
+    assert.deepEqual(milestonesOpen(), { mil_1: true, mil_2: true });
+    assert.deepEqual(isOpen(), ['false', true]);
+    assert.deepEqual(JSON.parse(window.localStorage.getItem(milestoneKey('prj_walnut'))).open, ['mil_2', 'mil_1'], 'a click keeps it under the id');
+    assert.equal(window.localStorage.getItem(foldKey('prj_walnut')), null, 'folded again: the entry goes');
+    click('button.project-slice-head[data-slice-fold="slc_s1"]');
+    repaint();
+    assert.deepEqual(isOpen(), ['true', false], 'a re-render keeps what is on screen');
+    ui.noteProjectPageCards();
+    await wait(DEBOUNCE);
+    assert.deepEqual([milestonesOpen(), isOpen()], [{ mil_1: true, mil_2: true }, ['true', false]], 'a reload keeps it');
+    assert.deepEqual(keptNames().filter((name) => name.endsWith('.walnut')), [], 'nothing under the key again');
+    ui.closeProjectPage();
+
+    host.replaceChildren();
+    await ui.openProjectPage('prj_walnut', { repaint });
+    assert.deepEqual([milestonesOpen(), isOpen()], [{ mil_1: true, mil_2: true }, ['true', false]], 'opened by the id: the same');
+    assert.equal(sinceText(), 'Nothing new since your last visit');
+    ui.closeProjectPage();
+  } finally {
+    moreMilestones = [];
+    window.localStorage.clear();
+  }
+});
+
+test('opened by its id, then by its key: the key\'s page shows and keeps what the id\'s page kept, and nothing goes under the key', async () => {
+  window.localStorage.clear();
+  moreMilestones = [MIL_2];
+  try {
+    host.replaceChildren();
+    await ui.openProjectPage('prj_walnut', { repaint });
+    clickMilestone('mil_2');
+    click('button.project-slice-head[data-slice-fold="slc_s1"]');
+    ui.closeProjectPage();
+
+    host.replaceChildren();
+    await ui.openProjectPage('walnut', { repaint });
+    assert.deepEqual([milestonesOpen(), isOpen()], [{ mil_1: true, mil_2: true }, ['true', false]]);
+    assert.equal(sinceText(), 'Nothing new since your last visit');
+    clickMilestone('mil_1');
+    assert.deepEqual(JSON.parse(window.localStorage.getItem(milestoneKey('prj_walnut'))).closed, ['mil_1']);
+    assert.deepEqual(keptNames().filter((name) => name.endsWith('.walnut')), [], 'nothing under the key');
+    ui.closeProjectPage();
+  } finally {
+    moreMilestones = [];
+    window.localStorage.clear();
+  }
+});
+
+test('a key renamed, then reused by another project, after the move: that project\'s page starts with its own, the first keeps its', async () => {
+  window.localStorage.clear();
+  moreMilestones = [MIL_2];
+  try {
+    host.replaceChildren();
+    keepUnderKey();
+    await ui.openProjectPage('walnut', { repaint });
+    ui.closeProjectPage();
+    const first = keptNames().map((name) => [name, window.localStorage.getItem(name)]);
+
+    keyIds = { walnut: 'prj_hazel' };
+    host.replaceChildren();
+    await ui.openProjectPage('walnut', { repaint });
+    assert.equal(host.querySelector('.project-page').dataset.projectId, 'prj_hazel');
+    assert.deepEqual([milestonesOpen(), isOpen()], [{ mil_1: true, mil_2: false }, ['false', true]], 'the defaults');
+    assert.equal(sinceText(), '', 'no last visit of its own');
+    ui.closeProjectPage();
+    for (const [name, value] of first) assert.equal(window.localStorage.getItem(name), value, `${name} stays`);
+  } finally {
+    keyIds = { walnut: 'prj_walnut' };
+    moreMilestones = [];
+    window.localStorage.clear();
+  }
+});
+
+test('opened by its key in a browser that keeps nothing (storage refused, or every call throws): the page draws, a click still unfolds, and a re-render keeps what is on screen', async () => {
+  const proto = Object.getPrototypeOf(window.localStorage);
+  const saved = { getItem: proto.getItem, setItem: proto.setItem, removeItem: proto.removeItem, key: proto.key };
+  const refuse = () => { throw new window.DOMException('quota', 'QuotaExceededError'); };
+  const descriptor = Object.getOwnPropertyDescriptor(window, 'localStorage');
+  window.localStorage.clear();
+  keepUnderKey();
+  try {
+    for (const mode of ['throwing calls', 'no storage']) {
+      if (mode === 'throwing calls') Object.assign(proto, { getItem: refuse, setItem: refuse, removeItem: refuse, key: refuse });
+      else Object.defineProperty(window, 'localStorage', { configurable: true, get: () => { throw new window.DOMException('denied', 'SecurityError'); } });
+      host.replaceChildren();
+      await ui.openProjectPage('walnut', { repaint });
+      assert.deepEqual(isOpen(), ['false', true], mode);
+      click('button.project-slice-head[data-slice-fold="slc_s1"]');
+      assert.deepEqual(isOpen(), ['true', false], mode);
+      repaint();
+      assert.deepEqual(isOpen(), ['true', false], `${mode}: a re-render keeps it`);
+      ui.closeProjectPage();
+    }
+  } finally {
+    Object.assign(proto, saved);
+    if (descriptor) Object.defineProperty(window, 'localStorage', descriptor);
+    else delete window.localStorage;
+  }
+  assert.equal(window.localStorage.getItem(foldKey('walnut')), JSON.stringify({ open: ['slc_s1'], at: 5 }), 'what the key kept is still there');
+  window.localStorage.clear();
+});
+
+test('a page another relay answers: the move and the clicks keep to that relay\'s entries', async () => {
+  window.localStorage.clear();
+  moreMilestones = [MIL_2];
+  pageRelay = 'instance-elsewhere';
+  try {
+    keepUnderKey();
+    keepUnderKey('instance-elsewhere');
+    const mine = keptNames().filter((name) => name.includes(`${SELF}.`)).map((name) => [name, window.localStorage.getItem(name)]);
+    host.replaceChildren();
+    await ui.openProjectPage('walnut', { repaint });
+    assert.deepEqual([milestonesOpen(), isOpen()], [{ mil_1: false, mil_2: true }, ['true', false]]);
+    assert.deepEqual(keptNames().filter((name) => name.includes('instance-elsewhere.')), [
+      foldKey('prj_walnut', 'instance-elsewhere'), milestoneKey('prj_walnut', 'instance-elsewhere'), seenKey('prj_walnut', 'instance-elsewhere'),
+    ].sort());
+    clickMilestone('mil_1');
+    assert.deepEqual(JSON.parse(window.localStorage.getItem(milestoneKey('prj_walnut', 'instance-elsewhere'))).open, ['mil_2', 'mil_1']);
+    ui.closeProjectPage();
+    for (const [name, value] of mine) assert.equal(window.localStorage.getItem(name), value, `this relay's ${name} stays`);
+    assert.equal(window.localStorage.getItem(milestoneKey('prj_walnut')), null);
+  } finally {
+    pageRelay = SELF;
+    moreMilestones = [];
+    window.localStorage.clear();
+  }
+});
+
+test('switching the page while its older history is still loading lets the new page load, and writes nothing under the old project\'s last seen', async () => {
+  window.localStorage.clear();
+  olderMore = true;
+  olderBefore = 3;
+  heldOlder = deferred();
+  try {
+    host.replaceChildren();
+    clear();
+    // The first project was last visited up to change 2, so opening it pages back.
+    window.localStorage.setItem(seenKey('prj_walnut'), JSON.stringify({ seq: 2, at: 5 }));
+    const first = ui.openProjectPage('prj_walnut', { repaint });
+    await wait(0);
+    assert.ok(requests.some((request) => request.path.endsWith('/history')), 'the older page is asked and held');
+
+    // Switch to another project while that older page is still loading.
+    const second = ui.openProjectPage('prj_hazel', { repaint });
+
+    // The held older page answers; the stale load must not throw, and the
+    // coalesced refresh then loads the new page.
+    heldOlder.resolve(new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    await first;
+    await second;
+    await wait(0);
+
+    assert.equal(ui.openProjectPageId(), 'prj_hazel');
+    assert.equal(host.querySelector('.project-page').dataset.projectId, 'prj_hazel', 'the new page is drawn');
+    assert.equal(host.querySelector('.projects-message'), null, 'not stuck on loading');
+    assert.equal(JSON.parse(window.localStorage.getItem(seenKey('prj_walnut'))).seq, 2, 'nothing is written under the old project\'s last seen');
+  } finally {
+    olderMore = false;
+    olderBefore = null;
+    heldOlder = null;
+    window.localStorage.clear();
+  }
+});
+
+test('closing and opening the same project again while its older history is still loading lets the page load', async () => {
+  window.localStorage.clear();
+  olderMore = true;
+  olderBefore = 3;
+  heldOlder = deferred();
+  try {
+    host.replaceChildren();
+    clear();
+    window.localStorage.setItem(seenKey('prj_walnut'), JSON.stringify({ seq: 2, at: 5 }));
+    const first = ui.openProjectPage('prj_walnut', { repaint });
+    await wait(0);
+    assert.ok(requests.some((request) => request.path.endsWith('/history')), 'the older page is asked and held');
+
+    // Close the page and open the same project again while that older page
+    // is still loading: the id is the same, but the page it paged is gone.
+    ui.closeProjectPage();
+    const again = ui.openProjectPage('prj_walnut', { repaint });
+    const held = heldOlder;
+    heldOlder = null;
+    held.resolve(new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    await first;
+    await again;
+    await wait(0);
+
+    assert.equal(ui.openProjectPageId(), 'prj_walnut');
+    assert.equal(host.querySelector('.project-page').dataset.projectId, 'prj_walnut', 'the page opened again is drawn');
+    assert.equal(host.querySelector('.projects-message'), null, 'not stuck on loading');
+  } finally {
+    olderMore = false;
+    olderBefore = null;
+    heldOlder = null;
+    window.localStorage.clear();
+  }
+});
+
+test('switching to another project and back while the older history is still loading lets the page load', async () => {
+  window.localStorage.clear();
+  olderMore = true;
+  olderBefore = 3;
+  heldOlder = deferred();
+  try {
+    // The test before leaves this project open: open it afresh.
+    ui.closeProjectPage();
+    host.replaceChildren();
+    clear();
+    window.localStorage.setItem(seenKey('prj_walnut'), JSON.stringify({ seq: 2, at: 5 }));
+    const first = ui.openProjectPage('prj_walnut', { repaint });
+    await wait(0);
+    assert.ok(requests.some((request) => request.path.endsWith('/history')), 'the older page is asked and held');
+
+    // Away to another project and back while that older page is still loading.
+    ui.openProjectPage('prj_hazel', { repaint });
+    const back = ui.openProjectPage('prj_walnut', { repaint });
+    const held = heldOlder;
+    heldOlder = null;
+    held.resolve(new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    await first;
+    await back;
+    await wait(0);
+
+    assert.equal(ui.openProjectPageId(), 'prj_walnut');
+    assert.equal(host.querySelector('.project-page').dataset.projectId, 'prj_walnut', 'the page is drawn');
+    assert.equal(host.querySelector('.projects-message'), null, 'not stuck on loading');
+  } finally {
+    olderMore = false;
+    olderBefore = null;
+    heldOlder = null;
+    window.localStorage.clear();
   }
 });

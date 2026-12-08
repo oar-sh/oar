@@ -16,6 +16,7 @@
 import { actorClass } from './project-changed-events.mjs';
 import { HISTORY_PAGE } from './project-service.mjs';
 import { cleanActivity } from './project-activity.mjs';
+import { proposedByText } from './project-repo-card.mjs';
 
 // Values a history row's before and after keep; any other field is named only.
 const HISTORY_VALUES = new Set(['state', 'key', 'kind', 'milestoneId', 'commitCheck', 'decision']);
@@ -150,6 +151,15 @@ export function createProjectPage({ parts, sessionOf = () => null, relayNameOf =
     return { importPending: !!status, importState: status?.state || null, importConversationId: status?.conversationId || null };
   }
 
+  // Who proposed it: a session here by its title, else the agent's relay.
+  function repoProposalOf(proposal, self) {
+    if (!proposal) return null;
+    const by = proposal.proposedBy || {};
+    const here = text(by.relayId) === self && text(by.conversationId);
+    const session = here ? sessionOf(text(by.conversationId)) : null;
+    return { ...proposal, sessionId: here ? text(by.conversationId) : null, proposedByText: proposedByText(by, session, self) };
+  }
+
   async function read(projectRef, { ask = false } = {}) {
     const service = parts.service();
     const self = parts.selfRelayId();
@@ -218,6 +228,8 @@ export function createProjectPage({ parts, sessionOf = () => null, relayNameOf =
       home: { self: true, relayId: self },
       move: view.project.moving ? moveOf(projectId) : null,
       pendingVerifications: verifications.length,
+      // The repository line an agent proposed, waiting on the owner (as on its Inbox card).
+      repoProposal: readOnlyReason ? null : repoProposalOf(view.project.repoProposal, self),
       // A draft an import made: Discard, and Confirm once proposed, as on its
       // Inbox card; `importState` says where the import stands.
       ...importOf(readOnlyReason === 'draft' ? projectId : null),

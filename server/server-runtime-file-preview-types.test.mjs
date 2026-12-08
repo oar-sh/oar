@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-const sourcePath = fileURLToPath(new URL('./server-runtime.mjs', import.meta.url));
+// The tables and the preview classification live in
+// services/workspace-file-types.mjs (moved out of server-runtime.mjs).
+const sourcePath = fileURLToPath(new URL('./services/workspace-file-types.mjs', import.meta.url));
 const source = fs.readFileSync(sourcePath, 'utf8');
 
 function mappingBlock(name) {

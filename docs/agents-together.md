@@ -819,6 +819,16 @@ the verify, and gives its first definitive result to that relay, where the first
 failed result keeps the slice verified but takes it out of the progress count; after that week
 without a result the check stays pending.
 
+An agent can check it now: after a fetch in a checkout of the repo, it sends `verified` again on
+that slice, with its verified commit or none. Its relay runs the check in that session's checkout,
+and the relay that keeps the project stores it only when it answers ok; the slice's version goes up
+and the pending re-checks end. Any other result, another commit, a session that implemented the
+slice or is of its line, or a verify newer than the one the check began on answers unchanged with
+a note on why, never a refusal. A done project refuses it, as every agent write: there the
+warning stays until the owner's **Check again** answers ok or the owner reopens the slice. Every `verified` in a project with a repo answers the check it ran
+as `commitCheck` (result, reason when pending, ref, time and a line of text). A check that answered
+missing or not on target leaves the slice verified; the owner can reopen it.
+
 **A verified commit that leaves the branch.** A check that answered ok, at the verify or later, is
 run again about daily for 30 days by the relay of the verifying session, in the same checkout as it
 was last fetched (it never fetches). When the commit is provably not on the project's branch there,
@@ -841,17 +851,32 @@ relay works them out when the project is read and stores nothing. The kinds:
   An agent that works on a slice keeps it from going stale by carrying the slice: its session is set
   to that project and slice (`create_session` or `update_session`).
 - `stale_implemented`: implemented and not verified for as many days.
-- `commit_check`: a verified slice's check that failed or is still pending, with a repo only.
+- `commit_check`: a verified slice's check that failed, or is pending for less than 2 hours, with a
+  repo only.
+- `commit_pending`: a verified slice's check still pending 2 hours after the verify; it shows within
+  about 10 minutes of that. The owner also gets one Inbox card per project listing these slices, each
+  with **Check again** and **Reopen**.
 - `commit_drift`: a verified commit that is no longer on the target branch (above); it stays verified.
 - `unverified_dependency`: in progress while a slice it depends on is neither verified nor dropped
   (one that no longer exists is fine).
 - `working_while_paused`: a session on the project's relay runs a turn while the project is paused.
   Only that relay's own sessions are seen, not those on paired relays.
+- `reopened`: the owner reopened the verified slice and it has not been verified or dropped since.
+  Its text says the state now: "waits for a checker" when it is implemented, "its work is not done"
+  when it is in progress. Shown, not told: the sessions that worked on it had their own message
+  (below), and a `project_changed` subscription the state change.
+- `verified_before_dependency`: verified while a slice it depends on, in any milestone, is not
+  verified; a dropped one counts, one that no longer exists does not. It goes once they are verified
+  or the dependency is removed, and comes back when one of them is reopened. The `update_slice` that
+  verifies such a slice is taken, never refused, and its answer carries a `note` naming them.
 
-A paused project has only `working_while_paused`; a done project only the two commit kinds; a draft,
-archived or moving project none. A slice of a parked milestone (below) is never stale; its commit
+A paused project has only `working_while_paused`; a done project only the commit kinds and
+`reopened` (it refuses every agent write, so there the warning stays until you verify or drop the
+slice), and `verified_before_dependency` (it stays until the dependency is verified or the edge is
+removed); a draft, archived or moving project none. A slice of a parked milestone (below) is never stale; its commit
 and dependency kinds stay. A `project_changed` subscription is told of a new warning once, by
-the relay (the actor `relay`), with its kind and slice; past 5 at once, one more line gives the count
+the relay (the actor `relay`), with its kind and slice (a verified slice's check pending for less
+than 2 hours is not told; once it is `commit_pending`, that is); past 5 at once, one more line gives the count
 of the rest. A warning that goes and comes back within an hour is not told again. The relay keeps
 what it told for at most 200 projects and 200 warnings each; past that, a project with nothing told
 goes first, then the one looked at longest ago, and a project it no longer keeps has its warnings
@@ -926,7 +951,15 @@ what the agent claims about itself.
 **What stays yours.** Agents cannot change these levels or grants, pause, archive, move or delete a
 project, change its repo, confirm a draft, or reopen a verified slice (the owner's reopen sets it back
 to in progress or implemented, its verified commit and check gone; `read_project` shows it so, and its
-history keeps both with the owner's reason). They do not see drafts or
+history keeps both with the owner's reason). The reopen tells the agents that worked on the slice:
+the session that implemented it and the one that booked it verified (on a slice you verified, the
+session that asked you to) get a `project_reopened` relay event with the slice, its new state and
+your reason, followed into the session a compaction made. A session on a paired relay is told through
+the pairing; that relay takes the message only for a session that carries this project of this
+relay, and at most 30 an hour per pairing. An archived or deleted session is skipped. The page says
+whom it told; sessions on a paired relay show as being told, since the reopen does not wait for
+that relay's answer. An agent's own state changes tell nobody. A `project_changed` subscription
+carries the reopen as a state change too. They do not see drafts or
 archived projects in the list. Only an agent session changes projects through `relay_tool`, always as
 itself; the `oar` CLI's token may read them. A link of kind `url` is an http or https address.
 
@@ -1012,6 +1045,33 @@ answer is kept in the project's history. Only the owner, signed in on that relay
 CLI or paired relay can. At most 10 proposals wait per project and 3 per session; past that the
 call answers 409 `PROJECT_PROPOSALS_FULL` with the reason (`project` or `session`). The proposed
 text is shown as plain text, without control or bidi characters.
+
+**Proposing the repository.** An agent proposes a project's repository with `update_project`,
+`repo` and `branch` together: a full URL or `user@host:path` (not `owner/repo`), and the branch. A
+URL loses its user name, password, query and fragment before it is stored; a `user@host:path` keeps
+its user (the SSH login) and loses only a password. A line with an invisible or bidi control
+character is refused. It needs no agent right, and on a paired relay the **full** permission like
+any `update_project`; an import session's `repo` and `branch` come back under `ignored`, since its
+draft takes no proposal. The proposal is
+stored but not active: commit checks use only the line the owner confirmed. One proposal waits per
+project, the newest. The owner sees it on the project's page ("Proposed by" with **Confirm**,
+**Edit** and **Dismiss**) and as a **Repository · waits on you** card in the Inbox of the relay that
+keeps the project; the URL is shown as text, never as a link. Only the owner, signed in on that
+relay, decides it: no agent, CLI or paired relay can. A confirm is a repository change like a save
+in the settings: Verify cards that wait on the old line are withdrawn. When the confirmed line
+changed since the card was drawn, the answer is refused and the card is drawn again. A line proposed
+again after a confirm waits for a new confirm. The answer to the agent carries `repoProposal` with
+its `status`: `pending`, `unchanged` (that line waits already) or `current` (it is the project's
+line already).
+
+An agent that creates a project from a git checkout passes its origin and current branch with
+`create: true`, so the owner confirms them with one click. A create without `repo` answers
+`repoHint` with the warning "no repository proposed"; when the session has a git checkout on its
+relay, the hint also suggests the checkout's origin (without credentials) and its current branch,
+read with two fixed read-only git commands under the commit check's limits. A Claude Cloud session
+gets the warning alone. A home relay on an older OAR does not know proposals: the call answers 409
+"the home relay is older: the repository proposal was not applied", with what it made there in
+`details.done`. A write with a proposal never waits in the queue for an unreachable home relay.
 
 **Cards filed under the slice.** An ask, a question or a plan card that a session makes while it
 works on a project is filed under the project and slice of that moment, on the relay that keeps the

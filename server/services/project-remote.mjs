@@ -45,10 +45,11 @@ import {
   remoteRelayPermissionAllows,
 } from '../../shared/remote-relay-contract.mjs';
 import { failure, isRemoteRelayError, isTransientRemoteError, isMissingRemoteRoute, shortId } from './remote-relay-replies.mjs';
-import { PROJECT_ERRORS, ProjectError, normalizeProjectKey } from './project-service.mjs';
+import { PROJECT_ERRORS, ProjectError, normalizeCommit, normalizeProjectKey } from './project-service.mjs';
 import { creatorLineageField } from './session-project-ref.mjs';
-import { findSliceIn, logCode, neededRights, planProjectWrite, projectRefusal, readAction } from './project-peer.mjs';
+import { findSliceIn, logCode, neededRights, planProjectWrite, projectRefusal, readAction, withCommitCheck } from './project-peer.mjs';
 import { RECHECK_ACTION, isSlowDown, mayQueueUnsent, olderUpdatesText, outboxFailure, queuedNote } from './project-outbox.mjs';
+import { repoHintFor } from './project-repo-card.mjs';
 
 const LOG_PREFIX = '[remote-relays]';
 export const PROJECTS_CAPABILITY = 'remoteRelays.projects';
@@ -555,6 +556,8 @@ export function createProjectRemote({
       ids = outbox.resolveIds(home, ownRef(call.conversationId), args);
     }
     if (!ids) return null;
+    // Refused now, as the home would refuse it when it lands.
+    normalizeCommit(args.commit);
     let commitCheck = null;
     let repo = null;
     if (args.state === 'verified') {
@@ -593,10 +596,12 @@ export function createProjectRemote({
   async function queueSent(call, ctx, action, args, payload, error, { view, plan }) {
     if (!outbox?.available() || !outboxFailure(error)) return null;
     const projectId = view?.project?.id || `key:${keyOf(args.project)}`;
-    if (ctx.unsure && args.slices?.move?.length) {
-      // A move never waits: sent again later it may land on a milestone
-      // that changed meanwhile. Some of its steps may have run.
-      stop(503, REMOTE_RELAY_ERROR_CODES.offline, `${ctx.relay.name} did not answer the write, so its outcome is unknown: read the project and retry (a write with slices.move does not wait in the queue).`, { relay: ctx.relay.name });
+    // A move never waits: sent again later it may land on a milestone that
+    // changed meanwhile. Nor does a repository proposal: the owner may have
+    // decided on it by then. Some of the write's steps may have run.
+    const neverWaits = args.slices?.move?.length ? 'slices.move' : (args.repo !== undefined || args.branch !== undefined ? 'a repository proposal' : '');
+    if (ctx.unsure && neverWaits) {
+      stop(503, REMOTE_RELAY_ERROR_CODES.offline, `${ctx.relay.name} did not answer the write, so its outcome is unknown: read the project and retry (a write with ${neverWaits} does not wait in the queue).`, { relay: ctx.relay.name });
     }
     if (ctx.unsure) {
       const slice = view && plan?.sliceId ? findSliceIn(view, plan.sliceId) : null;
@@ -694,31 +699,52 @@ export function createProjectRemote({
       projectRightsAllowed: granted,
       ...(commitCheck ? { commitCheck } : {}),
     };
-    // An older home knows no slices.move: it drops it unseen and runs the
-    // rest, or, with nothing else to do, refuses the call as empty.
+    // An older home knows no slices.move and no repository proposal: it
+    // drops them unseen and runs the rest, or, with nothing else to do,
+    // refuses the call as empty.
     const moves = plan.steps.filter((step) => step.step === 'move_slice').length;
-    const olderHome = (done) => stop(409, REMOTE_RELAY_ERROR_CODES.unsupported,
-      `the home relay is older: slices.move was not applied on "${ctx.relay.name}". The other changes in details.done were made there.`,
-      { relay: ctx.relay.name, details: { done }, note: 'Ask the user to update that relay.' });
+    const proposes = plan.steps.some((step) => step.step === 'propose_repo');
+    const olderHome = (done, missing) => {
+      const created = done.some((step) => step?.step === 'create');
+      const what = missing.join(' and ');
+      stop(409, REMOTE_RELAY_ERROR_CODES.unsupported,
+        `the home relay is older: ${what} ${missing.length > 1 ? 'were' : 'was'} not applied on "${ctx.relay.name}"${created ? '; the project was created there without it' : ''}. The other changes in details.done were made there.`,
+        {
+          relay: ctx.relay.name,
+          details: { done },
+          note: `${created ? 'The project exists now: do not create it again. ' : ''}Ask the user to update that relay${proposes ? ', or to set the repository in the project\'s settings there' : ''}.`,
+        });
+    };
+    const missingOf = (done) => {
+      const list = Array.isArray(done) ? done : [];
+      return [
+        ...(list.filter((step) => step?.step === 'move_slice').length < moves ? ['slices.move'] : []),
+        ...(proposes && !list.some((step) => step?.step === 'propose_repo') ? ['the repository proposal'] : []),
+      ];
+    };
     ctx.writing = true;
     let body;
     try {
       body = await onHome(ctx, action, payload, { retry: true, callId: view?.project?.id || null });
     } catch (error) {
-      if (moves && remoteCode(error) === REMOTE_RELAY_ERROR_CODES.invalidInput && /needs something to do/.test(text(error?.remoteBody?.error))) olderHome([]);
+      if ((moves || proposes) && remoteCode(error) === REMOTE_RELAY_ERROR_CODES.invalidInput && /needs something to do/.test(text(error?.remoteBody?.error))) olderHome([], missingOf([]));
       const queued = await queueSent(call, ctx, action, args, payload, error, { view, plan });
       if (queued) return queued;
       throw error;
     }
     const { ok: _ok, relay: _home, ...rest } = isPlainObject(body) ? body : {};
     if (view) markVerified(ctx, view.project.id, sliceIdsOf(view));
-    // Each move the home did run is one step in `done`.
-    const moved = Array.isArray(rest.done) ? rest.done.filter((step) => step?.step === 'move_slice').length : 0;
-    if (moved < moves) olderHome(Array.isArray(rest.done) ? rest.done : []);
+    // Each move the home did run is one step in `done`, and so is a proposal.
+    const missing = missingOf(rest.done);
+    if (missing.length) olderHome(Array.isArray(rest.done) ? rest.done : [], missing);
     if (commitCheck) {
       tookVerified({ home: ctx.relay.relayId, projectId: text(rest.projectId) || view.project.id, sliceId: plan.sliceId, commitCheck, repo: plan.verify.repo, conversationId: call.conversationId, answer: rest });
     }
-    return { ok: true, relay: ctx.relay.name, ...rest };
+    // The check is this relay's own: shown also when the home is older.
+    const answer = withCommitCheck({ ok: true, relay: ctx.relay.name, ...rest }, rest.done, commitCheck);
+    // A new project without a proposed repository: the checkout is this relay's.
+    if (action === 'update_project' && args.create && args.repo === undefined) answer.repoHint = await repoHintFor(parts, call.conversationId);
+    return answer;
   }
 
   /** One project action on the paired relay `relay`: `{ status, body }`; never throws. */
@@ -744,14 +770,18 @@ export function createProjectRemote({
       // The home did not answer before the write went out (its identity, the
       // key's read, the pre-read): an update that may wait does.
       let queued = null;
+      let refused = null;
       if (writes && !ctx.writing && outboxFailure(error)) {
         try {
           queued = await queueUnsent(call, ctx, action, args);
-        } catch {
+        } catch (failed) {
+          // A commit the home would refuse is refused now, not answered offline.
+          if (failed instanceof ProjectError && failed.details?.field === 'commit') refused = failed;
           queued = null;
         }
       }
       if (queued) reply = { status: 200, body: queued };
+      else if (refused) reply = projectRefusal(ctx.relay.name, refused, writes, []);
       else if (error instanceof Reply) reply = error.reply;
       else if (error instanceof ProjectError) reply = projectRefusal(ctx.relay.name, error, writes, []);
       else if (isRemoteRelayError(error)) reply = refusalOf(error, ctx.askedRelay || ctx.relay, action, args, ctx.lineNote);

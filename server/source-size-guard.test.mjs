@@ -36,7 +36,11 @@ const CEILINGS = new Map([
   // formatters, the app shell and manifest builders, the message attachment
   // list, the reference tokens and the upload store moved to their own
   // modules in server/services/.
-  ['server/server-runtime.mjs', 8505],
+  // -848: the workspace file types, the drive and Linux browsing, the workspace
+  // file paths and metadata cache, the workspace tree and the file watcher
+  // moved to their own modules in server/services/.
+  // -506: the OpenAI, Claude and Claude Cloud provider settings moved to server/services/.
+  ['server/server-runtime.mjs', 7151],
   ['server/public/app/bootstrap.js', 6490],
   // -10: the rail's resize observer moved to transcript-rail.mjs.
   ['server/public/app/conversation-view.js', 5262],

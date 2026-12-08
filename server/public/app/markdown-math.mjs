@@ -154,6 +154,33 @@ function findClosingLine(src, from, closer, { closerAlone = false, limitFrom = f
 }
 
 /**
+ * How far a search from the start of `text` can read: the lines that start
+ * within the size cap of a display, with the line break that ends the last.
+ * The cap sits two characters past the environment walk's bound (that walk
+ * reads only lines that start within the cap itself), so for an environment
+ * the reach compared here can take in one or two more lines than the walk
+ * reads (those starting one or two characters past the cap): at most a memo
+ * miss, never a wrong answer.
+ */
+function searchReach(text) {
+  const end = text.indexOf('\n', MAX_DISPLAY_CHARS + 2);
+  return end < 0 ? text.length : end + 1;
+}
+
+/** What a search that stopped at `at` read: up to there, and for a `hard` stop the line there too. */
+function readUpTo(text, at, hard) {
+  if (!hard) return at;
+  const end = text.indexOf('\n', at);
+  return end < 0 ? text.length : end + 1;
+}
+
+/** Whether `text` reads as the end of the block memo's text from `start` to `end`. */
+function readsAsKnown(known, text, end, start = 0) {
+  const at = known.text.length - text.length;
+  return at >= 0 && text.slice(start, end) === known.text.slice(at + start, at + end);
+}
+
+/**
  * A display over lines, `src` starting with its opener: from the opener's
  * own line (`closerAlone` false: it may close there, as in `$$ x $$`) to
  * the line that ends with the closer.
@@ -162,8 +189,15 @@ function findClosingLine(src, from, closer, { closerAlone = false, limitFrom = f
  * a closing line, so a paragraph of many unclosed openers is walked once.
  * Places are kept as the length of the text still ahead, which names a place
  * whatever `src` is cut to.
+ *
+ * `blockMemo` does the same on the block path, in `blockMemo.known`, whose
+ * `text` is the one it was made from: there the texts handed over need not
+ * end one another (a quote is read in parts into one token list). What it
+ * remembers is taken only where `src` reads as that text over the lines it
+ * speaks for. What a search finds is kept only where `src` read as that
+ * text up to where the search stopped; else the memo starts anew from `src`.
  */
-function matchDisplayOverLines(src, closer, { closerAlone = false, memo = null } = {}) {
+function matchDisplayOverLines(src, closer, { closerAlone = false, memo = null, blockMemo = null } = {}) {
   let firstEnd = src.indexOf('\n', 2);
   if (firstEnd < 0) firstEnd = src.length;
   const firstLine = src.slice(2, firstEnd);
@@ -180,17 +214,27 @@ function matchDisplayOverLines(src, closer, { closerAlone = false, memo = null }
     if (firstLine.includes(closer) || firstEnd >= src.length) return null;
     let from = firstEnd + 1;
     const ahead = src.length - from;
-    const known = closerAlone ? null : memo?.[closer];
-    const covered = Boolean(known) && known.until < ahead && ahead <= known.from;
+    const known = closerAlone ? null : (blockMemo ? blockMemo.known : memo)?.[closer];
+    let covered = Boolean(known) && known.until < ahead && ahead <= known.from;
+    let checked = 0;
+    if (covered && blockMemo) {
+      checked = readUpTo(src, src.length - known.until, known.hard);
+      covered = readsAsKnown(blockMemo.known, src, checked);
+      if (!covered) checked = 0;
+    }
     if (covered) {
       if (known.hard) return null;
       from = src.length - known.until;
     }
     hit = findClosingLine(src, from, closer, { closerAlone, limitFrom: 2 });
     if (hit.texEnd === undefined) {
-      if (memo && !closerAlone) {
-        memo[closer] = { from: covered ? known.from : ahead, until: src.length - hit.stoppedAt, hard: hit.hard };
+      let keep = closerAlone ? null : memo;
+      if (blockMemo) {
+        const read = readUpTo(src, hit.stoppedAt, hit.hard);
+        if (!blockMemo.known || !readsAsKnown(blockMemo.known, src, read, checked)) blockMemo.known = { text: src };
+        keep = blockMemo.known;
       }
+      if (keep) keep[closer] = { from: covered ? known.from : ahead, until: src.length - hit.stoppedAt, hard: hit.hard };
       return null;
     }
   }
@@ -212,11 +256,15 @@ function commandAt(text, index) {
  * `\end{env}` (environments of the same name inside it are counted; one of
  * `. , ; :` may follow). A blank line, a code fence or the size cap ends the
  * search, as for `$$`. The TeX is the source as written, `\begin` to `\end`.
+ *
+ * `memo` keeps the environments of the text paired (see environmentPairs),
+ * so a paragraph of many openers is read once, not once per opener.
  * @returns {{ raw: string, rawEnd: number, tex: string, display: true, trail: string } | null}
  */
-function matchEnvironment(src) {
+function matchEnvironment(src, memo = null) {
   const open = ENVIRONMENT_OPEN.exec(src);
   if (!open || !MATH_ENVIRONMENT_SET.has(open[1])) return null;
+  if (memo) return pairedEnvironment(src, open[1], memo);
   const begin = `\\begin{${open[1]}}`;
   const end = `\\end{${open[1]}}`;
   let depth = 0;
@@ -250,6 +298,109 @@ function matchEnvironment(src) {
   return null;
 }
 
+const ENVIRONMENT_TAG = /\\(begin|end)\{([A-Za-z]+\*?)\}/g;
+
+/**
+ * Every `\begin{env}` of `text` with the `\end{env}` that brings its count
+ * back to zero, as the search of matchEnvironment counts: one pass, a stack
+ * per environment, escaped tags left out. Also per pair, whether a blank
+ * line or a code fence stands between them (a stop line). Places are kept
+ * as the length of the text still ahead, as in matchDisplayOverLines.
+ * @returns {Map<number, { name: string, end: number, lineStart: number, lineEnd: number, stopped: boolean }>}
+ *   per `\begin` (keyed by the text ahead of it); `end` -1: none.
+ */
+function environmentPairs(text) {
+  const pairs = new Map();
+  const opened = new Map();
+  let lineStart = 0;
+  let lineEnd = text.indexOf('\n');
+  if (lineEnd < 0) lineEnd = text.length;
+  // Stop lines from the first line on; a pair whose two lines differ in it has one between.
+  let stops = 0;
+  for (const tag of text.matchAll(ENVIRONMENT_TAG)) {
+    const name = tag[2];
+    if (!MATH_ENVIRONMENT_SET.has(name) || !commandAt(text, tag.index)) continue;
+    while (lineEnd < tag.index) {
+      lineStart = lineEnd + 1;
+      lineEnd = text.indexOf('\n', lineStart);
+      if (lineEnd < 0) lineEnd = text.length;
+      const line = text.slice(lineStart, lineEnd);
+      if (!line.trim() || FENCE_LINE.test(line)) stops += 1;
+    }
+    let stack = opened.get(name);
+    if (!stack) {
+      stack = [];
+      opened.set(name, stack);
+    }
+    if (tag[1] === 'begin') {
+      const pair = { name, end: -1, lineStart: -1, lineEnd: -1, stopped: false };
+      pairs.set(text.length - tag.index, pair);
+      stack.push({ pair, stops });
+      continue;
+    }
+    const begin = stack.pop();
+    if (!begin) continue;
+    begin.pair.end = text.length - (tag.index + tag[0].length);
+    begin.pair.lineStart = text.length - lineStart;
+    begin.pair.lineEnd = text.length - lineEnd;
+    begin.pair.stopped = begin.stops !== stops;
+  }
+  return pairs;
+}
+
+/**
+ * matchEnvironment with the text's pairs in `memo`: the same result as its
+ * search, read in constant time. The pairs hold for any `src` the text ends
+ * with; a `src` they do not know (a longer one) is paired anew.
+ */
+function pairedEnvironment(src, name, memo) {
+  let pair = memo.environments?.get(src.length);
+  if (!pair || pair.name !== name) {
+    memo.environments = environmentPairs(src);
+    pair = memo.environments.get(src.length);
+  }
+  return environmentOf(src, pair);
+}
+
+/** The display `pair` (one of environmentPairs) makes of `src`, which starts with its `\begin`, or null. */
+function environmentOf(src, pair) {
+  if (pair.end < 0 || pair.stopped) return null;
+  // The search reads lines that start within the size cap; the opener's own starts at 0.
+  if (src.length - pair.lineStart > MAX_DISPLAY_CHARS) return null;
+  const texEnd = src.length - pair.end;
+  const rawEnd = src.length - pair.lineEnd;
+  const closing = /^([.,;:]?)[ \t]*$/.exec(src.slice(texEnd, rawEnd));
+  if (!closing) return null;
+  return { raw: src.slice(0, texEnd), rawEnd, tex: src.slice(0, texEnd), display: true, trail: closing[1] };
+}
+
+/**
+ * matchEnvironment on the block path, with the pairs of the block memo's
+ * text (see matchDisplayOverLines). They are taken where `src` reads as that
+ * text's end as far as the search reads: to the line of the end, or as far
+ * as the size cap lets it. Else the memo starts anew from `src`.
+ */
+function blockEnvironment(src, blockMemo) {
+  const open = ENVIRONMENT_OPEN.exec(src);
+  if (!open || !MATH_ENVIRONMENT_SET.has(open[1])) return null;
+  const pairAhead = (known) => {
+    known.environments ??= environmentPairs(known.text);
+    return known.environments.get(src.length);
+  };
+  let known = blockMemo.known;
+  let pair = known && known.text.length >= src.length ? pairAhead(known) : undefined;
+  const reach = pair && pair.end >= 0 && src.length - pair.lineStart <= MAX_DISPLAY_CHARS
+    ? Math.min(src.length, src.length - pair.lineEnd + 1)
+    : searchReach(src);
+  if (!known || !readsAsKnown(known, src, reach)) {
+    known = { text: src };
+    blockMemo.known = known;
+    pair = pairAhead(known);
+  }
+  // None where the memo's text has a backslash before this `\begin`: there it is no command.
+  return pair ? environmentOf(src, pair) : matchEnvironment(src);
+}
+
 /**
  * The formula `src` starts with, or null. `prev` is the character before it
  * ('' at the start of the text). `atLineStart` says whether only blanks stand
@@ -266,7 +417,7 @@ export function matchInlineMath(src, prev = '', { atLineStart = !prev || prev ==
   if (text.startsWith('\\begin{')) {
     // A bare environment is a display only where it starts its line.
     if (!atLineStart) return null;
-    const environment = matchEnvironment(text);
+    const environment = matchEnvironment(text, memo);
     return environment ? { raw: environment.raw, tex: environment.tex, display: true } : null;
   }
 
@@ -332,15 +483,20 @@ function matchMathFence(src) {
  * a line up to the line that ends with the closer, or a fenced `math` block.
  * `raw` takes the rest of the closing line with it; `source` is the formula
  * as written, up to its closer, and `trail` the punctuation behind that.
+ *
+ * `memo`, an object the caller keeps over the texts it hands over, lets a
+ * run of openers no display closes be read once, not once per opener. The
+ * texts need not end one another: what it holds is taken only where they do.
  * @returns {{ raw: string, source: string, tex: string, display: true, trail: string } | null}
  */
-export function matchMathBlock(src) {
+export function matchMathBlock(src, { memo = null } = {}) {
   const text = String(src ?? '');
   const fence = matchMathFence(text);
   if (fence) return fence;
   const bare = /^ {0,3}(?=\\begin\{)/.exec(text);
   if (bare) {
-    const environment = matchEnvironment(text.slice(bare[0].length));
+    const body = text.slice(bare[0].length);
+    const environment = memo ? blockEnvironment(body, memo) : matchEnvironment(body);
     if (!environment) return null;
     return {
       raw: text.slice(0, Math.min(text.length, bare[0].length + environment.rawEnd + 1)),
@@ -354,7 +510,7 @@ export function matchMathBlock(src) {
   if (!open) return null;
   const closer = open[1] === '$$' ? '$$' : '\\]';
   const indent = open[0].length - 2;
-  const match = matchDisplayOverLines(text.slice(indent), closer);
+  const match = matchDisplayOverLines(text.slice(indent), closer, { blockMemo: memo });
   if (!match) return null;
   return {
     raw: text.slice(0, Math.min(text.length, indent + match.rawEnd + 1)),
@@ -415,7 +571,8 @@ export function mathPlaceholderHtml({ raw, tex, display }) {
 }
 
 // Per list of inline tokens: the text the tokenizer was handed on its last
-// call, and what failed searches for a closing line found. The library asks
+// call, what failed searches for a closing line found, and the text's
+// environments paired. The library asks
 // the tokenizer at every step of its inline loop, so the text handed over
 // last ends where the current one begins, and the character before `src` is
 // read in constant time. (The last token's own `raw` grows by concatenation;
@@ -457,14 +614,16 @@ function opensAt(src, index) {
 /** The index of the next `$`, `\(`, `\[` or `\begin{` in `src`, or undefined. */
 function nextOpenerIndex(src) {
   const dollar = src.indexOf('$');
-  let backslash = src.indexOf('\\');
-  while (backslash >= 0 && (dollar < 0 || backslash < dollar) && !opensAt(src, backslash)) {
+  // Backslashes are looked for before the dollar only: a search past it read
+  // the rest of the message on every `$`.
+  const before = dollar < 0 ? src : src.slice(0, dollar);
+  let backslash = before.indexOf('\\');
+  while (backslash >= 0 && !opensAt(src, backslash)) {
     // `\\(` is an escaped backslash before a parenthesis, not an opener.
-    backslash = src.indexOf('\\', backslash + (src[backslash + 1] === '\\' ? 2 : 1));
+    backslash = before.indexOf('\\', backslash + (src[backslash + 1] === '\\' ? 2 : 1));
   }
-  if (backslash >= 0 && dollar >= 0 && backslash > dollar) backslash = -1;
-  if (dollar < 0) return backslash < 0 ? undefined : backslash;
-  return backslash < 0 ? dollar : Math.min(dollar, backslash);
+  if (backslash >= 0) return backslash;
+  return dollar < 0 ? undefined : dollar;
 }
 
 // The run whose tokenizer call came last. The library asks `start` in the
@@ -490,11 +649,21 @@ function inlineMathStart(src) {
   return index;
 }
 
-function blockMathTokenizer(src) {
+// Per list of block tokens: the block rule's memo (matchMathBlock). The
+// library hands the rule the rest of the text at every step; a quote whose
+// lines run on without `>` is read in parts into one list.
+const blockRuns = new WeakMap();
+
+function blockMathTokenizer(src, tokens) {
   if (!mathEnabled) return undefined;
   const first = src[0];
   if (first !== '$' && first !== '\\' && first !== ' ' && first !== '`' && first !== '~') return undefined;
-  const match = matchMathBlock(src);
+  let memo = blockRuns.get(tokens);
+  if (!memo) {
+    memo = {};
+    blockRuns.set(tokens, memo);
+  }
+  const match = matchMathBlock(src, { memo });
   return match ? { type: 'mathBlock', ...match } : undefined;
 }
 

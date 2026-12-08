@@ -41,6 +41,8 @@
 import { randomUUID } from "node:crypto";
 import http from "node:http";
 
+import { listenOnFetchablePort } from "./helpers/fetchable-port.mjs";
+
 export const FAKE_CLOUD_TOKEN = "test-token-value";
 export const FAKE_CLOUD_ORGANIZATION_ID = "0a1b2c3d-0000-4000-8000-00000000e2e0";
 
@@ -711,11 +713,7 @@ export async function startFakeClaudeCloudApi({
     socket.on("close", () => sockets.delete(socket));
   });
 
-  await new Promise((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", resolve);
-  });
-  const { port } = server.address();
+  const port = await listenOnFetchablePort(server, "127.0.0.1");
 
   return {
     port,

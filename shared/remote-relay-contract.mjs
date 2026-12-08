@@ -149,7 +149,9 @@ export const REMOTE_RELAY_PROJECT_MOVE_PATHS = Object.freeze({
 // The routes a paired relay's key calls for the tracker actions, on the
 // relay that keeps the project (project-peer.mjs), the re-check's and the move's.
 // session_lineage asks the relay that created a session for its creating
-// session's line (server/services/project-lineage.mjs).
+// session's line (server/services/project-lineage.mjs); project_reopened
+// tells a session there that the owner reopened a slice it worked on
+// (server/services/project-reopen-notice.mjs).
 export const REMOTE_RELAY_PROJECT_PEER_PATHS = Object.freeze({
   list_projects: '/api/remote-projects/list',
   read_project: '/api/remote-projects/read',
@@ -159,6 +161,7 @@ export const REMOTE_RELAY_PROJECT_PEER_PATHS = Object.freeze({
   propose_rule: '/api/remote-projects/propose-rule',
   project_activity: '/api/remote-projects/activity',
   session_lineage: '/api/remote-projects/session-lineage',
+  project_reopened: '/api/remote-projects/reopened',
   ...REMOTE_RELAY_PROJECT_RECHECK_PATHS,
   ...REMOTE_RELAY_PROJECT_MOVE_PATHS,
 });
@@ -511,6 +514,7 @@ export const REMOTE_RELAY_PEER_ROUTES = Object.freeze([
   'POST /api/remote-projects/move-check',
   'POST /api/remote-projects/activity',
   'POST /api/remote-projects/session-lineage',
+  'POST /api/remote-projects/reopened',
 ]);
 
 // The peer-key routes (remote-relay-peer-keys.mjs).
@@ -775,14 +779,21 @@ export const REMOTE_RELAY_TOOL_DESCRIPTION =
   + `list_projects lists them with their progress and warnings (a count; drafts and archived ones left out; relay "${REMOTE_RELAY_PROJECT_ALL}": this relay and the paired relays open here). read_project {project, milestone?} reads one: `
   + 'its milestones and their slices in order, links, recent history, pending verifications and warnings (the project\'s, each with '
   + 'kind, sliceKey, since and text; a slice that has any lists its own): stale_in_progress, stale_implemented, commit_check, '
-  + 'commit_drift (a verified commit no longer on the target branch; it stays verified), unverified_dependency, working_while_paused; '
+  + 'commit_pending (a verified slice whose commit check is still pending 2 hours after the verify; verified again with its commit, from a fetched checkout, checks it now), '
+  + 'commit_drift (a verified commit no longer on the target branch; it stays verified), unverified_dependency, working_while_paused, '
+  + 'reopened (the owner reopened the verified slice and it is not verified or dropped since; the sessions that implemented and verified it get a project_reopened relay event), '
+  + 'verified_before_dependency (a verified slice with a dependency that is not verified, a dropped one included; gone once they are verified or the dependency is removed; update_slice verified answers a note then, never a refusal); '
   + 'and usage: the tokens and cost of its turns in all, per milestone, per slice and without a slice, and per week for this week '
   + 'and the last (since: the first day counted; earlier turns are not, so no week before it is listed, and the week it falls in has '
   + 'from: that day; a turn split across slices or weeks counts once in each line it touched and once in the totals, so the lines\' '
   + 'turns may add up to more than the total, while tokens and cost add up), the paired relays\' share from their last answers (paired: '
   + 'count and asOf). next_slice {project} names the first '
   + 'ready slice whose dependencies are verified, and what blocks the ready ones before it. update_project {project, ...} plans one: '
-  + 'create:true with name (and goal) creates a project under the key project; name and goal change it; milestones {add, order} adds '
+  + 'create:true with name (and goal) creates a project under the key project; name and goal change it; repo and branch propose its '
+  + 'repository (a full URL or user@host:path, not owner/repo; credentials are removed) and branch: stored but not active until the owner '
+  + 'confirms it, so commit checks keep using the confirmed one (no right needed; one proposal waits per project, the newest; '
+  + 'repoProposal.status answers pending, unchanged or current); when you create a project from a git checkout, pass create:true with repo '
+  + 'and branch (its origin and current branch) so the owner confirms them with one click; milestones {add, order} adds '
   + 'milestones and puts them in order; milestones {park, unpark} parks milestones and takes them back (a parked milestone counts '
   + 'nowhere: not in the progress, never the current one, and next_slice passes its slices by); slices {add, move, milestone, order} adds '
   + 'slices, moves slices to another milestone of the project (move [{slice, milestone, after?}]: a slice keeps its id, state, history, '
@@ -881,12 +892,14 @@ export const REMOTE_RELAY_TOOL_INPUT_SCHEMA = Object.freeze({
     repo: {
       type: 'string',
       description: 'create_session with provider "claude-cloud" (required there, an error with any other provider): '
-        + 'the GitHub repository the cloud session clones, as https://github.com/owner/repo or owner/repo.',
+        + 'the GitHub repository the cloud session clones, as https://github.com/owner/repo or owner/repo. '
+        + 'update_project: the repository to propose for the project, with branch, as a full URL or user@host:path (not owner/repo); '
+        + 'it is stored, not active, until the owner confirms it.',
     },
     branch: {
       type: 'string',
       description: 'create_session with provider "claude-cloud": the branch to check out (default: the repository\'s default branch). '
-        + 'update_slice with state implemented: the branch that holds the commit.',
+        + 'update_slice with state implemented: the branch that holds the commit. update_project: the branch of the proposed repository (with repo).',
     },
     mode: {
       type: 'string',
@@ -1211,7 +1224,8 @@ export const REMOTE_RELAY_TOOL_INPUT_SCHEMA = Object.freeze({
     },
     commit: {
       type: 'string',
-      description: 'update_slice with state implemented or verified: the commit (its full or short hash). '
+      description: 'update_slice with state implemented or verified: the full commit id (40 or 64 hex); a short hash is refused, '
+        + '`git rev-parse <hash>` prints the full id. '
         + `For verified, this relay checks it: ${REMOTE_RELAY_COMMIT_CHECK_LIMIT}`,
     },
     check_note: { type: 'string', description: 'update_slice with state verified: how you checked the slice.' },
@@ -1273,7 +1287,7 @@ export const REMOTE_RELAY_ACTION_ARGUMENTS = Object.freeze({
   withdraw: Object.freeze(['question_id']),
   list_projects: Object.freeze([]),
   read_project: Object.freeze(['project', 'milestone']),
-  update_project: Object.freeze(['project', 'create', 'name', 'goal', 'milestones', 'slices', 'close_milestone', 'propose']),
+  update_project: Object.freeze(['project', 'create', 'name', 'goal', 'repo', 'branch', 'milestones', 'slices', 'close_milestone', 'propose']),
   update_slice: Object.freeze(['project', 'slice', 'state', 'note', 'notes', 'link', 'commit', 'branch', 'check_note']),
   next_slice: Object.freeze(['project']),
   propose_rule: Object.freeze(['project', 'text']),
@@ -2047,9 +2061,12 @@ function validateProjectAction(action, input, args) {
     return error ? invalid(error) : done();
   }
   if (action === 'update_project') {
-    error = own([['create', 'flag'], ['name', 'text'], ['goal', 'text'], ['close_milestone', 'text'], ['propose', 'flag']]);
+    error = own([['create', 'flag'], ['name', 'text'], ['goal', 'text'], ['repo', 'text'], ['branch', 'text'], ['close_milestone', 'text'], ['propose', 'flag']]);
     if (error) return invalid(error);
     if (args.create && !args.name) return invalid('update_project with create needs name');
+    if ((args.repo === undefined) !== (args.branch === undefined)) {
+      return invalid('update_project takes repo and branch together: the repository to propose and its branch');
+    }
     for (const [key, itemKey] of [['milestones', 'milestone'], ['slices', 'slice']]) {
       const value = input?.[key];
       if (value === undefined || value === null || isEmptyArgument(value)) continue;
@@ -2088,8 +2105,8 @@ function validateProjectAction(action, input, args) {
       if (key === 'slices' && out.order && !out.milestone) return invalid('slices.order needs slices.milestone (whose slices it orders)');
       if (Object.keys(out).length) args[key] = out;
     }
-    const changes = ['create', 'name', 'goal', 'milestones', 'slices', 'close_milestone', 'propose'].filter((key) => args[key] !== undefined);
-    if (!changes.length) return invalid('update_project needs something to do: create, name, goal, milestones, slices, close_milestone or propose');
+    const changes = ['create', 'name', 'goal', 'repo', 'milestones', 'slices', 'close_milestone', 'propose'].filter((key) => args[key] !== undefined);
+    if (!changes.length) return invalid('update_project needs something to do: create, name, goal, repo and branch, milestones, slices, close_milestone or propose');
     return done();
   }
   // update_slice

@@ -20,6 +20,12 @@ import {
   buildVerificationItem,
   buildProjectMoveItem,
   buildRuleProposalItem,
+  buildRepoProposalItem,
+  INBOX_REPO_KIND,
+  REPO_BRANCH_CHARS,
+  REPO_URL_CHARS,
+  repoLineText,
+  setRepoEditing,
   INBOX_MOVE_KIND,
   INBOX_RULE_KIND,
   RULE_PROPOSAL_CHARS,
@@ -50,6 +56,7 @@ import { inboxGroupChoices } from './inbox-sections.mjs';
 import { OWNER_VERIFY_KIND } from '../../services/project-owner-card.mjs';
 import { MOVE_NOTE_CHARS as SERVER_MOVE_NOTE_CHARS, PROJECT_MOVE_KIND } from '../../services/project-move-offer.mjs';
 import { RULE_PROPOSAL_KIND } from '../../services/project-rule-card.mjs';
+import { REPO_PROPOSAL_KIND } from '../../services/project-repo-card.mjs';
 import { PROJECT_LIMITS } from '../../services/project-service.mjs';
 
 const NOW = Date.parse('2026-03-02T12:00:00.000Z');
@@ -798,6 +805,23 @@ test('a paired relay\'s verification is read-only here: what it is about and "Op
   assert.equal(inboxPendingCount([{ ...LAB, items: [remote] }]), 1);
 });
 
+test('a pending commit check counts in the badge and folds to a "Commit check" row; the slices\' texts stay text; a paired relay\'s is never answered there', () => {
+  const item = {
+    id: 'commit_pending:prj_x', kind: 'commit_pending', status: 'pending', question: 'Commit check still pending on 1 verified slice',
+    projectId: 'prj_x', projectKey: 'x', projectName: 'X', more: 0, createdAt: minutesAgo(2),
+    slices: [{ sliceKey: 'a', sliceTitle: '<img src=x onerror=alert(1)>', since: minutesAgo(2), sliceId: 'slc_a', version: 1, checkAgain: { off: null } }],
+  };
+  assert.equal(inboxBadge([{ ...SELF, items: [item] }]).pending, 1);
+  const folded = buildInboxCard(doc, item, { relay: SELF, now: NOW, folded: true });
+  assert.equal(folded.querySelector('.inbox-fold-part').textContent, 'Commit check');
+  assert.equal(folded.querySelector('[data-inbox-action]'), null);
+  const open = buildInboxCard(doc, item, { relay: SELF, now: NOW });
+  assert.ok(open.classList.contains('inbox-commit-pending'));
+  assert.equal(open.querySelector('img'), null);
+  assert.equal(open.querySelector('.inbox-commit-pending-name').textContent, 'a · <img src=x onerror=alert(1)>');
+  assert.equal(canAnswerThere({ ...item, id: 'q-1' }, { ...LAB, answerLink: true }), false);
+});
+
 test('a verification counts in the badge and folds to a "Verify" row; once decided the empty state is back', () => {
   const relays = [{ ...SELF, items: [verification('vrf_4')] }];
   assert.equal(inboxBadge(relays).pending, 1);
@@ -979,3 +1003,77 @@ test('a proposed rule loses its control and bidi characters before it shows', ()
   assert.equal(ruleProposalText('x'.repeat(1200)).length, 1000);
 });
 
+
+function repoItem(extra = {}) {
+  return {
+    id: 'rpo_walnut01',
+    kind: 'repo_proposal',
+    status: 'pending',
+    session: { id: 'conv-repo', title: 'Setup pass', startedBy: 'agent' },
+    question: 'Use this repository for Walnut?',
+    projectId: 'prj_walnut',
+    projectKey: 'walnut',
+    projectName: 'Walnut',
+    url: 'https://example.com/walnut.git',
+    branch: 'main',
+    current: null,
+    proposedBy: { relayId: 'relay-self', relayName: 'bench-relay', conversationId: 'conv-repo' },
+    proposedByText: 'Setup pass',
+    createdAt: minutesAgo(2),
+    ...extra,
+  };
+}
+
+test('a proposed repository: the URL and branch as text, never a link, the line it replaces, who proposed it, Confirm, Edit, Dismiss', () => {
+  assert.equal(INBOX_REPO_KIND, REPO_PROPOSAL_KIND);
+  assert.equal(REPO_URL_CHARS, PROJECT_LIMITS.url);
+  const item = repoItem();
+  const card = buildRepoProposalItem(doc, item, { relay: SELF, now: NOW });
+  assert.deepEqual({ ...card.dataset }, { itemId: 'rpo_walnut01', kind: 'repo_proposal', relayId: 'self', status: 'pending', current: 'null' });
+  assert.equal(card.querySelector('.inbox-item-kind').textContent, 'Repository · waits on you');
+  assert.equal(card.querySelector('.inbox-item-header').textContent, 'Project Walnut');
+  assert.equal(card.querySelector('p.inbox-item-question').textContent, 'Use this repository for Walnut?');
+  assert.equal(card.querySelector('.inbox-repo-url').textContent, 'https://example.com/walnut.git');
+  assert.equal(card.querySelector('.inbox-repo-branch').textContent, 'main');
+  assert.equal(card.querySelector('a'), null, 'no link anywhere on the card');
+  assert.equal(card.querySelector('.inbox-repo-current').textContent, 'Now: no repository set. Commit checks use only the confirmed line.');
+  assert.equal(card.querySelector('.inbox-item-session').textContent, 'Proposed by Setup pass on this relay');
+  assert.deepEqual([...card.querySelectorAll('.inbox-repo-actions button')].map((node) => [node.textContent, node.dataset.inboxAction, node.dataset.itemId, node.dataset.projectId]), [
+    ['Confirm', 'repo-confirm', 'rpo_walnut01', 'prj_walnut'],
+    ['Edit', 'repo-edit', 'rpo_walnut01', 'prj_walnut'],
+    ['Dismiss', 'repo-dismiss', 'rpo_walnut01', 'prj_walnut'],
+  ]);
+  // Edit: the URL and the branch in two fields, folded until asked for.
+  const edit = card.querySelector('.inbox-repo-edit');
+  assert.equal(edit.hidden, true);
+  const fields = [...edit.querySelectorAll('input.inbox-repo-field')];
+  assert.deepEqual(fields.map((node) => [node.name, node.value, node.maxLength]), [['url', 'https://example.com/walnut.git', REPO_URL_CHARS], ['branch', 'main', REPO_BRANCH_CHARS]]);
+  assert.deepEqual([...edit.querySelectorAll('button')].map((node) => [node.textContent, node.dataset.inboxAction]), [['Confirm', 'repo-edit-confirm'], ['Cancel', 'repo-edit-cancel']]);
+  assert.equal(setRepoEditing(card, true), fields[0]);
+  assert.equal(edit.hidden, false);
+  assert.equal(card.querySelector('.inbox-repo-actions').style.display, 'none');
+  setRepoEditing(card, false);
+  assert.equal(edit.hidden, true);
+  // The confirmed line the card replaces, kept for the answer.
+  const now = buildRepoProposalItem(doc, repoItem({ current: { url: 'https://example.com/old.git', branch: 'dev' } }), { relay: SELF, now: NOW });
+  assert.equal(now.querySelector('.inbox-repo-current').textContent, 'Now: https://example.com/old.git on dev. Commit checks use only the confirmed line.');
+  assert.deepEqual(JSON.parse(now.dataset.current), { url: 'https://example.com/old.git', branch: 'dev' });
+  // Proposed by an agent of a paired relay: its relay's name, no session link.
+  const far = buildRepoProposalItem(doc, repoItem({ session: { id: '', title: null, startedBy: 'agent' }, proposedByText: 'an agent on lab-relay' }), { relay: SELF, now: NOW });
+  assert.equal(far.querySelector('.inbox-item-session').textContent, 'Proposed by an agent on lab-relay');
+  assert.equal(far.querySelector('.inbox-open-session'), null);
+  // Only this relay's Inbox answers it.
+  assert.equal(canAnswerThere(item, { ...LAB, answerLink: true }), false);
+  assert.equal(buildRepoProposalItem(doc, item, { relay: LAB, now: NOW }).querySelector('button[data-inbox-action^="repo-"]'), null);
+  assert.equal(buildRepoProposalItem(doc, { ...item, status: 'answered' }, { relay: SELF, now: NOW }).querySelector('button[data-inbox-action^="repo-"]'), null);
+  assert.ok(buildInboxCard(doc, item, { relay: SELF, now: NOW }).classList.contains('inbox-repo'));
+});
+
+test('an agent\'s URL that carries markup or control characters stays one line of text', () => {
+  assert.equal(repoLineText('https://example.com/<b>x</b>.git‮\nmore'), 'https://example.com/<b>x</b>.git more');
+  const card = buildRepoProposalItem(doc, repoItem({ url: '<img src=x onerror=alert(1)>', branch: '<script>' }), { relay: SELF, now: NOW });
+  assert.equal(card.querySelector('img'), null);
+  assert.equal(card.querySelector('script'), null);
+  assert.equal(card.querySelector('.inbox-repo-url').textContent, '<img src=x onerror=alert(1)>');
+  assert.equal(repoLineText('x'.repeat(REPO_URL_CHARS + 50)).length, REPO_URL_CHARS);
+});

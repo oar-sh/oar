@@ -1,8 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
+import http from "node:http";
+import path from "node:path";
 
-import { createRedactingLineWriter, redactRelayLog } from "../relay-server-harness.mjs";
+import { listenOnFetchablePort } from "./fetchable-port.mjs";
+import { callerLabel, createRedactingLineWriter, redactRelayLog, repoRoot, waitForServerReady } from "../relay-server-harness.mjs";
 
 // The e2e relay log is kept on a failure: no credential may reach it, however
 // the relay's output is cut into chunks. Every value is made at run time and
@@ -57,4 +60,129 @@ test("a bare file capability and a sign-in code outside a query are redacted", (
   assert.ok(!text.includes(capability));
   assert.ok(!text.includes(signInCode));
   assert.equal(text, '{"capability":"[redacted]","code":"[redacted]","url":"/f?k=[redacted]"}');
+});
+
+// ─── The readiness wait: windows of the timeout, extended only for a relay still starting ───
+
+const WINDOW_MS = 400;
+const running = { exitCode: null };
+
+/** A port nothing listens on yet, and `serve(status)` to answer there from then on. */
+async function laterPort(t) {
+  const probe = http.createServer();
+  const port = await listenOnFetchablePort(probe, "127.0.0.1");
+  await new Promise((resolve) => probe.close(resolve));
+  let server = null;
+  t.after(() => new Promise((resolve) => (server ? server.close(resolve) : resolve())));
+  return {
+    baseUrl: `http://127.0.0.1:${port}`,
+    serve: (status) => new Promise((resolve, reject) => {
+      server = http.createServer((req, res) => { res.statusCode = status; res.end("{}"); });
+      server.once("error", reject);
+      server.listen(port, "127.0.0.1", resolve);
+    }),
+  };
+}
+
+function waitWith(baseUrl, options) {
+  const lines = [];
+  const started = Date.now();
+  const promise = waitForServerReady(baseUrl, "fake-token", options.proc || running, WINDOW_MS, {
+    windows: 4, label: "tests/sample.test.mjs", log: (line) => lines.push(line), ...options,
+  });
+  return { lines, promise, elapsed: () => Date.now() - started };
+}
+
+// No upper time bound at a 400 ms window: a loaded host can run a timer late
+// by that much. Where "at once" matters, the window is a minute instead.
+
+test("readiness: a relay that exits fails at once, named", async (t) => {
+  const { baseUrl } = await laterPort(t);
+  const started = Date.now();
+  const promise = waitForServerReady(baseUrl, "fake-token", { exitCode: 3 }, 60_000, {
+    windows: 4, label: "tests/sample.test.mjs", progressAt: () => Date.now(), log: () => assert.fail("no extension"),
+  });
+  await assert.rejects(promise, /^Error: Server exited before readiness \(code=3\) \(tests\/sample\.test\.mjs\)$/);
+  assert.ok(Date.now() - started < 30_000, `${Date.now() - started} ms`);
+});
+
+test("readiness: a relay silent for a whole window fails at its end, not extended", async (t) => {
+  const { baseUrl } = await laterPort(t);
+  const wait = waitWith(baseUrl, { progressAt: () => 0 });
+  await assert.rejects(wait.promise, (error) => {
+    assert.match(error.message, new RegExp(`^Timed out waiting for server readiness at ${baseUrl}/api/status \\(tests/sample\\.test\\.mjs\\) after \\d+\\.\\d s$`));
+    return true;
+  });
+  assert.ok(wait.elapsed() >= WINDOW_MS, `${wait.elapsed()} ms`);
+  assert.deepEqual(wait.lines, []);
+});
+
+test("readiness: a relay still printing gets another window, each extension logged", async (t) => {
+  const { baseUrl, serve } = await laterPort(t);
+  setTimeout(() => serve(200), 1.5 * WINDOW_MS);
+  const wait = waitWith(baseUrl, { progressAt: () => Date.now() });
+  await wait.promise;
+  assert.ok(wait.elapsed() >= 1.5 * WINDOW_MS, `${wait.elapsed()} ms`);
+  assert.ok(wait.lines.length >= 1 && wait.lines.length <= 3, wait.lines.join("\n"));
+  for (const line of wait.lines) {
+    assert.match(line, new RegExp(`^\\[relay-server-harness\\] ${baseUrl}/api/status \\(tests/sample\\.test\\.mjs\\) not ready after \\d+\\.\\d s, still starting \\(last output or answer \\d+\\.\\d s ago\\): waiting up to \\d+\\.\\d s$`));
+  }
+});
+
+test("readiness: output that stops halfway through the second window: the third is the last", async (t) => {
+  const { baseUrl } = await laterPort(t);
+  const quietFrom = Date.now() + 1.5 * WINDOW_MS;
+  const wait = waitWith(baseUrl, { progressAt: () => Math.min(Date.now(), quietFrom) });
+  await assert.rejects(wait.promise, /extended 2× for a relay still starting$/);
+  assert.ok(wait.elapsed() >= 3 * WINDOW_MS, `${wait.elapsed()} ms`);
+  assert.equal(wait.lines.length, 2);
+});
+
+test("readiness: a relay starting forever fails at the fourth window", async (t) => {
+  const { baseUrl } = await laterPort(t);
+  const wait = waitWith(baseUrl, { progressAt: () => Date.now() });
+  await assert.rejects(wait.promise, /^Error: Timed out waiting for server readiness at .+ \(tests\/sample\.test\.mjs\) after \d+\.\d s, extended 3× for a relay still starting$/);
+  assert.ok(wait.elapsed() >= 4 * WINDOW_MS, `${wait.elapsed()} ms`);
+  assert.equal(wait.lines.length, 3);
+});
+
+test("readiness: a 5xx answer from /api/status counts as a relay still starting", async (t) => {
+  const { baseUrl, serve } = await laterPort(t);
+  await serve(503);
+  const wait = waitWith(baseUrl, { progressAt: () => 0 });
+  await assert.rejects(wait.promise, /extended 3× for a relay still starting$/);
+  assert.equal(wait.lines.length, 3);
+});
+
+test("readiness: a 401 answer is no progress: a wrong token fails after the first window", async (t) => {
+  const { baseUrl, serve } = await laterPort(t);
+  await serve(401);
+  const wait = waitWith(baseUrl, { progressAt: () => 0 });
+  await assert.rejects(wait.promise, (error) => {
+    assert.match(error.message, /^Timed out waiting for server readiness at \S+ \(tests\/sample\.test\.mjs\) after \d+\.\d s$/);
+    return true;
+  });
+  assert.deepEqual(wait.lines, []);
+});
+
+test("readiness: one window by default, as the callers with a fixed deadline expect", async (t) => {
+  const { baseUrl } = await laterPort(t);
+  // Output all along: only the default of one window keeps it from extending.
+  await assert.rejects(
+    waitForServerReady(baseUrl, "fake-token", running, WINDOW_MS, { progressAt: () => Date.now(), log: () => assert.fail("no extension") }),
+    /^Error: Timed out waiting for server readiness at \S+\/api\/status after \d+\.\d s$/,
+  );
+});
+
+// ─── Who waits: the test or spec file, also when another script runs it ───
+
+test("the label is the test file on the call stack, also under a runner script", () => {
+  assert.equal(callerLabel({ script: path.join(repoRoot, "tests", "run-e2e.mjs") }), path.join("tests", "helpers", "relay-server-harness.test.mjs"));
+});
+
+test("without a test file on the stack, the script this process runs names it, if it is one", async () => {
+  // Called from a timer in a module that is no test file: nothing of this file is on the stack.
+  const { later } = await import("data:text/javascript,export const later = (fn, arg) => new Promise((resolve) => setImmediate(() => resolve(fn(arg))));");
+  assert.equal(await later(callerLabel, { script: path.join(repoRoot, "tests", "sample.spec.mjs") }), path.join("tests", "sample.spec.mjs"));
+  assert.equal(await later(callerLabel, { script: path.join(repoRoot, "tests", "run-e2e.mjs") }), "");
 });

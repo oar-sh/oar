@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import http from "node:http";
 import test from "node:test";
+import { listenOnFetchablePort } from "../../tests/helpers/fetchable-port.mjs";
 import { createApiClient } from "./api-client.mjs";
 
 const TOKEN = "test-token-api-client";
@@ -22,8 +23,7 @@ async function startServer(route) {
       route(req, res, entry.body);
     });
   });
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const { port } = server.address();
+  const port = await listenOnFetchablePort(server, "127.0.0.1");
   return {
     url: `http://127.0.0.1:${port}`,
     requests,

@@ -70,7 +70,9 @@ test('the app shell carries the page CSP (frame-ancestors \'self\' among it): th
 });
 
 test('the workspace serve path enforces real-path containment (M1)', () => {
-  assert.match(source, /isRealPathWithinRoot\(absolutePath, activeWorkspaceRoot\)/);
+  // resolveWorkspaceFilePath lives in services/workspace-files.mjs (moved out of the runtime).
+  const workspaceFilesSource = fs.readFileSync(fileURLToPath(new URL('./services/workspace-files.mjs', import.meta.url)), 'utf8');
+  assert.match(workspaceFilesSource, /isRealPathWithinRoot\(absolutePath, activeWorkspaceRoot\)/);
 });
 
 test('a trust-proxy boundary is set and the Secure cookie derives from req.secure (L2)', () => {

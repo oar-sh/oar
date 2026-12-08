@@ -183,6 +183,32 @@ test('the importer touches no owner-only field, no other project and makes no pr
   assert.deepEqual(ctx.rightCards, []);
 });
 
+test('the importer\'s repo and branch are ignored, the rest of its call goes through; a plain agent on an active project still proposes', async () => {
+  const ctx = setup();
+  const answer = await ctx.run('update_project', { project: 'walnut', goal: 'Ship the walnut tracker', repo: REPO.url, branch: 'main' });
+  assert.equal(answer.status, 200, JSON.stringify(answer.body));
+  assert.deepEqual(answer.body.ignored, ['branch', 'repo']);
+  assert.equal(answer.body.repoProposal, undefined);
+  assert.deepEqual(answer.body.done.map((item) => item.step), ['update']);
+  const { project } = ctx.service.readProject('walnut', { historyLimit: 0 });
+  assert.equal(project.goal, 'Ship the walnut tracker');
+  assert.equal(project.repo, null);
+  assert.equal(project.repoProposal, null);
+  const alone = await ctx.run('update_project', { project: 'walnut', repo: 'not a url', branch: 'main' });
+  assert.equal(alone.status, 200, JSON.stringify(alone.body));
+  assert.deepEqual(alone.body.ignored, ['branch', 'repo']);
+  assert.deepEqual(alone.body.done, []);
+  // An argument update_project never takes joins them; neither list is lost.
+  const withRules = await ctx.run('update_project', { project: 'walnut', repo: REPO.url, branch: 'main', rules: 'Keep it short' });
+  assert.equal(withRules.status, 200, JSON.stringify(withRules.body));
+  assert.deepEqual(withRules.body.ignored, ['branch', 'repo', 'rules']);
+  assert.equal(withRules.body.repoProposal, undefined);
+  const plain = await ctx.run('update_project', { project: 'garden', repo: REPO.url, branch: 'main' }, 'c-other');
+  assert.equal(plain.status, 200, JSON.stringify(plain.body));
+  assert.equal(plain.body.ignored, undefined);
+  assert.equal(plain.body.repoProposal.status, 'pending');
+});
+
 // ─── The state rule through the tool ─────────────────────────────────────────
 
 test('verified with an ok check stays verified; any other check comes in as implemented, unconfirmed', async () => {
@@ -214,6 +240,23 @@ test('no repo: verified comes in as implemented', async () => {
   assert.equal(answer.status, 200, JSON.stringify(answer.body));
   assert.equal(ctx.slice('s1').state, 'implemented');
   assert.equal(answer.body.done?.length >= 0, true);
+});
+
+test('a commit id padded with zeros is refused in the draft too, before any commit check', async () => {
+  const ctx = setup({ repo: REPO });
+  await plan(ctx);
+  const padded = `bbbf8c85${'0'.repeat(32)}`;
+  for (const state of ['implemented', 'verified']) {
+    const refused = await ctx.run('update_slice', { project: 'walnut', slice: 's1', state, commit: padded, check_note: 'its tests pass' });
+    assert.equal(refused.status, 400, JSON.stringify(refused.body));
+    assert.equal(refused.body.code, E.invalid);
+    assert.match(refused.body.error, /Looks padded with zeros: pass the real full id \(git rev-parse <hex>\)/);
+  }
+  assert.equal(ctx.checks.length, 0, 'no checkout is read for it');
+  assert.equal(ctx.slice('s1').state, 'planned');
+  const answer = await ctx.run('update_slice', { project: 'walnut', slice: 's1', state: 'verified', commit: COMMIT, check_note: 'its tests pass' });
+  assert.equal(answer.status, 200, JSON.stringify(answer.body));
+  assert.equal(ctx.slice('s1').state, 'verified');
 });
 
 // ─── Rate and cap ────────────────────────────────────────────────────────────
