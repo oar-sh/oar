@@ -57,6 +57,8 @@ import { migrateProjectMoves } from './migrations/0048-project-moves.mjs';
 import { migrateProjectMoveOffers } from './migrations/0049-project-move-offers.mjs';
 import { migrateProjectUsage } from './migrations/0050-project-usage.mjs';
 import { migrateBrowserLinks } from './migrations/0051-browser-links.mjs';
+import { migrateSliceMerged } from './migrations/0052-project-slice-merged.mjs';
+import { migratePlanStubs } from './migrations/0053-project-plan-stubs.mjs';
 import { noteCopilotSwitchMigrationFailed } from './services/copilot-settings-service.mjs';
 import { migrateImageConversationSchema } from './repositories/image-conversation-repository.mjs';
 
@@ -1223,6 +1225,23 @@ try {
   migrateBrowserLinks(db);
 } catch (error) {
   console.warn(`[browser-link] migration 0051 failed; retrying on next boot: ${error?.message || error}`);
+}
+
+// The merged mark of a project slice. Without it the tracker cannot write a
+// slice (its column list names it), so a failure is logged and retried next
+// boot.
+try {
+  migrateSliceMerged(db);
+} catch (error) {
+  console.warn(`[projects] migration 0052 failed; retrying on next boot: ${error?.message || error}`);
+}
+
+// Plan stubs in the tracker: the stub of a slice and the relay's stub counter.
+// Without them ask { stub: true } is refused; nothing else needs them.
+try {
+  migratePlanStubs(db);
+} catch (error) {
+  console.warn(`[projects] migration 0053 failed; retrying on next boot: ${error?.message || error}`);
 }
 
 const conversationColumns = db.prepare(`PRAGMA table_info(conversations)`).all().map((c) => c.name);

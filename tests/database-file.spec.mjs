@@ -67,6 +67,68 @@ async function about(relay) {
   return response.json();
 }
 
+// Resolves once a writer can open the database a killed relay left.
+// host-platform: server.js is a supervisor, and the runtime it launched holds
+// the database and maps its -shm. On Windows relay.kill() ends the supervisor
+// (and with it the runtime) and awaits its exit, but the runtime can still be
+// torn down then: it maps the -shm for some milliseconds more, and the first
+// opener's truncate of that file fails with SQLITE_IOERR_TRUNCATE ("disk I/O
+// error"). Same probe as the packed-update test's waitForWritableDatabase.
+async function waitForWritableDatabase(dbFile, timeoutMs = 30_000) {
+  const startedAt = Date.now();
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      const db = new Database(dbFile, { fileMustExist: true });
+      try {
+        db.exec("BEGIN IMMEDIATE; ROLLBACK;");
+      } finally {
+        db.close();
+      }
+      return attempt;
+    } catch (error) {
+      if (!/^SQLITE_(IOERR|BUSY|LOCKED|CANTOPEN)/.test(String(error?.code || ""))) throw error;
+      const waited = Date.now() - startedAt;
+      if (waited > timeoutMs) {
+        throw new Error(`${dbFile} still refuses a writer after ${waited} ms and ${attempt} attempts: ${error.code} ${error.message}`, { cause: error });
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  }
+}
+
+// The runtime's pid as the relay's lock names it, read while the relay runs;
+// null without a lock.
+function lockedRuntimePid(state) {
+  try {
+    const pid = Number(JSON.parse(fs.readFileSync(path.join(state.dataDir, "relay-server.lock"), "utf8")).pid);
+    return Number.isInteger(pid) && pid > 0 ? pid : null;
+  } catch {
+    return null;
+  }
+}
+
+// Stops a relay that another start on the same data folder follows, then
+// waits until the pid its lock named is no longer listed.
+// host-platform: once, the next start was refused by the lock guard (exit 78,
+// "Relay already running") while the lock's pid was still listed; the cause
+// is not established.
+async function stopRelayForRestart(relay, state, timeoutMs = 30_000) {
+  const pid = lockedRuntimePid(state);
+  await relay.kill();
+  if (!pid) return;
+  const startedAt = Date.now();
+  for (;;) {
+    try {
+      process.kill(pid, 0);
+    } catch (error) {
+      if (error?.code !== "EPERM") return;
+    }
+    const waited = Date.now() - startedAt;
+    if (waited > timeoutMs) throw new Error(`relay runtime ${pid} still runs ${waited} ms after its supervisor ended`);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
 test("a fresh data dir: the relay creates oar.db, and no copilot.db appears", async () => {
   const state = createStateRoot();
   roots.push(state.stateRoot);
@@ -141,7 +203,8 @@ test("a copilot.db an earlier version's start alone wrote, beside a used oar.db:
   // that differs is ignored.
   const token = randomUUID();
   const first = await startRelayServer({ token, state, keepSecurityNotices: true, ...SLOW_START });
-  await first.kill();
+  await stopRelayForRestart(first, state);
+  await waitForWritableDatabase(path.join(state.dataDir, "oar.db"));
   // 0.9.19 writes no db_last_run (0.9.20's backup step does).
   const started = new Database(path.join(state.dataDir, "oar.db"));
   started.prepare("DELETE FROM app_settings WHERE key = 'db_last_run'").run();

@@ -96,7 +96,7 @@ import {
   formatOpenAIImageUsd,
 } from '../../shared/openai-image-spend.mjs';
 import { principalOf } from './relay-principal.mjs';
-import { SETTLED_PROJECT_REF_FIELD, createSessionProjectRefs, creatorLineageField, projectBootstrapFields, projectCreateOutcome, projectRefField, projectSettingField, requestedProjectRef } from './session-project-ref.mjs';
+import { SETTLED_PROJECT_REF_FIELD, createSessionProjectRefs, creatorLineageField, isProjectErrorCode, projectBootstrapFields, projectHereFailure, sentProjectArgs, projectCreateOutcome, projectRefField, projectSettingField, requestedProjectRef } from './session-project-ref.mjs';
 import { AUTH_ANSWER_PERSON_REQUIRED_MESSAGE, AUTH_ERROR_CODES } from '../../shared/relay-route-policy.mjs';
 import { PLAN_ONLY_ERROR_CODE, planOnlyRefusesMode } from '../../shared/plan-only.mjs';
 import { RELAY_EVENT_DEFAULT_TYPES, RELAY_EVENT_RELAY_LEVEL_TYPES, needsNoSessions } from '../../shared/relay-events.mjs';
@@ -815,7 +815,7 @@ export function createRemoteRelayDispatcher({
   } = createRemoteRelayGroupGate({ call, agentRights: () => registry.agentRights || null, refuse, isRemoteRelayError });
   const projectTool = createProjectTool({
     parts: projects, agentRights: () => registry.agentRights || null, getCallerContext, consumeRateLimit, auditWrite, localTarget, randomUUID, logger,
-    registry, client, relayAccess, buildOrigin, projectRefs, mapRemoteError, requestApproval,
+    registry, client, relayAccess, buildOrigin, projectRefs, mapRemoteError, requestApproval, relayAsks,
   });
   const browserTool = createBrowserLinkTool({ browserLink, browserLinkAgents, dataDir, getCallerContext, requestApproval, consumeRateLimit, localTarget, registry, repository, client, relayAccess, logger, now });
 
@@ -1872,7 +1872,7 @@ export function createRemoteRelayDispatcher({
         // resolves it again: an ambiguous one is refused before anything is created.
         ...(args.group ? { group: ctx.group?.id || ctx.group?.name || args.group } : {}),
         ...(ctx.groupCreateAllowed ? { [GROUP_CREATE_ALLOWED_FIELD]: true } : {}),
-        ...projectBootstrapFields(args, ctx.projectRef, ctx.pausedProjectAllowed),
+        ...projectBootstrapFields({ ...args, ...sentProjectArgs(ctx.projectRef, ctx.relay, args) }, ctx.projectRef, ctx.pausedProjectAllowed),
         origin,
       },
     }).catch((error) => projectTool.holdPaused(ctx, args, error, () => bootstrapWith(effort), () => {
@@ -2119,6 +2119,7 @@ export function createRemoteRelayDispatcher({
       if (remoteCode === SESSION_SETTINGS_CODES.notFound) {
         return new DispatchFailure(404, C.notFound, `Session ${session} was not found on ${where}.`, { session });
       }
+      if (isProjectErrorCode(remoteCode)) return failed(404, C.invalidInput, text, { remoteCode }); // the target's tracker, not an older OAR
       return new DispatchFailure(400, C.unsupported,
         `${sentence(where)} cannot change a session's settings for agents yet: it runs an older OAR (no update_session there). Nothing was changed.`, { session });
     }
@@ -2178,7 +2179,7 @@ export function createRemoteRelayDispatcher({
     const runtime = isPlainObject(conversation?.runtimeSession) ? conversation.runtimeSession : {};
     const provider = toText(runtime.providerType).toLowerCase() || 'github';
     const where = `on relay "${ctx.relay.name}"`;
-    const settings = requestedSettings(args);
+    const settings = { ...requestedSettings(args), ...sentProjectArgs(ctx.projectRef, ctx.relay, args) };
     const notes = ctx.projectRef?.unverified ? [`The project's relay could not be reached: project "${args.project}" is stored unchecked, pause state unknown.`] : [];
     let catalog = null;
     if (settings.model || settings.effort) catalog = await loadCatalog(ctx).catch(() => null);
@@ -2216,7 +2217,7 @@ export function createRemoteRelayDispatcher({
       }
       if (!offered) notes.push(`Effort "${settings.effort}" could not be checked against ${model || provider} ${where} (no list of its efforts); it was set as asked.`);
     }
-    const dry = await sessionSettingsCall(ctx, session, { settings, dry_run: true }).catch((error) => { throw olderGroupTargetFailure(ctx, error, settings.group) || error; });
+    const dry = await sessionSettingsCall(ctx, session, { settings, dry_run: true }).catch((error) => { throw olderGroupTargetFailure(ctx, error, settings.group) || projectHereFailure(projectRefs, ctx.relay, args, error) || error; });
     if (!Array.isArray(dry?.changed)) {
       throw new DispatchFailure(502, `${REMOTE_RELAY_ERROR_CODES.httpPrefix}502`, `Relay "${ctx.relay.name}" did not answer the check of the change as expected. Nothing was changed.`, { session });
     }
@@ -3671,7 +3672,7 @@ export function createRemoteRelayDispatcher({
     // This relay's projects and its linked browsers: their own gates and
     // cards, no hop limit (never throws); in flight like every action, so a
     // card holds the turn.
-    for (const delegate of [projectTool, browserTool].filter((tool) => tool.handles(validation.action))) {
+    for (const delegate of [projectTool, browserTool].filter((tool) => tool.handles(validation.action, validation.args))) {
       adjustInflight(callerConversationId, 1);
       try {
         return await delegate.run({ conversationId: callerConversationId, action: validation.action, args: validation.args, req, signal });

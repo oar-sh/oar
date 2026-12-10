@@ -19,6 +19,7 @@ import { LINK_KINDS, PROJECT_ERRORS as E, SLICE_STATES } from './project-service
 import { neededRights, planProjectWrite, stepRights } from './project-peer.mjs';
 import { createProjectParts, createProjectTool } from './project-tool.mjs';
 import { tagPrincipal } from './relay-principal.mjs';
+import { createRelayAskService } from './relay-ask-service.mjs';
 import { createRemoteRelayDispatcher } from './remote-relay-dispatcher.mjs';
 import { createTokenUsageService } from './token-usage-service.mjs';
 import { normalizeTurnTokenUsageReport } from '../../shared/turn-token-usage.mjs';
@@ -69,6 +70,7 @@ function setup({
   repo = null,
   callerProvider = null,
   wrapParts = null,
+  asks = false,
 } = {}) {
   const db = new Database(':memory:');
   applySchema(db);
@@ -107,6 +109,13 @@ function setup({
   });
   let uuid = 0;
   const clock = { now: Date.parse('2026-12-01T10:00:00.000Z') };
+  // The relay's asks, wired to the plan stubs as the runtime does.
+  const relayAsks = asks ? createRelayAskService({
+    db,
+    now: () => clock.now,
+    onAnswered: (ask) => service.answerStub(ask.id, { answer: ask.answer, choice: ask.choice, dismissed: ask.status === 'dismissed' }),
+    logger: { log() {}, warn() {} },
+  }) : null;
   const dispatcher = createRemoteRelayDispatcher({
     registry: {
       list: () => [],
@@ -129,6 +138,7 @@ function setup({
     emitStatusEvent: (event) => events.push(event),
     randomUUID: () => `uuid-${++uuid}`,
     projects: wrapParts ? wrapParts(parts) : parts,
+    relayAsks,
   });
   // A call carries the calling session's own agent token unless `req` is given.
   const run = (action, args = {}, { conversationId = 'c-1', ...opts } = {}) => dispatcher.dispatch({
@@ -141,7 +151,7 @@ function setup({
   const audits = () => events.filter((event) => event.type === 'remote_relay');
   return {
     db, parts, service, dispatcher, run, rightCards, approvals, logs, events, audits, history, writeIds, slice, project, clock,
-    levels: () => storedLevels, grants,
+    levels: () => storedLevels, grants, relayAsks,
   };
 }
 
@@ -415,6 +425,274 @@ test('one update_project parks with another milestone change: an add, then an or
   assert.deepEqual(ordered.body.done.map((step) => step.step), ['order_milestones', 'unpark_milestone']);
   assert.deepEqual(states(), [['m2', 'open'], ['m1', 'open']]);
   assert.deepEqual(ctx.rightCards, []);
+});
+
+test('update_project milestones.update renames a milestone with the slices right; later parts name it by its new key', async () => {
+  const ctx = setup({ rightLevels: { slices: 'always', milestones: 'always' } });
+  const renamed = await ctx.run('update_project', {
+    project: 'garden',
+    milestones: { update: [{ milestone: 'm1', key: 'beds-1', title: 'Raised beds', goal: 'Four beds' }], park: ['beds-1'] },
+  });
+  assert.equal(renamed.status, 200, JSON.stringify(renamed.body));
+  assert.deepEqual(renamed.body.done.map((step) => step.step), ['update_milestone', 'park_milestone']);
+  const m1 = () => ctx.service.readProject('garden').milestones[0];
+  assert.deepEqual([m1().key, m1().title, m1().goal, m1().state], ['beds-1', 'Raised beds', 'Four beds', 'parked']);
+  // A parked milestone takes a new title and goal; "" clears the goal.
+  const parkedEdit = await ctx.run('update_project', { project: 'garden', milestones: { update: [{ milestone: 'beds-1', title: 'Beds', goal: '' }] } });
+  assert.equal(parkedEdit.status, 200, JSON.stringify(parkedEdit.body));
+  assert.deepEqual([m1().title, m1().goal || ''], ['Beds', '']);
+  // The same values again change nothing.
+  const same = await ctx.run('update_project', { project: 'garden', milestones: { update: [{ milestone: 'beds-1', title: 'Beds' }] } });
+  assert.equal(same.body.done[0].unchanged, true);
+  assert.deepEqual(ctx.rightCards, []);
+});
+
+test('milestones.update: a key taken is refused; a closed milestone keeps its key, its title and goal change', async () => {
+  const ctx = setup({ rightLevels: { slices: 'always' } });
+  ctx.service.addMilestone(owner, 'garden', { key: 'm2', title: 'Paths' });
+  ctx.service.addSlice(owner, 'garden', { milestone: 'm2', key: 's3', title: 'Gravel' });
+  const taken = await ctx.run('update_project', { project: 'garden', milestones: { update: [{ milestone: 'm2', key: 'm1' }] } });
+  assert.equal(taken.status, 409);
+  assert.equal(taken.body.code, E.keyTaken);
+  ctx.service.setSliceState(owner, 'garden', 's3', { state: 'dropped', note: 'not this year' });
+  ctx.service.closeMilestone(owner, 'garden', 'm2');
+  const before = ctx.history();
+  const keyed = await ctx.run('update_project', { project: 'garden', milestones: { update: [{ milestone: 'm2', key: 'paths', title: 'Paths 2026' }] } });
+  assert.equal(keyed.status, 409);
+  assert.equal(keyed.body.code, E.milestoneClosed);
+  assert.equal(ctx.history(), before);
+  const titled = await ctx.run('update_project', { project: 'garden', milestones: { update: [{ milestone: 'm2', key: 'm2', title: 'Paths 2026', goal: 'Done' }] } });
+  assert.equal(titled.status, 200, JSON.stringify(titled.body));
+  const m2 = ctx.service.readProject('garden').milestones[1];
+  assert.deepEqual([m2.key, m2.title, m2.goal, m2.state], ['m2', 'Paths 2026', 'Done', 'closed']);
+
+  const refused = setup({ rightAnswer: { approved: false } });
+  const answer = await refused.run('update_project', { project: 'garden', milestones: { update: [{ milestone: 'm1', title: 'Other' }] } });
+  assert.equal(answer.status, 403);
+  assert.equal(answer.body.code, E.rightRequired);
+  assert.deepEqual(refused.rightCards, ['slices']);
+  assert.equal(refused.service.readProject('garden').milestones[0].title, 'Beds');
+});
+
+test('read_project view compact: per milestone key, title, state, counts; per slice key, title, state, claimer, warning kinds; no notes, links, history or usage', async () => {
+  const ctx = setup();
+  ctx.service.editSlice(owner, 'garden', 's1', { notes: 'Loam and compost, two bags each' });
+  ctx.service.addLink(owner, 'garden', { kind: 'url', ref: 'https://example.com/soil', slice: 's1' });
+  assert.equal((await ctx.run('update_slice', { project: 'garden', slice: 's2', state: 'in_progress' })).status, 200);
+  const answer = await ctx.run('read_project', { project: 'garden', view: 'compact' });
+  assert.equal(answer.status, 200, JSON.stringify(answer.body));
+  const body = answer.body;
+  assert.equal(body.view, 'compact');
+  for (const field of ['links', 'history', 'usage', 'pendingVerifications', 'groups', 'sizeNote']) assert.equal(field in body, false, field);
+  assert.deepEqual(Object.keys(body.project).sort(), ['id', 'key', 'name', 'state', 'version']);
+  const [m1] = body.milestones;
+  assert.deepEqual({ ...m1, slices: undefined, id: undefined }, { id: undefined, key: 'm1', title: 'Beds', state: 'open', counts: { total: 2, planned: 1, in_progress: 1 }, slices: undefined });
+  const [s1, s2] = m1.slices;
+  assert.deepEqual(Object.keys(s1).sort(), ['id', 'key', 'state', 'title']);
+  assert.deepEqual([s2.key, s2.state, s2.claimer.session], ['s2', 'in_progress', 'c-1']);
+  assert.equal(JSON.stringify(body).includes('Loam'), false);
+  assert.deepEqual(body.warnings, { count: 0, kinds: {} });
+
+  // states narrows the slices; the counts still count them all.
+  const narrowed = await ctx.run('read_project', { project: 'garden', view: 'compact', states: ['in_progress'] });
+  assert.deepEqual(narrowed.body.states, ['in_progress']);
+  assert.deepEqual(narrowed.body.milestones[0].slices.map((slice) => slice.key), ['s2']);
+  assert.equal(narrowed.body.milestones[0].counts.total, 2);
+  // view full is the default form.
+  const full = await ctx.run('read_project', { project: 'garden', view: 'full' });
+  assert.equal(full.body.view, undefined);
+  assert.ok(Array.isArray(full.body.links));
+  // A milestone of a compact read: only that one.
+  ctx.service.addMilestone(owner, 'garden', { key: 'm2', title: 'Paths' });
+  const one = await ctx.run('read_project', { project: 'garden', view: 'compact', milestone: 'm2' });
+  assert.deepEqual(one.body.milestones.map((milestone) => milestone.key), ['m2']);
+});
+
+test('read_project compact carries warning kinds; a full read over the size limit says so first and names view and milestone', async () => {
+  const ctx = setup();
+  ctx.service.editSlice(owner, 'garden', 's1', { dependsOn: ['s2'] });
+  ctx.service.setSliceState(owner, 'garden', 's1', { state: 'in_progress' });
+  ctx.service.setSliceState(owner, 'garden', 's1', { state: 'implemented', note: 'built' });
+  ctx.service.setSliceState(owner, 'garden', 's1', { state: 'verified', checkNote: 'looked' });
+  const compact = await ctx.run('read_project', { project: 'garden', view: 'compact' });
+  const s1 = compact.body.milestones[0].slices.find((slice) => slice.key === 's1');
+  assert.ok(s1.warnings?.includes('verified_before_dependency'), JSON.stringify(s1));
+  assert.ok(compact.body.warnings.kinds.verified_before_dependency >= 1);
+
+  const small = await ctx.run('read_project', { project: 'garden' });
+  assert.equal(small.body.sizeNote, undefined);
+  const long = 'x'.repeat(3900);
+  for (let index = 0; index < 30; index += 1) {
+    ctx.service.addSlice(owner, 'garden', { milestone: 'm1', key: `big${index}`, title: `Big ${index}`, notes: long });
+  }
+  const big = await ctx.run('read_project', { project: 'garden' });
+  assert.equal(big.status, 200);
+  assert.equal(Object.keys(big.body)[2], 'sizeNote', 'right after ok and relay');
+  assert.match(big.body.sizeNote, /over the 100000 a tool result holds/);
+  assert.match(big.body.sizeNote, /view "compact"/);
+  assert.match(big.body.sizeNote, /milestone "<key>"/);
+  assert.equal(big.body.milestones[0].slices.length, 32, 'the answer stays whole');
+  const bigCompact = await ctx.run('read_project', { project: 'garden', view: 'compact' });
+  assert.equal(bigCompact.body.sizeNote, undefined);
+  assert.ok(JSON.stringify(bigCompact.body).length < 10_000);
+});
+
+test('update_slice append_note adds a dated, signed paragraph with no right; two appends both land; notes still replace', async () => {
+  const ctx = setup({ rightAnswer: { approved: false } });
+  ctx.service.editSlice(owner, 'garden', 's1', { notes: 'Loam.' });
+  const first = await ctx.run('update_slice', { project: 'garden', slice: 's1', append_note: 'Checked the pH: 6.5.' });
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  assert.deepEqual(first.body.done.map((step) => step.step), ['append_note']);
+  assert.deepEqual(ctx.rightCards, []);
+  const second = await ctx.run('update_slice', { project: 'garden', slice: 's1', append_note: 'Compost added.' });
+  assert.equal(second.status, 200, JSON.stringify(second.body));
+  const notes = ctx.service.readProject('garden').milestones[0].slices[0].notes;
+  assert.match(notes, /^Loam\.\n\n_\d{4}-\d\d-\d\d \d\d:\d\dZ, agent c-1 on win-test:_ Checked the pH: 6\.5\.\n\n_\d{4}-\d\d-\d\d \d\d:\d\dZ, agent c-1 on win-test:_ Compost added\.$/);
+  assert.equal(second.body.done[0].notesRemaining, 20_000 - notes.length);
+  const row = ctx.service.readHistory('garden', { limit: 1 }).entries.at(-1);
+  assert.deepEqual([row.action, row.actor.kind, row.after.appended], ['slice.update', 'agent', true]);
+  // An empty slice gets the paragraph alone; the owner signs as the owner.
+  ctx.service.appendSliceNote(owner, 'garden', 's2', 'Seeds from last year.');
+  assert.match(ctx.service.readProject('garden').milestones[0].slices[1].notes, /^_[^_]+, the owner:_ Seeds from last year\.$/);
+  // notes still needs the right and replaces.
+  assert.equal((await ctx.run('update_slice', { project: 'garden', slice: 's1', notes: 'Fresh' })).body.code, E.rightRequired);
+});
+
+test('append_note over the notes limit is refused with the room that is left; nothing changes', async () => {
+  const ctx = setup();
+  ctx.service.editSlice(owner, 'garden', 's1', { notes: 'x'.repeat(19_900) });
+  const before = ctx.history();
+  const answer = await ctx.run('update_slice', { project: 'garden', slice: 's1', append_note: 'y'.repeat(200) });
+  assert.equal(answer.status, 400, JSON.stringify(answer.body));
+  assert.equal(answer.body.code, E.tooLong);
+  const remaining = answer.body.details.remaining;
+  assert.ok(remaining > 0 && remaining < 100, String(remaining));
+  assert.match(answer.body.error, new RegExp(`${remaining} characters are left`));
+  assert.equal(ctx.history(), before);
+  const fits = await ctx.run('update_slice', { project: 'garden', slice: 's1', append_note: 'y'.repeat(remaining) });
+  assert.equal(fits.status, 200, JSON.stringify(fits.body));
+  assert.equal(ctx.service.readProject('garden').milestones[0].slices[0].notes.length, 20_000);
+  const blank = await ctx.run('update_slice', { project: 'garden', slice: 's2', append_note: '   ' });
+  assert.equal(blank.status, 400);
+});
+
+// s2 implemented by c-impl at commit A on branch impl.
+async function implementedByOther(ctx) {
+  const A = 'a'.repeat(40);
+  assert.equal((await ctx.run('update_slice', { project: 'garden', slice: 's2', state: 'in_progress' }, { conversationId: 'c-impl' })).status, 200);
+  const done = await ctx.run('update_slice', { project: 'garden', slice: 's2', state: 'implemented', commit: A, branch: 'impl' }, { conversationId: 'c-impl' });
+  assert.equal(done.status, 200, JSON.stringify(done.body));
+  return A;
+}
+
+test('implemented again by another session corrects the evidence: the slices right and a note; the work stays the implementer\'s', async () => {
+  const ctx = setup({ rightLevels: { slices: 'always' } });
+  const A = await implementedByOther(ctx);
+  const B = 'b'.repeat(40);
+  const noNote = await ctx.run('update_slice', { project: 'garden', slice: 's2', state: 'implemented', commit: B, branch: 'main' });
+  assert.equal(noNote.status, 400, JSON.stringify(noNote.body));
+  assert.equal(noNote.body.code, E.noteRequired);
+  const fixed = await ctx.run('update_slice', { project: 'garden', slice: 's2', state: 'implemented', commit: B, branch: 'main', note: 'merged as a squash' });
+  assert.equal(fixed.status, 200, JSON.stringify(fixed.body));
+  assert.equal(fixed.body.done[0].corrected, true);
+  const slice = ctx.service.readProject('garden').milestones[0].slices[1];
+  assert.deepEqual([slice.state, slice.implemented.conversationId, slice.implemented.commit, slice.implemented.branch], ['implemented', 'c-impl', B, 'main']);
+  assert.equal(slice.implemented.correctedBy.conversationId, 'c-1');
+  assert.deepEqual(slice.implementers.map((item) => item.conversationId), ['c-impl', 'c-1'], 'the corrector joins the implementers');
+  const row = ctx.service.readHistory('garden', { limit: 1 }).entries.at(-1);
+  assert.deepEqual([row.before.implemented.commit, row.after.implemented.commit, row.after.corrected, row.after.note], [A, B, true, 'merged as a squash']);
+  assert.deepEqual(ctx.rightCards, []);
+  // The implementer itself still updates its evidence with no right and no note.
+  const own = await ctx.run('update_slice', { project: 'garden', slice: 's2', state: 'implemented', commit: A }, { conversationId: 'c-impl' });
+  assert.equal(own.status, 200, JSON.stringify(own.body));
+  assert.equal(own.body.done[0].corrected, undefined);
+});
+
+test('an evidence correction without the slices right asks for it and changes nothing when refused; a verified slice is not touched this way', async () => {
+  const ctx = setup({ rightAnswer: { approved: false } });
+  await implementedByOther(ctx);
+  const before = ctx.history();
+  const refused = await ctx.run('update_slice', { project: 'garden', slice: 's2', state: 'implemented', commit: 'b'.repeat(40), note: 'squash' });
+  assert.equal(refused.status, 403, JSON.stringify(refused.body));
+  assert.equal(refused.body.code, E.rightRequired);
+  assert.deepEqual(ctx.rightCards, ['slices']);
+  assert.equal(ctx.history(), before);
+
+  const allowed = setup({ rightLevels: { slices: 'always' } });
+  await implementedByOther(allowed);
+  allowed.service.setSliceState(owner, 'garden', 's2', { state: 'verified', checkNote: 'looked' });
+  const verified = await allowed.run('update_slice', { project: 'garden', slice: 's2', state: 'implemented', commit: 'b'.repeat(40), note: 'squash' });
+  assert.equal(verified.status, 403, JSON.stringify(verified.body));
+  assert.equal(verified.body.code, E.ownerOnly);
+});
+
+test('the session that corrected the evidence may not verify the slice, also after a reopen; another session and the owner may', async () => {
+  const ctx = setup({ rightLevels: { slices: 'always' } });
+  await implementedByOther(ctx);
+  const fixed = await ctx.run('update_slice', { project: 'garden', slice: 's2', state: 'implemented', commit: 'b'.repeat(40), note: 'squash' });
+  assert.equal(fixed.status, 200, JSON.stringify(fixed.body));
+  const before = ctx.history();
+  const own = await ctx.run('update_slice', { project: 'garden', slice: 's2', state: 'verified', check_note: 'ran it' });
+  assert.equal(own.body.code, E.sameSession, JSON.stringify(own.body));
+  // One of the corrector's line neither.
+  addConversation(ctx.db, 'c-child', { origin: { local: true, relayId: SELF, conversationId: 'c-1' } });
+  const child = await ctx.run('update_slice', { project: 'garden', slice: 's2', state: 'verified', check_note: 'ran it' }, { conversationId: 'c-child' });
+  assert.equal(child.body.code, E.sameSession, JSON.stringify(child.body));
+  assert.equal(ctx.history(), before);
+  // The owner verifies, reopens: the corrector still may not verify.
+  ctx.service.setSliceState(owner, 'garden', 's2', { state: 'verified', checkNote: 'looked' });
+  ctx.service.setSliceState(owner, 'garden', 's2', { state: 'implemented', note: 'look again' });
+  assert.deepEqual(ctx.slice('s2').state, 'implemented');
+  assert.deepEqual(JSON.parse(ctx.slice('s2').implementers_json).map((item) => item.conversationId), ['c-impl', 'c-1']);
+  const again = await ctx.run('update_slice', { project: 'garden', slice: 's2', state: 'verified', check_note: 'ran it' });
+  assert.equal(again.body.code, E.sameSession, JSON.stringify(again.body));
+  // Another session verifies.
+  addConversation(ctx.db, 'c-check', { origin: { local: true, relayId: SELF, conversationId: 'c-root' } });
+  const other = await ctx.run('update_slice', { project: 'garden', slice: 's2', state: 'verified', check_note: 'ran it' }, { conversationId: 'c-check' });
+  assert.equal(other.status, 200, JSON.stringify(other.body));
+  assert.equal(ctx.slice('s2').state, 'verified');
+});
+
+test('two sessions correct the evidence: neither may verify, also after a reopen and the implementer\'s own update', async () => {
+  const ctx = setup({ rightLevels: { slices: 'always' } });
+  await implementedByOther(ctx);
+  addConversation(ctx.db, 'c-fix2', { origin: { local: true, relayId: SELF, conversationId: 'c-root' } });
+  const first = await ctx.run('update_slice', { project: 'garden', slice: 's2', state: 'implemented', commit: 'b'.repeat(40), note: 'squash' });
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  const second = await ctx.run('update_slice', { project: 'garden', slice: 's2', state: 'implemented', commit: 'c'.repeat(40), note: 'rebased' }, { conversationId: 'c-fix2' });
+  assert.equal(second.status, 200, JSON.stringify(second.body));
+  const again = await ctx.run('update_slice', { project: 'garden', slice: 's2', state: 'implemented', commit: 'b'.repeat(40), note: 'back' });
+  assert.equal(again.status, 200, JSON.stringify(again.body));
+  const implemented = ctx.service.readProject('garden').milestones[0].slices[1].implemented;
+  assert.equal(implemented.correctedBy.conversationId, 'c-1', 'the latest corrector');
+  assert.deepEqual(implemented.correctors.map((item) => item.conversationId), ['c-1', 'c-fix2'], 'every corrector, once');
+  // The implementer updates its own evidence: the correctors stay on record.
+  const own = await ctx.run('update_slice', { project: 'garden', slice: 's2', state: 'implemented', commit: 'd'.repeat(40) }, { conversationId: 'c-impl' });
+  assert.equal(own.status, 200, JSON.stringify(own.body));
+  ctx.service.setSliceState(owner, 'garden', 's2', { state: 'verified', checkNote: 'looked' });
+  ctx.service.setSliceState(owner, 'garden', 's2', { state: 'implemented', note: 'look again' });
+  assert.deepEqual(JSON.parse(ctx.slice('s2').implementers_json).map((item) => item.conversationId), ['c-impl', 'c-1', 'c-fix2']);
+  for (const conversationId of ['c-1', 'c-fix2']) {
+    const refused = await ctx.run('update_slice', { project: 'garden', slice: 's2', state: 'verified', check_note: 'ran it' }, { conversationId });
+    assert.equal(refused.body.code, E.sameSession, `${conversationId}: ${JSON.stringify(refused.body)}`);
+  }
+  addConversation(ctx.db, 'c-check', { origin: { local: true, relayId: SELF, conversationId: 'c-root' } });
+  const other = await ctx.run('update_slice', { project: 'garden', slice: 's2', state: 'verified', check_note: 'ran it' }, { conversationId: 'c-check' });
+  assert.equal(other.status, 200, JSON.stringify(other.body));
+});
+
+test('an evidence correction keeps the verification waiting on the owner', async () => {
+  const ctx = setup({ rightLevels: { slices: 'always' } });
+  ctx.service.editSlice(owner, 'garden', 's2', { ownerVerifies: true });
+  await implementedByOther(ctx);
+  addConversation(ctx.db, 'c-check', { origin: { local: true, relayId: SELF, conversationId: 'c-root' } });
+  const asked = await ctx.run('update_slice', { project: 'garden', slice: 's2', state: 'verified', check_note: 'ran it' }, { conversationId: 'c-check' });
+  assert.equal(asked.body.done[0].status, 'awaiting_owner', JSON.stringify(asked.body));
+  const id = asked.body.done[0].verificationId;
+  const fixed = await ctx.run('update_slice', { project: 'garden', slice: 's2', state: 'implemented', commit: 'b'.repeat(40), note: 'squash' });
+  assert.equal(fixed.status, 200, JSON.stringify(fixed.body));
+  assert.equal(fixed.body.done[0].verificationKept, id);
+  assert.deepEqual(ctx.service.pendingVerifications('garden').verifications.map((row) => row.verificationId), [id]);
 });
 
 test('dropping a slice and taking it back need the slices right; a planning move does not', async () => {
@@ -819,6 +1097,95 @@ test('a commit id padded with zeros is refused at implemented and at verified, b
   assert.equal(JSON.parse(ctx.slice('s1').implemented_json).commit, real);
 });
 
+// ─── Merged mark ─────────────────────────────────────────────────────────────
+
+test('a verified commit whose check answers ok is marked merged by itself, and the mark stays on a reopen', async () => {
+  const ctx = setup({ repo: REPO });
+  implementedByWorker(ctx);
+  assert.equal(ctx.slice('s2').merged_json, null);
+  const verified = await ctx.run('update_slice', { project: 'garden', slice: 's2', state: 'verified', check_note: 'ran the tests', commit: COMMIT });
+  assert.equal(verified.status, 200, JSON.stringify(verified.body));
+  assert.ok(ctx.db.prepare("SELECT COUNT(*) AS n FROM project_outbox WHERE kind = 'recheck'").get().n > 0, 'the verify is watched');
+  const mark = JSON.parse(ctx.slice('s2').merged_json);
+  assert.deepEqual(mark, {
+    commit: COMMIT, branch: 'main', at: mark.at, by: { kind: 'relay', relayId: SELF },
+    check: { result: 'ok', ref: 'refs/remotes/origin/main', checkedAt: CHECKED_AT, relayId: SELF },
+  });
+  const compact = await ctx.run('read_project', { project: 'garden', view: 'compact' });
+  const s2 = compact.body.milestones[0].slices.find((slice) => slice.key === 's2');
+  assert.deepEqual(s2.merged, { commit: COMMIT, branch: 'main', check: 'ok' });
+  const full = await ctx.run('read_project', { project: 'garden' });
+  assert.equal(full.body.milestones[0].slices.find((slice) => slice.key === 's2').merged.commit, COMMIT);
+  ctx.service.setSliceState(owner, 'garden', 's2', { state: 'implemented', note: 'look again' });
+  assert.deepEqual(JSON.parse(ctx.slice('s2').merged_json), mark);
+
+  // A pending check marks nothing.
+  const cloud = setup({ repo: REPO, callerProvider: 'claude-cloud' });
+  implementedByWorker(cloud);
+  await cloud.run('update_slice', { project: 'garden', slice: 's2', state: 'verified', check_note: 'read the diff', commit: COMMIT });
+  assert.equal(cloud.slice('s2').state, 'verified');
+  assert.equal(cloud.slice('s2').merged_json, null);
+});
+
+test('update_slice merged: the slices right and this relay\'s check; ok and pending are stored, a failed check is refused', async () => {
+  let answer = { result: 'pending', reason: 'ref_missing', checkedAt: CHECKED_AT };
+  const checker = fakeChecker(() => answer);
+  const ctx = setup({ repo: REPO, checker, rightLevels: { slices: 'always' } });
+  implementedByWorker(ctx);
+  const version = ctx.slice('s2').version;
+  const pending = await ctx.run('update_slice', { project: 'garden', slice: 's2', merged: { commit: COMMIT } });
+  assert.equal(pending.status, 200, JSON.stringify(pending.body));
+  assert.deepEqual(pending.body.done.map((step) => step.step), ['merged']);
+  assert.equal(pending.body.commitCheck.result, 'pending');
+  assert.match(pending.body.commitCheck.text, /mark it merged again/);
+  assert.equal(checker.calls.at(-1).cwd, WORKSPACE);
+  assert.equal(ctx.slice('s2').state, 'implemented', 'the state stays');
+  assert.equal(ctx.slice('s2').version, version + 1);
+  const stored = JSON.parse(ctx.slice('s2').merged_json);
+  assert.equal(stored.check.result, 'pending');
+  assert.equal(stored.by.conversationId, 'c-1');
+  const row = ctx.db.prepare("SELECT * FROM project_history WHERE action = 'slice.merged'").get();
+  assert.equal(JSON.parse(row.after_json).merged.commit, COMMIT);
+
+  answer = { result: 'ok', ref: 'refs/remotes/origin/main', checkedAt: CHECKED_AT };
+  const ok = await ctx.run('update_slice', { project: 'garden', slice: 's2', merged: { commit: COMMIT } });
+  assert.equal(ok.body.commitCheck.result, 'ok', JSON.stringify(ok.body));
+  // A merged mark verified nothing: no re-check, no drift watch.
+  assert.equal(ctx.db.prepare("SELECT COUNT(*) AS n FROM project_outbox WHERE kind = 'recheck'").get().n, 0);
+  assert.equal(JSON.parse(ctx.slice('s2').merged_json).check.result, 'ok');
+  const again = await ctx.run('update_slice', { project: 'garden', slice: 's2', merged: { commit: COMMIT } });
+  assert.equal(again.body.done[0].unchanged, true, JSON.stringify(again.body));
+  assert.match(again.body.commitCheck.text, /Not stored\./);
+
+  answer = { result: 'not_on_target', ref: 'refs/remotes/origin/main', checkedAt: CHECKED_AT };
+  const before = ctx.history();
+  const refused = await ctx.run('update_slice', { project: 'garden', slice: 's2', merged: { commit: 'd'.repeat(40) } });
+  assert.equal(refused.body.code, E.commitCheckFailed, JSON.stringify(refused.body));
+  assert.equal(ctx.history(), before);
+
+  // A planned slice is refused; so is merged together with state.
+  const planned = await ctx.run('update_slice', { project: 'garden', slice: 's1', merged: { commit: COMMIT } });
+  assert.equal(planned.body.code, E.transition, JSON.stringify(planned.body));
+  const both = await ctx.run('update_slice', { project: 'garden', slice: 's2', state: 'verified', check_note: 'x', commit: COMMIT, merged: { commit: COMMIT } });
+  assert.equal(both.status, 400);
+  assert.match(both.body.error, /merged goes without state/);
+});
+
+test('update_slice merged needs the slices right and a project with a repo', async () => {
+  const ctx = setup({ repo: REPO, rightAnswer: { approved: false } });
+  implementedByWorker(ctx);
+  const before = ctx.history();
+  const denied = await ctx.run('update_slice', { project: 'garden', slice: 's2', merged: { commit: COMMIT } });
+  assert.equal(denied.body.code, E.rightRequired, JSON.stringify(denied.body));
+  assert.deepEqual(ctx.rightCards, ['slices']);
+  assert.equal(ctx.history(), before);
+
+  const bare = setup({ rightLevels: { slices: 'always' } });
+  implementedByWorker(bare);
+  const noRepo = await bare.run('update_slice', { project: 'garden', slice: 's2', merged: { commit: COMMIT } });
+  assert.equal(noRepo.body.code, E.evidenceRequired, JSON.stringify(noRepo.body));
+});
+
 test('update_slice: a slice by id or key, an archived project refused before any card', async () => {
   const ctx = setup({ rightAnswer: { approved: false } });
   const id = ctx.slice('s2').id;
@@ -1004,4 +1371,80 @@ test('a create with repo and branch files the proposal: stored, not active, pend
   const short = await ctx.run('update_project', { project: 'orchard', repo: 'example-org/orchard', branch: 'main' });
   assert.equal(short.status, 400, JSON.stringify(short.body));
   assert.equal(short.body.code, E.invalid);
+});
+
+// ─── Plan stubs: ask { stub: true, project } ─────────────────────────────────
+
+const STUB_ASK = { question: 'Which mulch for the beds?', options: ['Bark', 'Straw'], detail: 'Bark lasts longer.', stub: true, project: 'garden' };
+const askRows = (ctx) => ctx.db.prepare('SELECT id, status FROM relay_asks ORDER BY rowid').all();
+
+test('ask with stub files the card as a plan stub of the parked milestone, after the slices right; the owner\'s answer lands in the slice', async () => {
+  const ctx = setup({ asks: true });
+  ctx.service.addMilestone(owner, 'garden', { key: 'later', title: 'Later' });
+  ctx.service.parkMilestone(owner, 'garden', 'later');
+  const asked = await ctx.run('ask', STUB_ASK);
+  assert.equal(asked.status, 200, JSON.stringify(asked.body));
+  assert.equal(asked.body.status, 'pending');
+  assert.deepEqual(ctx.rightCards, ['slices']);
+  assert.equal(asked.body.stub.key, 'ps-0001');
+  assert.equal(asked.body.stub.number, 1);
+  assert.equal(asked.body.question.question, STUB_ASK.question);
+  const row = ctx.slice('ps-0001');
+  assert.equal(row.title, STUB_ASK.question);
+  assert.equal(row.notes_md, STUB_ASK.detail);
+  assert.equal(row.state, 'planned');
+  assert.equal(JSON.parse(row.stub_json).askId, asked.body.question_id);
+  assert.equal(ctx.audits().at(-1).action, 'ask');
+  // read_project shows the stub: its text in full, the compact view its number.
+  const read = await ctx.run('read_project', { project: 'garden' });
+  const later = read.body.milestones.find((m) => m.key === 'later');
+  assert.deepEqual(later.slices[0].stub, { number: 1, question: STUB_ASK.question, detail: STUB_ASK.detail, askId: asked.body.question_id });
+  ctx.relayAsks.answer(asked.body.question_id, { answer: 'Bark', choice: 'Bark' });
+  const stub = JSON.parse(ctx.slice('ps-0001').stub_json);
+  assert.deepEqual([stub.answer, stub.choice], ['Bark', 'Bark']);
+  assert.ok(!Number.isNaN(Date.parse(stub.answeredAt)));
+  // A second stub numbers on; a dismissal is written too.
+  const second = await ctx.run('ask', { ...STUB_ASK, question: 'Water by hand?' });
+  assert.equal(second.body.stub.key, 'ps-0002');
+  ctx.relayAsks.dismiss(second.body.question_id);
+  assert.equal(JSON.parse(ctx.slice('ps-0002').stub_json).dismissed, true);
+  // A plain ask is not a stub and stays the ask action's.
+  const plain = await ctx.run('ask', { question: 'Lunch?' });
+  assert.equal(plain.status, 200);
+  assert.equal(plain.body.stub, undefined);
+  ctx.relayAsks.answer(plain.body.question_id, { answer: 'yes' });
+  assert.equal(ctx.db.prepare('SELECT COUNT(*) AS n FROM project_slices WHERE stub_json IS NOT NULL').get().n, 2);
+});
+
+test('ask with stub is refused with nothing asked: no parked milestone, no right, another caller, another session, project without stub', async () => {
+  const ctx = setup({ asks: true, rightAnswer: (request) => ({ approved: request.agentRight.right !== 'slices', scope: 'once' }) });
+  const noRight = await ctx.run('ask', STUB_ASK);
+  assert.equal(noRight.status, 403);
+  assert.equal(noRight.body.code, E.rightRequired);
+  const open = setup({ asks: true });
+  const noParked = await open.run('ask', STUB_ASK);
+  assert.equal(noParked.status, 400);
+  assert.equal(noParked.body.code, E.invalid);
+  assert.match(noParked.body.error, /park one first/);
+  const cli = await open.run('ask', STUB_ASK, { req: cliToken() });
+  assert.equal(cli.body.code, E.readOnlyCaller);
+  const forOther = await open.run('ask', { ...STUB_ASK, session: 'c-impl' });
+  assert.equal(forOther.status, 400);
+  const projectAlone = await open.run('ask', { question: 'Q?', project: 'garden' });
+  assert.equal(projectAlone.status, 400);
+  assert.match(projectAlone.body.error, /only with stub/);
+  const missing = await open.run('ask', { ...STUB_ASK, project: 'nowhere' });
+  assert.equal(missing.body.code, E.notFound);
+  assert.deepEqual([...askRows(ctx), ...askRows(open)], []);
+  assert.equal(open.slice('ps-0001'), undefined);
+});
+
+test('ask with stub on a relay without the ask service answers unsupported and files nothing', async () => {
+  const ctx = setup();
+  ctx.service.addMilestone(owner, 'garden', { key: 'later', title: 'Later' });
+  ctx.service.parkMilestone(owner, 'garden', 'later');
+  const asked = await ctx.run('ask', STUB_ASK);
+  assert.equal(asked.status, 503);
+  assert.equal(asked.body.code, CODES.unsupported);
+  assert.equal(ctx.slice('ps-0001'), undefined);
 });

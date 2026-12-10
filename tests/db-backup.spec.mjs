@@ -63,6 +63,68 @@ function tables(file) {
   }
 }
 
+// Resolves once a writer can open the database a killed relay left.
+// host-platform: server.js is a supervisor, and the runtime it launched holds
+// the database and maps its -shm. On Windows relay.kill() ends the supervisor
+// (and with it the runtime) and awaits its exit, but the runtime can still be
+// torn down then: it maps the -shm for some milliseconds more, and the first
+// opener's truncate of that file fails with SQLITE_IOERR_TRUNCATE ("disk I/O
+// error"). Same probe as the packed-update test's waitForWritableDatabase.
+async function waitForWritableDatabase(dbFile, timeoutMs = 30_000) {
+  const startedAt = Date.now();
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      const db = new Database(dbFile, { fileMustExist: true });
+      try {
+        db.exec("BEGIN IMMEDIATE; ROLLBACK;");
+      } finally {
+        db.close();
+      }
+      return attempt;
+    } catch (error) {
+      if (!/^SQLITE_(IOERR|BUSY|LOCKED|CANTOPEN)/.test(String(error?.code || ""))) throw error;
+      const waited = Date.now() - startedAt;
+      if (waited > timeoutMs) {
+        throw new Error(`${dbFile} still refuses a writer after ${waited} ms and ${attempt} attempts: ${error.code} ${error.message}`, { cause: error });
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  }
+}
+
+// The runtime's pid as the relay's lock names it, read while the relay runs;
+// null without a lock.
+function lockedRuntimePid(state) {
+  try {
+    const pid = Number(JSON.parse(fs.readFileSync(path.join(state.dataDir, "relay-server.lock"), "utf8")).pid);
+    return Number.isInteger(pid) && pid > 0 ? pid : null;
+  } catch {
+    return null;
+  }
+}
+
+// Stops a relay that another start on the same data folder follows, then
+// waits until the pid its lock named is no longer listed.
+// host-platform: once, the next start was refused by the lock guard (exit 78,
+// "Relay already running") while the lock's pid was still listed; the cause
+// is not established.
+async function stopRelayForRestart(relay, state, timeoutMs = 30_000) {
+  const pid = lockedRuntimePid(state);
+  await relay.kill();
+  if (!pid) return;
+  const startedAt = Date.now();
+  for (;;) {
+    try {
+      process.kill(pid, 0);
+    } catch (error) {
+      if (error?.code !== "EPERM") return;
+    }
+    const waited = Date.now() - startedAt;
+    if (waited > timeoutMs) throw new Error(`relay runtime ${pid} still runs ${waited} ms after its supervisor ended`);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
 test("the first start of a new version backs the database up before its migrations; a restart backs up nothing", async () => {
   const state = createStateRoot();
   roots.push(state.stateRoot);
@@ -81,8 +143,9 @@ test("the first start of a new version backs the database up before its migratio
     const about = await (await fetch(`${relay.baseUrl}/api/about`, { headers: { Authorization: `Bearer ${relay.token}` } })).json();
     expect(about.backups).toMatchObject({ enabled: true, keep: 2, dir: state.dbBackupsDir, kept: 1, lastResult: { status: "written", file } });
   } finally {
-    await relay.kill();
+    await stopRelayForRestart(relay, state);
   }
+  await waitForWritableDatabase(path.join(state.dataDir, "oar.db"));
   expect(tables(path.join(state.dataDir, "oar.db"))).toContain("conversations");
 
   relay = await startRelayServer({ token, state, port: relay.port, ...SLOW_START });
@@ -98,7 +161,8 @@ test("three version changes with keep 2 leave the newest two", async () => {
   for (const version of [null, "0.9.2", "0.9.3"]) {
     if (version) setLastRunVersion(state, version);
     const relay = await startRelayServer({ token, state, ...SLOW_START });
-    await relay.kill();
+    await stopRelayForRestart(relay, state);
+    await waitForWritableDatabase(path.join(state.dataDir, "oar.db"));
   }
   expect(backups(state).map((name) => name.replace(/\d{8}-\d{6}/, "T"))).toEqual([
     "oar-0.9.2-T-pre-update.db",

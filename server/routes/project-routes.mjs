@@ -34,10 +34,31 @@
 //                                            the owner's "Move to milestone…"
 //                                            ({ milestone, after?, version,
 //                                            milestoneVersion })
+//   POST   /api/projects/:projectId/milestones
+//                                            add a milestone ({ key, title,
+//                                            goal?, after?, version: the
+//                                            project's })
+//   PATCH  /api/projects/:projectId/milestones/:milestoneId
+//                                            its key, title, goal ({ version })
+//   POST   /api/projects/:projectId/milestones/:milestoneId/{close,reopen,park,unpark}
+//                                            ({ version }); a refused close
+//                                            names the open slices
+//   POST   /api/projects/:projectId/slices   add a slice ({ milestone, key,
+//                                            title, notes?, specRef?,
+//                                            dependsOn?, after?, state?,
+//                                            milestoneVersion })
+//   PATCH  /api/projects/:projectId/slices/:sliceId
+//                                            its title, notes, spec,
+//                                            dependencies, and state planned,
+//                                            ready or dropped ({ version,
+//                                            note? })
+//   DELETE /api/projects/:projectId/links/:linkId
+//                                            remove a link
 //   PATCH  /api/projects/:projectId          the settings ({ version, name?,
 //                                            goal?, key?, state?, pausedUntil?,
 //                                            pauseNote?, repo?, staleDays?,
-//                                            archived? }; project-settings.mjs)
+//                                            stubFloor?, archived? };
+//                                            project-settings.mjs)
 //   GET    /api/projects/:projectId/move-targets
 //                                            the paired relays it can move to,
 //                                            each asked now (the picker opened)
@@ -486,6 +507,148 @@ export function registerProjectRoutes(app, {
       logged('move slice', req.params.projectId, outcomeOf(error));
       sendError(res, error, 'move slice');
     }
+  });
+
+  // ─── The owner's milestones, slices and links ──────────────────────────────
+  // Each as the person, by the service's own rules, with the version the page
+  // showed: a stale one is a 409 conflict (with the current state, version and
+  // who changed it last), and the page reads it again.
+
+  function versionOf(body, field = 'version', what = 'version as shown') {
+    if (!Number.isSafeInteger(body[field])) throw new ProjectError(PROJECT_ERRORS.invalid, `${field} is the ${what}`, { field });
+    return body[field];
+  }
+  // The text fields a body may carry: a string each, else refused; absent ones left out.
+  function textFields(body, names) {
+    const out = {};
+    for (const [field, as = field] of names.map((name) => (Array.isArray(name) ? name : [name]))) {
+      if (body[field] === undefined) continue;
+      if (typeof body[field] !== 'string') throw new ProjectError(PROJECT_ERRORS.invalid, `${field} is text`, { field });
+      out[as] = body[field];
+    }
+    return out;
+  }
+  function dependsOnOf(body) {
+    if (body.dependsOn === undefined) return {};
+    if (!Array.isArray(body.dependsOn) || body.dependsOn.some((item) => typeof item !== 'string')) {
+      throw new ProjectError(PROJECT_ERRORS.invalid, 'dependsOn is a list of slices (keys or ids)', { field: 'dependsOn' });
+    }
+    return { dependsOn: body.dependsOn };
+  }
+  const bodyOf = (req) => (isPlainObject(req.body) ? req.body : {});
+  // One owner change: the answer, or the error, and one log line.
+  function ownerChange(res, what, projectRef, run) {
+    try {
+      const answer = run(parts.service());
+      logged(what, answer.projectId || projectRef, answer.unchanged ? 'unchanged' : 'ok');
+      res.json({ ok: true, ...answer });
+    } catch (error) {
+      logged(what, projectRef, outcomeOf(error));
+      sendError(res, error, what);
+    }
+  }
+
+  // POST /api/projects/:projectId/milestones — add one ({ key, title, goal?,
+  // after?, version: the project's }).
+  app.post('/api/projects/:projectId/milestones', auth, (req, res) => {
+    if (refuseRemote(req, res)) return;
+    ownerChange(res, 'add milestone', req.params.projectId, (service) => {
+      const body = bodyOf(req);
+      const version = versionOf(body, 'version', 'project\'s version as shown');
+      return service.addMilestone({ kind: 'person' }, req.params.projectId, textFields(body, ['key', 'title', 'goal', 'after']), { version });
+    });
+  });
+
+  // PATCH /api/projects/:projectId/milestones/:milestoneId — its key, title or
+  // goal ({ version, key?, title?, goal? }; a closed one keeps its key).
+  app.patch('/api/projects/:projectId/milestones/:milestoneId', auth, (req, res) => {
+    if (refuseRemote(req, res)) return;
+    ownerChange(res, 'change milestone', req.params.projectId, (service) => {
+      const body = bodyOf(req);
+      const version = versionOf(body, 'version', 'milestone\'s version as shown');
+      const changes = textFields(body, ['key', 'title', 'goal']);
+      if (!Object.keys(changes).length) throw new ProjectError(PROJECT_ERRORS.invalid, 'key, title or goal: what to change', { field: 'title' });
+      return service.updateMilestone({ kind: 'person' }, req.params.projectId, toText(req.params.milestoneId), changes, { version });
+    });
+  });
+
+  // POST /api/projects/:projectId/milestones/:milestoneId/{close,reopen,park,unpark}
+  // ({ version }). A close refused for open slices answers 409
+  // PROJECT_MILESTONE_NOT_DONE with details.open [{ id, key, title, state }].
+  const MILESTONE_STEPS = Object.freeze({
+    close: (service, ...rest) => service.closeMilestone(...rest),
+    reopen: (service, ...rest) => service.reopenMilestone(...rest),
+    park: (service, ...rest) => service.parkMilestone(...rest),
+    unpark: (service, ...rest) => service.unparkMilestone(...rest),
+  });
+  for (const [step, call] of Object.entries(MILESTONE_STEPS)) {
+    app.post(`/api/projects/:projectId/milestones/:milestoneId/${step}`, auth, (req, res) => {
+      if (refuseRemote(req, res)) return;
+      ownerChange(res, `${step} milestone`, req.params.projectId, (service) => {
+        const version = versionOf(bodyOf(req), 'version', 'milestone\'s version as shown');
+        return call(service, { kind: 'person' }, req.params.projectId, toText(req.params.milestoneId), { version });
+      });
+    });
+  }
+
+  // POST /api/projects/:projectId/slices — add one ({ milestone, key, title,
+  // notes?, specRef?, dependsOn?, after?, state?: planned | ready,
+  // milestoneVersion: the milestone's }).
+  app.post('/api/projects/:projectId/slices', auth, (req, res) => {
+    if (refuseRemote(req, res)) return;
+    ownerChange(res, 'add slice', req.params.projectId, (service) => {
+      const body = bodyOf(req);
+      const version = versionOf(body, 'milestoneVersion', 'milestone\'s version as shown');
+      const input = { ...textFields(body, ['milestone', 'key', 'title', 'notes', 'specRef', 'after', 'state']), ...dependsOnOf(body) };
+      if (input.state !== undefined && !['planned', 'ready'].includes(input.state)) {
+        throw new ProjectError(PROJECT_ERRORS.invalid, 'a new slice is planned or ready', { field: 'state' });
+      }
+      return service.addSlice({ kind: 'person' }, req.params.projectId, input, { version });
+    });
+  });
+
+  // PATCH /api/projects/:projectId/slices/:sliceId — its title, notes, spec
+  // and dependencies, and its state among planned, ready and dropped (with a
+  // note): { version, title?, notes?, specRef?, dependsOn?, state?, note? }.
+  // All of it or nothing: the edit, then the state, in one transaction.
+  const EDIT_STATES = Object.freeze(['planned', 'ready', 'dropped']);
+  app.patch('/api/projects/:projectId/slices/:sliceId', auth, (req, res) => {
+    if (refuseRemote(req, res)) return;
+    ownerChange(res, 'change slice', req.params.projectId, (service) => {
+      const body = bodyOf(req);
+      const version = versionOf(body, 'version', 'slice\'s version as shown');
+      const changes = { ...textFields(body, ['title', 'notes', 'specRef']), ...dependsOnOf(body) };
+      const { state, note } = textFields(body, ['state', 'note']);
+      if (state !== undefined && !EDIT_STATES.includes(state)) {
+        throw new ProjectError(PROJECT_ERRORS.invalid, `state is one of ${EDIT_STATES.join(', ')} here`, { field: 'state' });
+      }
+      if (note !== undefined && state === undefined) throw new ProjectError(PROJECT_ERRORS.invalid, 'note goes with state (the move it explains)', { field: 'note' });
+      if (!Object.keys(changes).length && state === undefined) {
+        throw new ProjectError(PROJECT_ERRORS.invalid, 'title, notes, specRef, dependsOn or state: what to change', { field: 'title' });
+      }
+      const sliceRef = toText(req.params.sliceId);
+      return service.transact(() => {
+        const person = { kind: 'person' };
+        const edited = Object.keys(changes).length ? service.editSlice(person, req.params.projectId, sliceRef, changes, { version }) : null;
+        const moved = state !== undefined
+          ? service.setSliceState(person, req.params.projectId, sliceRef, { state, note }, { version: edited ? edited.version : version })
+          : null;
+        const { unchanged: _unchanged, ...answer } = { ...edited, ...moved };
+        return [edited, moved].every((part) => !part || part.unchanged) ? { ...answer, unchanged: true } : answer;
+      });
+    });
+  });
+
+  // DELETE /api/projects/:projectId/links/:linkId — remove a link. A link is
+  // never edited, so it carries no version: one removed since answers 404
+  // PROJECT_LINK_NOT_FOUND, and the page reads the project again.
+  app.delete('/api/projects/:projectId/links/:linkId', auth, (req, res) => {
+    if (refuseRemote(req, res)) return;
+    ownerChange(res, 'remove link', req.params.projectId, (service) => {
+      const linkId = Number(req.params.linkId);
+      if (!Number.isSafeInteger(linkId) || linkId < 1) throw new ProjectError(PROJECT_ERRORS.invalid, 'linkId is a link\'s number', { field: 'linkId' });
+      return service.removeLink({ kind: 'person' }, req.params.projectId, linkId);
+    });
   });
 
   // ─── The settings and the home relay ───────────────────────────────────────

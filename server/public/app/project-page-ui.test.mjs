@@ -253,13 +253,29 @@ test('an import\'s draft: a Discard answered after the user switched to another 
   await ui.openProjectPage('prj_walnut', { repaint });
 });
 
+// A slice's "…" menu (context-menu.mjs, outside the page): its entries, and one chosen.
+const sliceMenuButton = (id = 'slc_s1') => host.querySelector(`[data-slice-id="${id}"] [data-page-action="slice-menu"]`);
+function sliceMenuLabels(id = 'slc_s1') {
+  sliceMenuButton(id).dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  const menu = document.querySelector('body > .context-menu');
+  const labels = menu ? [...menu.querySelectorAll('button')].map((node) => node.textContent) : [];
+  document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  return labels;
+}
+function sliceAction(label, id = 'slc_s1') {
+  sliceMenuButton(id).dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  const item = [...document.querySelectorAll('body > .context-menu button')].find((node) => node.textContent === label);
+  assert.ok(item, `${label} is in the slice's menu`);
+  item.click();
+}
+
 // The Reopen dialog: outside the page, so a reload keeps it.
 const reopenDialog = () => document.querySelector('body > dialog.project-reopen-dialog');
-const reopenButton = () => host.querySelector('[data-page-action="reopen"]');
+const reopenButton = () => sliceMenuButton();
 async function openReopen() {
   await wait(DEBOUNCE);
   clear();
-  click('[data-page-action="reopen"]');
+  sliceAction('Reopen…');
   const dialog = reopenDialog();
   assert.ok(dialog, 'the dialog is open');
   assert.equal(dialog.open || dialog.hasAttribute('open'), true);
@@ -267,11 +283,12 @@ async function openReopen() {
 }
 const submitReopen = (dialog) => dialog.querySelector('form').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
 
-test('Reopen: a dialog asks back to which state and why; Cancel sends nothing and gives focus back to the button', async () => {
+test('Reopen: in the slice\'s "…" menu; a dialog asks back to which state and why; Cancel sends nothing and gives focus back to the "…"', async () => {
+  assert.deepEqual(sliceMenuLabels(), ['Edit…', 'Reopen…']);
   const dialog = await openReopen();
   assert.equal(document.querySelectorAll('dialog.project-reopen-dialog').length, 1);
   assert.equal(dialog.querySelector('#project-reopen-title').textContent, 'Reopen s1');
-  click('[data-page-action="reopen"]');
+  sliceAction('Reopen…');
   assert.equal(document.querySelectorAll('dialog.project-reopen-dialog').length, 1, 'one at a time');
   dialog.querySelector('.project-reopen-cancel').click();
   await wait(20);
@@ -304,7 +321,7 @@ test('Reopen: no reason, no request; a reload while open keeps the reason; Reope
     ['GET', '/api/projects/prj_walnut', null],
   ]);
   assert.equal(reopenDialog(), null);
-  assert.equal(document.activeElement, reopenButton(), 'the slice drawn anew, its button has the focus');
+  assert.equal(document.activeElement, reopenButton(), 'the slice drawn anew, its "…" has the focus');
   assert.match(document.getElementById('relay-toast')?.textContent || document.getElementById('model-banner')?.textContent || '',
     /Reopened: 1 session told; 1 session on a paired relay being told\./);
 });
@@ -347,7 +364,7 @@ test('Reopen: a refusal of the reason stays in the dialog; a stale version close
 
 // The Move dialog: the other open and parked milestones of the page as drawn.
 const moveDialog = () => document.querySelector('body > dialog.project-move-dialog');
-const moveButton = () => host.querySelector('[data-page-action="move"]');
+const hasMove = () => sliceMenuLabels().includes('Move to milestone…');
 const BEDS = { id: 'mil_b', key: 'beds', title: 'Raised beds', state: 'open', version: 5, progress: { verified: 0, total: 1, dropped: 0, label: '0 of 1 verified' }, slices: [
   { id: 'slc_t1', key: 't1', title: 'Frame', state: 'planned', version: 1, commitCheck: 'none', claimed: null, awaitingOwner: false, verified: null },
 ] };
@@ -361,7 +378,7 @@ async function withTargets() {
 async function openMove() {
   await wait(DEBOUNCE);
   clear();
-  host.querySelector('[data-slice-id="slc_s1"] [data-page-action="move"]').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  sliceAction('Move to milestone…');
   const dialog = moveDialog();
   assert.ok(dialog, 'the dialog is open');
   assert.equal(dialog.open || dialog.hasAttribute('open'), true);
@@ -374,15 +391,16 @@ const pick = (dialog, name, value) => {
   select.dispatchEvent(new window.Event('change', { bubbles: true }));
 };
 
-test('Move: no button while every other milestone is closed; then a dialog with the other open and parked milestones and their places; Cancel sends nothing and gives focus back', async () => {
+test('Move: not in the menu while every other milestone is closed; then a dialog with the other open and parked milestones and their places; Cancel sends nothing and gives focus back', async () => {
   moreMilestones = [SHUT];
   click('[data-page-action="refresh"]');
   await wait(50);
-  assert.equal(moveButton(), null);
+  assert.equal(hasMove(), false);
   await withTargets();
+  assert.equal(hasMove(), true);
   const dialog = await openMove();
   assert.equal(dialog.querySelector('#project-move-title').textContent, 'Move s1 to milestone');
-  host.querySelector('[data-page-action="move"]').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  sliceAction('Move to milestone…');
   assert.equal(document.querySelectorAll('dialog.project-move-dialog').length, 1, 'one at a time');
   const options = (name) => [...dialog.querySelectorAll(`select[name="${name}"] option`)].map((option) => option.textContent);
   assert.deepEqual(options('milestone'), ['Raised beds', 'Shed (parked: counts nowhere)']);
@@ -392,7 +410,7 @@ test('Move: no button while every other milestone is closed; then a dialog with 
   dialog.querySelector('.project-reopen-cancel').click();
   await wait(20);
   assert.equal(moveDialog(), null);
-  assert.equal(document.activeElement, host.querySelector('[data-slice-id="slc_s1"] [data-page-action="move"]'));
+  assert.equal(document.activeElement, sliceMenuButton());
   assert.deepEqual(requests, []);
 });
 
@@ -447,7 +465,7 @@ test('Move: a refusal stays in the dialog; a stale answer closes it, says so and
     assert.deepEqual(requests.map((request) => [request.method, request.search]), [['POST', ''], ['GET', '']], code);
     assert.match(document.getElementById('relay-toast')?.textContent || document.getElementById('model-banner')?.textContent || '', /changed meanwhile/);
     assert.equal(window.localStorage.getItem(`${M}${SELF}.prj_walnut`), null, `${code}: no fold opened`);
-    assert.equal(document.activeElement, host.querySelector('[data-slice-id="slc_s1"] [data-page-action="move"]'), code);
+    assert.equal(document.activeElement, sliceMenuButton(), code);
   }
   moveRefusal = null;
   moreMilestones = [];

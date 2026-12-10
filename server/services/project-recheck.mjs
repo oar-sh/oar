@@ -100,7 +100,10 @@ export function createProjectRecheck({ parts, outbox, remote = () => null, regis
   function noteVerified({ home, projectId, sliceId, commitCheck, repo, conversationId, answer } = {}) {
     // A `verified` again the home did not take (a re-check that did not
     // count, or a home that knows none) leaves nothing.
-    const taken = (Array.isArray(answer?.done) ? answer.done : []).find((item) => item?.step === 'state') || answer;
+    const steps = Array.isArray(answer?.done) ? answer.done : [];
+    // A merged mark's check alone verified nothing: no watch, no re-check.
+    if (steps.some((item) => item?.step === 'merged') && !steps.some((item) => item?.step === 'state')) return;
+    const taken = steps.find((item) => item?.step === 'state') || answer;
     if (taken?.unchanged === true) return;
     if (commitCheck?.result === 'ok' && watch()) {
       const root = parts.verifier().verifierContext(text(conversationId)).conversationId || text(conversationId);

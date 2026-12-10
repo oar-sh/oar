@@ -319,7 +319,11 @@ export const REMOTE_RELAY_PROJECT_OUTBOX_CODES = Object.freeze({
 export const REMOTE_RELAY_COMMIT_CHECK_LIMIT = "The check reads only the verifier's checkout as it was last fetched, so it does not prove that the remote holds the commit.";
 // How many milestones or slices one update_project adds, and how long an
 // order list may be.
-export const REMOTE_RELAY_PROJECT_LIMITS = Object.freeze({ addMax: 50, orderMax: 500 });
+// readFullMaxChars: a full read_project answer longer than this (as JSON) says so
+// at its top and names view "compact" and milestone (what a tool result holds).
+export const REMOTE_RELAY_PROJECT_LIMITS = Object.freeze({ addMax: 50, orderMax: 500, readFullMaxChars: 100_000 });
+// read_project's views: full (the default) or compact (keys, titles, states, counts).
+export const REMOTE_RELAY_PROJECT_VIEWS = Object.freeze(['full', 'compact']);
 
 // The write actions that carry an agent's words to another relay's agent.
 export const REMOTE_RELAY_PROMPT_ACTIONS = Object.freeze(['send', 'create_session', 'answer_question']);
@@ -812,7 +816,7 @@ export const REMOTE_RELAY_TOOL_DESCRIPTION =
   + 'as image {path, width, height, mime, bytes}: a file on the relay you run on, which a markdown image of that path shows. '
   + 'Projects (the tracker of this relay or of a paired one, which keeps and decides on its own projects; relay may be left out: '
   + 'the relay of your session\'s own project, else "this"; a paired relay needs a mention, except for your session\'s own project there): '
-  + `list_projects lists them with their progress and warnings (a count; drafts and archived ones left out; relay "${REMOTE_RELAY_PROJECT_ALL}": this relay and the paired relays open here). read_project {project, milestone?} reads one: `
+  + `list_projects lists them with their progress and warnings (a count; drafts and archived ones left out; relay "${REMOTE_RELAY_PROJECT_ALL}": this relay and the paired relays open here). read_project {project, milestone?, view?, states?} reads one: `
   + 'its milestones and their slices in order, links, recent history, pending verifications and warnings (the project\'s, each with '
   + 'kind, sliceKey, since and text; a slice that has any lists its own): stale_in_progress, stale_implemented, commit_check, '
   + 'commit_pending (a verified slice whose commit check is still pending 2 hours after the verify; verified again with its commit, from a fetched checkout, checks it now), '
@@ -823,14 +827,17 @@ export const REMOTE_RELAY_TOOL_DESCRIPTION =
   + 'and the last (since: the first day counted; earlier turns are not, so no week before it is listed, and the week it falls in has '
   + 'from: that day; a turn split across slices or weeks counts once in each line it touched and once in the totals, so the lines\' '
   + 'turns may add up to more than the total, while tokens and cost add up), the paired relays\' share from their last answers (paired: '
-  + 'count and asOf). next_slice {project} names the first '
+  + 'count and asOf). view "compact" answers only per milestone its key, title, state and slice counts, per slice its key, title, state, '
+  + 'claimer and warning kinds (states [...] lists only slices in those states); a full answer longer than '
+  + `${REMOTE_RELAY_PROJECT_LIMITS.readFullMaxChars} characters says so at its top (sizeNote). next_slice {project} names the first `
   + 'ready slice whose dependencies are verified, and what blocks the ready ones before it. update_project {project, ...} plans one: '
   + 'create:true with name (and goal) creates a project under the key project; name and goal change it; repo and branch propose its '
   + 'repository (a full URL or user@host:path, not owner/repo; credentials are removed) and branch: stored but not active until the owner '
   + 'confirms it, so commit checks keep using the confirmed one (no right needed; one proposal waits per project, the newest; '
   + 'repoProposal.status answers pending, unchanged or current); when you create a project from a git checkout, pass create:true with repo '
-  + 'and branch (its origin and current branch) so the owner confirms them with one click; milestones {add, order} adds '
-  + 'milestones and puts them in order; milestones {park, unpark} parks milestones and takes them back (a parked milestone counts '
+  + 'and branch (its origin and current branch) so the owner confirms them with one click; milestones {add, update, order} adds '
+  + 'milestones, changes them (update [{milestone, key?, title?, goal?}]: the right to plan; a closed milestone keeps its key, its title '
+  + 'and goal may change; later parts of the same call name it by its new key) and puts them in order; milestones {park, unpark} parks milestones and takes them back (a parked milestone counts '
   + 'nowhere: not in the progress, never the current one, and next_slice passes its slices by); slices {add, move, milestone, order} adds '
   + 'slices, moves slices to another milestone of the project (move [{slice, milestone, after?}]: a slice keeps its id, state, history, '
   + 'links, checks, usage and dependencies; a closed milestone on either side refuses it; into a parked milestone from an open one it '
@@ -838,8 +845,10 @@ export const REMOTE_RELAY_TOOL_DESCRIPTION =
   + 'order lists that milestone\'s slices as they are after the move); close_milestone closes a milestone whose slices are all verified or dropped. Each '
   + 'of those is its own change, in that order; a refusal stops the rest, and its details list the '
   + 'changes already made (done). update_slice {project, slice, ...} works on a slice: state moves it (in_progress claims it; '
-  + 'implemented takes commit and branch; verified takes check_note, and commit on a project with a repo, and is for another session, '
-  + 'never yours or one of your line; note is the reason some moves need), notes replaces its notes, link {kind, ref, title?} adds a link. '
+  + 'implemented takes commit and branch (again on an implemented slice, by another session than the one that implemented it, it corrects the commit and branch: '
+  + 'it needs a note and the right to plan, the work stays its implementer\'s, and the corrector may not verify it); verified takes check_note, and commit on a project with a repo, and is for another session, '
+  + 'never yours or one of your line; note is the reason some moves need), notes replaces its notes, append_note adds a dated, signed paragraph at their end (no right needed), link {kind, ref, title?} adds a link, '
+  + 'merged {commit} marks the slice merged into the target branch (right to plan; checked as for verified, else pending). '
   + 'An import session runs in agent mode and writes to its own draft only, with no card. Of relay_tool it gets list_relays, '
   + 'list_projects, read_project, next_slice, update_project and update_slice on this relay; anything else answers 403 '
   + 'PROJECT_IMPORT_ONLY. Its states come in as claimed, verified only when this relay\'s commit check answers ok (else as '
@@ -980,13 +989,15 @@ export const REMOTE_RELAY_TOOL_INPUT_SCHEMA = Object.freeze({
         + 'create_session on a paused project waits for the owner\'s Allow on a card; Deny refuses (PROJECT_PAUSED). '
         + `update_session: "${REMOTE_RELAY_NO_PROJECT}" clears it. list_sessions and read_session show it as project. `
         + 'read_project / update_project / update_slice / next_slice / propose_rule: a project of the relay named, by key or id (update_project with create: '
-        + 'the new project\'s key, lowercase letters, digits, - and _). subscribe: the project project_changed watches, by key or id.',
+        + 'the new project\'s key, lowercase letters, digits, - and _). subscribe: the project project_changed watches, by key or id. '
+        + 'ask with stub: the project on this relay the plan stub is filed into.',
     },
     project_relay: {
       type: 'string',
       description: 'create_session / update_session of a session on this relay: the paired relay that keeps project (default: this relay). '
         + 'It needs a mention of that relay here, unless project is your session\'s own project. That relay checks the project; when it '
-        + 'cannot be reached, project and slice must be ids (prj_…, slc_…) and are kept unchecked until the next project call there.',
+        + 'cannot be reached, project and slice must be ids (prj_…, slc_…) and are kept unchecked until the next project call there. '
+        + 'For a session on a paired relay: "this", a project kept on this relay, checked here and sent along.',
     },
     slice: {
       type: 'string',
@@ -1054,6 +1065,12 @@ export const REMOTE_RELAY_TOOL_INPUT_SCHEMA = Object.freeze({
       type: 'string',
       enum: [...RELAY_ASK_URGENCIES],
       description: 'ask: normal (default), or now to send the user a push notification as well.',
+    },
+    stub: {
+      type: 'boolean',
+      description: 'ask: true files the question as a plan stub of project (on this relay, needs the slices right): a planned slice of its '
+        + 'first parked milestone, keyed ps-NNNN (the relay\'s next stub number), question as title, detail as notes. The owner\'s answer '
+        + 'is written into the slice (read_project: stub). Your own question only (no session).',
     },
     answer: { type: 'string', description: 'answer_question: free-text answer.' },
     choices: {
@@ -1162,6 +1179,17 @@ export const REMOTE_RELAY_TOOL_INPUT_SCHEMA = Object.freeze({
     },
     browser_link: { type: 'string', description: 'browser: which linked browser (its bl_… id), when several are connected.' },
     milestone: { type: 'string', description: 'read_project: show only this milestone\'s slices, by key or id.' },
+    view: {
+      type: 'string',
+      enum: [...REMOTE_RELAY_PROJECT_VIEWS],
+      description: 'read_project: full (default) or compact: per milestone its key, title, state and slice counts, per slice its key, '
+        + 'title, state, claimer and warning kinds; no notes, links, history or usage. For a project too big to read in full.',
+    },
+    states: {
+      type: 'array',
+      items: { type: 'string', enum: [...REMOTE_RELAY_SLICE_STATES] },
+      description: 'read_project with view compact: list only the slices in these states (the counts still count all).',
+    },
     create: { type: 'boolean', description: 'update_project: create the project, with project as its key and name (needs the agent right to create projects).' },
     propose: { type: 'boolean', description: 'update_project, import session only: hand its draft to the owner to confirm or discard.' },
     name: { type: 'string', description: 'update_project: the project\'s name (with create, or to rename it).' },
@@ -1184,6 +1212,22 @@ export const REMOTE_RELAY_TOOL_INPUT_SCHEMA = Object.freeze({
           },
           description: `New milestones, in this order (at most ${REMOTE_RELAY_PROJECT_LIMITS.addMax}).`,
         },
+        update: {
+          type: 'array',
+          maxItems: REMOTE_RELAY_PROJECT_LIMITS.addMax,
+          items: {
+            type: 'object',
+            properties: {
+              milestone: { type: 'string', description: 'The milestone to change, by key or id.' },
+              key: { type: 'string', description: 'Its new key: letters, digits, ., - and _ (a closed milestone keeps its key).' },
+              title: { type: 'string', description: 'Its new title.' },
+              goal: { type: 'string', description: 'Its new goal ("" clears it).' },
+            },
+            required: ['milestone'],
+          },
+          description: `Milestones to rename or change, after the ones added (at most ${REMOTE_RELAY_PROJECT_LIMITS.addMax}; needs the agent right to plan). `
+            + 'Later parts of the same call name a milestone by its new key.',
+        },
         order: {
           type: 'array',
           items: { type: 'string' },
@@ -1204,7 +1248,7 @@ export const REMOTE_RELAY_TOOL_INPUT_SCHEMA = Object.freeze({
           description: 'Parked milestones to open again, by key or id (needs the agent right to close, park and unpark milestones).',
         },
       },
-      description: 'update_project: add milestones, put them in order, park and unpark them.',
+      description: 'update_project: add milestones, change them, put them in order, park and unpark them.',
     },
     slices: {
       type: 'object',
@@ -1264,6 +1308,11 @@ export const REMOTE_RELAY_TOOL_INPUT_SCHEMA = Object.freeze({
     },
     note: { type: 'string', description: 'update_slice with state: the reason for the move (needed to give a slice back, drop it, or take implemented back to in_progress).' },
     notes: { type: 'string', description: 'update_slice: the slice\'s notes (markdown), replacing what it has (needs the agent right to plan slices).' },
+    append_note: {
+      type: 'string',
+      description: 'update_slice: a paragraph to add at the end of the slice\'s notes, dated and signed with your session (no right needed; '
+        + 'two agents\' appends both land). Over the notes limit it is refused with the room that is left. Not together with notes.',
+    },
     link: {
       type: 'object',
       properties: {
@@ -1273,6 +1322,16 @@ export const REMOTE_RELAY_TOOL_INPUT_SCHEMA = Object.freeze({
       },
       required: ['kind', 'ref'],
       description: 'update_slice: add a link to the slice.',
+    },
+    merged: {
+      type: 'object',
+      properties: {
+        commit: { type: 'string', description: 'The full commit id (40 or 64 hex) that is on the target branch.' },
+      },
+      required: ['commit'],
+      description: 'update_slice, without state: mark the implemented or verified slice merged into the project\'s target branch (needs the '
+        + 'agent right to plan slices). This relay checks the commit as for verified: ok is stored, pending is stored as pending (fetch and '
+        + 'mark again to check now), missing or not on target is refused. A verified commit whose check answers ok is marked by itself.',
     },
     commit: {
       type: 'string',
@@ -1334,13 +1393,13 @@ export const REMOTE_RELAY_ACTION_ARGUMENTS = Object.freeze({
   schedule: Object.freeze(['session', 'text', 'at', 'every_minutes', 'once', 'title']),
   list_schedules: Object.freeze(['session']),
   unschedule: Object.freeze(['schedule_id']),
-  ask: Object.freeze(['session', 'question', 'options', 'recommendation', 'detail', 'urgency']),
+  ask: Object.freeze(['session', 'question', 'options', 'recommendation', 'detail', 'urgency', 'stub', 'project']),
   list_questions: Object.freeze(['session']),
   withdraw: Object.freeze(['question_id']),
   list_projects: Object.freeze([]),
-  read_project: Object.freeze(['project', 'milestone']),
+  read_project: Object.freeze(['project', 'milestone', 'view', 'states']),
   update_project: Object.freeze(['project', 'create', 'name', 'goal', 'repo', 'branch', 'milestones', 'slices', 'close_milestone', 'propose']),
-  update_slice: Object.freeze(['project', 'slice', 'state', 'note', 'notes', 'link', 'commit', 'branch', 'check_note']),
+  update_slice: Object.freeze(['project', 'slice', 'state', 'note', 'notes', 'append_note', 'link', 'merged', 'commit', 'branch', 'check_note']),
   next_slice: Object.freeze(['project']),
   propose_rule: Object.freeze(['project', 'text']),
   browser: Object.freeze(['op', 'tab', 'args', 'timeout_ms', 'browser_link']),
@@ -2009,6 +2068,15 @@ function validateAskAction(action, input, args) {
     if (checked.value.recommendation) args.recommendation = checked.value.recommendation;
     if (checked.value.detail) args.detail = checked.value.detail;
     args.urgency = checked.value.urgency;
+    const project = toText(input?.project);
+    if (input?.stub === true || toText(input?.stub).toLowerCase() === 'true') {
+      if (session) return invalid('ask with stub files your own question as a plan stub: leave session out');
+      if (!project) return invalid('ask with stub needs project (its key or id on this relay)');
+      args.stub = true;
+      args.project = project.slice(0, 200);
+    } else if (project) {
+      return invalid('ask takes project only with stub: true (a plan stub)');
+    }
   } else if (action === 'list_questions') {
     if (session) args.session = session.slice(0, 200);
   } else if (action === 'withdraw') {
@@ -2049,12 +2117,14 @@ function validateBrowserAction(input, args) {
 // item the action does not take are named in `ignoredInside`.
 
 const PROJECT_ITEM_FIELDS = Object.freeze({
-  milestones: Object.freeze(['add', 'order', 'park', 'unpark']),
+  milestones: Object.freeze(['add', 'update', 'order', 'park', 'unpark']),
   milestone: Object.freeze(['key', 'title', 'goal', 'after']),
+  milestoneUpdate: Object.freeze(['milestone', 'key', 'title', 'goal']),
   slices: Object.freeze(['add', 'move', 'milestone', 'order']),
   slice: Object.freeze(['milestone', 'key', 'title', 'notes', 'spec_ref', 'depends_on', 'after', 'state']),
   move: Object.freeze(['slice', 'milestone', 'after']),
   link: Object.freeze(['kind', 'ref', 'title']),
+  merged: Object.freeze(['commit']),
 });
 
 function isPlainObject(value) {
@@ -2135,8 +2205,20 @@ function validateProjectAction(action, input, args) {
     return args.text ? done() : invalid('propose_rule needs text: the one standing rule to put before the owner');
   }
   if (action === 'read_project') {
-    error = own([['milestone', 'text']]);
-    return error ? invalid(error) : done();
+    error = own([['milestone', 'text'], ['view', 'text'], ['states', 'list']]);
+    if (error) return invalid(error);
+    if (args.view !== undefined) {
+      args.view = args.view.toLowerCase();
+      if (!REMOTE_RELAY_PROJECT_VIEWS.includes(args.view)) return invalid(`view must be one of: ${REMOTE_RELAY_PROJECT_VIEWS.join(', ')}`);
+      if (args.view === 'full') delete args.view;
+    }
+    if (args.states !== undefined) {
+      if (args.view !== 'compact') return invalid('states goes with view "compact" (a full read lists every slice)');
+      args.states = [...new Set(args.states.map((state) => state.toLowerCase()))];
+      const unknown = args.states.filter((state) => !REMOTE_RELAY_SLICE_STATES.includes(state));
+      if (unknown.length) return invalid(`states lists slice states: ${REMOTE_RELAY_SLICE_STATES.join(', ')}`);
+    }
+    return done();
   }
   if (action === 'update_project') {
     error = own([['create', 'flag'], ['name', 'text'], ['goal', 'text'], ['repo', 'text'], ['branch', 'text'], ['close_milestone', 'text'], ['propose', 'flag']]);
@@ -2163,6 +2245,25 @@ function validateProjectAction(action, input, args) {
       });
       if (!added.ok) return invalid(added.error);
       if (added.value) out.add = added.value;
+      if (key === 'milestones') {
+        const updated = projectItems(value, 'update', {
+          itemFields: PROJECT_ITEM_FIELDS.milestoneUpdate,
+          kinds: [['milestone', 'text'], ['key', 'text'], ['title', 'text'], ['goal', 'text']],
+          required: ['milestone'],
+          max: REMOTE_RELAY_PROJECT_LIMITS.addMax,
+          ignored: ignoredInside,
+          label: 'milestones.update',
+        });
+        if (!updated.ok) return invalid(updated.error);
+        for (const [index, item] of (updated.value || []).entries()) {
+          // An empty goal clears it; an empty key or title is no change.
+          if (typeof value.update[index].goal === 'string' && item.goal === undefined) item.goal = '';
+          if (!['key', 'title', 'goal'].some((name) => item[name] !== undefined)) {
+            return invalid(`milestones.update[${index}] needs key, title or goal (what to change)`);
+          }
+        }
+        if (updated.value) out.update = updated.value;
+      }
       if (key === 'slices') {
         const moved = projectItems(value, 'move', {
           itemFields: PROJECT_ITEM_FIELDS.move,
@@ -2188,7 +2289,7 @@ function validateProjectAction(action, input, args) {
     return done();
   }
   // update_slice
-  error = own([['slice', 'text'], ['state', 'text'], ['note', 'text'], ['notes', 'text'], ['commit', 'text'], ['branch', 'text'], ['check_note', 'text']]);
+  error = own([['slice', 'text'], ['state', 'text'], ['note', 'text'], ['notes', 'text'], ['append_note', 'text'], ['commit', 'text'], ['branch', 'text'], ['check_note', 'text']]);
   if (error) return invalid(error);
   if (!args.slice) return invalid('update_slice needs slice (its key or id)');
   if (args.state) {
@@ -2210,7 +2311,23 @@ function validateProjectAction(action, input, args) {
     if (!REMOTE_RELAY_PROJECT_LINK_KINDS.includes(out.kind)) return invalid(`link.kind must be one of: ${REMOTE_RELAY_PROJECT_LINK_KINDS.join(', ')}`);
     args.link = out;
   }
-  if (!args.state && args.notes === undefined && !args.link) return invalid('update_slice needs something to do: state, notes or link');
+  const merged = input?.merged;
+  if (merged !== undefined && merged !== null && !isEmptyArgument(merged)) {
+    if (!isPlainObject(merged)) return invalid('merged must be an object: {commit}');
+    unknownKeys(merged, PROJECT_ITEM_FIELDS.merged, 'merged.', ignoredInside);
+    const out = {};
+    error = copyProjectFields(merged, out, [['commit', 'text']], 'merged.');
+    if (error) return invalid(error);
+    if (!out.commit) return invalid('merged needs commit (the full commit id on the target branch)');
+    if (args.state) return invalid('merged goes without state: a verified commit whose check answers ok is marked by itself. Nothing was changed.');
+    args.merged = out;
+  }
+  if (args.notes !== undefined && args.append_note !== undefined) {
+    return invalid('update_slice takes notes (replaces them) or append_note (adds a paragraph), not both. Nothing was changed.');
+  }
+  if (!args.state && args.notes === undefined && args.append_note === undefined && !args.link && !args.merged) {
+    return invalid('update_slice needs something to do: state, notes, append_note, link or merged');
+  }
   return done();
 }
 

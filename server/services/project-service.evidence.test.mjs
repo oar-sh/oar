@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
 
 import { migrateProjects } from '../migrations/0044-projects.mjs';
+import { migrateSliceMerged } from '../migrations/0052-project-slice-merged.mjs';
+import { migratePlanStubs } from '../migrations/0053-project-plan-stubs.mjs';
 import { PROJECT_ERRORS, ProjectError, createProjectService, readCommitCheck, readLineage } from './project-service.mjs';
 
 const SELF = 'relay-a-instance';
@@ -25,6 +27,8 @@ const check = (result, extra = {}) => ({ result, commit: COMMIT, checkedAt: AT, 
 function setup({ repo = REPO, ownerVerifies = false, clock = { now: Date.parse('2026-12-01T10:00:00Z') } } = {}) {
   const db = new Database(':memory:');
   migrateProjects(db);
+  migrateSliceMerged(db);
+  migratePlanStubs(db);
   let n = 0;
   const service = createProjectService({
     db,
@@ -603,4 +607,53 @@ test('verified again on an "owner verifies" slice verified with a pending check 
   assert.equal(answer.rechecked, true);
   assert.equal(sliceRow(db).commit_check, 'ok');
   assert.equal(JSON.parse(sliceRow(db).verified_json).proposedBy.conversationId, 'conv-check');
+});
+
+test('a merged mark comes by itself with an ok check: the owner\'s decision on ok evidence, an agent\'s re-check and a later ok result of a pending check', () => {
+  const merged = (db) => JSON.parse(sliceRow(db).merged_json);
+  // The owner's decision on evidence whose check answered ok.
+  const decided = setup({ ownerVerifies: true });
+  implementedBy(decided.service, agent('conv-impl'));
+  const asked = verify(decided.service, agent('conv-check'), { commitCheck: check('ok') });
+  assert.equal(sliceRow(decided.db).merged_json, null, 'nothing while it waits on the owner');
+  decided.service.decideVerification(owner, 'alpha', asked.verificationId, { decision: 'verify' });
+  assert.deepEqual(merged(decided.db), {
+    commit: COMMIT, branch: 'main', at: merged(decided.db).at, by: { kind: 'relay', relayId: SELF },
+    check: { result: 'ok', ref: 'refs/remotes/origin/main', checkedAt: AT, relayId: SELF },
+  });
+
+  // A pending verify marks nothing; another session's re-check ok does.
+  const again = setup();
+  implementedBy(again.service, agent('conv-impl'));
+  verify(again.service, agent('conv-check'), { commitCheck: check('pending', { reason: 'ref_missing' }) });
+  assert.equal(sliceRow(again.db).merged_json, null);
+  verify(again.service, agent('conv-other'), { commitCheck: check('ok') }, { checkNote: '' });
+  assert.equal(merged(again.db).check.result, 'ok');
+
+  // The pending check's own relay reports ok later.
+  const later = setup();
+  implementedBy(later.service, agent('conv-impl'));
+  verify(later.service, agent('conv-check'), { commitCheck: check('pending', { reason: 'ref_missing' }) });
+  later.service.applyCommitRecheck(agent('conv-check'), 'alpha', 's1', { commit: COMMIT, check: { result: 'ok', checkedAt: AT, ref: 'refs/remotes/origin/main' } }, { writeId: 'job-1' });
+  assert.equal(merged(later.db).check.result, 'ok');
+  assert.equal(sliceRow(later.db).state, 'verified');
+});
+
+test('markMerged: an agent\'s pending mark is kept as pending and replaced by an ok one; the owner marks without a check', () => {
+  const { db, service } = setup();
+  implementedBy(service, agent('conv-impl'));
+  const planner = agent('conv-plan', undefined, { rights: ['slices'] });
+  assert.throws(() => service.markMerged(agent('conv-plan'), 'alpha', 's1', { commit: COMMIT }, { commitCheck: check('ok') }), code(E.rightRequired));
+  assert.throws(() => service.markMerged(planner, 'alpha', 's1', { commit: COMMIT }), code(E.evidenceRequired));
+  const pending = service.markMerged(planner, 'alpha', 's1', { commit: COMMIT }, { commitCheck: check('pending', { reason: 'no_checkout' }) });
+  assert.match(pending.note, /mark it again/);
+  assert.equal(JSON.parse(sliceRow(db).merged_json).check.reason, 'no_checkout');
+  const ok = service.markMerged(planner, 'alpha', 's1', { commit: COMMIT }, { commitCheck: check('ok') });
+  assert.equal(ok.version, pending.version + 1);
+  assert.equal(service.markMerged(planner, 'alpha', 's1', { commit: COMMIT }, { commitCheck: check('ok') }).unchanged, true);
+  assert.throws(() => service.markMerged(owner, 'alpha', 's2', { commit: COMMIT }), code(E.transition), 's2 is planned');
+  implementedBy(service, agent('conv-impl'), 's2');
+  service.markMerged(owner, 'alpha', 's2', { commit: COMMIT });
+  const mark = JSON.parse(sliceRow(db, 's2').merged_json);
+  assert.deepEqual([mark.by.kind, mark.check], ['person', undefined]);
 });

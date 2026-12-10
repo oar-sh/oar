@@ -197,6 +197,7 @@ function world(options = {}) {
     if (!to || w.offline.has(to)) throw new RemoteRelayError(CODES.offline, `relay ${entry?.name} did not answer`);
     const target = w[to];
     if (method === 'GET' && path === '/api/relay/identity') return target.registry.selfIdentity();
+    if (target.sessionRoute && path.startsWith('/api/')) return target.sessionRoute(method, path, opts);
     const action = Object.keys(PEER_PATHS).find((key) => PEER_PATHS[key] === path);
     if (method !== 'POST' || !action || target.old) throw remoteRelayHttpError(entry, 404, { ok: false, error: 'Not found' });
     const calling = target.entry(from) || { id: `r-ghost-${from}`, relayId: IDS[from], name: `${from}-test`, epoch: 0 };
@@ -497,13 +498,70 @@ test('create_session settles a paired relay\'s project there and hands the boots
   assert.equal(w.oak.localCalls.length, 0);
   await w.oak.run('create_session', { relay: 'this', text: 'start', project: w.quince.id, slice: w.s1.id, project_relay: 'tin-test' });
   assert.match(JSON.stringify(w.oak.localCalls), /"unverified":true/);
-  // project_relay is for a session on this relay only.
+  // From here, project_relay names this relay for a session on a paired one; a third relay's project is refused.
   w.offline.clear();
   w.log.length = 0;
   const elsewhere = await w.oak.run('create_session', { relay: 'tin-test', text: 'start', project: 'quince', project_relay: 'elm-test' });
   assert.equal(elsewhere.status, 400);
   assert.equal(elsewhere.body.code, CODES.invalidInput);
   assert.equal(w.log.length, 0);
+});
+
+// A session on a paired relay, linked from here to a project kept here:
+// oak's session routes as they answer a paired relay's dispatcher.
+function sessionRoutes(w, name) {
+  const calls = [];
+  w.noOutbound.delete('tin');
+  w[name].sessionRoute = async (method, path, opts) => {
+    if (method === 'GET' && path === '/api/status') return { version: '0.9.40', platform: 'linux', supportedRelayModes: ['agent'], defaultRelayMode: 'agent', workspaceRootPath: '/home/dev/work' };
+    if (method === 'GET' && path === '/api/models') return { models: ['claude-sonnet-5'], defaultModel: 'claude-sonnet-5', providersByModel: { 'claude-sonnet-5': ['claude'] } };
+    if (method === 'GET' && path === '/api/settings/claude') return { configured: true, enabled: true, model: 'claude-sonnet-5', models: ['claude-sonnet-5'], availableModels: [] };
+    if (method === 'GET' && path.startsWith('/api/conversation/')) return { id: path.split('/')[3], title: 'beds', runtimeSession: { providerType: 'claude' } };
+    if (method === 'GET') throw remoteRelayHttpError({ name: `${name}-test` }, 404, { ok: false, error: 'Not found' });
+    const body = opts.body ?? {};
+    calls.push({ method, path, body });
+    // oak keeps no project of these keys: one not settled by its home is not found.
+    if (!body.settledProjectRef && (body.project || body.settings?.project)) {
+      throw remoteRelayHttpError({ name: `${name}-test` }, 404, { ok: false, code: E.notFound, error: 'no such project. Nothing was changed.' });
+    }
+    if (path === '/api/conversation/bootstrap') return { ok: true, conversationId: 'c-new', projectRef: body.settledProjectRef || null };
+    return { ok: true, startedByCaller: true, approvalNeeded: false, settings: {}, changed: body.settings?.project ? ['project', 'slice'] : [] };
+  };
+  return calls;
+}
+
+test('a session on a paired relay is linked from here to a project kept here: project_relay "this" sends the checked ref and ids', async () => {
+  const w = world();
+  const calls = sessionRoutes(w, 'oak');
+  addConversation(w.tin.db, 'c-b');
+  w.tin.unlock('c-b', 'oak');
+  const created = await w.tin.run('create_session', { relay: 'oak-test', text: 'start the beds', project: 'quince', slice: 's1', project_relay: 'this' });
+  assert.equal(created.status, 200, JSON.stringify(created.body));
+  const boot = calls.find((row) => row.path === '/api/conversation/bootstrap').body;
+  assert.deepEqual(boot.settledProjectRef, { homeRelayId: IDS.tin, projectId: w.quince.id, sliceId: w.s1.id });
+  assert.deepEqual([boot.project, boot.slice], [w.quince.id, w.s1.id], 'ids, not the key: an older target finds no project of its own');
+
+  const updated = await w.tin.run('update_session', { relay: 'oak-test', session: 'c-new', project: 'quince', project_relay: 'tin-test' });
+  assert.equal(updated.status, 200, JSON.stringify(updated.body));
+  const patch = calls.filter((row) => row.method === 'PATCH').at(-1).body;
+  assert.deepEqual(patch.settledProjectRef, { homeRelayId: IDS.tin, projectId: w.quince.id, sliceId: null });
+  assert.equal(patch.settings.project, w.quince.id);
+
+  // Without project_relay the paired relay looks for its own project: the refusal says what to pass.
+  const plain = await w.tin.run('update_session', { relay: 'oak-test', session: 'c-new', project: 'quince' });
+  assert.equal(plain.status, 404, JSON.stringify(plain.body));
+  assert.match(plain.body.error, /^no such project\. Nothing was changed\. A project "quince" is kept on this relay: pass project_relay "this" to link the session on relay "oak-test" to it\.$/);
+  const unknown = await w.tin.run('update_session', { relay: 'oak-test', session: 'c-new', project: 'medlar' });
+  assert.doesNotMatch(unknown.body.error, /project_relay/);
+
+  // A third relay's project is linked from the session's own relay or from that one.
+  const third = await w.tin.run('update_session', { relay: 'oak-test', session: 'c-new', project: 'larch', project_relay: 'elm-test' });
+  assert.equal(third.status, 400);
+  assert.equal(third.body.code, CODES.invalidInput);
+  assert.match(third.body.error, /^For a session on a paired relay, project_relay names this relay \("this" or "tin-test"\)/);
+  const missing = await w.tin.run('update_session', { relay: 'oak-test', session: 'c-new', project: 'medlar', project_relay: 'this' });
+  assert.equal(missing.body.code, E.notFound);
+  assert.equal(calls.filter((row) => row.method === 'PATCH').length, 2 + 2, 'the refused ones sent nothing but the two dry runs of the plain calls');
 });
 
 test('create_session with a paired relay\'s paused project: the checked ref carries the pause, this relay\'s bootstrap holds it until the owner allows', async () => {
@@ -691,6 +749,119 @@ test('an older home drops slices.move next to another change: the other change i
   assert.notEqual(answer.body.details.done[0].step, 'move_slice');
   assert.equal(w.tin.project('quince').goal, 'Fruit all year');
   assert.equal(w.tin.slice(w.quince.id, 's2').milestone_id, ids.m1);
+});
+
+test('read_project view compact on a paired home: the home answers it; an older home answers in full and this relay compacts it', async () => {
+  const w = world();
+  w.oak.unlock('c-b', 'tin');
+  const compact = await w.oak.run('read_project', { relay: 'tin-test', project: 'quince', view: 'compact', states: ['ready'] });
+  assert.equal(compact.status, 200, JSON.stringify(compact.body));
+  assert.deepEqual([compact.body.ok, compact.body.relay, compact.body.view], [true, 'tin-test', 'compact']);
+  assert.equal('links' in compact.body, false);
+  assert.deepEqual(w.sent({ to: 'tin', path: PEER_PATHS.read_project }).at(-1).body.args, { relay: 'tin-test', project: 'quince', view: 'compact', states: ['ready'] });
+
+  w.before.push((record) => {
+    if (record.path === PEER_PATHS.read_project && record.body?.args) {
+      delete record.body.args.view;
+      delete record.body.args.states;
+    }
+  });
+  const older = await w.oak.run('read_project', { relay: 'tin-test', project: 'quince', view: 'compact', states: ['ready'] });
+  assert.equal(older.status, 200, JSON.stringify(older.body));
+  assert.equal(older.body.view, 'compact');
+  assert.equal('links' in older.body, false);
+  assert.equal('history' in older.body, false);
+  assert.deepEqual(older.body.milestones, compact.body.milestones);
+});
+
+test('an evidence correction from a paired relay asks the slices right on the caller; refused there, nothing is sent', async () => {
+  const B = 'b'.repeat(40);
+  const prepare = (w) => {
+    w.oak.unlock('c-b', 'tin');
+    const service = w.tin.parts.service();
+    service.setSliceState(owner, 'quince', 's1', { state: 'in_progress' });
+    service.setSliceState(owner, 'quince', 's1', { state: 'implemented', commit: 'a'.repeat(40), branch: 'impl' });
+  };
+  const w = world({ levels: { oak: { slices: 'always' } } });
+  prepare(w);
+  const fixed = await w.oak.run('update_slice', { relay: 'tin-test', project: 'quince', slice: 's1', state: 'implemented', commit: B, note: 'squash merge' });
+  assert.equal(fixed.status, 200, JSON.stringify(fixed.body));
+  assert.equal(fixed.body.done[0].corrected, true);
+  assert.equal(JSON.parse(w.tin.slice(w.quince.id, 's1').implemented_json).commit, B);
+
+  const refusing = world({ rightAnswer: { oak: { approved: false } } });
+  prepare(refusing);
+  const sent = refusing.sent({ path: PEER_PATHS.update_slice }).length;
+  const refused = await refusing.oak.run('update_slice', { relay: 'tin-test', project: 'quince', slice: 's1', state: 'implemented', commit: B, note: 'squash merge' });
+  assert.equal(refused.status, 403, JSON.stringify(refused.body));
+  assert.equal(refused.body.code, E.rightRequired);
+  assert.deepEqual(refusing.oak.rightCards, ['slices']);
+  assert.equal(refusing.sent({ path: PEER_PATHS.update_slice }).length, sent);
+});
+
+test('append_note on a paired home is signed by the calling session there; an older home that drops it answers that it was not applied', async () => {
+  const w = world();
+  w.oak.unlock('c-b', 'tin');
+  const appended = await w.oak.run('update_slice', { relay: 'tin-test', project: 'quince', slice: 's1', append_note: 'Pruned the north side.' });
+  assert.equal(appended.status, 200, JSON.stringify(appended.body));
+  assert.deepEqual(appended.body.done.map((step) => step.step), ['append_note']);
+  assert.match(w.tin.slice(w.quince.id, 's1').notes_md, /, agent c-b on [^:]+:_ Pruned the north side\.$/);
+
+  w.before.push((record) => {
+    if (record.path === PEER_PATHS.update_slice && record.body?.args) delete record.body.args.append_note;
+  });
+  const older = await w.oak.run('update_slice', { relay: 'tin-test', project: 'quince', slice: 's1', state: 'in_progress', append_note: 'Taking it.' });
+  assert.equal(older.status, 409, JSON.stringify(older.body));
+  assert.equal(older.body.code, CODES.unsupported);
+  assert.match(older.body.error, /^the home relay is older: append_note was not applied/);
+  assert.equal(w.tin.slice(w.quince.id, 's1').state, 'in_progress', 'the claim in the same call is made');
+  assert.equal(w.tin.slice(w.quince.id, 's1').notes_md.includes('Taking it.'), false);
+});
+
+test('merged on a paired home is checked by the calling relay and marked there; an older home that drops it answers that it was not applied', async () => {
+  const w = world();
+  const B = 'b'.repeat(40);
+  w.oak.unlock('c-b', 'tin');
+  w.tin.db.prepare('UPDATE projects SET repo_json = ? WHERE id = ?').run(JSON.stringify({ url: 'https://example.com/quince.git', branch: 'main' }), w.quince.id);
+  w.tin.db.prepare("UPDATE project_slices SET state = 'implemented' WHERE id = ?").run(w.s1.id);
+  const marked = await w.oak.run('update_slice', { relay: 'tin-test', project: 'quince', slice: 's1', merged: { commit: B } });
+  assert.equal(marked.status, 200, JSON.stringify(marked.body));
+  assert.deepEqual(marked.body.done.map((step) => step.step), ['merged']);
+  const merged = JSON.parse(w.tin.slice(w.quince.id, 's1').merged_json);
+  assert.equal(merged.commit, B);
+  // The calling session has no checkout in this harness: the caller's check answers pending, and the mark is stored so.
+  assert.deepEqual([merged.check.result, merged.check.reason, merged.check.relayId], ['pending', 'no_checkout', IDS.oak]);
+  assert.equal(merged.by.relayId, IDS.oak);
+
+  w.before.push((record) => {
+    if (record.path === PEER_PATHS.update_slice && record.body?.args) delete record.body.args.merged;
+  });
+  const older = await w.oak.run('update_slice', { relay: 'tin-test', project: 'quince', slice: 's1', notes: 'Pruned.', merged: { commit: B } });
+  assert.equal(older.status, 409, JSON.stringify(older.body));
+  assert.equal(older.body.code, CODES.unsupported);
+  assert.match(older.body.error, /^the home relay is older: the merged mark was not applied/);
+  assert.equal(w.tin.slice(w.quince.id, 's1').notes_md, 'Pruned.');
+});
+
+test('milestones.update on a paired home renames the milestone there; an older home that drops it answers that it was not applied', async () => {
+  const w = world({ levels: { oak: { slices: 'always' } } });
+  w.oak.unlock('c-b', 'tin');
+  withMilestones(w);
+  const renamed = await w.oak.run('update_project', { relay: 'tin-test', project: 'quince', milestones: { update: [{ milestone: 'm2', key: 'm2-paths', title: 'Paths' }] } });
+  assert.equal(renamed.status, 200, JSON.stringify(renamed.body));
+  assert.deepEqual(renamed.body.done.map((step) => step.step), ['update_milestone']);
+  const keys = () => w.tin.parts.service().readProject(w.quince.id).milestones.map((m) => m.key);
+  assert.ok(keys().includes('m2-paths'));
+
+  w.before.push((record) => {
+    if (record.path === PEER_PATHS.update_project && record.body?.args?.milestones) delete record.body.args.milestones.update;
+  });
+  const older = await w.oak.run('update_project', { relay: 'tin-test', project: 'quince', goal: 'Fruit all year', milestones: { update: [{ milestone: 'm2-paths', title: 'Gravel paths' }] } });
+  assert.equal(older.status, 409, JSON.stringify(older.body));
+  assert.equal(older.body.code, CODES.unsupported);
+  assert.match(older.body.error, /^the home relay is older: milestones\.update was not applied/);
+  assert.equal(w.tin.project('quince').goal, 'Fruit all year');
+  assert.equal(w.tin.parts.service().readProject(w.quince.id).milestones.find((m) => m.key === 'm2-paths').title, 'Paths');
 });
 
 test('a rights-gated write: the card is the caller\'s; refused there, nothing is sent; the home offline, no card at all', async () => {

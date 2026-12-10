@@ -542,6 +542,18 @@ test('the zod mirror takes image.preset as text, its description from the contra
   assert.equal(REMOTE_RELAY_TOOL_ZOD_SHAPE.image.unwrap().shape.preset.description, image.preset.description);
 });
 
+test('the zod mirror takes read_project view and states', () => {
+  assert.equal(REMOTE_RELAY_TOOL_ZOD_SCHEMA.safeParse({ action: 'read_project', project: 'garden', view: 'compact', states: ['ready'] }).success, true);
+  assert.equal(REMOTE_RELAY_TOOL_ZOD_SCHEMA.safeParse({ action: 'read_project', project: 'garden', view: 'short' }).success, false);
+  assert.equal(REMOTE_RELAY_TOOL_ZOD_SCHEMA.safeParse({ action: 'read_project', project: 'garden', states: 'ready' }).success, false);
+});
+
+test('the zod mirror takes milestones.update as a list of objects, its descriptions from the contract', () => {
+  assert.equal(REMOTE_RELAY_TOOL_ZOD_SCHEMA.safeParse({ action: 'update_project', project: 'garden', milestones: { update: [{ milestone: 'm1', key: 'beds', title: 'Beds', goal: '' }] } }).success, true);
+  assert.equal(REMOTE_RELAY_TOOL_ZOD_SCHEMA.safeParse({ action: 'update_project', project: 'garden', milestones: { update: { milestone: 'm1' } } }).success, false);
+  assert.equal(REMOTE_RELAY_TOOL_ZOD_SCHEMA.safeParse({ action: 'update_project', project: 'garden', milestones: { update: [{ milestone: 3 }] } }).success, false);
+});
+
 test('the zod mirror takes milestones.park and unpark as lists of text, their descriptions from the contract', () => {
   assert.equal(REMOTE_RELAY_TOOL_ZOD_SCHEMA.safeParse({ action: 'update_project', project: 'garden', milestones: { park: ['m1'], unpark: ['m2'] } }).success, true);
   assert.equal(REMOTE_RELAY_TOOL_ZOD_SCHEMA.safeParse({ action: 'update_project', project: 'garden', milestones: { park: 'm1' } }).success, false);

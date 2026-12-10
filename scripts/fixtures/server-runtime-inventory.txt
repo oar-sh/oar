@@ -772,6 +772,15 @@ route GET /api/projects/:projectId/history
 route POST /api/projects/:projectId/slices/:sliceId/check-again
 route POST /api/projects/:projectId/slices/:sliceId/reopen
 route POST /api/projects/:projectId/slices/:sliceId/move
+route POST /api/projects/:projectId/milestones
+route PATCH /api/projects/:projectId/milestones/:milestoneId
+route POST /api/projects/:projectId/milestones/:milestoneId/close
+route POST /api/projects/:projectId/milestones/:milestoneId/reopen
+route POST /api/projects/:projectId/milestones/:milestoneId/park
+route POST /api/projects/:projectId/milestones/:milestoneId/unpark
+route POST /api/projects/:projectId/slices
+route PATCH /api/projects/:projectId/slices/:sliceId
+route DELETE /api/projects/:projectId/links/:linkId
 route PATCH /api/projects/:projectId
 route GET /api/projects/:projectId/move-targets
 route POST /api/projects/:projectId/move

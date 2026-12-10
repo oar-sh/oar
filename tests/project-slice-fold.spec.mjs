@@ -10,7 +10,7 @@ import { startRelayServer } from "./relay-server-harness.mjs";
  * of its own, at 1920 and on a Pixel 7, dark and light:
  *
  * - every slice starts folded: state, key, title, "waits on you" and the
- *   owner line show, the commit check, note and Reopen do not;
+ *   owner line and its "…" show, the commit check and note do not;
  * - a slice that waits on the owner has a mark in its head while folded;
  * - a click on the head unfolds it, a reload keeps it, a click folds it
  *   again and a reload keeps that too;
@@ -129,9 +129,9 @@ test.describe.serial("a slice folds on a project's page", () => {
           await head("apple").click();
           await expect(head("apple")).toHaveAttribute("aria-expanded", "true");
           await expect(slice("apple").locator(".project-slice-note")).toHaveText("apple rows staked and watered");
-          await expect(slice("apple").locator('[data-page-action="reopen"]')).toBeVisible();
+          await expect(slice("apple").locator('[data-page-action="slice-menu"]')).toBeVisible();
           await head("quince").click();
-          await expect(slice("quince").locator(".project-page-link")).toHaveText("url: Planting guide");
+          await expect(slice("quince").locator(".project-page-link .project-page-open-there")).toHaveText("url: Planting guide");
           await expect(head("quince").locator(".project-slice-fold-warn")).toBeHidden();
           await head("quince").click();
           await expect(head("quince").locator(".project-slice-fold-warn")).toBeVisible();
@@ -168,9 +168,11 @@ test.describe.serial("a slice folds on a project's page", () => {
           await page.keyboard.press("Space");
           await expect(head("apple")).toHaveAttribute("aria-expanded", "true");
           // Folded, its body takes no focus: Tab from the apple's head goes
-          // to its owner line's button, and on past its Reopen.
+          // to its "…", then to its owner line's button, and on past its body.
           await page.keyboard.press("Enter");
           await expect(head("apple")).toHaveAttribute("aria-expanded", "false");
+          await page.keyboard.press("Tab");
+          await expect(slice("apple").locator('[data-page-action="slice-menu"]')).toBeFocused();
           await page.keyboard.press("Tab");
           await expect(slice("apple").locator('.project-slice-owner [data-page-action="open"]')).toBeFocused();
           await page.keyboard.press("Tab");

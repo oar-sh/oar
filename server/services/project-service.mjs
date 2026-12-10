@@ -64,6 +64,9 @@ const RELAY_LINK_KINDS = new Set(['session', 'ask', 'question', 'board']);
 export const ACTOR_KINDS = Object.freeze(['person', 'agent', 'peer', 'cli']);
 export const PROJECT_RIGHTS = Object.freeze({ projects: 'projects', slices: 'slices', milestones: 'milestones' });
 
+// A plan stub's question as its card took it (relay-asks.mjs questionMax).
+const STUB_TEXT_MAX = 500;
+
 export const PROJECT_LIMITS = Object.freeze({
   key: 40,
   name: 120,
@@ -84,6 +87,8 @@ export const PROJECT_LIMITS = Object.freeze({
   groupId: 200,
   writeId: 200,
   dependsOn: 50,
+  // The highest stub floor the owner sets (plan stubs, ps-NNNN).
+  stubFloor: 999_999,
 });
 export const HISTORY_TEXT_CLIP = 2_000;
 export const HISTORY_PAGE = 20;
@@ -521,6 +526,15 @@ function sameLineage(a, b) {
     && a.relayId === b.relayId && a.conversationId === b.conversationId);
 }
 
+// Every session that corrected a slice's implemented evidence, once each
+// (a record from before correctors were kept has correctedBy alone).
+function correctorsOf(implemented) {
+  const list = Array.isArray(implemented?.correctors) ? implemented.correctors
+    : implemented?.correctedBy ? [implemented.correctedBy] : [];
+  return list.filter((item, i) => item && typeof item === 'object'
+    && !list.slice(0, i).some((earlier) => earlier?.kind === item.kind && (item.kind === 'person' || sameLineage(earlier, item))));
+}
+
 // At most LINEAGE_MAX ancestors in a lineage, the caller's own entry first;
 // readLineage reads one (shared with the origin a session is created with).
 export { LINEAGE_MAX, readLineage };
@@ -566,6 +580,17 @@ export function readCommitCheck(check, { relayId, commit }) {
   return { ...out, evidence: commitCheckEvidence(out), limit: COMMIT_CHECK_LIMIT };
 }
 
+// The part of a commit check a merged mark keeps.
+function mergedCheck(check) {
+  return {
+    result: check.result,
+    ...(check.reason ? { reason: check.reason } : {}),
+    ...(check.ref ? { ref: check.ref } : {}),
+    checkedAt: check.checkedAt,
+    relayId: check.relayId,
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Row shapes
 
@@ -581,6 +606,7 @@ function projectView(row) {
     rules: row.rules_md || '',
     repo: parseJson(row.repo_json),
     staleDays: row.stale_days,
+    stubFloor: row.stub_floor || 0,
     createdBy: parseJson(row.created_by_json),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -623,6 +649,8 @@ function sliceView(row) {
     commitCheckedAt: row.commit_checked_at || null,
     claimed: parseJson(row.claimed_json),
     implementers: parseJson(row.implementers_json, []),
+    merged: parseJson(row.merged_json),
+    stub: parseJson(row.stub_json),
     version: row.version,
   };
 }
@@ -675,6 +703,7 @@ function sliceFields(row) {
     commitCheck: row.commit_check,
     claimed: parseJson(row.claimed_json),
     implementers: parseJson(row.implementers_json, []),
+    merged: parseJson(row.merged_json),
   };
 }
 
@@ -1266,7 +1295,7 @@ export function createProjectService({
    * `archived` are the person's alone.
    */
   function updateProject(actorInput, ref, changes = {}, opts = {}) {
-    const ownerFields = ['key', 'state', 'pausedUntil', 'pauseNote', 'rules', 'repo', 'staleDays', 'archived'];
+    const ownerFields = ['key', 'state', 'pausedUntil', 'pauseNote', 'rules', 'repo', 'staleDays', 'stubFloor', 'archived'];
     const unarchiveOnly = changes.archived === false && Object.keys(changes).every((name) => name === 'archived');
     return write(actorInput, ref, opts, (ctx) => {
       const { actor, project } = ctx;
@@ -1324,6 +1353,11 @@ export function createProjectService({
       const days = Number(changes.staleDays);
       if (!Number.isInteger(days) || days < 1 || days > 365) fail(PROJECT_ERRORS.invalid, 'staleDays is 1 to 365', { field: 'staleDays' });
       next.stale_days = days;
+    }
+    if ('stubFloor' in changes) {
+      const floor = Number(changes.stubFloor ?? 0);
+      if (!Number.isInteger(floor) || floor < 0 || floor > PROJECT_LIMITS.stubFloor) fail(PROJECT_ERRORS.invalid, `stubFloor is 0 to ${PROJECT_LIMITS.stubFloor}`, { field: 'stubFloor' });
+      next.stub_floor = floor;
     }
     if ('archived' in changes) next.archived_at = changes.archived ? (project.archived_at || ctx.at) : null;
 
@@ -1570,6 +1604,11 @@ export function createProjectService({
         next.key = normalizeItemKey(changes.key, 'milestone key');
         const other = repo.milestoneByKey(project.id, next.key);
         if (other && other.id !== milestone.id) fail(PROJECT_ERRORS.keyTaken, `a milestone with the key "${next.key}" exists`, { key: next.key });
+        // A closed milestone keeps its key: history, release notes and links
+        // name it by that key. Its title and goal may still change.
+        if (milestone.state === 'closed' && next.key !== milestone.key) {
+          fail(PROJECT_ERRORS.milestoneClosed, 'the milestone is closed: its key stays (title and goal may change)', { milestoneId: milestone.id, field: 'key' });
+        }
       }
       if ('title' in changes) next.title = limited(changes.title, PROJECT_LIMITS.title, 'title', { required: true });
       if ('goal' in changes) next.goal = limited(changes.goal, PROJECT_LIMITS.goal, 'goal');
@@ -1627,7 +1666,7 @@ export function createProjectService({
         const names = open.map((slice) => `${slice.key} (${slice.state})`).join(', ');
         fail(PROJECT_ERRORS.milestoneNotDone, `open slices: ${names}`, {
           milestoneId: milestone.id,
-          open: open.map((slice) => ({ id: slice.id, key: slice.key, state: slice.state })),
+          open: open.map((slice) => ({ id: slice.id, key: slice.key, title: slice.title, state: slice.state })),
         });
       }
       const sliceIds = new Set(slices.map((slice) => slice.id));
@@ -1781,6 +1820,41 @@ export function createProjectService({
   }
 
   /**
+   * Add a dated, signed paragraph at the end of a slice's notes. It needs no
+   * right: it takes nothing away, as a link does not. The whole notes stay
+   * under the notes limit; over it, the refusal says how much room is left.
+   * Read and written in one transaction, so two appends both land.
+   */
+  function appendSliceNote(actorInput, ref, sliceRef, note, opts = {}) {
+    return write(actorInput, ref, opts, (ctx) => {
+      const { project } = ctx;
+      const paragraph = text(note);
+      if (!paragraph) fail(PROJECT_ERRORS.invalid, 'append_note is required: the paragraph to add', { field: 'append_note' });
+      const slice = findSlice(project.id, sliceRef);
+      checkVersion(opts.version, slice, 'slice', project.id);
+      const record = ctx.record;
+      const who = record.kind === 'person'
+        ? 'the owner'
+        : `agent ${record.conversationId || 'unknown'}${record.relayName ? ` on ${record.relayName}` : ''}`;
+      const when = `${ctx.at.slice(0, 16).replace('T', ' ')}Z`;
+      const before = slice.notes_md || '';
+      const after = `${before ? `${before.replace(/\s+$/, '')}\n\n` : ''}_${when}, ${who}:_ ${paragraph}`;
+      const max = PROJECT_LIMITS.notes;
+      if (after.length > max) {
+        const remaining = Math.max(0, max - (after.length - paragraph.length));
+        fail(PROJECT_ERRORS.tooLong, `the notes would be ${after.length} characters, over the limit of ${max}: ${remaining} characters are left for the paragraph`, {
+          field: 'append_note', max, remaining,
+        });
+      }
+      const version = slice.version + 1;
+      repo.updateSlice(slice.id, { notes_md: after, version, updated_at: ctx.at });
+      const diff = changedFields(sliceFields(slice), sliceFields({ ...slice, notes_md: after }));
+      ctx.log({ action: 'slice.update', milestoneId: slice.milestone_id, sliceId: slice.id, before: diff.before, after: { ...diff.after, appended: true } });
+      return { sliceId: slice.id, state: slice.state, version, notesLength: after.length, notesRemaining: max - after.length };
+    });
+  }
+
+  /**
    * Move a slice into another milestone of its project, or within its own
    * (`after` a slice there, else at the end; within its own milestone only
    * with `after`). The slice keeps its id, state, history, links, checks,
@@ -1899,6 +1973,13 @@ export function createProjectService({
     }
   }
 
+  // Who may correct another session's implemented evidence: the owner, or
+  // an agent with the right to plan.
+  function correctionRefusal(actor) {
+    if (isPersonActor(actor) || actor.rights.has(PROJECT_RIGHTS.slices)) return null;
+    return [PROJECT_ERRORS.rightRequired, 'correcting the implemented commit or branch of another session\'s work needs the agent right "slices"', { right: PROJECT_RIGHTS.slices }];
+  }
+
   // An agent's `verified`: every evidence rule, in this order. Answers the
   // stored check (null on a project without a repo).
   function verifyEvidence(actor, slice, { implementers, implementedBefore, checkNote, commit, repoValue, commitCheck }) {
@@ -1928,13 +2009,146 @@ export function createProjectService({
     return check;
   }
 
+  // The merged mark a commit check sets by itself: one that answered ok
+  // (the commit is on the project's target branch) on a verified slice.
+  // Undefined (no change) when the check is not ok or the slice already
+  // has an ok mark of that commit. The mark stays when the slice moves on.
+  function autoMerged(slice, check, repoValue, at) {
+    if (check?.result !== 'ok' || !repoValue) return undefined;
+    const current = parseJson(slice.merged_json);
+    if (current?.check?.result === 'ok' && current.commit === check.commit) return undefined;
+    return json({ commit: check.commit, branch: text(repoValue.branch) || null, at, by: { kind: 'relay', relayId: self }, check: mergedCheck(check) });
+  }
+
+  /**
+   * Mark a slice's commit as merged into the project's target branch.
+   * Input: { commit }. An agent needs the right to plan slices and brings
+   * the commit check of its relay (opts.commitCheck): ok is stored as such,
+   * pending (the checkout cannot tell yet) is stored as pending; missing and
+   * not_on_target are refused. Only an implemented or verified slice, on a
+   * project with a repo. The mark never changes the slice's state and stays
+   * when the slice moves on; a pending mark is checked again by marking it
+   * again.
+   */
+  function markMerged(actorInput, ref, sliceRef, input = {}, opts = {}) {
+    return write(actorInput, ref, opts, (ctx) => {
+      const { actor, project } = ctx;
+      needRight(actor, PROJECT_RIGHTS.slices, 'marking a slice merged');
+      const slice = findSlice(project.id, sliceRef);
+      checkVersion(opts.version, slice, 'slice', project.id);
+      if (!['implemented', 'verified'].includes(slice.state)) {
+        fail(PROJECT_ERRORS.transition, `only an implemented or verified slice is marked merged, not a ${slice.state} one`, { sliceId: slice.id, state: slice.state, version: slice.version });
+      }
+      const repoValue = parseJson(project.repo_json);
+      if (!repoValue) fail(PROJECT_ERRORS.evidenceRequired, 'the project has no repo: a merged mark names a commit on its target branch', { fields: ['repo'] });
+      const commit = normalizeCommit(input.commit);
+      if (!commit) fail(PROJECT_ERRORS.evidenceRequired, 'marking merged needs the full commit id', { fields: ['commit'] });
+      let check = null;
+      if (!isPersonActor(actor)) {
+        check = readCommitCheck(opts.commitCheck, { relayId: actor.relayId, commit });
+        if (!check) fail(PROJECT_ERRORS.evidenceRequired, 'the commit check of the calling session\'s relay is missing', { fields: ['commitCheck'] });
+        if (Date.parse(check.checkedAt) > now() + COMMIT_CHECK_FUTURE_MS) {
+          fail(PROJECT_ERRORS.evidenceRequired, 'the commit check is not usable: check time is in the future', { fields: ['commitCheck'], detail: 'check time is in the future' });
+        }
+        if (check.result === 'missing' || check.result === 'not_on_target') {
+          fail(PROJECT_ERRORS.commitCheckFailed, `the commit check failed: ${check.evidence}`, { sliceId: slice.id, state: slice.state, version: slice.version, check });
+        }
+      }
+      const current = parseJson(slice.merged_json);
+      if (current && current.commit === commit && current.check?.result === 'ok') {
+        return { sliceId: slice.id, state: slice.state, version: slice.version, unchanged: true, merged: current };
+      }
+      const merged = {
+        commit,
+        branch: text(repoValue.branch) || null,
+        at: ctx.at,
+        by: { ...ctx.record },
+        ...(check ? { check: mergedCheck(check) } : {}),
+      };
+      const version = slice.version + 1;
+      repo.updateSlice(slice.id, { merged_json: json(merged), version, updated_at: ctx.at });
+      ctx.log({ action: 'slice.merged', milestoneId: slice.milestone_id, sliceId: slice.id, before: { merged: current }, after: { merged } });
+      return {
+        sliceId: slice.id,
+        state: slice.state,
+        version,
+        merged,
+        ...(check?.result === 'pending' ? { note: `The merge check is pending (${check.reason}): fetch the checkout and mark it again to check it now.` } : {}),
+      };
+    });
+  }
+
+  // -- plan stubs (migration 0053; ask { stub: true }, project-tool.mjs) -----
+
+  // The relay's next stub number: past its counter, every ps- key of its
+  // projects (one counter per relay) and the project's floor (an owner
+  // setting, for numbers kept outside the tracker); kept, never given twice.
+  function nextStubNumber(floor) {
+    const taken = repo.stubKeys().map((key) => /^ps-(\d{1,9})$/i.exec(key)?.[1]).filter(Boolean).map(Number);
+    const number = Math.max(repo.stubCounter(), Number(floor) || 0, ...taken) + 1;
+    repo.setStubCounter(number);
+    return number;
+  }
+
+  /**
+   * A plan stub (the `slices` right): a new planned slice in the project's
+   * first parked milestone, keyed ps-NNNN, titled with the ask card's
+   * question, its detail as notes, and the card in `stub`. `dryRun`: the
+   * checks alone, before the card is made (nothing is written).
+   */
+  function fileStub(actorInput, ref, { question, detail = '', askId = '' } = {}, opts = {}) {
+    return write(actorInput, ref, opts, (ctx) => {
+      const { actor, project } = ctx;
+      needRight(actor, PROJECT_RIGHTS.slices, 'filing a plan stub');
+      const parked = repo.milestonesOf(project.id).find((milestone) => milestone.state === 'parked');
+      if (!parked) {
+        fail(PROJECT_ERRORS.invalid, 'the project has no parked milestone for plan stubs; park one first (update_project milestones park)', { field: 'project' });
+      }
+      const asked = limited(question, STUB_TEXT_MAX, 'question', { required: true });
+      const notes = limited(detail, PROJECT_LIMITS.notes, 'detail');
+      if (opts.dryRun) return { milestoneId: parked.id, unchanged: true };
+      const number = nextStubNumber(project.stub_floor);
+      const key = `ps-${String(number).padStart(4, '0')}`;
+      const title = asked.length > PROJECT_LIMITS.title ? `${asked.slice(0, PROJECT_LIMITS.title - 1)}…` : asked;
+      const added = addSlice(actorInput, project.id, { milestone: parked.id, key, title, notes });
+      const stub = { number, question: asked, detail: notes, askId: text(askId) || null };
+      repo.updateSlice(added.sliceId, { stub_json: json(stub), updated_at: ctx.at });
+      ctx.log({ action: 'slice.stub', milestoneId: parked.id, sliceId: added.sliceId, after: clipValue({ key, number, askId: stub.askId }) });
+      return { sliceId: added.sliceId, key, number, milestoneId: parked.id, state: 'planned', version: added.version };
+    });
+  }
+
+  /**
+   * The owner's answer to a stub's card (or its dismissal), written on the
+   * slice that holds it: once, as the person. Null when no slice of this
+   * relay holds that card: after a move the card stays on the old relay and
+   * its answer is not carried to the slice, which stays unanswered.
+   */
+  function answerStub(askId, { answer = '', choice = '', dismissed = false } = {}) {
+    const found = text(askId) ? repo.sliceOfStubAsk(text(askId)) : null;
+    if (!found) return null;
+    return write({ kind: 'person' }, found.project_id, {}, (ctx) => {
+      const slice = repo.sliceById(ctx.project.id, found.id);
+      const stub = parseJson(slice?.stub_json);
+      if (!stub || stub.askId !== text(askId) || stub.answeredAt) return { sliceId: found.id, unchanged: true };
+      const said = dismissed ? { dismissed: true } : {
+        answer: text(answer).slice(0, STUB_TEXT_MAX * 8),
+        ...(text(choice) ? { choice: text(choice).slice(0, PROJECT_LIMITS.title) } : {}),
+      };
+      const version = slice.version + 1;
+      repo.updateSlice(slice.id, { stub_json: json({ ...stub, ...said, answeredAt: ctx.at }), version, updated_at: ctx.at });
+      ctx.log({ action: 'slice.stub_answer', milestoneId: slice.milestone_id, sliceId: slice.id, before: { answered: false }, after: clipValue(said) });
+      return { sliceId: slice.id, state: slice.state, version };
+    }, { allowDone: true });
+  }
+
   // The write of a slice's new state: the row, the withdrawal of its pending
   // verifications, history, and the reopen of a closed milestone it leaves.
-  function applySliceState(ctx, slice, milestone, next, historyExtra = {}, action = 'slice.state') {
+  function applySliceState(ctx, slice, milestone, next, historyExtra = {}, action = 'slice.state', { keepVerifications = false } = {}) {
     const leavesDone = !['verified', 'dropped'].includes(next.state);
     const version = slice.version + 1;
     repo.updateSlice(slice.id, { ...next, version, updated_at: ctx.at });
-    repo.withdrawVerifications(ctx.project.id, slice.id, ctx.at);
+    if (!keepVerifications) repo.withdrawVerifications(ctx.project.id, slice.id, ctx.at);
     const diff = changedFields(sliceFields(slice), sliceFields({ ...slice, ...next }));
     ctx.log({ action, milestoneId: slice.milestone_id, sliceId: slice.id, before: diff.before, after: { ...diff.after, ...historyExtra } });
     let milestoneReopened = false;
@@ -1983,8 +2197,13 @@ export function createProjectService({
       if (!rule) {
         fail(PROJECT_ERRORS.transition, `a slice does not go from ${from} to ${to}`, { sliceId: slice.id, state: from, version: slice.version, to });
       }
-      const refusal = mayAct(rule, actor, slice);
+      // implemented → implemented by a session outside the implementer's
+      // line (its session archived, say): a correction of the evidence, with
+      // the right to plan and a note. The work stays its implementer's.
+      const correction = evidenceUpdate && !sameLineage(actor, implementedBefore);
+      const refusal = correction ? correctionRefusal(actor) : mayAct(rule, actor, slice);
       if (refusal) fail(refusal[0], refusal[1], { sliceId: slice.id, state: from, version: slice.version, ...(refusal[2] || {}) });
+      if (correction && !note) fail(PROJECT_ERRORS.noteRequired, 'correcting another session\'s implemented commit or branch needs a note (why)', { field: 'note' });
       if (rule.note && !note) fail(PROJECT_ERRORS.noteRequired, `${from} → ${to} needs a note`, { field: 'note' });
 
       const milestone = repo.milestoneById(project.id, slice.milestone_id);
@@ -2002,12 +2221,29 @@ export function createProjectService({
       if (to === 'ready' || to === 'dropped' || to === 'planned') next.claimed_json = null;
       if (to === 'ready') implementers = [];
 
-      if (to === 'implemented' && !rule.reopen) {
+      if (correction) {
+        // correctedBy is the latest corrector; correctors keeps every one.
+        next.implemented_json = json({
+          ...implementedBefore,
+          commit: commit || implementedBefore?.commit || null,
+          branch: branch || implementedBefore?.branch || null,
+          correctedBy: { ...ctx.record },
+          correctedAt: ctx.at,
+          correctors: correctorsOf({ correctors: [...correctorsOf(implementedBefore), { ...ctx.record }] }),
+        });
+        // The corrector vouched for the evidence: like an implementer, it
+        // may not verify the slice (the owner may).
+        if (!isPersonActor(actor) && !implementers.some((item) => sameLineage(item, actor))) {
+          implementers = [...implementers, { relayId: actor.relayId, conversationId: actor.conversationId }];
+        }
+      } else if (to === 'implemented' && !rule.reopen) {
         if (rule.evidence === 'repo' && repoValue && !commit && !branch) {
           fail(PROJECT_ERRORS.evidenceRequired, 'the project has a repo: pass the commit or the branch', { fields: ['commit', 'branch'] });
         }
+        // The implementer's own evidence update keeps the correctors on record.
+        const kept = evidenceUpdate ? correctorsOf(implementedBefore) : [];
         next.implemented_json = json({ ...record, commit: commit || (evidenceUpdate ? implementedBefore?.commit || null : null),
-          branch: branch || (evidenceUpdate ? implementedBefore?.branch || null : null), at: ctx.at });
+          branch: branch || (evidenceUpdate ? implementedBefore?.branch || null : null), at: ctx.at, ...(kept.length ? { correctors: kept } : {}) });
         if (!isPersonActor(actor) && !implementers.some((item) => sameLineage(item, actor))) {
           implementers = [...implementers, { relayId: actor.relayId, conversationId: actor.conversationId }];
         }
@@ -2028,6 +2264,8 @@ export function createProjectService({
           next.verified_json = json({ by: ctx.record, commit: commit || null, note: checkNote, ...(check ? { check } : {}), at: ctx.at });
           next.commit_check = check ? check.result : 'none';
           next.commit_checked_at = check ? check.checkedAt : null;
+          const merged = autoMerged(slice, check, repoValue, ctx.at);
+          if (merged !== undefined) next.merged_json = merged;
         }
       }
 
@@ -2036,13 +2274,22 @@ export function createProjectService({
         next.commit_check = 'none';
         next.commit_checked_at = null;
         // Back to implemented, the work on record stays its implementer's:
-        // that session still may not verify it.
-        implementers = to === 'implemented' && implementedBefore?.relayId && implementedBefore?.conversationId
-          ? [{ relayId: implementedBefore.relayId, conversationId: implementedBefore.conversationId }]
+        // that session, and every one that corrected its evidence, still
+        // may not verify it.
+        implementers = to === 'implemented'
+          ? [implementedBefore, ...correctorsOf(implementedBefore).filter((item) => item?.kind !== 'person')]
+            .filter((item) => item?.relayId && item?.conversationId)
+            .map((item) => ({ relayId: item.relayId, conversationId: item.conversationId }))
           : [];
       }
       next.implementers_json = json(implementers);
-      const answer = applySliceState(ctx, slice, milestone, next, note ? { note: clipValue(note) } : {});
+      // A correction keeps a verification waiting on the owner: the
+      // checker's evidence is its own, and the Inbox follows the slice's
+      // version. Any other move withdraws it.
+      const kept = correction ? repo.pendingVerificationsOfProject(project.id).find((row) => row.slice_id === slice.id) : null;
+      const answer = applySliceState(ctx, slice, milestone, next, { ...(note ? { note: clipValue(note) } : {}), ...(correction ? { corrected: true } : {}) },
+        'slice.state', { keepVerifications: correction });
+      if (correction) return { ...answer, corrected: true, ...(kept ? { verificationKept: kept.id } : {}) };
       if (to !== 'verified') return answer;
       // Verified before its dependencies: answered with a note, never refused
       // (the warning verified_before_dependency, project-warnings.mjs).
@@ -2086,10 +2333,12 @@ export function createProjectService({
     }
     const version = slice.version + 1;
     const kept = { ...check, rechecked: { by: ctx.record, at: ctx.at } };
+    const merged = autoMerged(slice, check, parseJson(project.repo_json), ctx.at);
     repo.updateSlice(slice.id, {
       verified_json: json({ ...verified, check: kept }),
       commit_check: check.result,
       commit_checked_at: check.checkedAt,
+      ...(merged !== undefined ? { merged_json: merged } : {}),
       version,
       updated_at: ctx.at,
     });
@@ -2183,6 +2432,8 @@ export function createProjectService({
           commit_check: check ? check.result : 'none',
           commit_checked_at: check ? check.checkedAt : null,
         };
+        const merged = autoMerged(slice, check, parseJson(project.repo_json), ctx.at);
+        if (merged !== undefined) next.merged_json = merged;
       } else {
         next = {
           state: 'in_progress',
@@ -2254,10 +2505,12 @@ export function createProjectService({
       const after = { commitCheck: check.result, checkedAt: check.checkedAt };
       if (target.verified) {
         const version = slice.version + 1;
+        const merged = autoMerged(slice, check, parseJson(project.repo_json), ctx.at);
         repo.updateSlice(slice.id, {
           verified_json: json({ ...target.verified, check }),
           commit_check: check.result,
           commit_checked_at: check.checkedAt,
+          ...(merged !== undefined ? { merged_json: merged } : {}),
           version,
           updated_at: ctx.at,
         });
@@ -2673,9 +2926,13 @@ export function createProjectService({
     // slices
     addSlice,
     editSlice,
+    appendSliceNote,
     moveSlice,
     reorderSlices,
     setSliceState,
+    markMerged,
+    fileStub,
+    answerStub,
     decideVerification,
     applyCommitRecheck,
     // links and groups

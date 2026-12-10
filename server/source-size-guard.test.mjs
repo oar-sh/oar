@@ -76,7 +76,10 @@ const CEILINGS = new Map([
   // -61: what a session is doing (state, tasks, a task's console facts) moved
   // to remote-relay-replies.mjs (-64); a paired relay's subscribe to the
   // browser tab events alone, like project_changed, with no card (+3).
-  ['server/services/remote-relay-dispatcher.mjs', 3707],
+  // +1: a paired target's "no such project" in its own words, not as an
+  // older OAR; linking its session to a project kept here is in
+  // session-project-ref.mjs and project-remote.mjs.
+  ['server/services/remote-relay-dispatcher.mjs', 3708],
   // -9: the quiet-turn watchdog went to claude-quiet-turn.mjs with what it grew
   // by (ending a silent turn, the bound on an interrupt the CLI ignores);
   // what is left here is its wiring.

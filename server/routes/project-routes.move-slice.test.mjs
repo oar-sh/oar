@@ -87,7 +87,7 @@ test('a move to another milestone: the slice keeps its id, goes to the end or af
   assert.equal(fx.historyCount(), history + 1);
   const row = fx.service.readHistory('walnut', { limit: 1 }).entries.at(-1);
   assert.deepEqual([row.action, row.actor.kind, row.sliceId], ['slice.move', 'person', id]);
-  assert.match(fx.logs.at(-1), /\[projects\] move slice project=\w+ → ok/);
+  assert.match(fx.logs.at(-1), /\[projects\] move slice project=[\w-]+ → ok/);
 
   const after = await fx.move('s3', fx.shown('s3', 'm2', { after: 't1' }));
   assert.equal(after.status, 200, JSON.stringify(after.body));

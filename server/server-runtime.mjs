@@ -2697,10 +2697,10 @@ const relayAskService = createRelayAskService({
   db,
   emit: (event, payload) => io.emit(event, payload),
   relayEvents: relayEventService,
-  // urgency "now" only.
-  pushQuestion: (question) => pushDispatchService.notifyQuestion?.(question),
-  // The loop guard's card for a held firing; the dispatcher is built later.
+  pushQuestion: (question) => pushDispatchService.notifyQuestion?.(question), // urgency "now" only.
+  // The loop guard's card for a held firing, a plan stub's answer; both built later.
   onSystemAnswer: (ask) => remoteRelayDispatcher.loopGuardCardAnswered(ask),
+  onAnswered: (ask) => projectParts.service().answerStub(ask.id, { answer: ask.answer, choice: ask.choice, dismissed: ask.status === 'dismissed' }),
   logger: console,
 });
 if (!relayAskService.isAvailable()) console.warn(`[relay-asks] not available this boot: ${relayAskService.problem()}`);

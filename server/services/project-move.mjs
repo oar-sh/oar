@@ -59,6 +59,7 @@ import {
   MILESTONE_ID_PREFIX,
   PROJECT_ERRORS,
   PROJECT_ID_PREFIX,
+  PROJECT_LIMITS,
   PROJECT_STATES,
   ProjectError,
   SLICE_ID_PREFIX,
@@ -149,12 +150,12 @@ const OAR_CODES = new Set([
 // The columns each table takes, as an export carries them.
 const COLUMNS = Object.freeze({
   project: ['id', 'key', 'name', 'goal', 'state', 'paused_until', 'pause_note', 'rules_md', 'repo_json', 'stale_days',
-    'created_by_json', 'created_at', 'updated_at', 'archived_at', 'version'],
+    'stub_floor', 'created_by_json', 'created_at', 'updated_at', 'archived_at', 'version'],
   milestone: ['id', 'project_id', 'position', 'key', 'title', 'goal', 'state', 'closed_by_json', 'closed_at', 'version',
     'created_at', 'updated_at'],
   slice: ['id', 'project_id', 'milestone_id', 'position', 'key', 'title', 'state', 'owner_verifies', 'depends_on_json',
     'notes_md', 'spec_ref', 'implemented_json', 'verified_json', 'commit_check', 'commit_checked_at', 'claimed_json',
-    'implementers_json', 'version', 'created_at', 'updated_at'],
+    'implementers_json', 'merged_json', 'stub_json', 'version', 'created_at', 'updated_at'],
   link: ['project_id', 'slice_id', 'kind', 'relay_id', 'ref', 'title', 'added_by_json', 'added_at'],
   group: ['relay_id', 'group_id', 'added_by_json', 'added_at'],
   history: ['project_id', 'at', 'actor_json', 'action', 'milestone_id', 'slice_id', 'before_json', 'after_json',
@@ -171,7 +172,7 @@ const NOT_NULL = Object.freeze({
   slice: ['position', 'key', 'title', 'owner_verifies', 'depends_on_json', 'notes_md', 'spec_ref', 'commit_check', 'implementers_json'],
 });
 const JSON_COLUMNS = new Set(['repo_json', 'created_by_json', 'closed_by_json', 'depends_on_json', 'implemented_json',
-  'verified_json', 'claimed_json', 'implementers_json', 'added_by_json', 'actor_json', 'before_json', 'after_json',
+  'verified_json', 'claimed_json', 'implementers_json', 'merged_json', 'stub_json', 'added_by_json', 'actor_json', 'before_json', 'after_json',
   'outcome_json', 'evidence_json', 'requested_by_json', 'decided_by_json']);
 
 function text(value) {
@@ -340,6 +341,11 @@ export function checkExport(exported) {
   }
   if (!key || key !== project.key) throw invalidExport('the project key is not one', { table: 'project', column: 'key' });
   if (!PROJECT_STATES.includes(project.state)) throw invalidExport('the project state is not one', { table: 'project', column: 'state' });
+  // No floor from a relay before plan stubs: the column's default 0.
+  const floor = project.stub_floor;
+  if (floor !== null && !(Number.isInteger(floor) && floor >= 0 && floor <= PROJECT_LIMITS.stubFloor)) {
+    throw invalidExport(`the project's stub floor is not 0 to ${PROJECT_LIMITS.stubFloor}`, { table: 'project', column: 'stub_floor' });
+  }
   const ofProject = (row, table) => {
     if (row.project_id !== project.id) throw invalidExport(`a ${table} row names another project`, { table });
     return row;

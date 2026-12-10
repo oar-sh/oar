@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
 
 import { migrateProjects } from '../migrations/0044-projects.mjs';
+import { migrateSliceMerged } from '../migrations/0052-project-slice-merged.mjs';
+import { migratePlanStubs } from '../migrations/0053-project-plan-stubs.mjs';
 import { PROJECT_ERRORS as E, ProjectError, createProjectService } from './project-service.mjs';
 import { warningsOf } from './project-warnings.mjs';
 
@@ -22,6 +24,8 @@ const code = (expected) => (error) => error instanceof ProjectError && error.cod
 function setup() {
   const db = new Database(':memory:');
   migrateProjects(db);
+  migrateSliceMerged(db);
+  migratePlanStubs(db);
   const clock = { now: Date.parse('2026-12-01T10:00:00Z') };
   let n = 0;
   const service = createProjectService({ db, selfRelayId: SELF, now: () => clock.now, randomId: (prefix) => `${prefix}${String((n += 1)).padStart(4, '0')}` });

@@ -46,8 +46,8 @@ import {
 } from '../../shared/remote-relay-contract.mjs';
 import { failure, isRemoteRelayError, isTransientRemoteError, isMissingRemoteRoute, shortId } from './remote-relay-replies.mjs';
 import { PROJECT_ERRORS, ProjectError, normalizeCommit, normalizeProjectKey } from './project-service.mjs';
-import { creatorLineageField } from './session-project-ref.mjs';
-import { findSliceIn, logCode, neededRights, planProjectWrite, projectRefusal, readAction, withCommitCheck } from './project-peer.mjs';
+import { creatorLineageField, requestedProjectRef } from './session-project-ref.mjs';
+import { compactRead, findSliceIn, logCode, neededRights, planProjectWrite, projectRefusal, readAction, withCommitCheck } from './project-peer.mjs';
 import { RECHECK_ACTION, isSlowDown, mayQueueUnsent, olderUpdatesText, outboxFailure, queuedNote } from './project-outbox.mjs';
 import { repoHintFor } from './project-repo-card.mjs';
 
@@ -479,7 +479,14 @@ export function createProjectRemote({
     }
     if (action === 'read_project' && isPlainObject(rest.project)) {
       markVerified(ctx, rest.project.id, sliceIdsOf(rest));
+      if (rest.view === 'compact') return { ok: true, relay: ctx.relay.name, ...withPending(ctx, rest) };
       outbox?.remember(ctx.relay.relayId, rest);
+      // An older home knows no compact view: it answers in full, and this
+      // relay makes the compact one of it.
+      if (args.view === 'compact') {
+        const ignored = (Array.isArray(rest.ignored) ? rest.ignored : []).filter((name) => name !== 'view' && name !== 'states');
+        return { ok: true, relay: ctx.relay.name, ...compactRead(withPending(ctx, rest), { states: args.states }), ...(ignored.length ? { ignored } : {}) };
+      }
       return { ok: true, relay: ctx.relay.name, ...withPending(ctx, rest) };
     }
     if (action === 'next_slice' && PROJECT_ID_RE.test(text(rest.projectId))) markVerified(ctx, rest.projectId, answeredSliceIds(action, rest));
@@ -599,7 +606,13 @@ export function createProjectRemote({
     // A move never waits: sent again later it may land on a milestone that
     // changed meanwhile. Nor does a repository proposal: the owner may have
     // decided on it by then. Some of the write's steps may have run.
-    const neverWaits = args.slices?.move?.length ? 'slices.move' : (args.repo !== undefined || args.branch !== undefined ? 'a repository proposal' : '');
+    // Nor does a milestone change or a merged mark: an older home would drop
+    // it unseen.
+    const neverWaits = args.slices?.move?.length ? 'slices.move'
+      : args.milestones?.update?.length ? 'milestones.update'
+        : args.append_note !== undefined ? 'append_note'
+          : args.merged !== undefined ? 'merged'
+            : (args.repo !== undefined || args.branch !== undefined ? 'a repository proposal' : '');
     if (ctx.unsure && neverWaits) {
       stop(503, REMOTE_RELAY_ERROR_CODES.offline, `${ctx.relay.name} did not answer the write, so its outcome is unknown: read the project and retry (a write with ${neverWaits} does not wait in the queue).`, { relay: ctx.relay.name });
     }
@@ -633,7 +646,9 @@ export function createProjectRemote({
   // may wait while the project is moving. Throws the refusal otherwise.
   async function planOn(call, ctx, action, args, sent, view) {
     try {
-      return { plan: planProjectWrite(action, sent, view) };
+      // The home names the caller by its line's first session when it sent one.
+      const conversationId = text(ctx.origin?.lineage?.[0]?.conversationId) || call.conversationId;
+      return { plan: planProjectWrite(action, sent, view, { caller: { conversationId } }) };
     } catch (error) {
       // A project that is moving takes nothing now: an update that may wait does.
       const queued = view && error instanceof ProjectError && error.code === PROJECT_ERRORS.moving ? await queueUnsent(call, ctx, action, args, { view }) : null;
@@ -699,11 +714,14 @@ export function createProjectRemote({
       projectRightsAllowed: granted,
       ...(commitCheck ? { commitCheck } : {}),
     };
-    // An older home knows no slices.move and no repository proposal: it
-    // drops them unseen and runs the rest, or, with nothing else to do,
-    // refuses the call as empty.
+    // An older home knows no slices.move, no milestones.update, no
+    // repository proposal and no merged mark: it drops them unseen and runs the rest, or, with
+    // nothing else to do, refuses the call as empty.
     const moves = plan.steps.filter((step) => step.step === 'move_slice').length;
+    const updates = plan.steps.filter((step) => step.step === 'update_milestone').length;
+    const appends = plan.steps.some((step) => step.step === 'append_note');
     const proposes = plan.steps.some((step) => step.step === 'propose_repo');
+    const marks = plan.steps.some((step) => step.step === 'merged');
     const olderHome = (done, missing) => {
       const created = done.some((step) => step?.step === 'create');
       const what = missing.join(' and ');
@@ -719,7 +737,10 @@ export function createProjectRemote({
       const list = Array.isArray(done) ? done : [];
       return [
         ...(list.filter((step) => step?.step === 'move_slice').length < moves ? ['slices.move'] : []),
+        ...(list.filter((step) => step?.step === 'update_milestone').length < updates ? ['milestones.update'] : []),
+        ...(appends && !list.some((step) => step?.step === 'append_note') ? ['append_note'] : []),
         ...(proposes && !list.some((step) => step?.step === 'propose_repo') ? ['the repository proposal'] : []),
+        ...(marks && !list.some((step) => step?.step === 'merged') ? ['the merged mark'] : []),
       ];
     };
     ctx.writing = true;
@@ -727,7 +748,7 @@ export function createProjectRemote({
     try {
       body = await onHome(ctx, action, payload, { retry: true, callId: view?.project?.id || null });
     } catch (error) {
-      if ((moves || proposes) && remoteCode(error) === REMOTE_RELAY_ERROR_CODES.invalidInput && /needs something to do/.test(text(error?.remoteBody?.error))) olderHome([], missingOf([]));
+      if ((moves || updates || appends || proposes || marks) && remoteCode(error) === REMOTE_RELAY_ERROR_CODES.invalidInput && /needs something to do/.test(text(error?.remoteBody?.error))) olderHome([], missingOf([]));
       const queued = await queueSent(call, ctx, action, args, payload, error, { view, plan });
       if (queued) return queued;
       throw error;
@@ -1026,17 +1047,27 @@ export function createProjectRemote({
    * is asked: `{ ref }` (null: this relay's own project, checked as before)
    * or `{ failure }`. Stored unchecked, ids only, while that relay does not
    * answer. A paused project's ref carries `paused` ({ key, pausedUntil }),
-   * never stored.
+   * never stored. For a session on a paired relay (`local` false),
+   * project_relay names this relay: the ref of its own project, which that
+   * relay takes from its home alone.
    */
   async function settleSessionRef({ conversationId, caller = null, signal, args, local, req = null } = {}) {
-    const nothing = local ? 'Nothing was created or changed.' : '';
-    if (!local) {
-      return { failure: failure(400, REMOTE_RELAY_ERROR_CODES.invalidInput, 'project_relay works for a session on this relay only: a paired relay settles the projects of its own sessions.') };
-    }
+    const nothing = 'Nothing was created or changed.';
     const name = text(args.project_relay).replace(/^@/, '');
     const selfName = text(await registry.selfName?.());
-    if (name.toLowerCase() === REMOTE_RELAY_LOCAL_ALIAS || (selfName && name.toLowerCase() === selfName.toLowerCase() && !(await registry.resolve(name))?.relay)) {
-      return { ref: null };
+    const here = name.toLowerCase() === REMOTE_RELAY_LOCAL_ALIAS || (selfName && name.toLowerCase() === selfName.toLowerCase() && !(await registry.resolve(name))?.relay);
+    if (here && local) return { ref: null };
+    if (!local) {
+      // A session on a paired relay, linked to a project kept here: this
+      // relay checks it and sends the ref, which that relay takes from its
+      // home alone (settledProjectRef). A third relay's project is linked
+      // from the session's own relay, or from that third relay.
+      if (!here) {
+        return { failure: failure(400, REMOTE_RELAY_ERROR_CODES.invalidInput, `For a session on a paired relay, project_relay names this relay ("${REMOTE_RELAY_LOCAL_ALIAS}"${selfName ? ` or "${selfName}"` : ''}): it links the session to a project kept here. A project on "${name}" is linked from the session's own relay or from "${name}". ${nothing}`, { relay: name }) };
+      }
+      const asked = requestedProjectRef(projectRefs, { project: args.project, slice: args.slice ?? null }, nothing);
+      if (asked.refusal) return { failure: { status: asked.refusal.status, body: asked.refusal.body } };
+      return { ref: asked.ref };
     }
     const resolved = await registry.resolve(name);
     if (!resolved?.relay) {

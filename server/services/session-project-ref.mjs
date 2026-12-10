@@ -16,6 +16,8 @@
 import { PROJECT_ERRORS, ProjectError, createProjectService } from './project-service.mjs';
 import { createProjectVerifier } from './project-verifier.mjs';
 import { PROJECT_REF_COLUMN } from '../migrations/0045-session-project-ref.mjs';
+import { REMOTE_RELAY_LOCAL_ALIAS } from '../../shared/remote-relay-contract.mjs';
+import { DispatchFailure } from './remote-relay-replies.mjs';
 
 export const PROJECT_REF_UNAVAILABLE = 'PROJECT_REF_UNAVAILABLE';
 const ID_MAX = 200;
@@ -142,8 +144,10 @@ export function projectBootstrapFields(args, settled = null, pausedAllowed = fal
 /**
  * The body field with a ref this relay's own relay_tool settled with a
  * paired relay's tracker (its project and slice checked there, or stored
- * unverified while that relay was offline). Only read from this relay's own
- * relay_tool (`trusted`); from anyone else it is ignored.
+ * unverified while that relay was offline), or one a paired relay sends for
+ * a project it keeps itself (a session here linked from that side). Read
+ * from this relay's own relay_tool, and from a paired relay only when the
+ * ref names that relay as its home; from anyone else it is ignored.
  */
 export const SETTLED_PROJECT_REF_FIELD = 'settledProjectRef';
 
@@ -153,10 +157,46 @@ export const SETTLED_PROJECT_REF_FIELD = 'settledProjectRef';
  */
 export const PAUSED_PROJECT_ALLOWED_FIELD = 'pausedProjectAllowed';
 
-/** The settled ref of a request body, or null (none, not trusted, not a ref). */
+const PROJECT_CODES = new Set(Object.values(PROJECT_ERRORS));
+
+/** A refusal code of a tracker (PROJECT_...). */
+export function isProjectErrorCode(code) {
+  return PROJECT_CODES.has(code);
+}
+
+/**
+ * The project and slice a paired target (`relay`) is sent with a ref this
+ * relay settled for a project it keeps: their ids, so a target that does
+ * not take the ref finds no project of its own under the key, rather than
+ * another one. Otherwise nothing: they go as the agent named them.
+ */
+export function sentProjectArgs(ref, relay, args) {
+  if (!ref || relay?.local || !args?.project) return {};
+  return { project: ref.projectId, ...(args.slice !== undefined ? { slice: ref.sliceId } : {}) };
+}
+
+/**
+ * A paired target's "no such project" for an update_session that names no
+ * project_relay, while this relay keeps a project under that key or id: the
+ * refusal (a DispatchFailure) says to pass project_relay. Null otherwise.
+ */
+export function projectHereFailure(refs, relay, args, error) {
+  if (relay?.local || args?.project_relay || !args?.project || !(error instanceof DispatchFailure)) return null;
+  if (error.extra?.remoteCode !== PROJECT_ERRORS.notFound) return null;
+  if (requestedProjectRef(refs, { project: args.project }, '').refusal) return null;
+  return new DispatchFailure(error.status, error.code, `${error.message} A project "${args.project}" is kept on this relay: pass project_relay "${REMOTE_RELAY_LOCAL_ALIAS}" to link the session on relay "${relay?.name}" to it.`, error.extra);
+}
+
+/**
+ * The settled ref of a request body, or null (none, not trusted, not a ref).
+ * `trusted`: true for this relay's own relay_tool, or the calling paired
+ * relay's id (settledRefTrust): its own projects' refs only, checked there.
+ */
 export function settledProjectRef(body, trusted) {
   if (!trusted || !body || typeof body !== 'object') return null;
-  return readProjectRef(body[SETTLED_PROJECT_REF_FIELD]);
+  const ref = readProjectRef(body[SETTLED_PROJECT_REF_FIELD]);
+  if (!ref || trusted === true) return ref;
+  return typeof trusted === 'string' && ref.homeRelayId === trusted && !ref.unverified ? ref : null;
 }
 
 /**

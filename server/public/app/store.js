@@ -1587,6 +1587,13 @@ export function initSidebarLayout() {
     const observer = new ResizeObserver(syncMobileSidebarTopOffset);
     observer.observe(chatHeader);
   }
+  // --messages-width/-height follow the transcript's own box: the list's
+  // width at load (the Inbox count) and its easing toggle change it with no
+  // resize, and a later focus or blur would catch up and resize the images.
+  const messagesEl = document.getElementById('messages');
+  if (messagesEl && typeof ResizeObserver === 'function') {
+    new ResizeObserver(syncViewportMetrics).observe(messagesEl);
+  }
   // The Inbox count arrives after the first pass (and changes), a font loads:
   // a form may need another width (and a caught list with it). Only a change
   // of those counts; a switch of form resizes these too, but not the forms'

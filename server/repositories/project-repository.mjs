@@ -44,6 +44,15 @@ export const PROJECT_SQL = Object.freeze({
   slicesOfMilestone: `SELECT * FROM project_slices WHERE milestone_id = ? ORDER BY position, created_at, id`,
   sliceById: `SELECT * FROM project_slices WHERE id = ? AND project_id = ?`,
   sliceByKey: `SELECT * FROM project_slices WHERE project_id = ? AND key = ? COLLATE NOCASE`,
+  // Plan stubs (migration 0053): the relay's counter, the stub keys of all
+  // its projects, and the stub slice of an ask card.
+  stubCounter: `SELECT last FROM project_stub_counter WHERE id = 1`,
+  setStubCounter: `INSERT INTO project_stub_counter (id, last) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET last = excluded.last`,
+  stubKeys: `SELECT key FROM project_slices WHERE key LIKE 'ps-%'`,
+  sliceOfStubAsk: `
+    SELECT * FROM project_slices
+    WHERE stub_json IS NOT NULL AND json_valid(stub_json) AND json_extract(stub_json, '$.askId') = ?
+    ORDER BY created_at LIMIT 1`,
   insertSlice: `
     INSERT INTO project_slices (id, project_id, milestone_id, position, key, title, state, owner_verifies,
       depends_on_json, notes_md, spec_ref, implemented_json, verified_json, commit_check, commit_checked_at,
@@ -159,9 +168,9 @@ export const PROJECT_SQL = Object.freeze({
   verificationsOfProject: `SELECT * FROM project_verifications WHERE project_id = ? ORDER BY created_at, id`,
   importProject: `
     INSERT INTO projects (id, key, name, goal, state, paused_until, pause_note, rules_md, repo_json,
-      stale_days, created_by_json, created_at, updated_at, archived_at, moving_at, version)
+      stale_days, stub_floor, created_by_json, created_at, updated_at, archived_at, moving_at, version)
     VALUES (@id, @key, @name, @goal, @state, @paused_until, @pause_note, @rules_md, @repo_json,
-      @stale_days, @created_by_json, @created_at, @updated_at, @archived_at, NULL, @version)`,
+      @stale_days, @stub_floor, @created_by_json, @created_at, @updated_at, @archived_at, NULL, @version)`,
   importMilestone: `
     INSERT INTO project_milestones (id, project_id, position, key, title, goal, state, closed_by_json,
       closed_at, version, created_at, updated_at)
@@ -170,10 +179,10 @@ export const PROJECT_SQL = Object.freeze({
   importSlice: `
     INSERT INTO project_slices (id, project_id, milestone_id, position, key, title, state, owner_verifies,
       depends_on_json, notes_md, spec_ref, implemented_json, verified_json, commit_check, commit_checked_at,
-      claimed_json, implementers_json, version, created_at, updated_at)
+      claimed_json, implementers_json, merged_json, stub_json, version, created_at, updated_at)
     VALUES (@id, @project_id, @milestone_id, @position, @key, @title, @state, @owner_verifies,
       @depends_on_json, @notes_md, @spec_ref, @implemented_json, @verified_json, @commit_check, @commit_checked_at,
-      @claimed_json, @implementers_json, @version, @created_at, @updated_at)`,
+      @claimed_json, @implementers_json, @merged_json, @stub_json, @version, @created_at, @updated_at)`,
   importVerification: `
     INSERT INTO project_verifications (id, project_id, slice_id, slice_version, evidence_json, requested_by_json,
       state, created_at, decided_at, decided_by_json)
@@ -198,12 +207,12 @@ export const PROJECT_SQL = Object.freeze({
 // The columns a write may set, per table. The history table is not here.
 export const UPDATABLE_COLUMNS = Object.freeze({
   projects: Object.freeze(['key', 'name', 'goal', 'state', 'paused_until', 'pause_note', 'rules_md', 'repo_json',
-    'stale_days', 'updated_at', 'archived_at', 'moving_at', 'version']),
+    'stale_days', 'stub_floor', 'updated_at', 'archived_at', 'moving_at', 'version']),
   project_milestones: Object.freeze(['key', 'title', 'goal', 'state', 'closed_by_json', 'closed_at', 'version',
     'updated_at']),
   project_slices: Object.freeze(['milestone_id', 'key', 'title', 'state', 'owner_verifies', 'depends_on_json',
     'notes_md', 'spec_ref', 'implemented_json', 'verified_json', 'commit_check', 'commit_checked_at',
-    'claimed_json', 'implementers_json', 'version', 'updated_at']),
+    'claimed_json', 'implementers_json', 'merged_json', 'stub_json', 'version', 'updated_at']),
 });
 
 export function createProjectRepository(db) {
@@ -257,6 +266,10 @@ export function createProjectRepository(db) {
     slicesOfMilestone: (milestoneId) => stmt('slicesOfMilestone').all(milestoneId),
     sliceById: (projectId, id) => stmt('sliceById').get(id, projectId) || null,
     sliceByKey: (projectId, key) => stmt('sliceByKey').get(projectId, key) || null,
+    stubCounter: () => Number(stmt('stubCounter').get()?.last || 0),
+    setStubCounter: (last) => stmt('setStubCounter').run(last),
+    stubKeys: () => stmt('stubKeys').all().map((row) => row.key),
+    sliceOfStubAsk: (askId) => stmt('sliceOfStubAsk').get(askId) || null,
     insertSlice: (row) => stmt('insertSlice').run(row),
     updateSlice: (id, fields) => updateRow('project_slices', id, fields),
     setSlicePosition: (id, position) => stmt('setSlicePosition').run(position, id),
@@ -312,9 +325,9 @@ export function createProjectRepository(db) {
     historyOfProject: (projectId) => stmt('historyOfProject').all(projectId),
     writeResultsOfProject: (projectId) => stmt('writeResultsOfProject').all(projectId),
     verificationsOfProject: (projectId) => stmt('verificationsOfProject').all(projectId),
-    importProject: (row) => stmt('importProject').run(row),
+    importProject: (row) => stmt('importProject').run({ ...row, stub_floor: row.stub_floor ?? 0 }),
     importMilestone: (row) => stmt('importMilestone').run(row),
-    importSlice: (row) => stmt('importSlice').run(row),
+    importSlice: (row) => stmt('importSlice').run({ merged_json: null, stub_json: null, ...row }),
     importVerification: (row) => stmt('importVerification').run(row),
     milestoneIdTaken: (id) => !!stmt('milestoneIdTaken').get(id),
     sliceIdTaken: (id) => !!stmt('sliceIdTaken').get(id),

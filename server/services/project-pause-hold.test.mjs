@@ -65,13 +65,18 @@ test('the bootstrap refuses an agent\'s new session on a paused project unless t
   assert.equal(pausedBootstrapRefusal(loopback(), { remote: true }, null), null);
 });
 
-test('a settled ref\'s pause is read from the loopback\'s body only', () => {
+test('a settled ref\'s pause is read from the loopback\'s body, or from the paired relay that keeps the project', () => {
   const settled = { homeRelayId: 'relay-id-win', projectId: 'proj-far', sliceId: null };
   const body = { settledProjectRef: { ...settled, paused: { key: 'far-plan', pausedUntil: null } } };
   const held = pausedBootstrapRefusal(loopback(body), { remote: true, local: true }, settled, { settled: true });
   assert.equal(held.body.error, 'The project "far-plan" is paused: a new agent session on it needs the owner\'s Allow. No conversation was created.');
   assert.equal(pausedBootstrapRefusal(loopback({ ...body, pausedProjectAllowed: true }), { remote: true, local: true }, settled, { settled: true }), null);
-  assert.equal(pausedBootstrapRefusal(request(peerPrincipal(PEER), body), { remote: true }, settled, { settled: true }), null, 'not believed from a peer');
+  // The project's home hands in its own ref: its pause holds, and its Allow counts.
+  assert.ok(pausedBootstrapRefusal(request(peerPrincipal(PEER), body), { remote: true }, settled, { settled: true }), 'believed from the home');
+  assert.equal(pausedBootstrapRefusal(request(peerPrincipal(PEER), { ...body, pausedProjectAllowed: true }), { remote: true }, settled, { settled: true }), null);
+  const other = { ...PEER, id: 'r-elm', relayId: 'relay-id-elm' };
+  assert.equal(pausedBootstrapRefusal(request(peerPrincipal(other), body), { remote: true }, settled, { settled: true }), null, 'not believed from another peer');
+  assert.equal(pausedBootstrapRefusal(request({ ...peerPrincipal(PEER), retired: true }, body), { remote: true }, settled, { settled: true }), null, 'nor from a retired key');
   // The ref's own `paused` is not what counts for a settled ref.
   assert.equal(pausedBootstrapRefusal(loopback({ settledProjectRef: settled }), { remote: true, local: true }, { ...settled, paused: REF.paused }, { settled: true }), null);
 });

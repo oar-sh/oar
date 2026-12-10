@@ -377,7 +377,7 @@ function linkModel(link) {
   const kind = toText(link?.kind);
   const label = toText(link?.title) || toText(link?.ref);
   const href = ['url', 'pr'].includes(kind) ? openThereUrl(link?.ref) : '';
-  return { kind, text: `${kind || 'link'}: ${label}`, href };
+  return { id: Number.isSafeInteger(link?.id) && link.id > 0 ? link.id : null, kind, text: `${kind || 'link'}: ${label}`, href };
 }
 
 function ownerModel(claimed) {
@@ -403,6 +403,7 @@ function sliceModel(slice, { links, readOnly, working }) {
     active: slice?.state === 'in_progress' && (working.has(`id:${toText(slice?.id)}`) || working.has(`key:${toText(slice?.key)}`)),
     owner: ownerModel(slice?.claimed),
     awaitingOwner: slice?.awaitingOwner === true,
+    merged: mergedModel(slice?.merged),
     commit: isVerified ? toText(verified.commit) : '',
     note: isVerified ? toText(verified.note) : '',
     checkResult: checkResult && checkResult !== 'none' ? checkResult : '',
@@ -413,6 +414,8 @@ function sliceModel(slice, { links, readOnly, working }) {
     reopen: !readOnly && isVerified,
     // Move to milestone…: set by pageModel, which sees the other milestones.
     move: false,
+    // The owner's "…" menu (sliceMenuItems): Edit, Reopen, Move, Drop, Restore.
+    menu: !readOnly && !!toText(slice?.id),
     version: Number.isSafeInteger(slice?.version) ? slice.version : null,
     links: links.filter((link) => toText(link?.sliceId) === toText(slice?.id)).map(linkModel),
     // The relay's warnings on this slice (project-warnings.mjs).
@@ -427,6 +430,22 @@ function sliceModel(slice, { links, readOnly, working }) {
 }
 
 const FAILED_CHECKS = new Set(['missing', 'not_on_target']);
+
+// A slice's merged mark: its commit on the target branch, checked (ok) or
+// not yet (pending, or marked by the owner without a check).
+function mergedModel(merged) {
+  const mark = obj(merged);
+  const commit = toText(mark.commit);
+  if (!commit) return null;
+  const result = toText(obj(mark.check).result);
+  const branch = toText(mark.branch);
+  const pending = result === 'pending';
+  return {
+    text: pending ? 'merged?' : 'merged',
+    title: `${pending ? 'Marked merged, check pending' : 'Merged'}: ${commit.slice(0, 12)}${branch ? ` on ${branch}` : ''}`,
+    pending,
+  };
+}
 
 function relayLabel(relay) {
   return relay?.self ? '' : (toText(relay?.name) || 'Paired relay');
@@ -696,6 +715,13 @@ function historyText(entry, keys) {
       return from && to ? `${slice}: ${from} → ${to} (from the import)` : `Slice ${slice} changed by the import`;
     }
     case 'slice.verify_request': return `${slice}: verification asked of the owner`;
+    case 'slice.merged': {
+      const mark = obj(after.merged);
+      const result = toText(obj(mark.check).result);
+      return `${slice}: marked merged${toText(mark.commit) ? ` at ${toText(mark.commit).slice(0, 12)}` : ''}${result === 'pending' ? ' (check pending)' : ''}`;
+    }
+    case 'slice.stub': return `Slice ${slice} filed as plan stub${Number.isInteger(after.number) ? ` no. ${after.number}` : ''}`;
+    case 'slice.stub_answer': return after.dismissed ? `${slice}: plan stub dismissed by the owner` : `${slice}: plan stub answered by the owner`;
     case 'slice.commit_check': return `${slice}: commit check ${CHECK_TEXT[after.commitCheck] || toText(after.commitCheck) || 'done'}`;
     case 'link.add': return `Link added${toText(after.kind) ? ` (${toText(after.kind)})` : ''}`;
     case 'link.remove': return `Link removed${toText(before.kind) ? ` (${toText(before.kind)})` : ''}`;
@@ -761,6 +787,49 @@ export function finishedFilter(milestones, { hideFinished = false, shownAnyway =
   };
 }
 
+// Slice keys named in a line: the first few, then how many more.
+const KEYS_SHOWN = 5;
+function keysText(keys) {
+  const shown = keys.slice(0, KEYS_SHOWN).join(', ');
+  return keys.length > KEYS_SHOWN ? `${shown} and ${keys.length - KEYS_SHOWN} more` : shown;
+}
+
+/**
+ * Why the owner cannot close a milestone now, or '' when Close may go: a
+ * parked one is unparked first; every slice must be verified or dropped, and
+ * none may wait on the owner's verification (the service's own rule). An
+ * empty milestone the owner closes.
+ */
+export function closeBlockText(state, slices) {
+  if (state === 'parked') return 'Parked: unpark it first.';
+  if (state !== 'open') return '';
+  const open = list(slices).filter((slice) => !['verified', 'dropped'].includes(slice?.state));
+  if (open.length) return `${plural(open.length, 'slice is', 'slices are')} not verified or dropped: ${keysText(open.map((slice) => toText(slice?.key) || '?'))}.`;
+  if (list(slices).some((slice) => slice?.awaitingOwner === true)) return 'A verification waits on you.';
+  return '';
+}
+
+/**
+ * The entries of a milestone's "…" menu, in order: `{ id, label }` for an
+ * action (`disabled` when it cannot go now), `{ label, note: true }` for the
+ * reason under it. Rename always; Close (with its reason when blocked) or
+ * Reopen; Park or Unpark; Add slice while it is not closed.
+ */
+export function milestoneMenuItems(milestone) {
+  const m = obj(milestone);
+  const items = [{ id: 'rename', label: 'Rename…' }];
+  if (m.state === 'closed') items.push({ id: 'reopen', label: 'Reopen' });
+  else {
+    const block = toText(m.closeBlock);
+    items.push({ id: 'close', label: 'Close', disabled: !!block });
+    if (block) items.push({ id: 'close-why', label: block, note: true });
+  }
+  if (m.state === 'open') items.push({ id: 'park', label: 'Park' });
+  if (m.state === 'parked') items.push({ id: 'unpark', label: 'Unpark' });
+  if (m.state !== 'closed') items.push({ id: 'add-slice', label: 'Add slice…' });
+  return items;
+}
+
 /**
  * The page, block by block, from the route's answer. `lastSeen`: the
  * highest change number of the last visit (null on a first visit);
@@ -789,10 +858,19 @@ export function pageModel(page, { lastSeen = null, now = Date.now(), formatDate 
       return sliceModel(slice, { links, readOnly, working });
     });
     const kept = slices.filter((slice) => slice.state !== 'dropped');
+    const state = toText(milestone?.state);
     return {
       id: toText(milestone?.id),
       key: toText(milestone?.key),
       title: toText(milestone?.title) || toText(milestone?.key),
+      // Its own title and goal as the relay keeps them, for the Rename dialog.
+      ownTitle: toText(milestone?.title),
+      goal: toText(milestone?.goal),
+      state,
+      version: Number.isSafeInteger(milestone?.version) ? milestone.version : null,
+      // The owner's "…" menu: rename, close or reopen, park or unpark, add a slice.
+      menu: !readOnly && !!toText(milestone?.id),
+      closeBlock: closeBlockText(state, slices),
       closed: milestone?.state === 'closed',
       parked: milestone?.state === 'parked',
       progress: progressView(milestone?.progress),
@@ -819,6 +897,9 @@ export function pageModel(page, { lastSeen = null, now = Date.now(), formatDate 
     id: toText(project.id),
     name: toText(project.name) || toText(project.key) || 'Project',
     key: toText(project.key),
+    // The project's version as shown: Add milestone sends it.
+    version: Number.isSafeInteger(project.version) ? project.version : null,
+    addMilestone: !readOnly && !!toText(project.id),
     stateText: projectStateText(project, { formatDate }),
     readOnly,
     readOnlyText: readOnly ? (READ_ONLY_TEXT[readOnlyReason] || 'Read-only.') : '',
@@ -907,12 +988,19 @@ function progressNode(doc, progress, { tag = 'div', className = '', name = progr
   return line;
 }
 
-function linksNode(doc, links) {
+// A slice's links carry the owner's Remove (`removable`: the slice's id).
+function linksNode(doc, links, { removable = '', projectId = '' } = {}) {
   const node = el(doc, 'ul', 'project-page-links');
   for (const link of links) {
     const item = el(doc, 'li', 'project-page-link');
     if (link.href) item.append(openThereLink(doc, link.href, link.text));
     else item.textContent = link.text;
+    if (removable && link.id) {
+      const remove = actionButton(doc, 'project-link-remove', '×', { pageAction: 'remove-link', projectId, sliceId: removable, linkId: link.id, linkText: link.text });
+      remove.setAttribute('aria-label', `Remove link ${link.text}`);
+      remove.title = 'Remove link';
+      item.append(' ', remove);
+    }
     node.append(item);
   }
   return node;
@@ -954,7 +1042,34 @@ export function sliceBodyId(projectId, sliceId) {
 
 // Whether the row has anything beyond its head and owner line to fold away.
 function hasFold(slice) {
-  return !!(slice.commit || slice.checkText || slice.checkAgain || slice.warnings.length || slice.note || slice.links.length || slice.reopen || slice.move);
+  return !!(slice.commit || slice.checkText || slice.checkAgain || slice.warnings.length || slice.note || slice.links.length);
+}
+
+const DROPPABLE = new Set(['planned', 'ready', 'in_progress', 'implemented']);
+
+/**
+ * The entries of a slice's "…" menu, in order (`{ id, label }`): Edit
+ * always; Reopen for a verified slice; Move to milestone when another open
+ * or parked milestone takes it (`move`); Drop while it is not verified or
+ * dropped; Restore for a dropped one (back to planned).
+ */
+export function sliceMenuItems({ state = '', move = false } = {}) {
+  const items = [{ id: 'edit', label: 'Edit…' }];
+  if (state === 'verified') items.push({ id: 'reopen', label: 'Reopen…' });
+  if (move) items.push({ id: 'move', label: 'Move to milestone…' });
+  if (DROPPABLE.has(state)) items.push({ id: 'drop', label: 'Drop…' });
+  if (state === 'dropped') items.push({ id: 'restore', label: 'Restore to planned' });
+  return items;
+}
+
+// A slice's "…": beside its head (the head is the fold's button), with what
+// Reopen and Move read from their opener.
+function sliceMenuButton(doc, slice, projectId) {
+  const button = actionButton(doc, 'project-slice-menu', '…', { pageAction: 'slice-menu', projectId, sliceId: slice.id, sliceKey: slice.key, version: slice.version ?? '' });
+  button.setAttribute('aria-haspopup', 'menu');
+  button.setAttribute('aria-label', `Slice ${slice.key || slice.title}: actions`);
+  button.title = 'Slice actions';
+  return button;
 }
 
 // A slice folds to its head and owner line (folded unless `open`): the head
@@ -963,7 +1078,7 @@ function hasFold(slice) {
 // with nothing more shows its head and owner line alone, with no fold.
 function sliceNode(doc, slice, { projectId, open = false }) {
   const folds = hasFold(slice) && !!slice.id;
-  const row = el(doc, 'li', `project-slice is-${slice.state || 'unknown'}${slice.active ? ' is-active' : ''}${folds ? ' has-fold' : ''}`);
+  const row = el(doc, 'li', `project-slice is-${slice.state || 'unknown'}${slice.active ? ' is-active' : ''}${folds ? ' has-fold' : ''}${slice.menu ? ' has-menu' : ''}`);
   row.dataset.sliceId = slice.id;
   const head = el(doc, folds ? 'button' : 'div', 'project-slice-head');
   const bodyId = folds ? sliceBodyId(projectId, slice.id) : '';
@@ -975,6 +1090,12 @@ function sliceNode(doc, slice, { projectId, open = false }) {
   }
   head.append(activitySlot(doc, slice.active ? ACTIVE_MARK : null));
   head.append(el(doc, 'span', 'project-slice-chip', slice.stateText));
+  if (slice.merged) {
+    const mark = el(doc, 'span', `project-slice-merged${slice.merged.pending ? ' is-pending' : ''}`, slice.merged.text);
+    mark.title = slice.merged.title;
+    mark.setAttribute('aria-label', slice.merged.title);
+    head.append(mark);
+  }
   if (slice.warnings.length) {
     const badge = el(doc, 'span', 'project-slice-warn', `⚠ ${slice.warnings.length}`);
     badge.title = slice.warnings.join('\n');
@@ -993,6 +1114,7 @@ function sliceNode(doc, slice, { projectId, open = false }) {
     head.append(mark);
   }
   row.append(head);
+  if (slice.menu) row.append(sliceMenuButton(doc, slice, projectId));
   if (slice.owner) {
     const owner = el(doc, 'div', 'project-slice-owner', 'Owner session: ');
     if (slice.owner.sessionId) owner.append(actionButton(doc, 'project-page-session', slice.owner.text, { pageAction: 'open', sessionId: slice.owner.sessionId }));
@@ -1020,13 +1142,7 @@ function sliceNode(doc, slice, { projectId, open = false }) {
     body.append(warnings);
   }
   if (slice.note) body.append(el(doc, 'p', 'project-slice-note', slice.note));
-  if (slice.links.length) body.append(linksNode(doc, slice.links));
-  if (slice.reopen) {
-    body.append(actionButton(doc, 'project-page-reopen', 'Reopen', { pageAction: 'reopen', projectId, sliceId: slice.id, sliceKey: slice.key, version: slice.version ?? '' }));
-  }
-  if (slice.move) {
-    body.append(actionButton(doc, 'project-page-move', 'Move to milestone…', { pageAction: 'move', projectId, sliceId: slice.id, sliceKey: slice.key, version: slice.version ?? '' }));
-  }
+  if (slice.links.length) body.append(linksNode(doc, slice.links, { removable: slice.menu ? slice.id : '', projectId }));
   row.append(body);
   return row;
 }
@@ -1173,6 +1289,184 @@ export function moveDialogNode(doc, { sliceKey = '', targets = [] } = {}) {
   return dialog;
 }
 
+// The longest key, title, goal, notes, spec and note the relay takes (the
+// server's PROJECT_LIMITS).
+export const FORM_LIMITS = Object.freeze({ key: 40, title: 200, goal: 2_000, notes: 20_000, ref: 2_000, note: 4_000 });
+// A key: letters, digits, ., - and _ (the server's rule, checked again there).
+export const ITEM_KEY_PATTERN = '[A-Za-z0-9._\\-]+';
+
+/**
+ * A dialog of the page's own (a native <dialog> in the Reopen dialog's
+ * frame; the caller opens it with showModal): `id` names its parts, `title`
+ * and `lead` head it, `fields` are the inputs in order, `submitLabel` the
+ * button that sends. A field: `{ name, label, kind: 'text' | 'textarea' |
+ * 'radio', value, maxLength, required, readOnly, hint, rows, pattern,
+ * placeholder, options: [[value, label, hint]] }`. Every text goes in as
+ * text, never as HTML.
+ */
+export function formDialogNode(doc, { id, title, lead = '', fields = [], submitLabel = 'Save' }) {
+  const dialog = el(doc, 'dialog', `project-reopen-dialog project-form-dialog project-${id}-dialog`);
+  dialog.setAttribute('aria-labelledby', `project-${id}-title`);
+  const form = el(doc, 'form', `project-reopen-form project-${id}-form`);
+  form.noValidate = true;
+  const head = el(doc, 'h3', 'project-reopen-title', title);
+  head.id = `project-${id}-title`;
+  form.append(head);
+  if (lead) form.append(el(doc, 'p', 'project-reopen-lead', lead));
+  for (const field of fields) {
+    const fieldId = `project-${id}-${field.name}`;
+    if (field.kind === 'radio') {
+      const set = el(doc, 'fieldset', 'project-reopen-states');
+      set.append(el(doc, 'legend', '', field.label));
+      for (const [value, label, hint] of field.options || []) {
+        const option = el(doc, 'label', 'project-reopen-state');
+        const input = doc.createElement('input');
+        input.type = 'radio';
+        input.name = field.name;
+        input.value = value;
+        input.checked = value === field.value;
+        option.append(input, el(doc, 'span', 'project-reopen-state-label', label));
+        if (hint) option.append(el(doc, 'span', 'project-reopen-state-hint', hint));
+        set.append(option);
+      }
+      form.append(set);
+      continue;
+    }
+    const label = el(doc, 'label', 'project-reopen-note-label', field.label);
+    label.htmlFor = fieldId;
+    const input = doc.createElement(field.kind === 'textarea' ? 'textarea' : 'input');
+    if (field.kind === 'textarea') input.rows = field.rows || 4;
+    else {
+      input.type = 'text';
+      input.autocomplete = 'off';
+      input.spellcheck = false;
+    }
+    input.id = fieldId;
+    input.className = `project-reopen-note project-form-input project-${id}-${field.name}`;
+    input.name = field.name;
+    input.value = toText(field.value) || '';
+    if (field.maxLength) input.maxLength = field.maxLength;
+    if (field.required) input.required = true;
+    if (field.pattern) input.pattern = field.pattern;
+    if (field.placeholder) input.placeholder = field.placeholder;
+    if (field.readOnly) {
+      input.readOnly = true;
+      input.setAttribute('aria-readonly', 'true');
+    }
+    form.append(label, input);
+    if (field.hint) {
+      const hint = el(doc, 'p', 'project-reopen-lead project-form-hint', field.hint);
+      hint.id = `${fieldId}-hint`;
+      input.setAttribute('aria-describedby', hint.id);
+      form.append(hint);
+    }
+  }
+  const error = el(doc, 'p', 'project-reopen-error');
+  error.setAttribute('role', 'alert');
+  error.hidden = true;
+  form.append(error);
+  const actions = el(doc, 'div', 'project-reopen-actions');
+  const cancel = el(doc, 'button', 'project-reopen-cancel', 'Cancel');
+  cancel.type = 'button';
+  const submit = el(doc, 'button', 'project-reopen-submit', submitLabel);
+  submit.type = 'submit';
+  actions.append(cancel, submit);
+  form.append(actions);
+  dialog.append(form);
+  return dialog;
+}
+
+/**
+ * Add milestone (no `milestone`) or Rename one: its title, goal and key. A
+ * closed milestone keeps its key (history and release notes name it by it):
+ * the key is shown read-only there.
+ */
+export function milestoneDialogNode(doc, { milestone = null } = {}) {
+  const m = milestone ? obj(milestone) : null;
+  const closed = m?.state === 'closed';
+  return formDialogNode(doc, {
+    id: 'milestone',
+    title: m ? `Rename ${toText(m.key) || 'the milestone'}` : 'Add milestone',
+    lead: m ? '' : 'It goes at the end of the list, open.',
+    submitLabel: m ? 'Save' : 'Add',
+    fields: [
+      { name: 'title', label: 'Title', value: m ? toText(m.ownTitle) : '', maxLength: FORM_LIMITS.title, required: true },
+      { name: 'goal', label: 'Goal', kind: 'textarea', rows: 3, value: m ? toText(m.goal) : '', maxLength: FORM_LIMITS.goal, placeholder: 'What it delivers (optional)' },
+      {
+        name: 'key',
+        label: 'Key',
+        value: m ? toText(m.key) : '',
+        maxLength: FORM_LIMITS.key,
+        required: true,
+        pattern: ITEM_KEY_PATTERN,
+        readOnly: closed,
+        hint: closed ? 'A closed milestone keeps its key.' : 'Letters, digits, ., - and _.',
+      },
+    ],
+  });
+}
+
+const SLICE_STATE_OPTIONS = Object.freeze([
+  ['planned', 'Planned', 'Not to be taken yet.'],
+  ['ready', 'Ready', 'An agent may take it.'],
+]);
+
+/**
+ * Add slice (with `milestone`, no `slice`): key, title, notes, and planned or
+ * ready. Edit (`slice`): title, notes and spec, and planned or ready while it
+ * is one of the two (any other state moves on its own way).
+ */
+export function sliceDialogNode(doc, { slice = null, milestone = null } = {}) {
+  const s = slice ? obj(slice) : null;
+  const fields = [];
+  if (!s) fields.push({ name: 'key', label: 'Key', maxLength: FORM_LIMITS.key, required: true, pattern: ITEM_KEY_PATTERN, hint: 'Letters, digits, ., - and _.' });
+  fields.push({ name: 'title', label: 'Title', value: s ? toText(s.title) : '', maxLength: FORM_LIMITS.title, required: true });
+  fields.push({ name: 'notes', label: 'Notes', kind: 'textarea', rows: 6, value: s ? (typeof s.notes === 'string' ? s.notes : '') : '', maxLength: FORM_LIMITS.notes, placeholder: 'Markdown (optional)' });
+  if (s) fields.push({ name: 'specRef', label: 'Spec', value: toText(s.specRef), maxLength: FORM_LIMITS.ref, placeholder: 'A path, link or heading (optional)' });
+  if (!s || ['planned', 'ready'].includes(s.state)) {
+    fields.push({ name: 'state', label: 'State', kind: 'radio', value: s ? s.state : 'planned', options: SLICE_STATE_OPTIONS });
+  }
+  const where = toText(obj(milestone).title) || toText(obj(milestone).key);
+  return formDialogNode(doc, {
+    id: 'slice',
+    title: s ? `Edit ${toText(s.key) || 'the slice'}` : `Add slice${where ? ` to ${where}` : ''}`,
+    lead: s ? '' : 'It goes at the end of the milestone.',
+    submitLabel: s ? 'Save' : 'Add',
+    fields,
+  });
+}
+
+/** Remove a slice's link: the link named, as text. */
+export function removeLinkDialogNode(doc, { linkText = '', sliceKey = '' } = {}) {
+  return formDialogNode(doc, {
+    id: 'link',
+    title: `Remove the link${toText(sliceKey) ? ` from ${toText(sliceKey)}` : ''}?`,
+    lead: `${toText(linkText) || 'The link'}. The history keeps that it was removed.`,
+    submitLabel: 'Remove',
+  });
+}
+
+/** Drop a slice: the reason, which its history keeps. */
+export function dropDialogNode(doc, { sliceKey = '' } = {}) {
+  return formDialogNode(doc, {
+    id: 'drop',
+    title: `Drop ${toText(sliceKey) || 'the slice'}`,
+    lead: 'It stays in the milestone, counted nowhere; Restore takes it back to planned.',
+    submitLabel: 'Drop',
+    fields: [{ name: 'note', label: 'Why', kind: 'textarea', rows: 3, maxLength: FORM_LIMITS.note, required: true, placeholder: 'Why it is not needed' }],
+  });
+}
+
+// A milestone's "…" button: outside its summary (no button inside a button),
+// pinned to the head's right edge.
+function milestoneMenuButton(doc, milestone) {
+  const button = actionButton(doc, 'project-milestone-menu', '…', { pageAction: 'milestone-menu', milestoneId: milestone.id });
+  button.setAttribute('aria-haspopup', 'menu');
+  button.setAttribute('aria-label', `Milestone ${milestone.title}: actions`);
+  button.title = 'Milestone actions';
+  return button;
+}
+
 function milestonesNode(doc, model, { unfolded }) {
   const node = block(doc, 'milestones', 'Milestones and progress');
   const { milestones, emptyText } = model.blocks.milestones;
@@ -1199,8 +1493,15 @@ function milestonesNode(doc, model, { unfolded }) {
     } else {
       fold.append(el(doc, 'p', 'project-page-empty', 'No slices yet.'));
     }
-    node.append(fold);
+    if (!milestone.menu) {
+      node.append(fold);
+      continue;
+    }
+    const wrap = el(doc, 'div', 'project-milestone has-menu');
+    wrap.append(fold, milestoneMenuButton(doc, milestone));
+    node.append(wrap);
   }
+  if (model.addMilestone) node.append(actionButton(doc, 'project-page-add-milestone', 'Add milestone', { pageAction: 'add-milestone' }));
   return node;
 }
 
@@ -1422,7 +1723,39 @@ export const PROJECT_PAGE_CSS = `
   }
   .project-page-toolbar button:hover, .project-page-check-again:hover, .project-page-older:hover, .project-page-session:hover,
   .project-page-import-answer:hover, .project-page-reopen:hover, .project-page-move:hover, .project-page-hide-finished:hover, .project-reopen-actions button:hover { border-color: var(--accent); color: var(--accent); }
-  .project-page-reopen, .project-page-move, .project-page-hide-finished { justify-self: start; }
+  .project-page-reopen, .project-page-move, .project-page-hide-finished, .project-page-add-milestone { justify-self: start; }
+  /* A milestone's "…": pinned to the right of its head, outside the summary;
+     the head leaves it room. */
+  .project-milestone { position: relative; }
+  .project-milestone.has-menu > .project-milestone-fold > .project-milestone-head { padding-right: calc(34px * var(--ui-scale)); }
+  .project-milestone-menu {
+    position: absolute; top: calc(4px * var(--ui-scale)); right: calc(6px * var(--ui-scale));
+    min-width: calc(28px * var(--ui-scale)); line-height: 1; text-align: center !important;
+  }
+  .project-milestone-menu, .project-page-add-milestone {
+    background: var(--bg3); color: var(--text); border: 1px solid var(--border); border-radius: calc(6px * var(--ui-scale));
+    padding: calc(3px * var(--ui-scale)) calc(8px * var(--ui-scale)); font-size: var(--fs-meta-sm); cursor: pointer;
+  }
+  .project-milestone-menu:hover, .project-page-add-milestone:hover { border-color: var(--accent); color: var(--accent); }
+  .project-milestone-menu:focus-visible, .project-page-add-milestone:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .project-reopen-note[readonly] { color: var(--muted); }
+  /* A slice's "…": pinned to the right of its head; the head and owner line leave it room. */
+  .project-slice.has-menu { position: relative; padding-right: calc(38px * var(--ui-scale)); }
+  .project-slice-menu {
+    position: absolute; top: calc(3px * var(--ui-scale)); right: calc(4px * var(--ui-scale));
+    min-width: calc(28px * var(--ui-scale)); line-height: 1; text-align: center;
+    background: var(--bg3); color: var(--text); border: 1px solid var(--border); border-radius: calc(6px * var(--ui-scale));
+    padding: calc(2px * var(--ui-scale)) calc(8px * var(--ui-scale)); font-size: var(--fs-meta-sm); cursor: pointer;
+  }
+  .project-slice-menu:hover { border-color: var(--accent); color: var(--accent); }
+  /* A link's Remove: a small × after it. */
+  .project-link-remove {
+    background: none; color: var(--muted); border: 1px solid transparent; border-radius: calc(4px * var(--ui-scale));
+    padding: 0 calc(5px * var(--ui-scale)); font-size: var(--fs-meta-sm); line-height: 1.2; cursor: pointer;
+  }
+  .project-link-remove:hover { color: var(--danger); border-color: var(--danger); }
+  .project-link-remove:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .project-slice-menu:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   /* Hide finished, on: the accent's edge and a tinted face, as a pressed toggle. */
   .project-page-hide-finished[aria-pressed="true"] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, var(--bg3)); }
   .project-page-hide-count { color: var(--muted); }
@@ -1511,6 +1844,8 @@ export const PROJECT_PAGE_CSS = `
   .project-slice-key, .project-page-card-slice { font-family: var(--font-mono, monospace); font-size: var(--fs-meta-sm); }
   .project-slice-title { min-width: 0; }
   .project-slice-waits { color: var(--accent); font-size: var(--fs-meta-xs); font-weight: 600; }
+  .project-slice-merged { color: var(--muted); font-size: var(--fs-meta-xs); font-weight: 600; }
+  .project-slice-merged.is-pending { font-style: italic; }
   .project-slice-owner, .project-slice-commit, .project-slice-check, .project-page-relay, .project-page-age, .project-page-change-who, .project-page-session-state {
     color: var(--muted); font-size: var(--fs-meta-sm);
   }
@@ -1553,6 +1888,14 @@ export const PROJECT_PAGE_CSS = `
     .project-page-toolbar button, .project-page-reopen, .project-reopen-actions button { min-height: 44px; min-width: 44px; }
     .project-page-move, .project-move-select { min-height: 44px; }
     .project-page-hide-finished { min-height: 44px; }
+    .project-page-add-milestone { min-height: 44px; }
+    /* The "…" menus stay low, like the fold marks, so they do not make rows taller;
+       a wider face keeps them easy to hit. */
+    .project-slice.has-menu { padding-right: 48px; }
+    .project-slice-menu { min-height: 24px; min-width: 38px; top: 4px; right: 4px; }
+    .project-link-remove { min-height: 44px; min-width: 44px; }
+    .project-milestone-menu { min-height: 24px; min-width: 38px; top: 2px; right: 4px; }
+    .project-milestone.has-menu > .project-milestone-fold > .project-milestone-head { padding-right: 48px; align-items: center; }
   }
   @media (max-width: 640px) {
     .project-slice-title { flex-basis: 100%; }

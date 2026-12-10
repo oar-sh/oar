@@ -21,6 +21,7 @@
 
 import {
   REMOTE_RELAY_ERROR_CODES,
+  REMOTE_RELAY_PROJECT_LIMITS,
   isRemoteRelayTrackerWriteAction,
   validateRemoteRelayToolInput,
 } from '../../shared/remote-relay-contract.mjs';
@@ -169,17 +170,99 @@ export function readAction(service, action, args, { importing = '', warnings = n
     };
   }
   if (action === 'read_project') {
-    const read = service.readProject(args.project, { historyLimit: HISTORY_SHOWN, ...(args.milestone ? { milestone: args.milestone } : {}) });
+    const compact = args.view === 'compact';
+    const read = service.readProject(args.project, { historyLimit: compact ? 0 : HISTORY_SHOWN, ...(args.milestone ? { milestone: args.milestone } : {}) });
     readable(read, !!importing && read.project.id === importing);
     const view = warnings ? warnings.attach(read) : read;
+    if (compact) return compactRead(view, { states: args.states });
     // The usage of the whole project, its lines limited to the milestone asked for.
     const whole = args.milestone ? service.readProject(view.project.id, { historyLimit: 0 }) : read;
     const counted = usage?.forRead({ view: whole, homeRelayId: String(service.selfRelayId || ''), milestone: args.milestone ? view.milestones[0]?.id || null : null, pairedRelayIds: paired }) || null;
-    return { ...view, history: agentHistory(view.history), pendingVerifications: service.pendingVerifications(view.project.id).verifications, ...(counted ? { usage: counted } : {}) };
+    return withSizeNote({ ...view, history: agentHistory(view.history), pendingVerifications: service.pendingVerifications(view.project.id).verifications, ...(counted ? { usage: counted } : {}) }, args);
   }
   const found = service.nextSlice(args.project);
   if (found.draft) throw refused(PROJECT_ERRORS.draft, 'the project is a draft the owner has not confirmed', { projectId: found.projectId });
   return { projectId: found.projectId, slice: found.slice, blocked: found.blocked };
+}
+
+/**
+ * A full read longer than a tool result holds says so first (sizeNote),
+ * naming the compact view and the read of one milestone. The answer stays
+ * whole.
+ */
+function withSizeNote(answer, args) {
+  const limit = REMOTE_RELAY_PROJECT_LIMITS.readFullMaxChars;
+  const size = JSON.stringify(answer).length;
+  if (size <= limit) return answer;
+  const one = args.milestone ? 'a smaller milestone' : 'milestone "<key>" for one milestone in full';
+  return {
+    sizeNote: `This answer is ${size} characters, over the ${limit} a tool result holds, so it may come cut. `
+      + `read_project with view "compact" lists every milestone and slice briefly (states [...] narrows it); ${one}.`,
+    ...answer,
+  };
+}
+
+const COMPACT_CLAIMED_STATES = new Set(['in_progress', 'implemented']);
+
+/**
+ * read_project's compact view of a full one (warnings attached): per
+ * milestone its id, key, title, state and slice counts by state; per slice
+ * its id, key, title, state, claimer (in progress or implemented) and
+ * warning kinds. `states` keeps only the slices in those states; the counts
+ * count them all. No notes, links, history or usage.
+ */
+export function compactRead(view, { states = null } = {}) {
+  const wanted = Array.isArray(states) && states.length ? new Set(states) : null;
+  const kinds = {};
+  for (const warning of Array.isArray(view?.warnings) ? view.warnings : []) kinds[warning.kind] = (kinds[warning.kind] || 0) + 1;
+  const project = view?.project || {};
+  return {
+    view: 'compact',
+    project: {
+      id: project.id,
+      key: project.key,
+      name: project.name,
+      state: project.state,
+      ...(project.pausedUntil ? { pausedUntil: project.pausedUntil } : {}),
+      ...(project.moving ? { moving: true } : {}),
+      version: project.version,
+    },
+    progress: view?.progress ?? null,
+    currentMilestone: view?.currentMilestone ?? null,
+    ...(wanted ? { states: [...wanted] } : {}),
+    warnings: { count: Object.values(kinds).reduce((sum, n) => sum + n, 0), kinds },
+    milestones: (Array.isArray(view?.milestones) ? view.milestones : []).map((milestone) => {
+      const slices = Array.isArray(milestone.slices) ? milestone.slices : [];
+      const counts = { total: slices.length };
+      for (const slice of slices) counts[slice.state] = (counts[slice.state] || 0) + 1;
+      return {
+        id: milestone.id,
+        key: milestone.key,
+        title: milestone.title,
+        state: milestone.state,
+        counts,
+        slices: slices.filter((slice) => !wanted || wanted.has(slice.state)).map(compactSlice),
+      };
+    }),
+  };
+}
+
+function compactSlice(slice) {
+  const claimed = COMPACT_CLAIMED_STATES.has(slice.state) && isPlainObject(slice.claimed) ? slice.claimed : null;
+  const warningKinds = [...new Set((Array.isArray(slice.warnings) ? slice.warnings : []).map((warning) => warning.kind))];
+  return {
+    id: slice.id,
+    key: slice.key,
+    title: slice.title,
+    state: slice.state,
+    ...(claimed ? { claimer: { session: claimed.conversationId || null, relay: claimed.relayName || claimed.relayId || null } } : {}),
+    ...(warningKinds.length ? { warnings: warningKinds } : {}),
+    ...(slice.awaitingOwner ? { awaitingOwner: true } : {}),
+    ...(slice.updatePending ? { updatePending: true } : {}),
+    ...(isPlainObject(slice.merged) ? { merged: { commit: slice.merged.commit, branch: slice.merged.branch, check: slice.merged.check?.result || 'none' } } : {}),
+    // A plan stub: its number and whether the owner answered (the full view has the card's text).
+    ...(isPlainObject(slice.stub) ? { stub: { number: slice.stub.number, answered: !!slice.stub.answeredAt } } : {}),
+  };
 }
 
 /**
@@ -191,7 +274,7 @@ export function readAction(service, action, args, { importing = '', warnings = n
  * `importing`: an import session's write to its own draft; a draft takes no
  * repository proposal, so its repo and branch come back in `ignored`.
  */
-export function planProjectWrite(action, args, view, { importing = false } = {}) {
+export function planProjectWrite(action, args, view, { importing = false, caller = null } = {}) {
   const state = { projectId: view?.project?.id || null };
   const target = () => state.projectId;
   const steps = [];
@@ -208,10 +291,11 @@ export function planProjectWrite(action, args, view, { importing = false } = {})
       // The right is read from the state seen now; the service checks it
       // again against the state it finds when it writes.
       const rule = args.state === slice.state ? null : sliceTransitionRule(slice.state, args.state);
+      const correction = correctsEvidence(args, slice, caller);
       steps.push({
         step: 'state',
-        right: rule?.who === 'slices' ? PROJECT_RIGHTS.slices : null,
-        what: args.state === 'dropped' ? 'drop it' : 'take it back',
+        right: rule?.who === 'slices' || correction ? PROJECT_RIGHTS.slices : null,
+        what: correction ? 'correct another session\'s implemented commit or branch' : args.state === 'dropped' ? 'drop it' : 'take it back',
         apply: (service, actor, opts, { commitCheck = null } = {}) => service.setSliceState(actor, project.id, slice.id, {
           state: args.state,
           note: args.note,
@@ -221,8 +305,23 @@ export function planProjectWrite(action, args, view, { importing = false } = {})
         }, { ...opts, ...(commitCheck ? { commitCheck } : {}), ...(recheck ? { recheckOf: recheck.verifiedAt } : {}) }),
       });
     }
+    // A merged mark (never with state: the contract refuses both at once).
+    const merged = isPlainObject(args.merged) ? args.merged : null;
+    if (merged) {
+      normalizeCommit(merged.commit);
+      steps.push({
+        step: 'merged',
+        right: PROJECT_RIGHTS.slices,
+        what: 'mark it merged',
+        apply: (service, actor, opts, { commitCheck = null } = {}) => service.markMerged(actor, project.id, slice.id, { commit: merged.commit },
+          { ...opts, ...(commitCheck ? { commitCheck } : {}) }),
+      });
+    }
     if (args.notes !== undefined) {
       steps.push({ step: 'notes', right: PROJECT_RIGHTS.slices, what: 'change its notes', apply: (service, actor, opts) => service.editSlice(actor, project.id, slice.id, { notes: args.notes }, opts) });
+    }
+    if (args.append_note !== undefined) {
+      steps.push({ step: 'append_note', right: null, apply: (service, actor, opts) => service.appendSliceNote(actor, project.id, slice.id, args.append_note, opts) });
     }
     if (args.link) {
       steps.push({
@@ -237,7 +336,10 @@ export function planProjectWrite(action, args, view, { importing = false } = {})
       steps,
       state,
       sliceId: slice.id,
-      verify: verifies ? { repo: project.repo, commit: args.commit } : recheck ? { repo: project.repo, commit: recheck.commit } : null,
+      verify: verifies ? { repo: project.repo, commit: args.commit }
+        : recheck ? { repo: project.repo, commit: recheck.commit }
+          : merged && project.repo && text(merged.commit) ? { repo: project.repo, commit: merged.commit, merged: true }
+            : null,
     };
   }
   if (args.propose !== undefined) throw refused(PROJECT_ERRORS.importOnly, 'propose is for an import session, on its own draft');
@@ -284,6 +386,15 @@ export function planProjectWrite(action, args, view, { importing = false } = {})
       apply: (service, actor, opts) => service.addMilestone(actor, target(), { key: item.key, title: item.title, goal: item.goal, after: item.after }, opts),
     });
   }
+  for (const item of args.milestones?.update || []) {
+    const changes = Object.fromEntries(['key', 'title', 'goal'].filter((name) => item[name] !== undefined).map((name) => [name, item[name]]));
+    steps.push({
+      step: 'update_milestone',
+      right: PROJECT_RIGHTS.slices,
+      what: 'change milestones',
+      apply: (service, actor, opts) => service.updateMilestone(actor, target(), item.milestone, changes, opts),
+    });
+  }
   if (args.milestones?.order) {
     steps.push({ step: 'order_milestones', right: PROJECT_RIGHTS.slices, what: 'reorder its milestones', apply: (service, actor, opts) => service.reorderMilestones(actor, target(), args.milestones.order, opts) });
   }
@@ -319,6 +430,23 @@ export function planProjectWrite(action, args, view, { importing = false } = {})
   return { where, steps, state, sliceId: null, verify: null, ...(ignored.length ? { ignored } : {}) };
 }
 
+// implemented again on an implemented slice with another commit or branch,
+// by a session that is not the one on its implemented record: a correction
+// of the evidence, which needs the right to plan (the service decides; this
+// only asks the right first). `caller` { relayId?, conversationId }; none
+// known: no correction is assumed.
+function correctsEvidence(args, slice, caller) {
+  if (args.state !== 'implemented' || slice.state !== 'implemented' || !text(caller?.conversationId)) return false;
+  const before = isPlainObject(slice.implemented) ? slice.implemented : {};
+  const commit = text(args.commit).toLowerCase();
+  const branch = text(args.branch);
+  const changes = (commit && commit !== text(before.commit).toLowerCase()) || (branch && branch !== text(before.branch));
+  if (!changes) return false;
+  const sameSession = text(before.conversationId) === text(caller.conversationId)
+    && (!text(caller.relayId) || text(before.relayId) === text(caller.relayId));
+  return !sameSession;
+}
+
 // An update_slice `verified` on a verified slice whose commit check is
 // pending, for its verified commit (or none given): { commit, verifiedAt }.
 // Null otherwise; another commit gets no check (the service says why).
@@ -330,18 +458,28 @@ function recheckOf(args, slice, project) {
   return { commit, verifiedAt: slice.verified.at ?? null };
 }
 
+const FOLDER_CAUSES = Object.freeze({
+  not_a_repo: 'The calling session\'s folder is not a git work tree. Set its cwd to a checkout of the repo (update_session cwd, from its own relay), fetch there and',
+  no_checkout: 'The calling session has no folder on its relay. Give it a checkout of the repo as its cwd (update_session cwd, from its own relay), fetch there and',
+});
+
 /**
  * A commit check as an agent's answer shows it: { result, reason?, ref?,
  * checkedAt, text }. `stored` false: a re-check's result the slice did not
  * take.
  */
-export function commitCheckAnswer(check, { stored = true } = {}) {
+export function commitCheckAnswer(check, { stored = true, merged = false } = {}) {
   if (!isPlainObject(check) || !text(check.result)) return null;
   const result = text(check.result);
   const reason = result === 'pending' ? text(check.reason) : '';
+  // The check runs in the calling session's folder on its own relay: a
+  // folder that is no checkout is named as the cause, with what to do.
+  const fetch = FOLDER_CAUSES[reason] || 'Fetch in a checkout of the repo and';
   const words = {
     ok: 'Ok: the commit is on the target branch.',
-    pending: `Pending${reason ? ` (${reason})` : ''}: the check has not answered yet. The relay of the verifying session runs it again hourly for 7 days; after 2 hours it shows as warning commit_pending and as an Inbox item for the owner. Fetch in a checkout of the repo and book verified again to check now.`,
+    pending: merged
+      ? `Pending${reason ? ` (${reason})` : ''}: the check has not answered yet, so the mark is stored as pending. ${fetch} mark it merged again to check now.`
+      : `Pending${reason ? ` (${reason})` : ''}: the check has not answered yet. The relay of the verifying session runs it again hourly for 7 days; after 2 hours it shows as warning commit_pending and as an Inbox item for the owner. ${fetch} book verified again to check now.`,
     missing: 'Missing: the check did not find the commit.',
     not_on_target: 'Not on target: the commit is not on the target branch.',
   };
@@ -356,12 +494,13 @@ export function commitCheckAnswer(check, { stored = true } = {}) {
 
 /**
  * A write's answer with the commit check its relay ran: on the `state`
- * step that took or kept it, and at the top. Changes `done` in place.
+ * step that took or kept it (else the `merged` step), and at the top. Changes `done` in place.
  */
 export function withCommitCheck(answer, done, check) {
-  const step = (Array.isArray(done) ? done : []).find((item) => item?.step === 'state');
+  const steps = Array.isArray(done) ? done : [];
+  const step = steps.find((item) => item?.step === 'state') || steps.find((item) => item?.step === 'merged');
   if (!step) return answer;
-  const shown = commitCheckAnswer(check, { stored: step.unchanged !== true });
+  const shown = commitCheckAnswer(check, { stored: step.unchanged !== true, merged: step.step === 'merged' });
   if (!shown) return answer;
   step.commitCheck = shown;
   return { ...answer, commitCheck: shown };
@@ -605,7 +744,8 @@ export function createProjectPeer({ parts, registry, selfName = async () => '', 
         // A new project is not looked up first: the service answers a key
         // that is taken, and a repeated write id with its first answer.
         const view = action === 'update_project' && args.create ? null : service.readProject(args.project, { historyLimit: 0 });
-        const plan = planProjectWrite(action, args, view);
+        const asCaller = actorFor(pairing, origin, []);
+        const plan = planProjectWrite(action, args, view, { caller: { relayId: asCaller.relayId, conversationId: asCaller.conversationId } });
         const writeId = writeIdOf(body, pairing, plan);
         const rights = grantedRights(body);
         for (const { right } of neededRights(plan)) {

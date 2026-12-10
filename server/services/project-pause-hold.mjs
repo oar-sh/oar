@@ -23,7 +23,7 @@ import { PROJECT_ERRORS, PROJECT_LIMITS, normalizeProjectKey } from './project-s
 import { notPerson, principalOf } from './relay-principal.mjs';
 import { isRemoteRelayLoopbackRequest } from './remote-relay-inbound.mjs';
 import { DispatchFailure, relayTarget } from './remote-relay-replies.mjs';
-import { PAUSED_PROJECT_ALLOWED_FIELD, SETTLED_PROJECT_REF_FIELD } from './session-project-ref.mjs';
+import { PAUSED_PROJECT_ALLOWED_FIELD, SETTLED_PROJECT_REF_FIELD, settledProjectRef } from './session-project-ref.mjs';
 
 function text(value) {
   return typeof value === 'string' ? value.trim() : '';
@@ -67,6 +67,17 @@ export function pausedFlagCounts(req) {
 }
 
 /**
+ * Whose settled ref a request may carry (settledProjectRef): true on this
+ * relay's own relay_tool loopback, the relay id of a paired relay calling
+ * with its current key (a ref of its own project), else false.
+ */
+export function settledRefTrust(req) {
+  if (isRemoteRelayLoopbackRequest(req)) return true;
+  const principal = principalOf(req);
+  return principal?.kind === 'peer' && principal.retired !== true ? text(principal.relayId) || false : false;
+}
+
+/**
  * The bootstrap's hold: `{ status, body }` refusing a new session on a
  * paused project of this relay (`ref`, resolve's, with its `paused`), or on
  * a paired relay's paused project this relay's own relay_tool settled
@@ -76,8 +87,8 @@ export function pausedFlagCounts(req) {
 export function pausedBootstrapRefusal(req, remoteRequest, ref, { settled = false } = {}) {
   if (!ref) return null;
   const body = req?.body && typeof req.body === 'object' ? req.body : {};
-  // A settled ref counts from the loopback alone (settledProjectRef), so its pause does too.
-  const raw = settled ? (isRemoteRelayLoopbackRequest(req) ? body[SETTLED_PROJECT_REF_FIELD]?.paused : null) : ref.paused;
+  // A settled ref counts only from whom settledProjectRef takes it, so its pause does too.
+  const raw = settled ? (settledProjectRef(body, settledRefTrust(req)) ? body[SETTLED_PROJECT_REF_FIELD]?.paused : null) : ref.paused;
   const facts = pausedFacts(raw);
   if (!facts) return null;
   // The person's own New Chat is never held.

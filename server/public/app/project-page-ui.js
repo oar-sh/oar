@@ -12,8 +12,9 @@ import { apiFetch, readableServerError } from './api-client.js';
 import { showTransientRelayNotice } from './store.js';
 import { createCoalescedRefresh } from './inbox-view.mjs';
 import { captureDrafts, restoreDrafts } from './inbox-ui.js';
+import { closeContextMenu, openContextMenu } from './context-menu.mjs';
 import {
-  fillMovePositions, milestoneOfSlice, moveDialogNode, moveProjectEntries, moveTargets,
+  closeBlockText, dropDialogNode, fillMovePositions, ITEM_KEY_PATTERN, milestoneDialogNode, removeLinkDialogNode, sliceDialogNode, sliceMenuItems, milestoneMenuItems, milestoneOfSlice, moveDialogNode, moveProjectEntries, moveTargets,
   PROJECT_PAGE_CSS, pruneMilestoneFolds, pruneUnfoldedSlices, readHideFinished, readLastSeen, readMilestoneFolds, readUnfoldedSlices, renderProjectPage,
   reopenDialogNode, SINCE_VISIT_PAGES_MAX, writeHideFinished, writeLastSeen, writeMilestoneFold, writeSliceUnfolded,
 } from './project-page-view.mjs';
@@ -279,6 +280,8 @@ export function closeProjectPage() {
   changeTimer = null;
   closeReopen();
   closeMove();
+  closeForm();
+  closeContextMenu();
   return true;
 }
 
@@ -358,10 +361,15 @@ function closeReopen() {
   else reopenDialog.dispatchEvent(new window.Event('close'));
 }
 
+// The slice's "…" button on the page as drawn now (a reload draws a new one).
+function sliceMenuOf(sliceId) {
+  return [...document.querySelectorAll('.project-page [data-page-action="slice-menu"]')].find((node) => node.dataset.sliceId === sliceId) || null;
+}
+
 function focusAfterReopen(sliceId, opener) {
   const rows = [...document.querySelectorAll('.project-page .project-slice[data-slice-id]')];
   const row = rows.find((node) => node.dataset.sliceId === sliceId);
-  const button = row?.querySelector('[data-page-action="reopen"]') || (opener.isConnected ? opener : null);
+  const button = sliceMenuOf(sliceId) || (opener.isConnected ? opener : null);
   if (button) return button.focus();
   if (!row) return;
   row.tabIndex = -1;
@@ -447,7 +455,8 @@ function openReopen(opener) {
  */
 export function openSliceReopen(sliceId) {
   const id = String(sliceId || '').trim();
-  const find = () => [...document.querySelectorAll('.project-page [data-page-action="reopen"]')].find((node) => node.dataset.sliceId === id) || null;
+  // The slice's "…" (Reopen's opener) while the page shows it verified.
+  const find = () => (rawSlice(id)?.state === 'verified' ? sliceMenuOf(id) : null);
   if (projectId && id && !find()) revealProjectPageSlice(id);
   const opener = projectId && id ? find() : null;
   if (!opener) return false;
@@ -503,7 +512,7 @@ function focusAfterMove(sliceId, opener, moved) {
   const rows = [...document.querySelectorAll('.project-page .project-slice[data-slice-id]')];
   const row = rows.find((node) => node.dataset.sliceId === sliceId);
   if (!moved) {
-    const button = row?.querySelector('[data-page-action="move"]') || (opener.isConnected ? opener : null);
+    const button = sliceMenuOf(sliceId) || (opener.isConnected ? opener : null);
     if (button) return button.focus();
   }
   if (!row) return;
@@ -582,6 +591,340 @@ function openMove(opener) {
   else dialog.setAttribute('open', '');
 }
 
+// ─── The owner's milestones (and, later, slices and links) ──────────────────
+// Each change goes with the version the page showed. An answer that says the
+// project is not what the page showed (stale, gone, closed, moving) closes
+// what is open, says so and reloads; any other refusal stays in the dialog
+// (or, for a menu step, is said) and changes nothing.
+const OWNER_STALE_CODES = new Set([
+  'PROJECT_CONFLICT', 'PROJECT_MILESTONE_NOT_FOUND', 'PROJECT_SLICE_NOT_FOUND', 'PROJECT_LINK_NOT_FOUND',
+  'PROJECT_MILESTONE_CLOSED', 'PROJECT_MILESTONE_PARKED', 'PROJECT_MILESTONE_NOT_DONE', 'PROJECT_ARCHIVED', 'PROJECT_NOT_FOUND', ...MOVE_CODES,
+]);
+
+const versionOf = (value) => (value === undefined || value === null || value === '' || !Number.isSafeInteger(Number(value)) ? null : Number(value));
+
+function rawMilestone(milestoneId) {
+  return (Array.isArray(page?.milestones) ? page.milestones : []).find((item) => String(item?.id || '') === milestoneId) || null;
+}
+
+// The milestone's "…" button on the page as drawn now (a reload draws a new one).
+function milestoneMenuOf(milestoneId) {
+  return [...document.querySelectorAll('.project-page [data-page-action="milestone-menu"]')].find((node) => node.dataset.milestoneId === milestoneId) || null;
+}
+
+// Focus back on what opened it: the same control as drawn now, else the opener
+// while it is still on the page.
+function focusBack(find, opener) {
+  const node = find() || (opener?.isConnected ? opener : null);
+  node?.focus();
+}
+
+// What a refused close names: the open slices the answer lists.
+function closeRefusalText(result) {
+  const open = Array.isArray(result.details?.open) ? result.details.open : [];
+  if (open.length) return `Not closed: ${closeBlockText('open', open)}`;
+  if (Array.isArray(result.details?.awaitingOwner) && result.details.awaitingOwner.length) return 'Not closed: a verification waits on you.';
+  return readableServerError(result.refusal) || 'The project changed meanwhile.';
+}
+
+const STEP_DONE_TEXT = Object.freeze({ close: 'Milestone closed.', reopen: 'Milestone reopened.', park: 'Milestone parked: it counts nowhere until unparked.', unpark: 'Milestone unparked.' });
+
+async function milestoneStep(milestoneId, step, opener) {
+  const milestone = rawMilestone(milestoneId);
+  if (!milestone) return;
+  const url = projectUrl(projectId, `/milestones/${encodeURIComponent(milestoneId)}/${step}`);
+  const result = await request(url, { method: 'POST', body: { version: versionOf(milestone.version) } });
+  if (result.ok) {
+    const pending = Array.isArray(result.response?.pendingChecks) ? result.response.pendingChecks.length : 0;
+    const extra = step === 'close' && pending ? ` ${pending === 1 ? 'One commit check is' : `${pending} commit checks are`} still pending.` : '';
+    showTransientRelayNotice(`${STEP_DONE_TEXT[step]}${extra}`, 6000);
+  } else if (result.code === 'PROJECT_MILESTONE_NOT_DONE') {
+    showTransientRelayNotice(closeRefusalText(result), 8000);
+  } else {
+    showTransientRelayNotice(readableServerError(result.refusal) || 'That did not go through. Try again.', 6000);
+  }
+  if (result.ok || OWNER_STALE_CODES.has(result.code)) await reload();
+  focusBack(() => milestoneMenuOf(milestoneId), opener);
+}
+
+// The milestone's "…" menu, under its button; Escape gives the button the focus back.
+function openMilestoneMenu(opener) {
+  const milestoneId = opener.dataset.milestoneId || '';
+  const milestone = rawMilestone(milestoneId);
+  if (!milestone) return;
+  const slices = Array.isArray(milestone.slices) ? milestone.slices : [];
+  const entries = milestoneMenuItems({ state: milestone.state, closeBlock: closeBlockText(milestone.state, slices) });
+  const run = (id) => {
+    if (id === 'rename') return openMilestoneDialog(opener, milestoneId);
+    if (id === 'add-slice') return openSliceDialog(opener, { milestoneId });
+    return milestoneStep(milestoneId, id, opener);
+  };
+  openMenuUnder(opener, entries, run, {
+    label: `Milestone ${milestone.title || milestone.key || ''}`.trim(),
+    focus: () => focusBack(() => milestoneMenuOf(milestoneId), opener),
+  });
+}
+
+// A "…" menu under its button (context-menu.mjs): `entries` as the view's
+// menu builders answer them, `run(id)` for the one chosen; Escape runs `focus`.
+function openMenuUnder(opener, entries, run, { label, focus }) {
+  const items = entries.map((entry) => (entry.note ? { label: entry.label, note: true, id: entry.id } : {
+    id: entry.id,
+    label: entry.label,
+    disabled: entry.disabled === true,
+    onSelect: () => { void run(entry.id); },
+  }));
+  const rect = opener.getBoundingClientRect();
+  opener.setAttribute('aria-expanded', 'true');
+  const menu = openContextMenu(rect.left, rect.bottom + 2, items, { label, onEscape: focus });
+  menu.classList.add('project-page-menu');
+  // aria-expanded follows the menu: it goes when the menu does.
+  const watch = new window.MutationObserver(() => {
+    if (menu.isConnected) return;
+    watch.disconnect();
+    opener.setAttribute('aria-expanded', 'false');
+  });
+  watch.observe(document.body, { childList: true });
+}
+
+// ─── The owner's slices ──────────────────────────────────────────────────────
+
+function rawSlice(sliceId) {
+  for (const milestone of Array.isArray(page?.milestones) ? page.milestones : []) {
+    const found = (Array.isArray(milestone?.slices) ? milestone.slices : []).find((item) => String(item?.id || '') === sliceId);
+    if (found) return found;
+  }
+  return null;
+}
+
+// A slice's "…" menu: Edit, Reopen, Move, Drop, Restore (sliceMenuItems).
+function openSliceMenu(opener) {
+  const sliceId = opener.dataset.sliceId || '';
+  const slice = rawSlice(sliceId);
+  if (!slice) return;
+  const entries = sliceMenuItems({ state: slice.state, move: moveTargets(page, sliceId).length > 0 });
+  const run = (id) => {
+    // Reopen and Move open from the "…" (it carries what they read) as drawn now.
+    const from = sliceMenuOf(sliceId) || opener;
+    if (id === 'reopen') return openReopen(from);
+    if (id === 'move') return openMove(from);
+    if (id === 'edit') return openSliceDialog(from, { sliceId });
+    if (id === 'drop') return openDropDialog(from, sliceId);
+    if (id === 'restore') return restoreSlice(sliceId, from);
+    return null;
+  };
+  openMenuUnder(opener, entries, run, {
+    label: `Slice ${slice.key || slice.title || ''}`.trim(),
+    focus: () => focusBack(() => sliceMenuOf(sliceId), opener),
+  });
+}
+
+function sliceUrl(sliceId) {
+  return projectUrl(projectId, `/slices/${encodeURIComponent(sliceId)}`);
+}
+
+// Dropped → planned: nothing to ask, so no dialog.
+async function restoreSlice(sliceId, opener) {
+  const slice = rawSlice(sliceId);
+  if (!slice) return;
+  const result = await request(sliceUrl(sliceId), { method: 'PATCH', body: { state: 'planned', version: versionOf(slice.version) } });
+  if (result.ok) showTransientRelayNotice(`${slice.key || 'The slice'} is planned again.`, 6000);
+  else showTransientRelayNotice(readableServerError(result.refusal) || 'That did not go through. Try again.', 6000);
+  if (result.ok || OWNER_STALE_CODES.has(result.code)) await reload();
+  focusBack(() => sliceMenuOf(sliceId), opener);
+}
+
+// Edit (a slice's id) or Add slice (a milestone's id): what changed goes, with
+// the slice's version (Edit) or the milestone's (Add).
+function openSliceDialog(opener, { sliceId = '', milestoneId = '' } = {}) {
+  const slice = sliceId ? rawSlice(sliceId) : null;
+  const milestone = milestoneId ? rawMilestone(milestoneId) : null;
+  if (sliceId ? !slice : !milestone) return;
+  const dialog = sliceDialogNode(document, { slice, milestone });
+  let added = '';
+  openForm(dialog, {
+    send: async (values, say) => {
+      const title = String(values.title || '').trim();
+      const notes = String(values.notes || '');
+      if (!title) return void say('Give it a title.', 'title');
+      if (!slice) {
+        const key = String(values.key || '').trim();
+        if (!KEY_RULE.test(key)) return void say('The key is letters, digits, ., - and _.', 'key');
+        const body = { milestone: milestoneId, key, title, notes, state: values.state || 'planned', milestoneVersion: versionOf(milestone.version) };
+        return request(projectUrl(projectId, '/slices'), { method: 'POST', body });
+      }
+      const changes = {};
+      if (title !== String(slice.title || '')) changes.title = title;
+      if (notes !== String(slice.notes || '')) changes.notes = notes;
+      const specRef = String(values.specRef ?? '').trim();
+      if (values.specRef !== undefined && specRef !== String(slice.specRef || '')) changes.specRef = specRef;
+      if (values.state && values.state !== slice.state) changes.state = values.state;
+      if (!Object.keys(changes).length) return null;
+      return request(sliceUrl(sliceId), { method: 'PATCH', body: { ...changes, version: versionOf(slice.version) } });
+    },
+    done: (result) => {
+      added = slice ? '' : String(result.response?.sliceId || '');
+      // The milestone it went into shows open, so the new slice is seen.
+      if (added) showMilestoneOpen(milestoneId);
+    },
+    focus: () => {
+      if (slice) return focusBack(() => sliceMenuOf(sliceId), opener);
+      return focusBack(() => (added ? sliceMenuOf(added) : null) || milestoneMenuOf(milestoneId), opener);
+    },
+  });
+}
+
+// A link's Remove (×): asks first, then deletes it. A link has no version: one
+// removed meanwhile answers PROJECT_LINK_NOT_FOUND and the page reloads.
+// Focus goes back to the next link's Remove, else the slice's "…".
+function openRemoveLink(opener) {
+  const data = { ...opener.dataset };
+  const sliceId = data.sliceId || '';
+  const linkId = Number(data.linkId);
+  if (!Number.isSafeInteger(linkId) || linkId < 1) return;
+  const removes = () => [...document.querySelectorAll('.project-page [data-page-action="remove-link"]')].filter((node) => node.dataset.sliceId === sliceId);
+  // The link after it (else the one before), as the slice shows them now.
+  const order = removes().map((node) => Number(node.dataset.linkId));
+  const at = order.indexOf(linkId);
+  const next = order[at + 1] ?? order[at - 1] ?? null;
+  openForm(removeLinkDialogNode(document, { linkText: data.linkText, sliceKey: rawSlice(sliceId)?.key }), {
+    send: () => request(projectUrl(data.projectId || projectId, `/links/${linkId}`), { method: 'DELETE' }),
+    done: () => showTransientRelayNotice('Link removed.', 4000),
+    focus: () => focusBack(() => {
+      const still = removes();
+      return still.find((node) => Number(node.dataset.linkId) === linkId) || still.find((node) => Number(node.dataset.linkId) === next) || sliceMenuOf(sliceId);
+    }, opener),
+  });
+}
+
+// Drop: asks why (the history keeps it), then planned/ready/… → dropped.
+function openDropDialog(opener, sliceId) {
+  const slice = rawSlice(sliceId);
+  if (!slice) return;
+  openForm(dropDialogNode(document, { sliceKey: slice.key }), {
+    send: async (values, say) => {
+      const note = String(values.note || '').trim();
+      if (!note) return void say('Say why you drop it.', 'note');
+      return request(sliceUrl(sliceId), { method: 'PATCH', body: { state: 'dropped', note, version: versionOf(slice.version) } });
+    },
+    focus: () => focusBack(() => sliceMenuOf(sliceId), opener),
+  });
+}
+
+// One form dialog at a time (Rename, Add milestone), outside the page like
+// Reopen's: a reload while it is open keeps it and what is typed.
+let formDialog = null;
+
+function closeForm() {
+  if (!formDialog) return;
+  if (formDialog.open && typeof formDialog.close === 'function') formDialog.close();
+  else formDialog.dispatchEvent(new window.Event('close'));
+}
+
+/**
+ * Opens `dialog` (formDialogNode). `send(values, say)` posts what the form
+ * holds and answers the request's result, or null when there is nothing to
+ * send (the dialog just closes); `done(result)` runs on success before the
+ * reload; `focus()` puts the focus back once it closes.
+ */
+function openForm(dialog, { send, done = () => {}, focus = () => {} }) {
+  if (formDialog) return null;
+  const form = dialog.querySelector('form');
+  const error = dialog.querySelector('.project-reopen-error');
+  const submit = dialog.querySelector('.project-reopen-submit');
+  const say = (text, field = null) => {
+    error.textContent = text;
+    error.hidden = !text;
+    if (text && field) form.elements.namedItem(field)?.focus?.();
+  };
+  formDialog = dialog;
+  dialog.addEventListener('close', () => {
+    if (formDialog !== dialog) return;
+    formDialog = null;
+    dialog.remove();
+    focus();
+  });
+  dialog.querySelector('.project-reopen-cancel').addEventListener('click', closeForm);
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    say('');
+    const values = {};
+    for (const node of form.elements) {
+      if (!node.name || node.readOnly) continue;
+      if (node.type === 'radio') {
+        if (node.checked) values[node.name] = node.value;
+      } else if ('value' in node) values[node.name] = node.value;
+    }
+    submit.disabled = true;
+    try {
+      const result = await send(values, say);
+      if (result === undefined) return;
+      if (result === null) return closeForm();
+      if (!result.ok && !OWNER_STALE_CODES.has(result.code)) {
+        say(readableServerError(result.refusal) || 'That did not go through. Try again.');
+        return;
+      }
+      if (result.ok) done(result);
+      // Drawn as it is now before the dialog closes, so focus lands on the new page.
+      await reload();
+      closeForm();
+      if (!result.ok) showTransientRelayNotice(readableServerError(result.refusal) || 'The project changed meanwhile.', 6000);
+    } finally {
+      submit.disabled = false;
+    }
+  });
+  document.body.append(dialog);
+  if (typeof dialog.showModal === 'function') dialog.showModal();
+  else dialog.setAttribute('open', '');
+  return dialog;
+}
+
+const KEY_RULE = new RegExp(`^${ITEM_KEY_PATTERN}$`, 'u');
+
+// Rename (a milestone's id) or Add milestone (none): what changed goes, with
+// the milestone's version (Rename) or the project's (Add).
+function openMilestoneDialog(opener, milestoneId = '') {
+  const milestone = milestoneId ? rawMilestone(milestoneId) : null;
+  if (milestoneId && !milestone) return;
+  const shown = milestone ? { ...milestone, ownTitle: milestone.title } : null;
+  const dialog = milestoneDialogNode(document, { milestone: shown });
+  let added = '';
+  openForm(dialog, {
+    send: async (values, say) => {
+      const title = String(values.title || '').trim();
+      const goal = String(values.goal || '').trim();
+      const key = values.key === undefined ? undefined : String(values.key).trim();
+      if (!title) return void say('Give it a title.', 'title');
+      if (key !== undefined && !KEY_RULE.test(key)) return void say('The key is letters, digits, ., - and _.', 'key');
+      if (!milestone) {
+        const body = { key, title, goal, version: versionOf(page?.project?.version) };
+        return request(projectUrl(projectId, '/milestones'), { method: 'POST', body });
+      }
+      const changes = {};
+      if (title !== String(milestone.title || '')) changes.title = title;
+      if (goal !== String(milestone.goal || '').trim()) changes.goal = goal;
+      if (key !== undefined && key !== String(milestone.key || '')) changes.key = key;
+      if (!Object.keys(changes).length) return null;
+      const url = projectUrl(projectId, `/milestones/${encodeURIComponent(milestoneId)}`);
+      return request(url, { method: 'PATCH', body: { ...changes, version: versionOf(milestone.version) } });
+    },
+    done: (result) => {
+      added = String(result.response?.milestoneId || '');
+      // A new milestone shows open, so its first slice goes in where it is seen.
+      if (added) showMilestoneOpen(added);
+    },
+    focus: () => {
+      const id = added || milestoneId;
+      return focusBack(() => (id ? milestoneMenuOf(id) : null) || (milestoneId ? null : document.querySelector('.project-page [data-page-action="add-milestone"]')), opener);
+    },
+  });
+}
+
+function showMilestoneOpen(milestoneId) {
+  writeMilestoneFold(storage(), relayIdOf(page), storeIdOf(page), milestoneId, true);
+}
+
 // Confirm or Discard an import's draft, as its Inbox card does; Discard asks
 // first and goes back to the list, the draft being gone.
 async function answerImport(data, decision, back) {
@@ -609,6 +952,10 @@ async function act(target, { back }) {
   if (action === 'open' || data.inboxAction === 'open') return data.sessionId ? window.openConversation?.(data.sessionId) : null;
   if (action === 'reopen') return openReopen(target);
   if (action === 'move') return openMove(target);
+  if (action === 'milestone-menu') return openMilestoneMenu(target);
+  if (action === 'slice-menu') return openSliceMenu(target);
+  if (action === 'remove-link') return openRemoveLink(target);
+  if (action === 'add-milestone') return openMilestoneDialog(target);
   if (action === 'hide-finished') return toggleHideFinished();
   const card = target.closest('.inbox-item');
   const single = action === 'check-again' || action === 'older' || action.startsWith('settings-');

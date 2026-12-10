@@ -76,6 +76,24 @@ test('the person moves a project: elm holds every row in one go, tin keeps a red
   assert.deepEqual(w.tin.audits.filter((row) => row.action === 'move_project').map((row) => [row.outcome, row.ok, row.session]), [['moved', true, w.quince.id]]);
 });
 
+test('a plan stub and the project\'s stub floor move with it; elm answers the stub', async () => {
+  const w = world();
+  const tin = w.tin.service();
+  tin.addMilestone(owner, 'quince', { key: 'shelf', title: 'Shelf' });
+  tin.parkMilestone(owner, 'quince', 'shelf');
+  tin.updateProject(owner, 'quince', { stubFloor: 30 });
+  const writer = { kind: 'agent', relayId: IDS.tin, conversationId: 'c-stub', relayName: '', calledAs: 'c-stub', rights: ['slices'], lineage: [] };
+  assert.equal(tin.fileStub(writer, 'quince', { question: 'Prune in March?', detail: 'Before the buds.', askId: 'rask_1' }).key, 'ps-0031');
+  await w.move();
+  assertMoved(w);
+  const there = w.elm.service().readProject('quince');
+  assert.equal(there.project.stubFloor, 30);
+  const stub = there.milestones.flatMap((m) => m.slices).find((s) => s.key === 'ps-0031').stub;
+  assert.deepEqual(stub, { number: 31, question: 'Prune in March?', detail: 'Before the buds.', askId: 'rask_1' });
+  w.elm.service().answerStub('rask_1', { answer: 'yes' });
+  assert.equal(w.elm.service().readProject('quince').milestones.flatMap((m) => m.slices).find((s) => s.key === 'ps-0031').stub.answer, 'yes');
+});
+
 test('write ids of tin\'s own sessions carry tin\'s prefix on elm: a replay of a write made before the move is a duplicate there', async () => {
   const w = world();
   const before = await w.tin.run('update_slice', { relay: 'this', project: 'quince', slice: 's2', state: 'in_progress' });
@@ -714,6 +732,12 @@ test('checkExport takes only rows it knows, linked to each other, and drops colu
   refused((x) => { x.slices[0].title = null; }, 'slice title');
   refused((x) => { x.slices[0].commit_check = null; }, 'slice commit check missing');
   refused((x) => { x.slices[0].commit_check = 'maybe'; }, 'slice commit check unknown');
+  for (const floor of [1.5, -1, 1e12, '5']) refused((x) => { x.project.stub_floor = floor; }, `stub floor ${floor}`);
+  const floors = good();
+  floors.project.stub_floor = 999_999;
+  assert.equal(checkExport(floors).project.stub_floor, 999_999);
+  floors.project.stub_floor = null;
+  assert.equal(checkExport(floors).project.stub_floor, null, 'an export from before plan stubs');
   const empty = good();
   empty.project.goal = '';
   empty.milestones[0].goal = '';

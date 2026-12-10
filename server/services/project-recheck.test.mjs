@@ -26,6 +26,7 @@ import {
   DRIFT_WRITE_SUFFIX,
   createProjectDriftWatch,
 } from './project-drift-watch.mjs';
+import { commitCheckAnswer } from './project-peer.mjs';
 import { createProjectParts, createProjectTool } from './project-tool.mjs';
 import { tagPrincipal } from './relay-principal.mjs';
 import { asOwner, peerPrincipal } from './relay-principal-test-harness.mjs';
@@ -768,6 +769,14 @@ test('verified answers the commit check on its state step and at the top; a pend
   assert.equal(step.commitCheck.text, 'Pending (ref_missing): the check has not answered yet. The relay of the verifying session runs it again hourly for 7 days; after 2 hours it shows as warning commit_pending and as an Inbox item for the owner. Fetch in a checkout of the repo and book verified again to check now.');
 });
 
+test('a pending check from a folder that is no checkout names the cause and the cwd to set; other reasons keep the fetch line', () => {
+  const pending = (reason, merged = false) => commitCheckAnswer({ result: 'pending', reason, checkedAt: '2026-01-01T00:00:00.000Z' }, { merged }).text;
+  assert.match(pending('not_a_repo'), /^Pending \(not_a_repo\): .* The calling session's folder is not a git work tree\. Set its cwd to a checkout of the repo \(update_session cwd, from its own relay\), fetch there and book verified again to check now\.$/);
+  assert.match(pending('no_checkout'), /The calling session has no folder on its relay\. Give it a checkout of the repo as its cwd .* book verified again to check now\.$/);
+  assert.match(pending('not_a_repo', true), /not a git work tree\. .* mark it merged again to check now\.$/);
+  assert.match(pending('shallow'), /Fetch in a checkout of the repo and book verified again to check now\.$/);
+});
+
 test('verified again on a slice whose check is pending runs the check in the caller\'s checkout; an ok is stored, ends the job and leaves a drift watch', async () => {
   const w = world();
   const [job] = [await verifiedPending(w)];
@@ -793,6 +802,21 @@ test('verified again on a slice whose check is pending runs the check in the cal
   assert.equal(watches(w.oak)[0].body.conversationId, 'c-c');
   await w.oak.outbox.pass();
   assert.deepEqual(w.sent(RECHECK_PATHS.commit_check_result), [], 'the ended job sends nothing');
+});
+
+test('verified again naming the pending check\'s own commit runs the check again, the same as naming none', async () => {
+  const w = world();
+  await verifiedPending(w);
+  w.results = ['ok'];
+  const checks = w.oak.checks;
+  const answer = await againFrom(w, 'oak', 'c-c', { commit: COMMIT })();
+  assert.equal(answer.status, 200, JSON.stringify(answer.body));
+  assert.equal(w.oak.checks, checks + 1, 'the check ran again');
+  assert.equal(w.oak.checkArgs.commit, COMMIT);
+  assert.equal(answer.body.done.find((item) => item.step === 'state').rechecked, true);
+  assert.equal(answer.body.commitCheck.result, 'ok');
+  assert.equal(w.stored().commit_check, 'ok');
+  assert.equal(JSON.parse(w.stored().verified_json).check.relayId, IDS.oak);
 });
 
 test('verified again that is not stored leaves no job and no watch: pending, missing, another commit; the answer shows the check, not stored', async () => {

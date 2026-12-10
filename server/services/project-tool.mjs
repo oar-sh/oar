@@ -28,7 +28,7 @@ import {
   isRemoteRelayTrackerWriteAction,
 } from '../../shared/remote-relay-contract.mjs';
 import { failure, shortId } from './remote-relay-replies.mjs';
-import { PROJECT_ERRORS, ProjectError, createProjectService, normalizeCommit, normalizeProjectKey } from './project-service.mjs';
+import { PROJECT_ERRORS, PROJECT_RIGHTS, ProjectError, createProjectService, normalizeCommit, normalizeProjectKey } from './project-service.mjs';
 import { createProjectVerifier } from './project-verifier.mjs';
 import { createCommitChecker } from './project-commit-check.mjs';
 import { principalOf } from './relay-principal.mjs';
@@ -328,8 +328,10 @@ export function createProjectTool({
   projectRefs = null,
   mapRemoteError = (error, relay) => failure(502, text(error?.code) || REMOTE_RELAY_ERROR_CODES.offline, text(error?.message) || 'The relay did not answer as expected.', { relay: relay?.name }),
   requestApproval = async () => false,
+  relayAsks = null,
 } = {}) {
-  const handles = (action) => REMOTE_RELAY_PROJECT_ACTIONS.includes(action);
+  // ask { stub: true } is a plan stub: the card and a slice of a project here.
+  const handles = (action, args) => REMOTE_RELAY_PROJECT_ACTIONS.includes(action) || (action === 'ask' && args?.stub === true);
 
   // The writer is the session needWriter let through: always an agent.
   // `line`: ensureLine's answer, whose note says why a line is unknown.
@@ -484,7 +486,8 @@ export function createProjectTool({
       if (waited.queued) return waited.queued;
       view = waited.view;
     }
-    const plan = planProjectWrite(action, args, view);
+    const asCaller = actorOf(call, []);
+    const plan = planProjectWrite(action, args, view, { caller: { relayId: asCaller.relayId, conversationId: asCaller.conversationId } });
     const rights = await askRights(call, neededRights(plan));
     const commitCheck = plan.verify
       ? await parts.verifier().checkForVerify({ conversationId: call.conversationId, repo: plan.verify.repo, commit: plan.verify.commit, signal: call.signal })
@@ -737,6 +740,89 @@ export function createProjectTool({
     };
   }
 
+  // A relay-ask service refusal (relay-ask-service.mjs codes), as the ask action answers it.
+  const ASK_REFUSALS = Object.freeze({
+    invalid: [400, REMOTE_RELAY_ERROR_CODES.invalidInput],
+    limit: [409, REMOTE_RELAY_ERROR_CODES.questionLimit],
+    unavailable: [503, REMOTE_RELAY_ERROR_CODES.unsupported],
+  });
+  const STUB_NOTE = 'The user sees the question as a card in your session and in the Inbox, and the stub as a planned slice of the project\'s parked milestone. '
+    + 'Their answer is written into the slice (read_project shows it under stub) and reaches you as a relay event question_answered, as with any ask.';
+
+  /**
+   * ask { stub: true, project }: the caller's own card, its question and
+   * detail filed at once as a plan stub of a project on this relay (a
+   * planned slice of its first parked milestone, keyed ps-NNNN; the service's
+   * fileStub). The owner's answer is written into the slice when it comes
+   * (answerStub, from the relay-ask service). Counted and audited as a write.
+   */
+  async function runStub(call, args) {
+    needWriter(call);
+    if (text(args.session)) throw refused(PROJECT_ERRORS.invalid, 'a plan stub is your own question: leave session out');
+    const where = await projectRelay(call, 'ask', { relay: args.relay || REMOTE_RELAY_LOCAL_ALIAS });
+    if (where.failure) return where.failure;
+    if (!where.local) throw refused(PROJECT_ERRORS.invalid, 'a plan stub is filed into a project on this relay: ask it from a session here, or leave relay out');
+    const retryAfterSeconds = consumeRateLimit(call.conversationId, true);
+    if (retryAfterSeconds !== null && retryAfterSeconds !== undefined) return rateLimited(call, retryAfterSeconds);
+    let reply;
+    try {
+      if (!relayAsks?.isAvailable?.()) {
+        return failure(503, REMOTE_RELAY_ERROR_CODES.unsupported, 'Questions that don\'t block are not available on this relay right now (see its server log). Nothing was asked or filed.', { relay: call.relayName });
+      }
+      const service = parts.service();
+      const project = text(args.project);
+      const filed = { question: args.question, detail: args.detail || '' };
+      const rights = await askRights(call, [{ right: PROJECT_RIGHTS.slices, detail: `${project}: a plan stub` }]);
+      const actor = actorOf(call, rights);
+      service.fileStub(actor, project, filed, { dryRun: true });
+      const caller = (await getCallerContext(call.conversationId, call.req)) || {};
+      let ask;
+      try {
+        ask = relayAsks.create({
+          conversationId: call.conversationId,
+          createdBy: call.conversationId,
+          question: args.question,
+          options: args.options || [],
+          recommendation: args.recommendation || '',
+          detail: args.detail || '',
+          urgency: args.urgency || 'normal',
+          queueId: caller.processingRowId || null,
+        });
+      } catch (error) {
+        const mapped = ASK_REFUSALS[text(error?.code)];
+        if (!mapped) throw error;
+        return failure(mapped[0], mapped[1], `${text(error.message)} Nothing was asked or filed.`, { relay: call.relayName });
+      }
+      let stub;
+      try {
+        stub = service.fileStub(actor, project, { ...filed, askId: ask.id });
+      } catch (error) {
+        // No card without its stub.
+        try { relayAsks.withdraw(ask.id, { byConversationId: call.conversationId }); } catch {}
+        throw error;
+      }
+      reply = {
+        status: 200,
+        body: {
+          ok: true,
+          relay: call.relayName,
+          summary: `ask → ${call.relayName}: question ${ask.id} pending, plan stub ${stub.key} filed`,
+          question_id: ask.id,
+          status: 'pending',
+          question: ask,
+          stub: { key: stub.key, number: stub.number, sliceId: stub.sliceId, milestoneId: stub.milestoneId, project },
+          note: STUB_NOTE,
+        },
+      };
+    } catch (error) {
+      reply = answerError(call, 'ask', error, true);
+    }
+    try {
+      auditWrite({ conversationId: call.conversationId, action: 'ask', relay: { name: call.relayName, id: REMOTE_RELAY_LOCAL_ID }, session: null, outcome: reply.status === 200 ? 'ok stub' : text(reply.body?.code) || String(reply.status), ok: reply.status === 200 });
+    } catch {}
+    return reply;
+  }
+
   /**
    * One project action, its arguments checked by the contract. Resolves to
    * `{ status, body }`; never throws.
@@ -746,6 +832,7 @@ export function createProjectTool({
     const call = { conversationId: text(conversationId), req, signal, relayName: REMOTE_RELAY_LOCAL_ALIAS, done: [] };
     try {
       call.relayName = await selfName();
+      if (action === 'ask') return await runStub(call, args || {});
       if (write || action === 'propose_rule') needWriter(call);
       const where = await projectRelay(call, action, args || {});
       const imported = where.failure || where.all ? null : await imports.run(call, action, args || {}, { write, here: !!where.local });

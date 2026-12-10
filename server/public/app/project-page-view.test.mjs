@@ -28,6 +28,7 @@ import {
   readUnfoldedSlices,
   renderProjectPage,
   reopenDialogNode,
+  sliceMenuItems,
   sliceBodyId,
   usageCostText,
   usageTimeText,
@@ -254,6 +255,19 @@ test('a repository proposal, its dismissal and its end read as words in the chan
   assert.deepEqual(texts, ['A repository proposal ended without a change', 'A proposed repository dismissed', 'A repository proposed']);
 });
 
+test('a plan stub filed, answered and dismissed reads as words in the changes', () => {
+  const rows = [
+    { action: 'slice.stub', after: { key: 'ps-0007', number: 7, askId: 'ask_1' } },
+    { action: 'slice.stub_answer', after: { answer: 'yes' } },
+    { action: 'slice.stub_answer', after: { dismissed: true } },
+  ].map((row, i) => ({ seq: 60 + i, at: NOW, who: 'owner', before: null, sliceId: 'slc_a', ...row }));
+  const texts = pageModel(page({ history: { entries: rows, before: 60, more: false } }), { now: NOW }).blocks.changes.rows.map((row) => row.text);
+  assert.equal(texts.length, 3);
+  assert.match(texts[2], /filed as plan stub no\. 7$/);
+  assert.match(texts[1], /plan stub answered by the owner$/);
+  assert.match(texts[0], /plan stub dismissed by the owner$/);
+});
+
 test('no history action the server writes reads as its raw name in the changes', async () => {
   const { readFile } = await import('node:fs/promises');
   const source = await readFile(new URL('../../services/project-service.mjs', import.meta.url), 'utf8');
@@ -333,14 +347,16 @@ test('a move refused by the other relay\'s owner reads with the reason; a withdr
   ]);
 });
 
-test('a verified slice has Reopen for the owner, at the version shown; no other slice has it', () => {
+test('every slice has a "…" menu for the owner, beside its head, carrying the version shown (Reopen and Move open from it); a verified one offers Reopen', () => {
   const root = render();
-  const buttons = [...root.querySelectorAll('[data-page-action="reopen"]')];
-  assert.equal(buttons.length, 1);
-  assert.equal(buttons[0].closest('.project-slice').dataset.sliceId, 'slc_s1');
-  assert.deepEqual({ ...buttons[0].dataset }, { pageAction: 'reopen', projectId: 'prj_walnut', sliceId: 'slc_s1', sliceKey: 's1', version: '1' });
+  const buttons = [...root.querySelectorAll('[data-page-action="slice-menu"]')];
+  assert.deepEqual(buttons.map((button) => button.closest('.project-slice').dataset.sliceId), ['slc_s1', 'slc_s2', 'slc_s3']);
+  assert.deepEqual({ ...buttons[0].dataset }, { pageAction: 'slice-menu', projectId: 'prj_walnut', sliceId: 'slc_s1', sliceKey: 's1', version: '1' });
   assert.equal(buttons[0].type, 'button');
-  assert.equal(buttons[0].textContent, 'Reopen');
+  assert.equal(buttons[0].getAttribute('aria-haspopup'), 'menu');
+  assert.equal(buttons[0].closest('.project-slice-body, .project-slice-head'), null, 'outside the fold and its button');
+  assert.equal(root.querySelector('[data-page-action="reopen"], [data-page-action="move"]'), null, 'Reopen and Move are in the menu');
+  assert.deepEqual(sliceMenuItems({ state: 'verified' }).map((item) => item.label), ['Edit…', 'Reopen…']);
 });
 
 test('a reopen reads in the changes with the check it set aside and the owner\'s reason, as text; an agent\'s row has no reason', () => {
@@ -389,31 +405,39 @@ test('the Reopen dialog fits a phone: centred, never wider than the screen, its 
 // ─── Move to milestone… ─────────────────────────────────────────────────────
 
 const LATER = { id: 'mil_3', key: 'later', title: 'Later', state: 'parked', version: 4, progress: { verified: 0, total: 1, dropped: 0, label: '0 of 1 verified' }, slices: [slice('p1')] };
-const moveButtons = (root) => [...root.querySelectorAll('[data-page-action="move"]')];
+const movable = (data) => pageModel(data).blocks.milestones.milestones.flatMap((m) => m.slices).filter((s) => s.move).map((s) => s.id);
+const menus = (root) => [...root.querySelectorAll('[data-page-action="slice-menu"]')];
 
-test('Move to milestone… sits in the body of each slice of an open or parked milestone once another such milestone exists; never in a closed one', () => {
+test('Move to milestone… is offered for each slice of an open or parked milestone once another such milestone exists; never in a closed one', () => {
   const data = page();
   data.milestones.push(structuredClone(LATER));
+  assert.deepEqual(movable(data), ['slc_s2', 'slc_s3', 'slc_p1']);
+  assert.deepEqual(sliceMenuItems({ state: 'planned', move: true }).map((item) => item.label), ['Edit…', 'Move to milestone…', 'Drop…']);
+  // p1 has nothing to fold: its head and its "…" alone.
   const root = render(data);
-  const buttons = moveButtons(root);
-  assert.deepEqual(buttons.map((button) => button.closest('.project-slice').dataset.sliceId), ['slc_s2', 'slc_s3', 'slc_p1']);
-  assert.deepEqual({ ...buttons[0].dataset }, { pageAction: 'move', projectId: 'prj_walnut', sliceId: 'slc_s2', sliceKey: 's2', version: '1' });
-  assert.equal(buttons[0].textContent, 'Move to milestone…');
-  assert.equal(buttons[0].type, 'button');
-  assert.ok(buttons[0].closest('.project-slice-body'), 'in the folded part, like Reopen');
-  // p1 has nothing else to fold: the button alone gives it a fold.
-  assert.ok(root.querySelector('[data-slice-id="slc_p1"]').classList.contains('has-fold'));
-  assert.equal(root.querySelector('[data-slice-id="slc_s1"] [data-page-action="move"]'), null, 'a closed milestone keeps its slices');
+  assert.equal(root.querySelector('[data-slice-id="slc_p1"]').classList.contains('has-fold'), false);
+  assert.ok(root.querySelector('[data-slice-id="slc_p1"] [data-page-action="slice-menu"]'));
 });
 
-test('no Move without another open or parked milestone, and none on a read-only page', () => {
-  assert.deepEqual(moveButtons(render()), [], 'the only other milestone is closed');
+test('no Move without another open or parked milestone, and no "…" at all on a read-only page', () => {
+  assert.deepEqual(movable(page()), [], 'the only other milestone is closed');
   const data = page();
   data.milestones.push(structuredClone(LATER));
   for (const reason of ['archived', 'moving', 'draft']) {
     const root = render({ ...data, readOnly: true, readOnlyReason: reason });
-    assert.deepEqual(moveButtons(root), [], reason);
+    assert.deepEqual(menus(root), [], reason);
+    assert.deepEqual(movable({ ...data, readOnly: true, readOnlyReason: reason }), [], reason);
   }
+});
+
+test('sliceMenuItems: Edit always; Reopen for verified; Drop while planned, ready, in progress or implemented; Restore for dropped', () => {
+  const ids = (state) => sliceMenuItems({ state }).map((item) => item.id);
+  assert.deepEqual(ids('planned'), ['edit', 'drop']);
+  assert.deepEqual(ids('ready'), ['edit', 'drop']);
+  assert.deepEqual(ids('in_progress'), ['edit', 'drop']);
+  assert.deepEqual(ids('implemented'), ['edit', 'drop']);
+  assert.deepEqual(ids('verified'), ['edit', 'reopen']);
+  assert.deepEqual(ids('dropped'), ['edit', 'restore']);
 });
 
 test('moveTargets: the other open and parked milestones in order, with the version shown and their slice keys; none from a closed milestone', () => {
@@ -826,12 +850,12 @@ test('a slice folds: folded by default in every state, its head the button that 
     assert.equal(body.hidden, true, key);
     assert.equal(head.getAttribute('aria-controls'), body.id, key);
     assert.ok(row.classList.contains('has-fold'), key);
-    // The order: head, owner line, then what folds.
-    assert.deepEqual([...row.children].map((node) => node.className.split(' ')[0]).filter((name) => name !== 'project-slice-owner'), ['project-slice-head', 'project-slice-body'], key);
+    // The order: head, its "…", owner line, then what folds.
+    assert.deepEqual([...row.children].map((node) => node.className.split(' ')[0]).filter((name) => name !== 'project-slice-owner'), ['project-slice-head', 'project-slice-menu', 'project-slice-body'], key);
   }
-  // What folds: commit, check with Check again, warnings, note, links and Reopen.
+  // What folds: commit, check with Check again, warnings, note and links (Reopen is in the "…").
   const ok = rowOf(root, 's-ok').querySelector('.project-slice-body');
-  assert.deepEqual([...ok.children].map((node) => node.className.split(' ')[0]), ['project-slice-commit', 'project-slice-check', 'project-slice-note', 'project-page-reopen']);
+  assert.deepEqual([...ok.children].map((node) => node.className.split(' ')[0]), ['project-slice-commit', 'project-slice-check', 'project-slice-note']);
   assert.ok(rowOf(root, 's-pending').querySelector('.project-slice-body .project-slice-check [data-page-action="check-again"]'));
   assert.ok(rowOf(root, 's-ready').querySelector('.project-slice-body > [data-page-action="check-again"]'));
   assert.ok(rowOf(root, 's-planned').querySelector('.project-slice-body > .project-slice-warnings'));
@@ -841,6 +865,7 @@ test('a slice folds: folded by default in every state, its head the button that 
 test('a slice with nothing to fold shows its head and owner line as before: no button, no body, no mark', () => {
   const row = rowOf(render(foldPage()), 's-plain');
   assert.equal(row.querySelector('.project-slice-head').tagName, 'DIV');
+  assert.ok(row.querySelector(':scope > [data-page-action="slice-menu"]'), 'its "…" still');
   assert.equal(row.querySelector('.project-slice-body, [data-slice-fold], [aria-expanded], .project-slice-fold-warn'), null);
   assert.ok(!row.classList.contains('has-fold'));
   assert.equal(row.querySelector('.project-slice-waits').textContent, 'waits on you');
@@ -1275,4 +1300,20 @@ test('a page opened by its key: storage that throws moves nothing and throws not
   assert.doesNotThrow(() => moveProjectEntries(stuck, SELF, 'walnut', 'prj_walnut'));
   assert.deepEqual([...readUnfoldedSlices(store, SELF, 'walnut')], ['slc_a']);
   assert.equal(store.getItem(`${SLICE_FOLDS_PREFIX}${SELF}.prj_walnut`), null);
+});
+
+test('a merged mark shows next to the state: "merged" when checked, "merged?" while its check is pending', () => {
+  const data = foldPage();
+  const slices = data.milestones[0].slices;
+  const at = (key) => slices.find((item) => item.key === key);
+  at('s-ok').merged = { commit: 'a'.repeat(40), branch: 'main', at: ago(5), by: { kind: 'relay', relayId: SELF }, check: { result: 'ok' } };
+  at('s-implemented').merged = { commit: 'b'.repeat(40), branch: 'main', at: ago(5), by: { kind: 'agent' }, check: { result: 'pending', reason: 'ref_missing' } };
+  const root = render(data);
+  const ok = rowOf(root, 's-ok').querySelector('.project-slice-head .project-slice-chip + .project-slice-merged');
+  assert.equal(ok.textContent, 'merged');
+  assert.equal(ok.title, `Merged: ${'a'.repeat(12)} on main`);
+  const pending = rowOf(root, 's-implemented').querySelector('.project-slice-head .project-slice-merged.is-pending');
+  assert.equal(pending.textContent, 'merged?');
+  assert.match(pending.getAttribute('aria-label'), /check pending/);
+  assert.equal(rowOf(root, 's-pending').querySelector('.project-slice-merged'), null);
 });

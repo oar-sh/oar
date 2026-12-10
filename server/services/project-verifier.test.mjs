@@ -7,6 +7,8 @@ import { execFileSync } from 'node:child_process';
 import Database from 'better-sqlite3';
 
 import { migrateProjects } from '../migrations/0044-projects.mjs';
+import { migrateSliceMerged } from '../migrations/0052-project-slice-merged.mjs';
+import { migratePlanStubs } from '../migrations/0053-project-plan-stubs.mjs';
 import { CommitCheckInputError } from './project-commit-check.mjs';
 import { PROJECT_ERRORS, ProjectError, createProjectService } from './project-service.mjs';
 import { createProjectVerifier } from './project-verifier.mjs';
@@ -29,6 +31,8 @@ function database() {
     CREATE TABLE runtime_sessions (conversation_id TEXT NOT NULL UNIQUE, provider_type TEXT NOT NULL DEFAULT 'github');
   `);
   migrateProjects(db);
+  migrateSliceMerged(db);
+  migratePlanStubs(db);
   return db;
 }
 

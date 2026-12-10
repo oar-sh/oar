@@ -29,11 +29,11 @@ import {
   readWorkspaceRootPathFromBody,
   validateRequestedWorkspaceRoot } from '../services/workspace-root-path-policy.mjs';
 import { parseRemoteRelayOriginJson } from '../repositories/remote-relay-repository.mjs';
-import { admitRemoteRelayRequest, isDirectAgentRequest, isRemoteRelayLoopbackRequest, remoteOriginAnswerFields } from '../services/remote-relay-inbound.mjs';
+import { admitRemoteRelayRequest, isDirectAgentRequest, remoteOriginAnswerFields } from '../services/remote-relay-inbound.mjs';
 import { notPerson } from '../services/relay-principal.mjs';
 import { createSessionProjectRefs, projectRefAnswer, projectRefRefusal, requestedProjectRef, settledProjectRef } from '../services/session-project-ref.mjs';
 import { ProjectError } from '../services/project-service.mjs';
-import { pausedBootstrapRefusal } from '../services/project-pause-hold.mjs';
+import { pausedBootstrapRefusal, settledRefTrust } from '../services/project-pause-hold.mjs';
 import { createImportStart, importStartRefusal, readImportRequest, relayToolOffered } from '../services/project-import-start.mjs';
 import { queueIntoConversation } from '../repositories/queue-insert.mjs';
 import { GROUP_NAME_MAX } from '../repositories/conversation-group-repository.mjs';
@@ -762,8 +762,9 @@ export function registerConversationBootstrapRoutes(app, deps, shared) {
     }
     // The project (and slice) of this relay the session works on: one that
     // cannot take it is refused before anything is created. A paired
-    // relay's project comes settled from this relay's own relay_tool only.
-    const settledProject = projectRefs?.available?.() ? settledProjectRef(req.body, isRemoteRelayLoopbackRequest(req)) : null;
+    // relay's project comes settled from this relay's own relay_tool, or
+    // from that relay itself for a project it keeps.
+    const settledProject = projectRefs?.available?.() ? settledProjectRef(req.body, settledRefTrust(req)) : null;
     const requestedProject = settledProject ? { ref: settledProject } : requestedProjectRef(projectRefs, req.body, 'No conversation was created.');
     if (requestedProject.refusal) return res.status(requestedProject.refusal.status).json(requestedProject.refusal.body);
     // A paused project holds an agent's new session until the owner allows it.

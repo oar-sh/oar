@@ -3,6 +3,85 @@
 All notable changes to OAR are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow semver.
 
+## [Unreleased]
+
+## [0.9.40] — 2026-12-10
+
+Highlights: you change a project yourself on its page. Each milestone and
+each slice has a "…" menu to rename, add, close, park, edit, drop and
+restore, and a link can be removed. Agents mark a slice merged, file a
+question as a plan stub, read a big project briefly, add to a slice's notes
+and rename milestones. On a desktop, pictures above the message you read
+no longer move it.
+
+### Added
+
+- **Change a project on its page.** Each milestone's head has a **…** menu: **Rename…** (title, goal and key; a closed milestone keeps its key), **Close** (off, with the reason under it, while slices are open or a verification waits), **Reopen** for a closed one, **Park** or **Unpark**, and **Add slice…** (key, title, notes, planned or ready) while it is not closed. **Add milestone** ends the list. Each slice has a **…** menu beside its head: **Edit…** (title, notes and spec, and planned or ready while it is one of the two), **Reopen…** for a verified slice, **Move to milestone…**, **Drop…** (asks why) and **Restore to planned** for a dropped one. Each link of a slice has a **Remove** that asks first. Every change goes with the version the page showed: when the project changed meanwhile, the dialog closes, says so and the page reloads. On a phone every menu and dialog fits the screen, and Esc or Cancel gives the **…** the focus back.
+- **Agents mark a slice merged.** Whether a slice's commit has reached the project's target branch is now a mark beside its state, apart from verified. When a verified slice's commit check answers ok, the relay sets it by itself; a session sets it with `update_slice {merged: {commit}}` on an implemented or verified slice (the right to plan, and a project with a repository), checked as for a verify: ok is stored, pending is stored as pending, a commit that is missing or not on the target branch is refused. The page shows **merged** (or **merged?** while the check is pending), and the mark stays when the slice is reopened.
+- **An agent's question as a plan stub.** `ask` with `stub: true` and a project of this relay (the slices right) shows the question as a card as usual and files it as a planned slice of the project's first parked milestone, keyed `ps-NNNN`, with the question as title and the detail as notes. The number is the relay's next one, past every `ps-` key it holds and past the project's stub floor (`stubFloor` in the project's settings, 0 by default, the owner's alone). Your answer or dismissal of the card is written into the slice. A project without a parked milestone refuses it.
+- **A big project read briefly.** `read_project` with `view: "compact"` answers per milestone its key, title, state and slice counts, and per slice its key, title, state, claimer and warning kinds; `states` narrows the slices. A full answer longer than 100,000 characters says so at its top and names the compact view.
+- **Agents add to a slice's notes.** `update_slice` with `append_note` adds a dated paragraph signed with the writing session at the end of the notes. It needs no right, two agents' appends both land, and one that would pass the notes' limit of 20,000 characters is refused with the room left.
+- **Agents rename milestones.** `update_project` with `milestones: {update: [...]}` changes a milestone's key, title or goal (the right to plan); a closed milestone keeps its key.
+- **Another session corrects a slice's implemented commit.** When the session that set a slice implemented is gone, another session with the right to plan sends `implemented` again with a `note`: the record keeps the implementer and names who corrected it, and the history keeps the commit and branch before and after. Every session that corrected it may not verify the slice, also after you reopen it; you may. A verified slice is not changed this way.
+- **A session on a paired relay linked from the project's side.** `create_session` or `update_session` with `project_relay: "this"` links a session on a paired relay to a project this relay keeps; the paired relay takes that link only from the project's own relay. A paired relay's "no such project" names `project_relay: "this"` when a project by that name is kept here.
+
+### Changed
+
+- **A slice's Reopen and Move are in its "…" menu.** They were buttons in the slice's folded body; the Inbox's **Reopen** opens the same dialog.
+- **A pending commit check from a folder that is not a checkout names the cause** (`no_checkout`, `not_a_repo`), so the session can be pointed at a checkout and the verify sent again.
+
+### Fixed
+
+- **On a desktop, pictures above the message you are reading no longer move it** after a page load or after the conversation list is folded or unfolded. The size cap of attached pictures now follows the transcript's width whenever it changes; before, it waited for the next focus change and then shrank the pictures above the message.
+
+### Upgrade notes
+
+- **Two database updates run at the first start** (migrations 0052 and
+  0053). They only add things: two columns of the project slices (the
+  merged mark and the plan stub), one column of the projects (the stub
+  floor, 0 for every project) and a table with the relay's last stub number.
+  Nothing that is there already is changed. There are no new packages and
+  the runtime dependencies are unchanged, so nothing is reinstalled.
+- **The update into 0.9.40 is run by 0.9.39's updater**, the **Update**
+  button and `oar update` alike: `npm install -g --ignore-scripts
+  @oar-sh/oar@0.9.40` with the npm the relay finds, then a relay restart, as
+  before.
+- **A paired relay that still runs 0.9.39** and keeps a project takes no
+  milestone rename, no `append_note` and no merged mark: the call answers
+  that the home relay is older and that it was not applied, with the other
+  changes of the same call made there. A compact `read_project` of its
+  project comes back compact all the same: that relay answers in full and
+  this relay makes the compact answer. A session on it is not linked to a
+  project of this relay with `project_relay: "this"`: it finds no such
+  project and refuses; link it from that relay's side.
+
+### Downgrade notes
+
+Going back to 0.9.39 is safe: `oar update --to 0.9.39` or `npm install -g
+@oar-sh/oar@0.9.39` (in a git checkout: `git checkout v0.9.39`, `npm ci`,
+then a relay restart). 0.9.39 starts on the updated database as it is: it
+ignores the new columns and the new table and leaves them alone. What
+changes back:
+
+- **Merged marks are not shown and not set.** 0.9.39 shows no **merged**
+  mark and sets none when a commit check answers ok. The marks stay in the
+  database and show again on 0.9.40.
+- **A plan stub is an ordinary planned slice.** It keeps its `ps-NNNN` key,
+  title, notes and milestone, without its card's question and answer. An
+  answer you give its card under 0.9.39 is not written into the slice, also
+  not after going forward again; the card keeps it. Back on 0.9.40 the
+  stubs show again with what was written into them, and the next stub is
+  numbered past every `ps-` key, so no number is given twice.
+- **The project page has no "…" menus**, no **Add milestone** and no link
+  **Remove**; a slice's **Reopen** and **Move** are in its folded body again.
+- **A project moved to or from a relay on 0.9.39** arrives without its
+  merged marks, its stubs' cards and its stub floor; its slices stay with
+  their keys, titles and notes.
+
+### Known issue
+
+- On a phone, the "…" menu buttons on a project's page are smaller (24 × 38 px) than the page's other 44 px touch targets.
+
 ## [0.9.39] — 2026-12-10
 
 Highlights: agents work in the tabs you share from your own Chrome. The

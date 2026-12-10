@@ -176,7 +176,9 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 // 863: the DeepSeek settings, balance and usage import services and attribution, built once (server/services/deepseek-provider.mjs).
 // 864: the app settings: turn ceiling, sub-agent record retention, share path privacy and app name (server/services/app-settings.mjs).
 // 824 since 2026-12-09: KaTeX ships its woff2 fonts only (40 entries fewer); the ceiling follows it down.
-const MAX_ENTRIES = 824;
+// 825: the merged mark on a slice (server/migrations/0052-project-slice-merged.mjs).
+// 826: the plan stubs, their counter and the project's stub floor (server/migrations/0053-project-plan-stubs.mjs).
+const MAX_ENTRIES = 826;
 // 6.25 MiB until 2026-10-07; the pinned messages and the fullscreen file
 // viewer (seven small modules) took the unpacked size to 6.27 MiB. 6.5 MiB
 // until 2026-10-11; the sub-agent records, the event subscriptions and

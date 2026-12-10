@@ -110,11 +110,13 @@ export function isSlowDown(error) {
 
 /**
  * Whether an update_slice may wait in the queue without having left this
- * relay: one that cannot need an agent right (no notes, no drop, no
- * planned).
+ * relay: one that cannot need an agent right (no notes, no merged mark,
+ * no drop, no planned).
  */
 export function mayQueueUnsent(action, args) {
-  return action === 'update_slice' && args?.notes === undefined && !RIGHTS_STATES.has(text(args?.state));
+  // An appended note does not wait: an older home would drop it unseen.
+  return action === 'update_slice' && args?.notes === undefined && args?.append_note === undefined && args?.merged === undefined
+    && !RIGHTS_STATES.has(text(args?.state));
 }
 
 /** The two queued answers' words: not left yet, or maybe applied already. */

@@ -22,7 +22,7 @@ import { identityHeld, usablePeerToken } from './remote-relay-peer-keys.mjs';
 import { isRemoteRelayError } from './remote-relay-replies.mjs';
 
 // The fields the settings save, as updateProject takes them.
-export const PROJECT_SETTINGS_FIELDS = Object.freeze(['name', 'goal', 'key', 'state', 'pausedUntil', 'pauseNote', 'repo', 'staleDays', 'archived', 'rules']);
+export const PROJECT_SETTINGS_FIELDS = Object.freeze(['name', 'goal', 'key', 'state', 'pausedUntil', 'pauseNote', 'repo', 'staleDays', 'stubFloor', 'archived', 'rules']);
 export const MOVE_TARGETS_TIMEOUT_MS = 5_000;
 export const MOVE_TARGETS_CONCURRENCY = 4;
 

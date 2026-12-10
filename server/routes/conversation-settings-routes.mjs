@@ -11,6 +11,7 @@ import {
   validateRequestedWorkspaceRoot, normalizeWorkspaceRootKey } from '../services/workspace-root-path-policy.mjs';
 import { workspaceRootDisplayName } from '../workspace-root.mjs';
 import { sessionLaunchMutex } from '../services/session-launch-mutex-service.mjs';
+import { settledRefTrust } from '../services/project-pause-hold.mjs';
 import { createSessionProjectRefs, planProjectRefUpdate, projectRefAnswer, projectRefRefusal, settledProjectRef } from '../services/session-project-ref.mjs';
 import { parseRemoteRelayOriginJson } from '../repositories/remote-relay-repository.mjs';
 import { GROUP_NAME_MAX } from '../repositories/conversation-group-repository.mjs';
@@ -795,7 +796,7 @@ export function registerConversationSettingsRoutes(app, deps, shared) {
     // plan-only changes are held, and another's session needs the owner's
     // Allow (agent auth §2.2).
     const byAgent = notPerson(req, remoteRequest);
-    const planned = planSessionSettings(conversation, body.settings, { remote: byAgent, settledRef: settledProjectRef(body, isRemoteRelayLoopbackRequest(req)) });
+    const planned = planSessionSettings(conversation, body.settings, { remote: byAgent, settledRef: settledProjectRef(body, settledRefTrust(req)) });
     if (!planned.ok) return res.status(planned.status).json(planned.body);
     const { plan } = planned;
     const createdBy = parseRemoteRelayOriginJson(conversation.origin_json);

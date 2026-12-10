@@ -250,6 +250,22 @@ session, unless it is the calling session's own project. While that relay cannot
 project and slice must be given by id (`prj_…`, `slc_…`); they are kept unchecked, the answer says so,
 and the next project call there checks them.
 
+**A session on another relay, a project here.** A session may work on a project kept on another
+relay, and the link can be set from either side. On the session's own relay, `update_session` (or
+`create_session`) names the project and `project_relay` names the relay that keeps it. On the
+project's relay, `create_session` or `update_session` for the session on the paired relay names
+`project_relay: "this"`: this relay checks its project and slice and sends them along. The paired
+relay accepts that link only from the relay that keeps the project. From that side, `update_session`
+works on sessions the calling conversation started there; the paired relay's own sessions are linked
+from that relay itself. Without `project_relay`, the paired relay looks for a project of its own.
+When it has none and this relay keeps one by that name, the refusal says to pass
+`project_relay: "this"`. Once linked, the session's turns count in the project's usage, and its
+slices show the session. Its commit checks run on its own relay, in the session's folder: a session
+whose folder is not a checkout of the repository gets a pending check (`no_checkout`, `not_a_repo`).
+The answer names that cause. Point the session at a checkout with `update_session` `cwd` (from its
+own relay: a paired relay does not change a session's folder), fetch there, and book verified again
+at the same commit: that runs the check again.
+
 `read_task_output` returns the tail of a shell or monitor task's output on a relay (up to 500
 lines), how many minutes it has been quiet, and the pass/fail counts when the output is a known
 test runner's; secrets are blanked, as in the owner's console view. Share links never expose it.
@@ -639,6 +655,16 @@ ask or plan mode. The card then shows in that session, and both it and the lead 
 answer. An ask about a session on a paired relay is kept on that relay, where the session lives;
 this relay looks for the answer there every few seconds while the ask is open.
 
+**Plan stubs.** An agent with the slices right on a project of this relay can file its own ask as
+a plan stub (`stub: true` and the project): the question shows as a card as usual, and becomes a
+planned slice of the project's first parked milestone at the same time, with the question as its
+title and the detail as its notes. The slice is keyed `ps-NNNN`, the relay's next stub number: one
+counter for all projects of the relay, past every `ps-` key it holds. When numbers were given
+outside the tracker before, set the project's **stub floor** (`stubFloor` in its settings, 0 by
+default, the owner's alone) to the last of them, and the next stub is numbered past it. Your answer
+or dismissal is written into the slice. A project without a parked milestone refuses it: park one
+first.
+
 **The answer is yours.** The relay event that carries it is automated, like every relay event, and
 approves nothing else, but its answer is your own reply to that question. It never counts as your
 message for the limit on how many prompts agents may send each other before you write: answering
@@ -707,6 +733,45 @@ last), `next_slice` (the first ready slice whose dependencies are verified), `up
 `update_slice`. On this relay these actions need no mention and no setting, and they show no
 approval card, not even in ask or plan mode. Each write counts toward the agent's write limit and
 shows in the relay's activity like other agent writes.
+
+**A big project read briefly.** `read_project` with `view: "compact"` answers only what an agent
+needs to find its way: per milestone its key, title, state and the count of its slices by state;
+per slice its key, title, state, the session that claimed it (while it is in progress or
+implemented) and the kinds of its warnings, and the project's warnings counted by kind. No notes,
+links, history or usage. `states: ["ready", "in_progress"]` lists only the slices in those states
+(the counts still count them all), and `milestone` narrows it to one milestone. The full answer stays
+the default. A full answer longer than 100,000 characters, more than a tool result holds, says so
+first (`sizeNote`) and names the compact view and the read of one milestone; the answer itself
+stays whole. A paired relay on an older OAR answers a compact read in full, and the calling relay
+makes the compact answer of it.
+
+**Adding to a slice's notes.** `update_slice` with `append_note: "Checked the migration on a copy."`
+adds the text at the end of the slice's notes as its own paragraph, dated and signed with the
+session that wrote it (the owner's own append is signed "the owner"). It needs no agent right, as
+it takes nothing away, and two agents' appends both land; `notes` still replaces the whole text
+and needs the right to plan, and the two do not go together in one call. The notes keep their limit
+of 20,000 characters: an append that would pass it is refused (400 `PROJECT_TOO_LONG`) with the
+room that is left in `details.remaining`. An append to a paired relay's project never waits in the
+queue; a paired relay on an older OAR answers that it was not applied.
+
+**Correcting a slice's implemented commit.** The session that set a slice implemented updates its
+commit and branch by sending `implemented` again. When that session is gone (archived, say), another
+session corrects them the same way, with a `note` saying why and the right to plan a project:
+`update_slice {state: "implemented", commit, branch, note}`. The work stays its implementer's: the
+implemented record keeps that session and names who corrected it, and the history keeps the commit
+and branch before and after. The corrector vouched for the evidence, so like the implementer it may
+not verify the slice; another session or you do. A verification already waiting on you stays. A verified slice is not changed this way;
+you reopen it first.
+
+**Marking a slice merged.** A slice is verified when its work holds; whether its commit has reached
+the project's target branch is a separate mark. When a verified slice's commit check answers ok, the
+relay marks the slice merged by itself. A session marks it with `update_slice {merged: {commit}}`
+(the right to plan a project, and not together with `state`) on an implemented or verified slice:
+the relay checks the commit in the session's checkout as for a verify. Ok is stored, pending is
+stored as pending (fetch the checkout and send it again to check now), and a commit that is missing
+or not on the target branch is refused. The mark (commit, branch, when and by whom) shows next to
+the slice's state on the project's page and in the compact read, and stays when the slice is
+reopened. A paired relay on an older OAR answers that it was not applied.
 
 **Projects on a paired relay.** The same actions work on a paired relay's projects, with `relay`
 naming it. The relay that keeps a project reads it, decides and writes; the calling relay never keeps
@@ -896,6 +961,16 @@ project's page shows **parked** in the milestone's head. An import may park mile
 A relay on an older OAR does not know `park` or `unpark`: it leaves them out and names them under
 `ignored` (a call with nothing else to do is refused), and it refuses a project with a parked
 milestone that moves to it.
+
+**Renaming a milestone.** `update_project` with `milestones: {update: [{milestone: "m3", key:
+"m3-paths", title: "Paths", goal: "Gravel by spring"}]}` changes a milestone's key, title or goal
+(by key or id; any of the three, `goal: ""` clears it; it needs the right to plan a project). It
+runs after the call's `add`, so later parts of the same call (order, park, slices) name the
+milestone by its new key. An open or parked milestone takes all three; a closed one keeps its key
+(409 `PROJECT_MILESTONE_CLOSED`) and takes a new title and goal. A key another milestone has is
+409 `PROJECT_KEY_TAKEN`. The history keeps the values before and after. A relay on an older OAR
+does not know `update`: the call answers 409 "the home relay is older: milestones.update was not
+applied", with what it did make in `details.done`, and such a write never waits in the queue.
 
 **Moving a slice to another milestone.** An agent moves slices with `update_project` and
 `"slices": {"move": [{"slice", "milestone", "after"}]}`, which needs the right to plan milestones

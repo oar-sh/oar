@@ -2,14 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
 
-import { migrateProjects } from '../migrations/0044-projects.mjs';
+import { applySchema } from '../db-schema.mjs';
 import { PROJECT_SQL, UPDATABLE_COLUMNS, WRITE_RESULT_KEEP_MS, createProjectRepository } from './project-repository.mjs';
 
 const DAY = 24 * 60 * 60_000;
 
+// The whole schema: the statements use columns and tables of the later
+// project migrations (0052 merged_json, 0053 plan stubs) as well as 0044's.
 function scratch() {
   const db = new Database(':memory:');
-  migrateProjects(db);
+  applySchema(db);
   return { db, repo: createProjectRepository(db) };
 }
 

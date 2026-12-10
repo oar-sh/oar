@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
 
 import { migrateProjects } from '../migrations/0044-projects.mjs';
+import { migrateSliceMerged } from '../migrations/0052-project-slice-merged.mjs';
+import { migratePlanStubs } from '../migrations/0053-project-plan-stubs.mjs';
 import { createProjectRepository } from '../repositories/project-repository.mjs';
 import { PROJECT_ERRORS, ProjectError, createProjectService, stripRepoUrl } from './project-service.mjs';
 import { planProjectWrite } from './project-peer.mjs';
@@ -32,6 +34,8 @@ const check = (result) => ({ result, commit: COMMIT, checkedAt: AT, relayId: SEL
 function setup({ repo = null, state } = {}) {
   const db = new Database(':memory:');
   migrateProjects(db);
+  migrateSliceMerged(db);
+  migratePlanStubs(db);
   let n = 0;
   // Every write at the same time: the order is the history's seq, never `at`.
   const service = createProjectService({

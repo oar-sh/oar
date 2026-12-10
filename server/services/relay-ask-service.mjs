@@ -112,6 +112,9 @@ export function createRelayAskService({
   // The relay's own cards (the loop guard's): called with the ask once the
   // person answered or dismissed it.
   onSystemAnswer = () => {},
+  // An agent's card here, once the person answered or dismissed it (a plan
+  // stub's slice takes the answer, project-service.mjs answerStub).
+  onAnswered = () => {},
   now = () => Date.now(),
   newId = () => `${RELAY_ASK_ID_PREFIX}${randomBytes(6).toString('hex')}`,
   logger = console,
@@ -422,9 +425,9 @@ export function createRelayAskService({
   }
 
   function noteSystemAnswer(row) {
-    if (!systemOf(row)) return;
-    try { onSystemAnswer(shape(row)); } catch (error) {
-      warn(`${row.id} loop guard answer not applied: ${toText(error?.message || error).slice(0, 200)}`);
+    const system = !!systemOf(row);
+    try { (system ? onSystemAnswer : onAnswered)(shape(row)); } catch (error) {
+      warn(`${row.id} ${system ? 'loop guard answer' : 'answer hook'} not applied: ${toText(error?.message || error).slice(0, 200)}`);
     }
   }
 

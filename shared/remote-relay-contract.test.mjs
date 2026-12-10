@@ -1249,6 +1249,104 @@ test('update_project takes milestones.park and unpark as lists of text, each at 
   assert.match(contract.AGENT_RIGHT_DESCRIPTIONS.milestones, /park/);
 });
 
+test('update_project takes milestones.update: milestone required with key, title or goal; "" clears the goal; unknown fields named', async () => {
+  const contract = await import('./remote-relay-contract.mjs');
+  const max = contract.REMOTE_RELAY_PROJECT_LIMITS.addMax;
+  const updated = validateRemoteRelayToolInput({
+    action: 'update_project',
+    project: 'garden',
+    milestones: { update: [{ milestone: ' m1 ', key: 'beds', title: 'Beds', state: 'closed' }, { milestone: 'm2', goal: '  ' }] },
+  });
+  assert.equal(updated.ok, true, updated.error);
+  assert.deepEqual(updated.args, { project: 'garden', milestones: { update: [{ milestone: 'm1', key: 'beds', title: 'Beds' }, { milestone: 'm2', goal: '' }] } });
+  assert.deepEqual(updated.ignored, ['milestones.update[0].state']);
+  const refused = [
+    [{ milestones: { update: [{ key: 'beds' }] } }, /milestones\.update\[0\]\.milestone is required/],
+    [{ milestones: { update: [{ milestone: 'm1' }] } }, /milestones\.update\[0\] needs key, title or goal/],
+    [{ milestones: { update: [{ milestone: 'm1', title: '' }] } }, /milestones\.update\[0\] needs key, title or goal/],
+    [{ milestones: { update: { milestone: 'm1' } } }, /milestones\.update must be a list of objects/],
+    [{ milestones: { update: Array.from({ length: max + 1 }, (_, index) => ({ milestone: `m${index}`, title: 'x' })) } }, new RegExp(`milestones\\.update takes at most ${max}`)],
+  ];
+  for (const [input, error] of refused) {
+    const result = validateRemoteRelayToolInput({ action: 'update_project', project: 'garden', ...input });
+    assert.equal(result.ok, false, JSON.stringify(input).slice(0, 80));
+    assert.match(result.error, error);
+  }
+  const schema = REMOTE_RELAY_TOOL_INPUT_SCHEMA.properties.milestones.properties.update;
+  assert.deepEqual([schema.type, schema.maxItems, schema.items.required], ['array', max, ['milestone']]);
+  assert.deepEqual(Object.keys(schema.items.properties), ['milestone', 'key', 'title', 'goal']);
+  assert.match(contract.REMOTE_RELAY_TOOL_DESCRIPTION, /milestones \{add, update, order\}/);
+});
+
+test('update_slice takes append_note as text, alone or with a state or link, never with notes', async () => {
+  const contract = await import('./remote-relay-contract.mjs');
+  const appended = validateRemoteRelayToolInput({ action: 'update_slice', project: 'garden', slice: 's1', append_note: ' Checked. ' });
+  assert.equal(appended.ok, true, appended.error);
+  assert.deepEqual(appended.args, { project: 'garden', slice: 's1', append_note: 'Checked.' });
+  assert.equal(validateRemoteRelayToolInput({ action: 'update_slice', project: 'garden', slice: 's1', state: 'in_progress', append_note: 'Taking it.' }).ok, true);
+  for (const [input, error] of [
+    [{ notes: 'All new', append_note: 'More' }, /notes \(replaces them\) or append_note \(adds a paragraph\), not both/],
+    [{ append_note: 3 }, /append_note must be text/],
+    [{ append_note: '  ' }, /needs something to do: state, notes, append_note, link or merged/],
+  ]) {
+    const result = validateRemoteRelayToolInput({ action: 'update_slice', project: 'garden', slice: 's1', ...input });
+    assert.equal(result.ok, false, JSON.stringify(input));
+    assert.match(result.error, error);
+  }
+  assert.equal(REMOTE_RELAY_TOOL_INPUT_SCHEMA.properties.append_note.type, 'string');
+  assert.match(contract.REMOTE_RELAY_TOOL_DESCRIPTION, /append_note adds a dated, signed paragraph/);
+});
+
+test('update_slice takes merged {commit}, alone or with notes or a link, never with state', async () => {
+  const contract = await import('./remote-relay-contract.mjs');
+  const commit = 'a'.repeat(40);
+  const marked = validateRemoteRelayToolInput({ action: 'update_slice', project: 'garden', slice: 's1', merged: { commit: ` ${commit} ` } });
+  assert.equal(marked.ok, true, marked.error);
+  assert.deepEqual(marked.args, { project: 'garden', slice: 's1', merged: { commit } });
+  const extra = validateRemoteRelayToolInput({ action: 'update_slice', project: 'garden', slice: 's1', merged: { commit, branch: 'main' } });
+  assert.equal(extra.ok, true, extra.error);
+  assert.deepEqual(extra.ignored, ['merged.branch']);
+  for (const [input, error] of [
+    [{ merged: 'abc' }, /merged must be an object: \{commit\}/],
+    [{ merged: { commit: 3 } }, /merged\.commit must be text/],
+    [{ merged: { branch: 'main' } }, /merged needs commit/],
+    [{ state: 'verified', check_note: 'x', commit, merged: { commit } }, /merged goes without state/],
+  ]) {
+    const result = validateRemoteRelayToolInput({ action: 'update_slice', project: 'garden', slice: 's1', ...input });
+    assert.equal(result.ok, false, JSON.stringify(input));
+    assert.match(result.error, error);
+  }
+  const schema = REMOTE_RELAY_TOOL_INPUT_SCHEMA.properties.merged;
+  assert.deepEqual([schema.type, schema.required, Object.keys(schema.properties)], ['object', ['commit'], ['commit']]);
+  assert.match(contract.REMOTE_RELAY_TOOL_DESCRIPTION, /merged \{commit\} marks the slice merged into the target branch/);
+});
+
+test('read_project takes view full or compact and, with compact, states as slice states', async () => {
+  const contract = await import('./remote-relay-contract.mjs');
+  const compact = validateRemoteRelayToolInput({ action: 'read_project', project: 'garden', view: 'Compact', states: ['ready', 'IN_PROGRESS', 'ready'], milestone: 'm1' });
+  assert.equal(compact.ok, true, compact.error);
+  assert.deepEqual(compact.args, { project: 'garden', milestone: 'm1', view: 'compact', states: ['ready', 'in_progress'] });
+  assert.equal(compact.ignored, undefined);
+  const full = validateRemoteRelayToolInput({ action: 'read_project', project: 'garden', view: 'full' });
+  assert.deepEqual(full.args, { project: 'garden' });
+  for (const [input, error] of [
+    [{ view: 'short' }, /view must be one of: full, compact/],
+    [{ states: ['ready'] }, /states goes with view "compact"/],
+    [{ view: 'full', states: ['ready'] }, /states goes with view "compact"/],
+    [{ view: 'compact', states: ['done'] }, /states lists slice states/],
+    [{ view: 'compact', states: 'ready' }, /states must be a list of text/],
+  ]) {
+    const result = validateRemoteRelayToolInput({ action: 'read_project', project: 'garden', ...input });
+    assert.equal(result.ok, false, JSON.stringify(input));
+    assert.match(result.error, error);
+  }
+  const schema = REMOTE_RELAY_TOOL_INPUT_SCHEMA.properties;
+  assert.deepEqual(schema.view.enum, ['full', 'compact']);
+  assert.deepEqual(schema.states.items.enum, [...contract.REMOTE_RELAY_SLICE_STATES]);
+  assert.match(contract.REMOTE_RELAY_TOOL_DESCRIPTION, /read_project \{project, milestone\?, view\?, states\?\}/);
+  assert.match(contract.REMOTE_RELAY_TOOL_DESCRIPTION, /sizeNote/);
+});
+
 test('update_project takes slices.move: slice and milestone required, after optional, at most addMax, unknown fields named and dropped', async () => {
   const contract = await import('./remote-relay-contract.mjs');
   const max = contract.REMOTE_RELAY_PROJECT_LIMITS.addMax;

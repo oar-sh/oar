@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
 
 import { migrateProjects } from '../migrations/0044-projects.mjs';
+import { migrateSliceMerged } from '../migrations/0052-project-slice-merged.mjs';
+import { migratePlanStubs } from '../migrations/0053-project-plan-stubs.mjs';
 import {
   PROJECT_ERRORS,
   ProjectError,
@@ -63,7 +65,8 @@ const MATRIX = {
   'implemented>planned': all(E.transition),
   'implemented>ready': all(E.transition),
   'implemented>in_progress': all(OK),
-  'implemented>implemented': all(E.notImplementer),
+  // Another session's implemented evidence: a correction, with the right to plan and a note.
+  'implemented>implemented': [E.rightRequired, OK, OK, E.rightRequired],
   'implemented>verified': all(OK),
   'implemented>dropped': [E.rightRequired, OK, OK, E.rightRequired],
 
@@ -85,6 +88,8 @@ const MATRIX = {
 function sliceIn(state) {
   const db = new Database(':memory:');
   migrateProjects(db);
+  migrateSliceMerged(db);
+  migratePlanStubs(db);
   let n = 0;
   const service = createProjectService({ db, selfRelayId: SELF, randomId: (prefix) => `${prefix}${(n += 1)}`, now: () => Date.parse('2026-12-01T10:00:00Z') + n });
   service.createProject(owner, { key: 'alpha', name: 'Alpha' });
@@ -197,6 +202,8 @@ test('draft and done projects refuse agents; a paused one takes their writes', (
   }
   const db = new Database(':memory:');
   migrateProjects(db);
+  migrateSliceMerged(db);
+  migratePlanStubs(db);
   const service = createProjectService({ db, selfRelayId: SELF });
   service.createProject(owner, { key: 'draft-one', name: 'Draft', state: 'draft' });
   service.addMilestone(owner, 'draft-one', { key: 'm1', title: 'First' });

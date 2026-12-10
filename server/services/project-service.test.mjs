@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
 
 import { migrateProjects, PROJECT_TABLES } from '../migrations/0044-projects.mjs';
+import { migrateSliceMerged } from '../migrations/0052-project-slice-merged.mjs';
+import { migratePlanStubs } from '../migrations/0053-project-plan-stubs.mjs';
 import { tagPrincipal } from './relay-principal.mjs';
 import {
   HISTORY_TEXT_CLIP,
@@ -29,6 +31,8 @@ const worker = agent('conv-worker', ['slices', 'milestones', 'projects']);
 function setup({ onChange = null, start = Date.parse('2026-12-01T10:00:00Z') } = {}) {
   const db = new Database(':memory:');
   migrateProjects(db);
+  migrateSliceMerged(db);
+  migratePlanStubs(db);
   const clock = { now: start };
   let n = 0;
   const service = createProjectService({
@@ -87,6 +91,8 @@ test('answers carry state, version and historySeq; onChange runs after commit, n
 test('writes nested in one transaction notify once, after the outermost commit, and not at all on rollback', () => {
   const db = new Database(':memory:');
   migrateProjects(db);
+  migrateSliceMerged(db);
+  migratePlanStubs(db);
   const changes = [];
   let verifications = 0;
   let n = 0;

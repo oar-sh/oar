@@ -448,12 +448,17 @@ function addPendingTurn(dbFile, { conversationId, sdkSessionId }) {
   return id;
 }
 
-// Resolves once a writer can open the database a stopped relay left: on
-// Windows a killed relay's files can refuse one for a moment after its exit
-// (SQLITE_IOERR_TRUNCATE on the -shm).
+// Resolves once a writer can open the database a stopped relay left.
+// host-platform: server.js is a supervisor, and the runtime it launched holds
+// the database and maps its -shm. taskkill /T ends both and the supervisor's
+// exit is awaited, but the runtime can still be torn down then: its exit code
+// is already set (process.kill(pid, 0) calls it gone), yet it maps the -shm
+// for some milliseconds more, and the first writer's truncate of that file
+// fails with SQLITE_IOERR_TRUNCATE. Answers the number of attempts; fails
+// with what it saw last.
 async function waitForWritableDatabase(dbFile, timeoutMs = 30_000) {
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
+  const startedAt = Date.now();
+  for (let attempt = 1; ; attempt += 1) {
     try {
       const db = new Database(dbFile, { fileMustExist: true });
       try {
@@ -461,10 +466,14 @@ async function waitForWritableDatabase(dbFile, timeoutMs = 30_000) {
       } finally {
         db.close();
       }
-      return;
+      return attempt;
     } catch (error) {
-      if (!/^SQLITE_(IOERR|BUSY|LOCKED|CANTOPEN)/.test(String(error?.code || "")) || Date.now() > deadline) throw error;
-      await sleep(500);
+      if (!/^SQLITE_(IOERR|BUSY|LOCKED|CANTOPEN)/.test(String(error?.code || ""))) throw error;
+      const waited = Date.now() - startedAt;
+      if (waited > timeoutMs) {
+        throw new Error(`${dbFile} still refuses a writer after ${waited} ms and ${attempt} attempts: ${error.code} ${error.message}`, { cause: error });
+      }
+      await sleep(100);
     }
   }
 }
@@ -573,6 +582,43 @@ async function warmAgentSdkCache(newSrc) {
 // ─── The stand-in worker ────────────────────────────────────────────────────
 
 /**
+ * Part of both stand-ins' scripts: their stderr, also kept in
+ * <recordsDir>/<pid>.log, and their record write. The write goes to a .tmp
+ * file renamed over the record. On Windows that rename fails while another
+ * process has the record open (the test reading it, a scanner), so it is
+ * retried for a while; a rename that keeps failing still throws.
+ */
+const STAND_IN_RECORD_WRITE = `const logFile = path.join(recordsDir, \`\${process.pid}.log\`);
+const writeStderr = process.stderr.write.bind(process.stderr);
+process.stderr.write = (chunk, ...rest) => {
+  try { fs.appendFileSync(logFile, chunk); } catch {}
+  return writeStderr(chunk, ...rest);
+};
+process.on("uncaughtExceptionMonitor", (error, origin) => {
+  try { fs.appendFileSync(logFile, \`\${new Date().toISOString()} \${origin}: \${error?.stack || error}\\n\`); } catch {}
+});
+const RENAME_RETRY_CODES = new Set(["EPERM", "EACCES", "EBUSY"]);
+const RENAME_ATTEMPTS = 50;
+const renamePause = new Int32Array(new SharedArrayBuffer(4));
+function writeRecord(file, record) {
+  fs.writeFileSync(\`\${file}.tmp\`, JSON.stringify(record));
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      fs.renameSync(\`\${file}.tmp\`, file);
+      if (attempt > 1) console.error(\`\${new Date().toISOString()} \${path.basename(file)} saved on attempt \${attempt}\`);
+      return;
+    } catch (error) {
+      if (!RENAME_RETRY_CODES.has(error?.code) || attempt >= RENAME_ATTEMPTS) {
+        console.error(\`\${new Date().toISOString()} \${path.basename(file)} not saved after \${attempt} attempts: \${error?.stack || error}\`);
+        throw error;
+      }
+      if (attempt === 1) console.error(\`\${new Date().toISOString()} \${path.basename(file)}: \${error.code} on rename, retrying\`);
+      Atomics.wait(renamePause, 0, 0, 20);
+    }
+  }
+}`;
+
+/**
  * A Claude worker stand-in, launched by the relay through
  * COPILOT_WEB_RELAY_CLAUDE_WORKER_PATH: it records its pid first (for the
  * clean-up), then the SDK folder it was launched with, loads the SDK through
@@ -593,6 +639,7 @@ import path from "node:path";
 
 const recordsDir = ${JSON.stringify(recordsDir)};
 fs.writeFileSync(path.join(recordsDir, \`\${process.pid}.started\`), "");
+${STAND_IN_RECORD_WRITE}
 const at = process.argv.indexOf("--session-id");
 const record = {
   pid: process.pid,
@@ -607,17 +654,34 @@ try {
 } catch (error) {
   record.loadError = String(error?.stack || error);
 }
-const file = path.join(recordsDir, \`\${process.pid}.json\`);
-fs.writeFileSync(\`\${file}.tmp\`, JSON.stringify(record));
-fs.renameSync(\`\${file}.tmp\`, file);
+writeRecord(path.join(recordsDir, \`\${process.pid}.json\`), record);
 setTimeout(() => process.exit(0), 120_000);
 `);
   return { script, recordsDir };
 }
 
-const readRecords = (recordsDir) => (fs.existsSync(recordsDir)
-  ? fs.readdirSync(recordsDir).filter((name) => name.endsWith(".json")).map((name) => JSON.parse(fs.readFileSync(path.join(recordsDir, name), "utf8")))
-  : []);
+// The stand-ins' records. One that cannot be read or parsed right now (a
+// stand-in replacing it) is left out of this poll; the next poll reads it.
+const readRecords = (recordsDir) => {
+  if (!fs.existsSync(recordsDir)) return [];
+  const records = [];
+  for (const name of fs.readdirSync(recordsDir).filter((entry) => entry.endsWith(".json"))) {
+    try {
+      records.push(JSON.parse(fs.readFileSync(path.join(recordsDir, name), "utf8")));
+    } catch {}
+  }
+  return records;
+};
+
+// The stand-ins' stderr logs, for a failure message.
+const standInLogs = (recordsDir) => {
+  try {
+    return fs.readdirSync(recordsDir).filter((name) => name.endsWith(".log"))
+      .map((name) => `--- ${name} ---\n${fs.readFileSync(path.join(recordsDir, name), "utf8").slice(-4000)}`).join("\n");
+  } catch {
+    return "";
+  }
+};
 
 /**
  * A Claude worker stand-in that lives (case E), launched by the relay
@@ -653,6 +717,7 @@ import { pathToFileURL } from "node:url";
 const pkg = ${JSON.stringify(pkg)};
 const recordsDir = ${JSON.stringify(recordsDir)};
 fs.writeFileSync(path.join(recordsDir, \`\${process.pid}.started\`), "");
+${STAND_IN_RECORD_WRITE}
 const at = process.argv.indexOf("--session-id");
 const sessionId = at >= 0 ? process.argv[at + 1] : null;
 const load = (rel) => import(pathToFileURL(path.join(pkg, ...rel.split("/"))).href);
@@ -679,10 +744,7 @@ if (sdkDir) {
   }
 }
 const file = path.join(recordsDir, \`\${process.pid}.json\`);
-const save = () => {
-  fs.writeFileSync(\`\${file}.tmp\`, JSON.stringify(record));
-  fs.renameSync(\`\${file}.tmp\`, file);
-};
+const save = () => writeRecord(file, record);
 save();
 
 const configPath = String(process.env.COPILOT_WEB_RELAY_CONFIG || "");
@@ -763,15 +825,17 @@ function isAlive(pid) {
 }
 
 // Polls `probe` until it returns something; fails at once when the relay exits.
-async function waitFor(relay, probe, { timeoutMs, what }) {
+// `recordsDir`: the stand-ins' records folder, whose logs a failure shows.
+async function waitFor(relay, probe, { timeoutMs, what, recordsDir }) {
+  const logs = () => (recordsDir ? `\n--- stand-in logs ---\n${standInLogs(recordsDir)}` : "");
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const found = probe();
     if (found) return found;
-    if (relay.proc.exitCode !== null) throw new Error(`the relay exited (${relay.proc.exitCode}) while waiting for ${what}\n${relay.output.slice(-20_000)}`);
+    if (relay.proc.exitCode !== null) throw new Error(`the relay exited (${relay.proc.exitCode}) while waiting for ${what}\n${relay.output.slice(-20_000)}${logs()}`);
     await sleep(500);
   }
-  throw new Error(`no ${what} within ${Math.round(timeoutMs / 1000)} s\n--- relay output ---\n${relay.output.slice(-20_000)}`);
+  throw new Error(`no ${what} within ${Math.round(timeoutMs / 1000)} s\n--- relay output ---\n${relay.output.slice(-20_000)}${logs()}`);
 }
 
 // Every stand-in worker and every npm an SDK install left, under `base`.
@@ -829,7 +893,7 @@ async function waitForWorkerRecord(relay, recordsDir) {
     if (relay.proc.exitCode !== null) throw new Error(`the relay exited (${relay.proc.exitCode}) before a worker launched\n${relay.output.slice(-20_000)}`);
     await sleep(500);
   }
-  throw new Error(`no worker launched within ${WORKER_LAUNCH_WAIT_MS / 1000} s\n--- relay output ---\n${relay.output.slice(-20_000)}`);
+  throw new Error(`no worker launched within ${WORKER_LAUNCH_WAIT_MS / 1000} s\n--- relay output ---\n${relay.output.slice(-20_000)}\n--- stand-in logs ---\n${standInLogs(recordsDir)}`);
 }
 
 const VERSION_FOLDER = /^\d[\w.+-]*-[0-9a-f]{8}$/;
@@ -898,6 +962,7 @@ describe("packed npm updates (0.9.19, 0.9.23) -> this branch", () => {
 
     await installOldAndRunOnce({ prefix: prefixA, state });
     oldDbSnapshot = copyDatabase(path.join(state.dataDir, "copilot.db"), path.join(root, "old-db"));
+    await waitForWritableDatabase(path.join(state.dataDir, "copilot.db"));
     addMarker(path.join(state.dataDir, "copilot.db"), "marker-a");
 
     // The update, without --allow-scripts.
@@ -981,6 +1046,7 @@ describe("packed npm updates (0.9.19, 0.9.23) -> this branch", () => {
     const dbFile = path.join(state.dataDir, "copilot.db");
 
     const fixture = { conversationId: `c-${randomUUID()}`, sdkSessionId: randomUUID(), title: "Lantern harbour field notes" };
+    await waitForWritableDatabase(dbFile);
     addClaudeConversation(dbFile, fixture);
     const stub = writeStubWorker(state, pkg);
     const relayEnv = {
@@ -1028,6 +1094,7 @@ describe("packed npm updates (0.9.19, 0.9.23) -> this branch", () => {
 
     // The next start, with a turn queued for the conversation: the launch
     // gate passes the ready folder, the worker loads the SDK from it.
+    await waitForWritableDatabase(dbFile);
     addPendingTurn(dbFile, fixture);
     // The same token: once relay-secrets.json exists a --token that differs is ignored.
     const second = await startInstalledRelay({ pkg, state, allowSpawn: true, env: relayEnv, token: first.token });
@@ -1100,7 +1167,7 @@ describe("packed npm updates (0.9.19, 0.9.23) -> this branch", () => {
     const old = await startInstalledRelay({ pkg, state, allowSpawn: true, port, token, env: relayEnv });
     let before;
     try {
-      before = await waitFor(old, deliveryOf(firstTurn), { timeoutMs: WORKER_LAUNCH_WAIT_MS, what: "answer from the 0.9.23 worker" });
+      before = await waitFor(old, deliveryOf(firstTurn), { timeoutMs: WORKER_LAUNCH_WAIT_MS, what: "answer from the 0.9.23 worker", recordsDir: stub.recordsDir });
     } finally {
       await stopRelay(old);
     }
@@ -1131,7 +1198,7 @@ describe("packed npm updates (0.9.19, 0.9.23) -> this branch", () => {
     const startedAt = Date.now();
     let after;
     try {
-      after = await waitFor(relay, deliveryOf(nextTurn), { timeoutMs: SDK_INSTALL_WAIT_MS + WORKER_LAUNCH_WAIT_MS, what: "delivery of the first message after the update" });
+      after = await waitFor(relay, deliveryOf(nextTurn), { timeoutMs: SDK_INSTALL_WAIT_MS + WORKER_LAUNCH_WAIT_MS, what: "delivery of the first message after the update", recordsDir: stub.recordsDir });
     } finally {
       await stopRelay(relay);
       await killLeftovers(root);

@@ -12,6 +12,7 @@ import {
   REMOTE_RELAY_IF_BUSY,
   REMOTE_RELAY_MODES,
   REMOTE_RELAY_PROJECT_LINK_KINDS,
+  REMOTE_RELAY_PROJECT_VIEWS,
   REMOTE_RELAY_SESSION_SCOPES,
   REMOTE_RELAY_SLICE_STATES,
   REMOTE_RELAY_THINKING_DISPLAYS,
@@ -33,6 +34,7 @@ const { z } = await loadAgentSdk('claude');
 
 const FIELDS = REMOTE_RELAY_TOOL_INPUT_SCHEMA.properties;
 const MILESTONE_ITEM = FIELDS.milestones.properties.add.items.properties;
+const MILESTONE_UPDATE_ITEM = FIELDS.milestones.properties.update.items.properties;
 const SLICE_ITEM = FIELDS.slices.properties.add.items.properties;
 
 function text(field) {
@@ -112,6 +114,7 @@ export const REMOTE_RELAY_TOOL_ZOD_SHAPE = {
   recommendation: text('recommendation'),
   detail: text('detail'),
   urgency: choice('urgency', RELAY_ASK_URGENCIES),
+  stub: z.boolean().optional().describe(FIELDS.stub.description),
   answer: text('answer'),
   choices: z.array(z.string()).optional().describe(FIELDS.choices.description),
   if_busy: choice('if_busy', REMOTE_RELAY_IF_BUSY),
@@ -147,6 +150,9 @@ export const REMOTE_RELAY_TOOL_ZOD_SHAPE = {
   timeout_ms: number('timeout_ms'),
   browser_link: text('browser_link'),
   milestone: text('milestone'),
+  view: choice('view', REMOTE_RELAY_PROJECT_VIEWS),
+  // Text: the contract's validator names a state it does not know.
+  states: z.array(z.string()).optional().describe(FIELDS.states.description),
   create: z.boolean().optional().describe(FIELDS.create.description),
   propose: z.boolean().optional().describe(FIELDS.propose.description),
   name: text('name'),
@@ -160,6 +166,12 @@ export const REMOTE_RELAY_TOOL_ZOD_SHAPE = {
       goal: z.string().optional().describe(MILESTONE_ITEM.goal.description),
       after: z.string().optional().describe(MILESTONE_ITEM.after.description),
     })).optional().describe(FIELDS.milestones.properties.add.description),
+    update: z.array(z.looseObject({
+      milestone: z.string().optional().describe(MILESTONE_UPDATE_ITEM.milestone.description),
+      key: z.string().optional().describe(MILESTONE_UPDATE_ITEM.key.description),
+      title: z.string().optional().describe(MILESTONE_UPDATE_ITEM.title.description),
+      goal: z.string().optional().describe(MILESTONE_UPDATE_ITEM.goal.description),
+    })).optional().describe(FIELDS.milestones.properties.update.description),
     order: z.array(z.string()).optional().describe(FIELDS.milestones.properties.order.description),
     park: z.array(z.string()).optional().describe(FIELDS.milestones.properties.park.description),
     unpark: z.array(z.string()).optional().describe(FIELDS.milestones.properties.unpark.description),
@@ -182,11 +194,15 @@ export const REMOTE_RELAY_TOOL_ZOD_SHAPE = {
   state: choice('state', REMOTE_RELAY_SLICE_STATES),
   note: text('note'),
   notes: text('notes'),
+  append_note: text('append_note'),
   link: z.looseObject({
     kind: z.enum([...REMOTE_RELAY_PROJECT_LINK_KINDS]).optional().describe(FIELDS.link.properties.kind.description),
     ref: z.string().optional().describe(FIELDS.link.properties.ref.description),
     title: z.string().optional().describe(FIELDS.link.properties.title.description),
   }).optional().describe(FIELDS.link.description),
+  merged: z.looseObject({
+    commit: z.string().optional().describe(FIELDS.merged.properties.commit.description),
+  }).optional().describe(FIELDS.merged.description),
   commit: text('commit'),
   check_note: text('check_note'),
 };

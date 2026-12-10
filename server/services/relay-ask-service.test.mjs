@@ -16,7 +16,7 @@ function seed(db, id, title, { origin = null } = {}) {
     .run(id, title, at, at, origin ? JSON.stringify(origin) : null);
 }
 
-function setup({ onSystemAnswer } = {}) {
+function setup({ onSystemAnswer, onAnswered } = {}) {
   const db = new Database(':memory:');
   applySchema(db);
   seed(db, LEAD, 'Lead');
@@ -36,6 +36,7 @@ function setup({ onSystemAnswer } = {}) {
     },
     pushQuestion: (question) => pushed.push(question),
     ...(onSystemAnswer ? { onSystemAnswer } : {}),
+    ...(onAnswered ? { onAnswered } : {}),
     now: () => clock,
     newId: () => `ask_fixture${String(++counter).padStart(2, '0')}`,
     logger: { log() {}, warn() {} },
@@ -319,6 +320,25 @@ test('onSystemAnswer is called on the loop guard card\'s answer and dismissal, n
   service.dismiss(second.id);
   assert.equal(seen.length, 2);
   assert.equal(seen[1].status, 'dismissed');
+});
+
+test('onAnswered is called on an agent\'s ask answered or dismissed, never for the loop guard\'s card or a withdrawal; its failure is logged and the answer stands', () => {
+  const seen = [];
+  const { service } = setup({ onAnswered: (ask) => seen.push(ask) });
+  const first = service.create({ conversationId: WORKER, createdBy: LEAD, ...QUESTION });
+  service.answer(first.id, { choice: 'Postgres' });
+  const second = service.create({ conversationId: WORKER, createdBy: LEAD, ...QUESTION });
+  service.dismiss(second.id);
+  const third = service.create({ conversationId: WORKER, createdBy: LEAD, ...QUESTION });
+  service.withdraw(third.id, { byConversationId: LEAD });
+  const card = service.createLoopGuardCard({ conversationId: LEAD, scheduleId: 'sch_1', ...LOOP_CARD });
+  service.answer(card.id, { choice: 'Allow once' });
+  assert.deepEqual(seen.map((ask) => [ask.id, ask.status, ask.choice || null]), [[first.id, 'answered', 'Postgres'], [second.id, 'dismissed', null]]);
+
+  const { service: failing } = setup({ onAnswered: () => { throw new Error('archived'); } });
+  const ask = failing.create({ conversationId: WORKER, createdBy: LEAD, ...QUESTION });
+  failing.answer(ask.id, { choice: 'SQLite' });
+  assert.equal(failing.get(ask.id).status, 'answered');
 });
 
 test('a paired relay\'s creator is never read as the system marker', () => {

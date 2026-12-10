@@ -507,6 +507,34 @@ test('a settled ref from a paired relay is stored only from this relay\'s own re
   assert.equal(storedRef(fx, other.child).homeRelayId, 'relay-id-win');
 });
 
+test('a paired relay hands in the ref of a project it keeps itself; one naming another home, or unchecked, is looked up here', async () => {
+  const fx = setup();
+  withProjects(fx.db);
+  const own = { homeRelayId: 'relay-id-win', projectId: 'proj-far-0001', sliceId: 'slice-far-0001' };
+  const third = { homeRelayId: 'relay-id-third', projectId: 'proj-far-0002', sliceId: null };
+  const peer = { headers: agentHeaders, principal: peerPrincipal(WIN) };
+
+  // create_session from that relay: the session starts linked to its project.
+  const before = conversationCount(fx);
+  for (const ref of [third, { ...own, unverified: true }]) {
+    const refused = await fx.call('POST /api/conversation/bootstrap', { body: { title: 'Paired chat', relayMode: 'agent', origin: PAIRED_ORIGIN, project: ref.projectId, settledProjectRef: ref }, ...peer });
+    assert.equal(refused.body.code, E.notFound, JSON.stringify(ref));
+  }
+  assert.equal(conversationCount(fx), before);
+  const id = await fx.bootstrap({ title: 'Paired chat', origin: PAIRED_ORIGIN, project: own.projectId, slice: own.sliceId, settledProjectRef: own }, agentHeaders, false, peerPrincipal(WIN));
+  assert.deepEqual({ ...storedRef(fx, id), setAt: undefined }, { ...own, setAt: undefined });
+
+  // update_session of the session that relay's conversation started.
+  const cleared = await fx.asPairedAgent(id, { settings: { project: null } }, { origin: PAIRED_ORIGIN });
+  assert.equal(cleared.status, 200, JSON.stringify(cleared.body));
+  const wrong = await fx.asPairedAgent(id, { settings: { project: third.projectId }, settledProjectRef: third }, { origin: PAIRED_ORIGIN });
+  assert.equal(wrong.body.code, E.notFound);
+  const set = await fx.asPairedAgent(id, { settings: { project: own.projectId }, settledProjectRef: own }, { origin: PAIRED_ORIGIN });
+  assert.equal(set.status, 200, JSON.stringify(set.body));
+  assert.deepEqual(set.body.changed, ['project', 'slice']);
+  assert.equal(storedRef(fx, id).homeRelayId, 'relay-id-win');
+});
+
 // ─── A paused project holds an agent's new session ──────────────────────────
 
 const pause = (db, key) => createProjectService({ db, selfRelayId: SELF_ID })

@@ -367,7 +367,7 @@ export const COMMIT_CHECK_LIMIT = "The check reads only the verifier's checkout 
 
 const PENDING_WORDING = Object.freeze({
   no_checkout: 'not checked yet: the verifier has no local checkout',
-  not_a_repo: "not checked yet: the verifier's working directory is not a git repository",
+  not_a_repo: "not checked yet: the verifier's working directory is not a git work tree (its session's cwd is to be a checkout)",
   remote_mismatch: "not checked yet: the verifier's checkout has no remote for the project's repository",
   ref_missing: "not checked yet: the verifier's checkout has not fetched the target branch",
   ref_symbolic: "not checked yet: the target branch is a symbolic ref in the verifier's checkout, which proves nothing",
