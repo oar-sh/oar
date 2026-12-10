@@ -1,9 +1,9 @@
 'use strict';
 
 // The relay_tool dispatcher's helpers that need none of its state: how a
-// remote reply is settled and shaped for the agent, what a turn in flight is
-// doing, list cursors and clipping, and the shapes of its errors and
-// refusals (remote-relay-dispatcher.mjs).
+// remote reply is settled and shaped for the agent, what a turn in flight
+// and a session are doing, list cursors and clipping, and the shapes of its
+// errors and refusals (remote-relay-dispatcher.mjs).
 
 import { clipLine, effortLevels, isPlainObject, toText } from './remote-relay-info.mjs';
 
@@ -17,6 +17,7 @@ import {
 import { IMAGE_INPUT_REFUSED_CODE, formatOpenAIImageSummary } from '../../shared/openai-image-options.mjs';
 import { OPENAI_IMAGE_DAILY_CAP_REACHED_CODE, formatOpenAIImageUsd } from '../../shared/openai-image-spend.mjs';
 import { schemaFields } from '../../shared/question-schema.mjs';
+import { stallMinutes } from '../../shared/task-output-text.mjs';
 import { ANSWERED_ELSEWHERE_KIND } from '../../shared/steer-settle-markers.mjs';
 import { RELAY_ASK_KIND, isPersonOnlyQuestion, relayQuestionKind } from '../../shared/relay-asks.mjs';
 
@@ -461,4 +462,72 @@ export function settleRemoteReply(messages, messageId) {
     };
   }
   return { status: 'done', reply: replyOf(own) };
+}
+
+// What a session is doing (list_sessions, read_session).
+export const SESSION_STATES = new Set(['running_turn', 'background_only', 'idle']);
+
+/**
+ * The console facts read_session adds to a task (`row` is the conversation
+ * payload): `taskId` for read_task_output, `output` whether there is any to
+ * read, and `health` (minutes since the last output, the quiet threshold,
+ * test-run counts) for a task with an output file.
+ */
+function taskConsoleFields(row, id, nowMs) {
+  const taskId = toText(id);
+  if (!taskId || !isPlainObject(row)) return {};
+  const live = (Array.isArray(row.backgroundTasks) ? row.backgroundTasks : []).find((task) => toText(task?.taskId) === taskId);
+  const ended = live ? null : (Array.isArray(row.endedBackgroundTasks) ? row.endedBackgroundTasks : []).find((task) => toText(task?.taskId) === taskId);
+  const task = live || ended;
+  if (!task) return {};
+  const kind = toText(task.outputKind) || (toText(task.outputPath) ? 'file' : 'none');
+  const health = isPlainObject(task.health) ? task.health : null;
+  const quietAfter = Number(row.taskStallMinutes) || null;
+  const minutes = live && health ? stallMinutes(health.lastOutputAt, nowMs) : null;
+  // The command line comes scrubbed: the relay cleans it when the worker posts it.
+  const command = toText(task.command);
+  return {
+    taskId,
+    output: kind !== 'none',
+    ...(command ? { command: clipLine(command, 500) } : {}),
+    ...(health ? {
+      health: {
+        ...(minutes !== null ? { minutesSinceOutput: minutes } : {}),
+        ...(quietAfter && minutes !== null ? { quiet: minutes >= quietAfter, quietAfterMinutes: quietAfter } : {}),
+        ...(isPlainObject(health.counts) ? { counts: { runner: toText(health.runner) || null, ...health.counts } } : {}),
+      },
+    } : {}),
+  };
+}
+
+/**
+ * `state` (running_turn | background_only | idle), `tasks[]` and
+ * `lastActivityAt` of a session, from the relay's `sessionState` /
+ * `sessionTasks`. A relay that predates them gives none.
+ * `nowMs` dates a task's last output (with `console`).
+ */
+export function sessionActivityFields(row, { console: withConsole = false, nowMs = Date.now() } = {}) {
+  const state = toText(row?.sessionState);
+  if (!SESSION_STATES.has(state)) return {};
+  const tasks = (Array.isArray(row?.sessionTasks) ? row.sessionTasks : [])
+    .filter(isPlainObject)
+    .slice(0, 20)
+    .map((task) => ({
+      kind: toText(task.kind) || 'subagent',
+      description: clipLine(task.description, 200),
+      startedAt: task.startedAt || null,
+      lastActivityAt: task.lastActivityAt || null,
+      status: toText(task.status) || 'running',
+      ...(Number.isInteger(task.exitCode) ? { exitCode: task.exitCode } : {}),
+      ...(task.statusReported === false ? { statusReported: false } : {}),
+      ...(toText(task.summary) && toText(task.status) !== 'running' ? { summary: clipLine(task.summary, 200) } : {}),
+      ...(task.endedAt ? { endedAt: task.endedAt } : {}),
+      ...(toText(task.id) ? { id: toText(task.id) } : {}),
+      ...(withConsole ? taskConsoleFields(row, task.id, nowMs) : {}),
+    }));
+  return {
+    state,
+    tasks,
+    ...(row?.lastActivityAt ? { lastActivityAt: row.lastActivityAt } : {}),
+  };
 }

@@ -384,8 +384,9 @@ export function scrubSecrets(text, submittedCode = '') {
 // kind of value was there.
 const KNOWN_TOKEN_RULES = Object.freeze([
   // OAR's own credentials (shared/relay-credentials.mjs): owner token,
-  // browser session, sign-in code, agent token, peer key, proof key.
-  [/\b(oar[oascpk]1_)[A-Za-z0-9_\-.]+/g, '$1[redacted]'],
+  // browser session, sign-in code, agent token, peer key, proof key, browser
+  // link key and pairing code.
+  [/\b(oar(?:[oascpkb]|bc)1_)[A-Za-z0-9_\-.]+/g, '$1[redacted]'],
   // An OAR file capability (`fc1.<session>.<expiry>.<mac>`), also URL-encoded.
   [/\bfc1(?:\.|%2E)[A-Za-z0-9_-]+(?:\.|%2E)[0-9a-z]+(?:\.|%2E)[A-Za-z0-9_-]+/gi, 'fc1.[redacted]'],
   // Anthropic, OpenAI and other `sk-` keys.

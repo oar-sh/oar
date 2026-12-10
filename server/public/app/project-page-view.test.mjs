@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
 import {
+  HIDE_FINISHED_MAX,
+  HIDE_FINISHED_PREFIX,
   LAST_SEEN_MAX,
   LAST_SEEN_PREFIX,
   MILESTONE_FOLDS_MAX,
@@ -12,12 +14,15 @@ import {
   SLICE_FOLDS_PREFIX,
   USAGE_GROK_NOTE,
   fillMovePositions,
+  finishedFilter,
+  milestoneOfSlice,
   moveDialogNode,
   moveProjectEntries,
   moveTargets,
   pageModel,
   pruneMilestoneFolds,
   pruneUnfoldedSlices,
+  readHideFinished,
   readLastSeen,
   readMilestoneFolds,
   readUnfoldedSlices,
@@ -27,6 +32,7 @@ import {
   usageCostText,
   usageTimeText,
   usageTokenText,
+  writeHideFinished,
   writeLastSeen,
   writeMilestoneFold,
   writeSliceUnfolded,
@@ -229,6 +235,36 @@ test('archiving and moving a project read as words in the changes', () => {
     'Project taken out of the archive',
     'Project archived',
   ]);
+});
+
+test('an import\'s slice state and its hand-over to the owner read as words in the changes', () => {
+  const rows = [
+    { seq: 50, at: NOW, action: 'slice.import', who: 'home_agent', sliceId: 'slc_s1', before: { state: 'ready' }, after: { state: 'in_progress' } },
+    { seq: 51, at: NOW, action: 'slice.import', who: 'home_agent', sliceId: 'slc_s1', before: null, after: null },
+    { seq: 52, at: NOW, action: 'project.propose', who: 'home_agent', before: null, after: { proposed: true } },
+  ];
+  const texts = pageModel(page({ history: { entries: rows, before: 50, more: false } }), { now: NOW }).blocks.changes.rows.map((row) => row.text);
+  assert.deepEqual(texts, ['Import handed to the owner to confirm', 'Slice s1 changed by the import', 's1: Ready → In progress (from the import)']);
+});
+
+test('a repository proposal, its dismissal and its end read as words in the changes', () => {
+  const rows = ['repo.propose', 'repo.dismiss', 'repo.supersede']
+    .map((action, i) => ({ seq: 40 + i, at: NOW, action, who: 'owner', before: null, after: { proposalId: 'rp_1', url: 'https://example.com/demo.git', branch: 'main' } }));
+  const texts = pageModel(page({ history: { entries: rows, before: 40, more: false } }), { now: NOW }).blocks.changes.rows.map((row) => row.text);
+  assert.deepEqual(texts, ['A repository proposal ended without a change', 'A proposed repository dismissed', 'A repository proposed']);
+});
+
+test('no history action the server writes reads as its raw name in the changes', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const source = await readFile(new URL('../../services/project-service.mjs', import.meta.url), 'utf8');
+  const actions = [...new Set(source.match(/'(?:project|milestone|slice|link|group|rule|repo)\.[a-z_]+'/g).map((quoted) => quoted.slice(1, -1)))];
+  assert.ok(actions.length >= 30, `found ${actions.length} actions`);
+  for (const action of ['repo.propose', 'repo.dismiss', 'repo.supersede', 'project.propose', 'slice.import']) assert.ok(actions.includes(action), action);
+  const rows = actions.map((action, i) => ({ seq: 100 + i, at: NOW, action, who: 'owner', milestoneId: 'mil_1', sliceId: 'slc_a', before: { state: 'ready' }, after: { state: 'in_progress' } }));
+  const texts = pageModel(page({ history: { entries: rows, before: 100, more: false } }), { now: NOW }).blocks.changes.rows.map((row) => row.text);
+  assert.equal(texts.length, actions.length);
+  const raw = texts.filter((text) => actions.includes(text) || /^[a-z]+\.[a-z_]+$/.test(text));
+  assert.deepEqual(raw, []);
 });
 
 test('parking and unparking a milestone read as words in the changes', () => {
@@ -962,6 +998,143 @@ test('the milestones opened or closed by hand: storage that throws keeps nothing
   assert.doesNotThrow(() => writeMilestoneFold(null, SELF, 'prj_walnut', 'mil_1', true));
 });
 
+// ─── Finished milestones hidden ─────────────────────────────────────────────
+
+// Roots closed, Beds open and current, Paths open with every slice verified, Old closed with no slices.
+function finishedPage() {
+  const base = page();
+  return {
+    ...base,
+    milestones: [
+      ...base.milestones,
+      { id: 'mil_3', key: 'm3', title: 'Paths', state: 'open', progress: { verified: 1, total: 1, dropped: 0, label: '1 of 1 verified' }, slices: [
+        slice('s4', { state: 'verified', verified: { commit: 'def5678', note: '', check: { result: 'ok' } } }),
+      ] },
+      { id: 'mil_4', key: 'm4', title: 'Old', state: 'closed', progress: { verified: 0, total: 0, dropped: 0, label: '0 of 0 verified' }, slices: [] },
+    ],
+  };
+}
+const shownMilestones = (root) => [...root.querySelectorAll('.project-milestone-fold')].map((fold) => fold.dataset.milestoneId);
+const hideButton = (root) => root.querySelector('.project-page-head > button.project-page-hide-finished');
+
+test('hide finished: off by default, every milestone shown; on, the closed ones go, an open one with every slice verified stays, and the button counts them', () => {
+  const off = renderProjectPage(doc, finishedPage(), { now: NOW });
+  assert.deepEqual(shownMilestones(off), ['mil_1', 'mil_2', 'mil_3', 'mil_4']);
+  const offButton = hideButton(off);
+  assert.ok(offButton, 'the button sits in the head');
+  assert.equal(offButton.type, 'button');
+  assert.equal(offButton.getAttribute('aria-pressed'), 'false');
+  assert.equal(offButton.dataset.pageAction, 'hide-finished');
+  assert.equal(offButton.textContent, 'Hide finished');
+
+  const on = renderProjectPage(doc, finishedPage(), { now: NOW, hideFinished: true });
+  assert.deepEqual(shownMilestones(on), ['mil_2', 'mil_3'], 'Paths stays: open, though all its slices are verified');
+  const onButton = hideButton(on);
+  assert.equal(onButton.getAttribute('aria-pressed'), 'true');
+  assert.equal(onButton.textContent, 'Hide finished · 2 hidden');
+  assert.match(onButton.title, /\(2\)/);
+
+  // View only: the project's and the milestones' figures are the same.
+  const offModel = pageModel(finishedPage(), { now: NOW });
+  const onModel = pageModel(finishedPage(), { now: NOW, hideFinished: true });
+  assert.deepEqual(onModel.progress, offModel.progress);
+  assert.deepEqual(onModel.blocks.usage, offModel.blocks.usage);
+  assert.deepEqual(onModel.blocks.milestones.milestones.map((m) => [m.id, m.progress, m.hidden]),
+    offModel.blocks.milestones.milestones.map((m) => [m.id, m.progress, m.id === 'mil_1' || m.id === 'mil_4']));
+  assert.equal(on.querySelector('.project-page-head .project-progress-label').textContent, off.querySelector('.project-page-head .project-progress-label').textContent);
+});
+
+test('hide finished: a milestone shown anyway (a slice in it was asked for) stays and is not counted; a parked one is not finished', () => {
+  const filter = finishedFilter(finishedPage().milestones, { hideFinished: true, shownAnyway: ['mil_1'] });
+  assert.deepEqual([...filter.hidden], ['mil_4']);
+  assert.equal(filter.count, 1);
+  assert.equal(filter.countText, '1 hidden');
+  const root = renderProjectPage(doc, finishedPage(), { now: NOW, hideFinished: true, shownAnyway: new Set(['mil_1']) });
+  assert.deepEqual(shownMilestones(root), ['mil_1', 'mil_2', 'mil_3']);
+  assert.equal(hideButton(root).textContent, 'Hide finished · 1 hidden');
+
+  const parked = { ...finishedPage() };
+  parked.milestones = parked.milestones.map((m) => (m.id === 'mil_3' ? { ...m, state: 'parked' } : m));
+  assert.deepEqual(shownMilestones(renderProjectPage(doc, parked, { now: NOW, hideFinished: true })), ['mil_2', 'mil_3']);
+  assert.deepEqual([...finishedFilter(parked.milestones, { hideFinished: false }).hidden], [], 'off hides nothing');
+  assert.equal(finishedFilter(parked.milestones).countText, '');
+});
+
+test('hide finished: the slice asked for finds its milestone by id or key', () => {
+  assert.equal(milestoneOfSlice(finishedPage(), 'slc_s1'), 'mil_1');
+  assert.equal(milestoneOfSlice(finishedPage(), 's4'), 'mil_3');
+  assert.equal(milestoneOfSlice(finishedPage(), 'slc_nope'), '');
+  assert.equal(milestoneOfSlice(finishedPage(), ''), '');
+  assert.equal(milestoneOfSlice(null, 'slc_s1'), '');
+});
+
+test('hide finished: no button while no milestone is closed and it is off; on, it stays to be turned off; every milestone hidden says so', () => {
+  const open = page();
+  open.milestones = open.milestones.filter((m) => m.state !== 'closed');
+  assert.equal(hideButton(renderProjectPage(doc, open, { now: NOW })), null);
+  const onOpen = renderProjectPage(doc, open, { now: NOW, hideFinished: true });
+  assert.equal(hideButton(onOpen).textContent, 'Hide finished · 0 hidden');
+
+  const closed = page();
+  closed.milestones = closed.milestones.filter((m) => m.state === 'closed');
+  const all = renderProjectPage(doc, closed, { now: NOW, hideFinished: true });
+  assert.deepEqual(shownMilestones(all), []);
+  assert.equal(all.querySelector('.project-page-milestones .project-page-empty').textContent, 'Every milestone is finished and hidden.');
+  assert.equal(pageModel(closed, { now: NOW }).blocks.milestones.emptyText, '');
+});
+
+test('hide finished: its look is a pressed toggle with a focus ring, a finger\'s size on a phone', () => {
+  assert.match(PROJECT_PAGE_CSS, /\.project-page-hide-finished\[aria-pressed="true"\]/);
+  assert.match(PROJECT_PAGE_CSS, /\.project-page-hide-finished:focus-visible/);
+  assert.match(PROJECT_PAGE_CSS, /\.project-page-hide-finished \{ min-height: 44px; \}/);
+});
+
+test('hide finished: the choice is off by default, kept per relay and project, off drops the entry, the least recent projects dropped past the limit', () => {
+  const store = memoryStorage();
+  const key = (projectId, relayId = SELF) => `${HIDE_FINISHED_PREFIX}${relayId}.${projectId}`;
+  assert.equal(readHideFinished(store, SELF, 'prj_walnut'), false, 'off by default');
+  writeHideFinished(store, SELF, 'prj_walnut', true, 1000);
+  assert.equal(readHideFinished(store, SELF, 'prj_walnut'), true);
+  assert.deepEqual(JSON.parse(store.getItem(key('prj_walnut'))), { on: true, at: 1000 });
+  assert.equal(readHideFinished(store, SELF, 'prj_other'), false, 'another project');
+  assert.equal(readHideFinished(store, 'instance-lab', 'prj_walnut'), false, 'another relay');
+  assert.equal(readHideFinished(store, '', 'prj_walnut'), false, 'no relay id is not this one');
+  assert.deepEqual([...readMilestoneFolds(store, SELF, 'prj_walnut')], [], 'apart from the folds');
+  writeHideFinished(store, SELF, 'prj_walnut', false, 1001);
+  assert.equal(store.getItem(key('prj_walnut')), null, 'off: no entry');
+
+  writeHideFinished(store, SELF, 'prj_walnut', true, 2000);
+  writeMilestoneFold(store, SELF, 'prj_walnut', 'mil_1', true, 1);
+  for (let i = 0; i < HIDE_FINISHED_MAX + 10; i += 1) writeHideFinished(store, SELF, `prj_${i}`, true, 3000 + i);
+  assert.equal([...store.map.keys()].filter((name) => name.startsWith(HIDE_FINISHED_PREFIX)).length, HIDE_FINISHED_MAX);
+  assert.equal(readHideFinished(store, SELF, 'prj_walnut'), false, 'the least recent went first');
+  assert.deepEqual(Object.fromEntries(readMilestoneFolds(store, SELF, 'prj_walnut')), { mil_1: true }, 'the folds are not counted');
+
+  store.setItem(key('prj_bad'), '{not json');
+  assert.equal(readHideFinished(store, SELF, 'prj_bad'), false);
+  store.setItem(key('prj_odd'), JSON.stringify({ on: 'yes' }));
+  assert.equal(readHideFinished(store, SELF, 'prj_odd'), false, 'only true is on');
+});
+
+test('hide finished: storage that throws keeps nothing and throws nothing; a key\'s choice moves to the id', () => {
+  const refuse = () => { throw new Error('quota'); };
+  const broken = { get length() { return refuse(); }, key: refuse, getItem: refuse, setItem: refuse, removeItem: refuse };
+  assert.equal(readHideFinished(broken, SELF, 'prj_walnut'), false);
+  assert.doesNotThrow(() => writeHideFinished(broken, SELF, 'prj_walnut', true));
+  assert.equal(readHideFinished(null, SELF, 'prj_walnut'), false);
+  assert.doesNotThrow(() => writeHideFinished(null, SELF, 'prj_walnut', true));
+
+  const store = memoryStorage();
+  writeHideFinished(store, SELF, 'walnut', true, 1000);
+  moveProjectEntries(store, SELF, 'walnut', 'prj_walnut');
+  assert.equal(readHideFinished(store, SELF, 'prj_walnut'), true);
+  assert.equal(readHideFinished(store, SELF, 'walnut'), false, 'the key entry is gone');
+  assert.deepEqual(JSON.parse(store.getItem(`${HIDE_FINISHED_PREFIX}${SELF}.prj_walnut`)), { on: true, at: 1000 });
+  writeHideFinished(store, SELF, 'walnut', true, 500);
+  moveProjectEntries(store, SELF, 'walnut', 'prj_walnut');
+  assert.deepEqual(JSON.parse(store.getItem(`${HIDE_FINISHED_PREFIX}${SELF}.prj_walnut`)), { on: true, at: 1000 }, 'the id\'s own entry stays as it was');
+});
+
 // ─── A page opened by the project's key ─────────────────────────────────────
 
 const entryOf = (store, prefix, projectId, relayId = SELF) => JSON.parse(store.getItem(`${prefix}${relayId}.${projectId}`));
@@ -1022,6 +1195,43 @@ test('the last visit merge compares change numbers, not strings: 100 stays over 
   writeLastSeen(store, SELF, 'walnut', 99, 1000);
   moveProjectEntries(store, SELF, 'walnut', 'prj_walnut');
   assert.equal(readLastSeen(store, SELF, 'prj_walnut'), 100);
+});
+
+test('the last visit compares change numbers past three digits: 1000 stays over 999, both ways round', () => {
+  const store = memoryStorage();
+  writeLastSeen(store, SELF, 'prj_walnut', 1000, 2000);
+  writeLastSeen(store, SELF, 'walnut', 999, 1000);
+  moveProjectEntries(store, SELF, 'walnut', 'prj_walnut');
+  assert.equal(readLastSeen(store, SELF, 'prj_walnut'), 1000);
+  writeLastSeen(store, SELF, 'prj_hazel', 999, 1000);
+  writeLastSeen(store, SELF, 'prj_hazel', 1000, 2000);
+  assert.equal(readLastSeen(store, SELF, 'prj_hazel'), 1000);
+});
+
+test('the last visit merge with the answer\'s newest change: the key\'s counts at most up to it; the id\'s own higher one still wins; without it, as before', () => {
+  const capped = memoryStorage();
+  writeLastSeen(capped, SELF, 'walnut', 9, 1000);
+  moveProjectEntries(capped, SELF, 'walnut', 'prj_walnut', 6);
+  assert.equal(readLastSeen(capped, SELF, 'prj_walnut'), 6);
+  assert.equal(readLastSeen(capped, SELF, 'walnut'), null);
+
+  const below = memoryStorage();
+  writeLastSeen(below, SELF, 'walnut', 5, 1000);
+  moveProjectEntries(below, SELF, 'walnut', 'prj_walnut', 6);
+  assert.equal(readLastSeen(below, SELF, 'prj_walnut'), 5);
+
+  const own = memoryStorage();
+  writeLastSeen(own, SELF, 'prj_walnut', 8, 2000);
+  writeLastSeen(own, SELF, 'walnut', 9, 1000);
+  moveProjectEntries(own, SELF, 'walnut', 'prj_walnut', 6);
+  assert.equal(readLastSeen(own, SELF, 'prj_walnut'), 8);
+
+  for (const newest of [undefined, null, 0]) {
+    const plain = memoryStorage();
+    writeLastSeen(plain, SELF, 'walnut', 9, 1000);
+    moveProjectEntries(plain, SELF, 'walnut', 'prj_walnut', newest);
+    assert.equal(readLastSeen(plain, SELF, 'prj_walnut'), 9, String(newest));
+  }
 });
 
 test('a page opened by its key: per relay, never another project\'s entries, and within the caps', () => {

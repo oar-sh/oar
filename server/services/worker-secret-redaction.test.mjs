@@ -546,19 +546,29 @@ test('the relay builds the redaction at its start, notes each DeepSeek and Claud
   const built = source.indexOf('const workerPostRedaction = createWorkerPostRedaction({ readSetting: readAppSettingValue });');
   assert.notEqual(built, -1);
   assert.ok(source.indexOf('\nconst stmts = {') < built);
-  for (const start of [
-    'const deepseekSettingsService = createDeepSeekSettingsService({',
-    'const claudeApiSettingsService = createClaudeApiSettingsService({',
-  ]) {
-    const service = source.indexOf(start);
-    assert.ok(built < service, start);
-    const serviceSource = source.slice(service, source.indexOf('\n});', service));
-    assert.match(
-      serviceSource,
-      /writeSetting: \(key, value\) => \{\n    stmts\.upsertAppSetting\.run\(key, String\(value\), new Date\(\)\.toISOString\(\)\);\n    workerPostRedaction\.noteSavedSetting\(key, value\);\n  \},/,
-      start,
-    );
-  }
+  // The Claude API settings service is built in the runtime after the
+  // redaction, and DeepSeek's (services/deepseek-provider.mjs) after that,
+  // handed the same redaction.
+  const claudeApi = source.indexOf('const claudeApiSettingsService = createClaudeApiSettingsService({');
+  assert.ok(built < claudeApi, 'the redaction before the Claude API service');
+  const deepseekCall = source.indexOf('= createDeepSeekProvider({ readAppSettingValue, stmts, db, workerPostRedaction, ');
+  assert.notEqual(deepseekCall, -1);
+  assert.ok(claudeApi < deepseekCall, 'the Claude API service before the DeepSeek provider');
+  assert.equal(source.split('createDeepSeekProvider(').length - 1, 1);
+  const claudeApiSource = source.slice(claudeApi, source.indexOf('\n});', claudeApi));
+  assert.match(
+    claudeApiSource,
+    /writeSetting: \(key, value\) => \{\n    stmts\.upsertAppSetting\.run\(key, String\(value\), new Date\(\)\.toISOString\(\)\);\n    workerPostRedaction\.noteSavedSetting\(key, value\);\n  \},/,
+  );
+  const deepseekPath = path.join(path.dirname(fileURLToPath(import.meta.url)), 'deepseek-provider.mjs');
+  const deepseekModule = fs.readFileSync(deepseekPath, 'utf8').replace(/\r\n/g, '\n');
+  const deepseekStart = deepseekModule.indexOf('  const deepseekSettingsService = createDeepSeekSettingsService({');
+  assert.notEqual(deepseekStart, -1);
+  const deepseekServiceSource = deepseekModule.slice(deepseekStart, deepseekModule.indexOf('\n  });', deepseekStart));
+  assert.match(
+    deepseekServiceSource,
+    /writeSetting: \(key, value\) => \{\n      stmts\.upsertAppSetting\.run\(key, String\(value\), new Date\(\)\.toISOString\(\)\);\n      workerPostRedaction\.noteSavedSetting\(key, value\);\n    \},/,
+  );
   const parser = source.indexOf("app.use(express.json({ limit: '20mb' }));");
   const redaction = source.indexOf('app.use(workerPostRedaction);');
   const firstRoutes = source.indexOf('registerMessagesRoutes(app, sharedRouteDeps);');

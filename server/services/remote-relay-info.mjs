@@ -62,6 +62,69 @@ export function clipLine(value, max) {
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
 
+// relay_tool usage (the dispatcher's action): plan usage as the agent may see it: an allow-list of fields, so a field
+// the relay adds later never leaks. No account names, links or raw
+// payloads; an address or a token-shaped string in a text is masked.
+const USAGE_TEXT_MAX = 300;
+
+function usageText(value, max = USAGE_TEXT_MAX) {
+  const text = clipLine(value, max);
+  if (!text) return null;
+  return text
+    .replace(/[^\s@<>()"',;:]+@[^\s@<>()"',;:]+\.[A-Za-z]{2,}/g, '[address]')
+    .replace(/\b[A-Za-z0-9_\-]{32,}\b/g, '[hidden]');
+}
+
+export function usageNumber(value) {
+  const number = Number(value);
+  return value !== null && value !== undefined && value !== '' && Number.isFinite(number) ? number : null;
+}
+
+function usageMeter(meter) {
+  if (!isPlainObject(meter)) return null;
+  const label = usageText(meter.label, 80);
+  if (!label) return null;
+  return {
+    label,
+    unit: toText(meter.unit) || null,
+    ...(meter.unlimited === true ? { unlimited: true } : {}),
+    ...(meter.estimated === true ? { estimated: true } : {}),
+    used: usageNumber(meter.used),
+    allowance: usageNumber(meter.allowance),
+    remaining: usageNumber(meter.remaining),
+    utilization: usageNumber(meter.utilization),
+    resetAt: toText(meter.resetAt) || null,
+    ...(toText(meter.resetKind) ? { resetKind: toText(meter.resetKind) } : {}),
+    ...(toText(meter.severity) ? { severity: toText(meter.severity) } : {}),
+    ...(usageText(meter.note) ? { note: usageText(meter.note) } : {}),
+  };
+}
+
+export function usageCard(card) {
+  if (!isPlainObject(card) || !toText(card.provider)) return null;
+  const meters = (Array.isArray(card.meters) ? card.meters : []).slice(0, 12).map(usageMeter).filter(Boolean);
+  const details = (Array.isArray(card.details) ? card.details : []).slice(0, 8).map((section) => {
+    const rows = (Array.isArray(section?.rows) ? section.rows : []).slice(0, 12)
+      .map((row) => ({ label: usageText(row?.label, 80), value: usageText(row?.value, 120) }))
+      .filter((row) => row.label && row.value);
+    return rows.length ? { label: usageText(section.label, 80), rows } : null;
+  }).filter(Boolean);
+  const notes = (Array.isArray(card.notes) ? card.notes : []).slice(0, 6).map((note) => usageText(note?.text)).filter(Boolean);
+  return {
+    provider: toText(card.provider),
+    label: usageText(card.label, 60) || toText(card.provider),
+    status: toText(card.status) || 'unavailable',
+    ...(usageText(card.planName, 80) ? { plan: usageText(card.planName, 80) } : {}),
+    ...(usageText(card.message) ? { message: usageText(card.message) } : {}),
+    source: toText(card.source) || null,
+    capturedAt: toText(card.capturedAt) || null,
+    ...(card.stale === true ? { stale: true } : {}),
+    meters,
+    ...(details.length ? { details } : {}),
+    ...(notes.length ? { notes } : {}),
+  };
+}
+
 function uniqueTexts(values) {
   const seen = new Set();
   const out = [];
@@ -308,7 +371,8 @@ function relayImagePresets(list) {
  * dispatcher's read of the target's session groups; `refuse` makes its
  * DispatchFailure.
  */
-export function createRemoteRelayInfo({ call, relayGroups, refuse }) {
+// `browser()`: this relay's linked browsers as counts (browser-link-tool.mjs summary), or null.
+export function createRemoteRelayInfo({ call, relayGroups, refuse, browser = () => null }) {
   async function loadCatalog(ctx) {
     const [status, models, copilot, ...settings] = await Promise.allSettled([
       call(ctx, 'GET', '/api/status'),
@@ -387,6 +451,7 @@ export function createRemoteRelayInfo({ call, relayGroups, refuse }) {
       // The session groups a create_session there may name (`group`).
       ...(verbose ? groups : summaryGroups(groups)),
       ...(imagePresets ? { imagePresets } : {}),
+      ...(ctx.relay.local && browser() ? { browser: browser() } : {}),
     };
   }
 

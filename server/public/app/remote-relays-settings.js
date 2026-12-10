@@ -55,7 +55,7 @@ let publicUrlPending = null;
 let inboundSaveInFlight = false;
 let addInFlight = false;
 let listLoadFailed = false;
-// Per-row action in flight ('check' | 'remove' | 'permission' | 'repair' |
+// Per-row action in flight ('check' | 'remove' | 'permission' | 'browser' | 'repair' |
 // 'renew'), kept across re-renders a socket update can trigger in the middle
 // of one.
 const rowBusy = new Map();
@@ -529,6 +529,7 @@ function buildRelayRow(relay) {
   });
   permissionLabel.appendChild(select);
   side.appendChild(permissionLabel);
+  side.appendChild(buildBrowserAccessToggle(relay, name, busy));
 
   const actions = document.createElement('span');
   actions.className = 'preview-actions';
@@ -614,7 +615,30 @@ function buildRelayRow(relay) {
   return row;
 }
 
-/** An inbound-only entry's row: name, what it is, and Remove. */
+/**
+ * "may use my linked browsers": whether that relay's agents may use the
+ * browsers linked to this relay (the tabs the person shares, after their own
+ * user's Allow there). Off unless the owner ticks it; inbound-only rows too.
+ */
+function buildBrowserAccessToggle(relay, name, busy) {
+  const label = document.createElement('label');
+  label.className = 'remote-relay-browser-access';
+  label.title = `Agents on ${name} may use the browsers linked to this relay: the tabs you share, in the mode you give each`;
+  const box = document.createElement('input');
+  box.type = 'checkbox';
+  box.className = 'remote-relay-browser-access-toggle';
+  box.checked = relay.browserAccess === true;
+  box.disabled = !!busy;
+  box.setAttribute('aria-label', `${name} may use my linked browsers`);
+  box.addEventListener('change', () => {
+    void changeRemoteRelayBrowserAccess(relay, box.checked, box);
+  });
+  label.appendChild(box);
+  label.appendChild(document.createTextNode(' may use my linked browsers'));
+  return label;
+}
+
+/** An inbound-only entry's row: name, what it is, "may use my linked browsers", and Remove. */
 function buildInboundOnlyRow(relay) {
   const busy = rowBusy.get(relay.id) || '';
   const name = String(relay.name || relay.relayId || relay.id);
@@ -661,6 +685,7 @@ function buildInboundOnlyRow(relay) {
   const side = document.createElement('span');
   side.className = 'preview-side';
   row.appendChild(side);
+  side.appendChild(buildBrowserAccessToggle(relay, name, busy));
   const actions = document.createElement('span');
   actions.className = 'preview-actions';
   side.appendChild(actions);
@@ -809,6 +834,29 @@ async function changeRemoteRelayPermission(relay, value, select) {
   } else {
     if (select) select.value = previous;
     alert(result?.error || 'Failed to change what agents may do there.');
+  }
+  renderRelayList();
+}
+
+async function changeRemoteRelayBrowserAccess(relay, next, box) {
+  if (rowBusy.has(relay.id)) return;
+  rowBusy.set(relay.id, 'browser');
+  if (box) box.disabled = true;
+  let result = null;
+  try {
+    result = await updateRemoteRelay(relay.id, { browserAccess: next });
+  } finally {
+    rowBusy.delete(relay.id);
+  }
+  if (box) box.disabled = false;
+  if (result?.ok) {
+    upsertRemoteRelay(result.relay && typeof result.relay === 'object' ? result.relay : { ...relay, browserAccess: next });
+    showTransientRelayNotice(next
+      ? `Agents on ${relay.name || relay.host} may now use the browsers linked to this relay.`
+      : `Agents on ${relay.name || relay.host} may no longer use the browsers linked to this relay.`);
+  } else {
+    if (box) box.checked = !next;
+    alert(result?.error || 'Failed to change whether that relay may use your linked browsers.');
   }
   renderRelayList();
 }

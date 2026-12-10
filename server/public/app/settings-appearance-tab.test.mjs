@@ -30,7 +30,7 @@ const APPEARANCE_IDS = [
 
 test('Appearance is the second tab, right after General', () => {
   const tabs = [...document.querySelectorAll('#settings-modal [data-settings-tab]')];
-  assert.deepEqual(tabs.map((tab) => tab.dataset.settingsTab), ['general', 'appearance', 'providers', 'relays', 'security', 'previews', 'shares', 'notifications']);
+  assert.deepEqual(tabs.map((tab) => tab.dataset.settingsTab), ['general', 'appearance', 'providers', 'relays', 'security', 'browser-link', 'previews', 'shares', 'notifications']);
   assert.equal(el('settings-tab-features'), null);
   assert.equal(el('settings-panel-features'), null);
   const tab = el('settings-tab-appearance');

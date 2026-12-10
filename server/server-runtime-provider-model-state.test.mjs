@@ -3,41 +3,20 @@ import fs from 'node:fs';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { isSafeCursorModelId } from '../shared/model-id.mjs';
+import { createCursorProviderSettings } from './services/cursor-provider-settings.mjs';
 import { createProviderModelStateStore } from './services/provider-model-state.mjs';
 
-// The Cursor provider's getter and setter as server-runtime.mjs has them,
-// run against an in-memory settings table: server-runtime.mjs boots a
-// server on import, so its functions are taken from the source text and
-// given the few names they use.
+// The Cursor provider's getter and setter, the module server-runtime.mjs
+// builds them from (services/cursor-provider-settings.mjs), run against an
+// in-memory settings table. server-runtime.mjs boots a server on import, so
+// its one call of the factory is read as text.
 const source = fs.readFileSync(fileURLToPath(new URL('./server-runtime.mjs', import.meta.url)), 'utf8').replace(/\r\n/g, '\n');
 
-function sliceBetween(startMarker, endMarker) {
-  const start = source.indexOf(startMarker);
-  assert.notEqual(start, -1, `expected server-runtime.mjs to contain ${startMarker}`);
-  const end = source.indexOf(endMarker, start);
-  assert.notEqual(end, -1, `expected ${endMarker} after ${startMarker}`);
-  return source.slice(start, end);
-}
-
-const CONSTANTS = [
-  'CURSOR_API_KEY_SETTING_KEY',
-  'CURSOR_ENABLED_SETTING_KEY',
-  'CURSOR_MODEL_SETTING_KEY',
-  'CURSOR_MODELS_SETTING_KEY',
-  'CURSOR_ENABLED_MODELS_SETTING_KEY',
-  'CURSOR_MODEL_EFFORTS_SETTING_KEY',
-  'CURSOR_MODEL_REASONING_OFF_SETTING_KEY',
-  'CURSOR_EFFORT_LEVELS',
-  'DEFAULT_CURSOR_MODEL',
-  'DEFAULT_CURSOR_MODELS',
-];
-
-function constantSource(name) {
-  const match = source.match(new RegExp(`\\nconst ${name} = [^\\n]+;`));
-  assert.ok(match, `expected server-runtime.mjs to define ${name}`);
-  return match[0];
-}
+test('runtime Cursor: the runtime builds the settings once, over its one model map', () => {
+  assert.equal(source.split('createCursorProviderSettings(').length - 1, 1);
+  assert.match(source, /\nconst \{ getCursorProviderSettings, [^\n]*\} = createCursorProviderSettings\(\{ readAppSettingValue, stmts, db, providerModelState, planUsageService \}\);\n/);
+  assert.match(source, /\nconst providerModelState = createProviderModelStateStore\(\{/);
+});
 
 function createCursorProvider(initial = {}) {
   const values = new Map(Object.entries(initial));
@@ -52,15 +31,8 @@ function createCursorProvider(initial = {}) {
     writeSetting: (key, value, stamp) => stmts.upsertAppSetting.run(key, value, stamp),
     now: () => new Date('2026-11-01T10:00:00Z'),
   });
-  const body = [
-    ...CONSTANTS.map(constantSource),
-    sliceBetween('function readCursorModelReasoningOffSetting() {', '\nfunction getCursorProviderSettings() {'),
-    sliceBetween('function getCursorProviderSettings() {', '\n/**\n * Manual Cursor plan allowances.'),
-    sliceBetween('function setCursorProviderSettings(update = {}) {', '\nconst CURSOR_MODEL_DISCOVERY_TIMEOUT_MS'),
-    'return { getCursorProviderSettings, setCursorProviderSettings };',
-  ].join('\n');
-  const factory = new Function('readAppSettingValue', 'stmts', 'providerModelState', 'isSafeCursorModelId', body);
-  return { values, ...factory(readAppSettingValue, stmts, providerModelState, isSafeCursorModelId) };
+  const { getCursorProviderSettings, setCursorProviderSettings } = createCursorProviderSettings({ readAppSettingValue, stmts, providerModelState });
+  return { values, getCursorProviderSettings, setCursorProviderSettings };
 }
 
 const DISCOVERED = JSON.stringify(['composer-2.5', 'gpt-test-a', 'gpt-test-b', 'gpt-test-c']);

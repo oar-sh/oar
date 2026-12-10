@@ -52,6 +52,24 @@ test('a sign-in is stored, pushed and sent to every other person socket at once'
   assert.deepEqual(stored[0].ackedBy, []);
 });
 
+test('a linked browser leaves a notice via browser_link: it names the link, never a session to sign out', () => {
+  const ctx = makeService();
+  const notice = ctx.service.record({ row: { id: 'bl_example', label: 'Chrome on Linux', user_agent: 'Mozilla/5.0 Chrome/130.0' }, via: 'browser_link', address: '127.0.0.1' });
+  assert.equal(notice.via, 'browser_link');
+  assert.equal(notice.viaLabel, 'Browser linked');
+  assert.equal(notice.sessionId, null);
+  assert.equal(notice.linkId, 'bl_example');
+  assert.equal(notice.signedOut, false);
+  assert.equal(ctx.pushed[0].via, 'browser_link');
+  assert.equal(ctx.pushed[0].sessionId, '');
+  assert.deepEqual(ctx.emitted[0].options, { exceptSessionId: '' });
+  // Every browser session sees it, and dismisses it for itself.
+  assert.deepEqual(ctx.service.listFor({ viewerSessionId: 'bs_a' }).map((item) => item.id), [notice.id]);
+  ctx.service.ack(notice.id, 'bs_a');
+  assert.deepEqual(ctx.service.listFor({ viewerSessionId: 'bs_a' }), []);
+  assert.deepEqual(ctx.service.listFor({ viewerSessionId: 'bs_b' }).map((item) => item.id), [notice.id]);
+});
+
 test('viewers: every session but the new one, including sessions made later; acks are per viewer', () => {
   const ctx = makeService();
   const notice = ctx.service.record({ row: row('bs_new'), via: 'code' });

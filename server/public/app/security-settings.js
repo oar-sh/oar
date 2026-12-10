@@ -50,6 +50,8 @@ export const SIGNIN_VIA_LABELS = Object.freeze({
   code: 'a sign-in link',
   terminal: 'the terminal',
 });
+// A browser extension linked itself (Settings → Browser link); not a sign-in.
+export const BROWSER_LINKED_NOTICE_VIA = 'browser_link';
 export const SIGNIN_NOTICE_SOCKET_EVENT = 'auth_new_signin';
 export const ROTATE_RECOMMENDATION_ID = 'rotate-owner-token';
 export const CLIPBOARD_HINT_TEXT = 'Copy puts the token on the clipboard, where clipboard history and clipboard managers keep it: clear it once you have pasted it.';
@@ -171,6 +173,7 @@ export function describeSigninExpiry(expiresAt, now = Date.now()) {
 
 // "Chrome on Android, 192.168.1.20, via a sign-in link".
 function signinWhoVia(notice) {
+  if (toText(notice?.via) === BROWSER_LINKED_NOTICE_VIA) return `${toText(notice?.label) || 'Browser'}, linked as a browser`;
   const via = SIGNIN_VIA_LABELS[toText(notice?.via)] || toText(notice?.viaLabel) || SIGNIN_VIA_LABELS.token;
   const who = [toText(notice?.label) || 'Browser', toText(notice?.address)].filter(Boolean).join(', ');
   return `${who}, via ${via}`;
@@ -178,6 +181,7 @@ function signinWhoVia(notice) {
 
 /** "New browser signed in: Chrome on Android, 192.168.1.20, via a sign-in link". */
 export function describeSigninNotice(notice) {
+  if (toText(notice?.via) === BROWSER_LINKED_NOTICE_VIA) return `Browser linked: ${toText(notice?.label) || 'Browser'}`;
   return `New browser signed in: ${signinWhoVia(notice)}`;
 }
 
@@ -929,6 +933,12 @@ function signinOutcomeSuffix(notice) {
 
 // "Sign it out" for one new sign-in while it is signed in (or on its way out).
 function signinSignOutButton(notice, outcome) {
+  // A linked browser is revoked in Settings → Browser link, not signed out.
+  if (toText(notice?.via) === BROWSER_LINKED_NOTICE_VIA) {
+    return noticeButton('Review', 'security-signin-review', () => {
+      if (typeof window !== 'undefined' && typeof window.openSettingsModal === 'function') window.openSettingsModal('browser-link');
+    });
+  }
   if (outcome && outcome !== 'busy') return null;
   const out = noticeButton(outcome === 'busy' ? 'Signing out…' : 'Sign it out', 'security-signin-signout', () => signOutFromNotice(notice));
   out.disabled = outcome === 'busy';

@@ -144,7 +144,7 @@ export function createProjectLineageHandlers({ parts }) {
 
 /**
  * The asking side. `db` this relay's database; `verifier()` its project
- * verifier (lineGap, and the walk a line must pass to be stored), on the same
+ * verifier (lineGap, lineStop, and the walk a line must pass to be stored), on the same
  * connection; `registry` the pairings (get by entry id); `client`
  * asks a paired relay. ensure(conversationId) resolves
  * `{ known, filled, reason, relayName, note }` and never throws.
@@ -163,7 +163,6 @@ export function createProjectLineage({
   const running = new Map();
   let readStmt = null;
   let writeStmt = null;
-  let existsStmt = null;
 
   function lookup(entryId) {
     try {
@@ -189,15 +188,14 @@ export function createProjectLineage({
     return context.lineage.some((entry) => entry.relayId === creator.relayId && entry.conversationId === creator.conversationId) ? gap : null;
   }
 
-  // An unknown walk from `rowId` that holds LINEAGE_MAX entries stops there
-  // only with more of the line to walk: the line runs past LINEAGE_MAX. Not
-  // when the answer names a session of this relay that is no row here, or
-  // the row itself (a loop): that answer is refused as before.
-  function runsPast(walker, rowId, context, lineage) {
-    if (context.lineage.length < LINEAGE_MAX) return false;
-    const self = context.lineage[0]?.relayId;
-    existsStmt ??= db.prepare('SELECT id FROM conversations WHERE id = ?');
-    return !lineage.some((entry) => entry.relayId === self && (!existsStmt.get(entry.conversationId) || walker.verifierContext(entry.conversationId).conversationId === rowId));
+  // An unknown walk from `rowId` runs past LINEAGE_MAX only when the walk
+  // itself says it stopped there ('overflow'): not when it stopped first on
+  // a session of this relay that is no row here, or on a loop, wherever on
+  // the line (the answer itself, or a row's own line further on). Those are
+  // refused as before. A walk holds LINEAGE_MAX entries before it can
+  // overflow, so a shorter one is not asked.
+  function runsPast(walker, rowId, context) {
+    return context.lineage.length >= LINEAGE_MAX && walker.lineStop(rowId) === 'overflow';
   }
 
   // The origin as read, with `lineage` added, kept only when the walk from
@@ -222,7 +220,7 @@ export function createProjectLineage({
       return db.transaction(() => {
         if (writeStmt.run(next, rowId, raw).changes !== 1) return 'changed';
         const context = walker.verifierContext(rowId);
-        if (context.lineageUnknown) throw new NotAccepted(gapFurtherOn(walker, rowId, context), runsPast(walker, rowId, context, lineage));
+        if (context.lineageUnknown) throw new NotAccepted(gapFurtherOn(walker, rowId, context), runsPast(walker, rowId, context));
         return 'stored';
       })();
     } catch (error) {

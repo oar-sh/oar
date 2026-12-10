@@ -99,6 +99,17 @@ export function createProjectVerifier({
   // A root whose predecessor row is gone cannot show its line: the gone row
   // may be the one that implemented.
   const brokenChain = (walk) => !walk.row || walk.loop || walk.dangling;
+  // Why a broken chain stops a walk: it loops, or a row of it is not here.
+  const chainStop = (walk) => (walk.loop ? 'loop' : 'missing');
+
+  // Ends a walk unknown, keeping the first reason it stopped for: 'overflow'
+  // (an entry past LINEAGE_MAX), 'missing' (a row of this relay not found),
+  // 'loop', 'no_line' (a bound origin from another relay without a line) or
+  // 'unread' (an origin that cannot be read or followed, or was not bound).
+  function stop(walk, reason) {
+    if (!walk.unknown) walk.stop = reason;
+    walk.unknown = true;
+  }
 
   // A session's line, walked from this relay's rows. `walk.gap`: the first
   // row whose bound origin from another relay carries no line (a session
@@ -108,7 +119,8 @@ export function createProjectVerifier({
     const start = text(conversationId);
     const first = follow(start, 'compacted_from');
     const rootId = first.row?.id || start;
-    const walk = { rootId, lineage: [], unknown: brokenChain(first), gap: null, walked: new Set() };
+    const walk = { rootId, lineage: [], unknown: false, stop: null, gap: null, walked: new Set() };
+    if (brokenChain(first)) stop(walk, chainStop(first));
     if (rootId) add(walk, { relayId: self, conversationId: rootId });
     if (first.row) {
       walk.walked.add(first.row.id);
@@ -120,7 +132,7 @@ export function createProjectVerifier({
   function add(walk, entry) {
     if (walk.lineage.some((item) => sameEntry(item, entry))) return;
     if (walk.lineage.length >= LINEAGE_MAX) {
-      walk.unknown = true;
+      stop(walk, 'overflow');
       return;
     }
     walk.lineage.push(Object.freeze({ relayId: entry.relayId, conversationId: entry.conversationId }));
@@ -135,25 +147,25 @@ export function createProjectVerifier({
       if (!text(row.origin_json)) return;
       const origin = parseOrigin(row.origin_json);
       if (!origin) {
-        walk.unknown = true;
+        stop(walk, 'unread');
         return;
       }
       // An origin no key or loopback bound names a creator nobody checked.
       if (origin.verified === false) {
-        walk.unknown = true;
+        stop(walk, 'unread');
         return;
       }
       const creatorId = text(origin.conversationId);
       const creatorRelay = text(origin.relayId);
       // An origin that names no creator session cannot be followed.
       if (!creatorId) {
-        walk.unknown = true;
+        stop(walk, 'unread');
         return;
       }
       if (origin.local === true || creatorRelay === self) {
         const creator = follow(creatorId, 'compacted_from');
         if (brokenChain(creator) || walk.walked.has(creator.row.id)) {
-          walk.unknown = true;
+          stop(walk, brokenChain(creator) ? chainStop(creator) : 'loop');
           return;
         }
         walk.walked.add(creator.row.id);
@@ -162,13 +174,13 @@ export function createProjectVerifier({
         continue;
       }
       if (!creatorRelay) {
-        walk.unknown = true;
+        stop(walk, 'unread');
         return;
       }
       add(walk, { relayId: creatorRelay, conversationId: creatorId });
       const remote = origin.lineage == null ? null : readLineage(origin.lineage);
       if (!remote) {
-        walk.unknown = true;
+        stop(walk, origin.lineage == null ? 'no_line' : 'unread');
         if (origin.lineage == null && origin.verified === true && text(origin.entryId) && !walk.gap) {
           walk.gap = { conversationId: row.id, origin };
         }
@@ -187,7 +199,7 @@ export function createProjectVerifier({
         // the relays more than once names it again) added its line then.
         const own = follow(entry.conversationId, 'compacted_from');
         if (brokenChain(own) || own.row.id === walk.rootId) {
-          walk.unknown = true;
+          stop(walk, brokenChain(own) ? chainStop(own) : 'loop');
           return;
         }
         if (walk.walked.has(own.row.id)) continue;
@@ -214,6 +226,16 @@ export function createProjectVerifier({
     const walk = walkLine(conversationId);
     if (!walk.unknown || !walk.gap) return null;
     return walk.gap;
+  }
+
+  /**
+   * Why a session's walk stopped unknown: 'overflow', 'missing', 'loop',
+   * 'no_line' or 'unread' (see stop), the first reason met; null when the
+   * line is known.
+   */
+  function lineStop(conversationId) {
+    const walk = walkLine(conversationId);
+    return walk.unknown ? walk.stop : null;
   }
 
   // The answer of a check as the service stores it: no detail of git's.
@@ -270,5 +292,5 @@ export function createProjectVerifier({
     return checker.readRepoLine(cwd, options);
   }
 
-  return { verifierContext, lineGap, checkForVerify, checkoutOf, readRepoLine };
+  return { verifierContext, lineGap, lineStop, checkForVerify, checkoutOf, readRepoLine };
 }

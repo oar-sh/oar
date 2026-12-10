@@ -41,7 +41,7 @@ function sampleFor(property) {
   if (property.type === 'integer') return 5;
   if (property.type === 'boolean') return true;
   if (property.type === 'array') return property.items?.type === 'object' ? [sampleFor(property.items)] : ['a'];
-  if (property.type === 'object') return Object.fromEntries(Object.entries(property.properties).map(([key, field]) => [key, sampleFor(field)]));
+  if (property.type === 'object') return Object.fromEntries(Object.entries(property.properties || {}).map(([key, field]) => [key, sampleFor(field)]));
   throw new Error(`no sample for ${property.type}`);
 }
 

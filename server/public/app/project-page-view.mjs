@@ -13,7 +13,8 @@
 //
 // The last visit is kept in this browser (localStorage, per relay and
 // project): the highest change number seen. So are the slices unfolded by
-// hand: every slice starts folded to its head and owner line.
+// hand (every slice starts folded to its head and owner line) and the choice
+// to hide the finished (closed) milestones, off until made.
 
 import { buildVerificationItem, formatInboxAge, inboxSessionUrl } from './inbox-view.mjs';
 import { formatPausedUntil, openThereUrl, progressView, projectStateText } from './projects-view.mjs';
@@ -31,6 +32,9 @@ export const SLICE_FOLDS_MAX = 200;
 export const MILESTONE_FOLDS_PREFIX = 'oar.projectPage.milestones.';
 // Projects whose milestones opened or closed by hand are kept; the least recently changed go first.
 export const MILESTONE_FOLDS_MAX = 200;
+export const HIDE_FINISHED_PREFIX = 'oar.projectPage.hideFinished.';
+// Projects whose finished milestones are hidden; the least recently changed go first.
+export const HIDE_FINISHED_MAX = 200;
 
 const SLICE_STATE_TEXT = Object.freeze({
   planned: 'Planned',
@@ -255,6 +259,42 @@ export function pruneMilestoneFolds(storage, relayId, projectId, milestoneIds) {
   if (next.open.length + next.closed.length !== entry.open.length + entry.closed.length) keepMilestones(storage, key, next, entry.at);
 }
 
+// ─── Finished milestones hidden ─────────────────────────────────────────────
+
+function hideFinishedKey(relayId, projectId) {
+  return `${HIDE_FINISHED_PREFIX}${toText(relayId) || 'self'}.${toText(projectId)}`;
+}
+
+function readHideEntry(storage, key) {
+  try {
+    const value = JSON.parse(storage.getItem(key) || 'null');
+    return isPlainObject(value) && value.on === true ? { on: true, at: Number(value.at) || 0 } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Whether this browser hides the project's finished (closed) milestones; off unless chosen. */
+export function readHideFinished(storage, relayId, projectId) {
+  if (!storage || !toText(projectId)) return false;
+  return !!readHideEntry(storage, hideFinishedKey(relayId, projectId));
+}
+
+/** Keeps the choice to hide the finished milestones (`on`); off drops the entry. */
+export function writeHideFinished(storage, relayId, projectId, on, now = Date.now()) {
+  if (!storage || !toText(projectId)) return;
+  keepEntry(storage, hideFinishedKey(relayId, projectId), on ? { on: true, at: now } : null, HIDE_FINISHED_PREFIX, HIDE_FINISHED_MAX);
+}
+
+/** The id of the milestone that holds a slice (by its id or key) in the page's answer, or ''. */
+export function milestoneOfSlice(page, slice) {
+  const wanted = toText(slice);
+  if (!wanted) return '';
+  const milestones = list(obj(page).milestones);
+  const holding = (field) => milestones.find((milestone) => list(milestone?.slices).some((item) => toText(item?.[field]) === wanted));
+  return toText((holding('id') || holding('key'))?.id);
+}
+
 // ─── A page opened by the project's key ─────────────────────────────────────
 
 /**
@@ -266,14 +306,19 @@ export function pruneMilestoneFolds(storage, relayId, projectId, milestoneIds) {
  *
  * The merge: a milestone opened in one entry and closed in the other keeps
  * the `toId` entry's choice; the slices unfolded in either stay unfolded
- * (only unfolded ones are kept, so the two cannot disagree); of the last
+ * (only unfolded ones are kept, so the two cannot disagree); finished
+ * milestones hidden in either stay hidden (only the choice on is kept); of the last
  * visits the later one counts, the higher change number. Each merged entry
  * keeps the later of the two times and goes through the same caps as any
  * write; the page's load then drops the milestones and slices gone from the
  * project. The `fromId` entry goes first, so the merge never counts one more
  * project against a cap. Storage that throws keeps what it has.
+ *
+ * `newestSeq`, when given, is the newest change the page's answer has: the
+ * key's last visit counts at most up to it, since a key reused by another
+ * project may have kept a higher one.
  */
-export function moveProjectEntries(storage, relayId, fromId, toId) {
+export function moveProjectEntries(storage, relayId, fromId, toId, newestSeq = null) {
   const from = toText(fromId);
   const to = toText(toId);
   if (!storage || !from || !to || from === to) return;
@@ -307,8 +352,14 @@ export function moveProjectEntries(storage, relayId, fromId, toId) {
     keepFolds(storage, key, [...new Set([...kept.open, ...slices.open])], Math.max(kept.at, slices.at));
   }
 
+  const hide = take(hideFinishedKey(relayId, from), readHideEntry);
+  if (hide && !readHideEntry(storage, hideFinishedKey(relayId, to))) writeHideFinished(storage, relayId, to, true, hide.at);
+
   const seen = take(lastSeenKey(relayId, from), readEntry);
-  if (seen) writeLastSeen(storage, relayId, to, seen.seq, Math.max(readEntry(storage, lastSeenKey(relayId, to))?.at || 0, seen.at));
+  if (seen) {
+    const newest = seqOf(newestSeq);
+    writeLastSeen(storage, relayId, to, newest ? Math.min(seen.seq, newest) : seen.seq, Math.max(readEntry(storage, lastSeenKey(relayId, to))?.at || 0, seen.at));
+  }
 }
 
 // ─── The model ──────────────────────────────────────────────────────────────
@@ -610,6 +661,7 @@ function historyText(entry, keys) {
       return 'Move to another relay did not happen';
     }
     case 'project.move_in': return 'Project moved here from another relay';
+    case 'project.propose': return 'Import handed to the owner to confirm';
     case 'milestone.add': return `Milestone ${milestone} added`;
     case 'milestone.update': return `Milestone ${milestone} edited${editedText(entry)}`;
     case 'milestone.close': return `Milestone ${milestone} closed`;
@@ -638,6 +690,11 @@ function historyText(entry, keys) {
       const note = typeof after.note === 'string' ? after.note.trim().slice(0, 500) : '';
       return `${line}${was}${note ? `: ${note}` : ''}`;
     }
+    case 'slice.import': {
+      const from = stateOf(before.state);
+      const to = stateOf(after.state);
+      return from && to ? `${slice}: ${from} → ${to} (from the import)` : `Slice ${slice} changed by the import`;
+    }
     case 'slice.verify_request': return `${slice}: verification asked of the owner`;
     case 'slice.commit_check': return `${slice}: commit check ${CHECK_TEXT[after.commitCheck] || toText(after.commitCheck) || 'done'}`;
     case 'link.add': return `Link added${toText(after.kind) ? ` (${toText(after.kind)})` : ''}`;
@@ -647,6 +704,9 @@ function historyText(entry, keys) {
     case 'rule.propose': return 'A standing rule proposed by an agent';
     case 'rule.add': return after.edited ? 'A proposed standing rule added, edited by the owner' : 'A proposed standing rule added';
     case 'rule.dismiss': return 'A proposed standing rule dismissed';
+    case 'repo.propose': return 'A repository proposed';
+    case 'repo.dismiss': return 'A proposed repository dismissed';
+    case 'repo.supersede': return 'A repository proposal ended without a change';
     default: return toText(entry?.action) || 'Change';
   }
 }
@@ -678,10 +738,35 @@ function changesModel(history, keys, { lastSeen, now }) {
 }
 
 /**
- * The page, block by block, from the route's answer. `lastSeen`: the
- * highest change number of the last visit (null on a first visit).
+ * The finished milestones the page hides: with `hideFinished`, every closed
+ * one (an open milestone stays, all its slices verified or not: it can still
+ * take slices) but those in `shownAnyway` (ids: a slice in it was asked for).
+ * The view only: progress, usage and history count them as before.
  */
-export function pageModel(page, { lastSeen = null, now = Date.now(), formatDate = formatPausedUntil, formatTime = usageTimeText } = {}) {
+export function finishedFilter(milestones, { hideFinished = false, shownAnyway = null } = {}) {
+  const anyway = new Set(shownAnyway || []);
+  const hidden = hideFinished
+    ? list(milestones).filter((milestone) => milestone?.state === 'closed' && toText(milestone?.id) && !anyway.has(toText(milestone.id))).map((milestone) => toText(milestone.id))
+    : [];
+  const count = hidden.length;
+  return {
+    on: hideFinished === true,
+    hidden: new Set(hidden),
+    count,
+    label: 'Hide finished',
+    countText: hideFinished ? `${count} hidden` : '',
+    title: hideFinished
+      ? `Closed milestones are hidden (${count}). Click to show them again.`
+      : 'Hide the closed milestones. Open ones stay, even when all their slices are verified.',
+  };
+}
+
+/**
+ * The page, block by block, from the route's answer. `lastSeen`: the
+ * highest change number of the last visit (null on a first visit);
+ * `hideFinished` and `shownAnyway`: see finishedFilter.
+ */
+export function pageModel(page, { lastSeen = null, now = Date.now(), formatDate = formatPausedUntil, formatTime = usageTimeText, hideFinished = false, shownAnyway = null } = {}) {
   const data = obj(page);
   const project = obj(data.project);
   const readOnlyReason = toText(data.readOnlyReason);
@@ -694,6 +779,7 @@ export function pageModel(page, { lastSeen = null, now = Date.now(), formatDate 
   // The slices a working session carries now, by id and by key.
   const working = new Set(activity.sessions.filter((session) => session.working)
     .flatMap((session) => [session.sliceId && `id:${session.sliceId}`, session.sliceKey && `key:${session.sliceKey}`]).filter(Boolean));
+  const filter = finishedFilter(data.milestones, { hideFinished, shownAnyway });
   const milestones = list(data.milestones).map((milestone) => {
     keys.milestones.set(toText(milestone?.id), toText(milestone?.key));
     titles.milestones.set(toText(milestone?.id), toText(milestone?.title) || toText(milestone?.key));
@@ -714,6 +800,8 @@ export function pageModel(page, { lastSeen = null, now = Date.now(), formatDate 
       // A spinner while one of its slices is active; else a check once it is done.
       running: slices.some((slice) => slice.active),
       done: milestone?.state === 'closed' || (kept.length > 0 && kept.every((slice) => slice.state === 'verified')),
+      // Left out of the page while finished milestones are hidden.
+      hidden: filter.hidden.has(toText(milestone?.id)),
       slices,
     };
   });
@@ -741,7 +829,14 @@ export function pageModel(page, { lastSeen = null, now = Date.now(), formatDate 
     })(),
     projectLinks: links.filter((link) => !toText(link?.sliceId)).map(linkModel),
     blocks: {
-      milestones: { milestones, emptyText: milestones.length ? '' : 'No milestones yet.' },
+      milestones: {
+        milestones,
+        filter,
+        emptyText: (() => {
+          if (!milestones.length) return 'No milestones yet.';
+          return milestones.every((milestone) => milestone.hidden) ? 'Every milestone is finished and hidden.' : '';
+        })(),
+      },
       waiting: {
         verifications,
         cards: activity.cards,
@@ -1083,6 +1178,7 @@ function milestonesNode(doc, model, { unfolded }) {
   const { milestones, emptyText } = model.blocks.milestones;
   if (emptyText) node.append(el(doc, 'p', 'project-page-empty', emptyText));
   for (const milestone of milestones) {
+    if (milestone.hidden) continue;
     const fold = el(doc, 'details', `project-milestone-fold${milestone.closed ? ' is-closed' : ''}`);
     fold.dataset.milestoneId = milestone.id;
     fold.open = milestone.open;
@@ -1234,13 +1330,27 @@ function changesNode(doc, model) {
   return node;
 }
 
+// The toggle that hides the finished milestones: shown while the project has
+// a closed milestone, or while it is on (so it can be turned off); on, it
+// says how many it hides.
+function hideFinishedButton(doc, model) {
+  const { milestones, filter } = model.blocks.milestones;
+  if (!filter.on && !milestones.some((milestone) => milestone.closed)) return null;
+  const button = actionButton(doc, 'project-page-hide-finished', filter.label, { pageAction: 'hide-finished' });
+  button.setAttribute('aria-pressed', String(filter.on));
+  button.title = filter.title;
+  if (filter.countText) button.append(el(doc, 'span', 'project-page-hide-count', ` · ${filter.countText}`));
+  return button;
+}
+
 /**
  * The page's DOM. `page` the route's answer, or null while it loads;
  * `failed` a refusal to show instead (with `openThere`, the relay a moved
  * project went to); `settings(doc, page)` the settings fold, or null;
- * `unfolded` the ids of the slices shown unfolded (every other one folded).
+ * `unfolded` the ids of the slices shown unfolded (every other one folded);
+ * `hideFinished` and `shownAnyway` what finishedFilter hides.
  */
-export function renderProjectPage(doc, page, { lastSeen = null, now = Date.now(), failed = '', openThere = '', formatDate, formatTime, settings = null, unfolded = null } = {}) {
+export function renderProjectPage(doc, page, { lastSeen = null, now = Date.now(), failed = '', openThere = '', formatDate, formatTime, settings = null, unfolded = null, hideFinished = false, shownAnyway = null } = {}) {
   const root = el(doc, 'div', 'project-page');
   const bar = el(doc, 'div', 'project-page-toolbar');
   bar.append(actionButton(doc, 'project-page-back', '← Projects', { pageAction: 'back' }));
@@ -1251,7 +1361,7 @@ export function renderProjectPage(doc, page, { lastSeen = null, now = Date.now()
     if (url) root.append(openThereLink(doc, url));
     return root;
   }
-  const model = pageModel(page, { lastSeen, now, formatDate, formatTime });
+  const model = pageModel(page, { lastSeen, now, formatDate, formatTime, hideFinished, shownAnyway });
   root.dataset.projectId = model.id;
   bar.append(actionButton(doc, 'project-page-refresh', 'Refresh', { pageAction: 'refresh' }));
   const head = el(doc, 'header', 'project-page-head');
@@ -1277,6 +1387,8 @@ export function renderProjectPage(doc, page, { lastSeen = null, now = Date.now()
     head.append(node);
   }
   if (model.projectLinks.length) head.append(linksNode(doc, model.projectLinks));
+  const filterButton = hideFinishedButton(doc, model);
+  if (filterButton) head.append(filterButton);
   root.append(head);
   const fold = settings?.(doc, page);
   if (fold) root.append(fold);
@@ -1303,15 +1415,18 @@ export const PROJECT_PAGE_CSS = `
   }
   .project-page-toolbar.is-scrolled { box-shadow: 0 1px 0 var(--border), 0 2px 6px rgb(0 0 0 / 0.18); }
   .project-page-toolbar button, .project-page-check-again, .project-page-older, .project-page-session,
-  .project-page-import-answer, .project-page-reopen, .project-page-move, .project-reopen-actions button {
+  .project-page-import-answer, .project-page-reopen, .project-page-move, .project-page-hide-finished, .project-reopen-actions button {
     background: var(--bg3); color: var(--text); border: 1px solid var(--border); border-radius: calc(6px * var(--ui-scale));
     padding: calc(3px * var(--ui-scale)) calc(8px * var(--ui-scale)); font-size: var(--fs-meta-sm); cursor: pointer; max-width: 100%;
     overflow-wrap: anywhere; text-align: left;
   }
   .project-page-toolbar button:hover, .project-page-check-again:hover, .project-page-older:hover, .project-page-session:hover,
-  .project-page-import-answer:hover, .project-page-reopen:hover, .project-page-move:hover, .project-reopen-actions button:hover { border-color: var(--accent); color: var(--accent); }
-  .project-page-reopen, .project-page-move { justify-self: start; }
-  .project-page-reopen:focus-visible, .project-page-move:focus-visible, .project-reopen-dialog :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .project-page-import-answer:hover, .project-page-reopen:hover, .project-page-move:hover, .project-page-hide-finished:hover, .project-reopen-actions button:hover { border-color: var(--accent); color: var(--accent); }
+  .project-page-reopen, .project-page-move, .project-page-hide-finished { justify-self: start; }
+  /* Hide finished, on: the accent's edge and a tinted face, as a pressed toggle. */
+  .project-page-hide-finished[aria-pressed="true"] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, var(--bg3)); }
+  .project-page-hide-count { color: var(--muted); }
+  .project-page-reopen:focus-visible, .project-page-move:focus-visible, .project-page-hide-finished:focus-visible, .project-reopen-dialog :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   /* The Reopen dialog: modal, centred (the page resets every margin to 0), in the page's colours, within a phone's width. */
   .project-reopen-dialog {
     margin: auto; width: min(calc(440px * var(--ui-scale)), calc(100vw - 24px)); max-height: calc(100dvh - 24px); box-sizing: border-box; overflow: auto;
@@ -1437,6 +1552,7 @@ export const PROJECT_PAGE_CSS = `
     /* A finger's size from the width the phone offsets start at. */
     .project-page-toolbar button, .project-page-reopen, .project-reopen-actions button { min-height: 44px; min-width: 44px; }
     .project-page-move, .project-move-select { min-height: 44px; }
+    .project-page-hide-finished { min-height: 44px; }
   }
   @media (max-width: 640px) {
     .project-slice-title { flex-basis: 100%; }

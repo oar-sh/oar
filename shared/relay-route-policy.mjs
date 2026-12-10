@@ -254,6 +254,9 @@ const TABLE = [
   ['POST', '/api/remote-projects/activity', D, A],
   ['POST', '/api/remote-projects/session-lineage', D, A],
   ['POST', '/api/remote-projects/reopened', D, A],
+  // The browsers linked to this relay, for the agents of a paired relay the
+  // owner lets use them (the route refuses anything but a current pairing's key).
+  ['POST', '/api/remote-browser/call', D, A],
   // The Projects view and attaching a session group: the person's.
   ['GET', '/api/projects', D, D],
   ['POST', '/api/projects/:projectId/groups', D, D],
@@ -367,6 +370,13 @@ export const SIGN_IN_API_ROUTES = Object.freeze([
   'POST /api/auth/session',
 ]);
 
+// Registered without `auth` because the pairing code in the body is the
+// credential: the browser extension trades it for its key, strictly over
+// loopback and from its own Origin (server/routes/browser-link-routes.mjs).
+export const BROWSER_LINK_API_ROUTES = Object.freeze([
+  'POST /api/browser-link/pair',
+]);
+
 // Person-only routes that are written down on purpose (so the table and the
 // router walk stay in step); everything not in TABLE is person-only anyway.
 export const PERSON_ONLY_ROUTES = Object.freeze([
@@ -462,6 +472,12 @@ export const PERSON_ONLY_ROUTES = Object.freeze([
   'POST /api/settings/remote-relays',
   'GET /api/settings/agent-sessions',
   'POST /api/settings/agent-sessions',
+  // Browser link: the linked browsers, pairing codes, revoke, and whether
+  // agents may use them
+  'GET /api/browser-link',
+  'POST /api/browser-link/codes',
+  'DELETE /api/browser-link/:id',
+  'POST /api/settings/browser-link',
   // Push devices (a subscription would receive card contents)
   'GET /api/push/vapid-public-key',
   'GET /api/push/devices',

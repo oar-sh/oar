@@ -85,11 +85,13 @@ export function setRemoteRelaysSnapshot(payload) {
 export function upsertRemoteRelay(relay) {
   const normalized = normalizeRelay(relay);
   if (!normalized || !snapshot) return snapshot;
-  const relays = snapshot.relays.slice();
-  const index = relays.findIndex((entry) => entry.id === normalized.id);
-  if (index === -1) relays.push(normalized);
-  else relays[index] = normalized;
-  snapshot = { ...snapshot, relays };
+  // An inbound-only entry keeps to its own list.
+  const key = normalized.inboundOnly === true ? 'inbound' : 'relays';
+  const list = (snapshot[key] || []).slice();
+  const index = list.findIndex((entry) => entry.id === normalized.id);
+  if (index === -1) list.push(normalized);
+  else list[index] = normalized;
+  snapshot = { ...snapshot, [key]: list };
   notify();
   return snapshot;
 }

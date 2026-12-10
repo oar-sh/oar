@@ -13,9 +13,9 @@ import { showTransientRelayNotice } from './store.js';
 import { createCoalescedRefresh } from './inbox-view.mjs';
 import { captureDrafts, restoreDrafts } from './inbox-ui.js';
 import {
-  fillMovePositions, moveDialogNode, moveProjectEntries, moveTargets,
-  PROJECT_PAGE_CSS, pruneMilestoneFolds, pruneUnfoldedSlices, readLastSeen, readMilestoneFolds, readUnfoldedSlices, renderProjectPage,
-  reopenDialogNode, SINCE_VISIT_PAGES_MAX, writeLastSeen, writeMilestoneFold, writeSliceUnfolded,
+  fillMovePositions, milestoneOfSlice, moveDialogNode, moveProjectEntries, moveTargets,
+  PROJECT_PAGE_CSS, pruneMilestoneFolds, pruneUnfoldedSlices, readHideFinished, readLastSeen, readMilestoneFolds, readUnfoldedSlices, renderProjectPage,
+  reopenDialogNode, SINCE_VISIT_PAGES_MAX, writeHideFinished, writeLastSeen, writeMilestoneFold, writeSliceUnfolded,
 } from './project-page-view.mjs';
 import { projectThereUrl } from './projects-view.mjs';
 import { captureSettings, renderSettingsNode, restoreSettings, settingsAct } from './project-settings-ui.js';
@@ -52,6 +52,10 @@ let paint = () => {};
 let changeTimer = null;
 let nextPaired = false;
 let hostBound = false;
+// Hide finished, as chosen on this page (null: as this browser keeps it), and
+// the closed milestones shown anyway because a slice in one was asked for.
+let hideFinished = null;
+let shownAnyway = new Set();
 
 function storage() {
   try {
@@ -101,7 +105,7 @@ export function renderProjectPageInto(host) {
     }
   }
   const kept = captureSettings(host);
-  host.replaceChildren(renderProjectPage(document, page, { lastSeen, failed, openThere, settings: renderSettingsNode, unfolded }));
+  host.replaceChildren(renderProjectPage(document, page, { lastSeen, failed, openThere, settings: renderSettingsNode, unfolded, hideFinished: hideFinishedNow(), shownAnyway }));
   restoreSettings(host, kept);
   for (const fold of host.querySelectorAll('.project-milestone-fold[data-milestone-id]')) {
     if (folds.has(fold.dataset.milestoneId)) fold.open = folds.get(fold.dataset.milestoneId);
@@ -112,6 +116,11 @@ export function renderProjectPageInto(host) {
     scrollWatched.add(host);
     host.addEventListener('scroll', () => markScrolled(host), { passive: true });
   }
+}
+
+// What the page shows for Hide finished: the choice made on it, else this browser's.
+function hideFinishedNow() {
+  return hideFinished ?? readHideFinished(storage(), relayIdOf(page), storeIdOf(page));
 }
 
 // Back and Refresh stay pinned; once the page has scrolled under them, an edge.
@@ -184,6 +193,8 @@ async function load() {
   const first = !page;
   let result = PATH_STEP_IDS.has(id) ? notHere() : await request(projectUrl(id, paired ? '?paired=1' : ''));
   if (id !== projectId) return null;
+  // Closed and opened again meanwhile: the load that follows is the page's first.
+  if (!first && !page) return null;
   // A 404 without a code is no project route's (an id that left the path).
   if (!result.ok && !result.code && result.status === 404) result = notHere();
   if (result.ok && result.response?.project) {
@@ -195,7 +206,7 @@ async function load() {
     const storeId = storeIdOf(answer);
     if (first) {
       // Opened by its key: what this browser kept under the key joins the id's, once.
-      moveProjectEntries(storage(), relayId, id, storeId);
+      moveProjectEntries(storage(), relayId, id, storeId, page.history?.entries?.at?.(-1)?.seq);
       lastSeen = readLastSeen(storage(), relayId, storeId);
       // Back to the last visit, a few pages at most.
       for (let i = 0; lastSeen != null && i < SINCE_VISIT_PAGES_MAX; i += 1) {
@@ -248,6 +259,8 @@ export function openProjectPage(id, { repaint = () => {} } = {}) {
     failed = '';
     openThere = '';
     lastSeen = null;
+    hideFinished = null;
+    shownAnyway = new Set();
   }
   paint();
   return reload({ paired: true });
@@ -260,6 +273,8 @@ export function closeProjectPage() {
   failed = '';
   openThere = '';
   lastSeen = null;
+  hideFinished = null;
+  shownAnyway = new Set();
   if (changeTimer) clearTimeout(changeTimer);
   changeTimer = null;
   closeReopen();
@@ -278,7 +293,7 @@ function noteChange() {
 /** Socket (projects_changed): reloads an open page of that project, from this relay only. */
 export function noteProjectPageChanged(detail) {
   const changed = String(detail?.projectId || '').trim();
-  if (!projectId || (changed && changed !== projectId)) return;
+  if (!projectId || (changed && changed !== storeIdOf(page))) return;
   noteChange();
 }
 
@@ -433,6 +448,7 @@ function openReopen(opener) {
 export function openSliceReopen(sliceId) {
   const id = String(sliceId || '').trim();
   const find = () => [...document.querySelectorAll('.project-page [data-page-action="reopen"]')].find((node) => node.dataset.sliceId === id) || null;
+  if (projectId && id && !find()) revealProjectPageSlice(id);
   const opener = projectId && id ? find() : null;
   if (!opener) return false;
   const milestoneId = opener.closest('.project-milestone-fold[data-milestone-id]')?.dataset.milestoneId || '';
@@ -442,6 +458,32 @@ export function openSliceReopen(sliceId) {
   }
   openReopen(find() || opener);
   return true;
+}
+
+/**
+ * A slice asked for (by its id or key) whose milestone Hide finished leaves
+ * out: that milestone is shown anyway, until Hide finished is chosen again
+ * or the page closes. True when it was hidden and is drawn now.
+ */
+export function revealProjectPageSlice(slice) {
+  const milestoneId = projectId && page ? milestoneOfSlice(page, String(slice || '').trim()) : '';
+  if (!milestoneId || shownAnyway.has(milestoneId) || !hideFinishedNow()) return false;
+  const milestone = page.milestones.find((item) => String(item?.id || '') === milestoneId);
+  if (milestone?.state !== 'closed') return false;
+  shownAnyway.add(milestoneId);
+  paint();
+  return true;
+}
+
+// Hide finished, on or off: kept in this browser per relay and project. Either
+// way the milestones shown anyway go back to the rule. The button keeps the focus.
+function toggleHideFinished() {
+  if (!page) return;
+  hideFinished = !hideFinishedNow();
+  shownAnyway = new Set();
+  writeHideFinished(storage(), relayIdOf(page), storeIdOf(page), hideFinished);
+  paint();
+  document.querySelector('.project-page .project-page-hide-finished')?.focus();
 }
 
 // The Move dialog of a slice, one at a time, outside the page like Reopen's.
@@ -543,13 +585,16 @@ function openMove(opener) {
 // Confirm or Discard an import's draft, as its Inbox card does; Discard asks
 // first and goes back to the list, the draft being gone.
 async function answerImport(data, decision, back) {
-  const answer = projectImportAnswerRequest(data.projectId || projectId, decision);
+  const id = projectId;
+  const answer = projectImportAnswerRequest(data.projectId || id, decision);
   if (!answer) return;
   const key = String(data.key || '').trim();
   const ask = `Discard the draft ${key || 'project'}? It is deleted with its milestones and slices.`;
   if (decision === 'discard' && !window.confirm(ask)) return;
   const result = await request(answer.url, { method: 'POST', body: answer.body });
   if (!result.ok) showTransientRelayNotice(projectImportAnswerRefusal(result), 6000);
+  // The page switched or closed meanwhile: the page shown now is not the draft's.
+  if (id !== projectId) return;
   if (result.ok && decision === 'discard') return back();
   await reload();
 }
@@ -564,6 +609,7 @@ async function act(target, { back }) {
   if (action === 'open' || data.inboxAction === 'open') return data.sessionId ? window.openConversation?.(data.sessionId) : null;
   if (action === 'reopen') return openReopen(target);
   if (action === 'move') return openMove(target);
+  if (action === 'hide-finished') return toggleHideFinished();
   const card = target.closest('.inbox-item');
   const single = action === 'check-again' || action === 'older' || action.startsWith('settings-');
   const buttons = single ? [target] : [...(card?.querySelectorAll('button') || [target])];

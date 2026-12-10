@@ -2282,13 +2282,38 @@ export async function loadSessionRootTree(pathValue, includeHidden = false) {
   return apiFetch(`/api/session-root/list?path=${encodeURIComponent(path)}&includeHidden=${includeHidden ? '1' : '0'}`);
 }
 
+/**
+ * The text a failed file preview shows: what failed, why (the relay's own
+ * reason, or that it did not answer) and the HTTP status when one came.
+ * `label` names what failed ("file preview", "drive file preview").
+ */
+export function filePreviewFailureText(label, error) {
+  const cause = readableServerError(error?.message || '');
+  const status = Number(error?.status) || 0;
+  const statusText = status && !cause.includes(`HTTP ${status}`) ? ` (HTTP ${status})` : '';
+  return `Failed to load ${label}: ${cause || 'no reason given'}${statusText}`;
+}
+
+/**
+ * A file preview, or `{ error, status }` when the relay refused it or could
+ * not be reached (status 0): the error is filePreviewFailureText's. Null
+ * while networking is paused.
+ */
+async function loadFilePreview(url, label) {
+  try {
+    return await apiFetchOrThrow(url);
+  } catch (error) {
+    return { error: filePreviewFailureText(label, error), status: Number(error?.status) || 0 };
+  }
+}
+
 export async function loadWorkspaceFilePreview(pathValue, conversationId = null) {
   const path = String(pathValue || '').trim();
   if (!path) return null;
   const encodedPath = path.split('/').map((segment) => encodeURIComponent(segment)).join('/');
   const convId = String(conversationId || '').trim();
   const suffix = convId ? `?conversationId=${encodeURIComponent(convId)}` : '';
-  return apiFetch(`/api/files-preview/${encodedPath}${suffix}`);
+  return loadFilePreview(`/api/files-preview/${encodedPath}${suffix}`, 'file preview');
 }
 
 export async function loadGitStatus(conversationId = null) {
@@ -2330,7 +2355,7 @@ export async function requestGitPull(conversationId = null) {
 export async function loadDriveFilePreview(pathValue) {
   const path = String(pathValue || '').trim();
   if (!path) return null;
-  return apiFetch(`/api/drives/files-preview?path=${encodeURIComponent(path)}`);
+  return loadFilePreview(`/api/drives/files-preview?path=${encodeURIComponent(path)}`, 'drive file preview');
 }
 
 let contextUsageRefreshTimer = null;

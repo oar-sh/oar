@@ -15,6 +15,8 @@ import {
   normalizeEffort,
   offeredModelList,
   toText,
+  usageCard,
+  usageNumber,
 } from './remote-relay-info.mjs';
 import {
   DispatchFailure,
@@ -46,6 +48,8 @@ import {
   settleRemoteReply,
   shortId,
   supportedEffortsOf,
+  SESSION_STATES,
+  sessionActivityFields,
   supportedEffortsText,
   workerField,
 } from './remote-relay-replies.mjs';
@@ -95,7 +99,7 @@ import { principalOf } from './relay-principal.mjs';
 import { SETTLED_PROJECT_REF_FIELD, createSessionProjectRefs, creatorLineageField, projectBootstrapFields, projectCreateOutcome, projectRefField, projectSettingField, requestedProjectRef } from './session-project-ref.mjs';
 import { AUTH_ANSWER_PERSON_REQUIRED_MESSAGE, AUTH_ERROR_CODES } from '../../shared/relay-route-policy.mjs';
 import { PLAN_ONLY_ERROR_CODE, planOnlyRefusesMode } from '../../shared/plan-only.mjs';
-import { RELAY_EVENT_DEFAULT_TYPES, RELAY_EVENT_RELAY_LEVEL_TYPES } from '../../shared/relay-events.mjs';
+import { RELAY_EVENT_DEFAULT_TYPES, RELAY_EVENT_RELAY_LEVEL_TYPES, needsNoSessions } from '../../shared/relay-events.mjs';
 import { RELAY_EVENT_SELF_RELAY_ID } from './relay-event-service.mjs';
 import { checkRequestedProviderModel, isAutoModelId, providerModelLabel, unknownProviderModelText } from './provider-model-selection.mjs';
 import { parseRunnerSummary, stallMinutes } from '../../shared/task-output-text.mjs';
@@ -109,6 +113,7 @@ import {
 import { RELAY_ASK_KIND } from '../../shared/relay-asks.mjs';
 import { RELAY_ASK_REMOTE_PATHS, isMissingRelayAskRoute, relayWithoutAsksText } from './relay-ask-link-service.mjs';
 import { createProjectTool } from './project-tool.mjs';
+import { createBrowserLinkTool } from './browser-link-tool.mjs';
 import { importRelayRefusal } from './project-import.mjs';
 
 // The one place a `relay_tool` tool call is decided and carried out (plan
@@ -206,8 +211,6 @@ const EFFORT_SOURCES = Object.freeze({
   remote: 'remote default',
 });
 
-const SESSION_STATES = new Set(['running_turn', 'background_only', 'idle']);
-
 // The actions that carry images or image options to the target.
 const IMAGE_INPUT_ACTIONS = new Set(['send', 'create_session', 'update_session']);
 
@@ -264,6 +267,11 @@ export function createRemoteRelayDispatcher({
   // This relay's projects (project-tool.mjs createProjectParts): the project
   // actions. Without them those actions answer 500 and change nothing.
   projects = null,
+  // The browser link service, the owner's "agents may use linked browsers" and
+  // the data folder the browser's images are written to (browser-link-tool.mjs).
+  browserLink = null,
+  browserLinkAgents = () => false,
+  dataDir = '',
 } = {}) {
   const projectRefs = db ? createSessionProjectRefs({ db, selfRelayId: () => registry.instanceId?.() }) : null;
   const inflightByConversation = new Map();
@@ -809,75 +817,13 @@ export function createRemoteRelayDispatcher({
     parts: projects, agentRights: () => registry.agentRights || null, getCallerContext, consumeRateLimit, auditWrite, localTarget, randomUUID, logger,
     registry, client, relayAccess, buildOrigin, projectRefs, mapRemoteError, requestApproval,
   });
+  const browserTool = createBrowserLinkTool({ browserLink, browserLinkAgents, dataDir, getCallerContext, requestApproval, consumeRateLimit, localTarget, registry, repository, client, relayAccess, logger, now });
 
   // ─── Remote catalogue (relay_info, create_session) ─────────────────────────
 
-  const { loadCatalog, relayInfo } = createRemoteRelayInfo({ call, relayGroups, refuse });
+  const { loadCatalog, relayInfo } = createRemoteRelayInfo({ call, relayGroups, refuse, browser: () => (browserLink ? browserTool.summary() : null) });
 
   // ─── Actions ───────────────────────────────────────────────────────────────
-
-  // Plan usage as the agent may see it: an allow-list of fields, so a field
-  // the relay adds later never leaks. No account names, links or raw
-  // payloads; an address or a token-shaped string in a text is masked.
-  const USAGE_TEXT_MAX = 300;
-
-  function usageText(value, max = USAGE_TEXT_MAX) {
-    const text = clipLine(value, max);
-    if (!text) return null;
-    return text
-      .replace(/[^\s@<>()"',;:]+@[^\s@<>()"',;:]+\.[A-Za-z]{2,}/g, '[address]')
-      .replace(/\b[A-Za-z0-9_\-]{32,}\b/g, '[hidden]');
-  }
-
-  function usageNumber(value) {
-    const number = Number(value);
-    return value !== null && value !== undefined && value !== '' && Number.isFinite(number) ? number : null;
-  }
-
-  function usageMeter(meter) {
-    if (!isPlainObject(meter)) return null;
-    const label = usageText(meter.label, 80);
-    if (!label) return null;
-    return {
-      label,
-      unit: toText(meter.unit) || null,
-      ...(meter.unlimited === true ? { unlimited: true } : {}),
-      ...(meter.estimated === true ? { estimated: true } : {}),
-      used: usageNumber(meter.used),
-      allowance: usageNumber(meter.allowance),
-      remaining: usageNumber(meter.remaining),
-      utilization: usageNumber(meter.utilization),
-      resetAt: toText(meter.resetAt) || null,
-      ...(toText(meter.resetKind) ? { resetKind: toText(meter.resetKind) } : {}),
-      ...(toText(meter.severity) ? { severity: toText(meter.severity) } : {}),
-      ...(usageText(meter.note) ? { note: usageText(meter.note) } : {}),
-    };
-  }
-
-  function usageCard(card) {
-    if (!isPlainObject(card) || !toText(card.provider)) return null;
-    const meters = (Array.isArray(card.meters) ? card.meters : []).slice(0, 12).map(usageMeter).filter(Boolean);
-    const details = (Array.isArray(card.details) ? card.details : []).slice(0, 8).map((section) => {
-      const rows = (Array.isArray(section?.rows) ? section.rows : []).slice(0, 12)
-        .map((row) => ({ label: usageText(row?.label, 80), value: usageText(row?.value, 120) }))
-        .filter((row) => row.label && row.value);
-      return rows.length ? { label: usageText(section.label, 80), rows } : null;
-    }).filter(Boolean);
-    const notes = (Array.isArray(card.notes) ? card.notes : []).slice(0, 6).map((note) => usageText(note?.text)).filter(Boolean);
-    return {
-      provider: toText(card.provider),
-      label: usageText(card.label, 60) || toText(card.provider),
-      status: toText(card.status) || 'unavailable',
-      ...(usageText(card.planName, 80) ? { plan: usageText(card.planName, 80) } : {}),
-      ...(usageText(card.message) ? { message: usageText(card.message) } : {}),
-      source: toText(card.source) || null,
-      capturedAt: toText(card.capturedAt) || null,
-      ...(card.stale === true ? { stale: true } : {}),
-      meters,
-      ...(details.length ? { details } : {}),
-      ...(notes.length ? { notes } : {}),
-    };
-  }
 
   function usageLimitState(payload) {
     const account = isPlainObject(payload?.account) ? payload.account : null;
@@ -1026,70 +972,6 @@ export function createRemoteRelayDispatcher({
       // grouped under that agent's session; the owner can group by hand).
       ...sessionGroupField(row, groups),
       ...projectRefField(row, { relay: ctx?.relay }),
-    };
-  }
-
-  /**
-   * `state` (running_turn | background_only | idle), `tasks[]` and
-   * `lastActivityAt` of a session, from the relay's `sessionState` /
-   * `sessionTasks`. A relay that predates them gives none.
-   */
-  /**
-   * The console facts read_session adds to a task (`row` is the conversation
-   * payload): `taskId` for read_task_output, `output` whether there is any to
-   * read, and `health` (minutes since the last output, the quiet threshold,
-   * test-run counts) for a task with an output file.
-   */
-  function taskConsoleFields(row, id) {
-    const taskId = toText(id);
-    if (!taskId || !isPlainObject(row)) return {};
-    const live = (Array.isArray(row.backgroundTasks) ? row.backgroundTasks : []).find((task) => toText(task?.taskId) === taskId);
-    const ended = live ? null : (Array.isArray(row.endedBackgroundTasks) ? row.endedBackgroundTasks : []).find((task) => toText(task?.taskId) === taskId);
-    const task = live || ended;
-    if (!task) return {};
-    const kind = toText(task.outputKind) || (toText(task.outputPath) ? 'file' : 'none');
-    const health = isPlainObject(task.health) ? task.health : null;
-    const quietAfter = Number(row.taskStallMinutes) || null;
-    const minutes = live && health ? stallMinutes(health.lastOutputAt, now()) : null;
-    // The command line comes scrubbed: the relay cleans it when the worker posts it.
-    const command = toText(task.command);
-    return {
-      taskId,
-      output: kind !== 'none',
-      ...(command ? { command: clipLine(command, 500) } : {}),
-      ...(health ? {
-        health: {
-          ...(minutes !== null ? { minutesSinceOutput: minutes } : {}),
-          ...(quietAfter && minutes !== null ? { quiet: minutes >= quietAfter, quietAfterMinutes: quietAfter } : {}),
-          ...(isPlainObject(health.counts) ? { counts: { runner: toText(health.runner) || null, ...health.counts } } : {}),
-        },
-      } : {}),
-    };
-  }
-
-  function sessionActivityFields(row, { console: withConsole = false } = {}) {
-    const state = toText(row?.sessionState);
-    if (!SESSION_STATES.has(state)) return {};
-    const tasks = (Array.isArray(row?.sessionTasks) ? row.sessionTasks : [])
-      .filter(isPlainObject)
-      .slice(0, 20)
-      .map((task) => ({
-        kind: toText(task.kind) || 'subagent',
-        description: clipLine(task.description, 200),
-        startedAt: task.startedAt || null,
-        lastActivityAt: task.lastActivityAt || null,
-        status: toText(task.status) || 'running',
-        ...(Number.isInteger(task.exitCode) ? { exitCode: task.exitCode } : {}),
-        ...(task.statusReported === false ? { statusReported: false } : {}),
-        ...(toText(task.summary) && toText(task.status) !== 'running' ? { summary: clipLine(task.summary, 200) } : {}),
-        ...(task.endedAt ? { endedAt: task.endedAt } : {}),
-        ...(toText(task.id) ? { id: toText(task.id) } : {}),
-        ...(withConsole ? taskConsoleFields(row, task.id) : {}),
-      }));
-    return {
-      state,
-      tasks,
-      ...(row?.lastActivityAt ? { lastActivityAt: row.lastActivityAt } : {}),
     };
   }
 
@@ -1295,7 +1177,7 @@ export function createRemoteRelayDispatcher({
         cwd: toText(conversation?.currentWorkspaceRootPath) || null,
         archived: conversation?.archived === true,
         active: conversation?.activeTurn === true || isBusyState(conversation?.sessionState),
-        ...sessionActivityFields(conversation, { console: true }),
+        ...sessionActivityFields(conversation, { console: true, nowMs: now() }),
         ...(via ? { via } : {}),
         ...(conversation?.mayCreateSessions === true ? { mayCreateSessions: true } : {}),
         ...(conversation?.planOnly === true ? { planOnly: true } : {}),
@@ -2606,8 +2488,8 @@ export function createRemoteRelayDispatcher({
       titles.push({ id, title: toText(page.title) || null });
     }
     const events = Array.isArray(args.events) && args.events.length ? args.events : [...RELAY_EVENT_DEFAULT_TYPES];
-    // Only relay_restarted, no session: nothing of another conversation is
-    // watched, so there is nothing to ask the user about.
+    // Only relay_restarted, project_changed or the browser tab events, no
+    // session: nothing of another conversation is watched, so nothing to ask.
     if (all || ids.length) {
       const decision = await ensureWatchApproval(ctx, {
         all,
@@ -2628,7 +2510,7 @@ export function createRemoteRelayDispatcher({
       quietHours: args.quiet_hours ?? null,
       exclude: args.exclude ?? null, project: args.project ?? null,
     }));
-    const what = all ? 'all sessions' : (ids.length ? `${ids.length} session${ids.length === 1 ? '' : 's'}` : (args.project ? `project ${args.project}` : 'relay_restarted'));
+    const what = all ? 'all sessions' : (ids.length ? `${ids.length} session${ids.length === 1 ? '' : 's'}` : (args.project ? `project ${args.project}` : args.events.join(' and ')));
     return {
       summary: `subscribe → ${ctx.relay.name}: ${what} (${subscription.id})`,
       subscription,
@@ -2648,11 +2530,13 @@ export function createRemoteRelayDispatcher({
       throw new DispatchFailure(400, REMOTE_RELAY_ERROR_CODES.invalidInput,
         `${relayLevel.join(', ')} is about the relay you run on: subscribe to it on "${REMOTE_RELAY_LOCAL_ALIAS}". An outage of relay "${ctx.relay.name}" shows as link_lost and link_restored.`);
     }
-    if (!args.sessions?.length && args.scope !== 'all' && !args.project) {
+    const all = args.scope === 'all';
+    // project_changed alone, or the browser tab events alone, watch no session there.
+    const noSessions = !all && !args.sessions?.length;
+    if (noSessions && !needsNoSessions(args.events)) {
       throw new DispatchFailure(400, REMOTE_RELAY_ERROR_CODES.invalidInput, 'subscribe on a paired relay needs sessions (ids from list_sessions) or ["all"].');
     }
     const service = eventService(ctx);
-    const all = args.scope === 'all';
     relayEventCall(() => service.checkWatcherCapacity(ctx.conversationId));
     if ((args.digest_minutes || args.quiet_hours || args.exclude?.length) && service.areOptionsAvailable?.() === false) {
       throw new DispatchFailure(503, REMOTE_RELAY_ERROR_CODES.unsupported,
@@ -2664,7 +2548,7 @@ export function createRemoteRelayDispatcher({
       watcher: { conversationId: ctx.conversationId, title: toText(ctx.caller?.title) || null },
       subscriber: { name: toText(await registry.selfName?.()) || null },
       scope: all ? 'all' : 'sessions',
-      sessions: all ? [] : args.sessions,
+      sessions: all ? [] : (args.sessions || []),
       ...(args.events ? { events: args.events } : {}),
       once: args.once === true,
       ...(args.match ? { match: args.match } : {}),
@@ -2674,7 +2558,8 @@ export function createRemoteRelayDispatcher({
     };
     const checked = await relayEventRemoteCall(ctx, RELAY_EVENT_REMOTE_SUBSCRIBE_PATH, { ...request, dry_run: true });
     const preview = isPlainObject(checked?.subscription) ? checked.subscription : {};
-    const decision = args.project ? { approved: true } : await ensureWatchApproval(ctx, {
+    // No session there (as on this relay): no card; the tab events are that relay's browser access to give.
+    const decision = noSessions ? { approved: true } : await ensureWatchApproval(ctx, {
       all,
       watch: {
         kind: 'subscribe',
@@ -2711,7 +2596,7 @@ export function createRemoteRelayDispatcher({
       throw error;
     }
     void relayEventLink.fetchNow(ctx.relay.id);
-    const count = args.project ? `project ${args.project}` : all ? 'all sessions' : `${args.sessions.length} session${args.sessions.length === 1 ? '' : 's'}`;
+    const count = args.project ? `project ${args.project}` : all ? 'all sessions' : noSessions ? args.events.join(' and ') : `${args.sessions.length} session${args.sessions.length === 1 ? '' : 's'}`;
     return {
       summary: `subscribe → ${ctx.relay.name}: ${count} (${subscription.id})`,
       subscription,
@@ -3173,7 +3058,7 @@ export function createRemoteRelayDispatcher({
   async function listRelays(conversationId) {
     const relays = (await registry.list()) || [];
     const settings = agentSessions();
-    const local = settings.enabled ? await localTarget() : null;
+    const local = settings.enabled || browserTool.offered() ? await localTarget() : null;
     const listed = relays.map((relay) => ({
       name: relay.name,
       url: relay.url,
@@ -3184,7 +3069,7 @@ export function createRemoteRelayDispatcher({
     }));
     // This relay itself comes first: no address, always online, never locked.
     if (local) {
-      listed.unshift({ name: local.name, self: true, online: true, version: local.version, permission: 'full', unlocked: true });
+      listed.unshift({ name: local.name, self: true, online: true, version: local.version, permission: 'full', unlocked: true, ...(browserLink ? { browser: browserTool.summary() } : {}) });
     }
     const unlocked = listed.filter((relay) => relay.unlocked).length;
     return {
@@ -3196,10 +3081,10 @@ export function createRemoteRelayDispatcher({
         relays: listed,
         limits: {
           maxWaitSeconds: settings.maxWaitSeconds,
-          ...(local ? { maxActiveSessions: REMOTE_RELAY_LIMITS.localActiveSessions } : {}),
+          ...(settings.enabled ? { maxActiveSessions: REMOTE_RELAY_LIMITS.localActiveSessions } : {}),
         },
         hint: 'The user unlocks a relay by mentioning @name in the chat; a relay whose agent wrote to this conversation is open as well.'
-          + (local
+          + (settings.enabled
             ? ` The relay marked self is the one you run on: name it (or "${REMOTE_RELAY_LOCAL_ALIAS}") to start and use sessions here, no mention needed. At most ${REMOTE_RELAY_LIMITS.localActiveSessions} sessions you started may work at the same time, and they run on this relay's accounts.`
             : ''),
       },
@@ -3783,12 +3668,13 @@ export function createRemoteRelayDispatcher({
       return failure(403, AUTH_ERROR_CODES.personRequired,
         `${AUTH_ANSWER_PERSON_REQUIRED_MESSAGE} (question ${toText(validation.args?.question_id) || 'unknown'} was not answered)`);
     }
-    // This relay's projects: no approval card, no hop limit (never throws);
-    // in flight like every action, so a rights card holds the turn.
-    if (projectTool.handles(validation.action)) {
+    // This relay's projects and its linked browsers: their own gates and
+    // cards, no hop limit (never throws); in flight like every action, so a
+    // card holds the turn.
+    for (const delegate of [projectTool, browserTool].filter((tool) => tool.handles(validation.action))) {
       adjustInflight(callerConversationId, 1);
       try {
-        return await projectTool.run({ conversationId: callerConversationId, action: validation.action, args: validation.args, req, signal });
+        return await delegate.run({ conversationId: callerConversationId, action: validation.action, args: validation.args, req, signal });
       } finally {
         adjustInflight(callerConversationId, -1);
       }
@@ -3817,5 +3703,5 @@ export function createRemoteRelayDispatcher({
   relayEvents?.setLateReplyReader?.(readOwnReplies);
 
   // A paired relay's call of this relay's project tracker (project-peer.mjs).
-  return { dispatch, inflight, admitScheduledFiring, loopGuardCardAnswered, projectPeer: projectTool.peer };
+  return { dispatch, inflight, admitScheduledFiring, loopGuardCardAnswered, projectPeer: projectTool.peer, browserOffered: browserTool.offered, browserPeer: browserTool.peer };
 }

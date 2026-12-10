@@ -6,6 +6,7 @@ import { loadAgentSdk } from '../agent-sdk-loader.mjs';
 import { formatClaudeBackgroundCommandLimitLabel } from '../../shared/claude-background-command-limit.mjs';
 import { parseThinkingDisplay } from '../../shared/claude-thinking.mjs';
 import { PERSON_ONLY_QUESTION_SOURCE, SENSITIVE_FILE_QUESTION_KIND } from '../../shared/relay-asks.mjs';
+import { withAgentTokenEnv } from '../../shared/relay-credentials.mjs';
 import { MATH_INSTRUCTION_TEXT } from '../../shared/math-instructions.mjs';
 import { MEDIA_EMBED_INSTRUCTION_TEXT } from '../../shared/media-embed-instructions.mjs';
 import { REMOTE_RELAY_TOOL_CALL_TIMEOUT_MS } from '../../shared/remote-relay-tool-core.mjs';
@@ -473,7 +474,9 @@ export function startClaudeSession({
   // the relay's own.
   const backendEnv = backend ? backend.spawnEnv(process.env, { effort: reasoningEffort, model }) : null;
   const limitEnv = claudeSpawnEnv({ backgroundCommandLimitMs, baseEnv: backendEnv || process.env });
-  const env = limitEnv || backendEnv;
+  // The session's agent token: a backend's environment leaves out the
+  // relay's OAR_* variables, the token among them, and gets it back here.
+  const env = withAgentTokenEnv(limitEnv || backendEnv, process.env);
   // A backend's pins that may not go on the command line (a key): `settings`
   // below is the CLI's `--settings` argument, which other users of the host
   // can read. These go into the same flag layer over the control channel

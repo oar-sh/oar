@@ -942,6 +942,93 @@ test('a walk that stops at exactly LINEAGE_MAX entries on a row tin has not, or 
   }
 });
 
+// `id` on tin, created by tin's own session `creatorId` (a local origin).
+const createdHere = (w, id, creatorId) => {
+  addConversation(w.tin.db, id);
+  setOrigin(w, 'tin', id, { local: true, conversationId: creatorId });
+};
+
+test('the note follows why the walk stopped, also when it stops on a tin row\'s own line: a missing row or a loop is refused, a line past LINEAGE_MAX is too long', async () => {
+  // From an independent check: the stop was inferred from the entry count
+  // and the answer alone, so a stop reached through c-x's own line swapped
+  // the too-long note and the refusal.
+  const elm = Array.from({ length: 5 }, (_, i) => at('elm', `c-e${i}`));
+  const cases = [
+    // c-old, c-b, five elm sessions and c-x are the eight entries; c-x's creator is no row here.
+    ['missing', [at('oak', 'c-b'), ...elm, at('tin', 'c-x')], (w) => createdHere(w, 'c-x', 'c-gone'), false],
+    // c-x's creator is c-old, walked already: a loop.
+    ['loop', [at('oak', 'c-b'), ...elm, at('tin', 'c-x')], (w) => createdHere(w, 'c-x', 'c-old'), false],
+    // c-x's own line (c-y1 … c-y6) runs past LINEAGE_MAX before the walk reaches c-gone.
+    ['overflow', [at('oak', 'c-b'), at('tin', 'c-x'), at('tin', 'c-gone')], (w) => {
+      createdHere(w, 'c-x', 'c-y1');
+      for (let i = 1; i < 6; i += 1) createdHere(w, `c-y${i}`, `c-y${i + 1}`);
+      addConversation(w.tin.db, 'c-y6');
+    }, true],
+    // c-x's own line (c-y1 … c-y5) fills the eight entries; c-y5's creator, oak's
+    // c-z, has no line: the walk overflows first, and that is the stop it names.
+    ['overflow', [at('oak', 'c-b'), at('tin', 'c-x')], (w) => {
+      createdHere(w, 'c-x', 'c-y1');
+      for (let i = 1; i < 5; i += 1) createdHere(w, `c-y${i}`, `c-y${i + 1}`);
+      createdBy(w, 'tin', 'c-y5', 'oak', 'c-z');
+    }, true],
+  ];
+  for (const [stop, line, rows, long] of cases) {
+    const w = world();
+    createdBy(w, 'tin', 'c-old', 'oak', 'c-b');
+    rows(w);
+    const raw = rawOrigin(w, 'tin', 'c-old');
+    const asked = [];
+    const out = await answering(w, { 'c-b': line }, asked).ensure('c-old');
+    assert.deepEqual(out, long ? tooLong('oak-test') : notAcceptedBy('oak-test'), stop);
+    if (!long) assert.equal(out.note, 'the relay "oak-test" that created it gave a line for its creating session that this relay does not accept', stop);
+    assert.deepEqual(asked, ['c-b'], stop);
+    assert.equal(rawOrigin(w, 'tin', 'c-old'), raw, stop);
+    assert.equal(w.tin.db.inTransaction, false, stop);
+
+    // The walk itself names the stop: the line put in place, as the store tries it.
+    setOrigin(w, 'tin', 'c-old', { ...JSON.parse(raw), lineage: line });
+    const context = contextOf(w, 'tin', 'c-old');
+    assert.equal(context.lineageUnknown, true, stop);
+    assert.equal(context.lineage.length, LINEAGE_MAX, stop);
+    assert.equal(w.tin.parts.verifier().lineStop('c-old'), stop);
+  }
+});
+
+test('the walk names its stop: none on a known line, a missing row, a loop, a line past LINEAGE_MAX, a bound origin without a line, an origin it cannot read', () => {
+  const w = world();
+  addConversation(w.tin.db, 'c-known');
+  createdHere(w, 'c-orphan', 'c-gone');
+  createdHere(w, 'c-ring1', 'c-ring2');
+  createdHere(w, 'c-ring2', 'c-ring1');
+  createdHere(w, 'c-l0', 'c-l1');
+  for (let i = 1; i < LINEAGE_MAX; i += 1) createdHere(w, `c-l${i}`, `c-l${i + 1}`);
+  addConversation(w.tin.db, `c-l${LINEAGE_MAX}`);
+  createdBy(w, 'tin', 'c-old', 'oak', 'c-b');
+  // c-m0 ← c-m1 … c-m7 (eight entries), c-m7 created by oak's c-z without a line.
+  for (let i = 0; i < LINEAGE_MAX - 1; i += 1) createdHere(w, `c-m${i}`, `c-m${i + 1}`);
+  createdBy(w, 'tin', `c-m${LINEAGE_MAX - 1}`, 'oak', 'c-z');
+  addConversation(w.tin.db, 'c-unbound');
+  setOrigin(w, 'tin', 'c-unbound', { relayId: IDS.oak, conversationId: 'c-b', verified: false });
+  addConversation(w.tin.db, 'c-garbled');
+  w.tin.db.prepare('UPDATE conversations SET origin_json = ? WHERE id = ?').run('{not json', 'c-garbled');
+  addConversation(w.tin.db, 'c-badline');
+  setOrigin(w, 'tin', 'c-badline', { relayId: IDS.oak, conversationId: 'c-b', verified: true, entryId: 'r-oak', epoch: 0, lineage: 'not a line' });
+  const stopOf = (id) => w.tin.parts.verifier().lineStop(id);
+  assert.equal(stopOf('c-known'), null);
+  assert.equal(stopOf('c-orphan'), 'missing');
+  assert.equal(stopOf('c-none'), 'missing');
+  assert.equal(stopOf('c-ring1'), 'loop');
+  assert.equal(stopOf('c-l0'), 'overflow');
+  assert.equal(stopOf('c-l1'), null, 'eight entries are held');
+  assert.equal(stopOf('c-old'), 'no_line');
+  // The first stop is kept: c-z overflows the full line before its missing line is seen.
+  assert.equal(stopOf('c-m0'), 'overflow');
+  assert.equal(stopOf('c-m1'), 'no_line', 'c-z is the eighth entry');
+  assert.equal(stopOf('c-unbound'), 'unread');
+  assert.equal(stopOf('c-garbled'), 'unread');
+  assert.equal(stopOf('c-badline'), 'unread');
+});
+
 // ─── The note names the row that failed ──────────────────────────────────────
 
 // tin c-old ← elm c-b ← tin c-mid ← oak c-r: c-old's creator is elm, c-mid's is oak.

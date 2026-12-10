@@ -124,7 +124,7 @@ test('selfIdentity reports the injected platform and version, the protocol and t
     version: '0.9.4',
     platform: 'win32',
     publicUrl: 'https://relay-a.example.test',
-    remoteRelays: { protocol: 2, inbound: true, imageInputs: true, peerKeys: true, inboundKeys: true, projects: 2 },
+    remoteRelays: { protocol: 2, inbound: true, imageInputs: true, peerKeys: true, inboundKeys: true, projects: 2, browser: 1 },
     capabilities: { answerLink: true },
   });
 });
@@ -238,6 +238,32 @@ test('update validates permission, URL and token changes', () => {
   const quiet = events.length;
   assert.equal(registry.update(entry.id, { permission: 'read', tokenMode: 'own' }).ok, true);
   assert.equal(events.length, quiet, 'a no-op update emits nothing');
+});
+
+test('browserAccess: off by default, a boolean only, and the one thing an inbound-only entry takes', () => {
+  const { registry, events } = setup();
+  const entry = registry.add({ name: 'linux-test', url: 'https://relay-b.example.test' });
+  assert.equal(registry.get(entry.id).browserAccess, undefined);
+  assert.equal(registry.listPublic()[0].browserAccess, undefined);
+  const before = events.length;
+  const on = registry.update(entry.id, { browserAccess: true });
+  assert.equal(on.ok, true);
+  assert.equal(on.relay.browserAccess, true);
+  assert.equal(registry.get(entry.id).browserAccess, true);
+  assert.equal(events.length, before + 1);
+  assert.equal(registry.update(entry.id, { browserAccess: 'yes' }).status, 400);
+  assert.equal(registry.update(entry.id, { browserAccess: true }).ok, true);
+  assert.equal(events.length, before + 1, 'no change, no event');
+  assert.equal(registry.update(entry.id, { browserAccess: false }).relay.browserAccess, undefined);
+  assert.equal(registry.get(entry.id).browserAccess, undefined);
+
+  const { entry: holder } = registry.upsertInboundHolder({ relayId: 'relay-c-0003', name: 'mac-test', protocol: 2 });
+  const allowed = registry.update(holder.id, { browserAccess: true });
+  assert.equal(allowed.ok, true);
+  assert.equal(allowed.relay.inboundOnly, true);
+  assert.equal(registry.listInboundPublic()[0].browserAccess, true);
+  assert.equal(registry.update(holder.id, { browserAccess: false, permission: 'read' }).status, 409, 'nothing else on an inbound-only entry');
+  assert.equal(registry.get(holder.id).browserAccess, true);
 });
 
 test('remove deletes the entry, forgets its unlocks and watch approvals, and hands the entry on', () => {

@@ -115,8 +115,10 @@ register registerAboutRoutes arg0 app
 register registerAboutRoutes arg1 object keyset=K12
 register registerAuthRoutes arg0 app
 register registerAuthRoutes arg1 object keyset=K13
+register registerBrowserLinkRoutes arg0 app
+register registerBrowserLinkRoutes arg1 object keyset=K14
 register registerPreviewRoutes arg0 app
-register registerPreviewRoutes arg1 object keyset=K14
+register registerPreviewRoutes arg1 object keyset=K15
 keyset K1 DEFAULT_CONVERSATION_SESSION_MODE
 keyset K1 DEFAULT_MODEL
 keyset K1 DEFAULT_QUESTION_TIMEOUT_MS
@@ -450,11 +452,18 @@ keyset K13 signInCodes
 keyset K13 signInNotices
 keyset K13 writeSetting
 keyset K14 auth
-keyset K14 previewHealthProbe
-keyset K14 previewRegistry
-keyset K14 recordPreviewCard
-keyset K14 resolveConversationScope
-keyset K14 resolvePreviewWorkspaceRoot
+keyset K14 browserLinkService
+keyset K14 isTrulyLocal
+keyset K14 loopbackUrl
+keyset K14 readSetting
+keyset K14 relayIdentity
+keyset K14 writeSetting
+keyset K15 auth
+keyset K15 previewHealthProbe
+keyset K15 previewRegistry
+keyset K15 recordPreviewCard
+keyset K15 resolveConversationScope
+keyset K15 resolvePreviewWorkspaceRoot
 route USE / [requestMiddleware]
 route USE / [jsonParser]
 route USE / [anonymous]
@@ -720,6 +729,7 @@ route POST /api/remote-projects/check-commit
 route POST /api/remote-projects/import
 route POST /api/remote-projects/move-status
 route POST /api/remote-projects/move-check
+route POST /api/remote-browser/call
 route GET /api/settings/remote-relays
 route POST /api/settings/remote-relays
 route GET /api/settings/agent-sessions
@@ -784,6 +794,11 @@ route POST /api/auth/owner-token/rotate
 route GET /api/auth/notices
 route POST /api/auth/notices/dismiss-signins
 route POST /api/auth/notices/:id/dismiss
+route POST /api/browser-link/pair
+route GET /api/browser-link
+route POST /api/browser-link/codes
+route DELETE /api/browser-link/:id
+route POST /api/settings/browser-link
 route GET /api/previews
 route POST /api/previews
 route DELETE /api/previews/:token
@@ -814,7 +829,7 @@ listener after-start server connection x1
 listener after-start server error x1
 listener after-start server listening x2
 listener after-start server request x1
-listener after-start server upgrade x5
+listener after-start server upgrade x6
 timer at-exit setInterval 60000ms unref x1
 timer at-exit setInterval computed unref x1
 timer at-exit setTimeout computed unref x2

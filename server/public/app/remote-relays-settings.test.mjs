@@ -383,6 +383,21 @@ test('"Agents may" saves the permission', async () => {
   assert.deepEqual(alerts, []);
 });
 
+test('"may use my linked browsers" is off by default and saves browserAccess', async () => {
+  await freshSection();
+  const box = row('rr-1').querySelector('input.remote-relay-browser-access-toggle');
+  assert.equal(box.type, 'checkbox');
+  assert.equal(box.checked, false);
+  assert.equal(box.getAttribute('aria-label'), 'linux-test may use my linked browsers');
+  assert.match(row('rr-1').querySelector('.remote-relay-browser-access').textContent, /may use my linked browsers$/);
+  box.checked = true;
+  box.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+  await settle();
+  assert.deepEqual(requests.find((entry) => entry.method === 'PATCH'), { method: 'PATCH', path: '/api/remote-relays/rr-1', body: { browserAccess: true } });
+  assert.equal(row('rr-1').querySelector('input.remote-relay-browser-access-toggle').checked, true);
+  assert.deepEqual(alerts, []);
+});
+
 test('Check re-probes the relay and repaints its dot', async () => {
   await freshSection();
   row('rr-2').querySelector('.remote-relay-check').click();
@@ -436,8 +451,16 @@ test('an inbound-only relay gets its own row: what it is, and Remove that revoke
   assert.equal(inboundRow.querySelector('.remote-relay-name').textContent, 'report-box');
   assert.equal(inboundRow.querySelector('.remote-relay-key-tag').textContent, 'Inbound only');
   assert.match(inboundRow.querySelector('.remote-relay-peer-key').textContent, /report-box added this relay one way and signs in here with a key this relay gave it \(its key was last used 2 min ago\); its prompts arrive verified\. This relay never calls it: it has no address here\. Remove revokes its key at once\.$/);
-  // Nothing to check, re-pair, open or set: Remove only.
+  // Nothing to check, re-pair, open or set: Remove only, and whether it may use the linked browsers.
   assert.deepEqual([...inboundRow.querySelectorAll('button, a, select')].map((node) => node.className), ['preview-close remote-relay-remove']);
+  const box = inboundRow.querySelector('input.remote-relay-browser-access-toggle');
+  assert.equal(box.checked, false);
+  box.checked = true;
+  box.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+  await settle();
+  assert.deepEqual(requests.find((entry) => entry.method === 'PATCH'), { method: 'PATCH', path: '/api/remote-relays/rr-9', body: { browserAccess: true } });
+  assert.equal(row('rr-9').querySelector('input.remote-relay-browser-access-toggle').checked, true);
+  assert.deepEqual(store.getInboundOnlyRelays().map((relay) => [relay.id, relay.browserAccess]), [['rr-9', true]], 'it stays an inbound-only row');
   // Not offered to @mention.
   assert.deepEqual(store.getRemoteRelays().map((relay) => relay.id), ['rr-1']);
   assert.deepEqual(store.getInboundOnlyRelays().map((relay) => relay.id), ['rr-9']);

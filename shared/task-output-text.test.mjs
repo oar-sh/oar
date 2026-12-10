@@ -263,7 +263,7 @@ test('scrubTaskOutput: cookies, xAI keys, JWTs, OAuth fields and OAR credentials
   ];
   for (const [input, expected] of cases) assert.equal(scrubTaskOutput(input), expected, input);
   // Every credential shape the relay itself recognises loses its value.
-  for (const prefix of ['oaro1_', 'oars1_', 'oarc1_', 'oara1_', 'oarp1_', 'oark1_']) {
+  for (const prefix of ['oaro1_', 'oars1_', 'oarc1_', 'oara1_', 'oarp1_', 'oark1_', 'oarb1_', 'oarbc1_']) {
     const value = fake(prefix, b64);
     assert.match(value, RELAY_CREDENTIAL_PATTERN_FOR_TEST);
     assert.equal(scrubTaskOutput(`x ${value} y`), `x ${prefix}[redacted] y`);

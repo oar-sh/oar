@@ -13,7 +13,9 @@ const {
   apiFetchOrThrow,
   cancelRelayRestart,
   compactConversation,
+  loadDriveFilePreview,
   loadWindowsAutostartSetting,
+  loadWorkspaceFilePreview,
   readableServerError,
   relaunchSessionWorkerWithWorkspaceRoot,
   requestQueueEmpty,
@@ -151,4 +153,43 @@ test('a compact the relay refuses throws its reason; a compact it makes is retur
   await withFetch(answer(200, { ok: true, compactedConversationId: 'conv-2' }), async () => {
     assert.deepEqual(await compactConversation('conv-1'), { ok: true, compactedConversationId: 'conv-2' });
   });
+});
+
+test('a file preview the relay refuses says what failed, why, and the HTTP status', async () => {
+  await withFetch(answer(403, { error: 'Path is outside the allowed drives' }), async () => {
+    assert.deepEqual(await loadDriveFilePreview('D:/notes/plan.md'), {
+      error: 'Failed to load drive file preview: Path is outside the allowed drives (HTTP 403)',
+      status: 403,
+    });
+  });
+  await withFetch(answer(403, new Error('not json')), async () => {
+    assert.deepEqual(await loadDriveFilePreview('D:/notes/plan.md'), {
+      error: 'Failed to load drive file preview: The relay answered HTTP 403.',
+      status: 403,
+    });
+  });
+  let url = '';
+  await withFetch(async (requested) => {
+    url = requested;
+    return answer(404, { error: 'File not found' })();
+  }, async () => {
+    assert.deepEqual(await loadWorkspaceFilePreview('docs/a b.md', 'conv-1'), {
+      error: 'Failed to load file preview: File not found (HTTP 404)',
+      status: 404,
+    });
+  });
+  assert.match(url, /\/api\/files-preview\/docs\/a%20b\.md\?conversationId=conv-1$/);
+});
+
+test('a file preview that never reaches the relay has status 0; a good one is returned', async () => {
+  await withFetch(async () => { throw new TypeError('Failed to fetch'); }, async () => {
+    const result = await loadDriveFilePreview('D:/notes/plan.md');
+    assert.equal(result.status, 0);
+    assert.match(result.error, /^Failed to load drive file preview: .*could not be reached \(Failed to fetch\)/);
+    assert.doesNotMatch(result.error, /\(HTTP /);
+  });
+  await withFetch(answer(200, { path: 'docs/a.md', content: '# A' }), async () => {
+    assert.deepEqual(await loadWorkspaceFilePreview('docs/a.md'), { path: 'docs/a.md', content: '# A' });
+  });
+  assert.equal(await loadDriveFilePreview('  '), null);
 });

@@ -49,6 +49,13 @@ import {
   cleanOpenAIImagePresetName,
   splitOpenAIImagePreset,
 } from './openai-image-presets.mjs';
+import {
+  BROWSER_ERROR_CODES,
+  BROWSER_OP_NAMES,
+  BROWSER_OP_TIMEOUT_DEFAULT_MS,
+  BROWSER_OP_TIMEOUT_MAX_MS,
+  BROWSER_OP_TIMEOUT_MIN_MS,
+} from './browser-link-protocol.mjs';
 
 // The one name every provider lists the tool under. Up to 0.9.17 it was
 // `remote_relay`; that name is still accepted where a runtime dispatches a
@@ -101,6 +108,7 @@ export const REMOTE_RELAY_ACTIONS = Object.freeze([
   'update_slice',
   'next_slice',
   'propose_rule',
+  'browser',
 ]);
 
 // Event subscriptions (shared/relay-events.mjs): `relay` may be left out and
@@ -211,6 +219,8 @@ export const REMOTE_RELAY_ACTION_PERMISSION = Object.freeze({
   next_slice: 'read',
   // A card for the owner, who decides; nothing changes before that.
   propose_rule: 'prompt',
+  // The user's own browser, behind its own setting and card.
+  browser: 'full',
 });
 
 /**
@@ -453,6 +463,14 @@ export const REMOTE_RELAY_ERROR_CODES = Object.freeze({
   alreadyListed: 'REMOTE_RELAY_ALREADY_LISTED',
   // A project's relay (or the relay it moved to) is not paired with this one.
   projectHomeUnpaired: 'PROJECT_HOME_UNPAIRED',
+  // The action `browser` (shared/browser-link-protocol.mjs): no linked browser
+  // is connected, the owner's setting is off, the user said No on the card,
+  // several browsers could take the call, or the browser did not answer.
+  browserOffline: BROWSER_ERROR_CODES.offline,
+  browserDisabled: BROWSER_ERROR_CODES.disabled,
+  browserDeclined: BROWSER_ERROR_CODES.declined,
+  browserAmbiguous: BROWSER_ERROR_CODES.ambiguous,
+  browserTimeout: BROWSER_ERROR_CODES.timeout,
   // Prefix: the remote answered with this HTTP status, e.g. REMOTE_RELAY_HTTP_409.
   httpPrefix: 'REMOTE_RELAY_HTTP_',
 });
@@ -515,7 +533,13 @@ export const REMOTE_RELAY_PEER_ROUTES = Object.freeze([
   'POST /api/remote-projects/activity',
   'POST /api/remote-projects/session-lineage',
   'POST /api/remote-projects/reopened',
+  'POST /api/remote-browser/call',
 ]);
+
+// The action browser on a paired relay: that relay calls the browser linked
+// to it for this relay's agent (browser-link-tool.mjs), when its owner lets
+// this relay use its linked browsers (the registry entry's browserAccess).
+export const REMOTE_RELAY_BROWSER_CALL_PATH = '/api/remote-browser/call';
 
 // The peer-key routes (remote-relay-peer-keys.mjs).
 export const REMOTE_RELAY_PEER_KEY_PATHS = Object.freeze({
@@ -728,6 +752,7 @@ export const REMOTE_RELAY_TOOL_DESCRIPTION =
   + 'survive it; use schedule for those). A restart requested while a turn that relay_restarted woke still runs does not wake that '
   + 'conversation (a once subscription ends with it). '
   + 'project_changed (only when named, with project: its key or id, no sessions): a slice\'s state, a slice moved to another milestone (from, to: milestone keys), a milestone closed, the project paused or resumed, a new warning (its kind and slice; past 5 at once one more with the count of the rest) (keys, ids, states, who: owner, home_agent, paired_agent, or relay for a warning; it ends when the project is deleted). '
+  + 'browser_tab_shared and browser_tab_unshared (only when named, no sessions): a tab the user shares in a browser linked to that relay, or one no longer shared (reason closed, paused, expired or disconnected), with the link, tab id, address, title, site and mode; on a paired relay only while it gave this relay browser access. '
   + 'heartbeat_minutes adds a heartbeat '
   + 'while work runs, so you can tell your watching works. Events within 30 s come as one message; past '
   + `${RELAY_EVENT_LIMITS.wakesPerHour} messages an hour the rest comes as a digest every 10 min, questions and errors at once. `
@@ -774,6 +799,17 @@ export const REMOTE_RELAY_TOOL_DESCRIPTION =
   + 'there, and in ask or plan mode the user approves it first, like a send): the card shows in that session and it gets the answer too. list_questions (session: another one\'s) lists the asks '
   + 'of your conversation, pending and those answered in the last day; withdraw {question_id} takes back one you asked. '
   + 'Only the user answers an ask; answer_question does not. '
+  + 'Browser: browser {relay, op, tab?, args?, timeout_ms?, browser_link?} works in the user\'s own Chrome, which the OAR browser '
+  + 'extension links to a relay: "this", or a paired relay (unlocked here, permission full) whose owner lets this relay use its linked '
+  + 'browsers. The user shares single tabs there, each in mode look (dom, styles, layout, scroll, screenshot, '
+  + 'console, network) or debug (eval, cdp, emulate, navigate, reload as well); status, tabs and open (asks the user to share a tab) '
+  + 'need no tab. tabs lists the shared tabs (tabId, url, title, site, mode, paused, expiresAt); tab is a tabId from it. args go to '
+  + `the extension as they are; timeout_ms (default ${BROWSER_OP_TIMEOUT_DEFAULT_MS}) is how long the op may take. It needs the owner's `
+  + 'setting that agents may use linked browsers, and the user\'s Allow on a card (once, or for this session). Refusals: '
+  + `${BROWSER_ERROR_CODES.offline} (no linked browser connected), ${BROWSER_ERROR_CODES.disabled}, ${BROWSER_ERROR_CODES.declined}, `
+  + `${BROWSER_ERROR_CODES.ambiguous} (several browsers: name browser_link) and ${BROWSER_ERROR_CODES.timeout}; the extension's own `
+  + 'codes (NO_TAB, TAB_NOT_SHARED, DEBUG_MODE_REQUIRED, …) come through as they are. An image in a result (screenshot) comes back '
+  + 'as image {path, width, height, mime, bytes}: a file on the relay you run on, which a markdown image of that path shows. '
   + 'Projects (the tracker of this relay or of a paired one, which keeps and decides on its own projects; relay may be left out: '
   + 'the relay of your session\'s own project, else "this"; a paired relay needs a mention, except for your session\'s own project there): '
   + `list_projects lists them with their progress and warnings (a count; drafts and archived ones left out; relay "${REMOTE_RELAY_PROJECT_ALL}": this relay and the paired relays open here). read_project {project, milestone?} reads one: `
@@ -833,7 +869,8 @@ export const REMOTE_RELAY_TOOL_INPUT_SCHEMA = Object.freeze({
         + 'be woken by events of sessions on this relay or a paired one (relay may be left out: "this"). '
         + 'schedule / list_schedules / unschedule: a prompt this relay queues at a set time, once or repeated (relay may be left out). '
         + 'ask / list_questions / withdraw: a question for the user that does not block you; the answer comes as a relay event (relay may be left out). '
-        + 'list_projects / read_project / update_project / update_slice / next_slice / propose_rule: the projects of this relay or a paired one (relay may be left out).',
+        + 'list_projects / read_project / update_project / update_slice / next_slice / propose_rule: the projects of this relay or a paired one (relay may be left out). '
+        + 'browser: an op in a tab the user shared from their linked Chrome.',
     },
     relay: { type: 'string', description: 'Relay name (or its host) from list_relays, or "this" for the relay you run on. Required except for list_relays.' },
     session: {
@@ -1033,12 +1070,12 @@ export const REMOTE_RELAY_TOOL_INPUT_SCHEMA = Object.freeze({
       type: 'array',
       items: { type: 'string' },
       description: 'subscribe: the session ids to watch, or ["all"] for every session of the relay (later ones too); '
-        + 'not needed when events names only relay_restarted or only project_changed.',
+        + 'not needed when events names only relay_restarted, only project_changed, or only browser_tab_shared and browser_tab_unshared.',
     },
     events: {
       type: 'array',
       items: { type: 'string', enum: [...RELAY_EVENT_SUBSCRIBABLE_TYPES] },
-      description: 'subscribe: which events (default: all but task_started, task_finished, relay_restarted and project_changed, with subagent_finished: '
+      description: 'subscribe: which events (default: all but task_started, task_finished, relay_restarted, project_changed and the browser tab events, with subagent_finished: '
         + 'a shell command that ended well wakes you only when you name task_finished; relay_restarted wakes you when this relay runs again).',
     },
     once: {
@@ -1109,6 +1146,21 @@ export const REMOTE_RELAY_TOOL_INPUT_SCHEMA = Object.freeze({
       maximum: REMOTE_RELAY_LIMITS.taskOutputLinesMax,
       description: `read_task_output / read_worker_log: how many of the last lines (default ${REMOTE_RELAY_LIMITS.taskOutputLinesDefault}).`,
     },
+    op: {
+      type: 'string',
+      enum: [...BROWSER_OP_NAMES],
+      description: 'browser: what to do. status, tabs and open need no tab; dom, styles, layout, scroll, screenshot, console and network '
+        + 'need a tab shared in mode look or debug; eval, cdp, emulate, navigate and reload one shared in mode debug.',
+    },
+    tab: { type: 'integer', description: 'browser: the tab, a tabId from op tabs.' },
+    args: { type: 'object', description: 'browser: the op\'s arguments, passed to the browser extension as they are.' },
+    timeout_ms: {
+      type: 'integer',
+      minimum: BROWSER_OP_TIMEOUT_MIN_MS,
+      maximum: BROWSER_OP_TIMEOUT_MAX_MS,
+      description: `browser: how long the op may take, in ms (${BROWSER_OP_TIMEOUT_MIN_MS} to ${BROWSER_OP_TIMEOUT_MAX_MS}, default ${BROWSER_OP_TIMEOUT_DEFAULT_MS}).`,
+    },
+    browser_link: { type: 'string', description: 'browser: which linked browser (its bl_… id), when several are connected.' },
     milestone: { type: 'string', description: 'read_project: show only this milestone\'s slices, by key or id.' },
     create: { type: 'boolean', description: 'update_project: create the project, with project as its key and name (needs the agent right to create projects).' },
     propose: { type: 'boolean', description: 'update_project, import session only: hand its draft to the owner to confirm or discard.' },
@@ -1291,6 +1343,7 @@ export const REMOTE_RELAY_ACTION_ARGUMENTS = Object.freeze({
   update_slice: Object.freeze(['project', 'slice', 'state', 'note', 'notes', 'link', 'commit', 'branch', 'check_note']),
   next_slice: Object.freeze(['project']),
   propose_rule: Object.freeze(['project', 'text']),
+  browser: Object.freeze(['op', 'tab', 'args', 'timeout_ms', 'browser_link']),
 });
 
 const IGNORED_ARGUMENTS_MAX = 20;
@@ -1419,6 +1472,7 @@ function validateToolInput(input, { maxWaitSeconds, now, providers, sendProvider
   if (REMOTE_RELAY_EVENT_ACTIONS.includes(action)) return validateEventAction(action, input, args);
   if (REMOTE_RELAY_SCHEDULE_ACTIONS.includes(action)) return validateScheduleAction(action, input, args, { now });
   if (REMOTE_RELAY_ASK_ACTIONS.includes(action)) return validateAskAction(action, input, args);
+  if (action === 'browser') return validateBrowserAction(input, args);
 
   if (SESSION_ACTIONS.has(action)) {
     const session = toText(input?.session);
@@ -1846,9 +1900,9 @@ function validateEventAction(action, input, args) {
       if (ids.length) return invalid('a project_changed subscription watches the project, not sessions: leave sessions out');
       args.project = project;
     }
-    // relay_restarted alone watches no session, nor project_changed alone.
+    // relay_restarted alone watches no session, nor project_changed alone, nor the browser tab events.
     if (!ids.length && !needsNoSessions(args.events)) {
-      return invalid('subscribe needs sessions (ids from list_sessions) or ["all"], unless events names only relay_restarted or only project_changed');
+      return invalid('subscribe needs sessions (ids from list_sessions) or ["all"], unless events names only relay_restarted, only project_changed, or only browser_tab_shared and browser_tab_unshared');
     }
     if (ids.length > RELAY_EVENT_LIMITS.sessionsMax) {
       return invalid(`subscribe takes at most ${RELAY_EVENT_LIMITS.sessionsMax} sessions; use ["all"] for more`);
@@ -1963,6 +2017,30 @@ function validateAskAction(action, input, args) {
     args.question_id = id.slice(0, 100);
   }
   return { ok: true, action, args };
+}
+
+// The action `browser`: the op and its tab are checked here, `args` goes to the
+// extension as it is (an object; the extension checks it), the timeout is
+// clamped to its range.
+function validateBrowserAction(input, args) {
+  const op = toText(input?.op).toLowerCase();
+  if (!BROWSER_OP_NAMES.includes(op)) return invalid(`browser needs op, one of: ${BROWSER_OP_NAMES.join(', ')}`);
+  args.op = op;
+  if (input?.tab !== undefined && input?.tab !== null && toText(input.tab) !== '') {
+    const tab = Number(input.tab);
+    if (!Number.isSafeInteger(tab) || tab < 0) return invalid('tab must be a tabId (a whole number) from op tabs');
+    args.tab = tab;
+  }
+  if (input?.args !== undefined && input?.args !== null) {
+    if (typeof input.args !== 'object' || Array.isArray(input.args)) return invalid('args must be an object (the op\'s arguments)');
+    args.args = input.args;
+  }
+  const timeoutMs = clampInteger(input?.timeout_ms, { min: BROWSER_OP_TIMEOUT_MIN_MS, max: BROWSER_OP_TIMEOUT_MAX_MS, fallback: BROWSER_OP_TIMEOUT_DEFAULT_MS });
+  if (timeoutMs === null) return invalid('timeout_ms must be a number of milliseconds');
+  args.timeout_ms = timeoutMs;
+  const link = toText(input?.browser_link);
+  if (link) args.browser_link = link.slice(0, 100);
+  return { ok: true, action: 'browser', args };
 }
 
 // ─── Projects ────────────────────────────────────────────────────────────────
@@ -2522,6 +2600,9 @@ export function summarizeRemoteRelayCall(input = {}) {
     text = `: “${clip(input.question, 60)}”${toText(input?.urgency).toLowerCase() === 'now' ? ' (now)' : ''}`;
   } else if (action === 'withdraw' && toText(input?.question_id)) {
     text = `: ${toText(input.question_id).slice(0, 40)}`;
+  } else if (action === 'browser' && toText(input?.op)) {
+    const tab = toText(input?.tab);
+    return `browser ${clip(input.op, 20)}${relay ? ` on ${relay}` : ''}${tab ? `, tab ${clip(tab, 20)}` : ''}`;
   } else if (REMOTE_RELAY_PROJECT_ACTIONS.includes(action) && toText(input?.project)) {
     const slice = toText(input?.slice);
     const state = toText(input?.state);

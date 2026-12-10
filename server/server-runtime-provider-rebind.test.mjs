@@ -33,6 +33,14 @@ test('no settings change moves a chat to another provider: the empty-chat rebind
   const claude = fs.readFileSync(fileURLToPath(new URL('./services/claude-provider-settings.mjs', import.meta.url)), 'utf8');
   assert.match(claude, /function setClaudeProviderSettings\(/);
   assert.doesNotMatch(claude, /reconcileUnstartedConversationProviders|provider_rebind_failed/);
+  // Nor in the Cursor settings module.
+  const cursor = fs.readFileSync(fileURLToPath(new URL('./services/cursor-provider-settings.mjs', import.meta.url)), 'utf8');
+  assert.match(cursor, /function setCursorProviderSettings\(/);
+  assert.doesNotMatch(cursor, /reconcileUnstartedConversationProviders|provider_rebind_failed/);
+  // Nor in the Grok settings module.
+  const grok = fs.readFileSync(fileURLToPath(new URL('./services/grok-provider-settings.mjs', import.meta.url)), 'utf8');
+  assert.match(grok, /function setGrokProviderSettings\(/);
+  assert.doesNotMatch(grok, /reconcileUnstartedConversationProviders|provider_rebind_failed/);
   // Changing an empty OpenAI chat's model keeps its provider, and stays.
   assert.match(source, /async function rebindUnstartedOpenAIConversationModel\(/);
 });

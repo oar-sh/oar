@@ -975,6 +975,9 @@ test('the last-use line: a use, none since the record began, nothing known', () 
   assert.equal(security.describeSigninEntry({ label: 'Chrome on Android', address: '127.0.0.1', via: 'token', at: '2026-11-11T09:00:00.000Z' }, now), 'Chrome on Android, 127.0.0.1, via the relay token · 3 h ago');
   assert.equal(security.describeSigninEntry({ label: 'Chrome on Android', via: 'code' }, now), 'Chrome on Android, via a sign-in link');
   assert.equal(security.describeSigninSummary([]), '');
+  // A linked browser (the extension's pairing) reads as such, not as a sign-in.
+  assert.equal(security.describeSigninNotice({ label: 'Chrome on Linux', via: 'browser_link' }), 'Browser linked: Chrome on Linux');
+  assert.equal(security.describeSigninEntry({ label: 'Chrome on Linux', via: 'browser_link' }, now), 'Chrome on Linux, linked as a browser');
 });
 
 test('3b: a quiet dot on the Security tab and a tag on the token row while a new token is recommended, gone after a rotation', async () => {

@@ -56,6 +56,7 @@ import { migrateProjectFilings } from './migrations/0047-project-filings.mjs';
 import { migrateProjectMoves } from './migrations/0048-project-moves.mjs';
 import { migrateProjectMoveOffers } from './migrations/0049-project-move-offers.mjs';
 import { migrateProjectUsage } from './migrations/0050-project-usage.mjs';
+import { migrateBrowserLinks } from './migrations/0051-browser-links.mjs';
 import { noteCopilotSwitchMigrationFailed } from './services/copilot-settings-service.mjs';
 import { migrateImageConversationSchema } from './repositories/image-conversation-repository.mjs';
 
@@ -1214,6 +1215,14 @@ try {
   migrateProjectUsage(db);
 } catch (error) {
   console.warn(`[projects] migration 0050 failed; retrying on next boot: ${error?.message || error}`);
+}
+
+// The browsers linked to this relay. Without it no browser can pair (the
+// service answers that), so a failure is logged and retried next boot.
+try {
+  migrateBrowserLinks(db);
+} catch (error) {
+  console.warn(`[browser-link] migration 0051 failed; retrying on next boot: ${error?.message || error}`);
 }
 
 const conversationColumns = db.prepare(`PRAGMA table_info(conversations)`).all().map((c) => c.name);

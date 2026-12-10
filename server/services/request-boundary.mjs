@@ -55,6 +55,17 @@ export function cliForwardingHeaderOf(req) {
  */
 export function isCliOverLoopback(principal, req, { isTrulyLocal = defaultLocalCheck().isTrulyLocal } = {}) {
   if (principal?.kind !== 'agent' || principal.agentKind !== 'c') return false;
+  return isStrictlyLocal(req, { isTrulyLocal });
+}
+
+/**
+ * A truly local request (`isTrulyLocal`) that carries none of the proxy
+ * headers of CLI_LOOPBACK_FORWARDING_HEADERS either, `X-Forwarded-Proto`
+ * included: straight over loopback, never through a tunnel or a same-host
+ * reverse proxy. The `oar` command's loopback calls and the browser link's
+ * pairing and socket (browser-link-routes.mjs) take only such requests.
+ */
+export function isStrictlyLocal(req, { isTrulyLocal = defaultLocalCheck().isTrulyLocal } = {}) {
   if (cliForwardingHeaderOf(req)) return false;
   try {
     return isTrulyLocal(req) === true;

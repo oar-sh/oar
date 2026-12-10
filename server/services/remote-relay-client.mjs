@@ -1,11 +1,13 @@
 'use strict';
 
 import {
+  REMOTE_RELAY_BROWSER_CALL_PATH,
   REMOTE_RELAY_ERROR_CODES,
   REMOTE_RELAY_HEADERS,
   REMOTE_RELAY_LIMITS,
   checkRemoteRelayUrlPolicy,
 } from '../../shared/remote-relay-contract.mjs';
+import { BROWSER_LINK_MAX_FRAME_BYTES } from '../../shared/browser-link-protocol.mjs';
 import { PEER_KEY_PREFIX } from '../../shared/relay-credentials.mjs';
 import { identityHeld, usablePeerToken } from './remote-relay-peer-keys.mjs';
 
@@ -136,6 +138,11 @@ function networkError(relay, error, timeoutMs) {
     `${relayLabel(relay)} is not reachable (${detail})`,
     { detail },
   );
+}
+
+/** The caller gave up on the call (its signal): no answer is waited for. */
+function cancelledError(relay) {
+  return new RemoteRelayError(REMOTE_RELAY_ERROR_CODES.offline, `The call to ${relayLabel(relay)} was cancelled`, { detail: 'cancelled' });
 }
 
 /**
@@ -300,7 +307,9 @@ export function createRemoteRelayClient({
     }
   }
 
-  async function requestOnce(relay, method, path, { body, query, hops = 1, timeoutMs } = {}) {
+  // `signal`: the caller's abort, on top of the timeout. The browser's route
+  // answers images, so its answers may be as large as a browser link frame.
+  async function requestOnce(relay, method, path, { body, query, hops = 1, timeoutMs, signal = null } = {}) {
     const target = buildUrl(relay, path, query);
     const policy = checkRemoteRelayUrlPolicy(target);
     if (!policy.ok) {
@@ -349,10 +358,10 @@ export function createRemoteRelayClient({
         ...(hasBody ? { body: JSON.stringify(body) } : {}),
         // A redirect would carry the bearer token to wherever it points.
         redirect: 'manual',
-        signal: AbortSignal.timeout(effectiveTimeoutMs),
+        signal: signal ? AbortSignal.any([AbortSignal.timeout(effectiveTimeoutMs), signal]) : AbortSignal.timeout(effectiveTimeoutMs),
       });
     } catch (error) {
-      throw networkError(relay, error, effectiveTimeoutMs);
+      throw signal?.aborted ? cancelledError(relay) : networkError(relay, error, effectiveTimeoutMs);
     }
 
     const status = Number(response?.status) || 0;
@@ -367,10 +376,10 @@ export function createRemoteRelayClient({
 
     let text;
     try {
-      text = await readCappedText(response, relay, maxBytes);
+      text = await readCappedText(response, relay, path === REMOTE_RELAY_BROWSER_CALL_PATH ? BROWSER_LINK_MAX_FRAME_BYTES : maxBytes);
     } catch (error) {
       if (error instanceof RemoteRelayError) throw error;
-      throw networkError(relay, error, effectiveTimeoutMs);
+      throw signal?.aborted ? cancelledError(relay) : networkError(relay, error, effectiveTimeoutMs);
     }
     const parsed = parseJson(text);
 

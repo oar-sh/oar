@@ -41,7 +41,7 @@ test('the default takes sub-agent ends, not every task end; task_finished is opt
   assert.deepEqual([...RELAY_EVENT_DEFAULT_TYPES], ['question_asked', 'error', 'turn_end', 'subagent_finished', 'task_failed', 'stalled', 'all_idle', 'board_settled']);
   assert.deepEqual([...RELAY_EVENT_SUBSCRIBABLE_TYPES], [
     'question_asked', 'error', 'turn_end', 'task_started', 'task_finished', 'subagent_finished', 'task_failed', 'stalled', 'all_idle',
-    'board_settled', 'relay_restarted', 'project_changed',
+    'board_settled', 'relay_restarted', 'project_changed', 'browser_tab_shared', 'browser_tab_unshared',
   ]);
   assert.ok(!RELAY_EVENT_TYPES.includes('subagent_finished'), 'never an event of its own');
   const finished = (kind) => event('task_finished', { kind, description: 'x', status: 'completed' });

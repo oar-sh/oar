@@ -7,11 +7,16 @@ import Database from 'better-sqlite3';
 
 import { createSessionRepository } from './repositories/session-repository.mjs';
 import { applySchema } from './db-schema.mjs';
+import { cursorEntryEffortLevels, cursorEntrySupportsReasoningOff } from './services/cursor-provider-settings.mjs';
 
 // server-runtime.mjs boots a live server on import, so these tests inspect the
 // source as text instead of importing it.
 const sourcePath = fileURLToPath(new URL('./server-runtime.mjs', import.meta.url));
 const source = fs.readFileSync(sourcePath, 'utf8').replace(/\r\n/g, '\n');
+// The Cursor settings, its token, allowances and model discovery live in their
+// own module (services/cursor-provider-settings.mjs).
+const cursorPath = fileURLToPath(new URL('./services/cursor-provider-settings.mjs', import.meta.url));
+const cursorSource = fs.readFileSync(cursorPath, 'utf8').replace(/\r\n/g, '\n');
 
 function sliceBetween(startMarker, endMarker) {
   const start = source.indexOf(startMarker);
@@ -21,19 +26,24 @@ function sliceBetween(startMarker, endMarker) {
   return source.slice(start, end);
 }
 
+// One function of the factory, from its first line to its closing brace.
+function cursorFunction(startMarker) {
+  const start = cursorSource.indexOf(startMarker);
+  assert.notEqual(start, -1, `expected cursor-provider-settings.mjs to contain ${startMarker}`);
+  const end = cursorSource.indexOf('\n  }\n', start);
+  assert.notEqual(end, -1, `expected the end of ${startMarker}`);
+  return cursorSource.slice(start, end + 4);
+}
+
 test('cursor provider constants pin the composer default', () => {
-  assert.match(source, /const DEFAULT_CURSOR_MODEL = 'composer-2\.5';/);
-  assert.match(source, /const DEFAULT_CURSOR_MODELS = \['composer-2\.5'\];/);
+  assert.match(cursorSource, /const DEFAULT_CURSOR_MODEL = 'composer-2\.5';/);
+  assert.match(cursorSource, /const DEFAULT_CURSOR_MODELS = \['composer-2\.5'\];/);
 });
 
 test('cursor discovery records whether a model can actually turn reasoning off', () => {
-  const detectSource = sliceBetween(
-    'function cursorEntrySupportsReasoningOff(entry) {',
-    '\nfunction cursorEntryEffortLevels(',
-  );
   // Must mirror resolveCursorReasoningParams: 'thinking' or an explicit 'none'
   // effort value are the only ways the SDK can be told to stop reasoning.
-  const detect = new Function(`${detectSource}\nreturn cursorEntrySupportsReasoningOff;`)();
+  const detect = cursorEntrySupportsReasoningOff;
   assert.equal(detect({ parameters: [{ id: 'thinking', values: [] }] }), true);
   assert.equal(detect({ parameters: [{ id: 'reasoning', values: [{ value: 'none' }, { value: 'low' }] }] }), true);
   assert.equal(detect({ parameters: [{ id: 'effort', values: ['low', 'high'] }] }), false);
@@ -44,7 +54,7 @@ test('cursor discovery records whether a model can actually turn reasoning off',
   assert.equal(detect({ parameters: [] }), false);
   assert.equal(detect({}), false);
 
-  const discoverySource = sliceBetween('async function refreshCursorProviderModels(', '\nfunction readGrokModelListSetting(');
+  const discoverySource = cursorFunction('async function refreshCursorProviderModels(');
   assert.match(discoverySource, /reasoningOffByModel\[modelId\.toLowerCase\(\)\] = cursorEntrySupportsReasoningOff\(entry\);/);
   assert.match(discoverySource, /CURSOR_MODEL_REASONING_OFF_SETTING_KEY, JSON\.stringify\(reasoningOffByModel\)/);
 });
@@ -94,38 +104,23 @@ test('shared route deps export the cursor settings trio', () => {
 });
 
 test('cursor model discovery is timeout-guarded around @cursor/sdk', () => {
-  const refreshSource = sliceBetween(
-    'async function refreshCursorProviderModels(',
-    '\nconst DEFAULT_CONFIG',
-  );
+  const refreshSource = cursorFunction('async function refreshCursorProviderModels(');
   // The SDK the relay installed (agent-sdk-loader.mjs).
   assert.match(refreshSource, /await loadAgentSdk\('cursor'\)/);
   assert.match(refreshSource, /CURSOR_MODEL_DISCOVERY_TIMEOUT_MS/);
-  assert.match(source, /const CURSOR_MODEL_DISCOVERY_TIMEOUT_MS = 20_000;/);
+  assert.match(cursorSource, /const CURSOR_MODEL_DISCOVERY_TIMEOUT_MS = 20_000;/);
 });
 
 test('cursor model discovery persists per-model effort tiers', () => {
-  const refreshSource = sliceBetween(
-    'async function refreshCursorProviderModels(',
-    '\nconst DEFAULT_CONFIG',
-  );
+  const refreshSource = cursorFunction('async function refreshCursorProviderModels(');
   assert.match(refreshSource, /cursorEntryEffortLevels\(entry\)/);
   assert.match(refreshSource, /CURSOR_MODEL_EFFORTS_SETTING_KEY, JSON\.stringify\(effortsByModel\)/);
-  assert.match(source, /const CURSOR_MODEL_EFFORTS_SETTING_KEY = 'cursor_model_efforts';/);
+  assert.match(cursorSource, /const CURSOR_MODEL_EFFORTS_SETTING_KEY = 'cursor_model_efforts';/);
 });
 
 test('cursorEntryEffortLevels maps effort/reasoning params into composer tiers', () => {
-  // The mapper is pure, so evaluate its source directly against live-shaped
-  // models.list entries rather than asserting on its text.
-  const mapperSource = sliceBetween(
-    'function cursorEntryEffortLevels(entry) {',
-    '\nasync function refreshCursorProviderModels(',
-  );
-  const cursorEntryEffortLevels = new Function(
-    'CURSOR_EFFORT_LEVELS',
-    `${mapperSource}\nreturn cursorEntryEffortLevels;`,
-  )(new Set(['none', 'low', 'medium', 'high', 'xhigh', 'max']));
-
+  // The mapper is pure (a plain export), so it runs against live-shaped
+  // models.list entries rather than being asserted on its text.
   assert.deepEqual(cursorEntryEffortLevels({
     id: 'gpt-5.4',
     parameters: [
@@ -165,41 +160,29 @@ test('cursorEntryEffortLevels maps effort/reasoning params into composer tiers',
 });
 
 test('cursor settings expose per-model efforts with a none-first ladder', () => {
-  const settingsSource = sliceBetween(
-    'function getCursorProviderSettings() {',
-    '\nfunction setCursorProviderSettings(',
-  );
+  const settingsSource = cursorFunction('function getCursorProviderSettings() {');
   assert.match(settingsSource, /readCursorModelEffortsSetting\(\)/);
   assert.match(settingsSource, /effortsByModel\[key\] = \['none',[\s\S]*?discoveredEfforts\.filter\([\s\S]*?!== 'none'/);
   // Key rotation and removal both invalidate the discovered efforts.
-  const updateSource = sliceBetween(
-    'function setCursorProviderSettings(',
-    '\nconst CURSOR_MODEL_DISCOVERY_TIMEOUT_MS',
-  );
+  const updateSource = cursorFunction('function setCursorProviderSettings(');
   const effortDeletes = updateSource.match(/stmts\.deleteAppSetting\.run\(CURSOR_MODEL_EFFORTS_SETTING_KEY\);/g) || [];
   assert.equal(effortDeletes.length, 2);
 });
 
 test('cursor settings honor the models Select Models turned on', () => {
-  assert.match(source, /const CURSOR_ENABLED_MODELS_SETTING_KEY = 'cursor_enabled_models';/);
-  const settingsSource = sliceBetween(
-    'function getCursorProviderSettings() {',
-    '\nfunction setCursorProviderSettings(',
-  );
+  assert.match(cursorSource, /const CURSOR_ENABLED_MODELS_SETTING_KEY = 'cursor_enabled_models';/);
+  const settingsSource = cursorFunction('function getCursorProviderSettings() {');
   // The model map decides, built once from the old allowlist; the default
   // model always stays on and an empty selection never means "all".
   assert.match(settingsSource, /providerModelState\.resolve\('cursor', \{/);
   assert.match(settingsSource, /legacyAllowlist: \(\) => \{[\s\S]*?CURSOR_ENABLED_MODELS_SETTING_KEY/);
   assert.match(settingsSource, /availableModels,[\s\S]{0,80}?enabledModels: resolvedModels,/);
-  const updateSource = sliceBetween(
-    'function setCursorProviderSettings(',
-    '\nconst CURSOR_MODEL_DISCOVERY_TIMEOUT_MS',
-  );
+  const updateSource = cursorFunction('function setCursorProviderSettings(');
   assert.match(updateSource, /providerModelState\.select\('cursor', \{/);
   assert.doesNotMatch(updateSource, /CURSOR_ENABLED_MODELS_SETTING_KEY/);
   // Key removal keeps the map: a key added again finds its models as they were.
   assert.match(updateSource, /stmts\.deleteAppSetting\.run\(CURSOR_MODELS_SETTING_KEY\);\n\s*stmts\.deleteAppSetting\.run\(CURSOR_MODEL_EFFORTS_SETTING_KEY\);/);
-  const discoverySource = sliceBetween('async function refreshCursorProviderModels(', '\nfunction readGrokModelListSetting(');
+  const discoverySource = cursorFunction('async function refreshCursorProviderModels(');
   assert.match(discoverySource, /providerModelState\.reconcile\('cursor', \{ availableModels: getCursorProviderSettings\(\)\.availableModels \}\)/);
   assert.match(discoverySource, /return \{ ok: true, models, newModels: added, error: null \};/);
 });

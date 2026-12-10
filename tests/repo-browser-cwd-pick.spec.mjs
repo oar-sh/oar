@@ -106,6 +106,10 @@ test.describe("Repo browser reopen persistence and CWD pick mode", () => {
     });
     await page.goto(`/?token=${encodeURIComponent(token)}`);
     await page.waitForLoadState("networkidle");
+    // The network can idle while the page still waits for its service worker,
+    // before the app has signed in and set window.openRepoBrowser and the
+    // rest; the start screen leaves once it has.
+    await expect(page.locator("#startup-loading")).toHaveCount(0);
   });
 
   test("reopening the browser keeps loaded branches without a manual Refresh", async ({ page }) => {

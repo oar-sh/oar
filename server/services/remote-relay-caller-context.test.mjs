@@ -864,6 +864,61 @@ test('an agent right\'s card fails closed without a running turn', async () => {
   assert.equal(db.prepare(`SELECT COUNT(*) AS n FROM relay_questions`).get().n, 0);
 });
 
+// ─── The action browser's card ───────────────────────────────────────────────
+
+/** The browser card on q-1, answered with `answer` on the first poll. */
+async function answeredBrowserCard(answer, { browser = { op: 'screenshot', tab: 12, title: 'Checkout', site: 'shop.example.com:8080', debug: false }, relay = { id: 'self', name: 'relay-a', local: true } } = {}) {
+  let harness;
+  harness = setup({
+    onSleep: () => harness.db.prepare(`UPDATE relay_questions SET status = 'answered', answer = ? WHERE id = 'question-1'`).run(answer),
+  });
+  seedConversation(harness.db, { title: 'Lead' });
+  seedTurn(harness.db, { id: 'q-1' });
+  const result = await harness.context.requestApproval({
+    conversationId: 'c-1',
+    callerContext: harness.context.getCallerContext('c-1'),
+    relay,
+    action: 'browser',
+    args: { relay: 'this', op: browser.op, tab: browser.tab },
+    browser,
+  });
+  return { result, row: questionRow(harness.db, 'question-1') };
+}
+
+test('the browser card: its header, three answers, the op and the tab, asked in agent mode too', async () => {
+  const { row } = await answeredBrowserCard('Allow once');
+  assert.deepEqual(JSON.parse(row.choices), ['Allow once', 'Allow for this session', 'No']);
+  assert.match(row.prompt, /^This agent wants to use your browser linked to this relay: screenshot in tab 12 “Checkout” \(shop\.example\.com:8080\)\./);
+  assert.match(row.prompt, /Allow for this session lets this conversation's agent run any op in the tabs you share there without asking again, debug ops \(eval, navigate, …\) included\. No refuses it\./);
+  assert.doesNotMatch(row.prompt, /debug mode/);
+  const context = JSON.parse(row.request).context;
+  assert.equal(context.header, 'Browser');
+  assert.equal(context.source, 'remote_relay');
+  assert.equal(context.summary, 'Use your linked browser on this relay requested by \'Lead\'');
+  assert.doesNotMatch(context.summary, /Checkout/, 'the tab stays in the card');
+  assert.match(context.rationale, /only in the tabs you share/);
+  const debug = await answeredBrowserCard('No', { browser: { op: 'eval', tab: 3, debug: true }, relay: RELAY });
+  assert.match(debug.row.prompt, /^This agent wants to use your browser linked to relay "linux-test": eval in tab 3\./);
+  assert.match(debug.row.prompt, /debug mode: it can run code in the page/);
+});
+
+test('the browser card resolves Allow once, Allow for this session and No; anything else refuses', async () => {
+  assert.deepEqual((await answeredBrowserCard('Allow once')).result, { approved: true, scope: 'once' });
+  assert.deepEqual((await answeredBrowserCard('Allow for this session')).result, { approved: true, scope: 'session' });
+  assert.deepEqual((await answeredBrowserCard('No')).result, { approved: false });
+  const typed = await answeredBrowserCard('Allow');
+  assert.equal(typed.result.approved, false);
+  assert.equal(typed.result.error, 'The approval question was answered with none of its choices.');
+});
+
+test('the browser card fails closed without a running turn', async () => {
+  const { db, context } = setup();
+  seedConversation(db);
+  const refused = await context.requestApproval({ conversationId: 'c-1', callerContext: context.getCallerContext('c-1'), relay: RELAY, action: 'browser', browser: { op: 'tabs' } });
+  assert.equal(refused.code, CODES.noTurn);
+  assert.match(refused.error, /^Using the browser needs the user's approval/);
+});
+
 test('turnRows name each processing row: the user\'s, an agent\'s, a relay event, a continuation', () => {
   const { db, context, repository } = setup();
   seedConversation(db);

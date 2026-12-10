@@ -23,6 +23,13 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 export const VENDOR_DIR = path.join(repoRoot, 'server', 'public', 'vendor');
 export const MANIFEST_NAME = 'manifest.json';
 
+const KATEX_FONTS = [
+  'AMS-Regular', 'Caligraphic-Bold', 'Caligraphic-Regular', 'Fraktur-Bold', 'Fraktur-Regular',
+  'Main-Bold', 'Main-BoldItalic', 'Main-Italic', 'Main-Regular', 'Math-BoldItalic', 'Math-Italic',
+  'SansSerif-Bold', 'SansSerif-Italic', 'SansSerif-Regular', 'Script-Regular',
+  'Size1-Regular', 'Size2-Regular', 'Size3-Regular', 'Size4-Regular', 'Typewriter-Regular',
+].map((name) => `dist/fonts/KaTeX_${name}.woff2`);
+
 // Each entry: the package, the files in it the page needs (a trailing slash
 // takes every file directly in that folder), and its licence file.
 export const VENDOR_SPEC = [
@@ -32,9 +39,11 @@ export const VENDOR_SPEC = [
   },
   {
     package: 'katex',
-    // katex.min.css loads the fonts by relative path (fonts/KaTeX_*), so the
-    // whole fonts folder comes along and keeps its place next to the CSS.
-    files: ['dist/katex.min.css', 'dist/katex.min.js', 'dist/contrib/mhchem.min.js', 'dist/fonts/', 'LICENSE'],
+    // katex.min.css loads the fonts by relative path (fonts/KaTeX_*), so they
+    // keep their place next to the CSS. Only the woff2 files come along: the
+    // CSS names woff2 first in every @font-face, and each browser that runs
+    // the page takes it, so the .woff and .ttf fallbacks are never fetched.
+    files: ['dist/katex.min.css', 'dist/katex.min.js', 'dist/contrib/mhchem.min.js', ...KATEX_FONTS, 'LICENSE'],
   },
   {
     // highlight.js's own npm package has no prebuilt browser files; this one

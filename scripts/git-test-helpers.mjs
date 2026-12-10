@@ -7,6 +7,11 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { clearGitConfigEnv } from '../tests/helpers/git-env.mjs';
+
+// The git these helpers spawn, and the git the scripts under test spawn, see
+// only the settings the sandbox makes: none the session put in the environment.
+clearGitConfigEnv();
 
 export function gitIn(cwd) {
   return (...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();

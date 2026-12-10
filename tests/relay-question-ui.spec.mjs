@@ -54,6 +54,14 @@ function buildLongText(prefix) {
 }
 
 async function openRepoBrowserFromComposer(page) {
+  // The network can idle while the page still waits for its service worker,
+  // before the app has signed in; the start screen leaves once it has.
+  await expect(page.locator("#startup-loading")).toHaveCount(0);
+  // The composer's buttons can be drawn after networkidle: wait for any one
+  // of the three before choosing, or a desktop page falls through to the fab.
+  await expect(
+    page.locator("#repo-browser-desktop-btn:visible, #repo-browser-input-btn:visible, #repo-browser-fab:visible").first(),
+  ).toBeVisible();
   const desktopBtn = page.locator("#repo-browser-desktop-btn");
   if (await desktopBtn.isVisible().catch(() => false)) {
     await desktopBtn.click();
@@ -1198,6 +1206,7 @@ test("shows current context from the context button", async ({ page, request }) 
     await page.goto(`/?token=${encodeURIComponent(token)}`);
     await page.waitForLoadState("networkidle");
     await page.waitForFunction(() => typeof window.openConversation === "function");
+    await expect(page.locator("#startup-loading")).toHaveCount(0);
     await page.evaluate(async (id) => {
       if (id) await window.openConversation(id);
     }, conversationId);

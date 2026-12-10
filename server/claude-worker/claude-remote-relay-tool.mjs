@@ -17,6 +17,7 @@ import {
   REMOTE_RELAY_THINKING_DISPLAYS,
 } from '../../shared/remote-relay-contract.mjs';
 import { RELAY_ASK_URGENCIES } from '../../shared/relay-asks.mjs';
+import { BROWSER_OP_NAMES } from '../../shared/browser-link-protocol.mjs';
 import { OPENAI_IMAGE_BACKGROUNDS, OPENAI_IMAGE_OUTPUT_FORMATS } from '../../shared/openai-image-options.mjs';
 import {
   REMOTE_RELAY_CALL_FAILED,
@@ -139,6 +140,12 @@ export const REMOTE_RELAY_TOOL_ZOD_SHAPE = {
   schedule_id: text('schedule_id'),
   task_id: text('task_id'),
   lines: number('lines'),
+  op: choice('op', BROWSER_OP_NAMES),
+  tab: number('tab'),
+  // Loose: the browser extension checks an op's arguments.
+  args: z.looseObject({}).optional().describe(FIELDS.args.description),
+  timeout_ms: number('timeout_ms'),
+  browser_link: text('browser_link'),
   milestone: text('milestone'),
   create: z.boolean().optional().describe(FIELDS.create.description),
   propose: z.boolean().optional().describe(FIELDS.propose.description),

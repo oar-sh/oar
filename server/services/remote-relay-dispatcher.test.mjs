@@ -3993,6 +3993,16 @@ test('relay_restarted alone watches no session: no card; on a paired relay it is
   assert.equal(paired.remote.calls.length, 0);
 });
 
+test('the browser tab events alone on this relay watch no session: no card', async () => {
+  const { run, approvals, relayEvents } = setupEvents();
+  const result = await run('subscribe', { events: ['browser_tab_shared', 'browser_tab_unshared'] });
+  assert.equal(result.status, 200, JSON.stringify(result.body));
+  assert.equal(approvals.length, 0);
+  assert.deepEqual(relayEvents.subscriptions[0].sessions, []);
+  assert.deepEqual(relayEvents.subscriptions[0].events, ['browser_tab_shared', 'browser_tab_unshared']);
+  assert.match(result.body.summary, /subscribe → .*: browser_tab_shared and browser_tab_unshared \(sub_fixture1\)/);
+});
+
 test('subscribe hands digest_minutes, quiet_hours and exclude to the service and names them on the card', async () => {
   const { run, approvals, relayEvents } = setupEvents();
   const quiet = { from: '23:00', to: '06:00', tz: 'Europe/Berlin' };

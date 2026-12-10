@@ -51,6 +51,12 @@ const APPROVAL_ALLOW = 'Allow';
 // The loop guard's card only: Allow, and switch the guard off for the conversation.
 const APPROVAL_ALLOW_SESSION = 'Allow for this session';
 const APPROVAL_DENY = 'Deny';
+// The action `browser`'s card: the user's own browser, so it is asked in every
+// relay mode; "for this session" is remembered for the conversation.
+const BROWSER_HEADER = 'Browser';
+const BROWSER_ALLOW_ONCE = 'Allow once';
+const BROWSER_NO = 'No';
+const BROWSER_CHOICES = Object.freeze([BROWSER_ALLOW_ONCE, APPROVAL_ALLOW_SESSION, BROWSER_NO]);
 const EXCERPT_MAX = 200;
 // A project key on the paused-project line: a key is at most 40 characters.
 const PAUSED_KEY_MAX = 40;
@@ -113,6 +119,7 @@ const APPROVAL_VERBS = Object.freeze({
   archive: 'archive a session',
   schedule: 'schedule a prompt',
   ask: 'ask you a question on behalf of another session',
+  browser: 'use your linked browser',
 });
 
 /**
@@ -247,6 +254,19 @@ function formatAgentRightPrompt(agentRight, where) {
   ].join('\n\n');
 }
 
+// `browser`: `{ op, tab, title, site, debug }`, the tab as the relay knows it from the shared tabs.
+function formatBrowserPrompt(browser, where) {
+  const op = excerpt(browser.op) || 'an op';
+  const tab = Number.isSafeInteger(browser.tab) ? ` in tab ${browser.tab}` : '';
+  const title = excerpt(browser.title) ? ` “${excerpt(browser.title)}”` : '';
+  const site = excerpt(browser.site) ? ` (${excerpt(browser.site)})` : '';
+  return [
+    `This agent wants to use your browser linked to ${where}: ${op}${tab}${title}${site}.`,
+    ...(browser.debug ? ['This op needs a tab shared in debug mode: it can run code in the page and change it.'] : []),
+    `${BROWSER_ALLOW_ONCE} allows this call only. ${APPROVAL_ALLOW_SESSION} lets this conversation's agent run any op in the tabs you share there without asking again, debug ops (eval, navigate, …) included. ${BROWSER_NO} refuses it.`,
+  ].join('\n\n');
+}
+
 /**
  * The create_session card's line for a paused project (`{ key, pausedUntil }`,
  * cleaned by pausedFacts): its key and date only, never its name, goal or
@@ -258,12 +278,13 @@ function formatPausedProjectLine(pausedProject) {
   return `The project ${key ? `"${key}" ` : ''}is paused${until}. Allow starts this one session anyway; Deny refuses it.`;
 }
 
-export function formatRemoteRelayApprovalPrompt({ relay, action, args = {}, caller = null, agentPrompts = 0, localSessions = false, watch = null, group = null, sessionSettings = null, agentRight = null, pausedProject = null } = {}) {
+export function formatRemoteRelayApprovalPrompt({ relay, action, args = {}, caller = null, agentPrompts = 0, localSessions = false, watch = null, group = null, sessionSettings = null, agentRight = null, pausedProject = null, browser = null } = {}) {
   if (watch && typeof watch === 'object') return formatWatchApprovalPrompt(watch);
   const local = relay?.local === true;
   const name = toText(relay?.name) || 'a remote relay';
   const where = local ? 'this relay' : `relay "${name}"`;
   if (agentRight && typeof agentRight === 'object') return formatAgentRightPrompt(agentRight, where);
+  if (browser && typeof browser === 'object') return formatBrowserPrompt(browser, where);
   const verb = APPROVAL_VERBS[action] || toText(action).replace(/_/g, ' ') || 'act';
   const target = args.session ? ` (session ${shortId(args.session)})` : '';
   // The once-per-conversation card for changing sessions the calling conversation did not start.
@@ -574,13 +595,17 @@ export function createRemoteRelayCallerContext({
    * four answers: it resolves `{ approved:true, scope:'once' | 'session' |
    * 'always' }` or `{ approved:false }` (No); the agent rights service acts on
    * the scope.
+   * `browser` (`{ op, tab, title, site, debug }`) makes it the action
+   * `browser`'s card (Allow once / Allow for this session / No), asked in every
+   * relay mode: `{ approved:true, scope:'once' | 'session' }` or `{ approved:false }`.
    */
-  async function requestApproval({ conversationId, callerContext, relay, action, args = {}, signal, agentPrompts = 0, localSessions = false, watch = null, group = null, sessionSettings = null, agentRight = null, pausedProject = null } = {}) {
+  async function requestApproval({ conversationId, callerContext, relay, action, args = {}, signal, agentPrompts = 0, localSessions = false, watch = null, group = null, sessionSettings = null, agentRight = null, pausedProject = null, browser = null } = {}) {
     const rowId = toText(callerContext?.processingRowId);
     const row = rowId ? getQueueRow.get(rowId) : null;
     if (!row || row.status !== 'processing') {
       let error = 'This write action needs the user\'s approval, but the conversation has no running turn to ask on.';
       if (agentRight) error = 'This needs the owner\'s approval, but the conversation has no running turn to ask on.';
+      else if (browser) error = 'Using the browser needs the user\'s approval, but the conversation has no running turn to ask on.';
       else if (watch) error = 'Watching sessions needs the user\'s approval, but the conversation has no running turn to ask on.';
       else if (localSessions) error = 'Starting sessions on this relay needs the user\'s approval once per conversation, but the conversation has no running turn to ask on.';
       else if (sessionSettings) error = 'Changing a session this conversation did not start needs the owner\'s approval once per conversation, but the conversation has no running turn to ask on.';
@@ -592,12 +617,16 @@ export function createRemoteRelayCallerContext({
     const relayMode = normalizeMode(row.relay_mode);
     const loopGuard = agentPrompts > 0;
     const rights = !!agentRight && typeof agentRight === 'object';
-    const choices = rights ? AGENT_RIGHT_CHOICES : (loopGuard ? [APPROVAL_ALLOW, APPROVAL_ALLOW_SESSION, APPROVAL_DENY] : [APPROVAL_ALLOW, APPROVAL_DENY]);
-    const prompt = formatRemoteRelayApprovalPrompt({ relay, action, args, caller: callerContext, agentPrompts, localSessions, watch, group, sessionSettings, agentRight, pausedProject });
+    const browsing = !rights && !!browser && typeof browser === 'object';
+    const choices = rights ? AGENT_RIGHT_CHOICES : browsing ? BROWSER_CHOICES : (loopGuard ? [APPROVAL_ALLOW, APPROVAL_ALLOW_SESSION, APPROVAL_DENY] : [APPROVAL_ALLOW, APPROVAL_DENY]);
+    const prompt = formatRemoteRelayApprovalPrompt({ relay, action, args, caller: callerContext, agentPrompts, localSessions, watch, group, sessionSettings, agentRight, pausedProject, browser: browsing ? browser : null });
     const local = relay?.local === true;
     let rationale = `Write actions on ${local ? 'other sessions of this relay' : 'other relays'} need approval in ${relayMode} mode.`;
     if (pausedProject && action === 'create_session') {
       rationale = 'A paused project takes no new agent session without your Allow, in any relay mode. Allow covers this one session only.';
+    } else if (browsing) {
+      rationale = 'The agent sees and acts only in the tabs you share with the OAR browser extension, in the mode you gave each. '
+        + `${APPROVAL_ALLOW_SESSION} covers this conversation's later browser calls ${local ? 'on this relay' : `through relay "${excerpt(relay?.name)}"`}.`;
     } else if (rights) {
       rationale = 'Settings → Relays → Agent sessions lists what "Allow for this session" granted and revokes it, and sets "Always allow" back to asking.';
     } else if (loopGuard) {
@@ -624,7 +653,7 @@ export function createRemoteRelayCallerContext({
       queueMessageId: row.id,
       conversationId: toText(conversationId) || row.conversation_id,
       relayMode,
-      header: rights ? AGENT_RIGHT_HEADER : watch ? WATCH_HEADER : (localSessions || (sessionSettings && local) ? LOCAL_SESSIONS_HEADER : APPROVAL_HEADER),
+      header: rights ? AGENT_RIGHT_HEADER : browsing ? BROWSER_HEADER : watch ? WATCH_HEADER : (localSessions || (sessionSettings && local) ? LOCAL_SESSIONS_HEADER : APPROVAL_HEADER),
       // What a paired relay's Inbox and push show of this card.
       ...formatApprovalSummary({ relay, action, args, caller: callerContext, agentPrompts, localSessions, watch, sessionSettings, agentRight }),
     }, { normalizeRelayMode: normalizeMode, defaultRelayMode });
@@ -661,6 +690,12 @@ export function createRemoteRelayCallerContext({
           const choice = matchQuestionChoice(current.answer, AGENT_RIGHT_CHOICES);
           if (AGENT_RIGHT_SCOPES[choice]) return { approved: true, scope: AGENT_RIGHT_SCOPES[choice] };
           if (choice === AGENT_RIGHT_ANSWERS.no) return { approved: false };
+          return { approved: false, error: 'The approval question was answered with none of its choices.' };
+        } else if (browsing) {
+          const choice = matchQuestionChoice(current.answer, BROWSER_CHOICES);
+          if (choice === BROWSER_ALLOW_ONCE) return { approved: true, scope: 'once' };
+          if (choice === APPROVAL_ALLOW_SESSION) return { approved: true, scope: 'session' };
+          if (choice === BROWSER_NO) return { approved: false };
           return { approved: false, error: 'The approval question was answered with none of its choices.' };
         } else if (loopGuard) {
           const choice = matchQuestionChoice(current.answer, [APPROVAL_ALLOW, APPROVAL_ALLOW_SESSION, APPROVAL_DENY]);

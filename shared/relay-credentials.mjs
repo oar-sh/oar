@@ -8,6 +8,8 @@
 //   oara1_<k>.<b64url subject>.<b64url mac>  agent token, k = s (one session) | c (cli)
 //   oarp1_<b64url 32 B>                      peer key (a paired relay)
 //   oark1_<b64url 32 B>                      a browser session's proof key (page storage, header)
+//   oarb1_<b64url 32 B>                      browser link key (the linked Chrome extension)
+//   oarbc1_<b64url 32 B>                     browser link pairing code (single use)
 //
 // Owner tokens from before the prefix (a UUID or any other text) stay valid:
 // the relay keeps only the SHA-256 of the trimmed value and compares hashes.
@@ -22,6 +24,8 @@ export const SIGNIN_CODE_PREFIX = 'oarc1_';
 export const AGENT_TOKEN_PREFIX = 'oara1_';
 export const PEER_KEY_PREFIX = 'oarp1_';
 export const SESSION_PROOF_PREFIX = 'oark1_';
+export const BROWSER_LINK_KEY_PREFIX = 'oarb1_';
+export const BROWSER_LINK_CODE_PREFIX = 'oarbc1_';
 // The header a signed-in page sends its session's proof key in.
 export const SESSION_PROOF_HEADER = 'x-oar-session-proof';
 
@@ -32,14 +36,27 @@ export const CLI_AGENT_SUBJECT = 'cli';
 export const AGENT_TOKEN_ENV = 'OAR_AGENT_TOKEN';
 
 // Any prefixed relay credential, for log redaction and the preview proxy.
-export const RELAY_CREDENTIAL_PATTERN = /oar[oascpk]1_[A-Za-z0-9_\-.]+/g;
-const RELAY_CREDENTIAL_TEST = /^oar[oascpk]1_[A-Za-z0-9_\-.]+$/;
+export const RELAY_CREDENTIAL_PATTERN = /oar(?:[oascpkb]|bc)1_[A-Za-z0-9_\-.]+/g;
+const RELAY_CREDENTIAL_TEST = /^oar(?:[oascpkb]|bc)1_[A-Za-z0-9_\-.]+$/;
 
 const AGENT_SUBJECT_MAX = 200;
 const AGENT_KEY_BYTES = 32;
 
 function toText(value) {
   return String(value ?? '').trim();
+}
+
+/**
+ * `env` with the agent token `sessionEnv` holds: an agent CLI's environment
+ * that a backend built without the relay's OAR_* variables (the Claude API
+ * and DeepSeek backends) gets the session's token like a CLI that inherits
+ * its worker's environment. Null stays null (the CLI inherits the worker's),
+ * and without a token in `sessionEnv` it is `env` as it is.
+ */
+export function withAgentTokenEnv(env, sessionEnv) {
+  const token = toText(sessionEnv?.[AGENT_TOKEN_ENV]);
+  if (!env || !token) return env;
+  return { ...env, [AGENT_TOKEN_ENV]: token };
 }
 
 /** True for a value with one of the relay's credential prefixes. */

@@ -10,6 +10,9 @@ import { fileURLToPath } from 'node:url';
 // source as text, like the other provider suites.
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const runtimeSource = fs.readFileSync(path.join(__dirname, 'server-runtime.mjs'), 'utf8').replace(/\r\n/g, '\n');
+// The settings, balance and usage import services and the attribution are
+// built once in services/deepseek-provider.mjs.
+const deepseekSource = fs.readFileSync(path.join(__dirname, 'services', 'deepseek-provider.mjs'), 'utf8').replace(/\r\n/g, '\n');
 
 function sliceBetween(startMarker, endMarker) {
   const start = runtimeSource.indexOf(startMarker);
@@ -20,8 +23,11 @@ function sliceBetween(startMarker, endMarker) {
 }
 
 test('the DeepSeek settings service is built on the settings table and handed to the routes', () => {
-  assert.match(runtimeSource, /const deepseekSettingsService = createDeepSeekSettingsService\(\{/);
-  assert.match(runtimeSource, /listProviderCandidates: \(\) => stmts\.listRuntimeSessionProviderCandidates\?\.all\?\.\(\) \|\| \[\]/);
+  assert.match(deepseekSource, /\n  const deepseekSettingsService = createDeepSeekSettingsService\(\{/);
+  assert.match(deepseekSource, /listProviderCandidates: \(\) => stmts\.listRuntimeSessionProviderCandidates\?\.all\?\.\(\) \|\| \[\]/);
+  // The runtime builds it once, with its statements and settings reader.
+  assert.equal(runtimeSource.split('createDeepSeekProvider(').length - 1, 1);
+  assert.match(runtimeSource, /\nconst \{ deepseekSettingsService, getDeepSeekProviderSettings, deepseekBalanceService, deepseekUsageImportService, deepseekAttributionForConversation \} = createDeepSeekProvider\(\{ readAppSettingValue, stmts, db, workerPostRedaction, modelRefreshLedger, workspaceRootAttributionMode, currentWorkspaceRootPath: \(\) => currentWorkspaceRootPath\(\) \}\);\n/);
   const depsSource = sliceBetween('const sharedRouteDeps = {', '\n};');
   assert.match(depsSource, /\n  getDeepSeekProviderSettings,\n/);
   // Wrapped: a save that leaves DeepSeek enabled installs the Claude SDK.
@@ -50,7 +56,9 @@ test('a DeepSeek delivery carries DeepSeek attribution, the Claude command limit
   const deliverySource = sliceBetween('// Piggybacked settings so workers pick up slider changes', '\n    routing: {');
   assert.match(deliverySource, /\?\? \(deliveredProvider === 'deepseek' \? DEEPSEEK_DEFAULT_AUTO_COMPACT_WINDOW : null\)/);
   assert.match(deliverySource, /attribution: deepseekAttributionForConversation\(conv, out\.providerModel \|\| out\.model\)/);
-  const attributionSource = sliceBetween('function deepseekAttributionForConversation(', '\n}\n');
+  const attributionStart = deepseekSource.indexOf('  function deepseekAttributionForConversation(');
+  assert.notEqual(attributionStart, -1);
+  const attributionSource = deepseekSource.slice(attributionStart, deepseekSource.indexOf('\n  }\n', attributionStart));
   // A folder set to vanilla gets OAR's trailer: Claude Code's would credit Claude.
   assert.match(attributionSource, /mode: resolved === 'vanilla' \? 'oar' : resolved/);
   assert.match(attributionSource, /modelLabel: deepseekModelLabel\(modelId\)/);

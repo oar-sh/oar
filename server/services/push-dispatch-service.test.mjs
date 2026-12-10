@@ -818,6 +818,20 @@ test('newSignIn: on by default, past the active-device suppression, started befo
   assert.deepEqual(payload.data, { noticeId: 'signin-abc', count: 1, quiet: false, open: '?settings=security', signOutSessionId: 'bs_new', type: 'newSignIn' });
 });
 
+test('newSignIn via browser_link: "Browser linked", opens Settings → Browser link, no sign-out', async () => {
+  const db = makeDb();
+  const { sent, webpush } = recordingWebpush();
+  const { service } = makeService(db, { webpush });
+  subscribeDevice(service, { deviceId: 'phone' });
+  const result = await service.notifyNewSignIn({ noticeId: 'signin-bl', label: 'Chrome on Linux', address: '127.0.0.1', via: 'browser_link' });
+  assert.equal(result.outcome, 'dispatched');
+  const { payload } = sent[0];
+  assert.equal(payload.tag, NEW_SIGNIN_TAG);
+  assert.equal(payload.title, 'Browser linked');
+  assert.match(payload.body, /^Chrome on Linux, 127\.0\.0\.1 was linked to this relay\. .*Settings → Browser link/);
+  assert.deepEqual(payload.data, { noticeId: 'signin-bl', count: 1, quiet: false, open: '?settings=browser-link', type: 'newSignIn' });
+});
+
 test('newSignIn: never to a device with no live session but the new one', async () => {
   const db = makeDb();
   const { sent, webpush } = recordingWebpush();

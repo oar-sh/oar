@@ -135,6 +135,7 @@ import {
 import { createLateReplyDelivery, createLateReplyService } from './relay-late-reply-service.mjs';
 import { queueIntoConversation, unarchivedConversationEvent } from '../repositories/queue-insert.mjs';
 import { PROJECT_CHANGED_DETAIL_FIELDS, createProjectEventHooks } from './project-changed-events.mjs';
+import { BROWSER_TAB_DETAIL_FIELDS, BROWSER_TAB_URL_MAX, createBrowserTabEventHooks } from './browser-tab-events.mjs';
 
 export const RELAY_EVENT_SUBSCRIPTIONS_SOCKET_EVENT = 'relay_event_subscriptions';
 export const RELAY_EVENT_SELF_RELAY_ID = 'self';
@@ -298,6 +299,7 @@ export function createRelayEventService({
   const crossAvailable = available && tableExists('relay_event_links') && db
     .prepare(`PRAGMA table_info(relay_event_subscriptions)`).all().some((column) => column.name === 'subscriber_relay_id');
   const projectHooks = createProjectEventHooks({ db, error: (code, message) => new RelayEventError(code, message) });
+  const browserTabHooks = createBrowserTabEventHooks({ error: (code, message) => new RelayEventError(code, message) });
 
   const sql = available ? {
     insertSubscription: db.prepare(`
@@ -1608,6 +1610,7 @@ export function createRelayEventService({
     // the heartbeat's list).
     const prepared = prepareSubscription({ scope, sessionIds, events, match, stalledMinutes, heartbeatMinutes, exclude, project });
     const { all, ids, types } = prepared;
+    browserTabHooks.checkServed({ types, subscriberRelayId: subscriber });
     if (Number(remoteSql.countServedOfWatcher.get(subscriber, watcher)?.n || 0) >= RELAY_EVENT_LIMITS.activeSubscriptionsPerWatcher) {
       throw new RelayEventError('limit', `That conversation already has ${RELAY_EVENT_LIMITS.activeSubscriptionsPerWatcher} subscriptions on this relay; unsubscribe one first.`);
     }
@@ -1910,6 +1913,7 @@ export function createRelayEventService({
     options: 'textList',
     busy: 'busyList',
     ...PROJECT_CHANGED_DETAIL_FIELDS,
+    ...BROWSER_TAB_DETAIL_FIELDS,
   });
   const REMOTE_TEXT_MAX = 2000;
 
@@ -1926,6 +1930,8 @@ export function createRelayEventService({
       if (value === null || value === undefined) continue;
       if (shape === 'text') {
         if (typeof value === 'string' || typeof value === 'number') clean[key] = remoteText(value);
+      } else if (shape === 'url') {
+        if (typeof value === 'string') clean[key] = remoteText(value, BROWSER_TAB_URL_MAX);
       } else if (shape === 'bool') {
         if (typeof value === 'boolean') clean[key] = value;
       } else if (shape === 'int') {
@@ -2953,6 +2959,7 @@ export function createRelayEventService({
     recordProjectVerification,
     recordProjectReopened,
     ...projectHooks.api({ isAvailable: () => available, localWatchRows, wants, buildEvent, enqueueForRows, endSubscription, broadcast, log }),
+    ...browserTabHooks.api({ isAvailable: () => available, localWatchRows, wants, buildEvent, enqueueForRows }),
     areOptionsAvailable: () => optionsAvailable,
     noteTurnEnd,
     noteError,

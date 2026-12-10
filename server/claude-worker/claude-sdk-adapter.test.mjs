@@ -1120,21 +1120,33 @@ test('the DeepSeek pins are built from the CLI\'s environment, and only their bl
     },
   });
   const fake = liveFlagQuery();
-  // The CLI's environment is built from the worker's process environment.
-  const saved = process.env.https_proxy;
+  // The CLI's environment is built from the worker's process environment,
+  // which holds only the proxy set here: the runner's own proxy variables
+  // are taken out for the spawn and put back after. On Windows the names
+  // are one variable in either case, so they are saved under the names
+  // the environment lists them by.
+  const proxyNames = new Set(['https_proxy', 'http_proxy', 'all_proxy', 'no_proxy']);
+  const savedProxies = Object.entries(process.env).filter(([name]) => proxyNames.has(name.toLowerCase()));
+  const clearProxies = () => {
+    for (const name of proxyNames) {
+      delete process.env[name];
+      delete process.env[name.toUpperCase()];
+    }
+  };
+  clearProxies();
   process.env.https_proxy = 'http://127.0.0.1:3128';
   try {
     startClaudeSession({ content: null, cwd: '/tmp', model: 'deepseek-flash', backend, queryImpl: fake.queryImpl });
   } finally {
-    if (saved === undefined) delete process.env.https_proxy;
-    else process.env.https_proxy = saved;
+    clearProxies();
+    for (const [name, value] of savedProxies) process.env[name] = value;
   }
   const { env, settings } = fake.captured.options;
   // The pins hold the values the CLI starts with: its proxy, in both cases.
   assert.equal(env.https_proxy, 'http://127.0.0.1:3128');
   const live = backend.liveFlagSettings(env);
   assert.equal(live.env.https_proxy, 'http://127.0.0.1:3128');
-  assert.equal(live.env.HTTPS_PROXY, process.env.HTTPS_PROXY ?? 'http://127.0.0.1:3128');
+  assert.equal(live.env.HTTPS_PROXY, 'http://127.0.0.1:3128');
   assert.equal(live.env.ANTHROPIC_AUTH_TOKEN, 'sk-test-0000');
   // On the command line: no hooks, every blank pin and nothing with a value.
   assert.equal(settings.disableAllHooks, true);
@@ -1474,6 +1486,46 @@ test('the Claude API backend changes the environment and adds its settings pins,
   fake.settle.resolve();
   assert.equal(await turn.liveFlagSettingsApplied, true);
   turn.endInput();
+});
+
+test('the session\'s agent token reaches the CLI of the Claude, the Claude API and the DeepSeek worker', async () => {
+  const { createClaudeApiClaudeBackend } = await import('../claude-api-worker/claude-api-backend.mjs');
+  const { createDeepSeekClaudeBackend } = await import('../deepseek-worker/deepseek-claude-backend.mjs');
+  const token = 'test-agent-token-not-real';
+  const backends = {
+    'claude-api': createClaudeApiClaudeBackend({ env: { OAR_CLAUDE_API_KEY: 'sk-ant-api03-test-0000' } }),
+    deepseek: createDeepSeekClaudeBackend({
+      env: { DEEPSEEK_API_KEY: 'sk-test-0000', DEEPSEEK_CLAUDE_CONFIG_DIR: '/srv/oar/data/deepseek-claude' },
+    }),
+  };
+  const spawn = (extra) => {
+    let captured = null;
+    startClaudeSession({ content: null, cwd: '/tmp', model: 'claude-opus-5-5', queryImpl: (params) => { captured = params; return {}; }, ...extra });
+    return captured.options;
+  };
+  const saved = process.env.OAR_AGENT_TOKEN;
+  process.env.OAR_AGENT_TOKEN = token;
+  let spawned;
+  try {
+    spawned = {
+      // The Claude worker's CLI inherits the worker's environment, or gets a
+      // copy of it with the Bash limits.
+      claude: spawn({}),
+      'claude with limits': spawn({ backgroundCommandLimitMs: 3_600_000 }),
+      'claude-api': spawn({ backend: backends['claude-api'] }),
+      deepseek: spawn({ backend: backends.deepseek, model: 'deepseek-flash' }),
+    };
+  } finally {
+    if (saved === undefined) delete process.env.OAR_AGENT_TOKEN;
+    else process.env.OAR_AGENT_TOKEN = saved;
+  }
+  assert.equal('env' in spawned.claude, false);
+  for (const [name, options] of Object.entries(spawned).filter(([name]) => name !== 'claude')) {
+    assert.ok(options.env.OAR_AGENT_TOKEN === token, `${name}: the CLI's environment has the session's agent token`);
+  }
+  // Only the token is put back: the backends' other OAR_* variables stay out.
+  assert.equal('OAR_CLAUDE_API_KEY' in spawned['claude-api'].env, false);
+  assert.equal(JSON.stringify(spawned['claude-api'].settings).includes(token), false);
 });
 
 test('on Windows the session knows which child process its CLI is; elsewhere nothing is watched', () => {

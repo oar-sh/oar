@@ -5576,6 +5576,7 @@
 
   .remote-relay-http-warning { color: var(--warn); opacity: 1; }
   label.remote-relay-permission { display: flex; align-items: center; gap: calc(3px * var(--ui-scale)); font-size: var(--fs-meta-sm); color: var(--muted); font-weight: normal; }
+  label.remote-relay-browser-access { display: flex; align-items: center; gap: calc(3px * var(--ui-scale)); font-size: var(--fs-meta-sm); color: var(--muted); font-weight: normal; cursor: pointer; }
   .remote-relay-permission select {
     background: var(--bg); color: var(--text); border: 1px solid var(--border);
     border-radius: calc(6px * var(--ui-scale)); padding: calc(2px * var(--ui-scale)) calc(4px * var(--ui-scale)); font-size: var(--fs-meta-sm);
@@ -9379,6 +9380,16 @@
         data-settings-tab="security"
       >Security</button>
       <button
+        id="settings-tab-browser-link"
+        class="settings-tab"
+        type="button"
+        role="tab"
+        aria-selected="false"
+        aria-controls="settings-panel-browser-link"
+        tabindex="-1"
+        data-settings-tab="browser-link"
+      >Browser link</button>
+      <button
         id="settings-tab-previews"
         class="settings-tab"
         type="button"
@@ -10656,6 +10667,47 @@
             <span id="security-token-recommended" class="remote-relay-tag security-recommended-tag" title="A new relay token is recommended" hidden>Recommended</span>
           </div>
           <div class="settings-help settings-gap">The relay token signs a browser in and pairs other relays. A new one is shown once, and the current one stops working at once. Signed-in browsers stay signed in and agents keep working; paired relays need the new one.</div>
+        </section>
+      </div>
+      <!-- Settings → Browser link (browser-link-settings.js): whether agents may
+           use the linked browsers, a pairing code for the browser extension,
+           and the linked browsers with Revoke. -->
+      <div
+        id="settings-panel-browser-link"
+        class="settings-panel"
+        role="tabpanel"
+        tabindex="0"
+        aria-labelledby="settings-tab-browser-link"
+        data-settings-panel="browser-link"
+        hidden
+      >
+        <section class="settings-section" id="browser-link-agents-section">
+          <div class="settings-row settings-gap">
+            <label for="browser-link-agents-toggle">Agents may use linked browsers</label>
+            <input id="browser-link-agents-toggle" type="checkbox" aria-label="Agents may use linked browsers">
+          </div>
+          <div class="settings-help settings-gap-xs">With this on, agents can look at the tabs you share in a linked browser, and in debug mode act on them. A tab is shared only when you share it in the extension. Off by default; a setting of this relay.</div>
+          <div id="browser-link-agents-status" class="settings-help settings-provider-status" role="status" aria-live="polite" hidden></div>
+        </section>
+        <section class="settings-section" id="browser-link-pair-section" aria-labelledby="browser-link-pair-title">
+          <h3 class="settings-section-title" id="browser-link-pair-title">Link a browser</h3>
+          <div class="settings-help">Install the OAR browser extension on this machine, then enter the relay URL and a pairing code in it. A code works once, for 10 minutes; a new one replaces the last.</div>
+          <div class="security-actions settings-gap">
+            <button id="browser-link-code-btn" class="summary-btn" type="button">Make a pairing code</button>
+          </div>
+          <div id="browser-link-code" class="security-signin-code settings-gap" hidden>
+            <div class="security-copy-row">
+              <input id="browser-link-code-input" type="text" readonly autocomplete="off" spellcheck="false" aria-label="Pairing code">
+              <button id="browser-link-copy-btn" class="summary-btn" type="button">Copy</button>
+            </div>
+            <div id="browser-link-expiry" class="settings-help" role="status" aria-live="polite"></div>
+          </div>
+          <div class="settings-help settings-gap">Relay URL for the extension: <code id="browser-link-relay-url"></code></div>
+        </section>
+        <section class="settings-section" id="browser-link-list-section" aria-labelledby="browser-link-list-title">
+          <h3 class="settings-section-title" id="browser-link-list-title">Linked browsers</h3>
+          <div id="browser-link-list"></div>
+          <div id="browser-link-status" class="settings-help settings-provider-status" role="status" aria-live="polite">Loading the linked browsers…</div>
         </section>
       </div>
       <div

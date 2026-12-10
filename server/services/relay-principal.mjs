@@ -60,6 +60,26 @@ export function notPerson(req, remoteFacts = null) {
   return !isPerson(req) || remoteFacts?.remote === true;
 }
 
+/**
+ * The pairing behind a paired relay's key while it is current (not gone,
+ * held or re-keyed since): `{ entry, relayId }` from `registry.get`, or null.
+ */
+export function currentPeerPairing(registry, principal) {
+  if (principal?.kind !== 'peer' || principal.retired) return null;
+  const text = (value) => (typeof value === 'string' ? value.trim() : '');
+  let entry = null;
+  try {
+    entry = registry?.get?.(text(principal.entryId)) || null;
+  } catch {
+    entry = null;
+  }
+  if (!entry || entry.identityHold) return null;
+  if ((Number(entry.epoch) || 0) !== (Number(principal.epoch) || 0)) return null;
+  const relayId = text(entry.relayId);
+  if (!relayId || (text(principal.relayId) && text(principal.relayId) !== relayId)) return null;
+  return { entry, relayId };
+}
+
 /** A short label for logs: `agent:<conv 8>`, `agent:cli`, `owner`, ... */
 export function principalLabel(principal) {
   if (!principal) return 'none';

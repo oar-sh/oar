@@ -9,6 +9,7 @@ import {
   PUBLIC_API_ROUTES,
   RELAY_ROUTE_POLICY,
   SIGN_IN_API_ROUTES,
+  BROWSER_LINK_API_ROUTES,
   ROUTE_ACCESS,
   isCookieOnlyRoute,
   isFileCapabilityRoute,
@@ -37,6 +38,7 @@ import { registerRelayRestartRoutes } from './relay-restart-routes.mjs';
 import { registerAboutRoutes } from './about-routes.mjs';
 import { registerPreviewRoutes } from './preview-routes.mjs';
 import { registerAuthRoutes } from './auth-routes.mjs';
+import { registerBrowserLinkRoutes } from './browser-link-routes.mjs';
 
 // The router walk (agent auth §10, test 5): every API route the relay
 // registers behind `auth` is in the route policy, every listed route still
@@ -64,6 +66,7 @@ const REGISTRARS = [
   registerRelayRestartRoutes,
   registerAboutRoutes,
   registerAuthRoutes,
+  registerBrowserLinkRoutes,
   registerPreviewRoutes,
 ];
 
@@ -134,9 +137,9 @@ test('every route behind auth is classified in the route policy', () => {
   assert.deepEqual([...new Set(unclassified)], [], 'add these to shared/relay-route-policy.mjs (agent and peer columns)');
 });
 
-test('nothing under /api is public unless it is meant to be (the sign-in exchange checks its own credential)', () => {
+test('nothing under /api is public unless it is meant to be (the sign-in exchange and the browser pairing check their own credential)', () => {
   const publicRoutes = routes.filter((route) => !route.authed && route.path.startsWith('/api/')).map((route) => route.key);
-  assert.deepEqual([...new Set(publicRoutes)].sort(), [...PUBLIC_API_ROUTES, ...SIGN_IN_API_ROUTES].sort());
+  assert.deepEqual([...new Set(publicRoutes)].sort(), [...PUBLIC_API_ROUTES, ...SIGN_IN_API_ROUTES, ...BROWSER_LINK_API_ROUTES].sort());
 });
 
 test('every route the policy lists still exists', () => {
@@ -214,6 +217,24 @@ test('person-only routes, group moves and the queued restart have the classifica
     assert.ok(REMOTE_RELAY_PEER_ROUTES.includes(key), key);
     assert.ok(routes.some((route) => route.key === key && route.authed), key);
   }
+  // A paired relay's agent uses this relay's linked browsers with its relay's
+  // key; an agent token here has the action browser and never this route.
+  {
+    const key = 'POST /api/remote-browser/call';
+    const policy = RELAY_ROUTE_POLICY.get(key);
+    assert.deepEqual({ agent: policy?.agent, peer: policy?.peer }, { agent: ROUTE_ACCESS.deny, peer: ROUTE_ACCESS.allow }, key);
+    assert.ok(REMOTE_RELAY_PEER_ROUTES.includes(key), key);
+    assert.ok(routes.some((route) => route.key === key && route.authed), key);
+  }
+  // The browser link's settings, codes and revoke are the person's; the
+  // pairing itself is outside `auth` and takes only its code.
+  for (const key of ['GET /api/browser-link', 'POST /api/browser-link/codes', 'DELETE /api/browser-link/:id', 'POST /api/settings/browser-link']) {
+    const policy = RELAY_ROUTE_POLICY.get(key);
+    assert.deepEqual({ agent: policy?.agent, peer: policy?.peer }, { agent: ROUTE_ACCESS.deny, peer: ROUTE_ACCESS.deny }, key);
+    assert.ok(routes.some((route) => route.key === key && route.authed), key);
+  }
+  assert.ok(routes.some((route) => route.key === 'POST /api/browser-link/pair' && !route.authed));
+  assert.equal(RELAY_ROUTE_POLICY.has('POST /api/browser-link/pair'), false);
   // The agent sessions settings (agent rights' levels and grants among them)
   // are the person's: neither an agent token nor a paired relay's key.
   for (const key of ['GET /api/settings/agent-sessions', 'POST /api/settings/agent-sessions']) {

@@ -73,6 +73,16 @@ export const PROJECT_CHANGED_LAST_KINDS = Object.freeze(['deleted', 'moved']);
 // relay, an agent of a paired relay, or the relay itself (a warning). Never a
 // name or a title.
 export const PROJECT_CHANGED_ACTORS = Object.freeze(['owner', 'home_agent', 'paired_agent', 'relay']);
+// Events of the browsers linked to this relay (services/browser-tab-events.mjs):
+// a tab the user shares in a linked browser, and one no longer shared. Only a
+// subscription that names them gets them (never the default); they watch no
+// sessions. A paired relay's subscription needs that relay's browser access.
+export const RELAY_EVENT_BROWSER_TAB_SHARED_TYPE = 'browser_tab_shared';
+export const RELAY_EVENT_BROWSER_TAB_UNSHARED_TYPE = 'browser_tab_unshared';
+export const RELAY_EVENT_BROWSER_LEVEL_TYPES = Object.freeze([RELAY_EVENT_BROWSER_TAB_SHARED_TYPE, RELAY_EVENT_BROWSER_TAB_UNSHARED_TYPE]);
+// Why a tab is no longer shared: closed, its sharing paused or run out, or
+// its browser gone for longer than the grace (BROWSER_LINK_UNSHARE_GRACE_MS).
+export const BROWSER_TAB_UNSHARED_REASONS = Object.freeze(['closed', 'paused', 'expired', 'disconnected']);
 // Not subscribable, and never taken from a paired relay: the reply to a
 // prompt the conversation sent and no longer waited for
 // (services/relay-late-reply-service.mjs), and the replier's word that its
@@ -96,7 +106,7 @@ export const PROJECT_VERIFICATION_NOTE_CHARS = 200;
 export const RELAY_EVENT_DELIVERY_TYPES = Object.freeze([RELAY_EVENT_LATE_REPLY_TYPE, RELAY_EVENT_REPLY_UNDELIVERED_TYPE,
   RELAY_EVENT_PROJECT_OUTBOX_TYPE, RELAY_EVENT_PROJECT_VERIFICATION_TYPE, RELAY_EVENT_PROJECT_REOPENED_TYPE]);
 const ALL_EVENT_TYPES = Object.freeze([...RELAY_EVENT_TYPES, RELAY_EVENT_HEARTBEAT_TYPE, ...LINK_EVENT_TYPES, ...RELAY_EVENT_RELAY_LEVEL_TYPES,
-  ...RELAY_EVENT_PROJECT_LEVEL_TYPES, ...RELAY_EVENT_DELIVERY_TYPES]);
+  ...RELAY_EVENT_PROJECT_LEVEL_TYPES, ...RELAY_EVENT_BROWSER_LEVEL_TYPES, ...RELAY_EVENT_DELIVERY_TYPES]);
 
 // Not an event of its own but a narrower task_finished a subscription can
 // name: the end of a task other than a shell command (a sub-agent's). Its
@@ -110,13 +120,15 @@ export const RELAY_EVENT_QUESTION_ANSWERED_TYPE = 'question_answered';
 const NAMED_EVENT_TYPES = RELAY_EVENT_TYPES.filter((type) => type !== RELAY_EVENT_QUESTION_ANSWERED_TYPE);
 
 // What `events` may name: the event types, the narrower subagent_finished,
-// the relay's own relay_restarted and a project's project_changed.
+// the relay's own relay_restarted, a project's project_changed and the linked
+// browsers' tab events.
 export const RELAY_EVENT_SUBSCRIBABLE_TYPES = Object.freeze([
   ...NAMED_EVENT_TYPES.slice(0, NAMED_EVENT_TYPES.indexOf('task_finished') + 1),
   RELAY_EVENT_SUBAGENT_FINISHED_TYPE,
   ...NAMED_EVENT_TYPES.slice(NAMED_EVENT_TYPES.indexOf('task_finished') + 1),
   ...RELAY_EVENT_RELAY_LEVEL_TYPES,
   ...RELAY_EVENT_PROJECT_LEVEL_TYPES,
+  ...RELAY_EVENT_BROWSER_LEVEL_TYPES,
 ]);
 
 // What a subscription gets when it names no events: everything but the
@@ -124,10 +136,10 @@ export const RELAY_EVENT_SUBSCRIBABLE_TYPES = Object.freeze([
 // (subagent_finished, not task_finished): the start of a task and every
 // shell command's end a watcher asks for explicitly. relay_restarted is
 // never a default: a wake-up after each restart is asked for by name, and
-// project_changed too.
+// project_changed and the browser tab events too.
 export const RELAY_EVENT_DEFAULT_TYPES = Object.freeze(RELAY_EVENT_SUBSCRIBABLE_TYPES
   .filter((type) => type !== 'task_started' && type !== 'task_finished' && !RELAY_EVENT_RELAY_LEVEL_TYPES.includes(type)
-    && !RELAY_EVENT_PROJECT_LEVEL_TYPES.includes(type)));
+    && !RELAY_EVENT_PROJECT_LEVEL_TYPES.includes(type) && !RELAY_EVENT_BROWSER_LEVEL_TYPES.includes(type)));
 
 /** Whether `events` names relay-level events only (then no sessions are needed). */
 export function isRelayLevelOnly(types) {
@@ -141,9 +153,15 @@ export function isProjectLevelOnly(types) {
   return list.length > 0 && list.every((type) => RELAY_EVENT_PROJECT_LEVEL_TYPES.includes(type));
 }
 
-/** Whether `events` needs no sessions: relay-level only, or project-level only. */
+/** Whether `events` names the browser tab events only (no sessions; on a paired relay too). */
+export function isBrowserLevelOnly(types) {
+  const list = (Array.isArray(types) ? types : []).map(toText).filter(Boolean);
+  return list.length > 0 && list.every((type) => RELAY_EVENT_BROWSER_LEVEL_TYPES.includes(type));
+}
+
+/** Whether `events` needs no sessions: relay-level only, project-level only, or browser tab events only. */
 export function needsNoSessions(types) {
-  return isRelayLevelOnly(types) || isProjectLevelOnly(types);
+  return isRelayLevelOnly(types) || isProjectLevelOnly(types) || isBrowserLevelOnly(types);
 }
 
 // The default before subagent_finished: every type of then but task_started.
@@ -761,6 +779,37 @@ function projectChangedLine(prefix, detail) {
   return `${prefix}${RELAY_EVENT_PROJECT_CHANGED_TYPE}: ${named('project', detail.projectKey, detail.projectId)} ${what}, ${by}${ended}`;
 }
 
+/**
+ * A tab of a linked browser shared or no longer shared
+ * (services/browser-tab-events.mjs): the link, the tab, its address, title
+ * and site, the mode, and why it went. The title and the address are the
+ * page's (or a paired relay's) text: one line each, clipped, quoted.
+ */
+function browserTabLine(prefix, type, detail) {
+  const plain = (value) => String(value ?? '').replace(FORMAT_CHARS, ' ');
+  const id = (value) => oneLine(plain(value), 80).replace(/[()]/g, '');
+  const tab = Number.isSafeInteger(detail.tabId) ? `tab ${detail.tabId}` : 'a tab';
+  const title = oneLine(plain(detail.title), 120);
+  const url = oneLine(plain(detail.url).replace(/[<>]/g, ''), 200);
+  const site = oneLine(plain(detail.site), 80);
+  const where = [title ? quote(title, 120) : '', url ? `<${url}>` : (site ? `on ${site}` : '')].filter(Boolean).join(' ');
+  const link = id(detail.link);
+  const of = `${tab}${where ? ` ${where}` : ''}${link ? ` of browser link ${link}` : ''}`;
+  if (type === RELAY_EVENT_BROWSER_TAB_SHARED_TYPE) {
+    const mode = oneLine(detail.mode, 10) === 'debug' ? 'debug' : 'look';
+    return `${prefix}${type}: ${of} is shared (${mode})`;
+  }
+  const reason = oneLine(detail.reason, 20);
+  const why = BROWSER_TAB_UNSHARED_REASONS.includes(reason) ? reason : 'closed';
+  const said = {
+    closed: 'the tab was closed or its sharing stopped',
+    paused: 'its sharing was paused',
+    expired: 'its sharing ran out',
+    disconnected: 'the browser is not connected any more',
+  }[why];
+  return `${prefix}${type}: ${of} is no longer shared (${why}: ${said})`;
+}
+
 // What the session did on the slice, as a reopen's line says it.
 const PROJECT_REOPENED_ROLES = Object.freeze({
   implemented: 'implemented',
@@ -812,6 +861,7 @@ export function formatRelayEventLine(event) {
   if (type === RELAY_EVENT_PROJECT_REOPENED_TYPE) return projectReopenedLine(prefix, detail);
   if (type === RELAY_EVENT_RELAY_RESTARTED_TYPE) return relayRestartedLine(prefix, detail);
   if (type === RELAY_EVENT_PROJECT_CHANGED_TYPE) return projectChangedLine(prefix, detail);
+  if (RELAY_EVENT_BROWSER_LEVEL_TYPES.includes(type)) return browserTabLine(prefix, type, detail);
   if (type === RELAY_EVENT_LINK_LOST_TYPE) {
     const since = oneLine(detail.since, 40);
     return `${prefix}${type}: no answer from relay ${quote(relayDisplayName(event), 60)}${since ? ` since ${since}` : ''}; your subscriptions there saw nothing meanwhile`;

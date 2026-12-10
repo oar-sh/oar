@@ -37,7 +37,7 @@ import {
   readLineage,
   sliceTransitionRule,
 } from './project-service.mjs';
-import { principalOf } from './relay-principal.mjs';
+import { currentPeerPairing, principalOf } from './relay-principal.mjs';
 import { pairedRelayKeys } from './project-usage.mjs';
 import {
   REMOTE_INBOUND_DISABLED_RESPONSE,
@@ -489,23 +489,6 @@ export function projectRefusal(relayName, error, write, done) {
  * resolves the answer's fields or throws a ProjectError.
  */
 export function createProjectPeer({ parts, registry, selfName = async () => '', handlers = {}, logger = console } = {}) {
-  // The pairing behind a peer key, while it is current (not gone, held or
-  // re-keyed since); null otherwise.
-  function currentPairing(principal) {
-    if (principal?.kind !== 'peer' || principal.retired) return null;
-    let entry = null;
-    try {
-      entry = registry?.get?.(text(principal.entryId)) || null;
-    } catch {
-      entry = null;
-    }
-    if (!entry || entry.identityHold) return null;
-    if ((Number(entry.epoch) || 0) !== (Number(principal.epoch) || 0)) return null;
-    const relayId = text(entry.relayId);
-    if (!relayId || (text(principal.relayId) && text(principal.relayId) !== relayId)) return null;
-    return { entry, relayId };
-  }
-
   function invalid(message, details = {}) {
     return refused(PROJECT_ERRORS.invalid, message, details);
   }
@@ -587,7 +570,7 @@ export function createProjectPeer({ parts, registry, selfName = async () => '', 
 
   /** One call of a paired relay's agent: resolves `{ status, body }`, never throws. */
   async function handle({ action, req, inbound = null } = {}) {
-    const pairing = currentPairing(principalOf(req));
+    const pairing = currentPeerPairing(registry, principalOf(req));
     if (!pairing) {
       return failure(403, REMOTE_RELAY_ERROR_CODES.peerKeyRequired,
         'This route takes calls only with the key of a current pairing with this relay. Nothing was read or changed.');

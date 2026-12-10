@@ -25,6 +25,9 @@ export default defineConfig({
   use: {
     baseURL,
     headless: true,
+    // Keep Chromium's own sandbox: without this Playwright adds --no-sandbox,
+    // which hosts that forbid unsandboxed browsers refuse.
+    launchOptions: { chromiumSandbox: true },
     screenshot: "only-on-failure",
     video: "retain-on-failure",
   },

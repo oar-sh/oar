@@ -42,6 +42,13 @@ import {
   withRemotePromptHeader,
 } from './remote-relay-contract.mjs';
 import { RELAY_EVENT_LIMITS } from './relay-events.mjs';
+import {
+  BROWSER_ERROR_CODES,
+  BROWSER_OP_NAMES,
+  BROWSER_OP_TIMEOUT_DEFAULT_MS,
+  BROWSER_OP_TIMEOUT_MAX_MS,
+  BROWSER_OP_TIMEOUT_MIN_MS,
+} from './browser-link-protocol.mjs';
 
 test('the tool is named relay_tool and its schema lists every action', () => {
   assert.equal(REMOTE_RELAY_TOOL_NAME, 'relay_tool');
@@ -608,6 +615,8 @@ test('what the input check hands on passes it again unchanged, for every action'
     { action: 'update_slice', project: 'garden', slice: 's1', state: 'implemented', note: 'Dug', commit: 'abc1234', branch: 'feat/soil', check_note: 'Tests pass' },
     { action: 'update_slice', project: 'garden', slice: 's1', notes: 'More loam', link: { kind: 'file', ref: 'docs/soil.md', title: 'Soil' } },
     { action: 'propose_rule', project: 'garden', text: 'Run the tests before a commit.' },
+    { action: 'browser', relay: 'this', op: 'tabs' },
+    { action: 'browser', relay: 'relay-a', op: 'dom', tab: 7, args: { selector: 'main' }, timeout_ms: 5000, browser_link: 'bl_fixture1' },
   ];
   for (const input of inputs) {
     const first = validateRemoteRelayToolInput(input);
@@ -1331,4 +1340,43 @@ test('the repo and branch descriptions name update_project, its full URL and tha
   // The create_session and update_slice lines stay.
   assert.match(repo.description, /claude-cloud/);
   assert.match(branch.description, /update_slice with state implemented/);
+});
+
+test('browser: op, tab, args as given, the timeout clamped, a link id; anything else ignored', () => {
+  assert.deepEqual(validateRemoteRelayToolInput({ action: 'browser', relay: 'this', op: 'Screenshot', tab: '12' }), {
+    ok: true,
+    action: 'browser',
+    args: { relay: 'this', op: 'screenshot', tab: 12, timeout_ms: BROWSER_OP_TIMEOUT_DEFAULT_MS },
+  });
+  const args = { selector: '#app', depth: 2, nested: { a: [1] } };
+  assert.deepEqual(validateRemoteRelayToolInput({ action: 'browser', relay: 'relay-a', op: 'dom', tab: 3, args, timeout_ms: 999_999, browser_link: ' bl_x ' }).args,
+    { relay: 'relay-a', op: 'dom', tab: 3, args, timeout_ms: BROWSER_OP_TIMEOUT_MAX_MS, browser_link: 'bl_x' });
+  assert.equal(validateRemoteRelayToolInput({ action: 'browser', relay: 'this', op: 'tabs', timeout_ms: 5 }).args.timeout_ms, BROWSER_OP_TIMEOUT_MIN_MS);
+  assert.match(validateRemoteRelayToolInput({ action: 'browser', relay: 'this' }).error, /browser needs op, one of: status, tabs/);
+  assert.match(validateRemoteRelayToolInput({ action: 'browser', relay: 'this', op: 'drive' }).error, /needs op/);
+  assert.match(validateRemoteRelayToolInput({ action: 'browser', op: 'tabs' }).error, /browser needs relay/);
+  assert.match(validateRemoteRelayToolInput({ action: 'browser', relay: 'this', op: 'dom', tab: 1.5 }).error, /tab must be a tabId/);
+  assert.match(validateRemoteRelayToolInput({ action: 'browser', relay: 'this', op: 'dom', tab: -1 }).error, /tab must be a tabId/);
+  assert.match(validateRemoteRelayToolInput({ action: 'browser', relay: 'this', op: 'eval', args: ['1+1'] }).error, /args must be an object/);
+  assert.match(validateRemoteRelayToolInput({ action: 'browser', relay: 'this', op: 'eval', args: 'x' }).error, /args must be an object/);
+  assert.match(validateRemoteRelayToolInput({ action: 'browser', relay: 'this', op: 'tabs', timeout_ms: 'soon' }).error, /timeout_ms must be/);
+  assert.deepEqual(validateRemoteRelayToolInput({ action: 'browser', relay: 'this', op: 'tabs', session: 'conv-a', text: 'hi' }).ignored, ['session', 'text']);
+});
+
+test('browser: full permission, the relay\'s refusal codes, its schema properties and a summary line', () => {
+  assert.equal(REMOTE_RELAY_ACTION_PERMISSION.browser, 'full');
+  assert.deepEqual(REMOTE_RELAY_ACTION_ARGUMENTS.browser, ['op', 'tab', 'args', 'timeout_ms', 'browser_link']);
+  for (const code of Object.values(BROWSER_ERROR_CODES)) assert.ok(Object.values(REMOTE_RELAY_ERROR_CODES).includes(code), code);
+  const { properties } = REMOTE_RELAY_TOOL_INPUT_SCHEMA;
+  assert.deepEqual(properties.op.enum, [...BROWSER_OP_NAMES]);
+  assert.equal(properties.tab.type, 'integer');
+  assert.equal(properties.args.type, 'object');
+  assert.deepEqual([properties.timeout_ms.minimum, properties.timeout_ms.maximum], [BROWSER_OP_TIMEOUT_MIN_MS, BROWSER_OP_TIMEOUT_MAX_MS]);
+  assert.equal(properties.browser_link.type, 'string');
+  assert.equal(properties.link.type, 'object', 'update_slice keeps its link');
+  assert.match(REMOTE_RELAY_TOOL_DESCRIPTION, /Browser: browser \{relay, op, tab\?, args\?, timeout_ms\?, browser_link\?\}/);
+  for (const code of Object.values(BROWSER_ERROR_CODES)) assert.ok(REMOTE_RELAY_TOOL_DESCRIPTION.includes(code), code);
+  assert.match(REMOTE_RELAY_TOOL_DESCRIPTION, /image \{path, width, height, mime, bytes\}: a file on the relay you run on/);
+  assert.equal(summarizeRemoteRelayCall({ action: 'browser', relay: 'relay-a', op: 'screenshot', tab: 4 }), 'browser screenshot on relay-a, tab 4');
+  assert.equal(summarizeRemoteRelayCall({ action: 'browser', relay: 'this', op: 'tabs' }), 'browser tabs on this');
 });

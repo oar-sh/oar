@@ -8,7 +8,13 @@
 // No response carries a stored token: the registry's public views drop it, and
 // the pairing service's answers never contain one.
 
-import { REMOTE_RELAY_ERROR_CODES, REMOTE_RELAY_INBOUND_KEY_PATH, REMOTE_RELAY_PEER_KEY_PATHS, REMOTE_RELAY_PROJECT_PEER_PATHS } from '../../shared/remote-relay-contract.mjs';
+import {
+  REMOTE_RELAY_BROWSER_CALL_PATH,
+  REMOTE_RELAY_ERROR_CODES,
+  REMOTE_RELAY_INBOUND_KEY_PATH,
+  REMOTE_RELAY_PEER_KEY_PATHS,
+  REMOTE_RELAY_PROJECT_PEER_PATHS,
+} from '../../shared/remote-relay-contract.mjs';
 import { AUTH_ERROR_CODES } from '../../shared/relay-route-policy.mjs';
 import { readRemoteRelayRequest } from '../services/remote-relay-inbound.mjs';
 import { principalOf } from '../services/relay-principal.mjs';
@@ -78,14 +84,20 @@ export function registerRemoteRelayRoutes(app, deps) {
   });
 
   // Workers ask at start whether to register the relay_tool at all:
-  // when a relay is paired (`count`), or when this relay's own sessions are
-  // open to its agents (`localEnabled`, the local target).
+  // when a relay is paired (`count`), when this relay's own sessions are
+  // open to its agents (`localEnabled`, the local target), or when its owner
+  // lets agents use the browsers linked to it and one is (`browser`).
   app.get('/api/remote-relays/summary', auth, (_req, res) => {
     const relays = registry.listPublic();
+    let browser = false;
+    try {
+      browser = dispatcher?.browserOffered?.() === true;
+    } catch {}
     res.json({
       count: relays.length,
       online: relays.filter((relay) => relay.lastStatus === 'online').length,
       localEnabled: registry.getAgentSessionsSettings?.().enabled === true,
+      browser,
     });
   });
 
@@ -232,6 +244,30 @@ export function registerRemoteRelayRoutes(app, deps) {
       }
     });
   }
+
+  // POST /api/remote-browser/call — a paired relay's agent calls a browser
+  // linked to this relay (browser-link-tool.mjs): only with a current
+  // pairing's key, for a relay the owner lets use them. A request that goes
+  // away cancels the call.
+  app.post(REMOTE_RELAY_BROWSER_CALL_PATH, auth, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!dispatcher?.browserPeer) {
+      return res.status(503).json({ ok: false, error: 'Linked browsers are not available on this relay right now', code: REMOTE_RELAY_ERROR_CODES.unsupported });
+    }
+    const controller = new AbortController();
+    const cancel = () => {
+      if (!res.writableEnded && !res.writableFinished) controller.abort();
+    };
+    res.on('close', cancel);
+    try {
+      const result = await dispatcher.browserPeer({ req, inbound: remoteRelayInbound, signal: controller.signal });
+      if (!res.writableEnded && !controller.signal.aborted) res.status(result.status).json(result.body);
+    } catch (error) {
+      if (!controller.signal.aborted) internalError(res, error, 'The browser call');
+    } finally {
+      res.off?.('close', cancel);
+    }
+  });
 
   app.get('/api/settings/remote-relays', auth, (_req, res) => {
     res.json(registry.getSelfSettings());

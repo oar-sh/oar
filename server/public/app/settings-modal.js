@@ -87,6 +87,7 @@ import { refreshAgentSdkRows } from './agent-sdk-ui.js';
 import { refreshUpdateSection } from './update-ui.js';
 import { refreshRemoteRelaysSection } from './remote-relays-settings.js';
 import { hideSigninQr, refreshSecuritySection } from './security-settings.js';
+import { clearPairingCode, refreshBrowserLinkSection } from './browser-link-settings.js';
 import { refreshAgentSessionsSection } from './agent-sessions-settings-ui.js';
 import { refreshSharedConversationsSection } from './shared-conversations-settings.js';
 import { syncScrollOnSendToggle } from './transcript-jump-bottom.mjs';
@@ -2016,6 +2017,7 @@ export function openSettingsModal(tab, providerTab) {
   void refreshSharedConversationsSection();
   void refreshRemoteRelaysSection();
   void refreshSecuritySection();
+  void refreshBrowserLinkSection();
   void refreshAgentSessionsSection();
   void refreshUpdateSection();
   const wasOpen = !!modal?.classList.contains('visible');
@@ -2034,6 +2036,8 @@ export function closeSettingsModal() {
   modal?.setAttribute('aria-hidden', 'true');
   // A sign-in link's QR code is up only while Settings → Security is.
   hideSigninQr();
+  // So is a browser pairing code.
+  clearPairingCode();
   const back = settingsFocusBefore;
   settingsFocusBefore = null;
   // Focus goes back where it was (︙, the gear) when it was in the dialog;

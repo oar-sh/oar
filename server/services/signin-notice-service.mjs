@@ -17,6 +17,11 @@ import crypto from 'node:crypto';
 //   - pushed (`newSignIn`, push-dispatch-service.mjs) before the sign-in
 //     answer goes out.
 //
+// A browser that links itself to the relay (the browser extension's pairing,
+// browser-link-service.mjs) leaves the same notice, via `browser_link`: it
+// names the link (`linkId`), not a browser session, and its push opens
+// Settings → Browser link, where the owner revokes it.
+//
 // Notices are relay-wide and acknowledged per viewer session: one browser's
 // Dismiss hides it for that browser only, so a new session cannot hide its
 // own trail from the others. A browser that signs in later (after being
@@ -29,12 +34,13 @@ export const SIGNIN_NOTICE_MAX = 20;
 export const SIGNIN_NOTICE_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
 export const SIGNIN_NOTICE_ID_PREFIX = 'signin-';
 export const SIGNIN_NOTICE_SOCKET_EVENT = 'auth_new_signin';
-export const SIGNIN_NOTICE_VIAS = Object.freeze(['token', 'code', 'terminal']);
+export const SIGNIN_NOTICE_VIAS = Object.freeze(['token', 'code', 'terminal', 'browser_link']);
 // "via …" as the banner and the push say it.
 export const SIGNIN_VIA_LABELS = Object.freeze({
   token: 'the relay token',
   code: 'a sign-in link',
   terminal: 'the terminal',
+  browser_link: 'Browser linked',
 });
 
 const LABEL_MAX = 80;
@@ -155,7 +161,9 @@ export function createSignInNoticeService({
   function evictionIndex(list, keepId) {
     const acked = (entry) => Array.isArray(entry.ackedBy) && entry.ackedBy.length > 0;
     const done = list.findIndex((entry) => entry.id !== keepId
-      && (!entry.sessionId || !live(entry.sessionId) || (entry.via !== 'terminal' && acked(entry))));
+      && (entry.via === 'browser_link'
+        ? acked(entry)
+        : (!entry.sessionId || !live(entry.sessionId) || (entry.via !== 'terminal' && acked(entry)))));
     if (done >= 0) return done;
     return list.findIndex((entry) => entry.id !== keepId && entry.via !== 'terminal');
   }
@@ -167,16 +175,18 @@ export function createSignInNoticeService({
    */
   function view(entry, { dismissible = true } = {}) {
     const via = SIGNIN_NOTICE_VIAS.includes(entry.via) ? entry.via : 'token';
+    const linked = via === 'browser_link';
     return {
       id: `${SIGNIN_NOTICE_ID_PREFIX}${entry.id}`,
-      sessionId: toText(entry.sessionId) || null,
+      sessionId: linked ? null : (toText(entry.sessionId) || null),
+      ...(linked ? { linkId: toText(entry.linkId) || null } : {}),
       label: toText(entry.label) || 'Browser',
       userAgent: toText(entry.userAgent) || null,
       address: toText(entry.address) || null,
       via,
       viaLabel: SIGNIN_VIA_LABELS[via],
       at: entry.at || null,
-      signedOut: entry.sessionId ? !live(entry.sessionId) : true,
+      signedOut: linked ? false : (entry.sessionId ? !live(entry.sessionId) : true),
       dismissible,
     };
   }
@@ -188,9 +198,11 @@ export function createSignInNoticeService({
   function record({ row, via, address = null } = {}) {
     if (!row?.id) return null;
     const kind = SIGNIN_NOTICE_VIAS.includes(via) ? via : 'token';
+    const linked = kind === 'browser_link';
     const entry = {
       id: randomBytes(6).toString('base64url'),
-      sessionId: toText(row.id),
+      sessionId: linked ? '' : toText(row.id),
+      ...(linked ? { linkId: toText(row.id) } : {}),
       label: capped(row.label, LABEL_MAX),
       userAgent: capped(row.user_agent, USER_AGENT_MAX),
       address: capped(typeof address === 'string' ? address : row.last_ip, ADDRESS_MAX),
@@ -218,7 +230,9 @@ export function createSignInNoticeService({
     } catch (error) {
       logger?.warn?.(`[auth] the new sign-in notice could not be sent to the open pages: ${error?.message || error}`);
     }
-    logger?.log?.(`[auth] new sign-in: browser session ${entry.sessionId} via ${SIGNIN_VIA_LABELS[kind]} (notice ${notice.id}).`);
+    logger?.log?.(linked
+      ? `[auth] browser linked: ${entry.linkId} (notice ${notice.id}).`
+      : `[auth] new sign-in: browser session ${entry.sessionId} via ${SIGNIN_VIA_LABELS[kind]} (notice ${notice.id}).`);
     return notice;
   }
 

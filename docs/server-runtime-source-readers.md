@@ -20,7 +20,7 @@ start marker a helper asserts. "other" is an assertion on the text that is neith
 a count, a value read out of it). Sections are the runtime's own `// ─── … ───` markers, each
 running to the next one, so they are coarse ("Web Push" also holds the worker launch code).
 
-Readers: 34 files, 535 assertions: 407 presence, 35 absence (6 without an anchor), 93 other.
+Readers: 36 files, 506 assertions: 389 presence, 34 absence (6 without an anchor), 83 other.
 
 ## Absence assertions without a positive anchor
 
@@ -38,20 +38,20 @@ Readers: 34 files, 535 assertions: 407 presence, 35 absence (6 without an anchor
 | Section | Files | Presence | Absence | Other |
 | --- | ---: | ---: | ---: | ---: |
 | (imports and paths) | 7 | 8 | 0 | 2 |
-| Config | 13 | 51 | 2 | 10 |
+| Config | 12 | 31 | 1 | 2 |
 | SQLite Setup | 2 | 3 | 0 | 2 |
-| Prepared Statements | 3 | 3 | 0 | 2 |
-| Claude Cloud (provider 'claude-cloud') | 5 | 12 | 0 | 1 |
+| Prepared Statements | 6 | 7 | 0 | 4 |
+| Claude Cloud (provider 'claude-cloud') | 5 | 10 | 0 | 4 |
 | Provider CLI install / binary binding | 3 | 1 | 0 | 3 |
 | Web Push | 15 | 49 | 6 | 20 |
-| Queued relay restart / shutdown | 9 | 16 | 0 | 1 |
+| Queued relay restart / shutdown | 8 | 15 | 0 | 1 |
 | Deferred host suspend | 4 | 17 | 0 | 1 |
 | Relay events | 1 | 1 | 0 | 0 |
 | Questions that don't block | 7 | 7 | 0 | 6 |
 | Express + Socket.io Setup | 9 | 33 | 1 | 2 |
 | Dead-worker detection | 12 | 114 | 3 | 6 |
 | CLI Status Tracking | 4 | 5 | 0 | 0 |
-| Remote Relays | 20 | 44 | 1 | 5 |
+| Remote Relays | 21 | 45 | 1 | 5 |
 | Auth Middleware | 2 | 4 | 0 | 0 |
 | Helpers | 5 | 10 | 0 | 0 |
 | CLI Routes | 2 | 2 | 0 | 4 |
@@ -60,7 +60,7 @@ Readers: 34 files, 535 assertions: 407 presence, 35 absence (6 without an anchor
 | Cloudflare Tunnel | 1 | 1 | 0 | 0 |
 | Preview Lane | 5 | 7 | 0 | 1 |
 | Start | 3 | 5 | 0 | 2 |
-| (whole file) | 19 | 9 | 22 | 25 |
+| (whole file) | 19 | 9 | 22 | 18 |
 
 ## Every assertion, by file
 
@@ -137,6 +137,15 @@ Readers: 34 files, 535 assertions: 407 presence, 35 absence (6 without an anchor
 | 88 | presence | source (file) | `isTrulyLocalRequest: localRequestCheck\.isTrulyLocal,` | Remote Relays |  |
 | 92 | absence | source (file) | `cors: \{ origin: '\*' \}` | (whole file) | same test (line 93) |
 | 93 | presence | source (file) | `allowRequest: \(req, callback\) => \{\s*if \(isSameOriginRequest\(exp…` | Express + Socket.io Setup |  |
+
+### server/server-runtime-browser-link.test.mjs
+
+| Line | Kind | Reads | Pattern | Section | Anchor |
+| ---: | --- | --- | --- | --- | --- |
+| 25 | other | source (file) |  | (whole file) |  |
+| 27 | presence | block (slice) | `\bbrowserLink: browserLinkService\b` | Remote Relays |  |
+| 28 | presence | block (slice) | `\bdataDir: DATA_DIR\b` | Config |  |
+| 29 | presence | source (file) | `\nconst DATA_DIR = resolveDataDir\(` | Config |  |
 
 ### server/server-runtime-claude-api-provider.test.mjs
 
@@ -307,36 +316,14 @@ Readers: 34 files, 535 assertions: 407 presence, 35 absence (6 without an anchor
 
 | Line | Kind | Reads | Pattern | Section | Anchor |
 | ---: | --- | --- | --- | --- | --- |
-| 25 | presence | source (file) | `const DEFAULT_CURSOR_MODEL = 'composer-2\.5';` | Config |  |
-| 26 | presence | source (file) | `const DEFAULT_CURSOR_MODELS = \['composer-2\.5'\];` | Config |  |
-| 48 | presence | discoverySource (slice) | `reasoningOffByModel\[modelId\.toLowerCase\(\)\] = cursorEntrySupports…` | Config |  |
-| 49 | presence | discoverySource (slice) | `CURSOR_MODEL_REASONING_OFF_SETTING_KEY, JSON\.stringify\(reasoningOff…` | Config |  |
-| 71 | presence | launchSource (slice) | `if \(providerType === 'cursor'\) \{` | Web Push |  |
-| 72 | presence | launchSource (slice) | `applyCursorProviderEnvironment\(cleared, \{` | Web Push |  |
-| 73 | presence | launchSource (slice) | `apiKey: cursorSettings\.apiKey,` | Web Push |  |
-| 81 | presence | bindingSource (slice) | `normalizedRequestedProviderType === 'cursor'\s*\?\s*'cursor'` | Helpers |  |
-| 82 | presence | bindingSource (slice) | `resolvedProviderType === 'cursor'` | Helpers |  |
-| 92 | presence | depsSource (slice) | `\n  getCursorProviderSettings,\n  setCursorProviderSettings: withAgen…` | Remote Relays |  |
-| 93 | presence | source (file) | `refreshCursorProviderModels: modelRefreshLedger\.track\('cursor', ref…` | Remote Relays |  |
-| 102 | presence | refreshSource (slice) | `await loadAgentSdk\('cursor'\)` | Config |  |
-| 103 | presence | refreshSource (slice) | `CURSOR_MODEL_DISCOVERY_TIMEOUT_MS` | Config |  |
-| 104 | presence | source (file) | `const CURSOR_MODEL_DISCOVERY_TIMEOUT_MS = 20_000;` | Config |  |
-| 112 | presence | refreshSource (slice) | `cursorEntryEffortLevels\(entry\)` | Config |  |
-| 113 | presence | refreshSource (slice) | `CURSOR_MODEL_EFFORTS_SETTING_KEY, JSON\.stringify\(effortsByModel\)` | Config |  |
-| 114 | presence | source (file) | `const CURSOR_MODEL_EFFORTS_SETTING_KEY = 'cursor_model_efforts';` | Config |  |
-| 172 | presence | settingsSource (slice) | `readCursorModelEffortsSetting\(\)` | Config |  |
-| 173 | presence | settingsSource (slice) | `effortsByModel\[key\] = \['none',[\s\S]*?discoveredEfforts\.filter\([…` | Config |  |
-| 180 | other | effortDeletes (slice) |  | Config |  |
-| 184 | presence | source (file) | `const CURSOR_ENABLED_MODELS_SETTING_KEY = 'cursor_enabled_models';` | Config |  |
-| 191 | presence | settingsSource (slice) | `providerModelState\.resolve\('cursor', \{` | Config |  |
-| 192 | presence | settingsSource (slice) | `legacyAllowlist: \(\) => \{[\s\S]*?CURSOR_ENABLED_MODELS_SETTING_KEY` | Config |  |
-| 193 | presence | settingsSource (slice) | `availableModels,[\s\S]{0,80}?enabledModels: resolvedModels,` | Config |  |
-| 198 | presence | updateSource (slice) | `providerModelState\.select\('cursor', \{` | Config |  |
-| 199 | absence | updateSource (slice) | `CURSOR_ENABLED_MODELS_SETTING_KEY` | Config | slice |
-| 201 | presence | updateSource (slice) | `stmts\.deleteAppSetting\.run\(CURSOR_MODELS_SETTING_KEY\);\n\s*stmts\…` | Config |  |
-| 203 | presence | discoverySource (slice) | `providerModelState\.reconcile\('cursor', \{ availableModels: getCurso…` | Config |  |
-| 204 | presence | discoverySource (slice) | `return \{ ok: true, models, newModels: added, error: null \};` | Config |  |
-| 212 | presence | depsSource (slice) | `resolveCursorSessionRoot: cursorSessionRootResolver\.resolveCursorSes…` | Remote Relays |  |
+| 81 | presence | launchSource (slice) | `if \(providerType === 'cursor'\) \{` | Web Push |  |
+| 82 | presence | launchSource (slice) | `applyCursorProviderEnvironment\(cleared, \{` | Web Push |  |
+| 83 | presence | launchSource (slice) | `apiKey: cursorSettings\.apiKey,` | Web Push |  |
+| 91 | presence | bindingSource (slice) | `normalizedRequestedProviderType === 'cursor'\s*\?\s*'cursor'` | Helpers |  |
+| 92 | presence | bindingSource (slice) | `resolvedProviderType === 'cursor'` | Helpers |  |
+| 102 | presence | depsSource (slice) | `\n  getCursorProviderSettings,\n  setCursorProviderSettings: withAgen…` | Remote Relays |  |
+| 103 | presence | source (file) | `refreshCursorProviderModels: modelRefreshLedger\.track\('cursor', ref…` | Remote Relays |  |
+| 195 | presence | depsSource (slice) | `resolveCursorSessionRoot: cursorSessionRootResolver\.resolveCursorSes…` | Remote Relays |  |
 
 ### server/server-runtime-database-file.test.mjs
 
@@ -376,25 +363,23 @@ Readers: 34 files, 535 assertions: 407 presence, 35 absence (6 without an anchor
 
 | Line | Kind | Reads | Pattern | Section | Anchor |
 | ---: | --- | --- | --- | --- | --- |
-| 23 | presence | runtimeSource (file) | `const deepseekSettingsService = createDeepSeekSettingsService\(\{` | Claude Cloud (provider 'claude-cloud') |  |
-| 24 | presence | runtimeSource (file) | `listProviderCandidates: \(\) => stmts\.listRuntimeSessionProviderCand…` | Claude Cloud (provider 'claude-cloud') |  |
-| 26 | presence | depsSource (slice) | `\n  getDeepSeekProviderSettings,\n` | Queued relay restart / shutdown |  |
-| 28 | presence | depsSource (slice) | `\n  deepseekSettingsService: withAgentSdkUpdate\(deepseekSettingsServ…` | Remote Relays |  |
-| 37 | presence | launchSource (slice) | `const cleared = [^;]*applyDeepSeekProviderEnvironment\(` | Web Push |  |
-| 40 | presence | deepseekBranch (slice) |  | Web Push |  |
-| 41 | other | deepseekBranch (slice) | `the deepseek branch must come before the Copilot fall-through` | Web Push |  |
-| 43 | presence | branch (slice) | `return applyDeepSeekProviderEnvironment\(cleared, \{` | Web Push |  |
-| 44 | presence | branch (slice) | `apiKey: deepseekSettings\.apiKey,` | Web Push |  |
-| 45 | presence | branch (slice) | `configDir: DEEPSEEK_CLAUDE_CONFIG_DIR,` | Web Push |  |
-| 46 | presence | runtimeSource (file) | `const DEEPSEEK_CLAUDE_CONFIG_DIR = path\.join\(DATA_DIR, 'deepseek-cl…` | Claude Cloud (provider 'claude-cloud') |  |
-| 51 | presence | deliverySource (slice) | `\?\? \(deliveredProvider === 'deepseek' \? DEEPSEEK_DEFAULT_AUTO_COMP…` | Express + Socket.io Setup |  |
-| 52 | presence | deliverySource (slice) | `attribution: deepseekAttributionForConversation\(conv, out\.providerM…` | Express + Socket.io Setup |  |
-| 55 | presence | attributionSource (slice) | `mode: resolved === 'vanilla' \? 'oar' : resolved` | Claude Cloud (provider 'claude-cloud') |  |
-| 56 | presence | attributionSource (slice) | `modelLabel: deepseekModelLabel\(modelId\)` | Claude Cloud (provider 'claude-cloud') |  |
-| 61 | presence | bindingSource (slice) | `normalizedRequestedProviderType === 'deepseek'\s*\?\s*'deepseek'` | Helpers |  |
-| 62 | presence | bindingSource (slice) | `resolvedProviderType === 'deepseek'\s*(?:\)\|\\|\\|)` | Helpers |  |
-| 66 | presence | runtimeSource (file) | `const deepseekSessionRootResolver = createClaudeSessionRootResolver\(…` | Questions that don't block |  |
-| 71 | presence | depsSource (slice) | `resolveDeepSeekSessionRoot: deepseekSessionRootResolver\.resolveClaud…` | Remote Relays |  |
+| 29 | other | runtimeSource (file) | `createDeepSeekProvider(` | Claude Cloud (provider 'claude-cloud') |  |
+| 30 | presence | runtimeSource (file) | `\nconst \{ deepseekSettingsService, getDeepSeekProviderSettings, deep…` | Claude Cloud (provider 'claude-cloud') |  |
+| 32 | presence | depsSource (slice) | `\n  getDeepSeekProviderSettings,\n` | Queued relay restart / shutdown |  |
+| 34 | presence | depsSource (slice) | `\n  deepseekSettingsService: withAgentSdkUpdate\(deepseekSettingsServ…` | Remote Relays |  |
+| 43 | presence | launchSource (slice) | `const cleared = [^;]*applyDeepSeekProviderEnvironment\(` | Web Push |  |
+| 46 | presence | deepseekBranch (slice) |  | Web Push |  |
+| 47 | other | deepseekBranch (slice) | `the deepseek branch must come before the Copilot fall-through` | Web Push |  |
+| 49 | presence | branch (slice) | `return applyDeepSeekProviderEnvironment\(cleared, \{` | Web Push |  |
+| 50 | presence | branch (slice) | `apiKey: deepseekSettings\.apiKey,` | Web Push |  |
+| 51 | presence | branch (slice) | `configDir: DEEPSEEK_CLAUDE_CONFIG_DIR,` | Web Push |  |
+| 52 | presence | runtimeSource (file) | `const DEEPSEEK_CLAUDE_CONFIG_DIR = path\.join\(DATA_DIR, 'deepseek-cl…` | Claude Cloud (provider 'claude-cloud') |  |
+| 57 | presence | deliverySource (slice) | `\?\? \(deliveredProvider === 'deepseek' \? DEEPSEEK_DEFAULT_AUTO_COMP…` | Express + Socket.io Setup |  |
+| 58 | presence | deliverySource (slice) | `attribution: deepseekAttributionForConversation\(conv, out\.providerM…` | Express + Socket.io Setup |  |
+| 69 | presence | bindingSource (slice) | `normalizedRequestedProviderType === 'deepseek'\s*\?\s*'deepseek'` | Helpers |  |
+| 70 | presence | bindingSource (slice) | `resolvedProviderType === 'deepseek'\s*(?:\)\|\\|\\|)` | Helpers |  |
+| 74 | presence | runtimeSource (file) | `const deepseekSessionRootResolver = createClaudeSessionRootResolver\(…` | Questions that don't block |  |
+| 79 | presence | depsSource (slice) | `resolveDeepSeekSessionRoot: deepseekSessionRootResolver\.resolveClaud…` | Remote Relays |  |
 
 ### server/server-runtime-failed-row.test.mjs
 
@@ -411,12 +396,10 @@ Readers: 34 files, 535 assertions: 407 presence, 35 absence (6 without an anchor
 
 | Line | Kind | Reads | Pattern | Section | Anchor |
 | ---: | --- | --- | --- | --- | --- |
-| 34 | presence | runtimeSource (file) | `function getGrokProviderSettings\(` | Config |  |
-| 35 | presence | runtimeSource (file) | `function setGrokProviderSettings\(` | Config |  |
-| 36 | presence | runtimeSource (file) | `async function refreshGrokProviderModels\(` | Config |  |
-| 37 | presence | runtimeSource (file) | `providerType === 'grok'` | Web Push |  |
-| 38 | presence | runtimeSource (file) | `getGrokProviderSettings,` | Queued relay restart / shutdown |  |
-| 43 | absence | runtimeSource (file) | `managedProvider = \[\|reconcileUnstartedConversationProviders` | (whole file) | same test (line 34) |
+| 41 | presence | runtimeSource (file) | `\nconst \{ [^\n]*getGrokProviderSettings, setGrokProviderSettings, re…` | Prepared Statements |  |
+| 42 | presence | runtimeSource (file) | `providerType === 'grok'` | Web Push |  |
+| 43 | presence | runtimeSource (file) | `getGrokProviderSettings,` | Prepared Statements |  |
+| 48 | absence | runtimeSource (file) | `managedProvider = \[\|reconcileUnstartedConversationProviders` | (whole file) | same test (line 41) |
 
 ### server/server-runtime-host-suspend.test.mjs
 
@@ -551,21 +534,9 @@ Readers: 34 files, 535 assertions: 407 presence, 35 absence (6 without an anchor
 
 | Line | Kind | Reads | Pattern | Section | Anchor |
 | ---: | --- | --- | --- | --- | --- |
-| 75 | other | settings (slice) | `composer-2.5` | Config |  |
-| 76 | other | settings (slice) |  | (whole file) |  |
-| 77 | other | settings (slice) |  | (whole file) |  |
-| 78 | other | settings (slice) |  | (whole file) |  |
-| 80 | other | stored (slice) | `gpt-test-a` | (whole file) |  |
-| 81 | other | stored (slice) | `gpt-test-retired` | (whole file) |  |
-| 83 | other | cursor (slice) | `cursor_enabled_models` | Config |  |
-| 88 | other | cursor (slice) | `composer-2.5` | Config |  |
-| 89 | other | cursor (slice) |  | (whole file) |  |
-| 90 | other | cursor (slice) | `composer-2.5` | Config |  |
-| 94 | other | cursor (slice) | `composer-2.5` | Config |  |
-| 100 | other | cursor (slice) |  | (whole file) |  |
-| 101 | other | cursor (slice) | `cursor_api_key` | Config |  |
-| 102 | other | cursor (slice) | `cursor_model_state` | (whole file) |  |
-| 106 | other | cursor (slice) | `composer-2.5` | Config |  |
+| 16 | other | source (file) | `createCursorProviderSettings(` | Prepared Statements |  |
+| 17 | presence | source (file) | `\nconst \{ getCursorProviderSettings, [^\n]*\} = createCursorProvider…` | Prepared Statements |  |
+| 18 | presence | source (file) | `\nconst providerModelState = createProviderModelStateStore\(\{` | Config |  |
 
 ### server/server-runtime-provider-rebind.test.mjs
 
@@ -573,8 +544,8 @@ Readers: 34 files, 535 assertions: 407 presence, 35 absence (6 without an anchor
 | ---: | --- | --- | --- | --- | --- |
 | 13 | other | start (slice) | `both anchors are in the runtime` | Web Push |  |
 | 17 | presence | inactiveBranch (slice) | `clearRestartSchedule\?\.\(sessionId,\s*\{\s*resetKilledMarker:\s*true…` | Web Push |  |
-| 25 | absence | source (file) | `reconcileUnstartedConversationProviders\|provider_rebind_failed` | (whole file) | same test (line 37) |
-| 37 | presence | source (file) | `async function rebindUnstartedOpenAIConversationModel\(` | Web Push |  |
+| 25 | absence | source (file) | `reconcileUnstartedConversationProviders\|provider_rebind_failed` | (whole file) | same test (line 45) |
+| 45 | presence | source (file) | `async function rebindUnstartedOpenAIConversationModel\(` | Web Push |  |
 
 ### server/server-runtime-retired-copilot-extension.test.mjs
 
@@ -727,6 +698,13 @@ Readers: 34 files, 535 assertions: 407 presence, 35 absence (6 without an anchor
 | 236 | presence | replacement (slice) | `readProcessIdentity: readWorkerProcessIdentity,` | Web Push |  |
 | 238 | presence | service (slice) | `readProcessIdentity: \(pid\) => readWorkerProcessIdentity\(pid, \{ fr…` | Dead-worker detection |  |
 
+### server/services/app-settings.test.mjs
+
+| Line | Kind | Reads | Pattern | Section | Anchor |
+| ---: | --- | --- | --- | --- | --- |
+| 83 | other | runtimeSource (file) | `createAppSettings(` | Prepared Statements |  |
+| 84 | presence | runtimeSource (file) | `\nconst \{ getTurnCeilingMinutes, setTurnCeilingMinutes, getSubagentR…` | Prepared Statements |  |
+
 ### server/services/app-shell-csp.test.mjs
 
 | Line | Kind | Reads | Pattern | Section | Anchor |
@@ -762,12 +740,15 @@ Readers: 34 files, 535 assertions: 407 presence, 35 absence (6 without an anchor
 | ---: | --- | --- | --- | --- | --- |
 | 547 | presence | built (slice) |  | Claude Cloud (provider 'claude-cloud') |  |
 | 548 | other | source (file) | `\nconst stmts = {` | Prepared Statements |  |
-| 554 | other | built (slice) |  | Claude Cloud (provider 'claude-cloud') |  |
-| 556 | presence | serviceSource (slice) | `writeSetting: \(key, value\) => \{\n    stmts\.upsertAppSetting\.run\…` | Claude Cloud (provider 'claude-cloud') |  |
-| 565 | presence | parser (slice) |  | Dead-worker detection |  |
-| 566 | presence | redaction (slice) |  | Dead-worker detection |  |
-| 567 | other | parser (slice) |  | Dead-worker detection |  |
-| 570 | absence | before (slice) | `\napp\.(?:get\|post\|put\|patch\|delete\|all)\(` | Dead-worker detection | same test (line 566) |
+| 553 | other | built (slice) | `the redaction before the Claude API service` | Claude Cloud (provider 'claude-cloud') |  |
+| 555 | presence | deepseekCall (slice) |  | Claude Cloud (provider 'claude-cloud') |  |
+| 556 | other | claudeApi (slice) | `the Claude API service before the DeepSeek provider` | Claude Cloud (provider 'claude-cloud') |  |
+| 557 | other | source (file) | `createDeepSeekProvider(` | Claude Cloud (provider 'claude-cloud') |  |
+| 559 | presence | claudeApiSource (slice) | `writeSetting: \(key, value\) => \{\n    stmts\.upsertAppSetting\.run\…` | Claude Cloud (provider 'claude-cloud') |  |
+| 575 | presence | parser (slice) |  | Dead-worker detection |  |
+| 576 | presence | redaction (slice) |  | Dead-worker detection |  |
+| 577 | other | parser (slice) |  | Dead-worker detection |  |
+| 580 | absence | before (slice) | `\napp\.(?:get\|post\|put\|patch\|delete\|all)\(` | Dead-worker detection | same test (line 576) |
 
 ## Files that name the runtime but do not read its text
 

@@ -161,7 +161,22 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 // 848: the OpenAI provider settings and model discovery (server/services/openai-provider-settings.mjs).
 // 849: the Claude provider settings, attribution and model discovery (server/services/claude-provider-settings.mjs).
 // 850: the Claude Cloud credentials, client and services, built once (server/services/claude-cloud-provider.mjs).
-const MAX_ENTRIES = 850;
+// 851: the browser link's wire protocol and limits (shared/browser-link-protocol.mjs).
+// 852: the browser link handshake's crypto (server/services/browser-link-crypto.mjs).
+// 853: the browser link: pairing, links, the extension's socket (server/services/browser-link-service.mjs).
+// 854: the table of linked browsers (server/migrations/0051-browser-links.mjs).
+// 855: the browser link's pairing, Settings and revoke routes (server/routes/browser-link-routes.mjs).
+// 856: Settings → Browser link (server/public/app/browser-link-settings.js).
+// 857: three of the relay's settings, read and written (server/services/relay-setting-accessors.mjs).
+// 858: the relay_tool action browser (server/services/browser-link-tool.mjs).
+// 859: the browser screenshots kept for the agents (server/services/browser-screenshots.mjs).
+// 860: the browser tab events, their subscriptions and their detail across relays (server/services/browser-tab-events.mjs).
+// 861: the Cursor provider settings, dashboard token, allowances and model discovery (server/services/cursor-provider-settings.mjs).
+// 862: the Grok provider settings, plan allowance and model discovery (server/services/grok-provider-settings.mjs).
+// 863: the DeepSeek settings, balance and usage import services and attribution, built once (server/services/deepseek-provider.mjs).
+// 864: the app settings: turn ceiling, sub-agent record retention, share path privacy and app name (server/services/app-settings.mjs).
+// 824 since 2026-12-09: KaTeX ships its woff2 fonts only (40 entries fewer); the ceiling follows it down.
+const MAX_ENTRIES = 824;
 // 6.25 MiB until 2026-10-07; the pinned messages and the fullscreen file
 // viewer (seven small modules) took the unpacked size to 6.27 MiB. 6.5 MiB
 // until 2026-10-11; the sub-agent records, the event subscriptions and
@@ -193,7 +208,10 @@ const MAX_ENTRIES = 850;
 // 2026-11-12: 0.9.27 features (auth, peer keys, security UI); 99.0 % at
 // 11 MiB (11,414,620 bytes). 14 MiB since 2026-11-23: server/public/vendor
 // adds about 1.6 MB (KaTeX's fonts are 1.2 MB of it), 13,177,404 bytes in all.
-const MAX_UNPACKED_BYTES = 14 * 1024 * 1024;
+// 14.5 MiB since 2026-12-08: the browser link (pairing, the extension's
+// socket, the relay_tool action browser, screenshots, Settings) took it to
+// 14,688,300 bytes; its events, the cross-relay route and docs follow.
+const MAX_UNPACKED_BYTES = 14.5 * 1024 * 1024;
 
 const FORBIDDEN = [
   { name: 'config file', pattern: /(^|\/)config\.json$/ },

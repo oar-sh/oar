@@ -147,6 +147,7 @@ test('every route is behind auth and static paths come before /:id', () => {
     'GET /api/settings/agent-sessions',
     'GET /api/settings/remote-relays',
     'PATCH /api/remote-relays/:id',
+    'POST /api/remote-browser/call',
     'POST /api/remote-projects/activity',
     'POST /api/remote-projects/check-commit',
     'POST /api/remote-projects/commit-check-result',
@@ -240,7 +241,7 @@ test('GET /api/relay/identity describes this relay', async () => {
     version: '0.9.4',
     platform: 'win32',
     publicUrl: null,
-    remoteRelays: { protocol: 2, inbound: true, imageInputs: true, peerKeys: true, inboundKeys: true, projects: 2 },
+    remoteRelays: { protocol: 2, inbound: true, imageInputs: true, peerKeys: true, inboundKeys: true, projects: 2, browser: 1 },
     capabilities: { answerLink: true },
   });
 });
@@ -268,16 +269,56 @@ test('GET /api/remote-relays lists public entries and the self block, never a to
 
 test('GET /api/remote-relays/summary counts remotes and online ones', async () => {
   const { route, registry } = setup();
-  assert.deepEqual((await callRoute(route('GET /api/remote-relays/summary'))).body, { count: 0, online: 0, localEnabled: false });
+  assert.deepEqual((await callRoute(route('GET /api/remote-relays/summary'))).body, { count: 0, online: 0, localEnabled: false, browser: false });
   registry.add({ name: 'linux-test', url: 'https://relay-b.example.test', lastStatus: 'online' });
   registry.add({ name: 'win-test-2', url: 'https://relay-a.example.test', lastStatus: 'offline' });
-  assert.deepEqual((await callRoute(route('GET /api/remote-relays/summary'))).body, { count: 2, online: 1, localEnabled: false });
+  assert.deepEqual((await callRoute(route('GET /api/remote-relays/summary'))).body, { count: 2, online: 1, localEnabled: false, browser: false });
 });
 
 test('the summary says when this relay itself is open to its agents, with no relay paired', async () => {
   const { route } = setup();
   await callRoute(route('POST /api/settings/agent-sessions'), { body: { enabled: true } });
-  assert.deepEqual((await callRoute(route('GET /api/remote-relays/summary'))).body, { count: 0, online: 0, localEnabled: true });
+  assert.deepEqual((await callRoute(route('GET /api/remote-relays/summary'))).body, { count: 0, online: 0, localEnabled: true, browser: false });
+});
+
+test('the summary says when the owner lets agents use a browser linked to this relay, with no relay paired', async () => {
+  let offered = true;
+  const { route } = setup({ dispatcher: { browserOffered: () => offered } });
+  assert.deepEqual((await callRoute(route('GET /api/remote-relays/summary'))).body, { count: 0, online: 0, localEnabled: false, browser: true });
+  offered = false;
+  assert.equal((await callRoute(route('GET /api/remote-relays/summary'))).body.browser, false);
+  const broken = setup({ dispatcher: { browserOffered: () => { throw new Error('service down'); } } });
+  assert.equal((await callRoute(broken.route('GET /api/remote-relays/summary'))).body.browser, false);
+});
+
+test('POST /api/remote-browser/call: 503 without the dispatcher; the request and its abort go to browserPeer', async () => {
+  const none = setup();
+  const missing = await callRoute(none.route('POST /api/remote-browser/call'), { body: { args: { op: 'status' } } });
+  assert.equal(missing.statusCode, 503);
+  assert.equal(missing.body.code, REMOTE_RELAY_ERROR_CODES.unsupported);
+  const seen = [];
+  const { route } = setup({
+    dispatcher: {
+      browserPeer: ({ req, inbound, signal }) => new Promise((resolve) => {
+        seen.push({ body: req.body, inbound, signal });
+        if (req.body.args.op === 'status') resolve({ status: 200, body: { ok: true, relay: 'relay-b', result: {} } });
+        else signal.addEventListener('abort', () => resolve({ status: 200, body: { ok: false, code: 'CANCELLED' } }));
+      }),
+    },
+  });
+  const done = await callRoute(route('POST /api/remote-browser/call'), { body: { args: { op: 'status' } } });
+  assert.equal(done.statusCode, 200);
+  assert.equal(done.headers['cache-control'], 'no-store');
+  assert.deepEqual(done.body, { ok: true, relay: 'relay-b', result: {} });
+  assert.ok(seen[0].inbound, 'the inbound facts go along');
+  let hangUp = null;
+  const pending = callRoute(route('POST /api/remote-browser/call'), { body: { args: { op: 'dom', tab: 1 } } }, { onResponse: (res) => { hangUp = () => res.close(); } });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(seen[1].signal.aborted, false);
+  hangUp();
+  const gone = await pending;
+  assert.equal(seen[1].signal.aborted, true, 'the caller went away: the call is cancelled');
+  assert.equal(gone.body, null, 'nothing is written to a closed request');
 });
 
 test('agent sessions settings: off and 600 s by default, with the slider\'s range', async () => {
@@ -617,7 +658,7 @@ test('an inbound-only entry shows apart in GET /api/remote-relays, counts as no 
   assert.deepEqual(listed.body.relays.map((relay) => relay.name), ['linux-test']);
   assert.deepEqual(listed.body.inbound.map((relay) => [relay.id, relay.name, relay.inboundOnly, relay.url]), [[holder.id, 'mac-test', true, '']]);
   assertNoToken(listed);
-  assert.deepEqual((await callRoute(route('GET /api/remote-relays/summary'))).body, { count: 1, online: 1, localEnabled: false });
+  assert.deepEqual((await callRoute(route('GET /api/remote-relays/summary'))).body, { count: 1, online: 1, localEnabled: false, browser: false });
   const patched = await callRoute(route('PATCH /api/remote-relays/:id'), { params: { id: holder.id }, body: { url: 'https://relay-c.example.test' } });
   assert.equal(patched.statusCode, 409);
   const removed = await callRoute(route('DELETE /api/remote-relays/:id'), { params: { id: holder.id } });

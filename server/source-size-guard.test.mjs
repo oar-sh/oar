@@ -40,7 +40,13 @@ const CEILINGS = new Map([
   // file paths and metadata cache, the workspace tree and the file watcher
   // moved to their own modules in server/services/.
   // -506: the OpenAI, Claude and Claude Cloud provider settings moved to server/services/.
-  ['server/server-runtime.mjs', 7151],
+  // -43: three settings' accessors moved to relay-setting-accessors.mjs (-54);
+  // the browser link's service, routes, socket attach and shutdown (+11).
+  // -439: the Cursor provider settings moved to cursor-provider-settings.mjs.
+  // -302: the Grok provider settings moved to grok-provider-settings.mjs.
+  // -39: the DeepSeek settings, balance and usage import services moved to deepseek-provider.mjs.
+  // -81: the turn ceiling, sub-agent record retention, share path privacy and app name settings moved to app-settings.mjs.
+  ['server/server-runtime.mjs', 6247],
   ['server/public/app/bootstrap.js', 6490],
   // -10: the rail's resize observer moved to transcript-rail.mjs.
   ['server/public/app/conversation-view.js', 5262],
@@ -63,7 +69,14 @@ const CEILINGS = new Map([
   // actions are in project-tool.mjs.
   // +6: project_relay on create_session and update_session settled with the
   // paired relay first; the logic is in project-remote.mjs.
-  ['server/services/remote-relay-dispatcher.mjs', 3821],
+  // -53: the plan usage view moved to remote-relay-info.mjs (-62); the action
+  // browser's delegation next to the project actions', its options, and
+  // list_relays' and relay_info's browser counts (+9); the action is in
+  // browser-link-tool.mjs.
+  // -61: what a session is doing (state, tasks, a task's console facts) moved
+  // to remote-relay-replies.mjs (-64); a paired relay's subscribe to the
+  // browser tab events alone, like project_changed, with no card (+3).
+  ['server/services/remote-relay-dispatcher.mjs', 3707],
   // -9: the quiet-turn watchdog went to claude-quiet-turn.mjs with what it grew
   // by (ending a silent turn, the bound on an interrupt the CLI ignores);
   // what is left here is its wiring.

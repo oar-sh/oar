@@ -183,6 +183,8 @@ function normalizeEntry(raw) {
     protocol: Number.isInteger(protocol) && protocol >= 0 ? protocol : 0,
     // Its page answers a question from `?answer=` (capabilities.answerLink).
     ...(raw.answerLink === true ? { answerLink: true } : {}),
+    // The owner lets that relay's agents use the browsers linked to this one.
+    ...(raw.browserAccess === true ? { browserAccess: true } : {}),
     ...peer,
     ...(inboundOnly ? { inboundOnly: true, tokenMode: 'none' } : {}),
   };
@@ -404,7 +406,9 @@ export function createRemoteRelayRegistry({
       // projects: the agents of a paired relay reach this relay's project
       // tracker (POST /api/remote-projects/…); the number is its version (2: a
       // move to this relay waits for its person's Accept on an Inbox card).
-      remoteRelays: { protocol: REMOTE_RELAY_PROTOCOL, inbound: settings.inboundEnabled, imageInputs: true, peerKeys: true, inboundKeys: true, projects: 2 },
+      // browser: a paired relay's agent may call the browsers linked here
+      // (POST /api/remote-browser/call), when the owner lets that relay.
+      remoteRelays: { protocol: REMOTE_RELAY_PROTOCOL, inbound: settings.inboundEnabled, imageInputs: true, peerKeys: true, inboundKeys: true, projects: 2, browser: 1 },
       // answerLink: this relay's page takes `?answer=<id>&option=<n>` (a
       // paired relay's Inbox opens it in a popup; the person confirms here).
       capabilities: { answerLink: true },
@@ -775,15 +779,23 @@ export function createRemoteRelayRegistry({
     return true;
   }
 
-  /** User edits: `{ permission, url, token, tokenMode }` (PATCH /api/remote-relays/:id). */
+  /**
+   * User edits: `{ permission, url, token, tokenMode, browserAccess }` (PATCH
+   * /api/remote-relays/:id). An inbound-only entry takes browserAccess only.
+   */
   function update(id, patch = {}) {
     const current = get(id);
     if (!current) return invalid('Unknown remote relay', 404);
-    if (current.inboundOnly) {
+    const input = patch && typeof patch === 'object' ? patch : {};
+    if (current.inboundOnly && Object.keys(input).some((key) => key !== 'browserAccess' && input[key] !== undefined)) {
       return invalid(`"${current.name}" calls this relay only (inbound only): it has no address or token here to change. Remove it to revoke its key.`, 409);
     }
-    const input = patch && typeof patch === 'object' ? patch : {};
     const fields = {};
+
+    if (input.browserAccess !== undefined) {
+      if (typeof input.browserAccess !== 'boolean') return invalid('browserAccess must be true or false');
+      if (input.browserAccess !== (current.browserAccess === true)) fields.browserAccess = input.browserAccess;
+    }
 
     if (input.permission !== undefined) {
       const permission = toText(input.permission).toLowerCase();

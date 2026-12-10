@@ -2,7 +2,8 @@
 
 import { URL } from 'url';
 
-import { buildAcceptedWorkerPaths } from './session-worker-websocket-service.mjs';
+import { buildAcceptedWorkerPaths, normalizePathPrefix } from './session-worker-websocket-service.mjs';
+import { BROWSER_LINK_SOCKET_PATH } from '../../shared/browser-link-protocol.mjs';
 import { createLocalRequestCheck, resolveTunnelMarkerHeaders } from './request-boundary.mjs';
 
 function requestPathname(req) {
@@ -29,7 +30,13 @@ export function createTunnelWorkerPathGuard({
   localRequestCheck = null,
   logger = console,
 } = {}) {
-  const workerPaths = new Set(buildAcceptedWorkerPaths(pathPrefix));
+  // The browser link's socket is loopback-only too (browser-link-service.mjs
+  // refuses it again, more strictly, before its upgrade).
+  const workerPaths = new Set([
+    ...buildAcceptedWorkerPaths(pathPrefix),
+    BROWSER_LINK_SOCKET_PATH,
+    `${normalizePathPrefix(pathPrefix)}${BROWSER_LINK_SOCKET_PATH}`,
+  ]);
   const localCheck = localRequestCheck
     || createLocalRequestCheck({ markerHeaders: resolveTunnelMarkerHeaders(extraMarkerHeaders) });
   const markerHeaders = localCheck.markerHeaders;
@@ -64,7 +71,7 @@ export function createTunnelWorkerPathGuard({
       next();
       return;
     }
-    logger?.warn?.(`[tunnel-guard] Blocked session-worker path ${result.pathname}: not local (${result.marker})`);
+    logger?.warn?.(`[tunnel-guard] Blocked local-only path ${result.pathname}: not local (${result.marker})`);
     res.status(403).json({ error: 'Session worker endpoints are reachable from this machine only' });
   }
 
@@ -72,7 +79,7 @@ export function createTunnelWorkerPathGuard({
   function handleUpgrade(req, socket) {
     const result = evaluate(req, socket);
     if (!result.blocked) return false;
-    logger?.warn?.(`[tunnel-guard] Blocked session-worker upgrade ${result.pathname}: not local (${result.marker})`);
+    logger?.warn?.(`[tunnel-guard] Blocked local-only upgrade ${result.pathname}: not local (${result.marker})`);
     try {
       socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
     } catch {}

@@ -3,7 +3,37 @@
 All notable changes to OAR are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow semver.
 
-## [Unreleased]
+## [0.9.39] — 2026-12-10
+
+Highlights: agents work in the tabs you share from your own Chrome. The
+new Browser link lets them inspect, and in debug mode drive, a linked
+browser through `relay_tool`, on a paired relay too, and tells them when
+you share a tab or stop sharing it. A project's page can hide its finished
+milestones, and the download is smaller.
+
+### Added
+
+- **Browser link: agents look at the tabs you share in your own Chrome.** The OAR browser extension (a separate program) links a Chrome profile to the relay on the same machine with a pairing code from **⚙️ Settings → Browser link**, over loopback only. You share single tabs in it, in look or debug mode, and `relay_tool`'s new action `browser` inspects them: the DOM, styles, layout, a screenshot, the console and network, and in debug mode also running code, navigating and reloading. It needs the owner's setting **Agents may use linked browsers** (off by default) and your Allow on a card (once, or for the session); `relay_tool` is offered for it even with no paired relay. A screenshot becomes a file on the agent's relay that a markdown image shows, kept 14 days and 1 GB at most. A paired relay's agents can use your linked browsers when you tick **may use my linked browsers** on its row in Settings → Relays. An agent that subscribes to the relay events `browser_tab_shared` and `browser_tab_unshared` is told when you share a tab and when it stops being shared (paused, closed, expired or disconnected), on a paired relay only while it may use your linked browsers. The npm package's unpacked size ceiling went to 14.5 MiB. See [Browser link](docs/browser-link.md).
+- **Hide finished milestones on a project's page.** A **Hide finished** button in the page's head leaves out the closed milestones and says how many it hides; open milestones stay, even when all their slices are verified. It is off until you turn it on, and this browser keeps the choice per project. A slice the Inbox opens in a hidden milestone shows that milestone anyway.
+
+### Changed
+
+- **A smaller download.** The npm package no longer carries KaTeX's .woff and .ttf fonts (about 800 KB, 40 files); math is drawn with its .woff2 fonts, which every browser the web app runs in uses already.
+
+### Fixed
+
+- **A draft's Discard closes only its own page.** A Discard of an import's draft that answered after you had switched to another project's page closed that page.
+- **A project's page keeps "since your last visit" when you reopen it quickly.** Closing and reopening a project's page while it was still reloading lost the line.
+- **A project's page opened by a link counts new changes again.** A last visit kept under the project's key, which could be another project's from before a rename, could be higher than the project's newest change and hide the next ones; it now counts at most up to that change.
+- **A project's list of changes names every change in words.** A repository proposed, dismissed or ended without a change, an import handed to the owner, and a slice state set by an import showed their raw action names (such as `repo.propose`).
+- **A project's page opened by a link updates by itself again.** A page opened by the project's key did not reload when the project changed, so it showed old slices and states until you reopened it.
+- **A Claude API or DeepSeek chat's commands have the session's agent token again.** Their CLI's environment left out every `OAR_*` variable, `OAR_AGENT_TOKEN` among them, so after switching a chat from Claude to Claude API a shell command that called the relay's API with `$OAR_AGENT_TOKEN` had no token until the chat was switched back. The token is now put back for them, as a Claude chat's CLI inherits it.
+- **A file preview that fails says why.** A workspace or drive file the relay refused to preview (for example a 403 from a proxy or a path outside the allowed drives) showed only "Failed to load file preview". It now shows the relay's reason and the HTTP status, for example "Failed to load drive file preview: Path is outside the allowed drives (HTTP 403)", or that the relay could not be reached.
+- **A verify's line of creators gets the right answer when it stops.** A line that stopped through an earlier session's own line, at a session the relay does not hold or at a loop, could get the "too long" note instead of the refusal, and the other way round. The note now comes only when the line really runs past its limit.
+
+### Known issue
+
+- On a desktop, pictures that load above the message you are reading can still move it after a page load or after the conversation list is folded or unfolded.
 
 ## [0.9.38] — 2026-12-08
 

@@ -70,16 +70,18 @@ import { createProjectParts } from './services/project-tool.mjs';
 import { createDeleteArchiveService } from './services/delete-archive-service.mjs';
 import { createStatusEventService } from './services/status-event-service.mjs';
 import { createClaudeAuthService } from './services/claude-auth-service.mjs';
-import { DEEPSEEK_API_KEY_SETTING_KEY, createDeepSeekSettingsService } from './services/deepseek-settings-service.mjs';
+import { DEEPSEEK_API_KEY_SETTING_KEY } from './services/deepseek-settings-service.mjs';
 import { createWorkerPostRedaction } from './services/worker-secret-redaction.mjs';
-import { createDeepSeekBalanceService } from './services/deepseek-balance-service.mjs';
 import { deepseekCardCurrency } from './services/plan-usage-deepseek.mjs';
-import { createDeepSeekUsageImportService } from './services/deepseek-usage-import.mjs';
 import { CLAUDE_API_KEY_SETTING_KEY, createClaudeApiSettingsService } from './services/claude-api-settings-service.mjs';
 import { createProviderModelStateStore } from './services/provider-model-state.mjs';
 import { OPENAI_API_KEY_SETTING_KEY, createOpenAIProviderSettings } from './services/openai-provider-settings.mjs';
 import { createClaudeProviderSettings } from './services/claude-provider-settings.mjs';
 import { createClaudeCloudProvider } from './services/claude-cloud-provider.mjs';
+import { CURSOR_API_KEY_SETTING_KEY, createCursorProviderSettings } from './services/cursor-provider-settings.mjs';
+import { createGrokProviderSettings } from './services/grok-provider-settings.mjs';
+import { createDeepSeekProvider } from './services/deepseek-provider.mjs';
+import { createAppSettings } from './services/app-settings.mjs';
 import { buildProviderRefreshTable, createModelRefreshLedger, createModelRefreshSettings, refreshProviderModels } from './services/provider-model-refresh.mjs';
 import { createModelRefreshScheduler } from './services/model-refresh-scheduler.mjs';
 import { createClaudeBillingSwitchService, normalizeClaudeBilling } from './services/claude-billing-switch-service.mjs';
@@ -91,14 +93,14 @@ import { createClaudeApiUsageService } from './services/claude-api-usage-service
 import { createTokenUsageService } from './services/token-usage-service.mjs';
 import { createOpenAIImageSpendService } from './services/openai-image-spend-service.mjs';
 import { createClaudeApiCapWatch, createClaudeApiPlanUsage, createClaudeApiStopNoteLedger } from './services/plan-usage-claude-api.mjs';
-import { DEEPSEEK_DEFAULT_AUTO_COMPACT_WINDOW, deepseekModelLabel } from '../shared/deepseek-models.mjs';
+import { DEEPSEEK_DEFAULT_AUTO_COMPACT_WINDOW } from '../shared/deepseek-models.mjs';
 import { createClaudeAccountUsageService } from './services/claude-account-usage-service.mjs';
 import { createGitRemoteService } from './services/git-remote-service.mjs';
 import { createCliInstallService, writeCliBinariesToConfigFile } from './services/cli-install-service.mjs';
 import { createAgentSdkStore } from './services/agent-sdk-store.mjs';
 import { createAgentSdkLaunchGate, staleWorkerLosesAgentSdk } from './services/agent-sdk-launch-gate.mjs';
 import { agentSdkFromCheckout } from './services/agent-sdk-paths.mjs';
-import { agentSdkDirEnvName, AgentSdkMissingError, loadAgentSdk, resolveAgentSdkSource, setAgentSdkStore } from './agent-sdk-loader.mjs';
+import { agentSdkDirEnvName, resolveAgentSdkSource, setAgentSdkStore } from './agent-sdk-loader.mjs';
 import { createGrokAuthService } from './services/grok-auth-service.mjs';
 import {
   MAX_IMAGE_DATA_URL_LENGTH,
@@ -117,12 +119,8 @@ import { USAGE_LIMIT_ACCOUNT_SOCKET_EVENT, createUsageLimitPauseService } from '
 import { createSessionActivityTracker, resolveBootReportingWindowMs } from './services/session-activity-tracker.mjs';
 import { createBackgroundTaskStore } from './services/background-task-store.mjs';
 import { createSqliteBackgroundTaskPersistence } from './services/background-task-persistence.mjs';
-import {
-  RESTART_RESUME_SETTING_KEY,
-  createRestartResumeService,
-  parseRestartResumeUpdate,
-  readRestartResumeSetting,
-} from './services/restart-resume-service.mjs';
+import { createRestartResumeService } from './services/restart-resume-service.mjs';
+import { createRelaySettingAccessors } from './services/relay-setting-accessors.mjs';
 import { createBackgroundWorkView } from './services/background-work-view.mjs';
 import { createRelayEventService } from './services/relay-event-service.mjs';
 import { createRelayScheduleService } from './services/relay-schedule-service.mjs';
@@ -130,7 +128,7 @@ import { createRelayAskService } from './services/relay-ask-service.mjs';
 import { createRelayAskLinkService } from './services/relay-ask-link-service.mjs';
 import { createRemoteInboxWatchService } from './services/remote-inbox-watch-service.mjs';
 import { createRelayEventLinkService } from './services/relay-event-link-service.mjs';
-import { buildClaudeAttributionSettings, normalizeClaudeAttributionMode, resolveClaudeAttributionMode } from '../shared/claude-attribution.mjs';
+import { normalizeClaudeAttributionMode } from '../shared/claude-attribution.mjs';
 import {
   claudeBackgroundCommandLimitMinutesToMs,
 } from '../shared/claude-background-command-limit.mjs';
@@ -186,10 +184,8 @@ import {
   parseQuestionRequest,
 } from './services/relay-card-formatters.mjs';
 import { createPwaShellPages } from './services/pwa-shell-pages.mjs';
-import { normalizeCursorAllowanceSettings } from './services/plan-usage-cursor.mjs';
-import { normalizeGrokAllowanceSettings } from './services/plan-usage-grok.mjs';
 import { createGrokBillingUsageFetcher, readGrokCliAuthKey } from './services/grok-billing-usage.mjs';
-import { createCursorDashboardUsageFetcher, readCursorIdeSessionToken } from './services/cursor-dashboard-usage.mjs';
+import { createCursorDashboardUsageFetcher } from './services/cursor-dashboard-usage.mjs';
 import { fetchPersonalBillingUsage } from './services/github-billing-usage.mjs';
 import { createSessionTranscriptService } from './services/session-transcript-service.mjs';
 import { createSdkSessionImportService } from './services/sdk-session-import-service.mjs';
@@ -242,6 +238,8 @@ import { parseCookies } from './services/cookie-header.mjs';
 import { createBrowserSessionService, createSignInCodes } from './services/browser-session-service.mjs';
 import { createSessionRevocationEffects, registerAuthRoutes, requestBaseUrl } from './routes/auth-routes.mjs';
 import { createSignInNoticeService, signInNoticeRecipients } from './services/signin-notice-service.mjs';
+import { createBrowserLinkService } from './services/browser-link-service.mjs';
+import { browserLinkAgentsEnabled, registerBrowserLinkRoutes } from './routes/browser-link-routes.mjs';
 import { createOwnerTokenUseTracker } from './services/owner-token-use.mjs';
 import { qrMatrix } from './services/qr-matrix.mjs';
 import { RELAY_SECRETS_UNREADABLE, announceGeneratedToken, createOwnerSecretStore } from './services/owner-secret-store.mjs';
@@ -267,21 +265,9 @@ import { removeGeneratedCopilotWrapper } from './services/oar-cli-helpers.mjs';
 import { RELAY_RESTART_EXIT_CODE, RELAY_STOP_EXIT_CODE } from './relay-exit-codes.mjs';
 import { DEFAULT_QUESTION_TIMEOUT_MS, questionExpiresAt } from '../shared/question-timeout.mjs';
 import {
-  parseTurnCeilingUpdate,
-  readTurnCeilingSetting,
   turnCeilingMinutesToMs,
 } from '../shared/turn-ceiling.mjs';
-import {
-  SUBAGENT_RECORD_RETENTION_SETTING_KEY,
-  parseSubagentRecordRetentionUpdate,
-  readSubagentRecordRetentionSetting,
-} from '../shared/subagent-record-retention.mjs';
 import { createSubagentRecordRetention } from './services/subagent-record-retention.mjs';
-import {
-  SHARE_PATH_PRIVACY_SETTING_KEY,
-  parseSharePathPrivacyUpdate,
-  readSharePathPrivacySetting,
-} from '../shared/share-path-privacy.mjs';
 import { isRelayShutdownQueued, relayShutdownGateReply } from './services/relay-shutdown-gate.mjs';
 import {
   createRelayRestartQueue,
@@ -306,10 +292,6 @@ import {
   createStaleSubagentRunSweep,
 } from './services/stale-subagent-run-sweep.mjs';
 import {
-  normalizePwaAppName,
-  readPwaAppNameSetting,
-} from '../shared/pwa-app-name.mjs';
-import {
   createUpdateCheckService,
   isUpdateCheckKilled,
   resolveUpdateManifestUrl,
@@ -320,26 +302,13 @@ import {
 } from './services/update-install-service.mjs';
 import { parseAutoCompactWindow } from '../shared/auto-compact-window.mjs';
 import { parseThinkingDisplay, parseThinkingEnabled } from '../shared/claude-thinking.mjs';
-import {
-  parseBackgroundTaskTimeoutUpdate,
-  readBackgroundTaskTimeoutSetting,
-  backgroundTaskTimeoutMinutesToMs,
-} from '../shared/background-task-timeout.mjs';
-import {
-  TASK_STALL_MINUTES_SETTING_KEY,
-  parseTaskStallMinutesUpdate,
-  readTaskStallMinutesSetting,
-} from '../shared/task-output-text.mjs';
+import { backgroundTaskTimeoutMinutesToMs } from '../shared/background-task-timeout.mjs';
 import { normalizeRelayThoughtList } from './public/app/relay-thoughts.mjs';
 import {
   capFinishedActivityEntries,
   capRelayActivityEntries,
   inFlightActivityCap,
 } from './public/app/activity-replay-state.mjs';
-import {
-  isSafeCursorModelId,
-  isSafeGrokModelId,
-} from '../shared/model-id.mjs';
 import { createModelVariantCatalogService } from './services/model-variant-catalog-service.mjs';
 import { normalizePwaTheme } from './services/pwa-manifest-theme.mjs';
 import { mapSubagentRunHeader } from './services/subagent-timeline-service.mjs';
@@ -463,718 +432,6 @@ function workspaceRootAttributionMode(rootPath) {
   }
 }
 
-function readCursorModelReasoningOffSetting() {
-  try {
-    const parsed = JSON.parse(readAppSettingValue(CURSOR_MODEL_REASONING_OFF_SETTING_KEY) || '{}');
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
-    const out = {};
-    for (const [modelId, supported] of Object.entries(parsed)) {
-      const key = String(modelId || '').trim().toLowerCase();
-      if (!key) continue;
-      out[key] = supported === true;
-    }
-    return out;
-  } catch {
-    return {};
-  }
-}
-
-function readCursorModelEffortsSetting() {
-  try {
-    const parsed = JSON.parse(readAppSettingValue(CURSOR_MODEL_EFFORTS_SETTING_KEY) || '{}');
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
-    const out = {};
-    for (const [modelId, efforts] of Object.entries(parsed)) {
-      const key = String(modelId || '').trim().toLowerCase();
-      if (!key) continue;
-      const levels = (Array.isArray(efforts) ? efforts : [])
-        .map((value) => String(value || '').trim().toLowerCase())
-        .filter((value) => CURSOR_EFFORT_LEVELS.has(value));
-      out[key] = levels;
-    }
-    return out;
-  } catch {
-    return {};
-  }
-}
-
-function getCursorProviderSettings() {
-  const apiKey = readAppSettingValue(CURSOR_API_KEY_SETTING_KEY);
-  const enabledSetting = readAppSettingValue(CURSOR_ENABLED_SETTING_KEY);
-  const enabled = !!apiKey && (enabledSetting === '' || enabledSetting === 'true');
-  const model = readAppSettingValue(CURSOR_MODEL_SETTING_KEY) || DEFAULT_CURSOR_MODEL;
-  let models = [];
-  try {
-    const parsed = JSON.parse(readAppSettingValue(CURSOR_MODELS_SETTING_KEY) || '[]');
-    if (Array.isArray(parsed)) {
-      models = parsed
-        .map((value) => String(value || '').trim())
-        .filter((modelId) => isSafeCursorModelId(modelId));
-    }
-  } catch {
-    models = [];
-  }
-  const availableModels = Array.from(new Set([model, ...(models.length ? models : DEFAULT_CURSOR_MODELS)]));
-  // The models that are on (Select Models and the model map) drive the
-  // catalog and composers; the default model always is.
-  const enabledModels = providerModelState.resolve('cursor', {
-    availableModels,
-    defaultModel: model,
-    legacyAllowlist: () => {
-      const parsed = JSON.parse(readAppSettingValue(CURSOR_ENABLED_MODELS_SETTING_KEY) || '[]');
-      return Array.isArray(parsed)
-        ? parsed.map((value) => String(value || '').trim()).filter((modelId) => isSafeCursorModelId(modelId))
-        : [];
-    },
-  });
-  const resolvedModels = enabledModels.models;
-  const storedEfforts = readCursorModelEffortsSetting();
-  const storedReasoningOff = readCursorModelReasoningOffSetting();
-  const effortsByModel = {};
-  const reasoningOffByModel = {};
-  for (const availableModel of availableModels) {
-    const key = String(availableModel || '').trim().toLowerCase();
-    if (!key) continue;
-    reasoningOffByModel[key] = storedReasoningOff[key] === true;
-    const discoveredEfforts = storedEfforts[key] || [];
-    // 'none' is always offered; discovered tiers follow. The worker maps
-    // 'none' to an explicit off-switch where the model can express it
-    // (thinking=false / reasoning='none') and to the model default otherwise.
-    // A model with no discovered effort parameter stays at 'none' only.
-    effortsByModel[key] = ['none', ...discoveredEfforts.filter((value) => value !== 'none')];
-  }
-  return {
-    configured: !!apiKey,
-    enabled,
-    apiKey,
-    model,
-    models: resolvedModels,
-    availableModels,
-    enabledModels: resolvedModels,
-    autoEnableNew: enabledModels.autoEnableNew,
-    fallback: enabledModels.fallback,
-    unseenModels: enabledModels.unseen,
-    effortsByModel,
-    reasoningOffByModel,
-    // Pre-effort installs have models but no efforts setting; the settings
-    // route uses this to re-run discovery once and backfill the tiers. The
-    // reasoning-off capability shipped later and needs the same one-shot
-    // backfill, otherwise an install that already discovered efforts would
-    // treat every Cursor model as unable to turn reasoning off.
-    effortsDiscovered: readAppSettingValue(CURSOR_MODEL_EFFORTS_SETTING_KEY) !== '',
-    reasoningOffDiscovered: readAppSettingValue(CURSOR_MODEL_REASONING_OFF_SETTING_KEY) !== '',
-    providerType: 'cursor',
-  };
-}
-
-/**
- * Manual Cursor plan allowances. Cursor's SDK reports authoritative spend but
- * no included-pool balance or billing reset date, so these are the only source
- * for the "how much is left" side of the Cursor usage card.
- */
-// Session cookie for cursor.com's dashboard API (live plan-quota bars). The
-// API key has no plan/usage surface; the token comes from the host's Cursor
-// IDE login automatically, with a user-pasted cookie or CURSOR_SESSION_TOKEN
-// as the override for headless hosts (the Linux relay has no IDE install).
-function readCursorSessionTokenFromEnv() {
-  return String(process.env.CURSOR_SESSION_TOKEN || '').trim();
-}
-
-function readCursorDashboardSessionToken() {
-  return readAppSettingValue(CURSOR_SESSION_TOKEN_SETTING_KEY) || readCursorSessionTokenFromEnv();
-}
-
-function getCursorDashboardTokenSettings() {
-  if (readAppSettingValue(CURSOR_SESSION_TOKEN_SETTING_KEY) !== '') {
-    return { configured: true, source: 'manual' };
-  }
-  if (readCursorSessionTokenFromEnv() !== '') {
-    return { configured: true, source: 'env' };
-  }
-  if (readCursorIdeSessionToken()) {
-    return { configured: true, source: 'ide' };
-  }
-  return { configured: false, source: null };
-}
-
-function setCursorDashboardTokenSettings({ sessionToken, remove = false } = {}) {
-  if (typeof stmts?.upsertAppSetting?.run !== 'function' || typeof stmts?.deleteAppSetting?.run !== 'function') {
-    return { ok: false, error: 'Cursor dashboard token settings are unavailable' };
-  }
-  if (remove) {
-    stmts.deleteAppSetting.run(CURSOR_SESSION_TOKEN_SETTING_KEY);
-    return { ok: true, configured: false };
-  }
-  const normalized = String(sessionToken || '').trim();
-  if (!normalized) return { ok: false, error: 'Missing sessionToken' };
-  if (/\s/.test(normalized) || normalized.length > 8192) {
-    return { ok: false, error: 'That does not look like a WorkosCursorSessionToken cookie value' };
-  }
-  stmts.upsertAppSetting.run(CURSOR_SESSION_TOKEN_SETTING_KEY, normalized, new Date().toISOString());
-  return { ok: true, configured: true };
-}
-
-function getCursorPlanAllowanceSettings() {
-  const readNumeric = (key) => {
-    const raw = readAppSettingValue(key);
-    if (raw === '' || raw === null || raw === undefined) return null;
-    const parsed = Number(raw);
-    return Number.isFinite(parsed) ? parsed : null;
-  };
-  return normalizeCursorAllowanceSettings({
-    cursorModelsUsd: readNumeric(CURSOR_ALLOWANCE_CURSOR_MODELS_SETTING_KEY),
-    otherModelsUsd: readNumeric(CURSOR_ALLOWANCE_OTHER_MODELS_SETTING_KEY),
-    resetDay: readNumeric(CURSOR_ALLOWANCE_RESET_DAY_SETTING_KEY),
-  });
-}
-
-function setCursorPlanAllowanceSettings(update = {}) {
-  if (typeof stmts?.upsertAppSetting?.run !== 'function' || typeof stmts?.deleteAppSetting?.run !== 'function') {
-    return { ok: false, error: 'Cursor allowance settings are unavailable' };
-  }
-  const payload = update && typeof update === 'object' ? update : {};
-  const current = getCursorPlanAllowanceSettings();
-  const nowIso = new Date().toISOString();
-
-  // Plan every write before performing any of them: the form posts all three
-  // fields together, so a rejected second field must not leave the first one
-  // already persisted.
-  const writes = [];
-  const planAllowance = (key, value, label) => {
-    if (value === undefined) return null;
-    // null / '' clears the allowance so the card falls back to "spend only".
-    if (value === null || value === '') {
-      writes.push(() => stmts.deleteAppSetting.run(key));
-      return null;
-    }
-    const parsed = Number(value);
-    if (!Number.isFinite(parsed) || parsed < 0) return { error: `Invalid ${label} allowance` };
-    const normalized = Math.round(parsed * 100) / 100;
-    writes.push(() => stmts.upsertAppSetting.run(key, String(normalized), nowIso));
-    return null;
-  };
-
-  const cursorModelsError = planAllowance(
-    CURSOR_ALLOWANCE_CURSOR_MODELS_SETTING_KEY,
-    payload.cursorModelsUsd,
-    'Cursor Models',
-  );
-  if (cursorModelsError) return { ok: false, ...cursorModelsError };
-  const otherModelsError = planAllowance(
-    CURSOR_ALLOWANCE_OTHER_MODELS_SETTING_KEY,
-    payload.otherModelsUsd,
-    'Other Models',
-  );
-  if (otherModelsError) return { ok: false, ...otherModelsError };
-
-  let resetDay = current.resetDay;
-  if (payload.resetDay !== undefined) {
-    const parsedDay = Number(payload.resetDay);
-    if (!Number.isFinite(parsedDay) || parsedDay < 1 || parsedDay > 31) {
-      return { ok: false, error: 'Reset day must be between 1 and 31' };
-    }
-    resetDay = Math.round(parsedDay);
-    writes.push(() => stmts.upsertAppSetting.run(CURSOR_ALLOWANCE_RESET_DAY_SETTING_KEY, String(resetDay), nowIso));
-  }
-
-  const applyWrites = db.transaction(() => {
-    for (const write of writes) write();
-  });
-  applyWrites();
-
-  if (payload.resetAccounting === true) {
-    planUsageService.resetCursorAccounting({ resetDay });
-  }
-
-  return { ok: true, ...getCursorPlanAllowanceSettings() };
-}
-
-/**
- * Manual Grok plan allowance. ACP exposes per-turn cost/tokens but no remaining
- * plan credits, so this optional monthly USD budget is the only source for an
- * estimated "how much is left" meter on the Grok usage card.
- */
-function getGrokPlanAllowanceSettings() {
-  const readNumeric = (key) => {
-    const raw = readAppSettingValue(key);
-    if (raw === '' || raw === null || raw === undefined) return null;
-    const parsed = Number(raw);
-    return Number.isFinite(parsed) ? parsed : null;
-  };
-  return normalizeGrokAllowanceSettings({
-    monthlyUsd: readNumeric(GROK_ALLOWANCE_MONTHLY_USD_SETTING_KEY),
-    resetDay: readNumeric(GROK_ALLOWANCE_RESET_DAY_SETTING_KEY),
-  });
-}
-
-function setGrokPlanAllowanceSettings(update = {}) {
-  if (typeof stmts?.upsertAppSetting?.run !== 'function' || typeof stmts?.deleteAppSetting?.run !== 'function') {
-    return { ok: false, error: 'Grok allowance settings are unavailable' };
-  }
-  const payload = update && typeof update === 'object' ? update : {};
-  const current = getGrokPlanAllowanceSettings();
-  const nowIso = new Date().toISOString();
-  const writes = [];
-
-  if (payload.monthlyUsd !== undefined) {
-    if (payload.monthlyUsd === null || payload.monthlyUsd === '') {
-      writes.push(() => stmts.deleteAppSetting.run(GROK_ALLOWANCE_MONTHLY_USD_SETTING_KEY));
-    } else {
-      const parsed = Number(payload.monthlyUsd);
-      if (!Number.isFinite(parsed) || parsed < 0) {
-        return { ok: false, error: 'Invalid monthly allowance' };
-      }
-      const normalized = Math.round(parsed * 100) / 100;
-      writes.push(() => stmts.upsertAppSetting.run(GROK_ALLOWANCE_MONTHLY_USD_SETTING_KEY, String(normalized), nowIso));
-    }
-  }
-
-  let resetDay = current.resetDay;
-  if (payload.resetDay !== undefined) {
-    const parsedDay = Number(payload.resetDay);
-    if (!Number.isFinite(parsedDay) || parsedDay < 1 || parsedDay > 31) {
-      return { ok: false, error: 'Reset day must be between 1 and 31' };
-    }
-    resetDay = Math.round(parsedDay);
-    writes.push(() => stmts.upsertAppSetting.run(GROK_ALLOWANCE_RESET_DAY_SETTING_KEY, String(resetDay), nowIso));
-  }
-
-  if (writes.length) {
-    const applyWrites = db.transaction(() => {
-      for (const write of writes) write();
-    });
-    applyWrites();
-  }
-
-  if (payload.resetAccounting === true) {
-    planUsageService.resetGrokAccounting({ resetDay });
-  }
-
-  return { ok: true, ...getGrokPlanAllowanceSettings() };
-}
-
-function setCursorProviderSettings(update = {}) {
-  const payload = update && typeof update === 'object' ? update : {};
-  const apiKey = payload.apiKey;
-  const model = payload.model;
-  const enabled = payload.enabled;
-  const enabledModels = payload.enabledModels;
-  const remove = payload.remove === true;
-  if (typeof stmts?.upsertAppSetting?.run !== 'function' || typeof stmts?.deleteAppSetting?.run !== 'function') {
-    return { ok: false, error: 'Cursor settings are unavailable' };
-  }
-  const existing = getCursorProviderSettings();
-  const normalizedModel = String(model || existing.model || '').trim() || DEFAULT_CURSOR_MODEL;
-  if (!isSafeCursorModelId(normalizedModel)) {
-    return { ok: false, error: 'Invalid Cursor model ID' };
-  }
-  const nowIso = new Date().toISOString();
-  if (remove) {
-    const providerCandidates = Array.isArray(stmts?.listRuntimeSessionProviderCandidates?.all?.())
-      ? stmts.listRuntimeSessionProviderCandidates.all()
-      : [];
-    const startedConversationCount = providerCandidates.filter((row) => (
-      String(row?.provider_type || 'github').trim().toLowerCase() === 'cursor'
-      && Number(row?.message_count || 0) > 0
-    )).length;
-    const activeQueueConversationCount = providerCandidates.filter((row) => (
-      String(row?.provider_type || 'github').trim().toLowerCase() === 'cursor'
-      && Number(row?.active_queue_count || 0) > 0
-    )).length;
-    const activeConversationCount = providerCandidates.filter((row) => (
-      String(row?.provider_type || 'github').trim().toLowerCase() === 'cursor'
-      && (Number(row?.message_count || 0) > 0 || Number(row?.active_queue_count || 0) > 0)
-    )).length;
-    if (activeConversationCount > 0) {
-      return {
-        ok: false,
-        code: 'cursor-key-removal-blocked',
-        error: `Cannot remove Cursor API key while ${activeConversationCount} active Cursor conversation(s) still exist. Disable Cursor for new conversations instead.`,
-        activeConversationCount,
-        startedConversationCount,
-        activeQueueConversationCount,
-      };
-    }
-    // The model map stays: a key added again finds its models as they were.
-    stmts.deleteAppSetting.run(CURSOR_API_KEY_SETTING_KEY);
-    stmts.deleteAppSetting.run(CURSOR_MODELS_SETTING_KEY);
-    stmts.deleteAppSetting.run(CURSOR_MODEL_EFFORTS_SETTING_KEY);
-    stmts.deleteAppSetting.run(CURSOR_MODEL_REASONING_OFF_SETTING_KEY);
-    stmts.upsertAppSetting.run(CURSOR_ENABLED_SETTING_KEY, 'false', nowIso);
-    stmts.upsertAppSetting.run(CURSOR_MODEL_SETTING_KEY, normalizedModel, nowIso);
-  } else {
-    const normalizedApiKey = String(apiKey || '').trim();
-    if (normalizedApiKey) {
-      stmts.deleteAppSetting.run(CURSOR_MODELS_SETTING_KEY);
-      stmts.deleteAppSetting.run(CURSOR_MODEL_EFFORTS_SETTING_KEY);
-      stmts.deleteAppSetting.run(CURSOR_MODEL_REASONING_OFF_SETTING_KEY);
-      stmts.upsertAppSetting.run(CURSOR_API_KEY_SETTING_KEY, normalizedApiKey, nowIso);
-    }
-    const hasApiKey = !!(normalizedApiKey || existing.apiKey);
-    const nextEnabled = typeof enabled === 'boolean' ? enabled : (normalizedApiKey ? true : existing.enabled);
-    if (nextEnabled && !hasApiKey) return { ok: false, error: 'Cursor API key is not configured' };
-    stmts.upsertAppSetting.run(CURSOR_ENABLED_SETTING_KEY, nextEnabled ? 'true' : 'false', nowIso);
-    stmts.upsertAppSetting.run(CURSOR_MODEL_SETTING_KEY, normalizedModel, nowIso);
-    if (Array.isArray(enabledModels) || typeof payload.autoEnableNew === 'boolean') {
-      // The models Select Models showed are set as ticked; an empty list
-      // leaves the default model alone, never all.
-      providerModelState.select('cursor', {
-        enabledModels: Array.isArray(enabledModels)
-          ? enabledModels.map((value) => String(value || '').trim()).filter((value) => value && isSafeCursorModelId(value))
-          : undefined,
-        // The rows the browser drew; an older page sends none.
-        shownModels: Array.isArray(payload.shownModels)
-          ? payload.shownModels.map((value) => String(value || '').trim()).filter((value) => value && isSafeCursorModelId(value))
-          : getCursorProviderSettings().availableModels,
-        defaultModel: normalizedModel,
-        autoEnableNew: payload.autoEnableNew,
-      });
-    }
-  }
-  const current = getCursorProviderSettings();
-  return {
-    ok: true,
-    configured: current.configured,
-    enabled: current.enabled,
-    model: current.model,
-    models: current.models,
-    availableModels: current.availableModels,
-    autoEnableNew: current.autoEnableNew,
-  };
-}
-
-const CURSOR_MODEL_DISCOVERY_TIMEOUT_MS = 20_000;
-
-// Reasoning tiers for one discovered Cursor model, in composer vocabulary.
-// Cursor exposes effort as a per-model parameter named 'effort', 'reasoning'
-// or 'reasoning_effort' whose value list varies by model; 'extra-high' is
-// Cursor's spelling of the composer's 'xhigh'. Values with no composer
-// equivalent (e.g. 'minimal') are dropped rather than remapped onto a tier the
-// model does not actually have.
-// Mirrors resolveCursorReasoningParams exactly, including its parameter
-// precedence: it consults 'effort' first, then 'reasoning', then
-// 'reasoning_effort', so scanning several would advertise an off switch the
-// worker never sends.
-function cursorEntrySupportsReasoningOff(entry) {
-  const parameters = Array.isArray(entry?.parameters) ? entry.parameters : [];
-  const byId = new Map(parameters.map((param) => [String(param?.id || '').trim().toLowerCase(), param]));
-  if (byId.has('thinking')) return true;
-  const effortParam = byId.get('effort') || byId.get('reasoning') || byId.get('reasoning_effort');
-  const values = Array.isArray(effortParam?.values) ? effortParam.values : [];
-  return values.some((value) => (
-    String((value && typeof value === 'object' ? value.value : value) || '').trim().toLowerCase() === 'none'
-  ));
-}
-
-function cursorEntryEffortLevels(entry) {
-  const parameters = Array.isArray(entry?.parameters) ? entry.parameters : [];
-  // Same precedence as cursorEntrySupportsReasoningOff and the adapter: a model
-  // listing both parameters must not have its tiers read from one and its off
-  // switch from the other.
-  const byId = new Map(parameters.map((param) => [String(param?.id || '').trim().toLowerCase(), param]));
-  const effortParam = byId.get('effort') || byId.get('reasoning') || byId.get('reasoning_effort');
-  if (!effortParam) return [];
-  const levels = [];
-  for (const value of (Array.isArray(effortParam.values) ? effortParam.values : [])) {
-    const raw = String((value && typeof value === 'object' ? value.value : value) || '').trim().toLowerCase();
-    const level = raw === 'extra-high' ? 'xhigh' : raw;
-    if (CURSOR_EFFORT_LEVELS.has(level) && !levels.includes(level)) levels.push(level);
-  }
-  return levels;
-}
-
-// Discover the models the Cursor Agent SDK can serve (mirrors
-// refreshClaudeProviderModels). The SDK's model-listing entry point is
-// normalized defensively (static list vs. client instance) pending spike
-// confirmation of the exact call form.
-async function refreshCursorProviderModels() {
-  const settings = getCursorProviderSettings();
-  if (typeof stmts?.upsertAppSetting?.run !== 'function') {
-    return { ok: false, models: settings.models, error: 'Cursor settings are unavailable' };
-  }
-  if (settings.enabled !== true) {
-    return { ok: false, models: settings.models, error: 'Cursor API key is not configured' };
-  }
-  try {
-    const mod = await loadAgentSdk('cursor');
-    // The namespace form is the only working call shape: `Cursor` has a
-    // private constructor and `models` is static, so the old client-instance
-    // fallback could only throw a TypeError that replaced the real error.
-    const listModels = async () => mod.Cursor.models.list({ apiKey: settings.apiKey });
-    const payload = await Promise.race([
-      listModels(),
-      new Promise((_resolve, reject) => {
-        const timer = setTimeout(
-          () => reject(new Error(`timed out after ${CURSOR_MODEL_DISCOVERY_TIMEOUT_MS}ms`)),
-          CURSOR_MODEL_DISCOVERY_TIMEOUT_MS,
-        );
-        timer.unref?.();
-      }),
-    ]);
-    const entries = Array.isArray(payload)
-      ? payload
-      : (Array.isArray(payload?.models)
-        ? payload.models
-        : (Array.isArray(payload?.data) ? payload.data : []));
-    const discovered = [];
-    const effortsByModel = {};
-    const reasoningOffByModel = {};
-    for (const entry of entries) {
-      const modelId = String(typeof entry === 'string' ? entry : (entry?.id || entry?.name || '')).trim();
-      if (!modelId || !isSafeCursorModelId(modelId)) continue;
-      discovered.push(modelId);
-      const effortLevels = cursorEntryEffortLevels(entry);
-      if (effortLevels.length) effortsByModel[modelId.toLowerCase()] = effortLevels;
-      reasoningOffByModel[modelId.toLowerCase()] = cursorEntrySupportsReasoningOff(entry);
-    }
-    if (!discovered.length) {
-      return { ok: false, models: settings.models, error: 'Cursor model discovery returned no models' };
-    }
-    const nowIso = new Date().toISOString();
-    const models = Array.from(new Set([settings.model, ...discovered])).filter(Boolean);
-    stmts.upsertAppSetting.run(CURSOR_MODELS_SETTING_KEY, JSON.stringify(models), nowIso);
-    stmts.upsertAppSetting.run(CURSOR_MODEL_EFFORTS_SETTING_KEY, JSON.stringify(effortsByModel), nowIso);
-    stmts.upsertAppSetting.run(CURSOR_MODEL_REASONING_OFF_SETTING_KEY, JSON.stringify(reasoningOffByModel), nowIso);
-    const { added } = providerModelState.reconcile('cursor', { availableModels: getCursorProviderSettings().availableModels });
-    return { ok: true, models, newModels: added, error: null };
-  } catch (error) {
-    if (error instanceof AgentSdkMissingError) {
-      return { ok: false, models: settings.models, sdkMissing: true, error: `Cursor model discovery waits for the SDK: ${error.message}` };
-    }
-    return {
-      ok: false,
-      models: settings.models,
-      error: `Cursor model discovery failed: ${String(error?.message || error || 'unknown error')}`,
-    };
-  }
-}
-
-function readGrokModelListSetting(settingKey) {
-  try {
-    const parsed = JSON.parse(readAppSettingValue(settingKey) || '[]');
-    if (!Array.isArray(parsed)) return [];
-    return parsed
-      .map((value) => String(value || '').trim())
-      .filter((modelId) => modelId && isSafeGrokModelId(modelId));
-  } catch {
-    return [];
-  }
-}
-
-function readGrokModelEffortsSetting() {
-  try {
-    const parsed = JSON.parse(readAppSettingValue(GROK_MODEL_EFFORTS_SETTING_KEY) || '{}');
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
-    const out = {};
-    for (const [modelId, efforts] of Object.entries(parsed)) {
-      const key = String(modelId || '').trim().toLowerCase();
-      if (!key) continue;
-      const levels = (Array.isArray(efforts) ? efforts : [])
-        .map((value) => String(value || '').trim().toLowerCase())
-        .filter((value) => GROK_EFFORT_LEVELS.has(value));
-      out[key] = levels;
-    }
-    return out;
-  } catch {
-    return {};
-  }
-}
-
-function getGrokProviderSettings() {
-  const enabledSetting = readAppSettingValue(GROK_ENABLED_SETTING_KEY);
-  const enabled = enabledSetting === 'true';
-  const model = readAppSettingValue(GROK_MODEL_SETTING_KEY) || DEFAULT_GROK_MODEL;
-  const discovered = readGrokModelListSetting(GROK_MODELS_SETTING_KEY);
-  const modelsDiscovered = discovered.length > 0;
-  const availableModels = Array.from(new Set([
-    model,
-    ...(discovered.length ? discovered : DEFAULT_GROK_MODELS),
-  ])).filter(Boolean);
-  const enabledModels = providerModelState.resolve('grok', {
-    availableModels,
-    defaultModel: model,
-    legacyAllowlist: () => readGrokModelListSetting(GROK_ENABLED_MODELS_SETTING_KEY),
-  });
-  const models = enabledModels.models;
-  const storedEfforts = readGrokModelEffortsSetting();
-  const effortsByModel = {};
-  for (const availableModel of availableModels) {
-    const key = String(availableModel || '').trim().toLowerCase();
-    if (!key) continue;
-    const discoveredEfforts = storedEfforts[key];
-    effortsByModel[key] = Array.isArray(discoveredEfforts) && discoveredEfforts.length
-      ? ['none', ...discoveredEfforts.filter((value) => value !== 'none')]
-      : [...GROK_REASONING_EFFORTS];
-  }
-  return {
-    // Host's Grok CLI login / XAI_API_KEY; enablement is the only configuration step.
-    configured: enabled,
-    enabled,
-    model,
-    models,
-    availableModels,
-    enabledModels: models,
-    autoEnableNew: enabledModels.autoEnableNew,
-    fallback: enabledModels.fallback,
-    unseenModels: enabledModels.unseen,
-    effortsByModel,
-    modelsDiscovered,
-    providerType: 'grok',
-  };
-}
-
-function setGrokProviderSettings(update = {}) {
-  const payload = update && typeof update === 'object' ? update : {};
-  const enabled = payload.enabled;
-  const model = payload.model;
-  const models = payload.models;
-  const enabledModels = payload.enabledModels;
-  if (typeof stmts?.upsertAppSetting?.run !== 'function') {
-    return { ok: false, error: 'Grok settings are unavailable' };
-  }
-  const existing = getGrokProviderSettings();
-  const normalizedModel = String(model || existing.model || '').trim() || DEFAULT_GROK_MODEL;
-  if (!isSafeGrokModelId(normalizedModel)) {
-    return { ok: false, error: 'Invalid Grok model ID' };
-  }
-  const nowIso = new Date().toISOString();
-  const nextEnabled = typeof enabled === 'boolean' ? enabled : existing.enabled;
-  stmts.upsertAppSetting.run(GROK_ENABLED_SETTING_KEY, nextEnabled ? 'true' : 'false', nowIso);
-  stmts.upsertAppSetting.run(GROK_MODEL_SETTING_KEY, normalizedModel, nowIso);
-  if (Array.isArray(models)) {
-    const normalizedModels = models
-      .map((value) => String(value || '').trim())
-      .filter((value) => value && isSafeGrokModelId(value));
-    if (normalizedModels.length) {
-      stmts.upsertAppSetting.run(GROK_MODELS_SETTING_KEY, JSON.stringify(normalizedModels), nowIso);
-    } else {
-      stmts.deleteAppSetting?.run?.(GROK_MODELS_SETTING_KEY);
-    }
-  }
-  if (Array.isArray(enabledModels) || typeof payload.autoEnableNew === 'boolean') {
-    // The models Select Models showed are set as ticked; an empty list
-    // leaves the default model alone, never all.
-    providerModelState.select('grok', {
-      enabledModels: Array.isArray(enabledModels)
-        ? enabledModels.map((value) => String(value || '').trim()).filter((value) => value && isSafeGrokModelId(value))
-        : undefined,
-      // The rows the browser drew; an older page sends none.
-      shownModels: Array.isArray(payload.shownModels)
-        ? payload.shownModels.map((value) => String(value || '').trim()).filter((value) => value && isSafeGrokModelId(value))
-        : getGrokProviderSettings().availableModels,
-      defaultModel: normalizedModel,
-      autoEnableNew: payload.autoEnableNew,
-    });
-  }
-  const current = getGrokProviderSettings();
-  return {
-    ok: true,
-    configured: current.configured,
-    enabled: current.enabled,
-    model: current.model,
-    models: current.models,
-    availableModels: current.availableModels,
-    autoEnableNew: current.autoEnableNew,
-  };
-}
-
-const GROK_MODEL_DISCOVERY_TIMEOUT_MS = 20_000;
-
-// Same override chain the grok session worker uses to locate the CLI.
-function resolveGrokCliCommand() {
-  return String(process.env.GROK_CLI_COMMAND || process.env.GROK_COMMAND || '').trim() || 'grok';
-}
-
-// Discover models via a short-lived Grok ACP initialize (no full prompt).
-async function refreshGrokProviderModels() {
-  const settings = getGrokProviderSettings();
-  if (typeof stmts?.upsertAppSetting?.run !== 'function') {
-    return { ok: false, models: settings.models, error: 'Grok settings are unavailable' };
-  }
-  if (settings.enabled !== true) {
-    return { ok: false, models: settings.models, error: 'Grok provider is disabled' };
-  }
-  const grokCommand = resolveGrokCliCommand();
-  let handle = null;
-  let handlePromise = null;
-  try {
-    const { createGrokAgentHandle, extractGrokModelsFromInitialize } = await import('./grok-worker/grok-sdk-adapter.mjs');
-    handlePromise = createGrokAgentHandle({
-      command: grokCommand,
-      cwd: os.tmpdir(),
-      alwaysApprove: true,
-      model: settings.model,
-      dbg: () => {},
-    });
-    handle = await Promise.race([
-      handlePromise,
-      new Promise((_resolve, reject) => {
-        const timer = setTimeout(
-          () => reject(new Error(`timed out after ${GROK_MODEL_DISCOVERY_TIMEOUT_MS}ms`)),
-          GROK_MODEL_DISCOVERY_TIMEOUT_MS,
-        );
-        timer.unref?.();
-      }),
-    ]);
-    const discoveredInfo = handle?.discovered
-      || extractGrokModelsFromInitialize(handle?.client?.initializeResult);
-    let discovered = Array.isArray(discoveredInfo?.models) ? discoveredInfo.models : [];
-    discovered = discovered.filter((modelId) => isSafeGrokModelId(modelId));
-    // Fallback: parse `grok models` CLI if initialize meta is empty. Async so
-    // a slow CLI cannot freeze the relay event loop.
-    if (!discovered.length) {
-      try {
-        const output = await new Promise((resolve, reject) => {
-          execFile(grokCommand, ['models'], {
-            encoding: 'utf8',
-            timeout: 15_000,
-            windowsHide: true,
-          }, (error, stdout) => {
-            if (error) reject(error);
-            else resolve(stdout);
-          });
-        });
-        for (const line of String(output || '').split(/\r?\n/)) {
-          const match = line.match(/\*\s+([a-z0-9][a-z0-9._/-]*)/i);
-          if (match?.[1] && isSafeGrokModelId(match[1])) discovered.push(match[1]);
-        }
-      } catch {
-        /* fall through */
-      }
-    }
-    if (!discovered.length) {
-      discovered = [...DEFAULT_GROK_MODELS];
-    }
-    const effortsByModel = {};
-    for (const [key, efforts] of Object.entries(discoveredInfo?.effortsByModel || {})) {
-      const levels = (Array.isArray(efforts) ? efforts : [])
-        .map((value) => String(value || '').trim().toLowerCase())
-        .filter((value) => GROK_EFFORT_LEVELS.has(value) && value !== 'none');
-      if (levels.length) effortsByModel[String(key).toLowerCase()] = levels;
-    }
-    const nowIso = new Date().toISOString();
-    const models = Array.from(new Set([settings.model, ...discovered])).filter(Boolean);
-    stmts.upsertAppSetting.run(GROK_MODELS_SETTING_KEY, JSON.stringify(models), nowIso);
-    stmts.upsertAppSetting.run(GROK_MODEL_EFFORTS_SETTING_KEY, JSON.stringify(effortsByModel), nowIso);
-    const { added } = providerModelState.reconcile('grok', { availableModels: getGrokProviderSettings().availableModels });
-    return { ok: true, models, newModels: added, error: null };
-  } catch (error) {
-    return {
-      ok: false,
-      models: settings.models,
-      error: `Grok model discovery failed: ${String(error?.message || error || 'unknown error')}`,
-    };
-  } finally {
-    if (handle) {
-      try { await handle.close?.(); } catch { /* best-effort */ }
-    } else if (handlePromise) {
-      // The timeout won the race: the spawn may still resolve later with a
-      // live `grok agent` child that nobody else owns — dispose it then.
-      handlePromise.then((late) => late?.close?.()).catch(() => {});
-    }
-  }
-}
-
 // No authToken: the owner token lives as a hash in <dataDir>/relay-secrets.json
 // (services/owner-secret-store.mjs).
 const DEFAULT_CONFIG = {
@@ -1190,38 +447,7 @@ const DEFAULT_CONFIG = {
 // relay assumes the worker died. This is an inactivity window, not a cap on turn
 // length — see recoverStaleMessages.
 const DEFAULT_PROCESSING_TIMEOUT_MS = 10 * 60 * 1000;
-const TURN_CEILING_SETTING_KEY = 'turn_ceiling_minutes';
 const DEFAULT_MODEL = 'gpt-5.4-mini';
-const CURSOR_API_KEY_SETTING_KEY = 'cursor_api_key';
-const CURSOR_SESSION_TOKEN_SETTING_KEY = 'cursor_session_token';
-const CURSOR_ENABLED_SETTING_KEY = 'cursor_enabled';
-const CURSOR_MODEL_SETTING_KEY = 'cursor_model';
-const CURSOR_MODELS_SETTING_KEY = 'cursor_models';
-const CURSOR_ENABLED_MODELS_SETTING_KEY = 'cursor_enabled_models';
-const CURSOR_MODEL_EFFORTS_SETTING_KEY = 'cursor_model_efforts';
-// Whether a Cursor model can actually be told to stop reasoning ('thinking'
-// param, or an 'effort' value of 'none'). Without it, 'none' means "model
-// default" and the composer must not promise reasoning-off.
-const CURSOR_MODEL_REASONING_OFF_SETTING_KEY = 'cursor_model_reasoning_off';
-// Cursor exposes no account API for the monthly included pools, so the
-// allowances the plan-usage card measures spend against are user-supplied.
-const CURSOR_ALLOWANCE_CURSOR_MODELS_SETTING_KEY = 'cursor_allowance_cursor_models_usd';
-const CURSOR_ALLOWANCE_OTHER_MODELS_SETTING_KEY = 'cursor_allowance_other_models_usd';
-const CURSOR_ALLOWANCE_RESET_DAY_SETTING_KEY = 'cursor_allowance_reset_day';
-const GROK_ALLOWANCE_MONTHLY_USD_SETTING_KEY = 'grok_allowance_monthly_usd';
-const GROK_ALLOWANCE_RESET_DAY_SETTING_KEY = 'grok_allowance_reset_day';
-const CURSOR_EFFORT_LEVELS = new Set(['none', 'low', 'medium', 'high', 'xhigh', 'max']);
-const DEFAULT_CURSOR_MODEL = 'composer-2.5';
-const DEFAULT_CURSOR_MODELS = ['composer-2.5'];
-const GROK_ENABLED_SETTING_KEY = 'grok_enabled';
-const GROK_MODEL_SETTING_KEY = 'grok_model';
-const GROK_MODELS_SETTING_KEY = 'grok_models';
-const GROK_ENABLED_MODELS_SETTING_KEY = 'grok_enabled_models';
-const GROK_MODEL_EFFORTS_SETTING_KEY = 'grok_model_efforts';
-const GROK_EFFORT_LEVELS = new Set(['none', 'low', 'medium', 'high', 'xhigh', 'max']);
-const GROK_REASONING_EFFORTS = ['none', 'low', 'medium', 'high'];
-const DEFAULT_GROK_MODEL = 'grok-4.5';
-const DEFAULT_GROK_MODELS = ['grok-4.5'];
 const SUPPORTED_RELAY_MODES = ['plan', 'ask', 'agent', 'autopilot'];
 const DEFAULT_RELAY_MODE = 'agent';
 const AUTO_MODEL_SENTINEL = 'auto';
@@ -1578,50 +804,6 @@ function getCopilotProviderSettings() {
   return { engine: 'sdk', engines: ['sdk'], enabled: isCopilotEnabled(), cliFound: detectCopilotCli() };
 }
 
-function getTurnCeilingMinutes() {
-  return readTurnCeilingSetting(readAppSettingValue(TURN_CEILING_SETTING_KEY));
-}
-
-function setTurnCeilingMinutes(value) {
-  if (typeof stmts?.upsertAppSetting?.run !== 'function') {
-    return { ok: false, error: 'Turn ceiling settings are unavailable' };
-  }
-  const parsed = parseTurnCeilingUpdate(value);
-  if (!parsed.ok) return parsed;
-  stmts.upsertAppSetting.run(TURN_CEILING_SETTING_KEY, String(parsed.minutes), new Date().toISOString());
-  return { ok: true, ceilingMinutes: parsed.minutes };
-}
-
-function getSubagentRecordRetentionDays() {
-  return readSubagentRecordRetentionSetting(readAppSettingValue(SUBAGENT_RECORD_RETENTION_SETTING_KEY));
-}
-
-function setSubagentRecordRetentionDays(value) {
-  if (typeof stmts?.upsertAppSetting?.run !== 'function') {
-    return { ok: false, error: 'Sub-agent record settings are unavailable' };
-  }
-  const parsed = parseSubagentRecordRetentionUpdate(value);
-  if (!parsed.ok) return parsed;
-  stmts.upsertAppSetting.run(SUBAGENT_RECORD_RETENTION_SETTING_KEY, String(parsed.days), new Date().toISOString());
-  // A shorter period takes effect now, not at the next daily sweep.
-  subagentRecordRetention?.scheduleSweep(5_000);
-  return { ok: true, retentionDays: parsed.days };
-}
-
-function getSharePathPrivacyMode() {
-  return readSharePathPrivacySetting(readAppSettingValue(SHARE_PATH_PRIVACY_SETTING_KEY));
-}
-
-function setSharePathPrivacyMode(value) {
-  if (typeof stmts?.upsertAppSetting?.run !== 'function') {
-    return { ok: false, error: 'Path privacy settings are unavailable' };
-  }
-  const parsed = parseSharePathPrivacyUpdate(value);
-  if (!parsed.ok) return parsed;
-  stmts.upsertAppSetting.run(SHARE_PATH_PRIVACY_SETTING_KEY, parsed.mode, new Date().toISOString());
-  return { ok: true, mode: parsed.mode };
-}
-
 // The relay host's own roots a shared view must not show: home, the relay's
 // checkout, data and upload dirs, the workspace roots it knows, and the OS
 // user name. The share routes add the conversation's own roots.
@@ -1637,76 +819,10 @@ function sharePathKnownRoots() {
   return { roots: roots.filter(Boolean), userNames: userNames.filter(Boolean) };
 }
 
-const PWA_APP_NAME_SETTING_KEY = 'pwa_app_name';
-
-/** '' means "no custom name": the manifest falls back to the template default. */
-function getPwaAppName() {
-  return readPwaAppNameSetting(readAppSettingValue(PWA_APP_NAME_SETTING_KEY));
-}
-
-function setPwaAppName(rawValue) {
-  if (typeof stmts?.upsertAppSetting?.run !== 'function' || typeof stmts?.deleteAppSetting?.run !== 'function') {
-    // status carries the intended HTTP mapping so the route never has to key
-    // off the error text (a reworded message must not turn 500s into 400s).
-    return { ok: false, status: 500, error: 'App name settings are unavailable' };
-  }
-  const normalized = normalizePwaAppName(rawValue);
-  if (!normalized.ok) return normalized;
-  if (normalized.value) {
-    stmts.upsertAppSetting.run(PWA_APP_NAME_SETTING_KEY, normalized.value, new Date().toISOString());
-  } else {
-    stmts.deleteAppSetting.run(PWA_APP_NAME_SETTING_KEY);
-  }
-  // Settings open on another device show the new name (Settings › Relays).
-  try { remoteRelayRegistry.notifySelfChanged(); } catch {}
-  return { ok: true, appName: normalized.value };
-}
-
-const BACKGROUND_TASK_TIMEOUT_SETTING_KEY = 'background_task_timeout_minutes';
-
-function getBackgroundTaskTimeoutMinutes() {
-  return readBackgroundTaskTimeoutSetting(readAppSettingValue(BACKGROUND_TASK_TIMEOUT_SETTING_KEY));
-}
-
-function setBackgroundTaskTimeoutMinutes(value) {
-  if (typeof stmts?.upsertAppSetting?.run !== 'function') {
-    return { ok: false, error: 'Background task timeout settings are unavailable' };
-  }
-  const parsed = parseBackgroundTaskTimeoutUpdate(value);
-  if (!parsed.ok) return parsed;
-  stmts.upsertAppSetting.run(BACKGROUND_TASK_TIMEOUT_SETTING_KEY, String(parsed.minutes), new Date().toISOString());
-  return { ok: true, timeoutMinutes: parsed.minutes };
-}
-
-// "Mark a background task as quiet after N minutes": the panel's stall hint.
-function getTaskStallMinutes() {
-  return readTaskStallMinutesSetting(readAppSettingValue(TASK_STALL_MINUTES_SETTING_KEY));
-}
-
-function setTaskStallMinutes(value) {
-  if (typeof stmts?.upsertAppSetting?.run !== 'function') {
-    return { ok: false, error: 'Task stall settings are unavailable' };
-  }
-  const parsed = parseTaskStallMinutesUpdate(value);
-  if (!parsed.ok) return parsed;
-  stmts.upsertAppSetting.run(TASK_STALL_MINUTES_SETTING_KEY, String(parsed.minutes), new Date().toISOString());
-  return { ok: true, minutes: parsed.minutes };
-}
-
-// "After a relay restart, tell interrupted sessions to carry on" (off by default).
-function getRestartResumeEnabled() {
-  return readRestartResumeSetting(readAppSettingValue(RESTART_RESUME_SETTING_KEY));
-}
-
-function setRestartResumeEnabled(value) {
-  if (typeof stmts?.upsertAppSetting?.run !== 'function') {
-    return { ok: false, error: 'Restart settings are unavailable' };
-  }
-  const parsed = parseRestartResumeUpdate(value);
-  if (!parsed.ok) return parsed;
-  stmts.upsertAppSetting.run(RESTART_RESUME_SETTING_KEY, parsed.enabled ? '1' : '0', new Date().toISOString());
-  return { ok: true, enabled: parsed.enabled };
-}
+const {
+  getBackgroundTaskTimeoutMinutes, setBackgroundTaskTimeoutMinutes, getTaskStallMinutes, setTaskStallMinutes,
+  getRestartResumeEnabled, setRestartResumeEnabled,
+} = createRelaySettingAccessors({ readSetting: readAppSettingValue, getStmts: () => stmts });
 
 function resolveDefaultSessionWorkspaceRootState() {
   return resolveDefaultSessionWorkspaceRootStateFromService({
@@ -2281,6 +1397,15 @@ const { refreshOpenAIProviderModels, getOpenAIProviderSettings, setOpenAIProvide
 // The Claude provider settings (services/claude-provider-settings.mjs); the
 // workspace root is read through a closure, at each call.
 const { getClaudeProviderSettings, getClaudeBackgroundCommandLimitMinutes, setClaudeProviderSettings, claudeAttributionForConversation, refreshClaudeProviderModels } = createClaudeProviderSettings({ readAppSettingValue, stmts, providerModelState, workspaceRootAttributionMode, currentWorkspaceRootPath: () => currentWorkspaceRootPath() });
+// The Cursor provider settings, its dashboard token and plan allowances
+// (services/cursor-provider-settings.mjs).
+const { getCursorProviderSettings, readCursorDashboardSessionToken, getCursorDashboardTokenSettings, setCursorDashboardTokenSettings, getCursorPlanAllowanceSettings, setCursorPlanAllowanceSettings, setCursorProviderSettings, refreshCursorProviderModels } = createCursorProviderSettings({ readAppSettingValue, stmts, db, providerModelState, planUsageService });
+// The Grok provider settings and plan allowance (services/grok-provider-settings.mjs).
+const { getGrokPlanAllowanceSettings, setGrokPlanAllowanceSettings, getGrokProviderSettings, setGrokProviderSettings, refreshGrokProviderModels } = createGrokProviderSettings({ readAppSettingValue, stmts, db, providerModelState, planUsageService });
+// The relay's app settings (services/app-settings.mjs). The record retention
+// sweep and the remote relay registry are built further down: read through
+// closures, at each call.
+const { getTurnCeilingMinutes, setTurnCeilingMinutes, getSubagentRecordRetentionDays, setSubagentRecordRetentionDays, getSharePathPrivacyMode, setSharePathPrivacyMode, getPwaAppName, setPwaAppName } = createAppSettings({ readAppSettingValue, stmts, getSubagentRecordRetention: () => subagentRecordRetention, getRemoteRelayRegistry: () => remoteRelayRegistry });
 
 // ─── Claude Cloud (provider `claude-cloud`) ───────────────────────────────────
 // One credentials reader, one cloud client and the settings, session and
@@ -2293,21 +1418,6 @@ const { claudeCloudCredentials, claudeCloudClient, claudeCloudSettingsService, g
 // they write: one
 // changed before any worker has posted is still redacted.
 const workerPostRedaction = createWorkerPostRedaction({ readSetting: readAppSettingValue });
-// DeepSeek: one API key per relay, its models and its endpoint. The key stays
-// in the settings table; GET routes answer `configured`, never the key.
-const deepseekSettingsService = createDeepSeekSettingsService({
-  readSetting: readAppSettingValue,
-  writeSetting: (key, value) => {
-    stmts.upsertAppSetting.run(key, String(value), new Date().toISOString());
-    workerPostRedaction.noteSavedSetting(key, value);
-  },
-  deleteSetting: (key) => stmts.deleteAppSetting.run(key),
-  listProviderCandidates: () => stmts.listRuntimeSessionProviderCandidates?.all?.() || [],
-  onModelsRefreshed: (result) => modelRefreshLedger.record('deepseek', result),
-});
-function getDeepSeekProviderSettings() {
-  return deepseekSettingsService.getSettings();
-}
 // Claude API: Claude chats on a Console API key, one key per relay. The key
 // stays in the settings table; GET routes answer `configured`, never the key.
 // Before its own discovery the Claude provider's models stand in.
@@ -2326,39 +1436,16 @@ const claudeApiSettingsService = createClaudeApiSettingsService({
 function getClaudeApiProviderSettings() {
   return claudeApiSettingsService.getSettings();
 }
-// The DeepSeek balance for Check Usage: read with the saved key only while
-// DeepSeek is on, kept for a minute.
-const deepseekBalanceService = createDeepSeekBalanceService({ getSettings: getDeepSeekProviderSettings });
-// DeepSeek's own usage export, imported in Settings (or with
-// `npm run deepseek:import`): the usage card shows its figures for the days
-// it covers, for the saved key only, and the estimate after.
-const deepseekUsageImportService = createDeepSeekUsageImportService({
-  db,
-  getApiKey: () => getDeepSeekProviderSettings()?.apiKey || '',
-});
+// DeepSeek (provider `deepseek`): its settings, balance and usage import
+// services and its attribution, built once (services/deepseek-provider.mjs).
+// Built here, after the Claude API settings service: the settings service
+// was built before it, but neither constructor does any I/O or reads the
+// other; the balance and import services keep their place.
+const { deepseekSettingsService, getDeepSeekProviderSettings, deepseekBalanceService, deepseekUsageImportService, deepseekAttributionForConversation } = createDeepSeekProvider({ readAppSettingValue, stmts, db, workerPostRedaction, modelRefreshLedger, workspaceRootAttributionMode, currentWorkspaceRootPath: () => currentWorkspaceRootPath() });
 // Where DeepSeek workers keep their Claude Code state (sessions, transcripts,
 // settings): a directory of the relay's own, so no Claude login is in reach
 // of a CLI that talks to DeepSeek and their sessions stay out of Claude's.
 const DEEPSEEK_CLAUDE_CONFIG_DIR = path.join(DATA_DIR, 'deepseek-claude');
-
-/**
- * What a DeepSeek session's commits and PRs say: the DeepSeek tab's mode
- * (OAR or off), the folder override on top, the DeepSeek model's name in the
- * trailer. A folder set to vanilla gets OAR's: Claude Code's own lines would
- * credit Claude for DeepSeek's work.
- */
-function deepseekAttributionForConversation(conv, modelId) {
-  const root = String(conv?.runtime_workspace_root_path || conv?.configured_workspace_root_path || '').trim()
-    || currentWorkspaceRootPath();
-  const resolved = resolveClaudeAttributionMode({
-    providerMode: getDeepSeekProviderSettings().attribution,
-    folderMode: workspaceRootAttributionMode(root),
-  });
-  return buildClaudeAttributionSettings({
-    mode: resolved === 'vanilla' ? 'oar' : resolved,
-    modelLabel: deepseekModelLabel(modelId),
-  });
-}
 // The account's live usage for the Check Usage modal. The Claude Cloud switch
 // is the consent to use the Claude CLI's login, so nothing is read while it
 // is off.
@@ -5609,6 +4696,10 @@ const remoteRelayLoopbackClient = createRemoteRelayLoopbackClient({
 });
 const projectParts = createProjectParts({ db, relayEvents: relayEventService, emit: (...a) => io.emit(...a),
   selfRelayId: () => remoteRelayRegistry.instanceId(), relays: remoteRelayRegistry });
+// The linked Chrome extensions (services/browser-link-service.mjs, docs/browser-link.md).
+const browserLinkService = createBrowserLinkService({ db, pathPrefix: remotePath, localRequestCheck, relayEvents: relayEventService, registry: remoteRelayRegistry,
+  relayIdentity: () => { const self = remoteRelayRegistry.selfIdentity(); return { id: self.relayId, name: self.name }; },
+  onLinked: (link) => signInNotices.record({ row: { id: link.id, label: link.label, user_agent: link.userAgent }, via: 'browser_link', address: '' }) });
 const remoteRelayDispatcher = createRemoteRelayDispatcher({
   registry: remoteRelayRegistry,
   client: remoteRelayClient,
@@ -5626,7 +4717,7 @@ const remoteRelayDispatcher = createRemoteRelayDispatcher({
   relayAskLink: relayAskLinkService,
   projects: projectParts,
   loopGuard: remoteRelayRegistry,
-  logger: console,
+  logger: console, browserLink: browserLinkService, browserLinkAgents: () => browserLinkAgentsEnabled(readAppSettingValue), dataDir: DATA_DIR,
 });
 
 // Every refresh of a provider's models resets its clock in the ledger,
@@ -6416,6 +5507,9 @@ registerAuthRoutes(app, {
   },
   logger: console,
 });
+registerBrowserLinkRoutes(app, { auth, browserLinkService, readSetting: readAppSettingValue, isTrulyLocal: localRequestCheck.isTrulyLocal,
+  writeSetting: (key, value) => stmts.upsertAppSetting.run(key, value, new Date().toISOString()),
+  relayIdentity: browserLinkService.relayIdentity, loopbackUrl: () => `http://127.0.0.1:${config.port}` });
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 // A new conversation, for the intake's fresh id only. A message into an
@@ -6580,6 +5674,7 @@ function touchCli() {
   }
 }
 sessionWorkerWebSocketService.start();
+browserLinkService.attach(httpServer);
 queueWakeStarted = true;
 void primePendingSessionWorkers('startup');
 // Undelivered events get their timers back; stalled, all_idle and the
@@ -6954,6 +6049,7 @@ function shutdownRuntime(reason = 'unknown', { exitCode = 0 } = {}) {
     console.warn(`${runtimeLogPrefix()}Grok auth service shutdown failed: ${error?.message || error}`);
   }
   sessionWorkerWebSocketService.stop();
+  try { browserLinkService.close(); } catch {}
   // A queued request wrote its own end already; this covers the rest
   // (signals, the owner gone).
   try { relayEventService.noteRelayExit({ action: runtimeShutdownExitCode === RELAY_RESTART_EXIT_CODE ? 'restart' : 'shutdown', reason }); } catch {}

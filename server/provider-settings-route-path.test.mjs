@@ -1,12 +1,16 @@
-// The OpenAI, Claude and Claude Cloud provider settings reach the routes only
+// The provider settings and the relay's app settings reach the routes only
 // through the runtime's deps objects, and the route tests pass fakes for them.
 // This test starts the real runtime (tests/helpers/runtime-boot.mjs, a scratch
 // state root with its own HOME and temp folders, no agent CLI) and calls
 // through the settings routes: the OpenAI key saved, its model discovery run
 // against a fake /models on this machine, the models picked, the key removed;
 // the Claude settings changed while Claude stays off (no SDK query, no CLI);
-// the Claude Cloud settings read from the empty scratch HOME. The key is
-// obviously fake, and no answer carries it.
+// the Claude Cloud settings read from the empty scratch HOME, with the Claude
+// models that are on; the Cursor, Grok and DeepSeek settings saved while each
+// stays off (no discovery, no SDK install, no CLI), with the Cursor and Grok
+// allowances and the Cursor dashboard token; the turn ceiling, the sub-agent
+// record retention, the shared-path privacy and the app name. Every key and
+// token is obviously fake, and no answer carries one.
 
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -16,6 +20,10 @@ import { listenOnFetchablePort } from '../tests/helpers/fetchable-port.mjs';
 import { bootRuntime } from '../tests/helpers/runtime-boot.mjs';
 
 const FAKE_OPENAI_KEY = 'sk-fake-route-path-test';
+const FAKE_CURSOR_KEY = 'crsr-fake-route-path-test';
+const FAKE_CURSOR_TOKEN = 'fake-cursor-dashboard-token-route-path-test';
+const FAKE_DEEPSEEK_KEY = 'sk-fake-deepseek-test';
+const FAKE_SECRETS = [FAKE_OPENAI_KEY, FAKE_CURSOR_KEY, FAKE_CURSOR_TOKEN, FAKE_DEEPSEEK_KEY];
 const FAKE_MODELS = ['gpt-test-route-a', 'gpt-test-route-b'];
 
 function startFakeOpenAI() {
@@ -88,6 +96,67 @@ describe('provider settings through the real runtime routes', () => {
 
     // Claude Cloud: off, no login in the scratch HOME.
     seen.cloud = await get('/api/settings/claude-cloud');
+
+    // Cursor: switched off throughout, so a saved key runs no discovery and
+    // installs no SDK.
+    seen.cursorInitial = await get('/api/settings/cursor');
+    seen.cursorNoKey = await post('/api/settings/cursor', { enabled: true });
+    seen.cursorSave = await post('/api/settings/cursor', { apiKey: FAKE_CURSOR_KEY, enabled: false, model: 'composer-test-route' });
+    seen.cursorAfterSave = await get('/api/settings/cursor');
+    seen.cursorRemove = await post('/api/settings/cursor', { remove: true });
+    seen.cursorAfterRemove = await get('/api/settings/cursor');
+    seen.cursorAllowanceInitial = await get('/api/settings/cursor-allowance');
+    seen.cursorAllowanceSave = await post('/api/settings/cursor-allowance', { cursorModelsUsd: 20, otherModelsUsd: 12.345, resetDay: 9 });
+    // The second field is refused, so the first is not written either.
+    seen.cursorAllowanceBad = await post('/api/settings/cursor-allowance', { cursorModelsUsd: 1, otherModelsUsd: -1 });
+    seen.cursorAllowanceAfter = await get('/api/settings/cursor-allowance');
+    seen.cursorTokenInitial = await get('/api/settings/cursor-dashboard-token');
+    seen.cursorTokenBad = await post('/api/settings/cursor-dashboard-token', { sessionToken: 'not a cookie value' });
+    seen.cursorTokenSave = await post('/api/settings/cursor-dashboard-token', { sessionToken: FAKE_CURSOR_TOKEN });
+    seen.cursorTokenAfterSave = await get('/api/settings/cursor-dashboard-token');
+    seen.cursorTokenRemove = await post('/api/settings/cursor-dashboard-token', { remove: true });
+    seen.cursorTokenAfterRemove = await get('/api/settings/cursor-dashboard-token');
+
+    // Grok: switched off throughout (no ACP handshake, no CLI).
+    seen.grokInitial = await get('/api/settings/grok');
+    seen.grokSave = await post('/api/settings/grok', {
+      enabled: false,
+      model: 'grok-test-route',
+      models: ['grok-test-route', 'grok-test-route-b', 'grok-test-route-c'],
+    });
+    seen.grokPick = await post('/api/settings/grok', { enabledModels: ['grok-test-route-c'] });
+    seen.grokAfter = await get('/api/settings/grok');
+    seen.grokAllowanceInitial = await get('/api/settings/grok-allowance');
+    seen.grokAllowanceSave = await post('/api/settings/grok-allowance', { monthlyUsd: 30.456, resetDay: 15 });
+    seen.grokAllowanceBad = await post('/api/settings/grok-allowance', { resetDay: 40 });
+    seen.grokAllowanceAfter = await get('/api/settings/grok-allowance');
+
+    // DeepSeek: the key saved switched off (no discovery, no SDK install), then removed.
+    seen.deepseekInitial = await get('/api/settings/deepseek');
+    seen.deepseekSave = await post('/api/settings/deepseek', { apiKey: FAKE_DEEPSEEK_KEY, enabled: false });
+    seen.deepseekAfterSave = await get('/api/settings/deepseek');
+    seen.deepseekRemove = await post('/api/settings/deepseek', { remove: true });
+    seen.deepseekAfterRemove = await get('/api/settings/deepseek');
+
+    // The relay's app settings.
+    seen.ceilingInitial = await get('/api/settings/turn-ceiling');
+    seen.ceilingSave = await post('/api/settings/turn-ceiling', { ceilingMinutes: 125 });
+    seen.ceilingBad = await post('/api/settings/turn-ceiling', { ceilingMinutes: 'soon' });
+    seen.ceilingAfter = await get('/api/settings/turn-ceiling');
+    seen.retentionInitial = await get('/api/settings/subagent-record-retention');
+    seen.retentionSave = await post('/api/settings/subagent-record-retention', { retentionDays: 14 });
+    seen.retentionBad = await post('/api/settings/subagent-record-retention', { retentionDays: 5 });
+    seen.retentionAfter = await get('/api/settings/subagent-record-retention');
+    seen.privacyInitial = await get('/api/settings/share-path-privacy');
+    seen.privacySave = await post('/api/settings/share-path-privacy', { mode: 'hide' });
+    seen.privacyBad = await post('/api/settings/share-path-privacy', { mode: 'not-a-mode' });
+    seen.privacyAfter = await get('/api/settings/share-path-privacy');
+    seen.appNameInitial = await get('/api/settings/pwa-app-name');
+    seen.appNameSave = await post('/api/settings/pwa-app-name', { appName: 'Route Test Relay' });
+    seen.appNameBad = await post('/api/settings/pwa-app-name', { appName: 'x'.repeat(61) });
+    seen.appNameAfter = await get('/api/settings/pwa-app-name');
+    seen.appNameClear = await post('/api/settings/pwa-app-name', { appName: '' });
+    seen.appNameAfterClear = await get('/api/settings/pwa-app-name');
   });
 
   after(async () => {
@@ -100,10 +169,11 @@ describe('provider settings through the real runtime routes', () => {
     if (fake) await new Promise((resolve) => fake.server.close(resolve));
   });
 
-  it('never answers with the OpenAI key', () => {
+  it('never answers with a key or token', () => {
     for (const [name, answer] of Object.entries(seen)) {
-      assert.ok(!answer.text.includes(FAKE_OPENAI_KEY), `${name} carries the key`);
+      for (const secret of FAKE_SECRETS) assert.ok(!answer.text.includes(secret), `${name} carries a fake secret`);
       assert.ok(!/"apiKey"/.test(answer.text), `${name} names an apiKey field`);
+      assert.ok(!/"sessionToken"/.test(answer.text), `${name} names a sessionToken field`);
     }
   });
 
@@ -181,5 +251,141 @@ describe('provider settings through the real runtime routes', () => {
     assert.equal(seen.cloud.body.enabled, false);
     assert.equal(seen.cloud.body.token.hasToken, false);
     assert.equal(seen.cloud.body.environments, null);
+    // The cloud default first, then the Claude models that are on after the
+    // Claude save and pick above; the one not picked is not offered.
+    assert.deepEqual(seen.cloud.body.models, ['claude-sonnet-5-5', ...seen.claudeAfter.body.models]);
+    assert.ok(seen.cloud.body.models.includes('claude-test-route-x'));
+    assert.ok(!seen.cloud.body.models.includes('claude-sonnet-5'));
+  });
+
+  it('Cursor: a key saved while off is stored, not used, and removed', () => {
+    assert.equal(seen.cursorInitial.status, 200);
+    assert.equal(seen.cursorInitial.body.configured, false);
+    assert.equal(seen.cursorInitial.body.enabled, false);
+    assert.equal(seen.cursorInitial.body.model, 'composer-2.5');
+    assert.deepEqual(seen.cursorInitial.body.availableModels, ['composer-2.5']);
+
+    assert.equal(seen.cursorNoKey.status, 400);
+    assert.match(seen.cursorNoKey.body.error, /Cursor API key is not configured/);
+
+    assert.equal(seen.cursorSave.status, 200, seen.cursorSave.text);
+    assert.equal(seen.cursorSave.body.configured, true);
+    assert.equal(seen.cursorSave.body.enabled, false);
+    assert.equal(seen.cursorSave.body.model, 'composer-test-route');
+    assert.equal(seen.cursorSave.body.warning, null, 'no discovery while Cursor is off');
+    assert.equal(seen.cursorAfterSave.body.configured, true);
+    assert.equal(seen.cursorAfterSave.body.enabled, false);
+    assert.deepEqual(seen.cursorAfterSave.body.availableModels, ['composer-test-route', 'composer-2.5']);
+
+    assert.equal(seen.cursorRemove.status, 200, seen.cursorRemove.text);
+    assert.equal(seen.cursorRemove.body.configured, false);
+    assert.equal(seen.cursorAfterRemove.body.configured, false);
+    assert.equal(seen.cursorAfterRemove.body.enabled, false);
+    assert.equal(seen.cursorAfterRemove.body.model, 'composer-test-route');
+  });
+
+  it('Cursor: the plan allowances are saved together or not at all', () => {
+    assert.equal(seen.cursorAllowanceInitial.status, 200);
+    assert.equal(seen.cursorAllowanceInitial.body.cursorModelsUsd, null);
+    assert.equal(seen.cursorAllowanceInitial.body.otherModelsUsd, null);
+    assert.equal(seen.cursorAllowanceSave.status, 200, seen.cursorAllowanceSave.text);
+    assert.equal(seen.cursorAllowanceSave.body.cursorModelsUsd, 20);
+    assert.equal(seen.cursorAllowanceSave.body.otherModelsUsd, 12.35);
+    assert.equal(seen.cursorAllowanceSave.body.resetDay, 9);
+    assert.equal(seen.cursorAllowanceBad.status, 400);
+    assert.match(seen.cursorAllowanceBad.body.error, /Invalid Other Models allowance/);
+    assert.equal(seen.cursorAllowanceAfter.body.cursorModelsUsd, 20);
+    assert.equal(seen.cursorAllowanceAfter.body.otherModelsUsd, 12.35);
+    assert.equal(seen.cursorAllowanceAfter.body.resetDay, 9);
+  });
+
+  it('Cursor: the dashboard token is saved and removed, and only its source is told', () => {
+    assert.equal(seen.cursorTokenInitial.status, 200);
+    assert.equal(seen.cursorTokenInitial.body.configured, false);
+    assert.equal(seen.cursorTokenBad.status, 400);
+    assert.equal(seen.cursorTokenSave.status, 200, seen.cursorTokenSave.text);
+    assert.equal(seen.cursorTokenSave.body.configured, true);
+    assert.equal(seen.cursorTokenAfterSave.body.configured, true);
+    assert.equal(seen.cursorTokenAfterSave.body.source, 'manual');
+    assert.equal(seen.cursorTokenRemove.status, 200, seen.cursorTokenRemove.text);
+    assert.equal(seen.cursorTokenAfterRemove.body.configured, false);
+    assert.equal(seen.cursorTokenAfterRemove.body.source, null);
+  });
+
+  it('Grok: model, models and the pick are saved while it stays off', () => {
+    assert.equal(seen.grokInitial.status, 200);
+    assert.equal(seen.grokInitial.body.enabled, false);
+    assert.equal(seen.grokInitial.body.configured, false);
+    assert.equal(seen.grokInitial.body.model, 'grok-4.5');
+    assert.deepEqual(seen.grokInitial.body.availableModels, ['grok-4.5']);
+
+    assert.equal(seen.grokSave.status, 200, seen.grokSave.text);
+    assert.equal(seen.grokSave.body.enabled, false);
+    assert.equal(seen.grokSave.body.model, 'grok-test-route');
+    assert.equal(seen.grokSave.body.warning, null, 'no discovery while Grok is off');
+    assert.deepEqual(seen.grokSave.body.availableModels, ['grok-test-route', 'grok-test-route-b', 'grok-test-route-c']);
+
+    assert.equal(seen.grokPick.status, 200, seen.grokPick.text);
+    // The default model is always on; the pick adds the one ticked.
+    assert.deepEqual([...seen.grokAfter.body.models].sort(), ['grok-test-route', 'grok-test-route-c']);
+    assert.equal(seen.grokAfter.body.enabled, false);
+  });
+
+  it('Grok: the monthly allowance is saved, a bad reset day refused', () => {
+    assert.equal(seen.grokAllowanceInitial.status, 200);
+    assert.equal(seen.grokAllowanceInitial.body.monthlyUsd, null);
+    assert.equal(seen.grokAllowanceSave.status, 200, seen.grokAllowanceSave.text);
+    assert.equal(seen.grokAllowanceSave.body.monthlyUsd, 30.46);
+    assert.equal(seen.grokAllowanceSave.body.resetDay, 15);
+    assert.equal(seen.grokAllowanceBad.status, 400);
+    assert.match(seen.grokAllowanceBad.body.error, /Reset day must be between 1 and 31/);
+    assert.equal(seen.grokAllowanceAfter.body.monthlyUsd, 30.46);
+    assert.equal(seen.grokAllowanceAfter.body.resetDay, 15);
+  });
+
+  it('DeepSeek: a key saved while off is stored, not used, and removed', () => {
+    assert.equal(seen.deepseekInitial.status, 200);
+    assert.equal(seen.deepseekInitial.body.configured, false);
+    assert.equal(seen.deepseekInitial.body.enabled, false);
+    assert.equal(seen.deepseekSave.status, 200, seen.deepseekSave.text);
+    assert.equal(seen.deepseekSave.body.configured, true);
+    assert.equal(seen.deepseekSave.body.enabled, false);
+    assert.equal(seen.deepseekSave.body.warning, null, 'no discovery while DeepSeek is off');
+    assert.equal(seen.deepseekAfterSave.body.configured, true);
+    assert.equal(seen.deepseekAfterSave.body.enabled, false);
+    assert.equal(seen.deepseekRemove.status, 200, seen.deepseekRemove.text);
+    assert.equal(seen.deepseekAfterRemove.body.configured, false);
+  });
+
+  it('app settings: the turn ceiling, the record retention, the path privacy and the app name', () => {
+    assert.equal(seen.ceilingInitial.status, 200);
+    assert.equal(seen.ceilingInitial.body.ceilingMinutes, 60);
+    assert.equal(seen.ceilingSave.status, 200, seen.ceilingSave.text);
+    assert.equal(seen.ceilingSave.body.ceilingMinutes, 125);
+    assert.equal(seen.ceilingBad.status, 400);
+    assert.equal(seen.ceilingAfter.body.ceilingMinutes, 125);
+
+    assert.equal(seen.retentionInitial.status, 200);
+    assert.equal(seen.retentionInitial.body.retentionDays, 90);
+    assert.equal(seen.retentionSave.status, 200, seen.retentionSave.text);
+    assert.equal(seen.retentionSave.body.retentionDays, 14);
+    assert.equal(seen.retentionBad.status, 400);
+    assert.equal(seen.retentionAfter.body.retentionDays, 14);
+
+    assert.equal(seen.privacyInitial.status, 200);
+    assert.equal(seen.privacyInitial.body.mode, 'filename');
+    assert.equal(seen.privacySave.status, 200, seen.privacySave.text);
+    assert.equal(seen.privacySave.body.mode, 'hide');
+    assert.equal(seen.privacyBad.status, 400);
+    assert.equal(seen.privacyAfter.body.mode, 'hide');
+
+    assert.equal(seen.appNameInitial.status, 200);
+    assert.equal(seen.appNameInitial.body.appName, '');
+    assert.equal(seen.appNameSave.status, 200, seen.appNameSave.text);
+    assert.equal(seen.appNameSave.body.appName, 'Route Test Relay');
+    assert.equal(seen.appNameBad.status, 400);
+    assert.equal(seen.appNameAfter.body.appName, 'Route Test Relay');
+    assert.equal(seen.appNameClear.status, 200, seen.appNameClear.text);
+    assert.equal(seen.appNameAfterClear.body.appName, '');
   });
 });

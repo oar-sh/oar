@@ -4,12 +4,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { resolveWorkerKind } from './services/session-worker-launch-service.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const runtimeSource = fs.readFileSync(path.join(__dirname, 'server-runtime.mjs'), 'utf8');
+// The Grok settings, allowance and model discovery (services/grok-provider-settings.mjs).
+const grokPath = path.join(__dirname, 'services', 'grok-provider-settings.mjs');
+const grokSource = fs.readFileSync(grokPath, 'utf8');
 const launchSource = fs.readFileSync(path.join(__dirname, 'services', 'session-worker-launch-service.mjs'), 'utf8');
 const dbSchemaSource = fs.readFileSync(path.join(__dirname, 'db-schema.mjs'), 'utf8');
 const sessionsSource = fs.readFileSync(path.join(__dirname, 'routes', 'sessions-routes.mjs'), 'utf8');
@@ -31,9 +34,11 @@ test('launch service recognizes grok worker kind and script path', () => {
 });
 
 test('server-runtime exposes grok settings and launch binding', () => {
-  assert.match(runtimeSource, /function getGrokProviderSettings\(/);
-  assert.match(runtimeSource, /function setGrokProviderSettings\(/);
-  assert.match(runtimeSource, /async function refreshGrokProviderModels\(/);
+  assert.match(grokSource, /function getGrokProviderSettings\(/);
+  assert.match(grokSource, /function setGrokProviderSettings\(/);
+  assert.match(grokSource, /async function refreshGrokProviderModels\(/);
+  // The runtime builds them once and hands them on.
+  assert.match(runtimeSource, /\nconst \{ [^\n]*getGrokProviderSettings, setGrokProviderSettings, refreshGrokProviderModels \} = createGrokProviderSettings\(\{ readAppSettingValue, stmts, db, providerModelState, planUsageService \}\);\n/);
   assert.match(runtimeSource, /providerType === 'grok'/);
   assert.match(runtimeSource, /getGrokProviderSettings,/);
   // The schema/migration block (including the grok_native_session_id column)
@@ -41,6 +46,19 @@ test('server-runtime exposes grok settings and launch binding', () => {
   assert.match(dbSchemaSource, /grok_native_session_id/);
   // Switching Grok on or off moves no chat (the empty-chat rebind is gone).
   assert.doesNotMatch(runtimeSource, /managedProvider = \[|reconcileUnstartedConversationProviders/);
+  // Nor in the Grok settings module, whose setter is there.
+  assert.match(grokSource, /function setGrokProviderSettings\(update = \{\}\) \{/);
+  assert.doesNotMatch(grokSource, /managedProvider = \[|reconcileUnstartedConversationProviders/);
+});
+
+test('the Grok model discovery imports the adapter from the settings module\'s folder', async () => {
+  // The dynamic import is resolved from services/, so it names ../grok-worker/.
+  const match = grokSource.match(/await import\('([^']*grok-sdk-adapter\.mjs)'\)/);
+  assert.ok(match, 'the discovery imports the Grok adapter');
+  assert.equal(match[1], '../grok-worker/grok-sdk-adapter.mjs');
+  const adapter = await import(new URL(match[1], pathToFileURL(grokPath)).href);
+  assert.equal(typeof adapter.createGrokAgentHandle, 'function');
+  assert.equal(typeof adapter.extractGrokModelsFromInitialize, 'function');
 });
 
 test('sessions-routes bootstrap and settings accept grok', () => {

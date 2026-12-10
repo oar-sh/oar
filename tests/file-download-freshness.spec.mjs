@@ -106,6 +106,9 @@ test.describe("downloading a file that changed", () => {
   test("the Download link gets a new address and a stamped name, and saves the new file", async ({ page }) => {
     await page.goto(`/?token=${encodeURIComponent(token)}`);
     await page.waitForLoadState("networkidle");
+    // The network can idle while the page still waits for its service worker,
+    // before the app has signed in; the start screen leaves once it has.
+    await expect(page.locator("#startup-loading")).toHaveCount(0);
     const openPreview = () => page.evaluate(async (target) => {
       const view = await import("/app/attachments-view.js");
       await view.openDriveFilePreview(target);

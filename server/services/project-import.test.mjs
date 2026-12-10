@@ -441,6 +441,7 @@ const REFUSED_CALLS = {
   list_questions: {},
   withdraw: { question_id: 'q-1' },
   propose_rule: { project: 'walnut', text: 'Run the tests before a commit.' },
+  browser: { relay: 'this', op: 'tabs' },
 };
 
 // Every service a refused call could reach records each use.

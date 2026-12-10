@@ -23,6 +23,7 @@ const RELAY_EVENT_ERROR_STATUS = Object.freeze({
   ownSession: [400, REMOTE_RELAY_ERROR_CODES.ownSession],
   limit: [409, REMOTE_RELAY_ERROR_CODES.subscriptionLimit],
   unavailable: [503, REMOTE_RELAY_ERROR_CODES.unsupported],
+  forbidden: [403, REMOTE_RELAY_ERROR_CODES.forbidden],
 });
 
 function sendRelayEventError(res, error, what) {

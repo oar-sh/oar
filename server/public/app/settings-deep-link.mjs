@@ -1,13 +1,13 @@
 // `?settings=<tab>` opens Settings at that tab when the app has started, and
 // `&add-relay=1` (with the Relays tab) brings up the "Add a relay" form
 // (agent auth §13.2: a paired relay's "Turn on push there", the rotation
-// dialog's "Open there", the new sign-in push). The link opens UI only: it
+// dialog's "Open there", the new sign-in push, the browser-linked push). The link opens UI only: it
 // changes no setting, and it carries no value for any field. The tab must be
 // one of the Settings tabs or a retired one; anything else is ignored. Read
 // once, then taken out of the address.
 
 export const SETTINGS_DEEP_LINK_TABS = Object.freeze([
-  'general', 'appearance', 'providers', 'relays', 'security', 'previews', 'shares', 'notifications',
+  'general', 'appearance', 'providers', 'relays', 'security', 'browser-link', 'previews', 'shares', 'notifications',
 ]);
 // A tab that is gone: an old link to it opens Settings at General.
 const RETIRED_TABS = new Map([['features', 'general']]);

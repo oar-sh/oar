@@ -6,7 +6,8 @@ import { applySchema } from '../db-schema.mjs';
 import { createMessageRepository } from '../repositories/message-repository.mjs';
 import { createSessionRepository } from '../repositories/session-repository.mjs';
 import { REMOTE_RELAY_ERROR_CODES as CODES } from '../../shared/remote-relay-contract.mjs';
-import { RELAY_EVENT_MESSAGE_KIND } from '../../shared/relay-events.mjs';
+import { RELAY_EVENT_LIMITS, RELAY_EVENT_MESSAGE_KIND } from '../../shared/relay-events.mjs';
+import { createManualTimers, fakeTab, pairFakeExtension, startBrowserLinkTestRelay, startFakeExtension } from './browser-link-extension-test-harness.mjs';
 import { RemoteRelayError } from './remote-relay-client.mjs';
 import { createRemoteRelayDispatcher } from './remote-relay-dispatcher.mjs';
 import { createRelayEventLinkService } from './relay-event-link-service.mjs';
@@ -36,14 +37,16 @@ const BUILDER = 'conv-fixture-builder';
 const DOCS = 'conv-fixture-docs';
 const at = new Date(Date.parse('2026-03-02T10:00:00.000Z')).toISOString();
 
-function eventRelay(conversations) {
+/** `clock` (createManualTimers) runs the service's timers by hand. */
+function eventRelay(conversations, clock = null) {
   const db = new Database(':memory:');
   applySchema(db);
   for (const [id, title] of conversations) {
     db.prepare(`INSERT INTO conversations (id, title, preferred_relay_mode, created_at, updated_at) VALUES (?, ?, 'agent', ?, ?)`).run(id, title, at, at);
   }
   const stmts = { ...createSessionRepository(db), ...createMessageRepository(db) };
-  const service = createRelayEventService({ db, stmts, logger: { log() {}, warn() {} } });
+  const timers = clock ? { now: clock.now, setTimer: clock.timers.setTimeout, clearTimer: clock.timers.clearTimeout } : {};
+  const service = createRelayEventService({ db, stmts, logger: { log() {}, warn() {} }, ...timers });
   return { db, service };
 }
 
@@ -55,8 +58,8 @@ function remoteError(code, message, status = null, remoteBody = null) {
 function createRelayB() {
   const b = eventRelay([[BUILDER, 'Orbit camera'], [DOCS, 'Docs pass']]);
   const state = { inbound: true, missingRoutes: false, offline: false, calls: [] };
-  const STATUS = { invalid: 400, notFound: 404, limit: 409, unavailable: 503 };
-  const CODE = { invalid: CODES.invalidInput, notFound: CODES.notFound, limit: CODES.subscriptionLimit, unavailable: CODES.unsupported };
+  const STATUS = { invalid: 400, notFound: 404, limit: 409, unavailable: 503, forbidden: 403 };
+  const CODE = { invalid: CODES.invalidInput, notFound: CODES.notFound, limit: CODES.subscriptionLimit, unavailable: CODES.unsupported, forbidden: CODES.forbidden };
   async function request(relay, method, path, { body = {} } = {}) {
     state.calls.push({ method, path, body });
     if (state.offline) throw remoteError(CODES.offline, `Relay "${relay.name}" is not reachable (ECONNREFUSED)`);
@@ -96,8 +99,8 @@ function createRelayB() {
   return { ...b, state, request };
 }
 
-function setup({ unlocked = [`${WATCHER}:rr_linux`, `${SECOND}:rr_linux`], approve = true, relays = [LINUX] } = {}) {
-  const a = eventRelay([[WATCHER, 'relay assistant'], [SECOND, 'second watcher']]);
+function setup({ unlocked = [`${WATCHER}:rr_linux`, `${SECOND}:rr_linux`], approve = true, relays = [LINUX], clock = null } = {}) {
+  const a = eventRelay([[WATCHER, 'relay assistant'], [SECOND, 'second watcher']], clock);
   const b = createRelayB();
   const unlocks = new Set(unlocked);
   const approvals = [];
@@ -214,6 +217,66 @@ test('on a paired relay, exclude goes to that relay too; digest and quiet hours 
   assert.equal(listed.body.subscriptions[0].heldCount, 0);
   assert.equal(listed.body.subscriptions[0].nextDeliveryAt, null);
   link.stop();
+});
+
+test('the browser tab events alone on a paired relay: no card; served while that relay gives this one browser access', async () => {
+  const { a, b, run, approvals, link } = setup();
+  const access = new Set();
+  b.service.useBrowserTabs({ mayWatch: (relayId) => access.has(relayId) });
+  const events = ['browser_tab_shared', 'browser_tab_unshared'];
+  const tab = { link: 'bl_fixture', tabId: 3, url: 'https://example.com/a', title: 'Example A', site: 'example.com', mode: 'look' };
+  // Without browser access there: refused by its dry run, nothing stored.
+  const refused = await run('subscribe', { events });
+  assert.equal(refused.status, 403, JSON.stringify(refused.body));
+  assert.match(refused.body.error, /browser access/);
+  assert.deepEqual([a.service.listActive().length, b.service.listActive().length], [0, 0]);
+
+  access.add(A_RELAY_ID);
+  const result = await run('subscribe', { events });
+  assert.equal(result.status, 200, JSON.stringify(result.body));
+  assert.match(result.body.summary, /^subscribe → linux-test: browser_tab_shared and browser_tab_unshared \(/);
+  assert.equal(approvals.length, 0, 'no session watched there: no card');
+  const posts = b.state.calls.filter((call) => call.path === '/api/relay-events/remote/subscribe');
+  assert.deepEqual(posts.at(-1).body.sessions, []);
+  assert.deepEqual(posts.at(-1).body.events, events);
+  const [served] = b.service.listActive();
+  assert.equal(served.watcher, servedWatcherKey(A_RELAY_ID));
+  assert.equal(b.service.recordBrowserTab({ type: 'browser_tab_shared', detail: tab }), 1, 'served');
+  // Access taken back there: the subscription stays, nothing more is served.
+  access.delete(A_RELAY_ID);
+  assert.equal(b.service.recordBrowserTab({ type: 'browser_tab_shared', detail: { ...tab, tabId: 4 } }), 0);
+  assert.equal(b.service.listActive().length, 1);
+  link.stop();
+});
+
+test('a tab shared over the paired relay\'s browser link reaches the watcher here as a line with its address and title', async (t) => {
+  const clock = createManualTimers(Date.parse(at));
+  const { a, b, run, link } = setup({ clock });
+  t.after(() => link.stop());
+  // B's browser link with its own wiring: its registry gives this relay browser access.
+  const browser = await startBrowserLinkTestRelay({
+    serviceOptions: { relayEvents: b.service, registry: { listAll: () => [{ relayId: A_RELAY_ID, name: 'win-test', browserAccess: true }] } },
+  });
+  t.after(() => browser.close());
+  const subscribed = await run('subscribe', { events: ['browser_tab_shared', 'browser_tab_unshared'] });
+  assert.equal(subscribed.status, 200, JSON.stringify(subscribed.body));
+
+  const { key, linkId } = pairFakeExtension(browser.service);
+  const ext = startFakeExtension({ url: browser.socketUrl, key });
+  t.after(() => ext.close());
+  await ext.welcome;
+  ext.sendState([fakeTab(5, { url: 'https://example.com/shared-page', title: 'The shared page' })]);
+  // The pong comes after the state frame on the same socket: B has read it.
+  const pong = ext.next('pong');
+  ext.ping();
+  await pong;
+
+  await link.fetchNow('rr_linux');
+  clock.advance(RELAY_EVENT_LIMITS.coalesceMs);
+  const lines = eventMessages(a.db).map((message) => message.text);
+  assert.equal(lines.length, 1, JSON.stringify(lines));
+  assert.match(lines[0], /\[relay event\] linux-test · browser_tab_shared: tab 5 "The shared page" <https:\/\/example\.com\/shared-page>/);
+  assert.ok(lines[0].includes(linkId), 'names the browser link');
 });
 
 test('a locked relay, a denied card and an unknown session subscribe nothing there', async () => {

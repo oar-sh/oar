@@ -1,0 +1,92 @@
+'use strict';
+
+// Three of the relay's own settings in app_settings, read and written for
+// their Settings routes (routes/settings-routes.mjs) and the services that
+// follow them:
+//
+//   - background_task_timeout_minutes: when a background task is stopped;
+//   - the task stall minutes: when the panel marks a background task quiet;
+//   - restart_resume_notes: "After a relay restart, tell interrupted sessions
+//     to carry on" (off by default; restart-resume-service.mjs).
+//
+// `getStmts()` is read at each call: the prepared statements are made after
+// the runtime builds these accessors.
+
+import {
+  parseBackgroundTaskTimeoutUpdate,
+  readBackgroundTaskTimeoutSetting,
+} from '../../shared/background-task-timeout.mjs';
+import {
+  TASK_STALL_MINUTES_SETTING_KEY,
+  parseTaskStallMinutesUpdate,
+  readTaskStallMinutesSetting,
+} from '../../shared/task-output-text.mjs';
+import {
+  RESTART_RESUME_SETTING_KEY,
+  parseRestartResumeUpdate,
+  readRestartResumeSetting,
+} from './restart-resume-service.mjs';
+
+export const BACKGROUND_TASK_TIMEOUT_SETTING_KEY = 'background_task_timeout_minutes';
+
+/**
+ * @param {object} deps
+ * @param {(key: string) => string} deps.readSetting  the trimmed stored value, '' when none
+ * @param {() => object} deps.getStmts  the runtime's prepared statements (upsertAppSetting)
+ */
+export function createRelaySettingAccessors({ readSetting, getStmts, nowIso = () => new Date().toISOString() } = {}) {
+  function upsert() {
+    const run = getStmts?.()?.upsertAppSetting?.run;
+    return typeof run === 'function' ? run.bind(getStmts().upsertAppSetting) : null;
+  }
+
+  function getBackgroundTaskTimeoutMinutes() {
+    return readBackgroundTaskTimeoutSetting(readSetting(BACKGROUND_TASK_TIMEOUT_SETTING_KEY));
+  }
+
+  function setBackgroundTaskTimeoutMinutes(value) {
+    const write = upsert();
+    if (!write) return { ok: false, error: 'Background task timeout settings are unavailable' };
+    const parsed = parseBackgroundTaskTimeoutUpdate(value);
+    if (!parsed.ok) return parsed;
+    write(BACKGROUND_TASK_TIMEOUT_SETTING_KEY, String(parsed.minutes), nowIso());
+    return { ok: true, timeoutMinutes: parsed.minutes };
+  }
+
+  // "Mark a background task as quiet after N minutes": the panel's stall hint.
+  function getTaskStallMinutes() {
+    return readTaskStallMinutesSetting(readSetting(TASK_STALL_MINUTES_SETTING_KEY));
+  }
+
+  function setTaskStallMinutes(value) {
+    const write = upsert();
+    if (!write) return { ok: false, error: 'Task stall settings are unavailable' };
+    const parsed = parseTaskStallMinutesUpdate(value);
+    if (!parsed.ok) return parsed;
+    write(TASK_STALL_MINUTES_SETTING_KEY, String(parsed.minutes), nowIso());
+    return { ok: true, minutes: parsed.minutes };
+  }
+
+  // "After a relay restart, tell interrupted sessions to carry on" (off by default).
+  function getRestartResumeEnabled() {
+    return readRestartResumeSetting(readSetting(RESTART_RESUME_SETTING_KEY));
+  }
+
+  function setRestartResumeEnabled(value) {
+    const write = upsert();
+    if (!write) return { ok: false, error: 'Restart settings are unavailable' };
+    const parsed = parseRestartResumeUpdate(value);
+    if (!parsed.ok) return parsed;
+    write(RESTART_RESUME_SETTING_KEY, parsed.enabled ? '1' : '0', nowIso());
+    return { ok: true, enabled: parsed.enabled };
+  }
+
+  return {
+    getBackgroundTaskTimeoutMinutes,
+    setBackgroundTaskTimeoutMinutes,
+    getTaskStallMinutes,
+    setTaskStallMinutes,
+    getRestartResumeEnabled,
+    setRestartResumeEnabled,
+  };
+}

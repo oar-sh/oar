@@ -34,8 +34,24 @@ test.describe("fullscreen file viewer", () => {
     fs.writeFileSync(path.join(dir, "letter.pdf"), "%PDF-1.4\n%stub\n");
     fs.writeFileSync(path.join(dir, "song.mp3"), Buffer.alloc(512));
     fs.writeFileSync(path.join(dir, "mark.svg"), '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="30"><rect width="40" height="30" fill="#4a8"/></svg>\n');
+    // Noted for the gallery test below: each empty screen drawn into
+    // #messages, and how many there were when the socket came up.
+    await page.addInitScript(() => {
+      window.__e2eEmptyScreens = 0;
+      new MutationObserver((records) => {
+        for (const record of records) {
+          for (const node of record.addedNodes) {
+            if (node.nodeType === 1 && node.classList.contains("empty-state") && node.parentElement?.id === "messages") window.__e2eEmptyScreens += 1;
+          }
+        }
+      }).observe(document, { childList: true, subtree: true });
+      window.addEventListener("oar:relay-connected", () => { window.__e2eEmptyScreensAtConnect = window.__e2eEmptyScreens; });
+    });
     await page.goto(`/?token=${encodeURIComponent(token)}`);
     await page.waitForLoadState("networkidle");
+    // The network can idle while the page still waits for its service worker,
+    // before the app has signed in; the start screen leaves once it has.
+    await expect(page.locator("#startup-loading")).toHaveCount(0);
   });
 
   test.afterEach(() => {
@@ -210,6 +226,11 @@ test.describe("fullscreen file viewer", () => {
   });
 
   test("the media of a conversation is one gallery, attachments and embedded pictures alike", async ({ page }) => {
+    // When its socket connects, the app reloads the list and redraws the empty
+    // transcript, replacing whatever is in #messages (refreshCurrentView); the
+    // markup goes in after that redraw.
+    await page.waitForFunction(() => window.__e2eEmptyScreensAtConnect !== undefined
+      && window.__e2eEmptyScreens > window.__e2eEmptyScreensAtConnect);
     await page.evaluate(async ({ picture }) => {
       const view = await import("/app/attachments-view.js");
       const { driveFileHrefFromPath } = await import("/app/router.js");

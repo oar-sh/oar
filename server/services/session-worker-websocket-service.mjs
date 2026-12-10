@@ -9,7 +9,7 @@ function normalizeText(value) {
   return text || null;
 }
 
-function normalizePathPrefix(value) {
+export function normalizePathPrefix(value) {
   const raw = String(value || '').trim();
   if (!raw) return '';
   const prefixed = raw.startsWith('/') ? raw : `/${raw}`;

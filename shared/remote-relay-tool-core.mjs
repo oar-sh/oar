@@ -191,8 +191,9 @@ export function withIgnoredArguments(result, ignored) {
 }
 
 /**
- * Whether this relay offers the tool: at least one remote is paired, or this
- * relay lets agents start and use sessions on it (the local target). Answers
+ * Whether this relay offers the tool: at least one remote is paired, this
+ * relay lets agents start and use sessions on it (the local target), or it
+ * lets them use a browser linked to it (the action browser). Answers
  * true or false when the relay answered, null when that is unknown: no `api`,
  * a failed request or a relay that did not answer in time.
  */
@@ -204,7 +205,7 @@ export async function remoteRelayToolOffered({ api, timeoutMs = REMOTE_RELAY_DEC
       timeoutMs,
       'remote relay summary',
     );
-    return Number(response?.count) > 0 || response?.localEnabled === true;
+    return Number(response?.count) > 0 || response?.localEnabled === true || response?.browser === true;
   } catch {
     return null;
   }

@@ -212,3 +212,19 @@ test('a blocked worker request or upgrade is logged by its path only: a ?token= 
   assert.equal(lines.length, 2);
   assert.ok(lines.every((line) => line.includes('/api/session-worker/ws') && !line.includes(token) && !line.includes('token=')));
 });
+
+test('guard covers the browser link socket, plain and prefixed: refused through a tunnel, through from loopback', () => {
+  const guard = createTunnelWorkerPathGuard({ pathPrefix: '/relay', logger: quietLogger });
+  // platform-agnostic: HTTP route paths.
+  for (const url of ['/api/browser-link/socket', '/relay/api/browser-link/socket']) {
+    assert.ok(guard.workerPaths.includes(url), url);
+    const tunnelled = createSocket();
+    tunnelled.remoteAddress = '127.0.0.1';
+    assert.equal(guard.handleUpgrade({ url, headers: { 'cf-ray': 'ray' } }, tunnelled), true, url);
+    assert.equal(tunnelled.destroyed, true);
+    const local = createSocket();
+    local.remoteAddress = '127.0.0.1';
+    assert.equal(guard.handleUpgrade({ url, headers: { host: '127.0.0.1:3333' } }, local), false, url);
+    assert.equal(runRequest(guard, { url, headers: { 'x-forwarded-for': '203.0.113.9' }, socket: { remoteAddress: '127.0.0.1' } }).res.statusCode, 403);
+  }
+});

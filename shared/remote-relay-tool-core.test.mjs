@@ -265,6 +265,9 @@ test('registration: a paired relay or the local target registers the tool, nothi
   assert.equal(await decide({ count: 0, online: 0, localEnabled: true }), true);
   assert.equal(await decide({ count: 0, online: 0, localEnabled: false }), false);
   assert.equal(await decide({ count: 0, localEnabled: 'true' }), false, 'only the boolean counts');
+  // No relay is paired, but the owner lets agents use a browser linked here.
+  assert.equal(await decide({ count: 0, localEnabled: false, browser: true }), true);
+  assert.equal(await decide({ count: 0, localEnabled: false, browser: 'true' }), false, 'only the boolean counts');
   assert.equal(await decide(new Error('HTTP 404')), false, 'an older relay without the route fails closed');
   assert.deepEqual([...new Set(seen)], [`GET ${REMOTE_RELAY_SUMMARY_PATH}`]);
   assert.equal(await shouldRegisterRemoteRelayTool({}), false, 'no api, no tool');

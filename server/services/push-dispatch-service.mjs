@@ -27,6 +27,8 @@ export const NEW_SIGNIN_TAG = 'oar-new-signin';
 export const NEW_SIGNIN_COALESCE_MS = 5 * 60 * 1000;
 // What tapping the notification opens, relative to the app's scope.
 export const NEW_SIGNIN_OPEN_PATH = '?settings=security';
+// A linked browser (via `browser_link`) opens Settings → Browser link.
+export const BROWSER_LINKED_OPEN_PATH = '?settings=browser-link';
 const NEW_SIGNIN_VIA_LABELS = Object.freeze({ token: 'the relay token', code: 'a sign-in link', terminal: 'the terminal' });
 
 export const VAPID_PUBLIC_KEY_SETTING = 'push_vapid_public_key';
@@ -753,8 +755,18 @@ export function createPushDispatchService({
       }
       count = signInWindow.count;
     }
-    const viaLabel = NEW_SIGNIN_VIA_LABELS[via] || NEW_SIGNIN_VIA_LABELS.token;
     const who = [String(label || '').trim() || 'A browser', String(address || '').trim()].filter(Boolean).join(', ');
+    if (via === 'browser_link') {
+      return dispatch({
+        type: 'newSignIn',
+        title: 'Browser linked',
+        body: `${who} was linked to this relay. Not you? Revoke it in Settings → Browser link.`,
+        bypassActiveSuppression: true,
+        includeRow,
+        data: { noticeId: String(noticeId || '') || undefined, count: 1, quiet: count > 1, open: BROWSER_LINKED_OPEN_PATH },
+      });
+    }
+    const viaLabel = NEW_SIGNIN_VIA_LABELS[via] || NEW_SIGNIN_VIA_LABELS.token;
     const body = count === 1
       ? `${who}, via ${viaLabel}. Not you? Sign it out.`
       : `${count} new browsers signed in within 5 minutes. Latest: ${who}, via ${viaLabel}.`;

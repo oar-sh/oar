@@ -213,6 +213,16 @@ test.describe.serial("Settings → Relays with a second relay", () => {
       return (list.relays || []).find((relay) => relay.name === "linux-test")?.permission;
     }).toBe("read");
 
+    // "may use my linked browsers": off by default, stored on A.
+    const browserAccess = row.locator("input.remote-relay-browser-access-toggle");
+    await expect(browserAccess).not.toBeChecked();
+    await browserAccess.check();
+    await expect.poll(async () => {
+      const list = await listRelays(relayBaseUrl(), relayToken());
+      return (list.relays || []).find((relay) => relay.name === "linux-test")?.browserAccess === true;
+    }).toBe(true);
+    await expect(row.locator("input.remote-relay-browser-access-toggle")).toBeChecked();
+
     // Remove is local: B keeps its own entry for A.
     await row.locator(".remote-relay-remove").click();
     await expect(row).toHaveCount(0);
@@ -237,6 +247,12 @@ test.describe.serial("Settings → Relays with a second relay", () => {
     const onB = await listRelays(relayB.baseUrl, relayB.token);
     expect((onB.relays || []).length).toBe(0);
     expect((onB.inbound || []).map((relay) => [relay.name, relay.inboundOnly])).toEqual([["win-test", true]]);
+    // B's owner may let the inbound-only A use the browsers linked to B.
+    const inboundOnB = await api(relayB.baseUrl, relayB.token, `/api/remote-relays/${encodeURIComponent(onB.inbound[0].id)}`, {
+      method: "PATCH",
+      body: { browserAccess: true },
+    });
+    expect(inboundOnB.payload?.relay?.browserAccess).toBe(true);
     await loadApp(page);
     await openRelaysTab(page);
     const row = page.locator("#remote-relays-list .remote-relay-row").filter({ hasText: "linux-test" });
