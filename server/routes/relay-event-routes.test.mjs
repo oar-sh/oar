@@ -6,6 +6,7 @@ import { applySchema } from '../db-schema.mjs';
 import { createMessageRepository } from '../repositories/message-repository.mjs';
 import { createSessionRepository } from '../repositories/session-repository.mjs';
 import { REMOTE_RELAY_ERROR_CODES as CODES } from '../../shared/remote-relay-contract.mjs';
+import { BROWSER_ERROR_CODES } from '../../shared/browser-link-protocol.mjs';
 import { RELAY_EVENT_MESSAGE_KIND } from '../../shared/relay-events.mjs';
 import { REMOTE_INBOUND_DISABLED_RESPONSE, markRemoteRelayLoopbackRequest } from '../services/remote-relay-inbound.mjs';
 import { asAgent, asOwner, asPeer } from '../services/relay-principal-test-harness.mjs';
@@ -154,4 +155,27 @@ test('refusals carry a code: an unknown session is not a missing route', async (
   const empty = await callRoute(route('POST /api/relay-events/remote/subscribe'), fromRelay({ sessions: [] }));
   assert.equal(empty.statusCode, 400);
   assert.equal(empty.body.code, CODES.invalidInput);
+});
+
+test('the browser tab events: 403 with the browser code while the owner\'s setting is off, forbidden without browser access', async () => {
+  const { service, route, fromRelay } = setup();
+  const owner = { on: false };
+  const access = new Set([A_ID]);
+  service.useBrowserTabs({ enabled: () => owner.on, mayWatch: (relayId) => access.has(relayId) });
+  const body = { watcher: { conversationId: LOCAL_WATCHER }, events: ['browser_tab_shared', 'browser_tab_unshared'] };
+  for (const dry of [true, false]) {
+    const off = await callRoute(route('POST /api/relay-events/remote/subscribe'), fromRelay({ ...body, dry_run: dry }));
+    assert.equal(off.statusCode, 403, JSON.stringify(off.body));
+    assert.equal(off.body.code, BROWSER_ERROR_CODES.disabled);
+    assert.match(off.body.error, /has not allowed agents to use linked browsers/);
+  }
+  owner.on = true;
+  access.clear();
+  const none = await callRoute(route('POST /api/relay-events/remote/subscribe'), fromRelay(body));
+  assert.equal(none.statusCode, 403);
+  assert.equal(none.body.code, CODES.forbidden);
+  assert.equal(service.listActive().length, 0);
+  access.add(A_ID);
+  const made = await callRoute(route('POST /api/relay-events/remote/subscribe'), fromRelay(body));
+  assert.equal(made.statusCode, 200, JSON.stringify(made.body));
 });

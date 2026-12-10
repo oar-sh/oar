@@ -33,7 +33,7 @@ Two things must say yes before an agent reaches a browser:
 
 - **Agents may use linked browsers** (Settings → Browser link, off by
   default, a setting of the relay). With it off, every call answers
-  `REMOTE_RELAY_BROWSER_DISABLED`.
+  `REMOTE_RELAY_BROWSER_DISABLED`, and no agent gets the [tab events](#tab-events).
 - **The card.** The first `browser` call of a conversation shows a card with
   the op and the tab: **Allow once** (this call only), **Allow for this
   session** (this conversation's later calls ask nothing, whatever op and tab,
@@ -155,9 +155,36 @@ the answer is `REMOTE_RELAY_FORBIDDEN`; a relay on an older OAR answers
 
 `subscribe` with `events: ["browser_tab_shared", "browser_tab_unshared"]`
 wakes an agent when you share a tab or stop sharing one. The events come only
-when named, and need no `sessions`. On a paired relay they need that relay's
-`browserAccess` for this one. An unshared tab says why: `closed`, `paused`,
-`expired` or `disconnected` (a browser that stays away longer than 30 s).
+when named, and need no `sessions`. An unshared tab says why: `closed`,
+`paused`, `expired` or `disconnected` (a browser that stays away longer than
+30 s).
+
+They follow **Agents may use linked browsers**, like a browser call, because
+a tab's address and title can say as much as the page itself. They need no
+card of their own: a subscribe that names only them watches no session.
+
+- **Setting off:** a subscribe that names either event is refused with 403
+  `REMOTE_RELAY_BROWSER_DISABLED`, before any card, and nothing is stored.
+  That holds even when other events are named beside them.
+- **Setting switched off later:** switching it off stops new tab events and
+  drops the ones this relay still holds: those waiting in the 30 s batching,
+  a digest or quiet hours, or for a paired relay's next fetch. Switching it
+  on again before they would have gone out brings none of them back. The
+  subscription stays. Each event is also checked when it happens and when it
+  would go out.
+- **Already on its way:** a tab event already written into an event message
+  that is waiting in the agent's queue can still reach the agent after the
+  switch.
+- **Setting on again:** later events come; the ones from while it was off do
+  not.
+- **On a paired relay:** that relay's own setting must be on, and it must
+  have given this relay `browserAccess`. Without the setting the answer is
+  `REMOTE_RELAY_BROWSER_DISABLED`; without access it is
+  `REMOTE_RELAY_FORBIDDEN`. Both are checked again at each event and before
+  each fetch. The check covers only events still held on the relay with the
+  browser: an event the watching relay has already fetched may still be
+  delivered there, with its own batching, digest or quiet hours. The watching
+  relay's own setting is about its own browsers and changes nothing here.
 
 ## The protocol, in short
 

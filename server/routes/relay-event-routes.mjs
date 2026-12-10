@@ -14,6 +14,7 @@
 // id it states, which never names a conversation here.
 
 import { REMOTE_RELAY_ERROR_CODES } from '../../shared/remote-relay-contract.mjs';
+import { BROWSER_ERROR_CODES } from '../../shared/browser-link-protocol.mjs';
 import { admitRemoteRelayRequest, readRemoteRelayRequest } from '../services/remote-relay-inbound.mjs';
 import { RelayEventError, cleanSubscriberRelayId } from '../services/relay-event-service.mjs';
 
@@ -24,6 +25,7 @@ const RELAY_EVENT_ERROR_STATUS = Object.freeze({
   limit: [409, REMOTE_RELAY_ERROR_CODES.subscriptionLimit],
   unavailable: [503, REMOTE_RELAY_ERROR_CODES.unsupported],
   forbidden: [403, REMOTE_RELAY_ERROR_CODES.forbidden],
+  browserDisabled: [403, BROWSER_ERROR_CODES.disabled],
 });
 
 function sendRelayEventError(res, error, what) {

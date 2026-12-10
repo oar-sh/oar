@@ -74,6 +74,10 @@ const RELAY_ASK_ERROR_STATUS = Object.freeze({
   forbidden: [403, REMOTE_RELAY_ERROR_CODES.forbidden],
   limit: [409, REMOTE_RELAY_ERROR_CODES.questionLimit],
   unavailable: [503, REMOTE_RELAY_ERROR_CODES.unsupported],
+  // An answer refused before the card closes (relay-ask-service checkAnswer):
+  // the refusal's own code (PROJECT_ARCHIVED, PROJECT_MOVING) comes in its
+  // extra and replaces this one.
+  blocked: [409, `${REMOTE_RELAY_ERROR_CODES.httpPrefix}409`],
 });
 
 // A paired relay's Inbox is asked this long before it counts as unreachable.
@@ -91,6 +95,23 @@ export function sendRelayAskError(res, error, what) {
     return res.status(status).json({ error: error.message, code, ...(error.extra && typeof error.extra === 'object' ? error.extra : {}) });
   }
   return res.status(500).json({ error: `${what} failed: ${String(error?.message || error)}`, code: REMOTE_RELAY_ERROR_CODES.internal });
+}
+
+/**
+ * What this relay's Inbox answers when a paired relay refused an answer or a
+ * dismissal sent there: its 4xx status, code and reason as they came (a plan
+ * stub's PROJECT_ARCHIVED, say); no answer at all is 502 with the client's code.
+ */
+export function pairedAnswerFailure(error, relay) {
+  const status = Number(error?.status) >= 400 && Number(error.status) < 500 ? Number(error.status) : 502;
+  const there = status < 500 ? asObject(error?.remoteBody) : {};
+  return {
+    status,
+    body: {
+      error: toText(there.error) || toText(error?.message) || `Relay "${toText(relay?.name)}" did not answer.`,
+      code: toText(there.code) || toText(error?.code) || REMOTE_RELAY_ERROR_CODES.offline,
+    },
+  };
 }
 
 function asObject(value) {
@@ -535,8 +556,8 @@ export function registerRelayAskRoutes(app, deps) {
       });
       res.json({ ok: true, ask: asObject(response?.ask) });
     } catch (error) {
-      const status = Number(error?.status) >= 400 && Number(error.status) < 500 ? Number(error.status) : 502;
-      res.status(status).json({ error: toText(error?.message) || `Relay "${relay.name}" did not answer.`, code: toText(error?.code) || REMOTE_RELAY_ERROR_CODES.offline });
+      const failed = pairedAnswerFailure(error, relay);
+      res.status(failed.status).json(failed.body);
     }
   }
 

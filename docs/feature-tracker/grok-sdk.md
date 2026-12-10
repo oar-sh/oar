@@ -6,10 +6,14 @@ There is no first-party npm package equivalent to `@cursor/sdk`. The control sur
 the **Grok CLI Agent Client Protocol** (`grok agent --no-leader stdio`). The worker package
 lives in `server/grok-worker/`.
 
-Authentication uses the **relay host's Grok CLI login** (`grok login` or `XAI_API_KEY` in the
-host environment; under tmux the worker gets `XAI_API_KEY` only from the tmux server's environment
-or the login profile, since the launcher does not export it, see
-[Session workers under tmux](../configuration.md#environment-variables)). The relay stores no API key — enablement is a settings toggle (Claude-style).
+Authentication, in this order: an **xAI API key saved in Settings → Providers → Grok** (app
+setting `grok_api_key`, never sent to a browser), `XAI_API_KEY` in the relay's environment, or the
+**relay host's Grok CLI login** (`grok login`). The launcher hands the worker the first of the two
+keys as `XAI_API_KEY`, a secret of the Grok kind alone (under tmux through the secret env file);
+with neither, a Grok worker under tmux still sees an `XAI_API_KEY` the tmux server's environment
+or the login profile has, and the CLI takes it before `grok login` (Settings cannot see it and names
+the login), see [Session workers under tmux](../configuration.md#environment-variables).
+Enablement stays a settings toggle (Claude-style): no key is required.
 Since 2026-08-31 both halves of "get a working Grok on the host" are drivable from the web UI:
 the CLI can be **installed and updated** from the provider panel, and the account can be
 **signed in and out** there — see [Account authentication](#account-authentication) and

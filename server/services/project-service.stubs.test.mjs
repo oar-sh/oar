@@ -93,22 +93,29 @@ test('the next number is past the relay counter, every ps- key of its projects a
   assert.equal(service.fileStub(agent('conv-a'), 'alpha', { question: 'Four?' }).key, 'ps-0042');
   // The floor: the owner's setting of a project, for numbers kept outside the tracker.
   assert.equal(service.readProject('alpha').project.stubFloor, 0);
-  service.updateProject(owner, 'alpha', { stubFloor: 57 });
-  assert.equal(service.readProject('alpha').project.stubFloor, 57);
-  assert.equal(service.fileStub(agent('conv-a'), 'alpha', { question: 'Five?' }).key, 'ps-0058');
+  service.updateProject(owner, 'alpha', { stubFloor: 500 });
+  assert.equal(service.readProject('alpha').project.stubFloor, 500);
+  assert.equal(service.fileStub(agent('conv-a'), 'alpha', { question: 'Five?' }).key, 'ps-0501');
   // Another project's floor stays 0; the counter carries the number on.
-  assert.equal(service.fileStub(agent('conv-a'), 'beta', { question: 'Six?' }).key, 'ps-0059');
+  assert.equal(service.fileStub(agent('conv-a'), 'beta', { question: 'Six?' }).key, 'ps-0502');
   // A floor below the counter changes nothing.
   service.updateProject(owner, 'alpha', { stubFloor: 3 });
-  assert.equal(service.fileStub(agent('conv-a'), 'alpha', { question: 'Seven?' }).key, 'ps-0060');
+  assert.equal(service.fileStub(agent('conv-a'), 'alpha', { question: 'Seven?' }).key, 'ps-0503');
 });
 
 test('only the owner sets the stub floor, a whole number from 0', () => {
   const { service } = setup();
   assert.throws(() => service.updateProject(agent('conv-a', ['slices', 'projects']), 'alpha', { stubFloor: 10 }), code(E.ownerOnly));
-  for (const bad of [-1, 1.5, 'x', 1_000_000]) {
-    assert.throws(() => service.updateProject(owner, 'alpha', { stubFloor: bad }), code(E.invalid), String(bad));
+  // Only a JSON number: true is not 1, and '12', '' or [3] are no numbers.
+  for (const bad of [-1, 1.5, 'x', 1_000_000, true, false, '12', '', [3], {}, Number.NaN]) {
+    assert.throws(() => service.updateProject(owner, 'alpha', { stubFloor: bad }), code(E.invalid), JSON.stringify(bad));
   }
+  assert.equal(service.readProject('alpha').project.stubFloor, 0);
+  service.updateProject(owner, 'alpha', { stubFloor: 12 });
+  assert.equal(service.readProject('alpha').project.stubFloor, 12);
+  // null clears it, as before.
+  service.updateProject(owner, 'alpha', { stubFloor: null });
+  assert.equal(service.readProject('alpha').project.stubFloor, 0);
   service.updateProject(owner, 'alpha', { stubFloor: 12 });
   service.updateProject(owner, 'alpha', { stubFloor: 0 });
   assert.equal(service.readProject('alpha').project.stubFloor, 0);
@@ -148,4 +155,36 @@ test('an answer reaches the stub of a done project; an archived one refuses it',
   assert.equal(sliceOf(service, 'alpha', 'ps-0001').stub.answer, 'yes');
   service.updateProject(owner, 'beta', { archived: true });
   assert.throws(() => service.answerStub('rask_2', { answer: 'yes' }), code(E.archived));
+});
+
+test('stubAnswerBlock: an archived or moving project blocks the answer with its code and what to do; otherwise null', () => {
+  const { db, service } = setup();
+  service.fileStub(agent('conv-a'), 'alpha', { question: 'One?', askId: 'rask_1' });
+  service.fileStub(agent('conv-a'), 'beta', { question: 'Two?', askId: 'rask_2' });
+  // An open project, a done one, an unknown card, no card: nothing blocks.
+  assert.equal(service.stubAnswerBlock('rask_1'), null);
+  service.updateProject(owner, 'alpha', { state: 'done' });
+  assert.equal(service.stubAnswerBlock('rask_1'), null);
+  assert.equal(service.stubAnswerBlock('rask_other'), null);
+  assert.equal(service.stubAnswerBlock(''), null);
+  const betaId = service.readProject('beta').project.id;
+  service.updateProject(owner, 'beta', { archived: true });
+  assert.deepEqual(service.stubAnswerBlock('rask_2'), {
+    code: E.archived,
+    message: 'This card is plan stub ps-0002 of project beta, which is archived: unarchive the project to answer, or dismiss the card.',
+    projectId: betaId,
+    sliceKey: 'ps-0002',
+  });
+  // Moving (archived or not): try again shortly.
+  db.prepare('UPDATE projects SET moving_at = ? WHERE id = ?').run('2026-12-01T10:00:00.000Z', betaId);
+  const moving = service.stubAnswerBlock('rask_2');
+  assert.equal(moving.code, E.moving);
+  assert.equal(moving.message, 'This card is plan stub ps-0002 of project beta, which is moving to another relay: try again shortly.');
+  db.prepare('UPDATE projects SET moving_at = NULL WHERE id = ?').run(betaId);
+  service.updateProject(owner, 'beta', { archived: false });
+  assert.equal(service.stubAnswerBlock('rask_2'), null);
+  // An answered stub blocks nothing (the card is closed already).
+  service.answerStub('rask_2', { answer: 'yes' });
+  service.updateProject(owner, 'beta', { archived: true });
+  assert.equal(service.stubAnswerBlock('rask_2'), null);
 });

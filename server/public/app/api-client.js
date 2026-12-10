@@ -701,14 +701,23 @@ export async function loadGrokSettings() {
   return apiFetch('/api/settings/grok');
 }
 
+/**
+ * Updates the Grok settings. `apiKey` saves an xAI API key (the relay never
+ * sends it back: answers carry `apiKeyConfigured` and `credentialSource`);
+ * `remove: true` removes the saved one.
+ */
 export async function updateGrokSettings({
   enabled = undefined,
   model = undefined,
   enabledModels = undefined,
   shownModels = undefined,
   autoEnableNew = undefined,
+  apiKey = undefined,
+  remove = undefined,
 } = {}) {
   const payload = {};
+  if (remove === true) payload.remove = true;
+  else if (typeof apiKey === 'string' && apiKey.trim()) payload.apiKey = apiKey.trim();
   if (typeof enabled === 'boolean') payload.enabled = enabled;
   if (typeof model === 'string' && model.trim()) payload.model = model.trim();
   if (Array.isArray(enabledModels)) payload.enabledModels = enabledModels;

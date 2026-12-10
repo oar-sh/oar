@@ -6,6 +6,7 @@ import { applySchema } from '../db-schema.mjs';
 import { createMessageRepository } from '../repositories/message-repository.mjs';
 import { createSessionRepository } from '../repositories/session-repository.mjs';
 import { REMOTE_RELAY_ERROR_CODES as CODES } from '../../shared/remote-relay-contract.mjs';
+import { BROWSER_ERROR_CODES } from '../../shared/browser-link-protocol.mjs';
 import { RELAY_EVENT_LIMITS, RELAY_EVENT_MESSAGE_KIND } from '../../shared/relay-events.mjs';
 import { createManualTimers, fakeTab, pairFakeExtension, startBrowserLinkTestRelay, startFakeExtension } from './browser-link-extension-test-harness.mjs';
 import { RemoteRelayError } from './remote-relay-client.mjs';
@@ -58,8 +59,8 @@ function remoteError(code, message, status = null, remoteBody = null) {
 function createRelayB() {
   const b = eventRelay([[BUILDER, 'Orbit camera'], [DOCS, 'Docs pass']]);
   const state = { inbound: true, missingRoutes: false, offline: false, calls: [] };
-  const STATUS = { invalid: 400, notFound: 404, limit: 409, unavailable: 503, forbidden: 403 };
-  const CODE = { invalid: CODES.invalidInput, notFound: CODES.notFound, limit: CODES.subscriptionLimit, unavailable: CODES.unsupported, forbidden: CODES.forbidden };
+  const STATUS = { invalid: 400, notFound: 404, limit: 409, unavailable: 503, forbidden: 403, browserDisabled: 403 };
+  const CODE = { invalid: CODES.invalidInput, notFound: CODES.notFound, limit: CODES.subscriptionLimit, unavailable: CODES.unsupported, forbidden: CODES.forbidden, browserDisabled: BROWSER_ERROR_CODES.disabled };
   async function request(relay, method, path, { body = {} } = {}) {
     state.calls.push({ method, path, body });
     if (state.offline) throw remoteError(CODES.offline, `Relay "${relay.name}" is not reachable (ECONNREFUSED)`);
@@ -219,13 +220,24 @@ test('on a paired relay, exclude goes to that relay too; digest and quiet hours 
   link.stop();
 });
 
-test('the browser tab events alone on a paired relay: no card; served while that relay gives this one browser access', async () => {
+test('the browser tab events alone on a paired relay: no card; served while that relay\'s owner lets agents use linked browsers and gives this one browser access', async () => {
   const { a, b, run, approvals, link } = setup();
   const access = new Set();
-  b.service.useBrowserTabs({ mayWatch: (relayId) => access.has(relayId) });
+  const owner = { on: false };
+  b.service.useBrowserTabs({ enabled: () => owner.on, mayWatch: (relayId) => access.has(relayId) });
   const events = ['browser_tab_shared', 'browser_tab_unshared'];
   const tab = { link: 'bl_fixture', tabId: 3, url: 'https://example.com/a', title: 'Example A', site: 'example.com', mode: 'look' };
-  // Without browser access there: refused by its dry run, nothing stored.
+  // The owner's setting off there, browser access given: refused by its dry run, before any card, nothing stored.
+  access.add(A_RELAY_ID);
+  const disabled = await run('subscribe', { events });
+  assert.equal(disabled.status, 403, JSON.stringify(disabled.body));
+  assert.match(disabled.body.error, /has not allowed agents to use linked browsers/);
+  assert.equal(approvals.length, 0);
+  assert.deepEqual([a.service.listActive().length, b.service.listActive().length], [0, 0]);
+
+  // The setting on, without browser access there: refused as before.
+  owner.on = true;
+  access.delete(A_RELAY_ID);
   const refused = await run('subscribe', { events });
   assert.equal(refused.status, 403, JSON.stringify(refused.body));
   assert.match(refused.body.error, /browser access/);
@@ -245,6 +257,10 @@ test('the browser tab events alone on a paired relay: no card; served while that
   // Access taken back there: the subscription stays, nothing more is served.
   access.delete(A_RELAY_ID);
   assert.equal(b.service.recordBrowserTab({ type: 'browser_tab_shared', detail: { ...tab, tabId: 4 } }), 0);
+  // The setting switched off there, access given again: nothing served either.
+  access.add(A_RELAY_ID);
+  owner.on = false;
+  assert.equal(b.service.recordBrowserTab({ type: 'browser_tab_shared', detail: { ...tab, tabId: 5 } }), 0);
   assert.equal(b.service.listActive().length, 1);
   link.stop();
 });
@@ -253,9 +269,11 @@ test('a tab shared over the paired relay\'s browser link reaches the watcher her
   const clock = createManualTimers(Date.parse(at));
   const { a, b, run, link } = setup({ clock });
   t.after(() => link.stop());
-  // B's browser link with its own wiring: its registry gives this relay browser access.
+  // B's browser link with its own wiring: its owner lets agents use linked
+  // browsers, and its registry gives this relay browser access.
+  const owner = { on: true };
   const browser = await startBrowserLinkTestRelay({
-    serviceOptions: { relayEvents: b.service, registry: { listAll: () => [{ relayId: A_RELAY_ID, name: 'win-test', browserAccess: true }] } },
+    serviceOptions: { relayEvents: b.service, registry: { listAll: () => [{ relayId: A_RELAY_ID, name: 'win-test', browserAccess: true }] }, agentsEnabled: () => owner.on },
   });
   t.after(() => browser.close());
   const subscribed = await run('subscribe', { events: ['browser_tab_shared', 'browser_tab_unshared'] });
@@ -277,6 +295,18 @@ test('a tab shared over the paired relay\'s browser link reaches the watcher her
   assert.equal(lines.length, 1, JSON.stringify(lines));
   assert.match(lines[0], /\[relay event\] linux-test · browser_tab_shared: tab 5 "The shared page" <https:\/\/example\.com\/shared-page>/);
   assert.ok(lines[0].includes(linkId), 'names the browser link');
+
+  // B's owner switches the setting off: the next tab B sees reaches no line here, past the batching too.
+  owner.on = false;
+  ext.sendState([fakeTab(5, { url: 'https://example.com/shared-page', title: 'The shared page' }), fakeTab(6, { url: 'https://example.com/private', title: 'Private page' })]);
+  const pongOff = ext.next('pong');
+  ext.ping();
+  await pongOff;
+  await link.fetchNow('rr_linux');
+  clock.advance(RELAY_EVENT_LIMITS.coalesceMs * 2);
+  const after = eventMessages(a.db).map((message) => message.text);
+  assert.equal(after.length, 1, JSON.stringify(after));
+  assert.equal(after.join('\n').includes('Private page'), false);
 });
 
 test('a locked relay, a denied card and an unknown session subscribe nothing there', async () => {

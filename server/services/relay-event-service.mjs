@@ -135,7 +135,7 @@ import {
 import { createLateReplyDelivery, createLateReplyService } from './relay-late-reply-service.mjs';
 import { queueIntoConversation, unarchivedConversationEvent } from '../repositories/queue-insert.mjs';
 import { PROJECT_CHANGED_DETAIL_FIELDS, createProjectEventHooks } from './project-changed-events.mjs';
-import { BROWSER_TAB_DETAIL_FIELDS, BROWSER_TAB_URL_MAX, createBrowserTabEventHooks } from './browser-tab-events.mjs';
+import { BROWSER_TAB_DETAIL_FIELDS, BROWSER_TAB_URL_MAX, createBrowserTabEventDrops, createBrowserTabEventHooks } from './browser-tab-events.mjs';
 
 export const RELAY_EVENT_SUBSCRIPTIONS_SOCKET_EVENT = 'relay_event_subscriptions';
 export const RELAY_EVENT_SELF_RELAY_ID = 'self';
@@ -403,6 +403,9 @@ export function createRelayEventService({
       WHERE q.status = 'processing' AND e.type = ?
     `),
   } : null;
+  // The tab event drops (browser-tab-events.mjs).
+  const { dropWithheldTabEvents, dropHeldBrowserTabs, dropWithheldServedTabEvents } = createBrowserTabEventDrops({
+    db, available, sql, browserTabHooks, log, toText, shortId, RELAY_EVENT_SELF_RELAY_ID });
   const exitSql = available && tableExists('app_settings') ? {
     get: db.prepare(`SELECT value FROM app_settings WHERE key = ?`),
     put: db.prepare(`
@@ -896,6 +899,7 @@ export function createRelayEventService({
       scope, sessionIds, events, match, stalledMinutes, heartbeatMinutes, digestMinutes, quietHours, exclude, ownId: watcher, relayLevel: true, project,
     });
     const { all, ids, types } = prepared;
+    browserTabHooks.check({ types });
     checkWatcherCapacity(watcher);
     const id = `sub_${randomBytes(5).toString('hex')}`;
     const at = isoNow();
@@ -1414,7 +1418,7 @@ export function createRelayEventService({
    */
   function flush(watcher) {
     if (!available || isServedKey(watcher)) return null;
-    const undelivered = sql.listUndelivered.all(watcher);
+    const undelivered = dropWithheldTabEvents(watcher, sql.listUndelivered.all(watcher));
     if (!undelivered.length) return null;
     const target = conversation(watcher);
     if (!isLive(target)) {
@@ -1610,7 +1614,7 @@ export function createRelayEventService({
     // the heartbeat's list).
     const prepared = prepareSubscription({ scope, sessionIds, events, match, stalledMinutes, heartbeatMinutes, exclude, project });
     const { all, ids, types } = prepared;
-    browserTabHooks.checkServed({ types, subscriberRelayId: subscriber });
+    browserTabHooks.check({ types, subscriberRelayId: subscriber });
     if (Number(remoteSql.countServedOfWatcher.get(subscriber, watcher)?.n || 0) >= RELAY_EVENT_LIMITS.activeSubscriptionsPerWatcher) {
       throw new RelayEventError('limit', `That conversation already has ${RELAY_EVENT_LIMITS.activeSubscriptionsPerWatcher} subscriptions on this relay; unsubscribe one first.`);
     }
@@ -1721,6 +1725,8 @@ export function createRelayEventService({
       }
       remoteSql.touchServed.run(at, subscriber);
       const batch = RELAY_EVENT_LIMITS.remotePullBatch;
+      // Tab events that may not go out now are dropped before the page is read.
+      dropWithheldServedTabEvents(key, subscriber);
       const rows = remoteSql.listServedEvents.all(key, ack, batch + 1);
       const page = rows.slice(0, batch);
       const dropped = {};
@@ -2960,6 +2966,7 @@ export function createRelayEventService({
     recordProjectReopened,
     ...projectHooks.api({ isAvailable: () => available, localWatchRows, wants, buildEvent, enqueueForRows, endSubscription, broadcast, log }),
     ...browserTabHooks.api({ isAvailable: () => available, localWatchRows, wants, buildEvent, enqueueForRows }),
+    dropHeldBrowserTabs,
     areOptionsAvailable: () => optionsAvailable,
     noteTurnEnd,
     noteError,

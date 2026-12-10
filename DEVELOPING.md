@@ -911,7 +911,7 @@ Run the worker manually against a live relay:
 COPILOT_WEB_RELAY_WORKER_KIND=copilot-sdk \
 COPILOT_SDK_PATH=~/.cache/copilot/pkg/linux-x64/<version>/copilot-sdk \
 COPILOT_WORKSPACE_ROOT=/path/to/workspace \
-COPILOT_RELAY_MODEL=gpt-6-luna \
+COPILOT_RELAY_MODEL=gpt-5.4-mini \
 node server/copilot-worker/copilot-sdk-session-worker.mjs --session-id <sdk-session-id>
 ```
 
@@ -933,7 +933,7 @@ expiry that forgets the shell (the runner's `DEFAULT_BACKGROUND_TASK_TIMEOUT_MS`
 when no getter is supplied, i.e. in tests). Stopping the runtime still kills its detached children.
 
 Live testing spends real Copilot quota: **the cheapest Copilot model the runtime lists
-(`gpt-6-luna` as of 11/2026) is the only sanctioned model for live relay tests**, per the standing
+(`gpt-5.4-mini` as of 12/2026) is the only sanctioned model for live relay tests**, per the standing
 live-testing policy, and only with the user's explicit go-ahead.
 Everything else belongs in the unit suites, which drive the worker against a fake SDK client.
 

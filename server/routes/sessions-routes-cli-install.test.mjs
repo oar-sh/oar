@@ -21,18 +21,38 @@ function createFakeCliInstallService() {
   };
 }
 
-function registerWith({ copilotModelDiscoveryService }) {
+function registerWith({ copilotModelDiscoveryService, ...deps }) {
   const cliInstallService = createFakeCliInstallService();
+  const emitted = [];
   registerSessionsRoutes(createMockApp(), {
     auth: (_req, _res, next) => next(),
-    io: { emit() {} },
+    io: { emit(event, payload) { emitted.push({ event, payload }); } },
     db: { prepare: () => ({ run() {}, get() { return null; }, all() { return []; } }), transaction: (fn) => fn },
     stmts: {},
     cliInstallService,
     copilotModelDiscoveryService,
+    ...deps,
   });
-  return { cliInstallService };
+  return { cliInstallService, emitted };
 }
+
+test('a Grok CLI install re-sends the Grok settings with the credential in use, never the key', async () => {
+  const savedKey = 'xai-test-install-6666666666666666';
+  const { cliInstallService, emitted } = registerWith({
+    copilotModelDiscoveryService: { setOnCatalogUpdated() {}, async refresh() { return { ok: true, models: [] }; } },
+    refreshGrokProviderModels: async () => ({ ok: true, models: [], error: null }),
+    getModelCatalogState: () => ({ models: [] }),
+    getGrokProviderSettings: () => ({
+      configured: true, enabled: true, model: 'grok-4.5', models: [], availableModels: [],
+      apiKeyConfigured: true, credentialSource: 'saved', apiKey: savedKey,
+    }),
+  });
+  await cliInstallService.installSucceeded({ providerId: 'grok', action: 'install' });
+  const [event] = emitted.filter((entry) => entry.event === 'grok_settings_updated');
+  assert.equal(event.payload.apiKeyConfigured, true);
+  assert.equal(event.payload.credentialSource, 'saved');
+  assert.equal(JSON.stringify(event.payload).includes(savedKey), false);
+});
 
 test('a Copilot CLI install or update refreshes the Copilot model discovery', async () => {
   const refreshes = [];

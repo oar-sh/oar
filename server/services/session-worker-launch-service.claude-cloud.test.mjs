@@ -87,13 +87,18 @@ test('a relay-level Claude login token is a secret of the two Claude workers and
       kind,
     );
   }
-  for (const kind of ['', 'cursor', 'grok', 'copilot-sdk', 'unknown-kind']) {
+  for (const kind of ['', 'cursor', 'copilot-sdk', 'unknown-kind']) {
     assert.deepEqual(
       workerSecretEnvVarsFor(kind ? { COPILOT_WEB_RELAY_WORKER_KIND: kind } : {}),
       ['COPILOT_PROVIDER_API_KEY', 'CURSOR_API_KEY', 'OAR_AGENT_TOKEN'],
       kind || '(no kind)',
     );
   }
+  // Grok gets its own xAI key besides (….grok.test.mjs), never the Claude token.
+  assert.deepEqual(
+    workerSecretEnvVarsFor({ COPILOT_WEB_RELAY_WORKER_KIND: 'grok' }),
+    ['COPILOT_PROVIDER_API_KEY', 'CURSOR_API_KEY', 'OAR_AGENT_TOKEN', 'XAI_API_KEY'],
+  );
 });
 
 function createRecordingFsImpl(calls) {

@@ -113,6 +113,13 @@ export function registerBrowserLinkRoutes(app, {
     } catch {
       return res.status(500).json({ error: 'The browser link setting could not be stored' });
     }
+    // Switched off, the tab events still held for agents go at once; the
+    // setting is stored either way.
+    try {
+      service.agentsSettingChanged?.(enabled);
+    } catch (error) {
+      console.warn(`[browser-link] the held tab events could not be dropped: ${error?.message || error}`);
+    }
     return res.json({ enabled: browserLinkAgentsEnabled(readSetting), default: false });
   });
 }

@@ -268,6 +268,8 @@ const defaultTimers = Object.freeze({
  * @param {{setTimeout: Function, clearTimeout: Function}} [deps.timers]  the handshake, idle, call and grace timers
  * @param {object} [deps.relayEvents]  relay-event-service.mjs: the tab changes go to its subscribers
  * @param {object} [deps.registry]  the paired relays (their `browserAccess`), for those subscribers
+ * @param {() => boolean} [deps.agentsEnabled]  the owner's setting "Agents may use linked browsers",
+ *   read at each subscribe and event: the tab events reach no subscriber while it is off
  * @returns {BrowserLinkService}
  */
 export function createBrowserLinkService({
@@ -283,6 +285,7 @@ export function createBrowserLinkService({
   newNonce = newBrowserLinkNonce,
   relayEvents = null,
   registry = null,
+  agentsEnabled = () => false,
   logger = console,
 } = {}) {
   if (!db) throw new Error('createBrowserLinkService requires db');
@@ -811,10 +814,12 @@ export function createBrowserLinkService({
     tabMemory.clear();
   }
 
-  // The tab changes go to the relay's event subscribers (browser-tab-events.mjs);
-  // a paired relay's only while its registry entry has browser access.
+  // The tab changes go to the relay's event subscribers (browser-tab-events.mjs)
+  // only while the owner lets agents use linked browsers; a paired relay's
+  // only while its registry entry has browser access as well.
   if (relayEvents && typeof relayEvents.recordBrowserTab === 'function') {
     relayEvents.useBrowserTabs?.({
+      enabled: () => agentsEnabled() === true,
       mayWatch: (relayId) => {
         const id = toText(relayId);
         const entries = typeof registry?.listAll === 'function' ? registry.listAll() : [];
@@ -827,6 +832,22 @@ export function createBrowserLinkService({
     });
   }
 
+  /**
+   * The owner's setting "Agents may use linked browsers" was just stored:
+   * switched off, the tab events still held for agents are dropped at once.
+   * A failure is logged and changes nothing else; the setting stays off and
+   * the check at delivery still holds them back.
+   */
+  function agentsSettingChanged(enabled) {
+    if (enabled === true || typeof relayEvents?.dropHeldBrowserTabs !== 'function') return 0;
+    try {
+      return Number(relayEvents.dropHeldBrowserTabs()) || 0;
+    } catch (error) {
+      logger?.warn?.(`[browser-link] the held tab events could not be dropped: ${error?.message || error}`);
+      return 0;
+    }
+  }
+
   return {
     createPairingCode,
     pair,
@@ -837,6 +858,7 @@ export function createBrowserLinkService({
     pickLink,
     call,
     onTabChange,
+    agentsSettingChanged,
     attach,
     close,
     relayIdentity: identity,

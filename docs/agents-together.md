@@ -659,9 +659,10 @@ this relay looks for the answer there every few seconds while the ask is open.
 a plan stub (`stub: true` and the project): the question shows as a card as usual, and becomes a
 planned slice of the project's first parked milestone at the same time, with the question as its
 title and the detail as its notes. The slice is keyed `ps-NNNN`, the relay's next stub number: one
-counter for all projects of the relay, past every `ps-` key it holds. When numbers were given
-outside the tracker before, set the project's **stub floor** (`stubFloor` in its settings, 0 by
-default, the owner's alone) to the last of them, and the next stub is numbered past it. Your answer
+counter for all projects of the relay, past every `ps-` key with a number (`ps-0001`) it holds.
+When numbers were given outside the tracker before, set the project's **stub floor** (`stubFloor`,
+0 by default, the owner's alone, set with `PATCH /api/projects/:id`; the page has no field for it)
+to the last of them, and the next stub is numbered past it. Your answer
 or dismissal is written into the slice. A project without a parked milestone refuses it: park one
 first.
 

@@ -181,6 +181,12 @@ export const REMOTE_RELAY_TRACKER_WRITE_ACTIONS = Object.freeze(['update_project
 export const REMOTE_RELAY_PERMISSIONS = Object.freeze(['read', 'prompt', 'full']);
 export const REMOTE_RELAY_DEFAULT_PERMISSION = 'full';
 
+export const PERMISSION_DESCRIPTIONS = Object.freeze({
+  read: 'only read',
+  prompt: 'only read and send prompts',
+  full: 'do everything',
+});
+
 // null = allowed without a mention and without a permission (local data only).
 export const REMOTE_RELAY_ACTION_PERMISSION = Object.freeze({
   list_relays: null,
@@ -756,7 +762,7 @@ export const REMOTE_RELAY_TOOL_DESCRIPTION =
   + 'survive it; use schedule for those). A restart requested while a turn that relay_restarted woke still runs does not wake that '
   + 'conversation (a once subscription ends with it). '
   + 'project_changed (only when named, with project: its key or id, no sessions): a slice\'s state, a slice moved to another milestone (from, to: milestone keys), a milestone closed, the project paused or resumed, a new warning (its kind and slice; past 5 at once one more with the count of the rest) (keys, ids, states, who: owner, home_agent, paired_agent, or relay for a warning; it ends when the project is deleted). '
-  + 'browser_tab_shared and browser_tab_unshared (only when named, no sessions): a tab the user shares in a browser linked to that relay, or one no longer shared (reason closed, paused, expired or disconnected), with the link, tab id, address, title, site and mode; on a paired relay only while it gave this relay browser access. '
+  + 'browser_tab_shared and browser_tab_unshared (only when named, no sessions): a tab the user shares in a browser linked to that relay, or one no longer shared (reason closed, paused, expired or disconnected), with the link, tab id, address, title, site and mode; only while that relay\'s owner lets agents use linked browsers (else REMOTE_RELAY_BROWSER_DISABLED at subscribe; switched off later, none come and none are kept), on a paired relay also only while it gave this relay browser access. '
   + 'heartbeat_minutes adds a heartbeat '
   + 'while work runs, so you can tell your watching works. Events within 30 s come as one message; past '
   + `${RELAY_EVENT_LIMITS.wakesPerHour} messages an hour the rest comes as a digest every 10 min, questions and errors at once. `

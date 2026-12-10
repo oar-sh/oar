@@ -79,7 +79,7 @@ import { OPENAI_API_KEY_SETTING_KEY, createOpenAIProviderSettings } from './serv
 import { createClaudeProviderSettings } from './services/claude-provider-settings.mjs';
 import { createClaudeCloudProvider } from './services/claude-cloud-provider.mjs';
 import { CURSOR_API_KEY_SETTING_KEY, createCursorProviderSettings } from './services/cursor-provider-settings.mjs';
-import { createGrokProviderSettings } from './services/grok-provider-settings.mjs';
+import { GROK_API_KEY_SETTING_KEY, createGrokProviderSettings } from './services/grok-provider-settings.mjs';
 import { createDeepSeekProvider } from './services/deepseek-provider.mjs';
 import { createAppSettings } from './services/app-settings.mjs';
 import { buildProviderRefreshTable, createModelRefreshLedger, createModelRefreshSettings, refreshProviderModels } from './services/provider-model-refresh.mjs';
@@ -183,7 +183,7 @@ import {
   normalizeQuestionChoices,
   parseQuestionRequest,
 } from './services/relay-card-formatters.mjs';
-import { createPwaShellPages } from './services/pwa-shell-pages.mjs';
+import { APP_CONFIG_PLACEHOLDER, createPwaShellPages } from './services/pwa-shell-pages.mjs';
 import { createGrokBillingUsageFetcher, readGrokCliAuthKey } from './services/grok-billing-usage.mjs';
 import { createCursorDashboardUsageFetcher } from './services/cursor-dashboard-usage.mjs';
 import { fetchPersonalBillingUsage } from './services/github-billing-usage.mjs';
@@ -344,7 +344,6 @@ const INDEX_HTML_PATH = path.join(PUBLIC_DIR, 'index.html');
 const PWA_MANIFEST_PATH = path.join(PUBLIC_DIR, 'manifest.webmanifest');
 const PWA_SW_PATH = path.join(PUBLIC_DIR, 'sw.js');
 const SOCKET_IO_CLIENT_JS_PATH = path.join(__dirname, '..', 'node_modules', 'socket.io', 'client-dist', 'socket.io.js');
-const APP_CONFIG_PLACEHOLDER = /window\.__COPILOT_APP_CONFIG = \{ basePath: '[^']*' \};/;
 const PWA_VERSION_PLACEHOLDER = /const __PWA_VERSION = '[^']*';/;
 // The console goes to a terminal, a tmux pane or nowhere: keep a copy to read
 // after a restart or an incident.
@@ -416,7 +415,7 @@ const modelRefreshLedger = createModelRefreshLedger({
     cursor: () => [readAppSettingValue(CURSOR_API_KEY_SETTING_KEY), readCursorDashboardSessionToken()],
     deepseek: () => [readAppSettingValue(DEEPSEEK_API_KEY_SETTING_KEY)],
     'claude-api': () => [readAppSettingValue(CLAUDE_API_KEY_SETTING_KEY)],
-    grok: () => [process.env.XAI_API_KEY, readGrokCliAuthKey()?.key],
+    grok: () => [readAppSettingValue(GROK_API_KEY_SETTING_KEY), process.env.XAI_API_KEY, readGrokCliAuthKey()?.key],
     claude: () => [process.env.ANTHROPIC_API_KEY],
   }[provider]?.() || []),
 });
@@ -1400,8 +1399,8 @@ const { getClaudeProviderSettings, getClaudeBackgroundCommandLimitMinutes, setCl
 // The Cursor provider settings, its dashboard token and plan allowances
 // (services/cursor-provider-settings.mjs).
 const { getCursorProviderSettings, readCursorDashboardSessionToken, getCursorDashboardTokenSettings, setCursorDashboardTokenSettings, getCursorPlanAllowanceSettings, setCursorPlanAllowanceSettings, setCursorProviderSettings, refreshCursorProviderModels } = createCursorProviderSettings({ readAppSettingValue, stmts, db, providerModelState, planUsageService });
-// The Grok provider settings and plan allowance (services/grok-provider-settings.mjs).
-const { getGrokPlanAllowanceSettings, setGrokPlanAllowanceSettings, getGrokProviderSettings, setGrokProviderSettings, refreshGrokProviderModels } = createGrokProviderSettings({ readAppSettingValue, stmts, db, providerModelState, planUsageService });
+// The Grok provider settings, saved xAI key and plan allowance (services/grok-provider-settings.mjs); the redaction and CLI lookup below are read at each call.
+const { getGrokPlanAllowanceSettings, setGrokPlanAllowanceSettings, getGrokProviderSettings, setGrokProviderSettings, refreshGrokProviderModels, readGrokApiKey, isGrokModelRefreshSetUp } = createGrokProviderSettings({ readAppSettingValue, stmts, db, providerModelState, planUsageService, noteSavedSetting: (key, value) => workerPostRedaction.noteSavedSetting(key, value), resolveCliBinary: (name) => cliInstallService.resolveCliBinary(name) });
 // The relay's app settings (services/app-settings.mjs). The record retention
 // sweep and the remote relay registry are built further down: read through
 // closures, at each call.
@@ -1697,6 +1696,7 @@ function buildSessionWorkerLaunchEnvForSession(targetSessionId) {
       // GROK_CLI_COMMAND from the launch env, so without this the worker
       // could never see it.
       command: String(process.env.GROK_CLI_COMMAND || process.env.GROK_COMMAND || '').trim(),
+      apiKey: readGrokApiKey(),
     });
   }
   // Only the two providers the Copilot SDK worker serves get this far: github
@@ -2691,16 +2691,16 @@ const relayScheduleService = createRelayScheduleService({
 });
 
 // ─── Questions that don't block ───────────────────────────────────────────────
-// relay_tool's `ask`: a card in the session and the Inbox; the answer
-// reaches the askers as a relay event (services/relay-ask-service.mjs).
+// relay_tool's `ask`: a card in the session and the Inbox; the answer reaches the askers as a relay event (services/relay-ask-service.mjs).
 const relayAskService = createRelayAskService({
   db,
   emit: (event, payload) => io.emit(event, payload),
   relayEvents: relayEventService,
   pushQuestion: (question) => pushDispatchService.notifyQuestion?.(question), // urgency "now" only.
-  // The loop guard's card for a held firing, a plan stub's answer; both built later.
+  // The loop guard's card for a held firing, a plan stub's answer (refused while its project is archived or moving); both built later.
   onSystemAnswer: (ask) => remoteRelayDispatcher.loopGuardCardAnswered(ask),
   onAnswered: (ask) => projectParts.service().answerStub(ask.id, { answer: ask.answer, choice: ask.choice, dismissed: ask.status === 'dismissed' }),
+  checkAnswer: (ask) => projectParts.service().stubAnswerBlock(ask.id),
   logger: console,
 });
 if (!relayAskService.isAvailable()) console.warn(`[relay-asks] not available this boot: ${relayAskService.problem()}`);
@@ -4698,6 +4698,7 @@ const projectParts = createProjectParts({ db, relayEvents: relayEventService, em
   selfRelayId: () => remoteRelayRegistry.instanceId(), relays: remoteRelayRegistry });
 // The linked Chrome extensions (services/browser-link-service.mjs, docs/browser-link.md).
 const browserLinkService = createBrowserLinkService({ db, pathPrefix: remotePath, localRequestCheck, relayEvents: relayEventService, registry: remoteRelayRegistry,
+  agentsEnabled: () => browserLinkAgentsEnabled(readAppSettingValue),
   relayIdentity: () => { const self = remoteRelayRegistry.selfIdentity(); return { id: self.relayId, name: self.name }; },
   onLinked: (link) => signInNotices.record({ row: { id: link.id, label: link.label, user_agent: link.userAgent }, via: 'browser_link', address: '' }) });
 const remoteRelayDispatcher = createRemoteRelayDispatcher({
@@ -4734,18 +4735,14 @@ const modelRefreshSettings = createModelRefreshSettings({
   writeSetting: (key, value, stamp) => stmts.upsertAppSetting.run(key, value, stamp),
 });
 // Claude and Grok are set up when their CLI is installed or their login is
-// there: a file lookup and the last status, never a CLI started to ask.
+// there: a file lookup and the last status, never a CLI started to ask
+// (Grok's, with its saved key, in grok-provider-settings.mjs).
 function isClaudeModelRefreshSetUp() {
   // Discovery runs on the SDK: none installed yet, nothing to ask.
   if (!resolveAgentSdkSource('claude')) return false;
   return !!cliInstallService.resolveCliBinary('claude')
     || claudeCloudCredentials.describe().hasToken === true
     || claudeAuthService.getCachedStatus?.()?.loggedIn === true;
-}
-function isGrokModelRefreshSetUp() {
-  return !!String(process.env.GROK_CLI_COMMAND || process.env.GROK_COMMAND || '').trim()
-    || !!cliInstallService.resolveCliBinary('grok')
-    || !!readGrokCliAuthKey();
 }
 const modelRefreshTable = buildProviderRefreshTable({
   getOpenAIProviderSettings,

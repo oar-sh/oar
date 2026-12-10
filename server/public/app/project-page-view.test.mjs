@@ -399,7 +399,9 @@ test('the Reopen dialog fits a phone: centred, never wider than the screen, its 
   assert.match(PROJECT_PAGE_CSS, /\.project-reopen-dialog \{[^}]*background: var\(--bg2\); color: var\(--text\);/);
   // From 680 px down, with the toolbar's phone offsets (not only from 640).
   const phone = PROJECT_PAGE_CSS.slice(PROJECT_PAGE_CSS.indexOf('@media (max-width: 680px)'), PROJECT_PAGE_CSS.indexOf('@media (max-width: 640px)'));
-  assert.match(phone, /\.project-page-toolbar button, \.project-page-reopen, \.project-reopen-actions button \{ min-height: 44px;/);
+  assert.match(phone, /\.project-page-toolbar button, \.project-reopen-actions button \{ min-height: 44px;/);
+  // Reopen and Move live in the slice's "…" menu: no page button styles are left for them.
+  assert.doesNotMatch(PROJECT_PAGE_CSS, /\.project-page-(?:reopen|move)\b/);
 });
 
 // ─── Move to milestone… ─────────────────────────────────────────────────────
@@ -479,7 +481,7 @@ test('the Move dialog: a native dialog with the milestones (a parked one counts 
   // The Reopen dialog's frame: centred, within a phone's width.
   assert.ok(dialog.classList.contains('project-reopen-dialog'));
   const phone = PROJECT_PAGE_CSS.slice(PROJECT_PAGE_CSS.indexOf('@media (max-width: 680px)'), PROJECT_PAGE_CSS.indexOf('@media (max-width: 640px)'));
-  assert.match(phone, /\.project-page-move, \.project-move-select \{ min-height: 44px; \}/);
+  assert.match(phone, /\.project-move-select \{ min-height: 44px; \}/);
 });
 
 test('a move reads in the changes: from one milestone to another, within one, and an older row with no source', () => {

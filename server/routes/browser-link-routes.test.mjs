@@ -15,11 +15,11 @@ import { BROWSER_LINK_LOCKED_CODE } from '../../shared/browser-link-protocol.mjs
 const EXT = 'abcdefghijklmnopabcdefghijklmnop';
 const OTHER_EXT = 'ponmlkjihgfedcbaponmlkjihgfedcba';
 
-async function startApp({ isTrulyLocal } = {}) {
+async function startApp({ isTrulyLocal, relayEvents = null, logger = { log() {}, warn() {} } } = {}) {
   const db = new Database(':memory:');
   migrateBrowserLinks(db);
   const settings = new Map();
-  const service = createBrowserLinkService({ db, logger: { log() {}, warn() {} } });
+  const service = createBrowserLinkService({ db, logger, relayEvents, agentsEnabled: () => settings.get(BROWSER_LINK_AGENTS_SETTING_KEY) === '1' });
   const app = express();
   app.use(express.json());
   const authed = [];
@@ -160,6 +160,35 @@ test('the person\'s routes: list with the setting and URL, a code, revoke, the s
     'DELETE /api/browser-link/' + paired.body.linkId,
     'GET /api/browser-link',
   ]);
+});
+
+test('the setting stored off drops the tab events still held for agents; a failing drop is logged, the setting still goes off', async (t) => {
+  const drops = [];
+  const warnings = [];
+  let fail = false;
+  const relayEvents = {
+    useBrowserTabs() {},
+    recordBrowserTab() { return 0; },
+    dropHeldBrowserTabs() {
+      drops.push(browserLinkAgentsEnabled((key) => ctx.settings.get(key)));
+      if (fail) throw new Error('database is locked');
+      return 2;
+    },
+  };
+  const ctx = await startApp({ relayEvents, logger: { log() {}, warn: (line) => warnings.push(line) } });
+  t.after(ctx.close);
+  assert.equal((await request(ctx.port, 'POST', '/api/settings/browser-link', { body: { enabled: true } })).status, 200);
+  assert.deepEqual(drops, [], 'switched on: nothing dropped');
+  assert.deepEqual((await request(ctx.port, 'POST', '/api/settings/browser-link', { body: { enabled: false } })).body, { enabled: false, default: false });
+  assert.deepEqual(drops, [false], 'dropped once, after the setting reads off');
+  fail = true;
+  await request(ctx.port, 'POST', '/api/settings/browser-link', { body: { enabled: true } });
+  const off = await request(ctx.port, 'POST', '/api/settings/browser-link', { body: { enabled: false } });
+  assert.equal(off.status, 200);
+  assert.deepEqual(off.body, { enabled: false, default: false });
+  assert.equal(ctx.settings.get(BROWSER_LINK_AGENTS_SETTING_KEY), '0');
+  assert.equal(drops.length, 2);
+  assert.ok(warnings.some((line) => /held tab events could not be dropped: database is locked/.test(line)), warnings.join('\n'));
 });
 
 test('browserLinkAgentsEnabled: on only for "1"; a failing read is off', () => {

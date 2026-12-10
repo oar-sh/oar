@@ -945,10 +945,29 @@ let grokSettingsState = {
   enabled: false,
   model: 'grok-4.5',
   models: [],
+  // Whether an xAI API key is saved (never the key), and which credential a
+  // Grok worker uses: 'saved', 'env' (XAI_API_KEY on the relay), 'login'
+  // (the host's `grok login`) or null.
+  apiKeyConfigured: false,
+  credentialSource: null,
+};
+const GROK_CREDENTIAL_SOURCE_TEXT = {
+  saved: 'In use: the saved xAI API key.',
+  env: "In use: XAI_API_KEY in the relay's environment.",
+  // The relay cannot see a key a tmux worker's shell has (the tmux server's
+  // environment or ~/.profile), so the line says that one comes first.
+  login: "In use: the host's grok login (under tmux, an XAI_API_KEY in ~/.profile or the tmux server's environment comes first).",
 };
 let grokSettingsInputsDirty = false;
 
 function ensureGrokSettingsInputTracking() {
+  // The xAI key's buttons, bound here once rather than through window globals.
+  for (const [id, handler] of [['grok-api-key-save-btn', saveGrokApiKey], ['grok-api-key-remove-btn', removeGrokApiKey]]) {
+    const button = document.getElementById(id);
+    if (!button || button.dataset.grokKeyBound === '1') continue;
+    button.dataset.grokKeyBound = '1';
+    button.addEventListener('click', () => { handler(); });
+  }
   const input = document.getElementById('grok-model-input');
   if (!input || input.dataset.grokDirtyTracking === '1') return;
   input.dataset.grokDirtyTracking = '1';
@@ -958,7 +977,7 @@ function ensureGrokSettingsInputTracking() {
 }
 
 function setGrokSettingsControlsDisabled(disabled) {
-  for (const id of ['grok-model-input', 'grok-enabled-toggle', 'grok-save-btn']) {
+  for (const id of ['grok-model-input', 'grok-enabled-toggle', 'grok-save-btn', 'grok-api-key-input', 'grok-api-key-save-btn', 'grok-api-key-remove-btn']) {
     const element = document.getElementById(id);
     if (element) element.disabled = disabled;
   }
@@ -971,10 +990,32 @@ export function applyGrokSettingsState(settings = {}, { resetInputs = false } = 
     enabled: settings?.enabled === true,
     model: String(settings?.model || grokSettingsState.model || 'grok-4.5').trim() || 'grok-4.5',
     models: Array.isArray(settings?.models) ? settings.models : grokSettingsState.models,
+    apiKeyConfigured: typeof settings?.apiKeyConfigured === 'boolean'
+      ? settings.apiKeyConfigured
+      : grokSettingsState.apiKeyConfigured,
+    credentialSource: settings && Object.prototype.hasOwnProperty.call(settings, 'credentialSource')
+      ? (GROK_CREDENTIAL_SOURCE_TEXT[settings.credentialSource] ? settings.credentialSource : null)
+      : grokSettingsState.credentialSource,
   };
   const modelInput = document.getElementById('grok-model-input');
   const toggle = document.getElementById('grok-enabled-toggle');
   const status = document.getElementById('grok-settings-status');
+  const keyInput = document.getElementById('grok-api-key-input');
+  const keyStatus = document.getElementById('grok-api-key-status');
+  const keyRemove = document.getElementById('grok-api-key-remove-btn');
+  if (keyInput) {
+    keyInput.placeholder = grokSettingsState.apiKeyConfigured
+      ? 'Key saved — paste a new one to replace it'
+      : 'xAI API key (xai-…)';
+  }
+  if (keyRemove) keyRemove.hidden = !grokSettingsState.apiKeyConfigured;
+  if (keyStatus) {
+    const saved = grokSettingsState.apiKeyConfigured ? 'An xAI API key is saved.' : 'No xAI API key saved.';
+    const inUse = GROK_CREDENTIAL_SOURCE_TEXT[grokSettingsState.credentialSource]
+      || "No Grok credential found on the relay: save a key, set XAI_API_KEY for the relay, or sign in above (under tmux, a worker also takes an XAI_API_KEY from ~/.profile or the tmux server's environment).";
+    keyStatus.textContent = `${saved} ${inUse}`;
+    keyStatus.dataset.state = grokSettingsState.credentialSource ? 'active' : 'unconfigured';
+  }
   if (modelInput && (!grokSettingsInputsDirty || resetInputs)) modelInput.value = grokSettingsState.model;
   if (resetInputs) grokSettingsInputsDirty = false;
   if (toggle) {
@@ -983,8 +1024,8 @@ export function applyGrokSettingsState(settings = {}, { resetInputs = false } = 
   }
   if (status) {
     status.textContent = grokSettingsState.enabled
-      ? `Grok is enabled. Select Grok in New Chat to use model ${grokSettingsState.model}. Uses the host machine's logged-in Grok credentials (grok login or XAI_API_KEY).`
-      : 'Not enabled. Enable to allow Grok selection in New Chat (requires host Grok login or XAI_API_KEY).';
+      ? `Grok is enabled. Select Grok in New Chat to use model ${grokSettingsState.model}.`
+      : 'Not enabled. Enable to allow Grok selection in New Chat (requires an xAI API key, XAI_API_KEY on the relay or the host\'s grok login).';
     status.dataset.state = grokSettingsState.enabled ? 'active' : 'unconfigured';
   }
   window.syncAutoModelAvailability?.();
@@ -1025,6 +1066,53 @@ export async function saveGrokSettings() {
     );
   } catch (error) {
     alert(error?.message || 'Failed to save Grok settings.');
+  } finally {
+    grokSettingsUpdateInFlight = false;
+    setGrokSettingsControlsDisabled(false);
+    applyGrokSettingsState(grokSettingsState);
+  }
+}
+
+export async function saveGrokApiKey() {
+  if (grokSettingsUpdateInFlight) return;
+  const input = document.getElementById('grok-api-key-input');
+  const apiKey = String(input?.value || '').trim();
+  if (!apiKey) {
+    alert('Paste an xAI API key first.');
+    return;
+  }
+  grokSettingsUpdateInFlight = true;
+  setGrokSettingsControlsDisabled(true);
+  try {
+    const result = await updateGrokSettings({ apiKey });
+    if (!result) throw new Error('Failed to save the xAI API key.');
+    if (input) input.value = '';
+    applyGrokSettingsState(result);
+    showTransientRelayNotice(
+      `xAI API key saved.${result.warning ? ` ${result.warning}` : ''}`,
+      result.warning ? 8000 : 4500,
+    );
+  } catch (error) {
+    alert(error?.message || 'Failed to save the xAI API key.');
+  } finally {
+    grokSettingsUpdateInFlight = false;
+    setGrokSettingsControlsDisabled(false);
+    applyGrokSettingsState(grokSettingsState);
+  }
+}
+
+export async function removeGrokApiKey() {
+  if (grokSettingsUpdateInFlight) return;
+  if (!confirm('Remove the saved xAI API key? Grok then uses XAI_API_KEY in the relay\'s environment or the host\'s grok login, if there is one. Running Grok chats restart on it with their next message.')) return;
+  grokSettingsUpdateInFlight = true;
+  setGrokSettingsControlsDisabled(true);
+  try {
+    const result = await updateGrokSettings({ remove: true });
+    if (!result) throw new Error('Failed to remove the xAI API key.');
+    applyGrokSettingsState(result);
+    showTransientRelayNotice('xAI API key removed.', 4500);
+  } catch (error) {
+    alert(error?.message || 'Failed to remove the xAI API key.');
   } finally {
     grokSettingsUpdateInFlight = false;
     setGrokSettingsControlsDisabled(false);

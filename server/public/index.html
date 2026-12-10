@@ -2047,6 +2047,7 @@
   /* The provider tabs' keys, base URL and number fields take the text
      inputs' look (an input left to the browser is a white box in dark). */
   #settings-provider-panel-openai input[type="password"],
+  #settings-provider-panel-grok input[type="password"],
   #settings-provider-panel-grok input[type="number"],
   #settings-provider-panel-cursor input[type="password"],
   #settings-provider-panel-cursor input[type="number"],
@@ -10175,6 +10176,22 @@
             <div class="settings-help settings-gap-sm">Sign in runs <code>grok login --device-auth</code> on the relay host and finishes by itself once you authorise the code — the link opens on any device. Running Grok sessions continue on the previous account until their workers restart.</div>
           </div>
           <div class="settings-row settings-row-column settings-gap">
+            <label for="grok-api-key-input">xAI API key</label>
+            <input
+              id="grok-api-key-input"
+              type="password"
+              autocomplete="off"
+              placeholder="xAI API key (xai-…)"
+              aria-label="xAI API key"
+            >
+            <div id="grok-api-key-status" class="settings-help settings-provider-status">Loading Grok credentials…</div>
+            <div class="settings-actions">
+              <button id="grok-api-key-save-btn" type="button" class="summary-btn" >Save key</button>
+              <button id="grok-api-key-remove-btn" type="button" class="summary-btn" hidden>Remove saved key</button>
+            </div>
+            <div class="settings-help">Uses a saved xAI API key if set, otherwise XAI_API_KEY in the relay's environment, otherwise the host's <code>grok login</code>. Under tmux (Linux, macOS), with neither key set, an XAI_API_KEY in your <code>~/.profile</code> or the tmux server's environment comes before the login. The key stays on the relay; this page only learns whether one is saved. A new key reaches running Grok chats when they restart with their next message.</div>
+          </div>
+          <div class="settings-row settings-row-column settings-gap">
             <label for="grok-model-input">Grok</label>
             <div class="settings-row settings-row-full settings-row-lead">
               <label for="grok-enabled-toggle">Enable Grok for New Chat model selection</label>
@@ -10192,7 +10209,7 @@
             <div class="settings-actions">
               <button id="grok-save-btn" type="button" class="summary-btn" onclick="saveGrokSettings()">Save Grok settings</button>
             </div>
-            <div class="settings-help">Uses the host machine's logged-in Grok credentials (grok login or XAI_API_KEY). No API key is stored in the browser. Disabling also rebinds conversations that have not sent a message yet.</div>
+            <div class="settings-help">Uses a saved xAI API key if set, otherwise XAI_API_KEY in the relay's environment, otherwise the host's <code>grok login</code>. Disabling also rebinds conversations that have not sent a message yet.</div>
           </div>
           <div class="settings-row settings-row-column settings-gap">
             <label for="grok-allowance-monthly-input">Grok monthly plan allowance</label>

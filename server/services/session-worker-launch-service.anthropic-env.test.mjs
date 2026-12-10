@@ -100,7 +100,7 @@ test('the tmux shell command exports neither and unsets both, for every kind', (
     assert.doesNotMatch(command, /export ANTHROPIC_/, kind);
     // Before anything else runs: the pane may inherit them from a tmux server
     // the launch did not start, or the login profile may export them.
-    assert.match(command, /^unset [^;]*\bANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN;/, kind);
+    assert.match(command, /^unset [^;]*\bANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN\b[^;]*;/, kind);
   }
 });
 
@@ -161,7 +161,7 @@ test('launchSessionCli under tmux: not in the tmux env, the shell command or the
       assertNoHostAnthropic(newSessionCall.options.env, `${kind} tmux env`);
       assertNoHostAnthropic(newSessionCall.args, `${kind} shell command`);
       assertNoHostAnthropic(harness.secretEnvs, `${kind} secret file`);
-      assert.match(newSessionCall.args.at(-1), /^unset [^;]*\bANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN;/, kind);
+      assert.match(newSessionCall.args.at(-1), /^unset [^;]*\bANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN\b[^;]*;/, kind);
     }
   } finally {
     fs.rmSync(logDir, { recursive: true, force: true });

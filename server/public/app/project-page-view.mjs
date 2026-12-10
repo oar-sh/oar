@@ -1716,14 +1716,14 @@ export const PROJECT_PAGE_CSS = `
   }
   .project-page-toolbar.is-scrolled { box-shadow: 0 1px 0 var(--border), 0 2px 6px rgb(0 0 0 / 0.18); }
   .project-page-toolbar button, .project-page-check-again, .project-page-older, .project-page-session,
-  .project-page-import-answer, .project-page-reopen, .project-page-move, .project-page-hide-finished, .project-reopen-actions button {
+  .project-page-import-answer, .project-page-hide-finished, .project-reopen-actions button {
     background: var(--bg3); color: var(--text); border: 1px solid var(--border); border-radius: calc(6px * var(--ui-scale));
     padding: calc(3px * var(--ui-scale)) calc(8px * var(--ui-scale)); font-size: var(--fs-meta-sm); cursor: pointer; max-width: 100%;
     overflow-wrap: anywhere; text-align: left;
   }
   .project-page-toolbar button:hover, .project-page-check-again:hover, .project-page-older:hover, .project-page-session:hover,
-  .project-page-import-answer:hover, .project-page-reopen:hover, .project-page-move:hover, .project-page-hide-finished:hover, .project-reopen-actions button:hover { border-color: var(--accent); color: var(--accent); }
-  .project-page-reopen, .project-page-move, .project-page-hide-finished, .project-page-add-milestone { justify-self: start; }
+  .project-page-import-answer:hover, .project-page-hide-finished:hover, .project-reopen-actions button:hover { border-color: var(--accent); color: var(--accent); }
+  .project-page-hide-finished, .project-page-add-milestone { justify-self: start; }
   /* A milestone's "…": pinned to the right of its head, outside the summary;
      the head leaves it room. */
   .project-milestone { position: relative; }
@@ -1759,7 +1759,7 @@ export const PROJECT_PAGE_CSS = `
   /* Hide finished, on: the accent's edge and a tinted face, as a pressed toggle. */
   .project-page-hide-finished[aria-pressed="true"] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, var(--bg3)); }
   .project-page-hide-count { color: var(--muted); }
-  .project-page-reopen:focus-visible, .project-page-move:focus-visible, .project-page-hide-finished:focus-visible, .project-reopen-dialog :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .project-page-hide-finished:focus-visible, .project-reopen-dialog :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   /* The Reopen dialog: modal, centred (the page resets every margin to 0), in the page's colours, within a phone's width. */
   .project-reopen-dialog {
     margin: auto; width: min(calc(440px * var(--ui-scale)), calc(100vw - 24px)); max-height: calc(100dvh - 24px); box-sizing: border-box; overflow: auto;
@@ -1885,8 +1885,8 @@ export const PROJECT_PAGE_CSS = `
       padding: calc(10px * var(--ui-scale)) calc(6px * var(--ui-scale)) calc(6px * var(--ui-scale));
     }
     /* A finger's size from the width the phone offsets start at. */
-    .project-page-toolbar button, .project-page-reopen, .project-reopen-actions button { min-height: 44px; min-width: 44px; }
-    .project-page-move, .project-move-select { min-height: 44px; }
+    .project-page-toolbar button, .project-reopen-actions button { min-height: 44px; min-width: 44px; }
+    .project-move-select { min-height: 44px; }
     .project-page-hide-finished { min-height: 44px; }
     .project-page-add-milestone { min-height: 44px; }
     /* The "…" menus stay low, like the fold marks, so they do not make rows taller;

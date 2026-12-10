@@ -1018,7 +1018,7 @@ or "Switches billing to subscription". A relay from before the switch answers
 ### Redaction of the saved key
 
 `services/worker-secret-redaction.mjs` is a middleware after the JSON parser. On every worker post
-(a request with `X-Relay-Session-Id`) it replaces each saved key (DeepSeek and Claude API,
+(a request with `X-Relay-Session-Id`) it replaces each saved key (DeepSeek, Claude API and Grok,
 `SAVED_PROVIDER_KEY_SETTINGS`) with `[redacted]`, in values and property names. It also catches a
 key's first part at the end of a cut text or before an ellipsis, and its last part at the start of
 a text. It knows every key saved since the relay started, from the moment the settings route stores
@@ -1389,7 +1389,14 @@ subscription. Only A calls, over its pairing: a pairing in one direction is enou
   written into a conversation of B's; its events are recorded, swept (stalled, all_idle, heartbeat)
   and filtered like any, and wait for the fetch. Retention: per subscription the newest 500 undelivered
   events (questions and errors kept longest), none older than 7 days; a subscription not fetched for
-  7 days ends (`subscriber-gone`). What was dropped is counted and reported once.
+  7 days ends (`subscriber-gone`). What was dropped is counted and reported once. The browser tab
+  events (`browser_tab_shared`, `browser_tab_unshared`) are taken only while B's owner lets agents
+  use linked browsers (else `403 REMOTE_RELAY_BROWSER_DISABLED`) and B's registry entry for A has
+  `browserAccess` (else `403 REMOTE_RELAY_FORBIDDEN`). Both are checked again at each event and at
+  the fetch; a tab event that may not go out then is deleted, not counted as dropped. Switching the
+  setting off on B deletes the tab events B still holds at once; what A has already fetched is A's
+  and may still be delivered there. The same setting gates B's own agents' tab events
+  (`services/browser-tab-events.mjs`).
 - **The fetch** (`services/relay-event-link-service.mjs` on A): every 5 s while A holds active
   subscriptions on B or an end B has not confirmed, every 30 s after a minute without an answer,
   nothing once none are left. The body is `{ after, subscriptions: [{ id, watcher }], ended: [ids] }`:
@@ -1936,10 +1943,13 @@ per launch the conversation's working directory as `COPILOT_WORKSPACE_ROOT` and 
 the worker's login shell gets only the variables `buildTmuxWorkerShellCommand` exports, and the
 secrets (`COPILOT_PROVIDER_API_KEY`, `CURSOR_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN` for cloud and
 Claude workers, `DEEPSEEK_API_KEY` for DeepSeek workers, `OAR_CLAUDE_API_KEY` for Claude API
-workers) through an owner-only file it reads and deletes, never in the environment tmux is
-started with. The host's `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` are secrets of no kind: no
+workers, `XAI_API_KEY` for Grok workers: the key saved in Settings, else the relay's) through an
+owner-only file it reads and deletes, never in the environment tmux is started with. A Grok launch
+with no xAI key keeps one the tmux server or the login profile has (the Grok CLI takes it before
+`grok login`; Settings cannot see it and names the login); every other kind has it unset.
+The host's `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` are secrets of no kind: no
 worker is started with them. Any other variable, such as
-`OAR_TURN_STALL_*_MS`, `CLAUDE_CODE_AUTO_COMPACT_WINDOW` or `XAI_API_KEY`, only from the tmux
+`OAR_TURN_STALL_*_MS` or `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, only from the tmux
 server's environment or the login profile (see [Session workers under
 tmux](../docs/configuration.md#environment-variables)). `COPILOT_WEB_RELAY_DISABLE_CLI_SPAWN` makes
 the relay launch no worker, for test relays: a launch is deferred (`cli-spawn-disabled`), not

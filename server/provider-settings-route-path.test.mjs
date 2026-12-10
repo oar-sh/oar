@@ -23,7 +23,8 @@ const FAKE_OPENAI_KEY = 'sk-fake-route-path-test';
 const FAKE_CURSOR_KEY = 'crsr-fake-route-path-test';
 const FAKE_CURSOR_TOKEN = 'fake-cursor-dashboard-token-route-path-test';
 const FAKE_DEEPSEEK_KEY = 'sk-fake-deepseek-test';
-const FAKE_SECRETS = [FAKE_OPENAI_KEY, FAKE_CURSOR_KEY, FAKE_CURSOR_TOKEN, FAKE_DEEPSEEK_KEY];
+const FAKE_XAI_KEY = 'xai-fake-grok-route-path-test';
+const FAKE_SECRETS = [FAKE_OPENAI_KEY, FAKE_CURSOR_KEY, FAKE_CURSOR_TOKEN, FAKE_DEEPSEEK_KEY, FAKE_XAI_KEY];
 const FAKE_MODELS = ['gpt-test-route-a', 'gpt-test-route-b'];
 
 function startFakeOpenAI() {
@@ -126,6 +127,11 @@ describe('provider settings through the real runtime routes', () => {
     });
     seen.grokPick = await post('/api/settings/grok', { enabledModels: ['grok-test-route-c'] });
     seen.grokAfter = await get('/api/settings/grok');
+    // The xAI API key, saved and removed while Grok stays off.
+    seen.grokKeySave = await post('/api/settings/grok', { apiKey: `  ${FAKE_XAI_KEY}  ` });
+    seen.grokAfterKeySave = await get('/api/settings/grok');
+    seen.grokKeyRemove = await post('/api/settings/grok', { remove: true });
+    seen.grokAfterKeyRemove = await get('/api/settings/grok');
     seen.grokAllowanceInitial = await get('/api/settings/grok-allowance');
     seen.grokAllowanceSave = await post('/api/settings/grok-allowance', { monthlyUsd: 30.456, resetDay: 15 });
     seen.grokAllowanceBad = await post('/api/settings/grok-allowance', { resetDay: 40 });
@@ -329,6 +335,28 @@ describe('provider settings through the real runtime routes', () => {
     // The default model is always on; the pick adds the one ticked.
     assert.deepEqual([...seen.grokAfter.body.models].sort(), ['grok-test-route', 'grok-test-route-c']);
     assert.equal(seen.grokAfter.body.enabled, false);
+  });
+
+  it('Grok: an xAI API key is saved and removed, and never sent back', () => {
+    assert.equal(seen.grokInitial.body.apiKeyConfigured, false);
+    assert.notEqual(seen.grokInitial.body.credentialSource, 'saved');
+
+    assert.equal(seen.grokKeySave.status, 200, seen.grokKeySave.text);
+    assert.equal(seen.grokKeySave.body.apiKeyConfigured, true);
+    assert.equal(seen.grokKeySave.body.credentialSource, 'saved');
+    assert.equal(seen.grokKeySave.body.enabled, false, 'a key save leaves Grok off');
+    assert.equal(seen.grokKeySave.body.warning, null, 'no discovery while Grok is off');
+    assert.equal(seen.grokAfterKeySave.body.apiKeyConfigured, true);
+    assert.equal(seen.grokAfterKeySave.body.credentialSource, 'saved');
+    assert.equal(seen.grokAfterKeySave.body.model, 'grok-test-route', 'the model stays');
+    for (const answer of [seen.grokKeySave, seen.grokAfterKeySave]) {
+      assert.equal(answer.text.includes(FAKE_XAI_KEY), false);
+    }
+
+    assert.equal(seen.grokKeyRemove.status, 200, seen.grokKeyRemove.text);
+    assert.equal(seen.grokKeyRemove.body.apiKeyConfigured, false);
+    assert.equal(seen.grokAfterKeyRemove.body.apiKeyConfigured, false);
+    assert.notEqual(seen.grokAfterKeyRemove.body.credentialSource, 'saved');
   });
 
   it('Grok: the monthly allowance is saved, a bad reset day refused', () => {

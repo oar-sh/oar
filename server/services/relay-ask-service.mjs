@@ -115,6 +115,11 @@ export function createRelayAskService({
   // An agent's card here, once the person answered or dismissed it (a plan
   // stub's slice takes the answer, project-service.mjs answerStub).
   onAnswered = () => {},
+  // An agent's card about to be answered: `{ code, message, ... }` refuses
+  // the answer and the card stays open (a plan stub on an archived or moving
+  // project, project-service.mjs stubAnswerBlock), null lets it through. Not
+  // asked for a dismissal.
+  checkAnswer = () => null,
   now = () => Date.now(),
   newId = () => `${RELAY_ASK_ID_PREFIX}${randomBytes(6).toString('hex')}`,
   logger = console,
@@ -512,6 +517,18 @@ export function createRelayAskService({
     if (!current || current.relay_id !== SELF) throw new RelayAskError('notFound', `No question ${toText(id)} on this relay.`);
     const checked = normalizeRelayAskAnswer(shape(current), { answer: text, choice });
     if (!checked.ok) throw new RelayAskError('invalid', checked.error);
+    if (current.status === 'pending' && !systemOf(current)) {
+      let block = null;
+      try {
+        block = checkAnswer(shape(current));
+      } catch (error) {
+        warn(`${current.id} answer check failed: ${toText(error?.message || error).slice(0, 200)}`);
+      }
+      if (block) {
+        const { code, message, ...where } = block;
+        throw new RelayAskError('blocked', toText(message) || 'This answer cannot be taken now.', { ...where, ...(toText(code) ? { code: toText(code) } : {}) });
+      }
+    }
     const row = closeHere(id, 'answered', { answer: checked.value.answer, choice: checked.value.choice, via });
     log(`${row.id} answered${via ? ` from relay ${clip(via, 30)}` : ''}`);
     changed(row);

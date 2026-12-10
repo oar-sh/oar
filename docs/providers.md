@@ -251,7 +251,7 @@ Like Claude, Cursor turns are not included in the Copilot usage line and no usag
 
 *On oar.sh: [Grok](https://oar.sh/docs/providers/grok/)*
 
-Turn on **⚙️ Settings → Providers → Grok**. There is no key to enter: the relay drives the Grok CLI on the host and uses whatever account that CLI is signed in to (or `XAI_API_KEY` in the host environment).
+Turn on **⚙️ Settings → Providers → Grok**. The relay drives the Grok CLI on the host. It signs in with, in this order: an **xAI API key** saved in the same tab, `XAI_API_KEY` in the relay's environment, or whatever account that CLI is signed in to (`grok login`). Under tmux (Linux, macOS), with neither key set, an `XAI_API_KEY` in your `~/.profile` or the tmux server's environment comes before that login; the tab cannot see it and still names the login. A saved key stays on the relay (the tab shows only whether one is saved and which credential is in use) and reaches Grok chats only. Saving another key or removing it restarts the running Grok chats with their next message.
 
 The same panel manages both the CLI and the account:
 

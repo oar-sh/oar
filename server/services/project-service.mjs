@@ -1355,8 +1355,9 @@ export function createProjectService({
       next.stale_days = days;
     }
     if ('stubFloor' in changes) {
-      const floor = Number(changes.stubFloor ?? 0);
-      if (!Number.isInteger(floor) || floor < 0 || floor > PROJECT_LIMITS.stubFloor) fail(PROJECT_ERRORS.invalid, `stubFloor is 0 to ${PROJECT_LIMITS.stubFloor}`, { field: 'stubFloor' });
+      // A JSON number only: Number() would take true as 1 and '' or [] as 0.
+      const floor = changes.stubFloor ?? 0;
+      if (typeof floor !== 'number' || !Number.isInteger(floor) || floor < 0 || floor > PROJECT_LIMITS.stubFloor) fail(PROJECT_ERRORS.invalid, `stubFloor is 0 to ${PROJECT_LIMITS.stubFloor}`, { field: 'stubFloor' });
       next.stub_floor = floor;
     }
     if ('archived' in changes) next.archived_at = changes.archived ? (project.archived_at || ctx.at) : null;
@@ -1828,7 +1829,8 @@ export function createProjectService({
   function appendSliceNote(actorInput, ref, sliceRef, note, opts = {}) {
     return write(actorInput, ref, opts, (ctx) => {
       const { project } = ctx;
-      const paragraph = text(note);
+      // A line that opens like a signature (_ or * before a digit) is escaped, so it cannot pass for one.
+      const paragraph = text(note).replace(/^(\s*)([_*])(?=\d)/gm, '$1\\$2');
       if (!paragraph) fail(PROJECT_ERRORS.invalid, 'append_note is required: the paragraph to add', { field: 'append_note' });
       const slice = findSlice(project.id, sliceRef);
       checkVersion(opts.version, slice, 'slice', project.id);
@@ -2116,6 +2118,28 @@ export function createProjectService({
       ctx.log({ action: 'slice.stub', milestoneId: parked.id, sliceId: added.sliceId, after: clipValue({ key, number, askId: stub.askId }) });
       return { sliceId: added.sliceId, key, number, milestoneId: parked.id, state: 'planned', version: added.version };
     });
+  }
+
+  /**
+   * Why the owner's answer to a stub's card cannot be written now, or null:
+   * its project is archived or moving, so answerStub would fail and the
+   * answer would be lost. Asked before the card closes (relay-ask-service
+   * answer), so the card stays open. `{ code, message, projectId, sliceKey }`.
+   * A dismissal is never refused. Null too when no slice of this relay holds
+   * the card (moved away) or its stub is answered already.
+   */
+  function stubAnswerBlock(askId) {
+    const found = text(askId) ? repo.sliceOfStubAsk(text(askId)) : null;
+    if (!found) return null;
+    const stub = parseJson(found.stub_json);
+    if (!stub || stub.askId !== text(askId) || stub.answeredAt) return null;
+    const project = repo.projectById(found.project_id);
+    if (!project) return null;
+    const of = `This card is plan stub ${found.key} of project ${project.key}`;
+    const where = { projectId: project.id, sliceKey: found.key };
+    if (project.moving_at) return { code: PROJECT_ERRORS.moving, message: `${of}, which is moving to another relay: try again shortly.`, ...where };
+    if (project.archived_at) return { code: PROJECT_ERRORS.archived, message: `${of}, which is archived: unarchive the project to answer, or dismiss the card.`, ...where };
+    return null;
   }
 
   /**
@@ -2933,6 +2957,7 @@ export function createProjectService({
     markMerged,
     fileStub,
     answerStub,
+    stubAnswerBlock,
     decideVerification,
     applyCommitRecheck,
     // links and groups

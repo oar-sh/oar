@@ -84,6 +84,7 @@ import {
 import { parseRestartResumeUpdate } from '../services/restart-resume-service.mjs';
 import { deepseekStartingBalanceNote } from '../services/plan-usage-deepseek.mjs';
 import { stopIdleWorkspaceRootSession } from './sessions-helpers.mjs';
+import { grokSettingsPayload } from '../services/grok-provider-settings.mjs';
 
 export function parseDefaultSessionWorkspaceRootUpdateRequest(body = {}) {
   const payload = body && typeof body === 'object' ? body : {};
@@ -281,7 +282,16 @@ export function parseGrokSettingsUpdateRequest(body = {}) {
   const hasModels = Array.isArray(payload.models);
   const hasEnabledModels = Array.isArray(payload.enabledModels);
   const hasAutoEnableNew = typeof payload.autoEnableNew === 'boolean';
-  if (!hasEnabled && !hasModel && !hasModels && !hasEnabledModels && !hasAutoEnableNew) {
+  // The xAI API key: a new one (trimmed), or `remove: true` for the saved one.
+  // Printable ASCII, 8 to 512 characters, as the DeepSeek and Claude API keys:
+  // a shorter one would slip past the worker-post redaction. The key is never
+  // echoed in an error.
+  const remove = payload.remove === true;
+  const hasApiKey = !remove && Object.prototype.hasOwnProperty.call(payload, 'apiKey');
+  if (hasApiKey && typeof payload.apiKey !== 'string') return { ok: false, error: 'apiKey must be a string' };
+  const apiKey = hasApiKey ? payload.apiKey.trim() : '';
+  if (apiKey && !/^[\x21-\x7e]{8,512}$/.test(apiKey)) return { ok: false, error: 'The xAI API key has an invalid format' };
+  if (!hasEnabled && !hasModel && !hasModels && !hasEnabledModels && !hasAutoEnableNew && !apiKey && !remove) {
     return { ok: false, error: 'No Grok settings update provided' };
   }
   if (hasModel && !isSafeGrokModelId(model)) {
@@ -289,6 +299,8 @@ export function parseGrokSettingsUpdateRequest(body = {}) {
   }
   return {
     ok: true,
+    ...(remove ? { remove: true } : {}),
+    ...(apiKey ? { apiKey } : {}),
     ...(hasEnabled ? { enabled: payload.enabled } : {}),
     ...(hasModel ? { model } : {}),
     ...(hasModels ? { models: payload.models } : {}),
@@ -737,16 +749,11 @@ export function registerSettingsRoutes(app, deps, shared) {
     });
   });
 
-  app.get('/api/settings/grok', auth, (_req, res) => {
-    const settings = getGrokProviderSettings();
-    return res.json({
-      configured: settings?.configured === true,
-      enabled: settings?.enabled === true,
-      model: String(settings?.model || 'grok-4.5').trim() || 'grok-4.5',
-      models: Array.isArray(settings?.models) ? settings.models : [],
-      availableModels: Array.isArray(settings?.availableModels) ? settings.availableModels : [],
-    });
-  });
+  // The saved xAI API key is written here and never read back: GET and every
+  // answer carry `apiKeyConfigured` and `credentialSource` only (see
+  // grokSettingsPayload). A changed or removed key reaches a worker only at
+  // spawn, so the live Grok workers are stopped; the next message starts them.
+  app.get('/api/settings/grok', auth, (_req, res) => res.json(grokSettingsPayload(getGrokProviderSettings())));
 
   app.post('/api/settings/grok', auth, async (req, res) => {
     const parsed = parseGrokSettingsUpdateRequest(req.body);
@@ -758,8 +765,11 @@ export function registerSettingsRoutes(app, deps, shared) {
         error: result?.error || 'Failed to update Grok settings',
       });
     }
+    if (result.keyChanged === true) await stopLiveProviderWorkersForKeyRotation('grok');
+    // Another credential may be another account, with other models.
     const shouldDiscover = result.enabled === true && (
-      previous?.enabled !== true
+      result.keyChanged === true
+      || previous?.enabled !== true
       || previous?.model !== result.model
       || previous?.modelsDiscovered !== true
     );
@@ -768,13 +778,7 @@ export function registerSettingsRoutes(app, deps, shared) {
       : await refreshGrokProviderModels();
     // Switching Grok on or off moves no chat, in either direction.
     const currentSettings = getGrokProviderSettings();
-    const settingsPayload = {
-      configured: currentSettings?.configured === true,
-      enabled: currentSettings?.enabled === true,
-      model: String(currentSettings?.model || result.model || 'grok-4.5').trim() || 'grok-4.5',
-      models: Array.isArray(currentSettings?.models) ? currentSettings.models : [],
-      availableModels: Array.isArray(currentSettings?.availableModels) ? currentSettings.availableModels : [],
-    };
+    const settingsPayload = grokSettingsPayload({ ...currentSettings, model: currentSettings?.model || result.model });
     io.emit('models_updated', modelsUpdatedPayload(getModelCatalogState()));
     io.emit('grok_settings_updated', settingsPayload);
     return res.json({

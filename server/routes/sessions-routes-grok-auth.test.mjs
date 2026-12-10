@@ -166,6 +166,7 @@ function createHarness({
     setDefaultSessionWorkspaceRootPath: () => ({ changed: false }),
     getGrokProviderSettings: () => ({
       configured: true, enabled: true, model: 'grok-4.5', models: ['grok-4.5'], availableModels: ['grok-4.5'],
+      apiKeyConfigured: false, credentialSource: 'login',
     }),
     setGrokProviderSettings: () => ({ ok: true }),
     refreshGrokProviderModels: async () => {
@@ -346,6 +347,9 @@ test('a successful login refreshes model discovery and re-emits Grok settings', 
   assert.equal(settingsEvents.length, 1);
   assert.equal(settingsEvents[0].payload.enabled, true);
   assert.deepEqual(settingsEvents[0].payload.models, ['grok-4.5']);
+  // The panel's credential line follows the new login without a reload.
+  assert.equal(settingsEvents[0].payload.credentialSource, 'login');
+  assert.equal(settingsEvents[0].payload.apiKeyConfigured, false);
   assert.ok(harness.emittedEvents.some((entry) => entry.event === 'models_updated'));
 });
 
@@ -389,4 +393,8 @@ test('POST /api/grok/auth/logout is refused with 409 while a login is active', a
   // is the only broadcast: no second auth-store read and no duplicate event.
   assert.deepEqual(harness.fakeAuth.calls.filter((entry) => entry[0] === 'getStatus'), []);
   assert.equal(harness.emittedEvents.filter((entry) => entry.event === 'grok_auth_state').length, 1);
+  // The Grok panel's credential line is re-sent: it may have named the login.
+  const settingsEvents = harness.emittedEvents.filter((entry) => entry.event === 'grok_settings_updated');
+  assert.equal(settingsEvents.length, 1);
+  assert.ok(Object.hasOwn(settingsEvents[0].payload, 'credentialSource'));
 });

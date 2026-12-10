@@ -157,8 +157,9 @@ test('worker secret env vars cover the copilot provider and cursor keys', () => 
   // only (session-worker-launch-service.claude-cloud.test.mjs). The DeepSeek
   // key is the fourth, the DeepSeek worker's alone (….deepseek.test.mjs); the
   // Claude API key the fifth, the Claude API worker's alone
-  // (….claude-api.test.mjs). A host's Anthropic credentials are the last two,
-  // no worker's (….anthropic-env.test.mjs).
+  // (….claude-api.test.mjs). A host's Anthropic credentials are the next two,
+  // no worker's (….anthropic-env.test.mjs). The xAI key is the last, the Grok
+  // worker's alone (….grok.test.mjs).
   assert.deepEqual([...WORKER_SECRET_ENV_VARS], [
     'COPILOT_PROVIDER_API_KEY',
     'CURSOR_API_KEY',
@@ -169,6 +170,7 @@ test('worker secret env vars cover the copilot provider and cursor keys', () => 
     'OAR_CLAUDE_API_KEY',
     'ANTHROPIC_API_KEY',
     'ANTHROPIC_AUTH_TOKEN',
+    'XAI_API_KEY',
   ]);
 });
 
@@ -391,7 +393,7 @@ test('claude tmux command output is byte-identical: the unset prefix, then the p
     + "OAR_MCP_SERVER OAR_AGENT_SDK_DIR_CLAUDE OAR_AGENT_SDK_DIR_CURSOR COPILOT_WORKSPACE_ROOT INIT_CWD "
     // and every secret (WORKER_SECRET_ENV_VARS) it carries no value for.
     + "COPILOT_PROVIDER_API_KEY CURSOR_API_KEY OAR_AGENT_TOKEN CLAUDE_CODE_OAUTH_TOKEN DEEPSEEK_API_KEY OAR_CLAUDE_API_KEY "
-    + "ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN; "
+    + "ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN XAI_API_KEY; "
     // Then the host session's variables by family, from whatever the shell holds.
     + HOST_FAMILY_UNSET
     + "export COPILOT_WEB_RELAY_ROOT='/repo'; "

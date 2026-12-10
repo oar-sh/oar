@@ -5,6 +5,7 @@
 import { createClaudeAuthService } from '../services/claude-auth-service.mjs';
 import { createCliInstallService } from '../services/cli-install-service.mjs';
 import { createGrokAuthService } from '../services/grok-auth-service.mjs';
+import { grokSettingsPayload } from '../services/grok-provider-settings.mjs';
 import {
   SESSION_WORKER_ACTIVE_STATUSES,
   isPidAlive,
@@ -235,13 +236,7 @@ export function registerProviderAuthRoutes(app, deps, shared) {
       }
       const settings = getGrokProviderSettings();
       io.emit('models_updated', modelsUpdatedPayload(getModelCatalogState()));
-      io.emit('grok_settings_updated', {
-        configured: settings?.configured === true,
-        enabled: settings?.enabled === true,
-        model: String(settings?.model || 'grok-4.5').trim() || 'grok-4.5',
-        models: Array.isArray(settings?.models) ? settings.models : [],
-        availableModels: Array.isArray(settings?.availableModels) ? settings.availableModels : [],
-      });
+      io.emit('grok_settings_updated', grokSettingsPayload(settings));
       return;
     }
     if (providerId === 'claude') {
@@ -449,13 +444,7 @@ export function registerProviderAuthRoutes(app, deps, shared) {
     }
     const settings = getGrokProviderSettings();
     io.emit('models_updated', modelsUpdatedPayload(getModelCatalogState()));
-    io.emit('grok_settings_updated', {
-      configured: settings?.configured === true,
-      enabled: settings?.enabled === true,
-      model: String(settings?.model || 'grok-4.5').trim() || 'grok-4.5',
-      models: Array.isArray(settings?.models) ? settings.models : [],
-      availableModels: Array.isArray(settings?.availableModels) ? settings.availableModels : [],
-    });
+    io.emit('grok_settings_updated', grokSettingsPayload(settings));
   });
 
   app.get('/api/grok/auth/status', auth, async (_req, res) => {
@@ -491,7 +480,9 @@ export function registerProviderAuthRoutes(app, deps, shared) {
       });
     }
     // logout() already force-refreshed the status and its idle transition
-    // already broadcast it, so neither the read nor the emit is repeated.
+    // already broadcast it, so neither the read nor the emit is repeated. The
+    // Grok panel's credential line may have named the login: it is re-sent.
+    io.emit('grok_settings_updated', grokSettingsPayload(getGrokProviderSettings()));
     return res.json({
       ok: true,
       ...(await buildGrokAuthPayload({ status: result.status, countWorkers: true })),

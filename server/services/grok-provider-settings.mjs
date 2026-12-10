@@ -1,8 +1,15 @@
 /**
  * The Grok provider's settings: its switch, model, the models it offers and
- * their effort tiers, and the manual monthly plan allowance, all kept in the
- * app_settings table; and the model discovery through a short Grok ACP
- * handshake (or `grok models`).
+ * their effort tiers, the manual monthly plan allowance and an optional xAI
+ * API key, all kept in the app_settings table; and the model discovery
+ * through a short Grok ACP handshake (or `grok models`).
+ *
+ * Grok's credential is, in this order: the xAI API key saved here, then
+ * XAI_API_KEY in the relay's environment, then the host's `grok login`. A
+ * saved key reaches the Grok worker as XAI_API_KEY
+ * (applyGrokProviderEnvironment) and is never sent to a browser: the settings
+ * carry `apiKeyConfigured` and `credentialSource`, and only readGrokApiKey
+ * returns the key, for the relay's own use.
  *
  * createGrokProviderSettings(deps) binds the relay's settings reader, its
  * statements and database, its model map (provider-model-state.mjs) and its
@@ -14,7 +21,13 @@ import { execFile } from 'child_process';
 import os from 'os';
 
 import { isSafeGrokModelId } from '../../shared/model-id.mjs';
+import { readGrokCliAuthKey } from './grok-billing-usage.mjs';
 import { normalizeGrokAllowanceSettings } from './plan-usage-grok.mjs';
+import { redactModelRefreshError } from './provider-model-refresh.mjs';
+
+/** The xAI API key saved in Settings → Providers → Grok. */
+export const GROK_API_KEY_SETTING_KEY = 'grok_api_key';
+export const GROK_PROVIDER_TYPE = 'grok';
 
 const GROK_ALLOWANCE_MONTHLY_USD_SETTING_KEY = 'grok_allowance_monthly_usd';
 const GROK_ALLOWANCE_RESET_DAY_SETTING_KEY = 'grok_allowance_reset_day';
@@ -36,14 +49,99 @@ export function resolveGrokCliCommand() {
 }
 
 /**
+ * What the browser gets of the Grok settings: GET /api/settings/grok and every
+ * `grok_settings_updated` emit. The saved xAI key itself is never in it, only
+ * whether one is saved and which credential is in use.
+ */
+export function grokSettingsPayload(settings) {
+  const source = String(settings?.credentialSource || '');
+  return {
+    configured: settings?.configured === true,
+    apiKeyConfigured: settings?.apiKeyConfigured === true,
+    credentialSource: ['saved', 'env', 'login'].includes(source) ? source : null,
+    enabled: settings?.enabled === true,
+    model: String(settings?.model || DEFAULT_GROK_MODEL).trim() || DEFAULT_GROK_MODEL,
+    models: Array.isArray(settings?.models) ? settings.models : [],
+    availableModels: Array.isArray(settings?.availableModels) ? settings.availableModels : [],
+  };
+}
+
+/**
  * @param {object} deps
  * @param {(key: string) => string} deps.readAppSettingValue
  * @param {object} deps.stmts the relay's prepared statements
  * @param {object} deps.db the relay's database (the allowance writes run in one transaction)
  * @param {object} deps.providerModelState the relay's one model map
  * @param {object} deps.planUsageService the relay's plan usage (resetGrokAccounting)
+ * @param {(key: string, value: string) => void} [deps.noteSavedSetting] told of a key
+ *   saved here, so what workers post loses it from then on (worker-secret-redaction.mjs)
+ * @param {object} [deps.env] the relay's environment (default process.env)
+ * @param {() => ({ key: string } | null)} [deps.readCliAuthKey] the host's `grok login`
+ *   (default readGrokCliAuthKey)
+ * @param {(name: string) => string | null} [deps.resolveCliBinary] the installed CLI's path
  */
 export function createGrokProviderSettings(deps) {
+  /** The saved xAI API key, or ''. For the relay only, never a browser. */
+  function readGrokApiKey() {
+    return String(deps.readAppSettingValue(GROK_API_KEY_SETTING_KEY) || '').trim();
+  }
+
+  /**
+   * Which credential a Grok worker uses: 'saved' (the key above), 'env'
+   * (XAI_API_KEY in the relay's environment), 'login' (the host's
+   * `grok login`), or null when there is none. Under tmux a worker with
+   * neither key keeps an XAI_API_KEY its shell has (the tmux server's
+   * environment or ~/.profile), which the CLI takes before the login; the
+   * relay cannot see that one, so the Settings text says so instead.
+   */
+  function resolveGrokCredentialSource() {
+    if (readGrokApiKey()) return 'saved';
+    const env = deps.env || process.env;
+    if (String(env?.XAI_API_KEY || '').trim()) return 'env';
+    try {
+      if ((deps.readCliAuthKey || readGrokCliAuthKey)()?.key) return 'login';
+    } catch {
+      /* no login */
+    }
+    return null;
+  }
+
+  /**
+   * Whether the Grok model discovery can run: a CLI named or installed, a
+   * saved key or the host's login. A setting and file lookups, never a CLI
+   * started to ask.
+   */
+  function isGrokModelRefreshSetUp() {
+    const env = deps.env || process.env;
+    if (String(env?.GROK_CLI_COMMAND || env?.GROK_COMMAND || '').trim()) return true;
+    if (deps.resolveCliBinary?.('grok') || readGrokApiKey()) return true;
+    try {
+      return !!(deps.readCliAuthKey || readGrokCliAuthKey)();
+    } catch {
+      return false;
+    }
+  }
+
+  /** The environment the relay's own Grok CLI runs in: the saved key over the relay's. */
+  function grokCliEnvironment() {
+    const env = { ...(deps.env || process.env) };
+    const apiKey = readGrokApiKey();
+    if (apiKey) env.XAI_API_KEY = apiKey;
+    return env;
+  }
+
+  /** Every xAI credential the relay's own Grok CLI may sign in with, for a scrub. */
+  function grokCredentialSecrets() {
+    const env = deps.env || process.env;
+    let loginKey = '';
+    try {
+      loginKey = (deps.readCliAuthKey || readGrokCliAuthKey)()?.key || '';
+    } catch {
+      /* no login */
+    }
+    return [readGrokApiKey(), env?.XAI_API_KEY, loginKey];
+  }
+
   /**
    * Manual Grok plan allowance. ACP exposes per-turn cost/tokens but no remaining
    * plan credits, so this optional monthly USD budget is the only source for an
@@ -171,8 +269,13 @@ export function createGrokProviderSettings(deps) {
         : [...GROK_REASONING_EFFORTS];
     }
     return {
-      // Host's Grok CLI login / XAI_API_KEY; enablement is the only configuration step.
+      // Grok needs no key of its own (a saved key, XAI_API_KEY or the host's
+      // `grok login` will do): enablement is the only configuration step.
       configured: enabled,
+      // Whether an xAI API key is saved, never the key; and which credential
+      // a worker uses.
+      apiKeyConfigured: !!readGrokApiKey(),
+      credentialSource: resolveGrokCredentialSource(),
       enabled,
       model,
       models,
@@ -203,6 +306,26 @@ export function createGrokProviderSettings(deps) {
       return { ok: false, error: 'Invalid Grok model ID' };
     }
     const nowIso = new Date().toISOString();
+    // The xAI API key: saved, replaced or removed. `keyChanged` tells the
+    // caller to stop the live Grok workers, which hold the old credential.
+    const previousApiKey = readGrokApiKey();
+    let keyChanged = false;
+    if (payload.remove === true) {
+      if (previousApiKey) {
+        if (typeof stmts?.deleteAppSetting?.run !== 'function') {
+          return { ok: false, error: 'Grok settings are unavailable' };
+        }
+        stmts.deleteAppSetting.run(GROK_API_KEY_SETTING_KEY);
+        keyChanged = true;
+      }
+    } else {
+      const apiKey = typeof payload.apiKey === 'string' ? payload.apiKey.trim() : '';
+      if (apiKey && apiKey !== previousApiKey) {
+        stmts.upsertAppSetting.run(GROK_API_KEY_SETTING_KEY, apiKey, nowIso);
+        deps.noteSavedSetting?.(GROK_API_KEY_SETTING_KEY, apiKey);
+        keyChanged = true;
+      }
+    }
     const nextEnabled = typeof enabled === 'boolean' ? enabled : existing.enabled;
     stmts.upsertAppSetting.run(GROK_ENABLED_SETTING_KEY, nextEnabled ? 'true' : 'false', nowIso);
     stmts.upsertAppSetting.run(GROK_MODEL_SETTING_KEY, normalizedModel, nowIso);
@@ -234,7 +357,10 @@ export function createGrokProviderSettings(deps) {
     const current = getGrokProviderSettings();
     return {
       ok: true,
+      keyChanged,
       configured: current.configured,
+      apiKeyConfigured: current.apiKeyConfigured,
+      credentialSource: current.credentialSource,
       enabled: current.enabled,
       model: current.model,
       models: current.models,
@@ -263,6 +389,8 @@ export function createGrokProviderSettings(deps) {
         cwd: os.tmpdir(),
         alwaysApprove: true,
         model: settings.model,
+        // The saved xAI API key, as the worker gets it.
+        env: grokCliEnvironment(),
         dbg: () => {},
       });
       handle = await Promise.race([
@@ -288,6 +416,7 @@ export function createGrokProviderSettings(deps) {
               encoding: 'utf8',
               timeout: 15_000,
               windowsHide: true,
+              env: grokCliEnvironment(),
             }, (error, stdout) => {
               if (error) reject(error);
               else resolve(stdout);
@@ -318,10 +447,16 @@ export function createGrokProviderSettings(deps) {
       const { added } = providerModelState.reconcile('grok', { availableModels: getGrokProviderSettings().availableModels });
       return { ok: true, models, newModels: added, error: null };
     } catch (error) {
+      // The answer goes to the browser as it is (the settings route's
+      // `warning`, the Refresh button's result), so a key the CLI or the API
+      // quoted is cut out here, not only in the stored refresh record.
       return {
         ok: false,
         models: settings.models,
-        error: `Grok model discovery failed: ${String(error?.message || error || 'unknown error')}`,
+        error: redactModelRefreshError(
+          `Grok model discovery failed: ${String(error?.message || error || 'unknown error')}`,
+          grokCredentialSecrets(),
+        ),
       };
     } finally {
       if (handle) {
@@ -340,5 +475,7 @@ export function createGrokProviderSettings(deps) {
     getGrokProviderSettings,
     setGrokProviderSettings,
     refreshGrokProviderModels,
+    readGrokApiKey,
+    isGrokModelRefreshSetUp,
   };
 }

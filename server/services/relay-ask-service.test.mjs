@@ -16,7 +16,7 @@ function seed(db, id, title, { origin = null } = {}) {
     .run(id, title, at, at, origin ? JSON.stringify(origin) : null);
 }
 
-function setup({ onSystemAnswer, onAnswered } = {}) {
+function setup({ onSystemAnswer, onAnswered, checkAnswer } = {}) {
   const db = new Database(':memory:');
   applySchema(db);
   seed(db, LEAD, 'Lead');
@@ -37,6 +37,7 @@ function setup({ onSystemAnswer, onAnswered } = {}) {
     pushQuestion: (question) => pushed.push(question),
     ...(onSystemAnswer ? { onSystemAnswer } : {}),
     ...(onAnswered ? { onAnswered } : {}),
+    ...(checkAnswer ? { checkAnswer } : {}),
     now: () => clock,
     newId: () => `ask_fixture${String(++counter).padStart(2, '0')}`,
     logger: { log() {}, warn() {} },
@@ -339,6 +340,59 @@ test('onAnswered is called on an agent\'s ask answered or dismissed, never for t
   const ask = failing.create({ conversationId: WORKER, createdBy: LEAD, ...QUESTION });
   failing.answer(ask.id, { choice: 'SQLite' });
   assert.equal(failing.get(ask.id).status, 'answered');
+});
+
+test('checkAnswer refuses an agent\'s answer before the card closes: blocked, with the refusal\'s code and where; the card stays open and onAnswered is not called', () => {
+  const checked = [];
+  const seen = [];
+  let block = { code: 'PROJECT_ARCHIVED', message: 'This card is plan stub ps-0001 of project alpha, which is archived: unarchive the project to answer, or dismiss the card.', projectId: 'prj_a', sliceKey: 'ps-0001' };
+  const { service, answered } = setup({ checkAnswer: (ask) => { checked.push(ask.id); return block; }, onAnswered: (ask) => seen.push(ask.id) });
+  const ask = service.create({ conversationId: WORKER, createdBy: LEAD, ...QUESTION });
+  assert.throws(() => service.answer(ask.id, { choice: 'Postgres' }), (error) => {
+    assert.ok(error instanceof RelayAskError);
+    assert.equal(error.code, 'blocked');
+    assert.match(error.message, /archived: unarchive the project to answer, or dismiss the card/);
+    assert.deepEqual(error.extra, { code: 'PROJECT_ARCHIVED', projectId: 'prj_a', sliceKey: 'ps-0001' });
+    return true;
+  });
+  assert.equal(service.get(ask.id).status, 'pending', 'the card stays open');
+  assert.deepEqual([seen, answered], [[], []], 'nothing written, nobody told');
+  assert.deepEqual(checked, [ask.id]);
+  // An answer that is no option is refused as before, the check not asked.
+  assert.throws(() => service.answer(ask.id, { choice: 'Oracle' }), (error) => error.code === 'invalid');
+  assert.deepEqual(checked, [ask.id]);
+  // Once the check lets it through, the answer closes the card as usual.
+  block = null;
+  service.answer(ask.id, { choice: 'Postgres' });
+  assert.equal(service.get(ask.id).status, 'answered');
+  assert.deepEqual(seen, [ask.id]);
+});
+
+test('a dismissal is never checked: it closes the card and calls onAnswered while answers are refused', () => {
+  const checked = [];
+  const seen = [];
+  const { service, answered } = setup({ checkAnswer: (ask) => { checked.push(ask.id); return { code: 'PROJECT_MOVING', message: 'moving: try again shortly.' }; }, onAnswered: (ask) => seen.push([ask.id, ask.status]) });
+  const ask = service.create({ conversationId: WORKER, createdBy: LEAD, ...QUESTION });
+  assert.throws(() => service.answer(ask.id, { choice: 'SQLite' }), (error) => error.code === 'blocked' && error.extra.code === 'PROJECT_MOVING');
+  service.dismiss(ask.id);
+  assert.equal(service.get(ask.id).status, 'dismissed');
+  assert.deepEqual(seen, [[ask.id, 'dismissed']]);
+  assert.equal(answered.length, 1, 'the askers hear of the dismissal');
+  assert.deepEqual(checked, [ask.id], 'checked for the answer only');
+});
+
+test('the loop guard\'s card is never checked; a check that throws is logged and lets the answer through', () => {
+  const checked = [];
+  const { service } = setup({ checkAnswer: (ask) => { checked.push(ask.id); return { code: 'PROJECT_ARCHIVED', message: 'no' }; } });
+  const card = service.createLoopGuardCard({ conversationId: LEAD, scheduleId: 'sch_1', ...LOOP_CARD });
+  service.answer(card.id, { choice: 'Allow once' });
+  assert.equal(service.get(card.id).status, 'answered');
+  assert.deepEqual(checked, []);
+
+  const { service: broken } = setup({ checkAnswer: () => { throw new Error('db gone'); } });
+  const ask = broken.create({ conversationId: WORKER, createdBy: LEAD, ...QUESTION });
+  broken.answer(ask.id, { choice: 'SQLite' });
+  assert.equal(broken.get(ask.id).status, 'answered');
 });
 
 test('a paired relay\'s creator is never read as the system marker', () => {

@@ -26,6 +26,7 @@ import { PAUSED_PROJECT_ALLOWED_FIELD, PROJECT_REF_UNAVAILABLE } from './session
 import { pausedBootstrapRefusal } from './project-pause-hold.mjs';
 import { createProjectParts } from './project-tool.mjs';
 import { markRemoteRelayLoopbackRequest } from './remote-relay-inbound.mjs';
+import { BROWSER_ERROR_CODES } from '../../shared/browser-link-protocol.mjs';
 
 // ─── Fixtures ────────────────────────────────────────────────────────────────
 
@@ -3889,9 +3890,11 @@ function createFakeRelayEvents() {
   // noteOwnPrompt / beginOwnWait / endOwnWait, in order.
   const own = [];
   let counter = 0;
-  return {
+  const fake = {
     subscriptions,
     own,
+    // The owner's setting "Agents may use linked browsers", as the real service checks it.
+    browserTabsAllowed: true,
     isAvailable: () => true,
     noteOwnPrompt(entry) {
       own.push({ kind: 'prompt', ...entry });
@@ -3905,7 +3908,13 @@ function createFakeRelayEvents() {
       own.push({ kind: 'end', messageId: token?.messageId, ...options });
       return 0;
     },
+    checkBrowserTabs(types) {
+      if (!fake.browserTabsAllowed && (types || []).some((type) => type.startsWith('browser_tab_'))) {
+        throw Object.assign(new Error('The owner of this relay has not allowed agents to use linked browsers (Settings → Browser link), and browser_tab_shared and browser_tab_unshared follow that setting. Nothing was subscribed.'), { code: 'browserDisabled' });
+      }
+    },
     subscribe(options) {
+      fake.checkBrowserTabs(options.events);
       const subscription = {
         id: `sub_fixture${++counter}`,
         watcher: options.watcherConversationId,
@@ -3940,6 +3949,7 @@ function createFakeRelayEvents() {
       return { from: preview.from, moved: preview.subscriptions, ended: [] };
     },
   };
+  return fake;
 }
 
 function setupEvents(options = {}) {
@@ -3993,8 +4003,21 @@ test('relay_restarted alone watches no session: no card; on a paired relay it is
   assert.equal(paired.remote.calls.length, 0);
 });
 
-test('the browser tab events alone on this relay watch no session: no card', async () => {
+test('the browser tab events alone on this relay watch no session: no card, and refused with the owner\'s setting off', async () => {
   const { run, approvals, relayEvents } = setupEvents();
+  relayEvents.browserTabsAllowed = false;
+  const disabled = await run('subscribe', { events: ['browser_tab_shared', 'browser_tab_unshared'] });
+  assert.equal(disabled.status, 403, JSON.stringify(disabled.body));
+  assert.equal(disabled.body.code, BROWSER_ERROR_CODES.disabled);
+  assert.match(disabled.body.error, /has not allowed agents to use linked browsers \(Settings → Browser link\)/);
+  // Beside sessions too, and before the card: the user is not asked for a subscribe that is refused.
+  const mixed = await run('subscribe', { sessions: ['conv-watched'], events: ['turn_end', 'browser_tab_shared'] });
+  assert.equal(mixed.status, 403, JSON.stringify(mixed.body));
+  assert.equal(mixed.body.code, BROWSER_ERROR_CODES.disabled);
+  assert.equal(approvals.length, 0, 'no card');
+  assert.equal(relayEvents.subscriptions.length, 0);
+
+  relayEvents.browserTabsAllowed = true;
   const result = await run('subscribe', { events: ['browser_tab_shared', 'browser_tab_unshared'] });
   assert.equal(result.status, 200, JSON.stringify(result.body));
   assert.equal(approvals.length, 0);

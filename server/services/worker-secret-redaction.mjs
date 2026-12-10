@@ -1,10 +1,11 @@
 // A provider's saved key out of what session workers post.
 //
-// A provider whose key the relay keeps in its settings (DeepSeek) hands that
-// key to its own workers, and their agent can see it: in its shell's
-// environment, in a file it reads, in an error the API quotes. Whatever the
-// agent prints can come back to the relay as a reply, a stream update, a
-// thought, tool activity, a sub-agent's text, a question or task output. So
+// A provider whose key the relay keeps in its settings (DeepSeek, Claude API,
+// Grok's xAI key) hands that key to its own workers, and their agent can see
+// it: in its shell's environment, in a file it reads, in an error the API
+// quotes. Whatever the agent prints can come back to the relay as a reply, a
+// stream update, a thought, tool activity, a sub-agent's text, a question or
+// task output. So
 // every occurrence of a saved key is replaced with `[redacted]` in the body of
 // every request a session worker sends, before any route stores, broadcasts
 // or logs it. This keeps the key out of what the relay stores and shows; it
@@ -52,6 +53,7 @@ import { DEEPSEEK_PROVIDER_TYPE } from '../../shared/deepseek-models.mjs';
 import { replaceRangesAcrossEscapes } from '../../shared/task-output-text.mjs';
 import { CLAUDE_API_KEY_SETTING_KEY, CLAUDE_API_PROVIDER_TYPE } from './claude-api-settings-service.mjs';
 import { DEEPSEEK_API_KEY_SETTING_KEY } from './deepseek-settings-service.mjs';
+import { GROK_API_KEY_SETTING_KEY, GROK_PROVIDER_TYPE } from './grok-provider-settings.mjs';
 
 export const REDACTED_SECRET_TEXT = '[redacted]';
 export const MIN_REDACTED_SECRET_LENGTH = 8;
@@ -71,6 +73,7 @@ export const WORKER_SESSION_HEADER = 'x-relay-session-id';
 export const SAVED_PROVIDER_KEY_SETTINGS = Object.freeze([
   Object.freeze({ provider: DEEPSEEK_PROVIDER_TYPE, settingKey: DEEPSEEK_API_KEY_SETTING_KEY }),
   Object.freeze({ provider: CLAUDE_API_PROVIDER_TYPE, settingKey: CLAUDE_API_KEY_SETTING_KEY }),
+  Object.freeze({ provider: GROK_PROVIDER_TYPE, settingKey: GROK_API_KEY_SETTING_KEY }),
 ]);
 
 // JSON bodies are shallow in practice; a deeper one is left as it is below

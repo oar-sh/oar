@@ -46,7 +46,8 @@ const CEILINGS = new Map([
   // -302: the Grok provider settings moved to grok-provider-settings.mjs.
   // -39: the DeepSeek settings, balance and usage import services moved to deepseek-provider.mjs.
   // -81: the turn ceiling, sub-agent record retention, share path privacy and app name settings moved to app-settings.mjs.
-  ['server/server-runtime.mjs', 6247],
+  // -3: the Grok model refresh's set-up check moved to grok-provider-settings.mjs (-5); a Grok launch's saved xAI key and a note (+2).
+  ['server/server-runtime.mjs', 6244],
   ['server/public/app/bootstrap.js', 6490],
   // -10: the rail's resize observer moved to transcript-rail.mjs.
   ['server/public/app/conversation-view.js', 5262],

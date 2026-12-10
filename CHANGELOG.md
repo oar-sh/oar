@@ -5,6 +5,76 @@ All notable changes to OAR are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.9.41] — 2026-12-10
+
+Highlights: Grok takes an xAI API key saved in Settings, and `XAI_API_KEY`
+now reaches Grok workers only. Tab events from your linked Chrome reach an
+agent only while "Agents may use linked browsers" is on. An answer to a
+plan stub's card is no longer lost while its project is archived or moving,
+and a second click on a "…" on a project's page closes its menu.
+
+### Added
+
+- **An xAI API key for Grok.** **⚙️ Settings → Providers → Grok** has an **xAI API key** field with Save and Remove. Grok chats use, in this order, the saved key, `XAI_API_KEY` in the relay's environment, or the host's `grok login`, and the tab shows which one is in use. A key must be 8 to 512 printable ASCII characters with no spaces. The key stays on the relay: the browser learns only whether one is saved, and what a Grok chat's agent prints loses it, as with the DeepSeek and Claude API keys; a failed Grok model discovery does not quote it either. Saving another key or removing it restarts the running Grok chats with their next message. Where the relay runs in a container, the saved key can stand in for `XAI_API_KEY` in the container's environment.
+
+### Changed
+
+- **`XAI_API_KEY` reaches Grok workers only.** A key in the relay's environment used to go to every worker; it is now handed to Grok workers alone, and under tmux through the same owner-only file as the other provider keys, so a Grok worker gets it even when the tmux server was started without it. With no xAI key in the relay or in Settings, a Grok worker still sees one the tmux server or your profile has, and uses it before the `grok login`; the Grok tab cannot see that key and names the login.
+- **An answer to a plan stub's card waits while its project is archived or moving.** Before, the card closed and the answer never reached the slice. Now the answer is refused and the card stays open: `POST /api/relay-question/:id/answer` (and `POST /api/relay-asks/remote/answer`, a paired relay's Inbox) answer 409 with the project's code, `PROJECT_ARCHIVED` (unarchive the project to answer, or dismiss the card) or `PROJECT_MOVING` (try again shortly); the reason shows in a toast and the card stays open. A dismissal always goes through; on such a project the slice then keeps no note of it.
+- **A project's stub floor takes a whole number only.** `stubFloor` in `PATCH /api/projects/:id` must be a JSON number from 0; `true`, `"12"` or `""` are refused, as `-1` and `1.5` were. `null` sets it back to 0.
+- **Tab events follow "Agents may use linked browsers".** `browser_tab_shared` and `browser_tab_unshared` carry a shared tab's address and title, so they now reach an agent's subscription only while the owner's setting **Agents may use linked browsers** is on, like a `browser` call. While it is off, a `subscribe` that names either is refused with 403 `REMOTE_RELAY_BROWSER_DISABLED` before any card, and nothing is stored. Switching the setting off stops new tab events and drops the ones the relay still holds (in the 30 s batching, a digest, quiet hours, or waiting for a paired relay's fetch), so switching it on again brings none of them back; the subscription stays. One already written into an event message waiting in the agent's queue can still arrive. A paired relay still needs that relay's browser access as well, and that relay's setting on; an event the watching relay has already fetched may still be delivered there. There is no new card.
+
+### Fixed
+
+- **A second click on a "…" on a project's page closes its menu.** It opened the menu again.
+- **`update_project` asks the milestones right before any change when a slice moves into a parked milestone named by a key the same call gives it** (a rename, or a milestone it adds and parks). Before, the right was missed up front: the call stopped at the move, with the earlier changes made and no card shown.
+- **A line of an `append_note` paragraph that plainly opens like a signature is escaped**: one that starts, after optional whitespace, with an underscore or asterisk followed by a digit.
+
+### Upgrade notes
+
+- **No database update runs**: 0.9.41 adds no migration. A saved xAI API
+  key is one more row of the relay's existing settings table. There are no
+  new packages and the runtime dependencies are unchanged, so nothing is
+  reinstalled.
+- **The update into 0.9.41 is run by 0.9.40's updater**, the **Update**
+  button and `oar update` alike: `npm install -g --ignore-scripts
+  @oar-sh/oar@0.9.41` with the npm the relay finds, then a relay restart, as
+  before.
+- **Workers other than Grok's no longer get `XAI_API_KEY`** from the relay's
+  environment. A Grok chat signs in as before: with `XAI_API_KEY` if it is
+  set, else with the host's `grok login`.
+- **A subscription that names `browser_tab_shared` or
+  `browser_tab_unshared`** stays as it is, but brings tab events only while
+  **Agents may use linked browsers** is on.
+- **A paired relay that still runs 0.9.40** keeps its own rules: it sends
+  its tab events to the relays it gave browser access whatever its setting,
+  and an answer to one of its plan stubs' cards closes the card even while
+  the stub's project is archived or moving.
+
+### Downgrade notes
+
+Going back to 0.9.40 is safe: `oar update --to 0.9.40` or `npm install -g
+@oar-sh/oar@0.9.40` (in a git checkout: `git checkout v0.9.40`, `npm ci`,
+then a relay restart). There is no migration to undo; 0.9.40 starts on the
+database as 0.9.41 left it. What changes back:
+
+- **A saved xAI API key is not used.** It stays in the database, but 0.9.40
+  neither reads nor shows it, and has no field to remove it: Grok signs in
+  with `XAI_API_KEY` in the relay's environment or the host's `grok login`.
+  On upgrading again the saved key is in use again.
+- **`XAI_API_KEY` in the relay's environment reaches every worker again**,
+  as before 0.9.41.
+- **Tab events reach subscriptions whatever the setting** **Agents may use
+  linked browsers** says, and a subscription to them is no longer refused
+  while it is off.
+- **An answer to a plan stub's card on an archived or moving project closes
+  the card and is not written into the slice**, as before 0.9.41. A
+  project's stub floor takes `true`, `"12"` or `""` again.
+
+### Known issue
+
+- On a phone, the "…" menu buttons on a project's page are smaller (24 × 38 px) than the page's other 44 px touch targets.
+
 ## [0.9.40] — 2026-12-10
 
 Highlights: you change a project yourself on its page. Each milestone and
@@ -16,19 +86,19 @@ no longer move it.
 
 ### Added
 
-- **Change a project on its page.** Each milestone's head has a **…** menu: **Rename…** (title, goal and key; a closed milestone keeps its key), **Close** (off, with the reason under it, while slices are open or a verification waits), **Reopen** for a closed one, **Park** or **Unpark**, and **Add slice…** (key, title, notes, planned or ready) while it is not closed. **Add milestone** ends the list. Each slice has a **…** menu beside its head: **Edit…** (title, notes and spec, and planned or ready while it is one of the two), **Reopen…** for a verified slice, **Move to milestone…**, **Drop…** (asks why) and **Restore to planned** for a dropped one. Each link of a slice has a **Remove** that asks first. Every change goes with the version the page showed: when the project changed meanwhile, the dialog closes, says so and the page reloads. On a phone every menu and dialog fits the screen, and Esc or Cancel gives the **…** the focus back.
+- **Change a project on its page.** Each milestone's head has a **…** menu: **Rename…** (title, goal and key; a closed milestone keeps its key), **Close** (off, with the reason under it, while slices are open, a verification waits or the milestone is parked), **Reopen** for a closed one, **Park** or **Unpark**, and **Add slice…** (key, title, notes, planned or ready) while it is not closed. **Add milestone** ends the list. Each slice has a **…** menu beside its head: **Edit…** (title, notes and spec, and planned or ready while it is one of the two), **Reopen…** for a verified slice, **Move to milestone…**, **Drop…** (asks why) and **Restore to planned** for a dropped one. Each link of a slice has a **Remove** that asks first. Every other change goes with the version the page showed (a link has none): when the project changed meanwhile, the dialog closes, says so and the page reloads. On a phone every menu and dialog fits the screen, and Esc or Cancel gives the **…** the focus back.
 - **Agents mark a slice merged.** Whether a slice's commit has reached the project's target branch is now a mark beside its state, apart from verified. When a verified slice's commit check answers ok, the relay sets it by itself; a session sets it with `update_slice {merged: {commit}}` on an implemented or verified slice (the right to plan, and a project with a repository), checked as for a verify: ok is stored, pending is stored as pending, a commit that is missing or not on the target branch is refused. The page shows **merged** (or **merged?** while the check is pending), and the mark stays when the slice is reopened.
-- **An agent's question as a plan stub.** `ask` with `stub: true` and a project of this relay (the slices right) shows the question as a card as usual and files it as a planned slice of the project's first parked milestone, keyed `ps-NNNN`, with the question as title and the detail as notes. The number is the relay's next one, past every `ps-` key it holds and past the project's stub floor (`stubFloor` in the project's settings, 0 by default, the owner's alone). Your answer or dismissal of the card is written into the slice. A project without a parked milestone refuses it.
-- **A big project read briefly.** `read_project` with `view: "compact"` answers per milestone its key, title, state and slice counts, and per slice its key, title, state, claimer and warning kinds; `states` narrows the slices. A full answer longer than 100,000 characters says so at its top and names the compact view.
+- **An agent's question as a plan stub.** `ask` with `stub: true` and a project of this relay (the slices right) shows the question as a card as usual and files it as a planned slice of the project's first parked milestone, keyed `ps-NNNN`, with the question as title and the detail as notes. The number is the relay's next one, past every `ps-` key with a number (`ps-0001`) it holds and past the project's stub floor (`stubFloor`, 0 by default, the owner's alone, set with `PATCH /api/projects/:id`; the page has no field for it). Your answer or dismissal of the card is written into the slice. A project without a parked milestone refuses it.
+- **A big project read briefly.** `read_project` with `view: "compact"` answers per milestone its key, title, state and slice counts, and per slice its key, title, state, claimer (while it is in progress or implemented) and warning kinds, and where they apply its merged mark, its plan stub (number, and whether it is answered) and that a verification waits on you; `states` narrows the slices. A full answer longer than 100,000 characters says so at its top and names the compact view.
 - **Agents add to a slice's notes.** `update_slice` with `append_note` adds a dated paragraph signed with the writing session at the end of the notes. It needs no right, two agents' appends both land, and one that would pass the notes' limit of 20,000 characters is refused with the room left.
 - **Agents rename milestones.** `update_project` with `milestones: {update: [...]}` changes a milestone's key, title or goal (the right to plan); a closed milestone keeps its key.
-- **Another session corrects a slice's implemented commit.** When the session that set a slice implemented is gone, another session with the right to plan sends `implemented` again with a `note`: the record keeps the implementer and names who corrected it, and the history keeps the commit and branch before and after. Every session that corrected it may not verify the slice, also after you reopen it; you may. A verified slice is not changed this way.
-- **A session on a paired relay linked from the project's side.** `create_session` or `update_session` with `project_relay: "this"` links a session on a paired relay to a project this relay keeps; the paired relay takes that link only from the project's own relay. A paired relay's "no such project" names `project_relay: "this"` when a project by that name is kept here.
+- **Another session corrects a slice's implemented commit.** A session outside the line of the one that set a slice implemented (its implementer archived, say) sends `implemented` again with the right to plan and a `note`: the record keeps the implementer and names who corrected it, and the history keeps the commit and branch before and after. Every session that corrected it may not verify the slice, also after you reopen it; you may. A verified slice is not changed this way.
+- **A session on a paired relay linked from the project's side.** `create_session` or `update_session` with `project_relay: "this"` links a session on a paired relay to a project this relay keeps; the paired relay takes that link only from the project's own relay. On `update_session`, a paired relay's "no such project" names `project_relay: "this"` when a project by that name is kept here.
 
 ### Changed
 
 - **A slice's Reopen and Move are in its "…" menu.** They were buttons in the slice's folded body; the Inbox's **Reopen** opens the same dialog.
-- **A pending commit check from a folder that is not a checkout names the cause** (`no_checkout`, `not_a_repo`), so the session can be pointed at a checkout and the verify sent again.
+- **A pending commit check from a folder that is not a checkout says so in plain words.** Beside the reason (`no_checkout`, `not_a_repo`, named before as well) the answer says that the calling session's folder is no git work tree, or that it has none, and to give it a checkout as its cwd (`update_session` `cwd`), fetch there and send the verify or the merged mark again.
 
 ### Fixed
 
@@ -57,9 +127,9 @@ no longer move it.
 
 ### Downgrade notes
 
-Going back to 0.9.39 is safe: `oar update --to 0.9.39` or `npm install -g
-@oar-sh/oar@0.9.39` (in a git checkout: `git checkout v0.9.39`, `npm ci`,
-then a relay restart). 0.9.39 starts on the updated database as it is: it
+Going back to 0.9.39 is safe: `oar update --to 0.9.39`, or `npm install -g
+@oar-sh/oar@0.9.39` and then a relay restart (in a git checkout:
+`git checkout v0.9.39`, `npm ci`, then a relay restart). 0.9.39 starts on the updated database as it is: it
 ignores the new columns and the new table and leaves them alone. What
 changes back:
 
@@ -71,7 +141,7 @@ changes back:
   answer you give its card under 0.9.39 is not written into the slice, also
   not after going forward again; the card keeps it. Back on 0.9.40 the
   stubs show again with what was written into them, and the next stub is
-  numbered past every `ps-` key, so no number is given twice.
+  numbered past every `ps-` key with a number, so no number is given twice.
 - **The project page has no "…" menus**, no **Add milestone** and no link
   **Remove**; a slice's **Reopen** and **Move** are in its folded body again.
 - **A project moved to or from a relay on 0.9.39** arrives without its
@@ -80,7 +150,7 @@ changes back:
 
 ### Known issue
 
-- On a phone, the "…" menu buttons on a project's page are smaller (24 × 38 px) than the page's other 44 px touch targets.
+- On a phone, the "…" menu buttons on a project's page are smaller (38 × 24 px, width × height) than the page's other 44 px touch targets.
 
 ## [0.9.39] — 2026-12-10
 

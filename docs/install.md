@@ -17,7 +17,7 @@ You need Node.js plus whatever the runtimes you actually use need. Nothing else 
 | Cursor API key | Cursor chats | Entered in **⚙️ Settings**, stored in the relay database |
 | DeepSeek API key | DeepSeek chats | Entered in **⚙️ Settings**, stored in the relay database. No CLI is needed: the turns run on the Claude Code build that comes with the Claude Agent SDK, which the relay downloads itself (see [DeepSeek](providers.md#deepseek)) |
 | The npm registry, once per SDK version | Claude, Claude API, DeepSeek and Cursor chats | The relay downloads these providers' agent SDK when you set one up or start its first chat, with your npm config; it does not work offline (see [Agent SDKs](#agent-sdks)) |
-| Grok CLI, signed in | Grok chats | Install it and sign in from **⚙️ Settings → Providers → Grok**, or set `XAI_API_KEY` in the relay's environment |
+| Grok CLI, signed in | Grok chats | Install it from **⚙️ Settings → Providers → Grok** and sign in there or save an xAI API key in the same tab, or set `XAI_API_KEY` in the relay's environment |
 | `cloudflared` (optional) | the built-in Cloudflare tunnel | Not included; install it yourself (see [Cloudflare Tunnel](remote-access.md#optional-remote-internet-access-cloudflare-tunnel)) |
 | Python 3, make and a C++ compiler | only where better-sqlite3 ships no SQLite binding: Android (Termux), 32-bit ARM, FreeBSD | OAR builds the binding there with `oar build-native` (see [npm](#npm)). On Termux: `pkg install python clang make` |
 | Internet access in the browser | nothing: Markdown, code colours and formulas work offline | marked, highlight.js and KaTeX 0.19.1 (with its fonts) come with OAR and the page loads them from the relay itself, with integrity hashes, so neither the browser nor the relay host needs internet access for them |
@@ -45,7 +45,7 @@ The relay is started as a systemd user service where a systemd user session exis
 
 ```bash
 curl -fsSL oar.sh/install | sh -s -- --yes
-curl -fsSL oar.sh/install | OAR_VERSION=0.9.40 OAR_PORT=3400 sh
+curl -fsSL oar.sh/install | OAR_VERSION=0.9.41 OAR_PORT=3400 sh
 ```
 
 The installer needs `curl` or `wget`, and `tar` when it fetches Node.js. It has no Node.js build for musl systems (Alpine) or for CPUs other than x64 and arm64; there, install Node.js yourself first. Releases before 0.9.8 are installed the same way, but their `oar setup` cannot start the relay: see [Start the relay](#start-the-relay).

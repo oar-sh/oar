@@ -15,6 +15,8 @@ import { applyPwaManifestTheme } from './pwa-manifest-theme.mjs';
 import { computePwaShellVersion } from './pwa-shell-version.mjs';
 import { resolvePwaManifestNames } from '../../shared/pwa-app-name.mjs';
 
+export const APP_CONFIG_PLACEHOLDER = /window\.__COPILOT_APP_CONFIG = \{ basePath: '[^']*' \};/;
+
 export function createPwaShellPages(deps) {
   function renderIndexHtmlWithPwaVersion(appConfigOverrides = {}) {
     const appConfig = {

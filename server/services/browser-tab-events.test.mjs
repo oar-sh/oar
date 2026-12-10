@@ -71,13 +71,21 @@ function createClock() {
   };
 }
 
-function eventRelay(name, clock = createClock()) {
+/**
+ * A relay's event service. `on` is the owner's setting "Agents may use
+ * linked browsers" (kept in `setting.on`, read at each use) and `mayWatch`
+ * the paired relays' access, wired as browser-link-service.mjs does;
+ * `wire: false` leaves both unset, as on a relay whose browser link never
+ * started.
+ */
+function eventRelay(name, clock = createClock(), { on = true, mayWatch = () => false, wire = true } = {}) {
   const db = new Database(':memory:');
   applySchema(db);
   const at = new Date(T0 - 60_000).toISOString();
   for (const id of [WATCHER, OTHER]) {
     db.prepare(`INSERT INTO conversations (id, title, preferred_relay_mode, created_at, updated_at) VALUES (?, ?, 'agent', ?, ?)`).run(id, id, at, at);
   }
+  const logs = [];
   const service = createRelayEventService({
     db,
     stmts: { ...createSessionRepository(db), ...createMessageRepository(db) },
@@ -85,10 +93,12 @@ function eventRelay(name, clock = createClock()) {
     now: clock.now,
     setTimer: clock.setTimer,
     clearTimer: clock.clearTimer,
-    logger: quiet,
+    logger: { log: (line) => logs.push(line), warn: (line) => logs.push(line) },
   });
+  const setting = { on };
+  if (wire) service.useBrowserTabs({ enabled: () => setting.on, mayWatch: (relayId) => mayWatch(relayId) });
   service.start();
-  return { db, service, clock };
+  return { db, service, clock, setting, logs };
 }
 
 const tabEvents = (db) => db.prepare(`SELECT payload_json FROM relay_events WHERE type IN (?, ?) ORDER BY id`).all(SHARED, UNSHARED).map((row) => JSON.parse(row.payload_json));
@@ -162,11 +172,98 @@ test('a watcher here names them without sessions and gets the line; one that doe
   assert.deepEqual(eventMessages(db, OTHER), []);
 });
 
-function pair({ mayWatch }) {
+// --- the owner's setting "Agents may use linked browsers" --------------------
+
+test('the setting off at subscribe: a watcher here is refused browserDisabled, nothing stored; other events subscribe as always', () => {
+  const { service, setting } = eventRelay('home-test', createClock(), { on: false });
+  const refused = (options) => assert.throws(() => service.subscribe({ watcherConversationId: WATCHER, ...options }),
+    (error) => code('browserDisabled')(error)
+      && /has not allowed agents to use linked browsers \(Settings → Browser link\)/.test(error.message)
+      && /browser_tab_shared and browser_tab_unshared follow that setting\. Nothing was subscribed\./.test(error.message));
+  refused({ events: [SHARED, UNSHARED] });
+  refused({ events: [UNSHARED] });
+  // Beside events of sessions too: the whole subscribe is refused, not trimmed.
+  refused({ sessionIds: [OTHER], events: ['turn_end', SHARED] });
+  assert.equal(service.listActive().length, 0);
+  assert.ok(service.subscribe({ watcherConversationId: WATCHER, sessionIds: [OTHER], events: ['turn_end'] }).id);
+  setting.on = true;
+  assert.ok(service.subscribe({ watcherConversationId: WATCHER, events: [SHARED, UNSHARED] }).id);
+});
+
+test('no setting wired (no browser link on this relay): the tab events are refused and never recorded', () => {
+  const { db, service } = eventRelay('home-test', createClock(), { wire: false });
+  assert.throws(() => service.subscribe({ watcherConversationId: WATCHER, events: [SHARED] }), code('browserDisabled'));
+  assert.equal(service.recordBrowserTab(browserTabEventOf({ linkId: 'bl_one', type: 'shared', tab: TAB })), 0);
+  assert.deepEqual(tabEvents(db), []);
+});
+
+test('the setting switched off after subscribe: the next event is dropped, not held; on again, only later events come', () => {
+  const { db, service, clock, setting } = eventRelay('home-test');
+  const subscription = service.subscribe({ watcherConversationId: WATCHER, events: [SHARED, UNSHARED] });
+  setting.on = false;
+  assert.equal(service.recordBrowserTab(browserTabEventOf({ linkId: 'bl_one', type: 'shared', tab: TAB })), 0);
+  assert.deepEqual(tabEvents(db), [], 'nothing stored to deliver later');
+  clock.advance(RELAY_EVENT_LIMITS.coalesceMs * 4);
+  assert.deepEqual(eventMessages(db), []);
+  assert.equal(service.listActive().find((entry) => entry.id === subscription.id)?.id, subscription.id, 'the subscription stays');
+
+  setting.on = true;
+  assert.equal(service.recordBrowserTab(browserTabEventOf({ linkId: 'bl_one', type: 'shared', tab: { ...TAB, tabId: 8, title: 'Example B' } })), 1);
+  clock.advance(RELAY_EVENT_LIMITS.coalesceMs);
+  const lines = eventMessages(db).map((message) => message.text);
+  assert.equal(lines.length, 1, JSON.stringify(lines));
+  assert.match(lines[0], /browser_tab_shared: tab 8 "Example B"/);
+  assert.equal(lines[0].includes('tab 7'), false, 'the event made while off never comes');
+});
+
+test('an event held for the 30 s batching when the setting goes off is dropped at delivery, not sent later', () => {
+  const { db, service, clock, setting, logs } = eventRelay('home-test');
+  service.subscribe({ watcherConversationId: WATCHER, events: [SHARED, UNSHARED] });
+  assert.equal(service.recordBrowserTab(browserTabEventOf({ linkId: 'bl_one', type: 'shared', tab: TAB })), 1);
+  clock.advance(RELAY_EVENT_LIMITS.coalesceMs - 1);
+  assert.deepEqual(eventMessages(db), [], 'still within the batching');
+  setting.on = false;
+  clock.advance(RELAY_EVENT_LIMITS.coalesceMs);
+  assert.deepEqual(eventMessages(db), []);
+  assert.deepEqual(tabEvents(db), [], 'deleted, not kept for later');
+  assert.ok(logs.some((line) => /1 browser tab event not delivered/.test(line)), logs.join('\n'));
+  setting.on = true;
+  clock.advance(RELAY_EVENT_LIMITS.coalesceMs * 4);
+  assert.deepEqual(eventMessages(db), []);
+});
+
+test('held, switched off and on again before the flush: the switch drops the held events, nothing is delivered (batching, digest, quiet hours)', () => {
+  const { db, service, clock, setting, logs } = eventRelay('home-test');
+  service.subscribe({ watcherConversationId: WATCHER, events: [SHARED, UNSHARED] });
+  service.subscribe({ watcherConversationId: OTHER, events: [SHARED], digestMinutes: 30 });
+  // Held all day: the window always covers now.
+  service.subscribe({ watcherConversationId: OTHER, events: [UNSHARED], quietHours: { from: '00:00', to: '23:59', tz: 'UTC' } });
+  assert.equal(service.recordBrowserTab(browserTabEventOf({ linkId: 'bl_one', type: 'shared', tab: TAB })), 2);
+  assert.equal(service.recordBrowserTab(browserTabEventOf({ linkId: 'bl_one', type: 'unshared', reason: 'closed', tab: TAB })), 2);
+  assert.equal(tabEvents(db).length, 4);
+
+  assert.equal(service.dropHeldBrowserTabs(), 0, 'while the setting is on nothing goes');
+  assert.equal(tabEvents(db).length, 4);
+  setting.on = false;
+  assert.equal(service.dropHeldBrowserTabs(), 4);
+  assert.deepEqual(tabEvents(db), []);
+  assert.ok(logs.some((line) => /4 held browser tab events dropped/.test(line)), logs.join('\n'));
+  setting.on = true;
+  clock.advance(24 * 60 * 60 * 1000);
+  assert.deepEqual(eventMessages(db), []);
+  assert.deepEqual(eventMessages(db, OTHER), []);
+  // The subscriptions stay, and later events come.
+  assert.equal(service.listActive().length, 3);
+  assert.equal(service.recordBrowserTab(browserTabEventOf({ linkId: 'bl_one', type: 'shared', tab: { ...TAB, tabId: 8, title: 'Example B' } })), 2);
+  clock.advance(RELAY_EVENT_LIMITS.coalesceMs);
+  assert.match(eventMessages(db).map((message) => message.text).join('\n'), /tab 8 "Example B"/);
+});
+
+function pair({ mayWatch, watcherOn = true }) {
   const clock = createClock();
-  const home = eventRelay('home-test', clock);
-  const watcher = eventRelay('watcher-test', clock);
-  home.service.useBrowserTabs({ mayWatch });
+  const home = eventRelay('home-test', clock, { mayWatch });
+  // The watching relay's own setting is about its own browsers, not these.
+  const watcher = eventRelay('watcher-test', clock, { on: watcherOn });
   function subscribeAcross(extra = {}) {
     const remote = home.service.subscribeServed({ subscriberRelayId: PEER_ID, subscriberRelayName: 'watcher-test', watcherId: WATCHER, watcherTitle: 'watcher', events: [SHARED, UNSHARED], ...extra });
     return { remote, mirror: watcher.service.addMirror({ watcherConversationId: WATCHER, relayId: PEER_ON_WATCHER, relayName: 'home-test', remote }) };
@@ -188,6 +285,20 @@ test('a paired relay subscribes only with browser access here (403-class forbidd
   assert.ok(home.service.subscribeServed({ subscriberRelayId: PEER_ID, watcherId: WATCHER, events: [SHARED, UNSHARED] }).id);
   const failing = pair({ mayWatch: () => { throw new Error('registry gone'); } });
   assert.throws(() => failing.home.service.subscribeServed({ subscriberRelayId: PEER_ID, watcherId: WATCHER, events: [SHARED] }), code('forbidden'));
+});
+
+test('a paired relay with browser access, the owner\'s setting off: refused as browserDisabled, dry run too; on again, it subscribes', () => {
+  const { home } = pair({ mayWatch: (relayId) => relayId === PEER_ID });
+  home.setting.on = false;
+  const subscribe = (extra = {}) => home.service.subscribeServed({ subscriberRelayId: PEER_ID, watcherId: WATCHER, events: [SHARED, UNSHARED], ...extra });
+  assert.throws(() => subscribe({ dryRun: true }), (error) => code('browserDisabled')(error) && /has not allowed agents to use linked browsers/.test(error.message));
+  assert.throws(() => subscribe(), code('browserDisabled'));
+  // A relay without access is told about the setting first, as a browser call is.
+  assert.throws(() => home.service.subscribeServed({ subscriberRelayId: NO_ACCESS_ID, watcherId: WATCHER, events: [SHARED] }), code('browserDisabled'));
+  assert.equal(home.service.listActive().length, 0);
+  home.setting.on = true;
+  assert.ok(subscribe().id);
+  assert.throws(() => home.service.subscribeServed({ subscriberRelayId: NO_ACCESS_ID, watcherId: WATCHER, events: [SHARED] }), code('forbidden'));
 });
 
 test('over the link: the paired relay\'s watcher gets the line, the detail fields kept, the address capped; access taken back stops them', () => {
@@ -212,6 +323,55 @@ test('over the link: the paired relay\'s watcher gets the line, the detail field
   const after = pull().response;
   assert.equal(after.events.length, 0);
   assert.equal(after.subscriptions.find((entry) => entry.id === remote.id).active, true, 'the subscription stays');
+});
+
+test('over the link, the owner\'s setting switched off: the next event is not served, one waiting for the fetch is dropped; on again, later ones are', () => {
+  // The watching relay's own setting is off: it is about its own browsers, these are the other relay's.
+  const { clock, home, watcher, subscribeAcross, pull } = pair({ mayWatch: (relayId) => relayId === PEER_ID, watcherOn: false });
+  const { remote } = subscribeAcross();
+  // Recorded while on, still waiting for the paired relay's fetch.
+  assert.equal(home.service.recordBrowserTab(browserTabEventOf({ linkId: 'bl_one', type: 'shared', tab: TAB })), 1);
+  home.setting.on = false;
+  assert.equal(home.service.recordBrowserTab(browserTabEventOf({ linkId: 'bl_one', type: 'shared', tab: { ...TAB, tabId: 8 } })), 0);
+  const off = pull().response;
+  assert.equal(off.events.length, 0);
+  assert.equal(off.subscriptions.find((entry) => entry.id === remote.id).active, true, 'the subscription stays');
+  assert.deepEqual(tabEvents(home.db), [], 'nothing kept for a later fetch');
+  assert.ok(home.logs.some((line) => /relay .*: 1 browser tab event not delivered/.test(line)), home.logs.join('\n'));
+
+  home.setting.on = true;
+  assert.equal(pull().response.events.length, 0, 'nothing comes back');
+  assert.equal(home.service.recordBrowserTab(browserTabEventOf({ linkId: 'bl_one', type: 'shared', tab: { ...TAB, tabId: 9, title: 'Example C' } })), 1);
+  assert.deepEqual(pull().response.events.map((event) => event.payload?.detail?.tabId), [9]);
+  clock.advance(RELAY_EVENT_LIMITS.coalesceMs);
+  const lines = eventMessages(watcher.db).map((message) => message.text);
+  assert.equal(lines.length, 1, JSON.stringify(lines));
+  assert.match(lines[0], /home-test · browser_tab_shared: tab 9 "Example C"/);
+});
+
+test('over the link, switched off and on again before the fetch: the switch drops what waits here; one the paired relay has fetched may still reach its watcher', () => {
+  const { clock, home, watcher, subscribeAcross, pull } = pair({ mayWatch: (relayId) => relayId === PEER_ID });
+  subscribeAcross();
+  // Fetched before the switch: it is the watching relay's now.
+  home.service.recordBrowserTab(browserTabEventOf({ linkId: 'bl_one', type: 'shared', tab: TAB }));
+  assert.equal(pull().response.events.length, 1);
+  // Still waiting for the fetch when the owner switches off and on again.
+  home.service.recordBrowserTab(browserTabEventOf({ linkId: 'bl_one', type: 'shared', tab: { ...TAB, tabId: 8 } }));
+  home.setting.on = false;
+  // Both go: tab 8, and tab 7's copy here, which waits for the next fetch's
+  // ack only to be deleted (nothing sends it again).
+  assert.equal(home.service.dropHeldBrowserTabs(), 2);
+  assert.deepEqual(tabEvents(home.db), []);
+  home.setting.on = true;
+  assert.equal(pull().response.events.length, 0, 'the held one never goes out');
+  // The watching relay's own switch is about its own browsers: the mirrored line stays.
+  watcher.setting.on = false;
+  assert.equal(watcher.service.dropHeldBrowserTabs(), 0);
+  clock.advance(RELAY_EVENT_LIMITS.coalesceMs);
+  const lines = eventMessages(watcher.db).map((message) => message.text);
+  assert.equal(lines.length, 1, JSON.stringify(lines));
+  assert.match(lines[0], /home-test · browser_tab_shared: tab 7 /);
+  assert.equal(lines[0].includes('tab 8'), false);
 });
 
 // --- the diff of a link's state frames ---------------------------------------
@@ -311,7 +471,7 @@ test('a replaced socket (4409) and a revoke: no event at the replace; revoke uns
 async function linkedWithEvents(t, clock) {
   const home = eventRelay('home-test');
   home.service.subscribe({ watcherConversationId: WATCHER, events: [SHARED, UNSHARED] });
-  const linked = await linkedWithChanges(t, { timers: clock.timers, now: clock.now, relayEvents: home.service, registry: { listAll: () => [] } });
+  const linked = await linkedWithChanges(t, { timers: clock.timers, now: clock.now, relayEvents: home.service, registry: { listAll: () => [] }, agentsEnabled: () => true });
   const first = await linked.connect();
   await sendState(first, [fakeTab(1)]);
   linked.changes.length = 0;
@@ -354,7 +514,7 @@ test('a state frame from a revoked socket changes no tab and makes no event', as
 test('the service hands its tab changes to the relay\'s event subscribers', async (t) => {
   const clock = createClock();
   const events = eventRelay('home-test', clock);
-  const relay = await startBrowserLinkTestRelay({ db: events.db, serviceOptions: { relayEvents: events.service, registry: { listAll: () => [] } } });
+  const relay = await startBrowserLinkTestRelay({ db: events.db, serviceOptions: { relayEvents: events.service, registry: { listAll: () => [] }, agentsEnabled: () => true } });
   t.after(() => relay.close());
   events.service.subscribe({ watcherConversationId: WATCHER, events: [SHARED] });
   const { key, linkId } = pairFakeExtension(relay.service);
@@ -367,6 +527,67 @@ test('the service hands its tab changes to the relay\'s event subscribers', asyn
   await ext.close();
 });
 
+test('the service reads the owner\'s setting at each subscribe and each tab change; without the setting wired it is off', async (t) => {
+  const clock = createClock();
+  const events = eventRelay('home-test', clock);
+  const owner = { on: true };
+  const relay = await startBrowserLinkTestRelay({ db: events.db, serviceOptions: { relayEvents: events.service, registry: { listAll: () => [] }, agentsEnabled: () => owner.on } });
+  t.after(() => relay.close());
+  events.service.subscribe({ watcherConversationId: WATCHER, events: [SHARED, UNSHARED] });
+  const { key } = pairFakeExtension(relay.service);
+  const ext = startFakeExtension({ url: relay.socketUrl, key });
+  t.after(() => ext.close());
+  await ext.welcome;
+  owner.on = false;
+  assert.throws(() => events.service.subscribe({ watcherConversationId: OTHER, events: [SHARED] }), code('browserDisabled'));
+  await sendState(ext, [fakeTab(5)]);
+  assert.deepEqual(tabEvents(events.db), [], 'the tab shared while off makes no event');
+  owner.on = true;
+  await sendState(ext, [fakeTab(5), fakeTab(6)]);
+  assert.deepEqual(tabEvents(events.db).map((event) => [event.type, event.detail.tabId]), [[SHARED, 6]]);
+  clock.advance(RELAY_EVENT_LIMITS.coalesceMs);
+  assert.equal(eventMessages(events.db).length, 1);
+
+  // A browser link service made without the reader (older wiring) counts as off.
+  const bare = eventRelay('bare-test', clock);
+  const unwired = await startBrowserLinkTestRelay({ db: bare.db, serviceOptions: { relayEvents: bare.service, registry: { listAll: () => [] } } });
+  t.after(() => unwired.close());
+  assert.throws(() => bare.service.subscribe({ watcherConversationId: WATCHER, events: [SHARED] }), code('browserDisabled'));
+});
+
+test('the setting stored off: the service drops the held tab events at once; a failing drop is logged and changes nothing else', async (t) => {
+  const clock = createClock();
+  const events = eventRelay('home-test', clock);
+  const owner = { on: true };
+  const relay = await startBrowserLinkTestRelay({ db: events.db, serviceOptions: { relayEvents: events.service, registry: { listAll: () => [] }, agentsEnabled: () => owner.on } });
+  t.after(() => relay.close());
+  events.service.subscribe({ watcherConversationId: WATCHER, events: [SHARED, UNSHARED] });
+  const { key } = pairFakeExtension(relay.service);
+  const ext = startFakeExtension({ url: relay.socketUrl, key });
+  t.after(() => ext.close());
+  await ext.welcome;
+  await sendState(ext, [fakeTab(5)]);
+  assert.equal(tabEvents(events.db).length, 1, 'held for the batching');
+  assert.equal(relay.service.agentsSettingChanged(true), 0, 'switched on: nothing to drop');
+  assert.equal(tabEvents(events.db).length, 1);
+  owner.on = false;
+  assert.equal(relay.service.agentsSettingChanged(false), 1);
+  owner.on = true;
+  clock.advance(RELAY_EVENT_LIMITS.coalesceMs * 4);
+  assert.deepEqual(eventMessages(events.db), [], 'off and on again before the flush: nothing delivered');
+
+  const warnings = [];
+  const failing = await startBrowserLinkTestRelay({ serviceOptions: {
+    relayEvents: { useBrowserTabs() {}, recordBrowserTab() { return 0; }, dropHeldBrowserTabs() { throw new Error('database is locked'); } },
+    registry: { listAll: () => [] },
+    agentsEnabled: () => false,
+    logger: { log() {}, warn: (line) => warnings.push(line) },
+  } });
+  t.after(() => failing.close());
+  assert.equal(failing.service.agentsSettingChanged(false), 0);
+  assert.ok(warnings.some((line) => /held tab events could not be dropped: database is locked/.test(line)), warnings.join('\n'));
+});
+
 
 test('the relay\'s own gate: a paired relay watches the tabs only while its registry entry has browserAccess', async (t) => {
   const home = eventRelay('home-test');
@@ -375,7 +596,7 @@ test('the relay\'s own gate: a paired relay watches the tabs only while its regi
     { id: 'rr_fixture_b', relayId: NO_ACCESS_ID, name: 'relay B', browserAccess: false },
     { id: 'rr_fixture_c', relayId: UNSET_ID, name: 'relay C' },
   ];
-  const relay = await startBrowserLinkTestRelay({ db: home.db, serviceOptions: { relayEvents: home.service, registry: { listAll: () => entries } } });
+  const relay = await startBrowserLinkTestRelay({ db: home.db, serviceOptions: { relayEvents: home.service, registry: { listAll: () => entries }, agentsEnabled: () => true } });
   t.after(() => relay.close());
   const subscribe = (subscriberRelayId, extra = {}) => home.service.subscribeServed({ subscriberRelayId, watcherId: WATCHER, events: [SHARED, UNSHARED], ...extra });
   for (const id of [NO_ACCESS_ID, UNSET_ID, 'relay-fixture-unknown']) {

@@ -20,7 +20,7 @@ start marker a helper asserts. "other" is an assertion on the text that is neith
 a count, a value read out of it). Sections are the runtime's own `// ─── … ───` markers, each
 running to the next one, so they are coarse ("Web Push" also holds the worker launch code).
 
-Readers: 36 files, 506 assertions: 389 presence, 34 absence (6 without an anchor), 83 other.
+Readers: 36 files, 508 assertions: 391 presence, 34 absence (6 without an anchor), 83 other.
 
 ## Absence assertions without a positive anchor
 
@@ -38,12 +38,12 @@ Readers: 36 files, 506 assertions: 389 presence, 34 absence (6 without an anchor
 | Section | Files | Presence | Absence | Other |
 | --- | ---: | ---: | ---: | ---: |
 | (imports and paths) | 7 | 8 | 0 | 2 |
-| Config | 12 | 31 | 1 | 2 |
+| Config | 13 | 32 | 1 | 2 |
 | SQLite Setup | 2 | 3 | 0 | 2 |
 | Prepared Statements | 6 | 7 | 0 | 4 |
 | Claude Cloud (provider 'claude-cloud') | 5 | 10 | 0 | 4 |
 | Provider CLI install / binary binding | 3 | 1 | 0 | 3 |
-| Web Push | 15 | 49 | 6 | 20 |
+| Web Push | 15 | 50 | 6 | 20 |
 | Queued relay restart / shutdown | 8 | 15 | 0 | 1 |
 | Deferred host suspend | 4 | 17 | 0 | 1 |
 | Relay events | 1 | 1 | 0 | 0 |
@@ -397,9 +397,11 @@ Readers: 36 files, 506 assertions: 389 presence, 34 absence (6 without an anchor
 | Line | Kind | Reads | Pattern | Section | Anchor |
 | ---: | --- | --- | --- | --- | --- |
 | 41 | presence | runtimeSource (file) | `\nconst \{ [^\n]*getGrokProviderSettings, setGrokProviderSettings, re…` | Prepared Statements |  |
-| 42 | presence | runtimeSource (file) | `providerType === 'grok'` | Web Push |  |
-| 43 | presence | runtimeSource (file) | `getGrokProviderSettings,` | Prepared Statements |  |
-| 48 | absence | runtimeSource (file) | `managedProvider = \[\|reconcileUnstartedConversationProviders` | (whole file) | same test (line 41) |
+| 44 | presence | runtimeSource (file) | `return applyGrokProviderEnvironment\(cleared, \{[\s\S]*?\n      apiKe…` | Web Push |  |
+| 45 | presence | runtimeSource (file) | `grok: \(\) => \[readAppSettingValue\(GROK_API_KEY_SETTING_KEY\), proc…` | Config |  |
+| 46 | presence | runtimeSource (file) | `providerType === 'grok'` | Web Push |  |
+| 47 | presence | runtimeSource (file) | `getGrokProviderSettings,` | Prepared Statements |  |
+| 52 | absence | runtimeSource (file) | `managedProvider = \[\|reconcileUnstartedConversationProviders` | (whole file) | same test (line 41) |
 
 ### server/server-runtime-host-suspend.test.mjs
 
@@ -738,17 +740,17 @@ Readers: 36 files, 506 assertions: 389 presence, 34 absence (6 without an anchor
 
 | Line | Kind | Reads | Pattern | Section | Anchor |
 | ---: | --- | --- | --- | --- | --- |
-| 547 | presence | built (slice) |  | Claude Cloud (provider 'claude-cloud') |  |
-| 548 | other | source (file) | `\nconst stmts = {` | Prepared Statements |  |
-| 553 | other | built (slice) | `the redaction before the Claude API service` | Claude Cloud (provider 'claude-cloud') |  |
-| 555 | presence | deepseekCall (slice) |  | Claude Cloud (provider 'claude-cloud') |  |
-| 556 | other | claudeApi (slice) | `the Claude API service before the DeepSeek provider` | Claude Cloud (provider 'claude-cloud') |  |
-| 557 | other | source (file) | `createDeepSeekProvider(` | Claude Cloud (provider 'claude-cloud') |  |
-| 559 | presence | claudeApiSource (slice) | `writeSetting: \(key, value\) => \{\n    stmts\.upsertAppSetting\.run\…` | Claude Cloud (provider 'claude-cloud') |  |
-| 575 | presence | parser (slice) |  | Dead-worker detection |  |
-| 576 | presence | redaction (slice) |  | Dead-worker detection |  |
-| 577 | other | parser (slice) |  | Dead-worker detection |  |
-| 580 | absence | before (slice) | `\napp\.(?:get\|post\|put\|patch\|delete\|all)\(` | Dead-worker detection | same test (line 576) |
+| 562 | presence | built (slice) |  | Claude Cloud (provider 'claude-cloud') |  |
+| 563 | other | source (file) | `\nconst stmts = {` | Prepared Statements |  |
+| 568 | other | built (slice) | `the redaction before the Claude API service` | Claude Cloud (provider 'claude-cloud') |  |
+| 570 | presence | deepseekCall (slice) |  | Claude Cloud (provider 'claude-cloud') |  |
+| 571 | other | claudeApi (slice) | `the Claude API service before the DeepSeek provider` | Claude Cloud (provider 'claude-cloud') |  |
+| 572 | other | source (file) | `createDeepSeekProvider(` | Claude Cloud (provider 'claude-cloud') |  |
+| 574 | presence | claudeApiSource (slice) | `writeSetting: \(key, value\) => \{\n    stmts\.upsertAppSetting\.run\…` | Claude Cloud (provider 'claude-cloud') |  |
+| 590 | presence | parser (slice) |  | Dead-worker detection |  |
+| 591 | presence | redaction (slice) |  | Dead-worker detection |  |
+| 592 | other | parser (slice) |  | Dead-worker detection |  |
+| 595 | absence | before (slice) | `\napp\.(?:get\|post\|put\|patch\|delete\|all)\(` | Dead-worker detection | same test (line 591) |
 
 ## Files that name the runtime but do not read its text
 

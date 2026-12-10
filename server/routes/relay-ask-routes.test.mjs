@@ -14,7 +14,7 @@ import { RELAY_ASK_REMOTE_PATHS } from '../services/relay-ask-link-service.mjs';
 import { REMOTE_RELAY_ERROR_CODES as CODES } from '../../shared/remote-relay-contract.mjs';
 import { questionExpiresAt } from '../../shared/question-timeout.mjs';
 import { registerAskUserRoutes } from './ask-user-routes.mjs';
-import { registerRelayAskRoutes } from './relay-ask-routes.mjs';
+import { pairedAnswerFailure, registerRelayAskRoutes } from './relay-ask-routes.mjs';
 import { createPushDispatchService } from '../services/push-dispatch-service.mjs';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
@@ -70,7 +70,7 @@ function formatQuestionRow(row) {
   };
 }
 
-function boot({ inboundEnabled = true, client = null, boards = false, questionNotice = null, pairedRelays = null, pushQuestion = undefined, projects = false } = {}) {
+function boot({ inboundEnabled = true, client = null, boards = false, questionNotice = null, pairedRelays = null, pushQuestion = undefined, projects = false, checkAnswer = null } = {}) {
   const db = new Database(':memory:');
   applySchema(db);
   seed(db);
@@ -89,6 +89,7 @@ function boot({ inboundEnabled = true, client = null, boards = false, questionNo
     db,
     relayEvents: { noteQuestion() {}, noteQuestionAnswered: (outcome) => told.push(outcome) },
     ...(pushQuestion ? { pushQuestion } : {}),
+    ...(checkAnswer ? { checkAnswer } : {}),
     logger: { log() {}, warn() {} },
   });
   const remoteRelayInbound = {
@@ -249,6 +250,36 @@ test('an ask is answered and dismissed through the question routes by the user, 
   assert.equal(dismissed.body.question.status, 'dismissed');
   assert.equal(fx.told.at(-1).detail.dismissed, true);
   assert.equal((await fx.call('GET', '/api/relay-question/:id', { params: { id: second.id } })).body.question.kind, 'ask');
+});
+
+test('a plan stub\'s answer on an archived or moving project is refused with 409 and the project\'s code, the card staying open; its dismissal goes through', async () => {
+  let block = { code: 'PROJECT_ARCHIVED', message: 'This card is plan stub ps-0001 of project alpha, which is archived: unarchive the project to answer, or dismiss the card.', projectId: 'prj_a', sliceKey: 'ps-0001' };
+  const fx = boot({ checkAnswer: () => block });
+  const ask = fx.asks.create({ conversationId: SESSION, createdBy: LEAD, ...QUESTION });
+  const archived = await fx.call('POST', '/api/relay-question/:id/answer', { params: { id: ask.id }, body: { answer: 'SQLite' } });
+  assert.equal(archived.status, 409);
+  assert.deepEqual(archived.body, { error: block.message, code: 'PROJECT_ARCHIVED', projectId: 'prj_a', sliceKey: 'ps-0001' });
+  assert.equal(fx.asks.get(ask.id).status, 'pending');
+  assert.equal(fx.told.length, 0);
+  block = { code: 'PROJECT_MOVING', message: 'This card is plan stub ps-0001 of project alpha, which is moving to another relay: try again shortly.' };
+  const moving = await fx.call('POST', '/api/relay-question/:id/answer', { params: { id: ask.id }, body: { answer: 'SQLite' } });
+  assert.deepEqual([moving.status, moving.body.code, moving.body.error], [409, 'PROJECT_MOVING', block.message]);
+  const dismissed = await fx.call('POST', '/api/relay-question/:id/dismiss', { params: { id: ask.id } });
+  assert.equal(dismissed.status, 200, JSON.stringify(dismissed.body));
+  assert.equal(dismissed.body.question.status, 'dismissed');
+  assert.equal(fx.told.at(-1).detail.dismissed, true);
+});
+
+test('a paired relay\'s refusal of an answer sent there reaches this relay\'s Inbox as it came: its 4xx status, code and reason', () => {
+  const refusal = Object.assign(new Error('Relay lab-relay answered 409'), {
+    code: 'HTTP_409', status: 409,
+    remoteBody: { error: 'This card is plan stub ps-0001 of project alpha, which is archived: unarchive the project to answer, or dismiss the card.', code: 'PROJECT_ARCHIVED' },
+  });
+  assert.deepEqual(pairedAnswerFailure(refusal, PAIRED), { status: 409, body: { error: refusal.remoteBody.error, code: 'PROJECT_ARCHIVED' } });
+  // A 4xx without a body keeps the client's own words; no answer at all is 502.
+  assert.deepEqual(pairedAnswerFailure(Object.assign(new Error('lab-relay: not found'), { code: 'NOT_FOUND', status: 404 }), PAIRED), { status: 404, body: { error: 'lab-relay: not found', code: 'NOT_FOUND' } });
+  const offline = pairedAnswerFailure(Object.assign(new Error(''), { code: '', remoteBody: { code: 'IGNORED' } }), PAIRED);
+  assert.deepEqual(offline, { status: 502, body: { error: 'Relay "lab-relay" did not answer.', code: CODES.offline } });
 });
 
 test('/api/relay-questions names each card\'s kind, and lists asks only when asked to', async () => {

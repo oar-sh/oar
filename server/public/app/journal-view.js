@@ -1874,7 +1874,7 @@ function updateNewConversationProviderHelp(provider = 'github') {
     return;
   }
   if (normalizedProvider === 'grok') {
-    help.textContent = "Grok chats use the host machine's logged-in Grok credentials (grok login or XAI_API_KEY).";
+    help.textContent = "Grok chats use the xAI API key saved in Settings, otherwise XAI_API_KEY in the relay's environment, otherwise the host's grok login (under tmux, an XAI_API_KEY in ~/.profile comes before the login).";
     return;
   }
   if (normalizedProvider === 'deepseek') {

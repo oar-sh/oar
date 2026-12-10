@@ -262,8 +262,23 @@ test('a key used as a property name is renamed, in order, without touching the o
   );
 });
 
+test('a saved xAI API key (Grok) is taken out of what a worker posts', () => {
+  const xaiKey = 'xai-test-0000000000000000000000';
+  const settings = { grok_api_key: xaiKey };
+  const middleware = createWorkerPostRedaction({ readSetting: (key) => settings[key] || '' });
+  assert.deepEqual(
+    runMiddleware(middleware, { method: 'POST', path: '/api/activity', headers: WORKER_HEADERS, body: { text: `env XAI_API_KEY=${xaiKey}` } }),
+    { text: 'env XAI_API_KEY=[redacted]' },
+  );
+  // The settings route itself stores it as typed.
+  assert.deepEqual(
+    runMiddleware(middleware, { method: 'POST', path: '/api/settings/grok', headers: WORKER_HEADERS, body: { apiKey: xaiKey } }),
+    { apiKey: xaiKey },
+  );
+});
+
 test('the saved keys come from the registered settings; a provider registers by one entry', () => {
-  assert.deepEqual(SAVED_PROVIDER_KEY_SETTINGS.map((entry) => entry.provider), ['deepseek', 'claude-api']);
+  assert.deepEqual(SAVED_PROVIDER_KEY_SETTINGS.map((entry) => entry.provider), ['deepseek', 'claude-api', 'grok']);
   assert.deepEqual(readSavedProviderKeys({ readSetting }), [SAVED_KEY]);
   assert.deepEqual(readSavedProviderKeys({ readSetting: () => '' }), []);
   assert.deepEqual(readSavedProviderKeys({ readSetting: () => 'short' }), []);

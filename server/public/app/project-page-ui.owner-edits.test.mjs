@@ -354,6 +354,67 @@ test('Restore of a dropped slice: planned again, with its version, no dialog; Re
   assert.equal(document.activeElement, sliceMenu('slc_t1'));
 });
 
+test('a click on a "…" while its menu is open closes it: a pointer\'s press and click, or a key\'s click; the next click opens it again', async () => {
+  await load([BEDS(), DONE()]);
+  const press = (node) => node.dispatchEvent(new window.MouseEvent('pointerdown', { bubbles: true, cancelable: true }));
+  const click = (node) => node.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  // A pointer: the press closes the menu (a press outside it), the click must not open it again.
+  await openSliceMenu('slc_t2');
+  press(sliceMenu('slc_t2'));
+  click(sliceMenu('slc_t2'));
+  await wait(0);
+  assert.equal(menu(), null, 'the slice menu stays closed');
+  assert.equal(sliceMenu('slc_t2').getAttribute('aria-expanded'), 'false');
+  press(sliceMenu('slc_t2'));
+  click(sliceMenu('slc_t2'));
+  await wait(0);
+  assert.ok(menu(), 'the next click opens it again');
+  // Another "…" pressed while one menu is open opens its own.
+  press(menuButton('mil_d'));
+  click(menuButton('mil_d'));
+  await wait(0);
+  assert.deepEqual(entries(), ['Rename…', 'Close', 'Park', 'Add slice…']);
+  assert.equal(menuButton('mil_d').getAttribute('aria-expanded'), 'true');
+  // A key's click (no press) closes it too, and the next opens it.
+  click(menuButton('mil_d'));
+  await wait(0);
+  assert.equal(menu(), null, 'the milestone menu closed');
+  assert.equal(menuButton('mil_d').getAttribute('aria-expanded'), 'false');
+  click(menuButton('mil_d'));
+  await wait(0);
+  assert.ok(menu());
+  // A press on the "…" that never clicked, then a key: the key's click opens as usual.
+  document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  await wait(0);
+  press(sliceMenu('slc_t1'));
+  document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  click(sliceMenu('slc_t1'));
+  await wait(0);
+  assert.ok(menu(), 'opened');
+  document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  assert.deepEqual(requests, []);
+});
+
+test('the page routes no Reopen or Move button of its own: only the slice\'s "…" menu opens them', async () => {
+  await load([{ ...BEDS(), slices: [slice('slc_t2', 't2', 'verified')] }, DONE()]);
+  for (const action of ['reopen', 'move']) {
+    const stray = document.createElement('button');
+    Object.assign(stray.dataset, { pageAction: action, sliceId: 'slc_t2', sliceKey: 't2', projectId: 'prj_walnut', version: '1' });
+    host.querySelector('.project-page').append(stray);
+    stray.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+    await wait(10);
+    assert.equal(document.querySelector('body > dialog.project-reopen-dialog'), null, action);
+    stray.remove();
+  }
+  await openSliceMenu('slc_t2');
+  await choose('Reopen…');
+  const dialog = document.querySelector('body > dialog.project-reopen-dialog');
+  assert.ok(dialog, 'the menu still opens Reopen');
+  dialog.querySelector('.project-reopen-cancel').click();
+  await wait(10);
+  assert.deepEqual(requests, []);
+});
+
 test('a slice link has Remove: it asks first (Cancel sends nothing), then deletes it, reloads and puts the focus on the next Remove; a link gone meanwhile closes, says so and reloads', async () => {
   const link = (id, title) => ({ id, sliceId: 'slc_t1', kind: 'url', ref: `https://example.com/${title}`, title });
   links = [link(11, 'a'), link(12, 'b'), { id: 13, sliceId: null, kind: 'url', ref: 'https://example.com/p', title: 'p' }];

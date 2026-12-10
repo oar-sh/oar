@@ -665,6 +665,32 @@ function openMilestoneMenu(opener) {
   });
 }
 
+// The "…" whose menu is open ({ opener, menu }), and the "…" whose menu a
+// pointer-down on it has just closed: the click that follows must not open it again.
+let shownMenu = null;
+let pressedShut = null;
+
+// A second click on a "…" closes its menu. With a pointer the press closed it
+// already (context-menu.mjs closes on a press outside the menu); a key's
+// click closes it here.
+function menuShutBy(opener) {
+  if (pressedShut === opener) {
+    pressedShut = null;
+    return true;
+  }
+  if (shownMenu?.opener === opener && shownMenu.menu.isConnected) {
+    closeContextMenu();
+    return true;
+  }
+  return false;
+}
+
+// Noted on the window, before the document's listener closes the menu.
+function notePress(event) {
+  const target = event.target instanceof Element ? event.target : null;
+  pressedShut = target && shownMenu?.menu.isConnected && shownMenu.opener.contains(target) ? shownMenu.opener : null;
+}
+
 // A "…" menu under its button (context-menu.mjs): `entries` as the view's
 // menu builders answer them, `run(id)` for the one chosen; Escape runs `focus`.
 function openMenuUnder(opener, entries, run, { label, focus }) {
@@ -678,10 +704,12 @@ function openMenuUnder(opener, entries, run, { label, focus }) {
   opener.setAttribute('aria-expanded', 'true');
   const menu = openContextMenu(rect.left, rect.bottom + 2, items, { label, onEscape: focus });
   menu.classList.add('project-page-menu');
+  shownMenu = { opener, menu };
   // aria-expanded follows the menu: it goes when the menu does.
   const watch = new window.MutationObserver(() => {
     if (menu.isConnected) return;
     watch.disconnect();
+    if (shownMenu?.menu === menu) shownMenu = null;
     opener.setAttribute('aria-expanded', 'false');
   });
   watch.observe(document.body, { childList: true });
@@ -950,10 +978,8 @@ async function act(target, { back }) {
   if (action === 'back') return back();
   if (action === 'refresh') return reload({ paired: true });
   if (action === 'open' || data.inboxAction === 'open') return data.sessionId ? window.openConversation?.(data.sessionId) : null;
-  if (action === 'reopen') return openReopen(target);
-  if (action === 'move') return openMove(target);
-  if (action === 'milestone-menu') return openMilestoneMenu(target);
-  if (action === 'slice-menu') return openSliceMenu(target);
+  if (action === 'milestone-menu') return menuShutBy(target) ? null : openMilestoneMenu(target);
+  if (action === 'slice-menu') return menuShutBy(target) ? null : openSliceMenu(target);
   if (action === 'remove-link') return openRemoveLink(target);
   if (action === 'add-milestone') return openMilestoneDialog(target);
   if (action === 'hide-finished') return toggleHideFinished();
@@ -997,6 +1023,9 @@ function noteMilestoneFold(head) {
 export function bindProjectPageHost(host, { back = () => {} } = {}) {
   if (hostBound || !host) return;
   hostBound = true;
+  window.addEventListener('pointerdown', notePress, true);
+  // A key's click comes without a press: an earlier press that never clicked counts no more.
+  window.addEventListener('keydown', () => { pressedShut = null; }, true);
   host.addEventListener('click', (event) => {
     const fold = event.target instanceof Element ? event.target.closest('button.project-slice-head[data-slice-fold]') : null;
     if (fold && fold.closest('.project-page')) {

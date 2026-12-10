@@ -512,19 +512,33 @@ function findMilestoneOrNull(view, ref) {
   return (view?.milestones || []).find((milestone) => String(milestone.id).toLowerCase() === wanted || String(milestone.key).toLowerCase() === wanted) || null;
 }
 
+// The milestones as this call's earlier steps leave them: the ones it adds
+// (open, under a stand-in id) and its renames, so that a later part naming a
+// milestone by its new key is placed.
+function milestonesAfterEdits(args, view) {
+  const milestones = (view?.milestones || []).map((milestone) => ({ id: milestone.id, key: milestone.key, state: milestone.state }));
+  for (const item of args.milestones?.add || []) milestones.push({ id: `new:${text(item.key)}`, key: text(item.key), state: 'open' });
+  for (const item of args.milestones?.update || []) {
+    const found = findMilestoneOrNull({ milestones }, item.milestone);
+    if (found && text(item.key)) found.key = text(item.key);
+  }
+  return { milestones };
+}
+
 /**
  * slices.move as steps, one per item, after the slices added and before the
  * order. Every move needs `slices`; one from an open milestone into a parked
  * one `milestones` too, read from the milestones as this call leaves them
- * (its parks and unparks run first) and the slices where its earlier adds
+ * (its adds, renames, parks and unparks run first) and the slices where its earlier adds
  * and moves put them. A move whose slice or milestone the view cannot
  * place asks `slices` alone; the service checks the rights again when it
  * writes, and refuses what it cannot find.
  */
-function moveSteps(args, view, target) {
+function moveSteps(args, readView, target) {
   const items = args.slices?.move || [];
   if (!items.length) return [];
-  const parked = new Set((view?.milestones || []).filter((milestone) => milestone.state === 'parked').map((milestone) => milestone.id));
+  const view = milestonesAfterEdits(args, readView);
+  const parked = new Set(view.milestones.filter((milestone) => milestone.state === 'parked').map((milestone) => milestone.id));
   for (const ref of args.milestones?.park || []) {
     const found = findMilestoneOrNull(view, ref);
     if (found) parked.add(found.id);
@@ -537,7 +551,7 @@ function moveSteps(args, view, target) {
   // the milestone each slice sits in.
   const idOfKey = new Map();
   const homeOf = new Map();
-  for (const milestone of view?.milestones || []) {
+  for (const milestone of readView?.milestones || []) {
     for (const slice of milestone.slices || []) {
       idOfKey.set(String(slice.key), slice.id.toLowerCase());
       homeOf.set(slice.id.toLowerCase(), milestone.id);

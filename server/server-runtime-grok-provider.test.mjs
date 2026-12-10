@@ -38,7 +38,11 @@ test('server-runtime exposes grok settings and launch binding', () => {
   assert.match(grokSource, /function setGrokProviderSettings\(/);
   assert.match(grokSource, /async function refreshGrokProviderModels\(/);
   // The runtime builds them once and hands them on.
-  assert.match(runtimeSource, /\nconst \{ [^\n]*getGrokProviderSettings, setGrokProviderSettings, refreshGrokProviderModels \} = createGrokProviderSettings\(\{ readAppSettingValue, stmts, db, providerModelState, planUsageService \}\);\n/);
+  assert.match(runtimeSource, /\nconst \{ [^\n]*getGrokProviderSettings, setGrokProviderSettings, refreshGrokProviderModels, readGrokApiKey, isGrokModelRefreshSetUp \} = createGrokProviderSettings\(\{ readAppSettingValue, stmts, db, providerModelState, planUsageService, noteSavedSetting: \(key, value\) => workerPostRedaction\.noteSavedSetting\(key, value\), resolveCliBinary: \(name\) => cliInstallService\.resolveCliBinary\(name\) \}\);\n/);
+  // A Grok launch carries the saved xAI API key; the relay's own Grok
+  // credentials list it first.
+  assert.match(runtimeSource, /return applyGrokProviderEnvironment\(cleared, \{[\s\S]*?\n      apiKey: readGrokApiKey\(\),\n    \}\);/);
+  assert.match(runtimeSource, /grok: \(\) => \[readAppSettingValue\(GROK_API_KEY_SETTING_KEY\), process\.env\.XAI_API_KEY, readGrokCliAuthKey\(\)\?\.key\],/);
   assert.match(runtimeSource, /providerType === 'grok'/);
   assert.match(runtimeSource, /getGrokProviderSettings,/);
   // The schema/migration block (including the grok_native_session_id column)

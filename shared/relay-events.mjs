@@ -76,7 +76,9 @@ export const PROJECT_CHANGED_ACTORS = Object.freeze(['owner', 'home_agent', 'pai
 // Events of the browsers linked to this relay (services/browser-tab-events.mjs):
 // a tab the user shares in a linked browser, and one no longer shared. Only a
 // subscription that names them gets them (never the default); they watch no
-// sessions. A paired relay's subscription needs that relay's browser access.
+// sessions. They follow the owner's setting "Agents may use linked browsers"
+// (at subscribe and at each event); a paired relay's subscription needs that
+// relay's browser access as well.
 export const RELAY_EVENT_BROWSER_TAB_SHARED_TYPE = 'browser_tab_shared';
 export const RELAY_EVENT_BROWSER_TAB_UNSHARED_TYPE = 'browser_tab_unshared';
 export const RELAY_EVENT_BROWSER_LEVEL_TYPES = Object.freeze([RELAY_EVENT_BROWSER_TAB_SHARED_TYPE, RELAY_EVENT_BROWSER_TAB_UNSHARED_TYPE]);

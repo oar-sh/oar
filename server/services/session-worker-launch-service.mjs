@@ -241,18 +241,28 @@ export function applyCursorProviderEnvironment(env = {}, {
   return next;
 }
 
+/**
+ * Grok: the worker drives the Grok CLI, which signs in with XAI_API_KEY when
+ * it is set and with the host's `grok login` otherwise. An xAI API key saved
+ * in Settings (`apiKey`) becomes the worker's XAI_API_KEY; without one, the
+ * relay environment's XAI_API_KEY stays as it is. The clear (`enabled` false)
+ * leaves XAI_API_KEY alone, so that one can still reach a Grok launch later
+ * in the chain; withoutForeignWorkerSecrets keeps it from every other kind.
+ */
 export function applyGrokProviderEnvironment(env = {}, {
   enabled = false,
   model = '',
   command = '',
+  apiKey = '',
 } = {}) {
   const next = { ...env };
-  // Host-login provider (like Claude): no API key is required in the relay.
   if (resolveWorkerKind(next) === 'grok') delete next.COPILOT_WEB_RELAY_WORKER_KIND;
   delete next.GROK_RELAY_MODEL;
   delete next.GROK_CLI_COMMAND;
   if (!enabled) return next;
   next.COPILOT_WEB_RELAY_WORKER_KIND = 'grok';
+  const normalizedApiKey = normalizeText(apiKey);
+  if (normalizedApiKey) next.XAI_API_KEY = normalizedApiKey;
   const normalizedModel = normalizeText(model);
   if (normalizedModel) next.GROK_RELAY_MODEL = normalizedModel;
   const normalizedCommand = normalizeText(command);
@@ -632,6 +642,7 @@ export const WORKER_SECRET_ENV_VARS = Object.freeze([
   'OAR_CLAUDE_API_KEY',
   'ANTHROPIC_API_KEY',
   'ANTHROPIC_AUTH_TOKEN',
+  'XAI_API_KEY',
 ]);
 
 // Secrets that are not every worker's: each entry names the kinds that get
@@ -661,13 +672,24 @@ export const WORKER_SECRET_ENV_VARS = Object.freeze([
 //   other kind has no use for them. A key a provider saves in the relay's
 //   settings goes to its own kind under a name of its own, with an entry
 //   here naming that kind alone.
+// - The xAI key is the Grok worker's alone: the one saved in Settings, put
+//   there by the Grok applier, or else the relay environment's. Under tmux it
+//   therefore comes through the secret file like the other keys, not from
+//   whatever environment the tmux server was started with.
 const WORKER_SECRET_ENV_VAR_KINDS = Object.freeze({
   CLAUDE_CODE_OAUTH_TOKEN: Object.freeze(['claude', 'claude-cloud']),
   DEEPSEEK_API_KEY: Object.freeze(['deepseek']),
   OAR_CLAUDE_API_KEY: Object.freeze(['claude-api']),
   ANTHROPIC_API_KEY: Object.freeze([]),
   ANTHROPIC_AUTH_TOKEN: Object.freeze([]),
+  XAI_API_KEY: Object.freeze(['grok']),
 });
+
+// A host credential its own worker may still find in its tmux shell when the
+// launch carries none: the Grok CLI's XAI_API_KEY, from the tmux server's
+// environment or ~/.profile, as before the relay passed it on itself. Every
+// other kind's shell still has it unset.
+const OWN_WORKER_SECRETS_KEPT_FROM_SHELL = new Set(['XAI_API_KEY']);
 
 /**
  * The secret variables the worker of this launch environment is handed, and
@@ -904,13 +926,16 @@ export function buildTmuxWorkerShellCommand(targetSessionId, env = {}, {
   // through the secret file alone, sourced after the unset, so a key the
   // launch does carry is restored from there. A second statement then unsets
   // every variable of the host session's families the shell holds, names a
-  // fixed list would miss included.
+  // fixed list would miss included. One exception: an own secret of
+  // OWN_WORKER_SECRETS_KEPT_FROM_SHELL the launch carries no value for stays
+  // as the tmux server or the login profile has it.
   const ownSecrets = new Set(workerSecretEnvVarsFor(launchEnv));
   const unset = [
     ...HOST_CLAUDE_SESSION_ENV_VARS,
     WORKER_LOG_FILE_ENV,
     ...TMUX_WORKER_EXPORTED_ENV_VARS.filter((key) => !exported.has(key)),
-    ...WORKER_SECRET_ENV_VARS.filter((key) => !ownSecrets.has(key) || !String(launchEnv?.[key] ?? '').trim()),
+    ...WORKER_SECRET_ENV_VARS.filter((key) => !ownSecrets.has(key)
+      || (!String(launchEnv?.[key] ?? '').trim() && !OWN_WORKER_SECRETS_KEPT_FROM_SHELL.has(key))),
   ];
   // `sh -lc` builds PATH from the login profile, not from the relay's; the
   // relay's Node folder goes at its end when it is not on it (see

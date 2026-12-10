@@ -49,7 +49,7 @@ export function classifyGrokError(error) {
       // Points at the relay's own UI, which renders a Sign in button for this
       // stable code (relay-error-ctas.mjs); the host-shell advice stays as the
       // fallback for anyone reading this outside a browser.
-      message: 'Grok authentication failed. Sign in from Settings → Providers → Grok, '
+      message: 'Grok authentication failed. Sign in or save an xAI API key in Settings → Providers → Grok, '
         + 'or run `grok login` on the relay host / set XAI_API_KEY.',
       isAuth: true,
       isBusy: false,

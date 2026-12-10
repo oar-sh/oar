@@ -1237,7 +1237,9 @@ try {
 }
 
 // Plan stubs in the tracker: the stub of a slice and the relay's stub counter.
-// Without them ask { stub: true } is refused; nothing else needs them.
+// Without them ask { stub: true } is refused, the owner cannot set a stub
+// floor, and a project moved in is refused (the import writes stub_floor and
+// stub_json), so a failure is logged and retried next boot.
 try {
   migratePlanStubs(db);
 } catch (error) {
