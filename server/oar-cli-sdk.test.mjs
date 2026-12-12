@@ -53,10 +53,25 @@ test('the doctor block: the folder and per SDK the pinned version and its state'
   assert.match(lines, /agent SDKs {4}: .*oar-cli-sdk-/);
   assert.match(lines, /cursor {8}: \d+\.\d+\.\d+ not installed/);
 
-  const checkout = describeAgentSdks({ env: {}, platform: 'win32' });
-  assert.equal(checkout.fromCheckout, true, 'this worktree is a checkout');
+  // A checkout with the SDK packages in its node_modules (the root package
+  // names none; a developer may have installed them there by hand).
+  const checkoutRoot = tempRoot();
+  fs.mkdirSync(path.join(checkoutRoot, '.git'));
+  const handCopies = { '@anthropic-ai/claude-agent-sdk': '0.0.1-hand', '@cursor/sdk': readAgentSdkPin('cursor').version, koffi: readAgentSdkPin('koffi').version };
+  for (const [name, version] of Object.entries(handCopies)) {
+    fs.mkdirSync(path.join(checkoutRoot, 'node_modules', name), { recursive: true });
+    fs.writeFileSync(path.join(checkoutRoot, 'node_modules', name, 'package.json'), JSON.stringify({ name, version }));
+  }
+  const checkout = describeAgentSdks({ env: {}, platform: 'win32', packageRoot: checkoutRoot });
+  assert.equal(checkout.fromCheckout, true, 'a checkout with the packages installed');
   assert.deepEqual(checkout.rows.map((row) => row.id), ['claude', 'cursor', 'koffi']);
-  assert.match(renderAgentSdkLines(checkout).join('\n'), /from the checkout's node_modules/);
+  const checkoutLines = renderAgentSdkLines(checkout).join('\n');
+  assert.match(checkoutLines, /agent SDKs {4}: from the checkout's node_modules/);
+  const claudePin = readAgentSdkPin('claude').version.replace(/\./g, '\\.');
+  assert.match(checkoutLines, new RegExp(`claude {8}: from the checkout's node_modules \\(0\\.0\\.1-hand, pin ${claudePin}\\)`), 'the hand copy against the pin');
+  assert.equal(checkout.rows.find((row) => row.id === 'cursor').installed, handCopies['@cursor/sdk']);
+  fs.rmSync(path.join(checkoutRoot, 'node_modules'), { recursive: true });
+  assert.equal(describeAgentSdks({ env: { OAR_SDK_DIR: root }, platform: 'linux', packageRoot: checkoutRoot }).fromCheckout, false, 'without them: the store');
 
   const report = renderDoctorReport({
     version: '0.9.0', nodeVersion: 'v24.0.0', platform: 'linux', layout: { checkout: false, root: '/home/dev/.oar' },

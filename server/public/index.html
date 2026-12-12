@@ -935,13 +935,13 @@
     white-space: nowrap;
   }
   #status-btn:hover { border-color: var(--accent); color: var(--accent); }
-  /* Status, Inbox and Projects show an icon and a word. store.js picks the
+  /* Status and Inbox show an icon and a word. store.js picks the
      head's form by the list's width: all words; head-short, where + New Chat
      says + New; head-icons-only (and on a phone), the icon alone (the name
      stays the button's label and title), and New Chat says New. There every
      button, ⬇ too, is a 44 px target, and the gaps and side padding are tight
      so the row stays one row in a phone's drawer at the largest font. */
-  #status-btn, #inbox-btn, #projects-btn {
+  #status-btn, #inbox-btn {
     display: inline-flex; align-items: center; justify-content: center; gap: calc(3px * var(--ui-scale));
   }
   .head-icon { line-height: 1; }
@@ -954,8 +954,7 @@
   .sidebar-header.head-icons-only #new-conv-btn { min-width: 44px; min-height: 44px; padding-left: calc(4px * var(--ui-scale)); padding-right: calc(4px * var(--ui-scale)); }
   .sidebar-header.head-icons-only #install-btn { min-width: 44px; min-height: 44px; }
   .sidebar-header.head-icons-only #status-btn,
-  .sidebar-header.head-icons-only #inbox-btn,
-  .sidebar-header.head-icons-only #projects-btn {
+  .sidebar-header.head-icons-only #inbox-btn {
     position: relative; min-width: 44px; min-height: 44px; padding: 0 calc(1px * var(--ui-scale));
   }
   .sidebar-header.head-icons-only .head-icon { font-size: 1.3rem; }
@@ -1752,9 +1751,9 @@
     text-overflow: ellipsis;
   }
   #chat-title { font-weight: 600; font-size: var(--fs-core-chat-title); display: inline; }
-  /* The lines under the title (origin, relay chips, folder, usage). On a
-     desktop a plain block, so each line keeps its own row; on a phone one
-     row that scrolls sideways (the mobile block below). */
+  /* The meta chips (origin, relay chips, folder, usage): one row, on the
+     title's row when it fits, else under it (the desktop block by
+     #chat-title-relay-schedules, the mobile block below). */
   #chat-title-meta { display: block; min-width: 0; }
   /* Long and short labels of a meta line: the long one on a desktop, the
      short one on a phone (chat-header-meta.mjs builds them). */
@@ -2303,15 +2302,43 @@
     white-space: pre-wrap;
     word-break: break-word;
   }
-  /* Settings modal tabs: same visual language as .summary-btn.model-provider-tab. */
+  /* Settings modal tabs: same visual language as .summary-btn.model-provider-tab.
+     At every width the strip scrolls sideways when its tabs do not fit (a
+     narrow window, a larger font scale), so .summary-body stays the only
+     vertical scroll container and no tab is cut off out of reach. No
+     scrollbar: the side with more tabs fades out instead (tab-strip-fade.mjs
+     marks data-fade only while the strip overflows); the fade's width is the
+     scroll padding too, so a tab scrolled into view clears it. */
   .settings-tab-strip {
     display: flex;
+    flex-wrap: nowrap;
     align-items: center;
     gap: calc(4px * var(--ui-scale));
     flex: 0 0 auto;
     padding: calc(5px * var(--ui-scale)) calc(8px * var(--ui-scale));
     border-bottom: 1px solid var(--border);
     background: var(--bg3);
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    --tab-strip-fade: calc(44px * var(--ui-scale));
+    scroll-padding-inline: var(--tab-strip-fade);
+  }
+  .settings-tab-strip::-webkit-scrollbar {
+    display: none;
+  }
+  .settings-tab-strip[data-fade="right"] {
+    -webkit-mask-image: linear-gradient(to left, transparent, #000 var(--tab-strip-fade));
+    mask-image: linear-gradient(to left, transparent, #000 var(--tab-strip-fade));
+  }
+  .settings-tab-strip[data-fade="both"] {
+    -webkit-mask-image: linear-gradient(to right, transparent, #000 var(--tab-strip-fade), #000 calc(100% - var(--tab-strip-fade)), transparent);
+    mask-image: linear-gradient(to right, transparent, #000 var(--tab-strip-fade), #000 calc(100% - var(--tab-strip-fade)), transparent);
+  }
+  .settings-tab-strip[data-fade="left"] {
+    -webkit-mask-image: linear-gradient(to right, transparent, #000 var(--tab-strip-fade));
+    mask-image: linear-gradient(to right, transparent, #000 var(--tab-strip-fade));
   }
   .settings-tab {
     flex: 0 0 auto;
@@ -4673,8 +4700,8 @@
     cursor: not-allowed;
   }
 
-  /* ── Composer: the label row (⚙, what the chat runs with, the billing
-     pill, files) above the message box and Send. ── */
+  /* ── Composer: the label row (⚙, what the chat runs with and its
+     billing, the task chip, files) above the message box and Send. ── */
   .input-row {
     display: flex;
     align-items: flex-end;
@@ -4712,12 +4739,16 @@
   #repo-browser-input-btn:hover { border-color: var(--accent); color: var(--accent); }
   #emoji-btn:hover,
   #attach-btn:hover { border-color: var(--accent); }
-  /* The label: "🔒 Opus 5.5 · high · Autopilot", one line, cut with an
+  /* The label: "🔒 Opus 5.5 · high · Auto · Code", one line, cut with an
      ellipsis. Each part is a span with data-field; a tap on one opens the
-     panel at that field. */
+     panel at that field. It is a size container: when the row leaves it
+     little room, the model and the rest ("high · Auto · Code") stack on
+     two tight lines (the query below). */
   #composer-settings-label {
     display: block;
-    flex: 1 1 auto;
+    /* Basis 0 on both: with the task chip shown, label and chip each get
+       half of the free width, whatever their text. */
+    flex: 1 1 0;
     min-width: 0;
     height: calc(28px * var(--ui-scale));
     padding: 0 calc(6px * var(--ui-scale));
@@ -4731,34 +4762,42 @@
     text-align: left;
     white-space: nowrap;
     overflow: hidden;
-    text-overflow: ellipsis;
     cursor: pointer;
+    container: composer-label / inline-size;
   }
+  .composer-settings-label-inner {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .composer-settings-line { white-space: nowrap; }
   #composer-settings-label:hover,
   #composer-settings-label[aria-expanded="true"] { border-color: var(--border); color: var(--text); }
   #composer-settings-label:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   .composer-settings-part[data-field="model"] { color: var(--text); font-weight: 600; }
   .composer-settings-part:hover { text-decoration: underline; text-underline-offset: 3px; }
   .composer-settings-sep { opacity: 0.6; }
-  /* The billing pill: the selected side of the billing toggle, in its colour. */
-  #composer-billing-pill {
-    flex: 0 0 auto;
-    height: calc(22px * var(--ui-scale));
-    padding: 0 calc(8px * var(--ui-scale));
-    border: 0;
-    border-radius: 999px;
-    color: var(--bg);
-    font: inherit;
-    font-size: var(--fs-meta-xs);
-    font-weight: 600;
-    line-height: calc(22px * var(--ui-scale));
-    white-space: nowrap;
-    cursor: pointer;
+  /* The billing word at the end: Code (subscription) in orange, API (key) in yellow. */
+  .composer-settings-part[data-field="billing"] { font-weight: 600; }
+  .composer-settings-part[data-billing="claude"] { color: var(--provider-claude); }
+  .composer-settings-part[data-billing="claude-api"] { color: var(--provider-claude-api); }
+  @container composer-label (max-width: 24em) {
+    .composer-settings-label-inner {
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      height: 100%;
+    }
+    .composer-settings-line {
+      display: block;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      line-height: 1.15;
+    }
+    .composer-settings-line-rest { font-size: 0.82em; }
+    .composer-settings-sep-lines { display: none; }
   }
-  #composer-billing-pill[hidden] { display: none; }
-  #composer-billing-pill[data-billing="claude"] { background: var(--provider-claude); }
-  #composer-billing-pill[data-billing="claude-api"] { background: var(--provider-claude-api); }
-  #composer-billing-pill:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   /* The ⚙ panel: a popover above the label row on desktop (it never covers
      the message box), a bottom sheet on a phone (see the 680px query). */
   .composer-settings {
@@ -4979,14 +5018,68 @@
     color: var(--danger);
   }
   .composer-settings-image-row .composer-settings-field { flex: 1 1 0; }
-  /* Live background-task fold above the composer. The summary reuses the
-     relay tones so its running state matches the sidebar dot / burger bars. */
+  /* Live background-task panel. It never stands as a row above the composer:
+     its chip in the label row opens it as an overlay that slides up over
+     the transcript (body.tasks-overlay-open, phone-landscape-ui.js). The
+     summary reuses the relay tones so its running state matches the
+     sidebar dot / burger bars. */
   #background-tasks-panel {
-    margin-bottom: calc(5px * var(--ui-scale)); color: var(--muted); font-size: var(--fs-meta-sm);
+    display: none;
+    margin: 0; color: var(--muted); font-size: var(--fs-meta-sm);
     border: 1px solid var(--border); border-radius: calc(10px * var(--ui-scale)); padding: calc(3px * var(--ui-scale)) calc(8px * var(--ui-scale));
     background: var(--bg3);
   }
   #background-tasks-panel[hidden] { display: none; }
+  body.tasks-overlay-open #background-tasks-panel:not([hidden]) {
+    display: block;
+    position: absolute;
+    left: calc(calc(10px * var(--ui-scale)) + env(safe-area-inset-left, 0px));
+    right: calc(calc(10px * var(--ui-scale)) + env(safe-area-inset-right, 0px));
+    bottom: calc(100% + calc(4px * var(--ui-scale)));
+    z-index: 35;
+    box-shadow: 0 calc(10px * var(--ui-scale)) calc(28px * var(--ui-scale)) rgba(0, 0, 0, 0.45);
+    animation: tasks-overlay-up 0.16s ease-out;
+  }
+  body.tasks-overlay-open #background-panel-body {
+    max-height: clamp(calc(64px * var(--ui-scale)), calc(100dvh - calc(300px * var(--ui-scale))), 60vh);
+  }
+  @keyframes tasks-overlay-up {
+    from { opacity: 0; transform: translateY(calc(8px * var(--ui-scale))); }
+    to { opacity: 1; transform: none; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    body.tasks-overlay-open #background-tasks-panel:not([hidden]) { animation: none; }
+  }
+  /* The chip: "🤖 " and the panel's summary, sharing the free width of the
+     label row half and half with the settings label, cut with an ellipsis.
+     Its width never follows its text, so the short-form fallback
+     (bg-chip-tight, background-tasks-view.mjs) cannot change it. */
+  #background-tasks-chip {
+    display: block;
+    flex: 1 1 0;
+    min-width: 0;
+    height: calc(28px * var(--ui-scale));
+    padding: 0 calc(8px * var(--ui-scale));
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: var(--bg3);
+    color: var(--text);
+    font: inherit;
+    font-size: var(--fs-meta-sm);
+    line-height: calc(26px * var(--ui-scale));
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    cursor: pointer;
+  }
+  #background-tasks-chip[hidden] { display: none; }
+  #background-tasks-chip:hover,
+  #background-tasks-chip[aria-expanded="true"] { border-color: var(--accent); }
+  #background-tasks-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  #background-tasks-chip .bg-task-spinner { vertical-align: middle; }
+  #background-tasks-chip .bg-chip-short { display: none; }
+  #background-tasks-chip.bg-chip-tight .bg-chip-full { display: none; }
+  #background-tasks-chip.bg-chip-tight .bg-chip-short { display: inline; }
   #background-tasks-summary {
     cursor: pointer; color: var(--text); width: fit-content;
     display: flex; align-items: center; gap: calc(6px * var(--ui-scale)); min-height: calc(22px * var(--ui-scale));
@@ -5737,6 +5830,53 @@
     font-size: var(--fs-meta-xs); line-height: 1.2; color: var(--muted); position: relative;
   }
   #chat-title-relay-schedules[hidden] { display: none; }
+  /* A desktop's meta row: one row of chips that never wraps, under the title,
+     or on the title's row between the title and the icons when it fits there
+     (#chat-header.chat-meta-inline, set by the header fit). Only the folder
+     shortens, from the left ("…/git/sample-repo"); the other chips are never
+     cut, and a row too narrow for them scrolls sideways. Never three rows. */
+  @media (min-width: 681px) {
+    #chat-header { --chat-meta-row-gap: calc(8px * var(--ui-scale)); }
+    #chat-title-meta {
+      display: flex; flex-wrap: nowrap; align-items: center; gap: var(--chat-meta-row-gap);
+      overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; scrollbar-width: none;
+    }
+    #chat-title-meta::-webkit-scrollbar { display: none; }
+    #chat-title-meta:not(:has(> :not([hidden]))) { display: none; }
+    #chat-title-meta > * { flex: 0 0 auto; margin-top: 0; }
+    #chat-title-meta > #chat-title-relay-events,
+    #chat-title-meta > #chat-title-relay-schedules { flex-wrap: nowrap; margin-top: 0; white-space: nowrap; }
+    /* The folder gives way first, down to a 28px floor as on a phone, never
+       to 0; what still does not fit scrolls with the row. */
+    #chat-title-meta > #chat-title-cwd { flex: 0 1 auto; min-width: calc(28px * var(--ui-scale)); margin-top: 0; }
+    /* An rtl box puts the ellipsis at the path's start; the path itself
+       stays ltr. A click shows the whole path (cwd-picker.js). */
+    #chat-title-cwd:has(> .chat-meta-long) { direction: rtl; text-align: left; cursor: pointer; }
+    #chat-title-cwd > .chat-meta-long { direction: ltr; unicode-bidi: isolate; }
+    #chat-title-cwd.chat-title-cwd-expanded { flex-shrink: 0; direction: ltr; }
+    #chat-header.chat-meta-inline #chat-title-slot { display: flex; align-items: center; gap: var(--chat-meta-row-gap); }
+    #chat-header.chat-meta-inline #chat-title-primary { flex: 0 1 auto; min-width: 0; }
+    /* The chips give way first, down to their least width (the folder at its
+       minimum); then the title ends in "…". */
+    #chat-header.chat-meta-inline #chat-title-meta { flex: 0 1000 auto; min-width: var(--chat-meta-inline-min, 0px); }
+    /* The room the fit counted for the chips beside the title is kept here
+       too: the wrap never gets narrower than the title's minimum plus the
+       chips' least width, so a wide question banner shrinks (or goes
+       compact) instead of covering them. */
+    #chat-header.chat-meta-inline #chat-title-wrap {
+      min-width: min(calc(8rem + var(--chat-meta-row-gap) + var(--chat-meta-inline-min, 0px)), 100% - calc(80px * var(--ui-scale)));
+    }
+    /* With the chips on a second line, ☰, the banner and the icons line up
+       with the title's line, not with the middle of both lines: the title's
+       line is as tall as the 28px buttons and everything sits at the top. */
+    #chat-header:not(.chat-meta-inline) { align-items: flex-start; }
+    #chat-header:not(.chat-meta-inline) #chat-title-primary { line-height: calc(28px * var(--ui-scale)); }
+    /* On their own row the chips are not boxed into the title's width: the
+       row reaches the header's right edge, under the banner and the icons
+       (the header fit sets --chat-meta-row-width, chat-header-meta.mjs). */
+    #chat-header:not(.chat-meta-inline) #chat-title-slot { overflow: visible; }
+    #chat-header:not(.chat-meta-inline) #chat-title-meta { width: var(--chat-meta-row-width, auto); }
+  }
   .relay-watch-panel[hidden] { display: none; }
   /* 📓 Questions: the conversation's asks, dropped down under 📓 (or ︙),
      placed by questions-panel-ui.js; on a phone a sheet under the header. */
@@ -5932,7 +6072,8 @@
   .msg.user.msg-steered .msg-bubble { border-style: dashed; }
   .msg.user.msg-steered .msg-label::after { content: ' · steered mid-turn'; }
   .msg.assistant.msg-steered-continuation { margin-top: calc(-2px * var(--ui-scale)); }
-  body.shared-reader-mode #background-tasks-panel { display: none; }
+  body.shared-reader-mode #background-tasks-panel,
+  body.shared-reader-mode #background-tasks-chip { display: none; }
   #model-pricing-details {
     display: none; margin-top: calc(3px * var(--ui-scale)); color: var(--muted); font-size: var(--fs-meta-sm);
   }
@@ -5952,7 +6093,6 @@
   body.shared-reader-mode #composer-label-row,
   body.shared-reader-mode #composer-settings-btn,
   body.shared-reader-mode #composer-settings-label,
-  body.shared-reader-mode #composer-billing-pill,
   body.shared-reader-mode #composer-settings,
   body.shared-reader-mode #composer-settings-backdrop,
   body.shared-reader-mode #emoji-btn,
@@ -8415,6 +8555,21 @@
     #chat-title-cwd { cursor: pointer; }
     #chat-title-cwd.chat-title-cwd-expanded .chat-meta-long { display: inline; }
     #chat-title-cwd.chat-title-cwd-expanded .chat-meta-short { display: none; }
+    /* The chips on the title's row when they fit there (the header fit sets
+       .chat-meta-inline): the header keeps one row; the title gives way down
+       to the chips' least width. */
+    #chat-header.chat-meta-inline #chat-title-meta {
+      order: 2;
+      flex: 0 1000 auto;
+      max-width: none;
+      min-width: var(--chat-meta-inline-min, 0px);
+      margin-top: 0;
+    }
+    #chat-header.chat-meta-inline #chat-title-meta > #chat-title-cwd {
+      flex-shrink: 1;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
     #chat-header-actions {
       margin-left: auto;
     }
@@ -8511,9 +8666,10 @@
     .chat-actions-menu-meta { min-height: calc(28px * var(--ui-scale)); }
     #input-area { padding: calc(2px * var(--ui-scale)) calc(8px * var(--ui-scale)) calc(calc(4px * var(--ui-scale)) + env(safe-area-inset-bottom, 0px)); }
     #jump-to-bottom-btn { width: calc(32px * var(--ui-scale)); height: calc(32px * var(--ui-scale)); right: calc(calc(12px * var(--ui-scale)) + env(safe-area-inset-right, 0px)); bottom: calc(100% + calc(10px * var(--ui-scale))); }
-    /* Phone composer: the label row (⚙, label, pill, 🗂, 📎), then the
-       message box with Send beside it. Every tap target stays 28px or more. */
-    .composer-label-row { margin-bottom: calc(3px * var(--ui-scale)); }
+    /* Phone composer: the label row (⚙, label, task chip, 🗂, 📎), then
+       the message box with Send beside it. Every tap target stays 28px or
+       more; the row's gaps are tight. */
+    .composer-label-row { margin-bottom: calc(3px * var(--ui-scale)); gap: calc(3px * var(--ui-scale)); }
     #repo-browser-input-btn { display: inline-flex; }
     #repo-browser-desktop-btn {
       display: none;
@@ -8522,7 +8678,35 @@
     #emoji-popup {
       display: none !important;
     }
-    #composer-billing-pill { height: calc(28px * var(--ui-scale)); line-height: calc(28px * var(--ui-scale)); }
+    /* The label is always on two lines here: the model, then the rest. The
+       24em container query keys on the label's own width, and a phone
+       label is often wider than that (about 300-340 px), so on a phone the
+       two lines come from the width of the screen. The label is no size
+       container here, so it can take the width of its longer line. */
+    #composer-settings-label { container-type: normal; }
+    .composer-settings-label-inner {
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      height: 100%;
+    }
+    .composer-settings-line {
+      display: block;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      line-height: 1.15;
+    }
+    .composer-settings-line-rest { font-size: 0.82em; }
+    .composer-settings-sep-lines { display: none; }
+    /* With the task chip shown, the two-line label keeps its own width and
+       the chip takes the rest: "🤖 " and the summary, the short form
+       ("🤖 2 · 2 previews") only where that cannot fit. */
+    .composer-label-row:has(> #background-tasks-chip:not([hidden])) > #composer-settings-label { flex: 0 1 auto; }
+    #background-tasks-chip {
+      min-width: calc(56px * var(--ui-scale));
+      font-size: var(--fs-meta-xs);
+      padding: 0 calc(6px * var(--ui-scale));
+    }
     #msg-input {
       min-height: calc(34px * var(--ui-scale)); max-height: 40vh;
       padding: calc(6px * var(--ui-scale)) calc(10px * var(--ui-scale)); font-size: clamp(1rem, 4.2vw, 1.12rem);
@@ -8619,17 +8803,10 @@
       border-radius: calc(10px * var(--ui-scale));
     }
     /* The tab strips scroll sideways so .summary-body stays the only vertical
-       scroll container inside the dialog. */
+       scroll container inside the dialog (Settings' strips do so at every
+       width, see .settings-tab-strip above). */
     .settings-tab-strip {
-      flex-wrap: nowrap;
-      overflow-x: auto;
-      overflow-y: hidden;
-      -webkit-overflow-scrolling: touch;
-      scrollbar-width: none;
       padding: calc(4px * var(--ui-scale)) calc(7px * var(--ui-scale));
-    }
-    .settings-tab-strip::-webkit-scrollbar {
-      display: none;
     }
     .settings-subtab-strip {
       padding: 0 0 calc(6px * var(--ui-scale));
@@ -8649,8 +8826,8 @@
        the strip from its own scroll: data-fade="right" at the start,
        "both" in between, "left" at the end, none when it fits. The fade's
        width is the scroll padding too, so a tab scrolled into view (the
-       selected one, a focused one) clears it. */
-    .settings-tab-strip,
+       selected one, a focused one) clears it. Settings' strips have all of
+       this at every width (.settings-tab-strip above). */
     .plan-usage-tab-strip,
     .context-tab-strip,
     .media-gallery-tabs,
@@ -8658,15 +8835,15 @@
       --tab-strip-fade: calc(44px * var(--ui-scale));
       scroll-padding-inline: var(--tab-strip-fade);
     }
-    :is(.settings-tab-strip, .plan-usage-tab-strip, .context-tab-strip, .media-gallery-tabs, .media-gallery-chips)[data-fade="right"] {
+    :is(.plan-usage-tab-strip, .context-tab-strip, .media-gallery-tabs, .media-gallery-chips)[data-fade="right"] {
       -webkit-mask-image: linear-gradient(to left, transparent, #000 var(--tab-strip-fade));
       mask-image: linear-gradient(to left, transparent, #000 var(--tab-strip-fade));
     }
-    :is(.settings-tab-strip, .plan-usage-tab-strip, .context-tab-strip, .media-gallery-tabs, .media-gallery-chips)[data-fade="both"] {
+    :is(.plan-usage-tab-strip, .context-tab-strip, .media-gallery-tabs, .media-gallery-chips)[data-fade="both"] {
       -webkit-mask-image: linear-gradient(to right, transparent, #000 var(--tab-strip-fade), #000 calc(100% - var(--tab-strip-fade)), transparent);
       mask-image: linear-gradient(to right, transparent, #000 var(--tab-strip-fade), #000 calc(100% - var(--tab-strip-fade)), transparent);
     }
-    :is(.settings-tab-strip, .plan-usage-tab-strip, .context-tab-strip, .media-gallery-tabs, .media-gallery-chips)[data-fade="left"] {
+    :is(.plan-usage-tab-strip, .context-tab-strip, .media-gallery-tabs, .media-gallery-chips)[data-fade="left"] {
       -webkit-mask-image: linear-gradient(to right, transparent, #000 var(--tab-strip-fade));
       mask-image: linear-gradient(to right, transparent, #000 var(--tab-strip-fade));
     }
@@ -8848,20 +9025,12 @@
       bottom: calc(100% + calc(38px * var(--ui-scale)));
     }
   }
-  /* The task panel shows on the 🤖's tap only, as an overlay above the
-     composer, left of the floating buttons. */
-  body.phone-typing #background-tasks-panel { display: none; }
-  body.phone-typing.phone-typing-tasks-open #background-tasks-panel:not([hidden]) {
-    display: block;
-    position: absolute;
+  /* The task overlay the 🤖 opens sits left of the floating buttons. */
+  body.phone-typing.tasks-overlay-open #background-tasks-panel:not([hidden]) {
     left: calc(calc(8px * var(--ui-scale)) + env(safe-area-inset-left, 0px));
     right: calc(calc(76px * var(--ui-scale)) + env(safe-area-inset-right, 0px));
-    bottom: calc(100% + calc(4px * var(--ui-scale)));
-    z-index: 35;
-    margin: 0;
-    box-shadow: 0 calc(10px * var(--ui-scale)) calc(28px * var(--ui-scale)) rgba(0, 0, 0, 0.45);
   }
-  body.phone-typing.phone-typing-tasks-open #background-panel-body {
+  body.phone-typing.tasks-overlay-open #background-panel-body {
     max-height: max(calc(64px * var(--ui-scale)), calc(100dvh - calc(150px * var(--ui-scale))));
   }
   /* The ⌄ moves left of the floating buttons. */
@@ -9019,7 +9188,6 @@
       <button id="new-conv-btn" onclick="newConversation()"><span class="head-word">+ New<span class="head-word-wide"> Chat</span></span><span class="head-word-phone">New</span></button>
       <button id="status-btn" type="button" onclick="window.toggleStatusView()" title="Status" aria-label="Status"><span class="head-icon" aria-hidden="true">📋</span><span class="head-word">Status</span></button>
       <button id="inbox-btn" type="button" onclick="window.toggleInboxView()" title="Inbox" aria-label="Inbox" aria-pressed="false"><span class="head-icon" aria-hidden="true">📥</span><span class="head-word">Inbox</span><span id="inbox-count" class="inbox-count"></span></button>
-      <button id="projects-btn" type="button" onclick="window.toggleProjectsView()" title="Projects" aria-label="Projects" aria-pressed="false"><span class="head-icon" aria-hidden="true">📁</span><span class="head-word">Projects</span></button>
       <div id="sidebar-actions">
         <button id="install-btn" class="header-icon-btn" onclick="promptInstallApp()" title="Install app to home screen" aria-label="Install app">⬇</button>
       </div>
@@ -9061,8 +9229,10 @@
         <button id="message-search-btn" class="header-icon-btn" onclick="openMessageSearchModal()" title="Search messages" aria-label="Search messages">🔍</button>
         <button id="context-btn" class="header-icon-btn" onclick="showContext()" title="Check current context" aria-label="Check current context">🧠</button>
         <button id="usage-btn" class="header-icon-btn" type="button" title="Check usage" aria-label="Check usage" hidden>📊</button>
+        <button id="projects-btn" class="header-icon-btn" type="button" onclick="window.toggleProjectsView()" title="Projects" aria-label="Projects" aria-pressed="false">📁</button>
         <button id="theme-toggle-btn" class="header-icon-btn" type="button" title="Day/Night mode" aria-label="Day/Night mode" hidden>☀️</button>
         <button id="fullscreen-btn" class="header-icon-btn" onclick="toggleFullscreen()" title="Toggle fullscreen" aria-label="Toggle fullscreen">⛶</button>
+        <button id="view-close-btn" class="header-icon-btn" type="button" title="Close" aria-label="Close" hidden>✕</button>
         <div id="chat-actions-menu-wrap">
           <button id="chat-actions-menu-btn" class="header-icon-btn" type="button" title="Menu" aria-label="Menu" aria-haspopup="menu" aria-expanded="false">︙</button>
           <div id="chat-actions-menu" role="menu" hidden>
@@ -9080,6 +9250,7 @@
             <button id="chat-menu-context" class="chat-actions-menu-item chat-menu-twin" type="button" role="menuitem" hidden>🧠 Context usage</button>
             <button id="chat-menu-theme-toggle" class="chat-actions-menu-item chat-menu-twin" type="button" role="menuitem" hidden>🌙/☀️ Day/Night mode</button>
             <button id="chat-menu-usage" class="chat-actions-menu-item chat-menu-twin" type="button" role="menuitem">📊 Check Usage</button>
+            <button id="chat-menu-projects" class="chat-actions-menu-item chat-menu-twin" type="button" role="menuitem" hidden>📁 Projects</button>
             <button id="chat-menu-fullscreen" class="chat-actions-menu-item chat-menu-twin" type="button" role="menuitem" hidden>⛶ Fullscreen</button>
             <button id="chat-menu-compact" class="chat-actions-menu-item" type="button" role="menuitem" hidden disabled aria-hidden="true" tabindex="-1" style="display:none">🗜️ Compact</button>
             <button id="chat-menu-share-conversation" class="chat-actions-menu-item" type="button" role="menuitem">➡️ Share conversation</button>
@@ -9087,6 +9258,7 @@
             <button id="chat-menu-preview-shared" class="chat-actions-menu-item" type="button" role="menuitem">🔍 Preview as shared</button>
             <button id="chat-menu-archive" class="chat-actions-menu-item" type="button" role="menuitem">🗄️ Archive conversation</button>
             <button id="chat-menu-group" class="chat-actions-menu-item" type="button" role="menuitem">🧩 Session group…</button>
+            <button id="chat-menu-bots" class="chat-actions-menu-item" type="button" role="menuitem" hidden disabled aria-hidden="true" tabindex="-1">🤖 Telegram bots…</button>
             <button id="chat-menu-refresh-history" class="chat-actions-menu-item" type="button" role="menuitem" hidden disabled aria-hidden="true" tabindex="-1" style="display:none">🔄️ Refresh history</button>
             <button id="chat-menu-worker-log" class="chat-actions-menu-item" type="button" role="menuitem">📜 Worker log</button>
             <button id="chat-menu-select-models" class="chat-actions-menu-item" type="button" role="menuitem">🤗 Select Models<span id="chat-menu-select-models-dot" class="chat-menu-new-dot" aria-hidden="true" hidden></span></button>
@@ -9133,6 +9305,7 @@
       <div id="emoji-popup" aria-hidden="true"></div>
       <div id="slash-autocomplete-popup" aria-hidden="true" role="listbox"></div>
       <div id="mention-autocomplete-popup" aria-hidden="true" role="listbox" aria-label="Remote relays"></div>
+      <!-- Shown only as the slide-up its chip (or typing mode's 🤖) opens. -->
       <details id="background-tasks-panel" hidden>
         <summary id="background-tasks-summary"></summary>
         <div id="background-panel-body">
@@ -9141,19 +9314,20 @@
         </div>
       </details>
       <!-- Typing mode on a phone turned sideways (phone-landscape-ui.js): the
-           task line and the label row fold into these two while the keyboard
+           task chip and the label row fold into these two while the keyboard
            is up. -->
       <div id="composer-floats">
         <button id="background-tasks-float" type="button" title="Background tasks" aria-label="Background tasks" aria-expanded="false" aria-controls="background-tasks-panel" hidden>🤖</button>
         <button id="composer-float-settings" type="button" title="Chat settings" aria-label="Chat settings" aria-haspopup="dialog" aria-expanded="false" aria-controls="composer-settings" hidden>⚙</button>
       </div>
-      <!-- The label row: ⚙, what the chat runs with, billing, files. The panel
+      <!-- The label row: ⚙, what the chat runs with and its billing, the task chip, files. The panel
            holds the composer's selects (composer-settings-ui.js); they keep
            their ids and their listeners in bootstrap.js. -->
       <div id="composer-label-row" class="composer-label-row">
         <button id="composer-settings-btn" type="button" title="Chat settings" aria-label="Chat settings" aria-haspopup="dialog" aria-expanded="false" aria-controls="composer-settings">⚙</button>
         <button id="composer-settings-label" type="button" title="Chat settings" aria-haspopup="dialog" aria-expanded="false" aria-controls="composer-settings"></button>
-        <button id="composer-billing-pill" type="button" hidden></button>
+        <!-- The background-task panel's chip: its summary; a tap slides the panel up (phone-landscape-ui.js). -->
+        <button id="background-tasks-chip" type="button" title="Background tasks" aria-label="Background tasks" aria-expanded="false" aria-controls="background-tasks-panel" hidden></button>
         <button id="repo-browser-input-btn" onclick="openRepoBrowser()" title="Open file explorer" aria-label="Open file explorer">🗂️</button>
         <button id="attach-btn" onclick="document.getElementById('image-input').click()" title="Attach file">📎</button>
         <button id="emoji-btn" onclick="toggleEmojiPicker()" title="Emoji picker (Tip: Win + .)">🙂</button>
@@ -9420,6 +9594,16 @@
         tabindex="-1"
         data-settings-tab="notifications"
       >Notifications</button>
+      <button
+        id="settings-tab-bots"
+        class="settings-tab"
+        type="button"
+        role="tab"
+        aria-selected="false"
+        aria-controls="settings-panel-bots"
+        tabindex="-1"
+        data-settings-tab="bots"
+      >Bots</button>
     </div>
     <div class="summary-body summary-body-form">
       <div
@@ -10872,6 +11056,18 @@
           <div id="push-device-list" style="width: 100%;"></div>
           <div class="settings-help">Notifications are only sent while no device has the app in the foreground; a new sign-in is sent at once, to every device but the new one. Content defaults to generic text; message previews are opt-in per device.</div>
         </div>
+      </div>
+      <!-- Settings → Bots (bots-settings.js draws it): the relay's Telegram bots. -->
+      <div
+        id="settings-panel-bots"
+        class="settings-panel"
+        role="tabpanel"
+        tabindex="0"
+        aria-labelledby="settings-tab-bots"
+        data-settings-panel="bots"
+        hidden
+      >
+        <div id="bots-settings-root"></div>
       </div>
     </div>
   </div>

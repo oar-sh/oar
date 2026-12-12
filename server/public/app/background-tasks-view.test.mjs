@@ -71,6 +71,9 @@ panelEl.querySelector = (selector) => {
   return null;
 };
 
+const chipEl = new FakeElement('button');
+chipEl.hidden = true;
+
 const listenerTarget = { addEventListener() {} };
 globalThis.window = {
   location: { pathname: '/' },
@@ -80,7 +83,11 @@ globalThis.window = {
 globalThis.document = {
   documentElement: { clientHeight: 0 },
   addEventListener() {},
-  getElementById(id) { return id === 'background-tasks-panel' ? panelEl : listenerTarget; },
+  getElementById(id) {
+    if (id === 'background-tasks-panel') return panelEl;
+    if (id === 'background-tasks-chip') return chipEl;
+    return listenerTarget;
+  },
   createElement(tag) { return new FakeElement(tag); },
 };
 globalThis.sessionStorage = {
@@ -111,6 +118,8 @@ const {
   findBackgroundTask,
   setSubagentStepCounter,
   panelSummaryText,
+  panelChipShortText,
+  chipNeedsShortForm,
 } = await import('./background-tasks-view.mjs');
 
 // Normalized digest shape (values lifted from the reference run record in
@@ -590,6 +599,49 @@ test('the panel summary counts only live tasks as running', () => {
   assert.equal(panelSummaryText(2, 0, 1), '2 background tasks running · 1 finished');
   assert.equal(panelSummaryText(1, 1, 0), '1 background task running · 1 preview');
   assert.equal(panelSummaryText(0, 0, 3), '3 finished');
+});
+
+test('the chip short form: "🤖 2 · 1 done · 2 previews"', () => {
+  assert.equal(panelChipShortText(2, 2, 0), '🤖 2 · 2 previews');
+  assert.equal(panelChipShortText(2, 2, 1), '🤖 2 · 1 done · 2 previews');
+  assert.equal(panelChipShortText(0, 1, 0), '1 preview');
+  assert.equal(panelChipShortText(0, 0, 3), '3 done');
+  assert.equal(panelChipShortText(0, 0, 0), '');
+});
+
+test('the chip falls back to the short form only when the summary overflows', () => {
+  assert.equal(chipNeedsShortForm(180, 120), true, 'overflow: short form');
+  assert.equal(chipNeedsShortForm(118, 120), false, 'fits: the summary');
+  assert.equal(chipNeedsShortForm(120, 120), false, 'exactly fits: the summary');
+  assert.equal(chipNeedsShortForm(180, 0), false, 'not laid out (hidden): no decision');
+});
+
+test('the chip in the label row shows with tasks, previews or ended rows, and goes with them', () => {
+  setBackgroundTasksConversation('conv-chip');
+  assert.equal(chipEl.hidden, true, 'nothing in the panel, no chip');
+  setConversationBackgroundTasks('conv-chip', [
+    { taskId: 'chip-1', taskType: 'local_bash', description: 'dev server', startedAt: Date.now() },
+    { taskId: 'chip-2', taskType: 'local_agent', description: 'review', startedAt: Date.now() },
+  ]);
+  assert.equal(chipEl.hidden, false);
+  assert.match(chipEl.innerHTML, /^<span class="bg-task-spinner" aria-hidden="true"><\/span> /, 'a spinner while tasks run');
+  assert.match(chipEl.innerHTML, /<span class="bg-chip-full">🤖 <span class="bg-chip-long">2 background tasks running<\/span><\/span>/, '"🤖 " and the summary');
+  assert.match(chipEl.innerHTML, /<span class="bg-chip-short">🤖 2<\/span>/);
+  assert.equal(chipEl.getAttribute('title'), 'Background tasks: 2 background tasks running');
+  assert.equal(chipEl.getAttribute('aria-label'), 'Background tasks: 2 background tasks running');
+
+  // Only ended rows: no spinner, still a chip.
+  setConversationBackgroundTasks('conv-chip', [], {
+    endedTasks: [{ taskId: 'chip-done', taskType: 'local_bash', description: 'unit run', startedAt: 1_000, endedAt: 2_000, status: 'completed', exitCode: 0 }],
+  });
+  assert.equal(chipEl.hidden, false);
+  assert.doesNotMatch(chipEl.innerHTML, /bg-task-spinner/);
+  assert.match(chipEl.innerHTML, /<span class="bg-chip-full">🤖 <span class="bg-chip-long">1 finished<\/span><\/span><span class="bg-chip-short">1 done<\/span>/);
+
+  setConversationEndedBackgroundTasks('conv-chip', []);
+  assert.equal(chipEl.hidden, true);
+  assert.equal(chipEl.innerHTML, '');
+  assert.equal(panelEl.hidden, true);
 });
 
 test('health brings the stall hint (amber at the threshold) and the runner chip', () => {

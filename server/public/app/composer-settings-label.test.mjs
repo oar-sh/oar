@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  composerBillingPill,
+  composerBillingWord,
+  composerSettingsLabelLines,
   composerSettingsLabelParts,
   composerSettingsLabelText,
 } from './composer-settings-label.mjs';
@@ -73,10 +74,35 @@ test('parts name their field for the panel', () => {
   assert.equal(composerSettingsLabelText(parts), 'Opus 5.5 · high · Auto · 1M');
 });
 
-test('the billing pill follows the toggle', () => {
-  assert.deepEqual(composerBillingPill({ toggleVisible: true, billing: 'claude' }), { visible: true, billing: 'claude', text: 'Subscription' });
-  assert.deepEqual(composerBillingPill({ toggleVisible: true, billing: 'claude-api' }), { visible: true, billing: 'claude-api', text: 'API key' });
-  assert.equal(composerBillingPill({ toggleVisible: false, billing: 'claude' }).visible, false);
-  assert.equal(composerBillingPill({ toggleVisible: true, billing: '' }).visible, false);
-  assert.equal(composerBillingPill().visible, false);
+test('the billing word follows the toggle: Code for the subscription, API for a key', () => {
+  assert.deepEqual(composerBillingWord({ toggleVisible: true, billing: 'claude' }), {
+    visible: true, billing: 'claude', text: 'Code', title: 'Billing: Claude subscription',
+  });
+  assert.deepEqual(composerBillingWord({ toggleVisible: true, billing: 'claude-api' }), {
+    visible: true, billing: 'claude-api', text: 'API', title: 'Billing: API key',
+  });
+  assert.equal(composerBillingWord({ toggleVisible: false, billing: 'claude' }).visible, false);
+  assert.equal(composerBillingWord({ toggleVisible: true, billing: '' }).visible, false);
+  assert.equal(composerBillingWord({ toggleVisible: true, billing: 'cursor' }).visible, false);
+  assert.equal(composerBillingWord().visible, false);
+});
+
+test('the billing word ends the label as a part that opens the Billing field', () => {
+  assert.equal(composerSettingsLabelText({ ...base, billing: 'claude' }), 'Opus 5.5 · high · Auto · Code');
+  assert.equal(
+    composerSettingsLabelText({ ...base, tier: '1M', tierValue: 'long_context', billing: 'claude-api' }),
+    'Opus 5.5 · high · Auto · 1M · API',
+  );
+  const parts = composerSettingsLabelParts({ ...base, billing: 'claude' });
+  assert.deepEqual(parts.at(-1), { field: 'billing', text: 'Code', billing: 'claude', title: 'Billing: Claude subscription' });
+  assert.equal(composerSettingsLabelText({ ...base, billing: '' }), 'Opus 5.5 · high · Auto', 'no billing, no word');
+});
+
+test('the two lines: the model on top, the rest below', () => {
+  const parts = composerSettingsLabelParts({ ...base, locked: true, billing: 'claude' });
+  const lines = composerSettingsLabelLines(parts);
+  assert.deepEqual(lines.model.map((part) => part.field), ['model']);
+  assert.deepEqual(lines.rest.map((part) => part.field), ['effort', 'mode', 'billing']);
+  assert.deepEqual(composerSettingsLabelLines(composerSettingsLabelParts({ ...base, cloud: true })).rest, []);
+  assert.deepEqual(composerSettingsLabelLines(), { model: [], rest: [] });
 });

@@ -85,8 +85,8 @@ for (const theme of ["dark", "light"]) test.describe.serial(`a project's standin
       await expect(view).toBeVisible({ timeout: 2_000 });
     }).toPass({ timeout: 30_000 });
     await view.locator(".project-row", { hasText: "Orchard" }).locator(".project-name").click();
-    const fold = page.locator(".project-page .project-settings");
-    await fold.locator("summary").click();
+    await page.locator('.project-page-toolbar [data-page-action="settings"]').click();
+    const fold = page.locator(".project-settings-dialog .project-settings");
     await expect(fold.locator('textarea[name="rules"]')).toBeVisible();
     return fold;
   }

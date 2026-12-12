@@ -107,8 +107,9 @@ export function createRelayAskService({
   // relay-event-service.mjs: question_asked for watchers, question_answered
   // for the askers.
   relayEvents = null,
-  // push-dispatch-service.mjs notifyQuestion, for urgency "now".
-  pushQuestion = () => {},
+  // push-dispatch-service.mjs notifyAsk, for every new card here with its
+  // urgency: the web push takes urgency "now" only, the bots may take all.
+  notifyAsk = () => {},
   // The relay's own cards (the loop guard's): called with the ask once the
   // person answered or dismissed it.
   onSystemAnswer = () => {},
@@ -368,9 +369,7 @@ export function createRelayAskService({
     log(`${id} in ${shortId(session.id)} by ${remoteCreator ? `relay ${shortId(remoteCreator.relayId)}` : shortId(asker)}${urgency === 'now' ? ' (now)' : ''}`);
     changed(row);
     try { relayEvents?.noteQuestion?.({ id, conversationId: session.id, prompt: question, choices: options, kind: RELAY_ASK_KIND }); } catch {}
-    if (urgency === 'now') {
-      try { void pushQuestion({ id, conversationId: session.id, prompt: question, choices: options }); } catch {}
-    }
+    try { void notifyAsk({ id, conversationId: session.id, prompt: question, choices: options, urgency }); } catch {}
     prune();
     return ask;
   }
@@ -400,7 +399,7 @@ export function createRelayAskService({
     changed(row);
     try { relayEvents?.noteQuestion?.({ id, conversationId: session.id, prompt: checked.value.question, choices: checked.value.options, kind: RELAY_ASK_KIND }); } catch {}
     try {
-      void pushQuestion({ id, conversationId: session.id, prompt: checked.value.question, choices: checked.value.options, context: { variant: LOOP_GUARD_SYSTEM } });
+      void notifyAsk({ id, conversationId: session.id, prompt: checked.value.question, choices: checked.value.options, urgency: 'now', context: { variant: LOOP_GUARD_SYSTEM } });
     } catch {}
     return shape(row);
   }

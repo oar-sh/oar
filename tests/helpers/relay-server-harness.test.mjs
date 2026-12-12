@@ -5,7 +5,7 @@ import http from "node:http";
 import path from "node:path";
 
 import { listenOnFetchablePort } from "./fetchable-port.mjs";
-import { callerLabel, createRedactingLineWriter, redactRelayLog, repoRoot, waitForServerReady } from "../relay-server-harness.mjs";
+import { buildRelayServerEnv, callerLabel, createRedactingLineWriter, redactRelayLog, repoRoot, waitForServerReady } from "../relay-server-harness.mjs";
 
 // The e2e relay log is kept on a failure: no credential may reach it, however
 // the relay's output is cut into chunks. Every value is made at run time and
@@ -175,6 +175,15 @@ test("readiness: one window by default, as the callers with a fixed deadline exp
 });
 
 // ─── Who waits: the test or spec file, also when another script runs it ───
+
+test("a test relay's SDK store is the checkout's test SDK folder, unless a spec sets its own", () => {
+  const paths = { stateRoot: "/home/dev/state", dataDir: "/home/dev/state/data", sdkStubDir: "/home/dev/state/sdk", cliBinDir: "/home/dev/state/bin" };
+  const host = { PATH: "/usr/bin", OAR_SDK_DIR: "/home/dev/.oar/sdks" };
+  assert.equal(buildRelayServerEnv({ ...paths, baseEnv: host, testSdkDir: "/home/dev/src/oar/.oar-test-sdks" }).OAR_SDK_DIR, "/home/dev/src/oar/.oar-test-sdks", "never the host's store");
+  assert.equal(buildRelayServerEnv({ ...paths, baseEnv: {} }).OAR_SDK_DIR, path.join(repoRoot, ".oar-test-sdks"), "by default this checkout's");
+  assert.equal(buildRelayServerEnv({ ...paths, baseEnv: {}, testSdkDir: null }).OAR_SDK_DIR, undefined, "none: the store under the temp HOME");
+  assert.equal(buildRelayServerEnv({ ...paths, baseEnv: host, testSdkDir: "/home/dev/src/oar/.oar-test-sdks", overrides: { OAR_SDK_DIR: "/home/dev/spec-sdks" } }).OAR_SDK_DIR, "/home/dev/spec-sdks", "the spec's own wins");
+});
 
 test("the label is the test file on the call stack, also under a runner script", () => {
   assert.equal(callerLabel({ script: path.join(repoRoot, "tests", "run-e2e.mjs") }), path.join("tests", "helpers", "relay-server-harness.test.mjs"));

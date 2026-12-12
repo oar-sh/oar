@@ -12,6 +12,7 @@ import {
   AGENT_SDK_IDS,
   agentSdkSupport,
   agentSdkFromCheckout,
+  checkoutSdkVersion,
   findReadyAgentSdkDir,
   getAgentSdkDescriptor,
   readAgentSdkMarker,
@@ -562,11 +563,14 @@ function renderBackupLines(backups, now) {
 /**
  * The agent SDKs as `oar doctor` and `oar sdk` show them, read from the disk
  * alone (no lock, no spawn): the folder, and per SDK the pinned version, an
- * installed one and its state. A checkout runs its devDependencies instead.
+ * installed one and its state. The root package names no SDK: a checkout
+ * runs a copy someone installed into its node_modules by hand, else the
+ * store like an install.
  */
-export function describeAgentSdks({ env = process.env, platform = process.platform } = {}) {
+export function describeAgentSdks({ env = process.env, platform = process.platform, packageRoot } = {}) {
+  const at = packageRoot ? { packageRoot } : {};
   // A checkout takes each SDK from its node_modules while it is installed there.
-  const fromCheckout = AGENT_SDK_IDS.every((id) => agentSdkFromCheckout(id, { env }) || getAgentSdkDescriptor(id).platforms?.includes(platform) === false);
+  const fromCheckout = AGENT_SDK_IDS.every((id) => agentSdkFromCheckout(id, { env, ...at }) || getAgentSdkDescriptor(id).platforms?.includes(platform) === false);
   const root = resolveAgentSdkRoot({ env, platform });
   const rows = [];
   for (const id of AGENT_SDK_IDS) {
@@ -579,8 +583,9 @@ export function describeAgentSdks({ env = process.env, platform = process.platfo
     }
     const support = agentSdkSupport(pin);
     if (descriptor.platforms && !descriptor.platforms.includes(platform)) continue;
-    if (agentSdkFromCheckout(id, { env })) {
-      rows.push({ id, label: descriptor.label, pinned: pin.version, installed: null, state: 'from the checkout (devDependency)' });
+    if (agentSdkFromCheckout(id, { env, ...at })) {
+      const installed = checkoutSdkVersion(id, at);
+      rows.push({ id, label: descriptor.label, pinned: pin.version, installed, checkout: true, state: `from the checkout's node_modules (${installed || 'unknown version'}, pin ${pin.version})` });
       continue;
     }
     const ready = findReadyAgentSdkDir(id, { env, platform, root });
@@ -599,7 +604,7 @@ export function describeAgentSdks({ env = process.env, platform = process.platfo
 export function renderAgentSdkLines(agentSdks) {
   if (!agentSdks) return [];
   const lines = [`  agent SDKs    : ${agentSdks.fromCheckout ? "from the checkout's node_modules (OAR_AGENT_SDK_SOURCE=store uses the store)" : agentSdks.root}`];
-  for (const row of agentSdks.rows) lines.push(`    ${row.id.padEnd(14)}: ${row.pinned ? `${row.pinned} ` : ''}${row.state}`);
+  for (const row of agentSdks.rows) lines.push(`    ${row.id.padEnd(14)}: ${row.pinned && !row.checkout ? `${row.pinned} ` : ''}${row.state}`);
   return lines;
 }
 

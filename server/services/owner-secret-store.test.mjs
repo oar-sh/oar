@@ -618,3 +618,149 @@ test('S6: a failed database copy is logged, not swallowed', () => {
     env.cleanup();
   }
 });
+
+const BOT_TOKEN = '123456:TEST-not-a-real-token';
+const OTHER_BOT_TOKEN = '654321:TEST-also-not-a-real-token';
+
+test('bot tokens: stored in relay-secrets.json under the bot id, kept by the next start and by an owner rotation', () => {
+  const env = scratch();
+  try {
+    const store = createOwnerSecretStore({ dataDir: env.dataDir, logger: quiet });
+    store.bootstrap({});
+    const ownerHash = store.ownerTokenHash();
+    const saved = store.setBotToken('bot_1', ` ${BOT_TOKEN} `);
+    assert.equal(saved.botId, 'bot_1');
+    assert.equal(saved.createdAt, saved.updatedAt);
+    assert.equal(store.botToken('bot_1'), BOT_TOKEN);
+    assert.equal(store.hasBotToken('bot_1'), true);
+    assert.equal(store.hasBotToken('bot_2'), false);
+    assert.equal(store.botToken('bot_2'), '');
+    assert.deepEqual(readJson(relaySecretsPath(env.dataDir)).bots, { bot_1: { token: BOT_TOKEN, createdAt: saved.createdAt, updatedAt: saved.updatedAt } });
+
+    store.setBotToken('bot_2', OTHER_BOT_TOKEN);
+    const replaced = store.setBotToken('bot_1', OTHER_BOT_TOKEN);
+    assert.equal(replaced.createdAt, saved.createdAt, 'a new token keeps when the bot came');
+    assert.deepEqual(store.botTokenIds().sort(), ['bot_1', 'bot_2']);
+
+    store.rotateOwnerToken({ reason: 'test' });
+    assert.notEqual(store.ownerTokenHash(), ownerHash);
+    const next = createOwnerSecretStore({ dataDir: env.dataDir, logger: quiet });
+    assert.equal(next.bootstrap({}).change, 'loaded');
+    assert.equal(next.botToken('bot_1'), OTHER_BOT_TOKEN);
+    assert.equal(next.botToken('bot_2'), OTHER_BOT_TOKEN);
+    assert.equal(next.verifyAgentToken(next.mintAgentToken({ subject: 'conv-a' }))?.subject, 'conv-a', 'the agent key is untouched');
+
+    assert.equal(next.deleteBotToken('bot_1'), true);
+    assert.equal(next.deleteBotToken('bot_1'), false);
+    assert.equal(next.botToken('bot_1'), '');
+    assert.deepEqual(Object.keys(readJson(relaySecretsPath(env.dataDir)).bots), ['bot_2']);
+    next.deleteBotToken('bot_2');
+    assert.equal('bots' in readJson(relaySecretsPath(env.dataDir)), false, 'no empty bots entry is left');
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('bot tokens: a bad id or token is refused and nothing is written', () => {
+  const env = scratch();
+  try {
+    const store = createOwnerSecretStore({ dataDir: env.dataDir, logger: quiet });
+    store.bootstrap({});
+    const before = fs.readFileSync(relaySecretsPath(env.dataDir), 'utf8');
+    for (const id of ['', '__proto__', 'a b', 'x'.repeat(65), '-lead']) {
+      assert.throws(() => store.setBotToken(id, BOT_TOKEN), /bot id/, id);
+    }
+    for (const token of ['', 'TEST-not-a-real-token', '123456:short']) {
+      assert.throws(() => store.setBotToken('bot_1', token), /bot token/);
+    }
+    assert.equal(fs.readFileSync(relaySecretsPath(env.dataDir), 'utf8'), before);
+    assert.equal(store.botToken('__proto__'), '');
+    assert.equal(store.botToken('constructor'), '');
+    assert.equal(store.deleteBotToken('__proto__'), false);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('bot tokens: a write keeps an owner rotation another process made on disk', () => {
+  const env = scratch();
+  try {
+    const relay = createOwnerSecretStore({ dataDir: env.dataDir, logger: quiet });
+    relay.bootstrap({});
+    relay.setBotToken('bot_1', BOT_TOKEN);
+    // `oar setup --new-token` while the relay runs: its own store, same file.
+    const cli = createOwnerSecretStore({ dataDir: env.dataDir, logger: quiet });
+    cli.load();
+    const { token } = cli.rotateOwnerToken({ reason: 'test', via: ROTATED_VIA.cli });
+    const rotatedHash = hashOwnerToken(token);
+    assert.equal(readJson(relaySecretsPath(env.dataDir)).bots.bot_1.token, BOT_TOKEN, 'the rotation keeps the bot tokens');
+
+    relay.setBotToken('bot_2', OTHER_BOT_TOKEN);
+    const onDisk = readJson(relaySecretsPath(env.dataDir));
+    assert.equal(onDisk.owner.hash, rotatedHash, 'the relay did not write its older owner hash back');
+    assert.deepEqual(Object.keys(onDisk.bots).sort(), ['bot_1', 'bot_2']);
+    assert.equal(relay.botToken('bot_2'), OTHER_BOT_TOKEN);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('bot tokens: malformed entries are dropped on read; an unreadable file refuses the write', () => {
+  const env = scratch();
+  try {
+    const store = createOwnerSecretStore({ dataDir: env.dataDir, logger: quiet });
+    store.bootstrap({});
+    const file = relaySecretsPath(env.dataDir);
+    const secrets = readJson(file);
+    writeJson(file, { ...secrets, bots: { bot_1: { token: BOT_TOKEN }, 'bad id': { token: BOT_TOKEN }, bot_3: { token: 'nope' }, bot_4: 'x' } });
+    const next = createOwnerSecretStore({ dataDir: env.dataDir, logger: quiet });
+    next.bootstrap({});
+    assert.deepEqual(next.botTokenIds(), ['bot_1']);
+
+    const fsImpl = { ...fs, readFileSync(target, ...rest) {
+      if (path.resolve(String(target)) === path.resolve(file)) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      return fs.readFileSync(target, ...rest);
+    } };
+    const locked = createOwnerSecretStore({ dataDir: env.dataDir, logger: quiet, fsImpl });
+    assert.throws(() => locked.setBotToken('bot_2', OTHER_BOT_TOKEN), /could not be read/);
+    assert.equal(readJson(file).bots.bot_2, undefined);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('bot webhook secret hash: kept beside the token, lowercased, kept by a new token, cleared, and gone with the bot', () => {
+  const env = scratch();
+  try {
+    const store = createOwnerSecretStore({ dataDir: env.dataDir, logger: quiet });
+    store.bootstrap({});
+    const hash = 'AB'.repeat(32);
+    assert.throws(() => store.setBotWebhookSecretHash('bot_1', hash), /no token/);
+    store.setBotToken('bot_1', BOT_TOKEN);
+    assert.equal(store.botWebhookSecretHash('bot_1'), '');
+    for (const bad of ['', 'ab', 'g'.repeat(64), 'a'.repeat(65)]) {
+      assert.throws(() => store.setBotWebhookSecretHash('bot_1', bad), /64 hex/);
+    }
+    assert.equal(store.setBotWebhookSecretHash('bot_1', hash), true);
+    assert.equal(store.botWebhookSecretHash('bot_1'), hash.toLowerCase());
+    assert.equal(readJson(relaySecretsPath(env.dataDir)).bots.bot_1.webhookSecretHash, hash.toLowerCase());
+    store.setBotToken('bot_1', BOT_TOKEN.replace('token', 'token-new'));
+    const next = createOwnerSecretStore({ dataDir: env.dataDir, logger: quiet });
+    next.bootstrap({});
+    assert.equal(next.botWebhookSecretHash('bot_1'), hash.toLowerCase(), 'kept by a new token and by the next start');
+    next.setBotWebhookSecretHash('bot_1', null);
+    assert.equal(next.botWebhookSecretHash('bot_1'), '');
+    assert.equal('webhookSecretHash' in readJson(relaySecretsPath(env.dataDir)).bots.bot_1, false);
+    next.setBotWebhookSecretHash('bot_1', hash);
+    next.deleteBotToken('bot_1');
+    assert.equal(next.botWebhookSecretHash('bot_1'), '');
+    const file = relaySecretsPath(env.dataDir);
+    writeJson(file, { ...readJson(file), bots: { bot_2: { token: BOT_TOKEN, webhookSecretHash: 'not-hex' } } });
+    const third = createOwnerSecretStore({ dataDir: env.dataDir, logger: quiet });
+    third.bootstrap({});
+    assert.equal(third.botToken('bot_2'), BOT_TOKEN);
+    assert.equal(third.botWebhookSecretHash('bot_2'), '', 'a malformed hash is dropped, the token kept');
+  } finally {
+    env.cleanup();
+  }
+});

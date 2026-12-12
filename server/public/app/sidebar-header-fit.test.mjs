@@ -11,9 +11,11 @@ import { JSDOM } from 'jsdom';
 // caught on one of them stays on it as that row changes, on a reload too.
 // The real index.html and store.js; the boxes are faked: a word 8 px a
 // letter, an icon-only button 44 px (New's border, as jsdom computes it, adds
-// 32). With the Inbox count at "3": W 398, S 358, I 204; each digit adds 8 px
-// to W and S, and the count adds 8 px more (empty: W 382, S 342). The badge
-// says when the count is in (data-loaded), as the Inbox sets it.
+// 32), and ⬇ (shown while the app can be installed) as wide as an 8-letter
+// word's button, 44 px in I. With the Inbox count at "3": W 398, S 358, I 204;
+// each digit adds 8 px to W and S, and the count adds 8 px more (empty: W
+// 382, S 342). The badge says when the count is in (data-loaded), as the
+// Inbox sets it.
 const read = (relative) => readFile(fileURLToPath(new URL(relative, import.meta.url)), 'utf8');
 const dom = new JSDOM(await read('../index.html'), { url: 'http://localhost/' });
 for (const name of ['document', 'Element', 'HTMLElement', 'Node', 'getComputedStyle', 'localStorage', 'sessionStorage']) {
@@ -40,7 +42,8 @@ const header = document.querySelector('#sidebar .sidebar-header');
 const form = () => (header.classList.contains('head-icons-only') ? 'I' : header.classList.contains('head-short') ? 'S' : 'W');
 function fakeWidth(node) {
   if (node.id === 'cli-dot') return 12 * scale;
-  if (!['status-btn', 'inbox-btn', 'projects-btn'].includes(node.id)) return 0;
+  if (node.id === 'install-btn') return form() === 'I' ? Math.max(44, 44 * scale) : 16 + 18 + 8 * LETTER * scale;
+  if (!['status-btn', 'inbox-btn'].includes(node.id)) return 0;
   if (form() === 'I') return 44 * scale;
   const count = node.querySelector('.inbox-count')?.textContent.length || 0;
   const letters = node.querySelector('.head-word').textContent.length + count;
@@ -54,6 +57,8 @@ window.Range.prototype.getBoundingClientRect = function () {
   return box(label.length * LETTER * scale);
 };
 
+// Not installed yet: ⬇ shows, as pwa-install.js shows it.
+document.getElementById('install-btn').style.display = 'inline-flex';
 const store = await import('./store.js');
 const badge = document.getElementById('inbox-count');
 badge.textContent = '3';

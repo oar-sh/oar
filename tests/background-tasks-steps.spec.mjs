@@ -32,8 +32,8 @@ test("a sub-agent row shows its step count", async ({ page, request }) => {
     await page.goto(`/?token=${encodeURIComponent(token)}`);
     await page.waitForLoadState("networkidle");
     const panel = page.locator("#background-tasks-panel");
-    await expect(panel).toBeVisible();
-    if ((await panel.getAttribute("open")) === null) await page.locator("#background-tasks-summary").click();
+    await expect(page.locator("#background-tasks-chip")).toBeVisible();
+    if ((await panel.getAttribute("open")) === null) await page.locator("#background-tasks-chip").click();
 
     await expect(page.locator(`.bg-task-row[data-task-id="charts-${stamp}"] .bg-task-steps`)).toHaveText("22 steps");
     await expect(page.locator(`.bg-task-row[data-task-id="tides-${stamp}"] .bg-task-steps`)).toHaveText("1 step");

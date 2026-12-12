@@ -15,6 +15,9 @@
  *    `COPILOT_SESSION_STATE_DIR`), `OAR_*`, `ANTHROPIC_*`, `CLAUDE_*`,
  *    `OPENAI_*`, `GITHUB_*`, `GH_*`, `XAI_*`, `DEEPSEEK_*` or `CURSOR_*`:
  *    only the harness's own pins and the caller's `overrides` carry them;
+ *  - no `OAR_SDK_DIR`: its agent SDK store is the one in its own state
+ *    root, never a checkout's test SDK folder (the boot test holds every
+ *    write inside the state root);
  *  - `PATH` reduced to node and the system folders. On POSIX node is reached
  *    through a link inside the state root, because node's own folder is
  *    where a global npm install puts the agent CLIs.
@@ -84,7 +87,7 @@ function baseEnvOf(paths, { platform, execPath, hostEnv }) {
 function ownKeys(overrides = {}) {
   const fake = Object.fromEntries(["stateRoot", "dataDir", "claudeConfigDir", "claudeCredFile", "sdkStubDir", "cliBinDir", "localAppDataDir", "grokAuthFile", "grokLoginAuthorizedFile", "grokLoginDeniedFile"].map((key) => [key, key]));
   return new Set([
-    ...Object.keys(buildRelayServerEnv({ ...fake, baseEnv: {} })),
+    ...Object.keys(buildRelayServerEnv({ ...fake, baseEnv: {}, testSdkDir: null })),
     "COPILOT_WEB_RELAY_ROOT",
     "COPILOT_WORKSPACE_ROOT",
     ...Object.keys(overrides),
@@ -136,6 +139,9 @@ export async function createScratchRelayEnv({
     const env = buildRelayServerEnv({
       ...paths,
       baseEnv: baseEnvOf(paths, { platform, execPath, hostEnv }),
+      // Its SDK store stays in its state root, as before the SDKs left the
+      // root package: no lease or lock is written into the checkout.
+      testSdkDir: null,
       overrides: {
         COPILOT_WEB_RELAY_ROOT: root,
         // Its sessions' default folder: inside the state root, never a checkout.

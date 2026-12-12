@@ -10,6 +10,7 @@ import { fileURLToPath } from 'url';
 import { readAgentSdkPin } from './agent-sdk-paths.mjs';
 import { createRelaySingletonGuard, defaultIsProcessAlive, loadRelayKoffi, lockHolderMayRun, processIdentity, processImageName, processStartedAt, relayImageNames } from './relay-singleton-guard.mjs';
 import { scratchEnv } from './scratch-env-test-harness.mjs';
+import { useTestSdkStore } from '../../tests/helpers/test-sdk-store.mjs';
 
 // Every folder made here is removed at the end: a run used to leave one per test in the temp dir.
 const tempDirs = [];
@@ -499,7 +500,8 @@ test('the image name comes from tasklist, null when it says nothing about the pi
   if (process.platform === 'win32') assert.equal(processImageName(process.pid), path.win32.basename(process.execPath).toLowerCase()); // host-platform: tasklist is Windows'
 });
 
-test('a process start time is read without PowerShell', () => {
+test('a process start time is read without PowerShell', (t) => {
+  useTestSdkStore(t);
   // Windows asks the kernel, elsewhere `ps`: neither needs PowerShell, which
   // ConstrainedLanguage mode or a broken TEMP can break.
   // Put back key by key: assigning process.env a copy leaves the real
@@ -570,7 +572,8 @@ test('a 0.9.13 lock goes by the clock: 5 s of slack before a pid counts as reuse
   assert.equal(acquireOver(leftLock(LOCKED_AT), options(10_000)).pid, 100, 'past it');
 });
 
-test('identities read for this process are stable', { skip: !['win32', 'linux'].includes(process.platform) }, () => {
+test('identities read for this process are stable', { skip: !['win32', 'linux'].includes(process.platform) }, (t) => {
+  useTestSdkStore(t);
   const first = processIdentity(process.pid);
   assert.ok(first, 'read');
   assert.deepEqual(processIdentity(process.pid), first);
@@ -646,7 +649,8 @@ test('a lock without the format (0.9.13) with a pid reused after a boot is stale
   assert.equal(acquireOver(lockPath, { bootTime: Date.parse(LOCKED_AT) + 60_000, identityOf: () => null, startedAtOf: () => Date.parse(LOCKED_AT) + 120_000 }).pid, 100);
 });
 
-test('two processes started at different times have different identities', { skip: !['win32', 'linux'].includes(process.platform) }, async () => {
+test('two processes started at different times have different identities', { skip: !['win32', 'linux'].includes(process.platform) }, async (t) => {
+  useTestSdkStore(t);
   const { spawn } = await import('child_process');
   await new Promise((resolve) => setTimeout(resolve, 1100));
   const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'ignore', windowsHide: true });

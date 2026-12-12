@@ -240,6 +240,7 @@ import { createSessionRevocationEffects, registerAuthRoutes, requestBaseUrl } fr
 import { createSignInNoticeService, signInNoticeRecipients } from './services/signin-notice-service.mjs';
 import { createBrowserLinkService } from './services/browser-link-service.mjs';
 import { browserLinkAgentsEnabled, registerBrowserLinkRoutes } from './routes/browser-link-routes.mjs';
+import { wireTelegramBots } from './services/telegram-bot-wiring.mjs';
 import { createOwnerTokenUseTracker } from './services/owner-token-use.mjs';
 import { qrMatrix } from './services/qr-matrix.mjs';
 import { RELAY_SECRETS_UNREADABLE, announceGeneratedToken, createOwnerSecretStore } from './services/owner-secret-store.mjs';
@@ -2696,7 +2697,7 @@ const relayAskService = createRelayAskService({
   db,
   emit: (event, payload) => io.emit(event, payload),
   relayEvents: relayEventService,
-  pushQuestion: (question) => pushDispatchService.notifyQuestion?.(question), // urgency "now" only.
+  notifyAsk: (question) => pushDispatchService.notifyAsk?.(question), // every new card; the web push takes urgency "now" only.
   // The loop guard's card for a held firing, a plan stub's answer (refused while its project is archived or moving); both built later.
   onSystemAnswer: (ask) => remoteRelayDispatcher.loopGuardCardAnswered(ask),
   onAnswered: (ask) => projectParts.service().answerStub(ask.id, { answer: ask.answer, choice: ask.choice, dismissed: ask.status === 'dismissed' }),
@@ -5507,6 +5508,7 @@ registerAuthRoutes(app, {
 registerBrowserLinkRoutes(app, { auth, browserLinkService, readSetting: readAppSettingValue, isTrulyLocal: localRequestCheck.isTrulyLocal,
   writeSetting: (key, value) => stmts.upsertAppSetting.run(key, value, new Date().toISOString()),
   relayIdentity: browserLinkService.relayIdentity, loopbackUrl: () => `http://127.0.0.1:${config.port}` });
+const telegramBots = wireTelegramBots(app, { auth, db, ownerSecretStore, push: pushDispatchService, hasActiveDevice: () => activeDeviceTracker.hasActiveDevice(), publicBaseUrl: (req) => String(remoteRelayRegistry?.getSelfSettings?.()?.publicUrl || '').trim() || requestBaseUrl(req, remotePath || ''), loopback: remoteRelayLoopbackClient, relayAsks: relayAskService });
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 // A new conversation, for the intake's fresh id only. A message into an
@@ -5685,6 +5687,7 @@ relayScheduleService.start();
 relayAskLinkService.start();
 // Paired relays' Inboxes, every ~20 s.
 remoteInboxWatchService.start();
+telegramBots.start();
 pendingWorkerPrimeTimer.arm();
 
 // POST /api/heartbeat — CLI sends a ping every poll interval
@@ -6033,17 +6036,9 @@ function shutdownRuntime(reason = 'unknown', { exitCode = 0 } = {}) {
   });
   // Stops the timer at once; a check in flight ends with the discoveries above.
   void modelRefreshScheduler.dispose();
-  try { claudeAuthService.dispose(); } catch (error) {
-    console.warn(`${runtimeLogPrefix()}Claude auth service shutdown failed: ${error?.message || error}`);
-  }
-  try { cliInstallService.dispose(); } catch (error) {
-    console.warn(`${runtimeLogPrefix()}CLI install service shutdown failed: ${error?.message || error}`);
-  }
-  try { agentSdkStore.dispose(); } catch (error) {
-    console.warn(`${runtimeLogPrefix()}agent SDK store shutdown failed: ${error?.message || error}`);
-  }
-  try { grokAuthService.dispose(); } catch (error) {
-    console.warn(`${runtimeLogPrefix()}Grok auth service shutdown failed: ${error?.message || error}`);
+  for (const [label, service] of [['Claude auth service', () => claudeAuthService], ['CLI install service', () => cliInstallService],
+    ['agent SDK store', () => agentSdkStore], ['Grok auth service', () => grokAuthService], ['Telegram bots', () => telegramBots]]) {
+    try { service().dispose(); } catch (error) { console.warn(`${runtimeLogPrefix()}${label} shutdown failed: ${error?.message || error}`); }
   }
   sessionWorkerWebSocketService.stop();
   try { browserLinkService.close(); } catch {}
@@ -6224,8 +6219,7 @@ httpServer.listen(config.port, listenHost, () => {
   // At start: the SDKs of the providers in use, and koffi on
   // Windows, installed in the background when their pinned folder is
   // missing (after an update: the new pins); the start never waits for it.
-  // A git checkout runs the devDependencies it has installed and leaves
-  // the store alone for those.
+  // Only an SDK hand-installed in a checkout's node_modules skips the store.
   const storeSdks = agentSdkStore.ids().filter((sdk) => !agentSdkFromCheckout(sdk));
   if (storeSdks.length) {
     void agentSdkStore.reconcile({ inUse: agentSdksInUse().filter((sdk) => storeSdks.includes(sdk)) }).catch((error) => {

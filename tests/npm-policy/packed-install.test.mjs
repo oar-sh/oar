@@ -163,7 +163,9 @@ test("a global install of the published package gets the tested runtime tree", S
   const major = Number(version.split(".")[0]);
   t.diagnostic(`installing with npm ${version}`);
   const packEnv = { ...process.env, OAR_PACK_NPM_CLI: process.env.OAR_PACK_NPM_CLI || process.env.OAR_TEST_NPM_CLI || "" };
-  const tgz = NEW_TGZ || await packRelease({ out: path.join(root, "pack"), env: packEnv });
+  // The trust check is scripts/npm-trust-check.test.mjs's and
+  // pack-release.test.mjs's; this test is about the install.
+  const tgz = NEW_TGZ || await packRelease({ out: path.join(root, "pack"), env: packEnv, trustCheck: async () => [] });
   // What the registry reads from a published tarball.
   const { stdout: listing } = await run(TAR, ["-tzf", tgz]);
   const files = listing.split(/\r?\n/);

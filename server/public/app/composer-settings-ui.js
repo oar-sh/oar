@@ -1,5 +1,5 @@
 // The composer's ⚙ settings: a label row above the message box
-// ("⚙ 🔒 Opus 5.5 · high · Autopilot  [Subscription]  🗂 📎") and a panel
+// ("⚙ 🔒 Opus 5.5 · high · Auto · Code  🗂 📎") and a panel
 // that holds Mode, Model (with the lock note), Effort, Context window,
 // Billing and Context usage. A popover above the label row on desktop, a
 // bottom sheet on a phone (max-width 680px).
@@ -10,7 +10,8 @@
 // and on the body's chat-kind classes (cloud chat, shared reader).
 
 import {
-  composerBillingPill,
+  composerBillingWord,
+  composerSettingsLabelLines,
   composerSettingsLabelParts,
   composerSettingsLabelText,
 } from './composer-settings-label.mjs';
@@ -18,7 +19,7 @@ import { FONT_SCALE_CHANGE_EVENT, getUiScale } from './font-scaling.js';
 
 const PANEL_ID = 'composer-settings';
 const PHONE_QUERY = '(max-width: 680px)';
-// The panel field a label part (or the pill) opens, and its control.
+// The panel field a label part opens, and its control.
 const FIELD_CONTROL_IDS = Object.freeze({
   mode: 'mode-select',
   model: 'model-select',
@@ -71,6 +72,11 @@ function readLabelInput() {
   const tier = el('context-tier-select');
   const note = el('model-lock-note');
   const noteLocked = !!note && !note.hidden && String(note.textContent || '').trim() !== '';
+  const toggle = el('claude-billing-toggle');
+  const billing = composerBillingWord({
+    toggleVisible: !!toggle && !toggle.hidden && !isShared(),
+    billing: toggle?.dataset?.billing || '',
+  });
   return {
     model: shownOptionText(model),
     locked: noteLocked || model?.dataset?.runtimeModelLocked === '1',
@@ -79,6 +85,7 @@ function readLabelInput() {
     mode: shownOptionText(mode),
     tier: shownOptionText(tier),
     tierValue: tier ? String(tier.value || '') : '',
+    billing: billing.billing,
     cloud: document.body?.classList?.contains('claude-cloud-conversation') === true,
     hidden: {
       model: !!model?.hidden,
@@ -89,41 +96,66 @@ function readLabelInput() {
   };
 }
 
+function separatorNode(extraClass = '') {
+  const separator = document.createElement('span');
+  separator.className = extraClass ? `composer-settings-sep ${extraClass}` : 'composer-settings-sep';
+  separator.setAttribute('aria-hidden', 'true');
+  separator.textContent = ' · ';
+  return separator;
+}
+
+function partNode(part) {
+  const node = document.createElement('span');
+  node.className = 'composer-settings-part';
+  node.dataset.field = part.field;
+  if (part.field === 'model' && part.locked) {
+    const lock = document.createElement('span');
+    lock.className = 'composer-settings-lock';
+    lock.textContent = '🔒';
+    lock.setAttribute('aria-label', 'locked');
+    node.append(lock, ' ');
+  }
+  // The billing word: "Code" (subscription) or "API" (key), in its colour.
+  if (part.field === 'billing') {
+    node.dataset.billing = part.billing;
+    if (part.title) node.title = part.title;
+  }
+  node.append(part.text);
+  return node;
+}
+
+function lineNode(parts, kind) {
+  const line = document.createElement('span');
+  line.className = `composer-settings-line composer-settings-line-${kind}`;
+  parts.forEach((part, index) => {
+    if (index) line.append(separatorNode());
+    line.append(partNode(part));
+  });
+  return line;
+}
+
+// The label holds two lines, the model and the rest. A tight row (the
+// container query on the label, index.html) stacks them; otherwise they
+// read as one line with a separator between them.
 function renderLabel() {
   const label = el('composer-settings-label');
   if (!label) return;
   const parts = composerSettingsLabelParts(readLabelInput());
   const key = JSON.stringify(parts);
   if (label.dataset.renderKey !== key) {
-    const nodes = [];
-    parts.forEach((part, index) => {
-      if (index) {
-        const separator = document.createElement('span');
-        separator.className = 'composer-settings-sep';
-        separator.setAttribute('aria-hidden', 'true');
-        separator.textContent = ' · ';
-        nodes.push(separator);
-      }
-      const node = document.createElement('span');
-      node.className = 'composer-settings-part';
-      node.dataset.field = part.field;
-      if (part.field === 'model' && part.locked) {
-        const lock = document.createElement('span');
-        lock.className = 'composer-settings-lock';
-        lock.textContent = '🔒';
-        lock.setAttribute('aria-label', 'locked');
-        node.append(lock, ' ');
-      }
-      node.append(part.text);
-      nodes.push(node);
-    });
-    if (!nodes.length) {
+    const inner = document.createElement('span');
+    inner.className = 'composer-settings-label-inner';
+    const lines = composerSettingsLabelLines(parts);
+    if (lines.model.length) inner.append(lineNode(lines.model, 'model'));
+    if (lines.model.length && lines.rest.length) inner.append(separatorNode('composer-settings-sep-lines'));
+    if (lines.rest.length) inner.append(lineNode(lines.rest, 'rest'));
+    if (!parts.length) {
       const empty = document.createElement('span');
       empty.className = 'composer-settings-part composer-settings-empty';
       empty.textContent = 'Chat settings';
-      nodes.push(empty);
+      inner.append(empty);
     }
-    label.replaceChildren(...nodes);
+    label.replaceChildren(inner);
     label.dataset.renderKey = key;
   }
   const text = composerSettingsLabelText(parts);
@@ -141,33 +173,12 @@ function renderFieldLabels() {
   setText(el('context-tier-label'), tier?.title === 'Image size' ? 'Image size' : 'Context window');
 }
 
-function renderBillingPill() {
-  const pill = el('composer-billing-pill');
-  if (!pill) return;
-  const toggle = el('claude-billing-toggle');
-  const model = composerBillingPill({
-    toggleVisible: !!toggle && !toggle.hidden,
-    billing: toggle?.dataset?.billing || '',
-  });
-  const visible = model.visible && !isShared();
-  if (pill.hidden !== !visible) pill.hidden = !visible;
-  setText(pill, model.text);
-  if (model.billing) {
-    if (pill.dataset.billing !== model.billing) pill.dataset.billing = model.billing;
-  } else if ('billing' in pill.dataset) {
-    delete pill.dataset.billing;
-  }
-  const title = visible ? `Billing: ${model.text}` : '';
-  if (pill.title !== title) pill.title = title;
-}
-
-/** Redraws the label, the field names and the billing pill now. */
+/** Redraws the label (with its billing word) and the field names now. */
 export function syncComposerSettings() {
   if (typeof document === 'undefined') return;
   syncQueued = false;
   renderFieldLabels();
   renderLabel();
-  renderBillingPill();
   if (panelOpen && isShared()) closeComposerSettings();
 }
 
@@ -360,7 +371,6 @@ function isPanelTrigger(node) {
   return node instanceof Element
     && (node.id === 'composer-settings-btn'
       || node.id === 'composer-settings-label'
-      || node.id === 'composer-billing-pill'
       || node.id === 'composer-float-settings');
 }
 
@@ -375,10 +385,6 @@ function bindEvents() {
     event.preventDefault();
     const part = event.target instanceof Element ? event.target.closest('[data-field]') : null;
     openComposerSettings({ field: part?.dataset?.field || '' });
-  });
-  el('composer-billing-pill')?.addEventListener('click', (event) => {
-    event.preventDefault();
-    openComposerSettings({ field: 'billing' });
   });
   el('composer-settings-close')?.addEventListener('click', (event) => {
     event.preventDefault();

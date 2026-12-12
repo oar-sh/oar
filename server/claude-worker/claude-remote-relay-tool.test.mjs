@@ -1,8 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
-
 import { REMOTE_RELAY_TOOL_ZOD_SCHEMA, REMOTE_RELAY_TOOL_ZOD_SHAPE, createRemoteRelayToolDefinition } from './claude-remote-relay-tool.mjs';
 import {
   REMOTE_RELAY_TOOL_DESCRIPTION,
@@ -21,6 +19,11 @@ import {
   settled,
   waitFor,
 } from './claude-session-test-harness.mjs';
+import { loadAgentSdk } from '../agent-sdk-loader.mjs';
+
+// The SDK as a checkout's tests get it: a hand copy, else the test SDK folder
+// (npm run test:sdks; see agent-sdk-loader.mjs).
+const { createSdkMcpServer } = await loadAgentSdk('claude');
 
 function recordingApi(reply = { ok: true }) {
   const calls = [];

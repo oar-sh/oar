@@ -47,7 +47,9 @@ const CEILINGS = new Map([
   // -39: the DeepSeek settings, balance and usage import services moved to deepseek-provider.mjs.
   // -81: the turn ceiling, sub-agent record retention, share path privacy and app name settings moved to app-settings.mjs.
   // -3: the Grok model refresh's set-up check moved to grok-provider-settings.mjs (-5); a Grok launch's saved xAI key and a note (+2).
-  ['server/server-runtime.mjs', 6244],
+  // -5: the Telegram bots are wired in telegram-bot-wiring.mjs (+4: import,
+  // call, start, shutdown entry); the shutdown's dispose calls as one loop (-9).
+  ['server/server-runtime.mjs', 6238],
   ['server/public/app/bootstrap.js', 6490],
   // -10: the rail's resize observer moved to transcript-rail.mjs.
   ['server/public/app/conversation-view.js', 5262],
@@ -89,7 +91,10 @@ const CEILINGS = new Map([
   // window slider; what is left here is its wiring.
   // -28: the Claude API refusal note moved to project-import-ui.js, with New
   // Chat's import mode; what is here are the modal's hooks.
-  ['server/public/app/journal-view.js', 3749],
+  // -19: the row flash and the list's announcement went to
+  // conversation-list-feedback.mjs (-22); the row menu's bot entries come
+  // from bot-session-menu.mjs (+3: two imports and the spread).
+  ['server/public/app/journal-view.js', 3730],
   ['server/public/app/attachments-view.js', 3267],
 ]);
 

@@ -5,6 +5,79 @@ All notable changes to OAR are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.9.42] — 2026-12-12
+
+Highlights: Telegram bots. Add a bot in Settings, link your chat, and your
+sessions send their replies, ask cards and errors there; what you write in
+that chat goes to a session, by long poll or, per bot, by webhook. A
+project's page filters from a pinned bar and per milestone, reorders slices
+and milestones by drag and drop, keeps its scroll position, and opens its
+settings in a dialog. 📁 Projects moved into the chat header, next to a ✕
+that closes the view. A git checkout no longer installs the agent SDKs with
+`npm install`. Two database migrations, 0054 and 0055, run at the first
+start.
+
+### Added
+
+- **Slices and milestones reorder by drag and drop on a project's page.** Drag a slice by its head within its milestone, or a milestone by its head among the milestones (a long press, then a move, on a phone); a line shows where it lands, and Esc or a drop outside leaves it. The new order shows at once and is saved on the relay. A closed milestone and its slices stay put, nothing moves while the list is filtered (a press says to clear the filter), and under **Unfinished** the closed milestones keep their places. A list someone else changed meanwhile is not overwritten: the page says so and reloads.
+- **Settings → Bots.** Add a Telegram bot with its name and token. The token is checked with Telegram, kept in the relay's secrets file and never shown again. Make a single-use start code with its `t.me` link to link your chat. See whether the bot polls; a stopped poll shows why (a conflict or a refused token) and since when, with **Restart polling**. Set the four notice flags (urgent cards, all ask cards, errors, skip while the app is open; only urgent cards is on by default), replace the token after a revoke in BotFather (the chat stays linked), unlink the chat, or remove the bot. New owner routes: `PATCH /api/bots/:id` and `POST /api/bots/:id/token`. Settings' tab strips now scroll sideways (with the edge fade) at every window width, not only on a phone, so in a narrow window or at a larger text size the last tab is no longer cut off out of reach.
+- **Telegram notices from your bots.** A session linked to a bot sends its final reply of each turn, its ask cards and its errors to the bot's chat. Other sessions send by the bot's flags: urgent cards (on by default), all ask cards, errors, and nothing while the app is open in a browser. An agent's `relay_tool` ask card comes with its text and one button per option, and an agent's own question with its text and a note to answer it in OAR; approvals, Safety checks, tool permissions and every other card come with no buttons and none of their text, only a note to open OAR to answer them. Messages are plain text, split at Telegram's 4096 characters. The web push is unchanged, and a Telegram failure never holds it up.
+- **Sessions linked to Telegram bots.** A session's right-click menu (a long press on a phone) has **Link to bot**, **Make default for bot** and **Unlink from bot**, and says which session is a bot's default; with several bots one entry, **Telegram bots…**, lists them. The header's ︙ menu has **Telegram bots…** for the open session. A bot's first session is its default, and when the default is unlinked the oldest one left takes over. An archived session cannot be linked or made a default, and keeps the links it has: while it is archived, the bots it is linked to send it nothing and take nothing for it (a plain message to an archived default, a reply to its message or `/use` on it, by number or by a name only it matches (a live session the name matches wins), get a short "archived" answer and nothing is queued; `/sessions` and `/status` mark it), and on unarchive it works again. Other bots keep their usual notices. When the default is unlinked, a live session takes over before an archived one. New owner routes: `POST`/`DELETE /api/bots/:id/sessions/:conversationId` and `POST /api/bots/:id/sessions/:conversationId/default`; GET `/api/bots` lists each bot's sessions, each with whether it is archived.
+- **What the linked chat sends.** A message in the bot's linked chat is a prompt to the bot's default session; a reply to one of the bot's messages is a prompt to that message's session (or, on an ask card's message, a typed answer to it). A prompt goes in as an agent's send does and steers a running turn; a failure is told in the chat. A button press answers a `relay_tool` ask card when it is still open; every other card is left open and the press says to answer it in OAR. Commands: `/sessions` lists the linked sessions, `/use` with a number or a name picks the default, `/status` says what the default is doing, `/help` lists them. Every other chat is ignored. Only text messages are taken.
+- **Webhook mode per bot.** **Switch to webhook** in Settings → Bots has Telegram post the bot's updates to the relay's public https address instead of being polled; **Switch to polling** removes the webhook with Telegram and polls again. A bot never polls and takes webhooks at once. The new public route `POST /api/telegram/:botId/webhook` takes an update only for a bot in webhook mode whose secret header matches (checked in constant time against a hash; the secret itself is kept nowhere); everything else, a bot in polling mode included, gets the same empty 401, so in polling mode the route accepts nothing. An update Telegram delivers twice is handled once. A new token in webhook mode removes the webhook and polls again. New owner route: `POST /api/bots/:id/mode`. Webhook mode needs the relay's public https address (Settings → Remote relays, or OAR opened over https).
+
+### Changed
+
+- **A project's page filters from its pinned bar.** **Hide finished** left the page's head: a funnel in the pinned bar beside **← Projects** opens a small popover with a search field and the choice of **All**, **Unfinished** (open and parked) or **Finished** (closed) milestones, each with its count, so the list can be filtered at any scroll position. The search filters as you type, over milestone titles and keys and slice keys, titles and owner sessions, and opens the milestones it finds. The funnel lights up with the number of milestones left out while the list is filtered. This browser keeps the choice per project (a Hide finished that was on reads as Unfinished); the search is not kept. **Refresh** is a 🔄 button.
+- **A project's settings open in a dialog.** The **Settings** fold left the page: **⚙** in the pinned bar, between the funnel and **🔄**, opens **Project settings** in a dialog with the same form, which **✕**, Esc or a press outside it closes; a refresh behind it keeps what you typed. While the project moves, the move shows under the page's head with **Resolve now** and **Cancel move**, and the **⚙** has a dot.
+- **A milestone on a project's page filters its own slices.** A funnel beside the milestone's **⋮** (shown when it has slices) opens a popover with a search over slice keys, titles and owner sessions, and the six states with their counts, **All** and **None**. The funnel lights up with the number of slices left out; the milestone's progress still counts every slice, and with none left it says "No slice matches". The page's own funnel applies as well. This browser keeps the states per project and milestone; the search is not kept. The milestone's and the slice's menu buttons are both **⋮** at one size, and a tap beside a head's buttons no longer folds or unfolds it.
+- **A slice being verified spins on a project's page.** An implemented slice shows the spinner before its state, labelled *Being verified*, while a session other than its implementer or claimer works in it, and its milestone's head spins as well. It stays under **Implemented** in the milestone's funnel.
+- **The chat's billing is a word in the composer's label.** The **Subscription** / **API key** pill is gone: a Claude chat's label ends with **Code** (orange, the Claude subscription) or **API** (yellow, an API key), and a tap on the word opens the settings at **Billing**. The background-task row above the composer is gone as well: its summary is a chip in the label row, such as **2 finished**, that opens the task panel above the composer.
+- **Projects opens where it was left.** A project's page and the project list keep their scroll position in this browser, per relay and project, and come back to it once the page has painted. The Inbox's **Reopen** of a slice opens its page at that slice instead, also when no Reopen dialog opens because the slice changed meanwhile.
+- **📁 Projects is in the chat header, with a ✕ for the views.** 📁 Projects moved from the sidebar's head into the chat header after 📊, with a twin in the ︙ menu when there is no room. While Projects, the Inbox, Status or Media stands in the transcript's place, a ✕ in the header closes it as Back does; in Projects the header holds only 📁, ✕ and ︙.
+- **The chat header's chips join the title row when they fit.** The chips under a chat's title (its folder and the others) are one row that sits beside the title when there is room, else on a second row; only the folder shrinks. The header never takes more than two rows.
+- **A git checkout no longer installs the agent SDKs with `npm install`.** The Claude Agent SDK, the Cursor SDK and koffi left the root `package.json`, together with the Anthropic SDK, the MCP SDK and zod; the pins in `server/agent-sdks/` are their only versions, and `scripts/agent-sdk-lock.mjs` now writes those locks under the repository's npm settings, the 21-day age rule included. A relay started from a checkout downloads the SDKs of the providers in use into the same folder as a global install (`~/.oar/sdks`, `%APPDATA%\oar\sdks` on Windows), and the checkout's unit tests load them from `.oar-test-sdks` at its root. Nothing changes for installed users: the package ships the same files.
+
+### Fixed
+
+- **A bot that has just started polling no longer shows "Not polling."** The answer to **Add bot**, **Restart polling** and **Replace token** showed the bot as not polling until its first round with Telegram ended, though it was polling. It now shows "Running: listening to Telegram." at once; a first round that fails still moves it on to its stopped or retrying line.
+- **The chat repaints after you leave a project's page with text selected on it.** Text selected on a project's page, the project list, the Inbox, Status or Media held the transcript's render back after the view was left, until the selection went away. A selection now holds a repaint only when it lies in the transcript itself, and one made before a view came or went lets go.
+
+### Upgrade notes
+
+- **Two database migrations run at the first start**: 0054 adds the tables of the bots and their session links, 0055 the table of the messages the bots sent. Both only add tables. A bot's token is not in the database but in the relay's `relay-secrets.json`, under the bot.
+- **No new packages.** The runtime dependencies are unchanged; six development packages, the agent SDKs among them, left the root `package.json` (see Changed). 0.9.41's **Update** button and `oar update` install 0.9.42 as before.
+- **Developers, after pulling:** run `npm ci` (it removes the SDK copies from `node_modules`), then `npm run test:sdks` once per checkout; `npm test` names that command when the folder is missing or the pins changed. A relay running from a checkout: run `node bin/oar.js sdk install claude` and `cursor` (on Windows also `koffi`) before its restart, so no chat waits for a download.
+
+### Downgrade notes
+
+Going back to 0.9.41 is possible: `oar update --to 0.9.41` or `npm install
+-g @oar-sh/oar@0.9.41` (in a git checkout: `git checkout v0.9.41`, `npm ci`,
+then a relay restart). The database stays at migration 0055: nothing is
+undone, and 0.9.41 starts on it and ignores the bot tables. What changes:
+
+- **The bots go quiet.** 0.9.41 has no bots: no poll, no notices to
+  Telegram, nothing from the linked chat reaches a session, and Settings
+  has no Bots tab. Their rows stay in the database and work again on
+  upgrading.
+- **0.9.41 can drop the bot tokens from `relay-secrets.json`.** It reads
+  that file without the bots, and the next time it writes the file (an
+  owner-token rotation in Settings or with `oar setup --new-token`, a token
+  put back into `config.json`) the bots' tokens and webhook secrets are
+  gone. A start that only reads the file keeps them. Back on 0.9.42 such a
+  bot shows "Not polling: the bot has no token." and needs its token again
+  with **Replace token**; its name, notice flags, linked chat and session
+  links are still there. Keep your bot tokens at hand before you go back.
+- **A bot in webhook mode stays registered with Telegram** while 0.9.41
+  runs, which answers Telegram's deliveries with an error, as it has no
+  such route. 0.9.42 never asks Telegram to drop waiting updates: back on
+  0.9.42 the bot takes the updates Telegram still holds when Telegram sends
+  them again. How long Telegram keeps them is Telegram's rule.
+
+### Known issue
+
+- On a phone, the ⋮ menu buttons and a milestone's funnel on a project's page are smaller (24 × 38 px) than the page's other 44 px touch targets.
+
 ## [0.9.41] — 2026-12-10
 
 Highlights: Grok takes an xAI API key saved in Settings, and `XAI_API_KEY`

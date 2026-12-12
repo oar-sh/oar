@@ -10,11 +10,13 @@ import {
   closeProjectsView,
   leaveProjectsView,
   openProjectFromAddress,
+  scrollToProjectSlice,
   startProjects,
   toggleProjectsView,
 } from './projects-ui.js';
 import { openSliceReopen } from './project-page-ui.js';
-import { sessionHistoryConversation } from './session-history-ui.js';
+import { closeTranscriptView, sessionHistoryConversation } from './session-history-ui.js';
+import { startViewCloseButton } from './view-close-button.mjs';
 
 export { closeProjectsView, openProjectFromAddress };
 
@@ -40,20 +42,28 @@ export function leaveViewsForTranscript() {
 }
 
 /**
- * Boot: the sidebar's Projects button (it leaves the other views first;
- * closed, it goes back to the session history stands on) and the project
- * lines under the groups.
+ * Boot: the header's Projects button and its ︙ twin (it leaves the other
+ * views first; closed, it goes back to the session history stands on), the
+ * project lines under the groups, and the header's ✕ that closes any of
+ * these views as Back does.
  */
 export function startProjectsView() {
-  window.toggleProjectsView = ({ focus = '' } = {}) => {
+  window.toggleProjectsView = ({ focus = '', slice = '' } = {}) => {
     leaveViews('inbox', 'media');
     // Leaving Status when it is not open would show the composer again.
     if (isStatusViewActive()) leaveViews('status');
-    return toggleProjectsView({ returnTo: sessionHistoryConversation(), focus });
+    return toggleProjectsView({ returnTo: sessionHistoryConversation(), focus, slice });
   };
   // Back on a project's page (session-history-ui.js): the list first.
   window.closeProjectPageView = closeProjectPageView;
-  // The Inbox's Reopen of a slice whose commit check stays pending, once its page is open.
-  window.openProjectSliceReopen = openSliceReopen;
+  // The Inbox's Reopen of a slice whose commit check stays pending, once its
+  // page is open; the page shows that slice, not where it was left, whether
+  // the dialog opened or not (a slice that changed meanwhile).
+  window.openProjectSliceReopen = (sliceId) => {
+    const shown = openSliceReopen(sliceId);
+    scrollToProjectSlice(sliceId);
+    return shown;
+  };
   startProjects();
+  startViewCloseButton({ close: closeTranscriptView });
 }

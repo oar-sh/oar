@@ -266,6 +266,8 @@ const TABLE = [
   ['POST', '/api/projects/:projectId/slices/:sliceId/check-again', D, D],
   ['POST', '/api/projects/:projectId/slices/:sliceId/reopen', D, D],
   ['POST', '/api/projects/:projectId/slices/:sliceId/move', D, D],
+  ['POST', '/api/projects/:projectId/milestones/:milestoneId/slices/order', D, D],
+  ['POST', '/api/projects/:projectId/milestones/order', D, D],
   ['POST', '/api/projects/:projectId/milestones', D, D],
   ['PATCH', '/api/projects/:projectId/milestones/:milestoneId', D, D],
   ['POST', '/api/projects/:projectId/milestones/:milestoneId/close', D, D],
@@ -386,6 +388,17 @@ export const BROWSER_LINK_API_ROUTES = Object.freeze([
   'POST /api/browser-link/pair',
 ]);
 
+// Registered without `auth` because Telegram cannot send the relay's
+// credentials: a bot in webhook mode gets its updates here. Fenced by the
+// secret the relay gave setWebhook (X-Telegram-Bot-Api-Secret-Token), checked
+// in constant time against that bot's stored SHA-256; only a bot in webhook
+// mode has one. Every refusal is the same empty 401, none is logged, and the
+// route only hands the update to the bot's own handling (the linked chat or
+// a start code), never to anything else (server/routes/telegram-webhook-routes.mjs).
+export const TELEGRAM_WEBHOOK_API_ROUTES = Object.freeze([
+  'POST /api/telegram/:botId/webhook',
+]);
+
 // Person-only routes that are written down on purpose (so the table and the
 // router walk stay in step); everything not in TABLE is person-only anyway.
 export const PERSON_ONLY_ROUTES = Object.freeze([
@@ -487,6 +500,20 @@ export const PERSON_ONLY_ROUTES = Object.freeze([
   'POST /api/browser-link/codes',
   'DELETE /api/browser-link/:id',
   'POST /api/settings/browser-link',
+  // Chat bots: their tokens, the start codes, the linked chat and the linked sessions
+  'GET /api/bots',
+  'POST /api/bots',
+  'DELETE /api/bots/:id',
+  'POST /api/bots/:id/link-code',
+  'POST /api/bots/:id/unlink-chat',
+  'PATCH /api/bots/:id',
+  'POST /api/bots/:id/token',
+  'POST /api/bots/:id/restart-poll',
+  // A bot's inbound mode: polling, or a webhook set with Telegram
+  'POST /api/bots/:id/mode',
+  'POST /api/bots/:id/sessions/:conversationId',
+  'DELETE /api/bots/:id/sessions/:conversationId',
+  'POST /api/bots/:id/sessions/:conversationId/default',
   // Push devices (a subscription would receive card contents)
   'GET /api/push/vapid-public-key',
   'GET /api/push/devices',

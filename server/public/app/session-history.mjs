@@ -450,9 +450,13 @@ export function createSessionHistory({
     overlayClosed(name) {
       if (atList && name === listOverlay) {
         // The list closed by hand: back where we came from, if that lies ahead.
+        // Our own traversal, and the list is left now: an overlay that closed
+        // the list as it opened (📁 on the list) must not be closed by this
+        // pop; it waits for it and takes its entry above the session.
         if (listForward) {
           listForward = false;
-          history.forward();
+          atList = false;
+          traverse(1);
         }
         return;
       }

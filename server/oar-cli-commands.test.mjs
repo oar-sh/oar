@@ -21,6 +21,7 @@ import { generatedCopilotWrapperSources } from './services/oar-cli-helpers.mjs';
 import { needsSourceBuild } from './services/native-addon-build-service.mjs';
 import { OWNER_HASH_SETTING_KEY, createOwnerSecretStore } from './services/owner-secret-store.mjs';
 import { processIdentity } from './services/relay-singleton-guard.mjs';
+import { useTestSdkStore } from '../tests/helpers/test-sdk-store.mjs';
 import { agentKeyBytes, hashOwnerToken, mintAgentTokenWithKey, verifyAgentTokenWithKey } from '../shared/relay-credentials.mjs';
 
 // What a relay that ran once leaves in its data folder: the owner token's hash
@@ -1121,6 +1122,7 @@ test('start while the relay brings over its earlier database says it is still ru
 });
 
 test('a relay that did not come up beside a held lock: stop its relay when the holder is known, delete the lock only when not', async (t) => {
+  useTestSdkStore(t);
   // Known: a live process whose identity is the one the lock records.
   const relay = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'ignore', windowsHide: true });
   t.after(() => relay.kill());

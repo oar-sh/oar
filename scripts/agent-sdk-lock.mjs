@@ -7,6 +7,14 @@
 //
 //   node scripts/agent-sdk-lock.mjs            every folder
 //   node scripts/agent-sdk-lock.mjs claude     one folder
+//   node scripts/agent-sdk-lock.mjs claude --min-release-age-exclude=<pkg>
+//                                              a pin under 21 days old
+//
+// npm runs under the repository .npmrc, so the pins follow the same 21-day
+// release-age rule as the root package, with the same one-command override
+// (npm 11.15.0 or newer; the exclude needs 11.17.0). The new lock then
+// passes the trust-downgrade check (npm-trust-check.mjs, network) before it
+// replaces pin-lock.json; on a finding the old lock stays.
 //
 // Linux only: npm on Windows leaves the `libc` field out of the Linux
 // platform entries it writes, and `npm ci` from such a lock installs the
@@ -28,6 +36,15 @@ export const AGENT_SDK_PINS_DIR = path.join(repoRoot, 'server', 'agent-sdks');
 
 // zod before 4.6.6 has the CVE the 0.9.23 round removed.
 const MIN_ZOD = [4, 6, 6];
+
+const PUBLIC_REGISTRY = 'https://registry.npmjs.org/';
+const TRUST_CHECK = path.join(repoRoot, 'scripts', 'npm-trust-check.mjs');
+
+// The first npm that applies all four rules of the repository .npmrc, and
+// the first that knows --min-release-age-exclude (DEVELOPING.md).
+export const MIN_NPM = [11, 15, 0];
+export const MIN_NPM_EXCLUDE = [11, 17, 0];
+export const EXCLUDE_FLAG = '--min-release-age-exclude=';
 
 function versionBelow(version, min) {
   const parts = String(version || '').split(/[.-]/).slice(0, 3).map((part) => Number.parseInt(part, 10));
@@ -68,6 +85,12 @@ export function lockProblems(id, pkg, lock) {
     if ((entry.os || []).includes('linux') && /musl/.test(name) && !(entry.libc || []).includes('musl')) {
       problems.push(`${key} has no "libc": ["musl"]; generate the lock on Linux`);
     }
+    // The same rule as the root lockfile (npm-install-scripts.test.mjs):
+    // the public registry, with a sha512 hash.
+    if (!entry.link) {
+      if (!String(entry.resolved || '').startsWith(PUBLIC_REGISTRY)) problems.push(`${key} resolves to ${entry.resolved || 'nothing'}, not ${PUBLIC_REGISTRY}`);
+      if (!/^sha512-/.test(String(entry.integrity || ''))) problems.push(`${key} has no sha512 integrity`);
+    }
   }
   // The installs run with --ignore-scripts, which would hide a package that
   // needs its script. koffi has one, and does without it: its binary comes
@@ -91,41 +114,127 @@ function npmCommand() {
   return fs.existsSync(beside) ? beside : 'npm';
 }
 
-function generate(id) {
-  const folder = path.join(AGENT_SDK_PINS_DIR, id);
+function npmEnv() {
+  return { ...process.env, PATH: `${path.dirname(process.execPath)}:${process.env.PATH || ''}` };
+}
+
+/**
+ * Splits the arguments into pins folder ids and the
+ * --min-release-age-exclude=<pkg> flags handed on to npm.
+ */
+export function parseArgs(argv) {
+  const ids = [];
+  const excludes = [];
+  for (const arg of argv) {
+    if (arg.startsWith(EXCLUDE_FLAG) && arg.length > EXCLUDE_FLAG.length) excludes.push(arg);
+    else if (arg.startsWith('-')) return { error: `unknown option ${arg} (only ${EXCLUDE_FLAG}<package>)` };
+    else ids.push(arg);
+  }
+  return { ids, excludes };
+}
+
+/** Why this npm may not write a pins lock, or null. */
+export function npmVersionProblem(version, { excludes = [] } = {}) {
+  const text = String(version || '').trim();
+  if (!/^\d+\.\d+\.\d+/.test(text)) return `could not read the npm version (${text || 'no output'})`;
+  if (versionBelow(text, MIN_NPM)) {
+    return `npm ${text} ignores the repository .npmrc age rule without a word; use npm ${MIN_NPM.join('.')} or newer (${MIN_NPM_EXCLUDE.join('.')} for ${EXCLUDE_FLAG}<package>)`;
+  }
+  if (excludes.length && versionBelow(text, MIN_NPM_EXCLUDE)) {
+    return `npm ${text} knows no ${EXCLUDE_FLAG}<package>; use npm ${MIN_NPM_EXCLUDE.join('.')} or newer`;
+  }
+  return null;
+}
+
+/**
+ * Runs the trust-downgrade check on one lockfile (its own process, as the
+ * script is async); throws when it refuses the lock or cannot read the
+ * registry.
+ */
+export function checkLockTrust(lockFile, { spawnSyncImpl = spawnSync } = {}) {
+  const result = spawnSyncImpl(process.execPath, [TRUST_CHECK, lockFile], { stdio: 'inherit' });
+  if (result.status !== 0) throw new Error(`the npm trust check refused the new lock (exit ${result.status})`);
+}
+
+/**
+ * Writes one pins folder's lock. npm runs on a copy in a temporary folder,
+ * under the repository .npmrc (min-release-age, allow-git, allow-remote,
+ * ignore-scripts), with the exclude flags the caller passed. The lock
+ * replaces pin-lock.json only when `trustCheckImpl(lockFile)` passes (by
+ * default checkLockTrust through the same `spawnSyncImpl`).
+ */
+export function generate(id, {
+  pinsDir = AGENT_SDK_PINS_DIR,
+  npmrc = path.join(repoRoot, '.npmrc'),
+  excludes = [],
+  spawnSyncImpl = spawnSync,
+  npm = npmCommand(),
+  env = npmEnv(),
+  tmpDir = os.tmpdir(),
+  log = (text) => console.log(text),
+  trustCheckImpl = (lockFile) => checkLockTrust(lockFile, { spawnSyncImpl }),
+} = {}) {
+  const folder = path.join(pinsDir, id);
   const pkg = JSON.parse(fs.readFileSync(path.join(folder, PIN_MANIFEST), 'utf8'));
-  const work = fs.mkdtempSync(path.join(os.tmpdir(), `oar-sdk-lock-${id}-`));
+  const work = fs.mkdtempSync(path.join(tmpDir, `oar-sdk-lock-${id}-`));
   try {
     // npm reads and writes the npm names; the pins folder keeps its own.
     fs.copyFileSync(path.join(folder, PIN_MANIFEST), path.join(work, 'package.json'));
-    const result = spawnSync(npmCommand(), [
+    // The project config npm reads in the work folder: the root's rules.
+    fs.copyFileSync(npmrc, path.join(work, '.npmrc'));
+    const result = spawnSyncImpl(npm, [
       'install', '--package-lock-only', '--ignore-scripts', '--no-audit', '--no-fund', '--lockfile-version=3',
-    ], { cwd: work, stdio: 'inherit', env: { ...process.env, PATH: `${path.dirname(process.execPath)}:${process.env.PATH || ''}` } });
+      ...excludes,
+    ], { cwd: work, stdio: 'inherit', env });
     if (result.status !== 0) throw new Error(`npm install --package-lock-only failed for ${id} (exit ${result.status})`);
     const text = fs.readFileSync(path.join(work, 'package-lock.json'), 'utf8');
     const problems = lockProblems(id, pkg, JSON.parse(text));
     if (problems.length) throw new Error(`${id}: ${problems.join('; ')}`);
+    try {
+      trustCheckImpl(path.join(work, 'package-lock.json'));
+    } catch (error) {
+      throw new Error(`${id}: ${error.message}; ${PIN_LOCK} stays as it was`);
+    }
     fs.writeFileSync(path.join(folder, PIN_LOCK), text.endsWith('\n') ? text : `${text}\n`);
-    console.log(`${id}: ${PIN_LOCK} written`);
+    log(`${id}: ${PIN_LOCK} written`);
   } finally {
     fs.rmSync(work, { recursive: true, force: true });
   }
 }
 
-function main(argv) {
-  if (process.platform !== 'linux') {
-    console.error('agent-sdk-lock: run this on Linux (npm elsewhere leaves "libc" out of the Linux entries).');
+export function main(argv, {
+  platform = process.platform,
+  spawnSyncImpl = spawnSync,
+  npm = npmCommand(),
+  env = npmEnv(),
+  pinsDir = AGENT_SDK_PINS_DIR,
+  error = (text) => console.error(text),
+  generateImpl = generate,
+} = {}) {
+  if (platform !== 'linux') {
+    error('agent-sdk-lock: run this on Linux (npm elsewhere leaves "libc" out of the Linux entries).');
     return 2;
   }
-  const known = listPinsFolders();
-  const ids = argv.length ? argv : known;
+  const parsed = parseArgs(argv);
+  if (parsed.error) {
+    error(`agent-sdk-lock: ${parsed.error}`);
+    return 2;
+  }
+  const known = listPinsFolders(pinsDir);
+  const ids = parsed.ids.length ? parsed.ids : known;
   for (const id of ids) {
     if (!known.includes(id)) {
-      console.error(`agent-sdk-lock: no pins folder server/agent-sdks/${id}/`);
+      error(`agent-sdk-lock: no pins folder server/agent-sdks/${id}/`);
       return 2;
     }
   }
-  for (const id of ids) generate(id);
+  const version = spawnSyncImpl(npm, ['--version'], { encoding: 'utf8', env });
+  const problem = npmVersionProblem(version?.stdout, { excludes: parsed.excludes });
+  if (problem) {
+    error(`agent-sdk-lock: ${problem}`);
+    return 2;
+  }
+  for (const id of ids) generateImpl(id, { pinsDir, excludes: parsed.excludes, spawnSyncImpl, npm, env });
   return 0;
 }
 

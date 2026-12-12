@@ -158,8 +158,11 @@ test('Context usage closes the panel and opens the context view', () => {
   assert.equal(contextOpened, before + 1);
 });
 
-test('the billing pill follows the toggle and opens the panel at Billing', async () => {
-  assert.equal(el('composer-billing-pill').hidden, true);
+const billingWord = () => el('composer-settings-label').querySelector('[data-field="billing"]');
+
+test('the billing word follows the toggle and opens the panel at Billing', async () => {
+  assert.equal(el('composer-billing-pill'), null, 'no pill any more');
+  assert.equal(billingWord(), null);
   const toggle = el('claude-billing-toggle');
   const option = document.createElement('button');
   option.className = 'claude-billing-option';
@@ -169,30 +172,69 @@ test('the billing pill follows the toggle and opens the panel at Billing', async
   toggle.dataset.billing = 'claude';
   toggle.hidden = false;
   await flush();
-  assert.equal(el('composer-billing-pill').hidden, false);
-  assert.equal(el('composer-billing-pill').textContent, 'Subscription');
-  assert.equal(el('composer-billing-pill').dataset.billing, 'claude');
+  assert.equal(label(), 'Opus 5.5 · high · Auto · Code');
+  assert.equal(billingWord().dataset.billing, 'claude');
+  assert.equal(billingWord().title, 'Billing: Claude subscription');
+  assert.equal(el('composer-settings-label').title, 'Chat settings: Opus 5.5 · high · Auto · Code');
 
   toggle.dataset.billing = 'claude-api';
   await flush();
-  assert.equal(el('composer-billing-pill').textContent, 'API key');
+  assert.equal(label(), 'Opus 5.5 · high · Auto · API');
+  assert.equal(billingWord().dataset.billing, 'claude-api');
+  assert.equal(billingWord().title, 'Billing: API key');
 
-  el('composer-billing-pill').click();
+  billingWord().click();
   assert.equal(panel().hidden, false);
   assert.equal(document.activeElement, option);
 
   toggle.hidden = true;
   await flush();
-  assert.equal(el('composer-billing-pill').hidden, true);
+  assert.equal(billingWord(), null);
+  assert.equal(label(), 'Opus 5.5 · high · Auto');
 });
 
-test('a shared reader gets no panel and no pill', async () => {
+test('the label holds the model line and the rest line, one separator between', async () => {
+  el('claude-billing-toggle').dataset.billing = 'claude';
+  el('claude-billing-toggle').hidden = false;
+  await flush();
+  const inner = el('composer-settings-label').querySelector('.composer-settings-label-inner');
+  const kids = [...inner.children].map((node) => node.className);
+  assert.deepEqual(kids, [
+    'composer-settings-line composer-settings-line-model',
+    'composer-settings-sep composer-settings-sep-lines',
+    'composer-settings-line composer-settings-line-rest',
+  ]);
+  assert.equal(inner.querySelector('.composer-settings-line-model').textContent, 'Opus 5.5');
+  assert.equal(inner.querySelector('.composer-settings-line-rest').textContent, 'high · Auto · Code');
+  // A cloud chat has the model alone: no rest line, no separator.
+  document.body.classList.add('claude-cloud-conversation');
+  el('claude-billing-toggle').hidden = true;
+  await flush();
+  assert.equal(el('composer-settings-label').querySelector('.composer-settings-sep-lines'), null);
+  assert.equal(el('composer-settings-label').querySelector('.composer-settings-line-rest'), null);
+});
+
+test('a tight label stacks its two lines (container query), a wide one keeps one line', () => {
+  const css = indexHtml.replace(/\s+/g, ' ');
+  assert.match(css, /#composer-settings-label \{[^}]*container: composer-label \/ inline-size;/);
+  const query = css.match(/@container composer-label \(max-width: [\d.]+em\) \{(.*?\}) \}/)?.[1] || '';
+  assert.match(query, /\.composer-settings-label-inner \{[^}]*flex-direction: column;/);
+  assert.match(query, /\.composer-settings-line-rest \{ font-size: 0\.82em; \}/);
+  assert.match(query, /\.composer-settings-sep-lines \{ display: none; \}/);
+  // A phone stacks them whatever the label's width (300-340 px is wider than 24em).
+  assert.match(css, /#composer-settings-label \{ container-type: normal; \} \.composer-settings-label-inner \{[^}]*flex-direction: column;/);
+  assert.match(css, /\.composer-settings-part\[data-billing="claude"\] \{ color: var\(--provider-claude\); \}/);
+  assert.match(css, /\.composer-settings-part\[data-billing="claude-api"\] \{ color: var\(--provider-claude-api\); \}/);
+  assert.doesNotMatch(css, /composer-billing-pill/);
+});
+
+test('a shared reader gets no panel and no billing word', async () => {
   shared = true;
   document.body.classList.add('shared-reader-mode');
   el('claude-billing-toggle').dataset.billing = 'claude';
   el('claude-billing-toggle').hidden = false;
   await flush();
-  assert.equal(el('composer-billing-pill').hidden, true);
+  assert.equal(billingWord(), null);
   ui.openComposerSettings();
   assert.equal(panel().hidden, true);
 });

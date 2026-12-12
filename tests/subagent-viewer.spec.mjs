@@ -109,8 +109,8 @@ test.describe("sub-agent viewer", () => {
 
       // The panel row's title opens the viewer.
       const panel = page.locator("#background-tasks-panel");
-      await expect(panel).toBeVisible();
-      if ((await panel.getAttribute("open")) === null) await page.locator("#background-tasks-summary").click();
+      await expect(page.locator("#background-tasks-chip")).toBeVisible();
+      if ((await panel.getAttribute("open")) === null) await page.locator("#background-tasks-chip").click();
       await panel.locator(`[data-subagent-open="${runId}"]`).click();
 
       const modal = page.locator("#subagent-viewer-modal");
@@ -225,8 +225,8 @@ test.describe("sub-agent viewer", () => {
 
       await openConversationPage(page, token, conversationId);
       const panel = page.locator("#background-tasks-panel");
-      await expect(panel).toBeVisible();
-      if ((await panel.getAttribute("open")) === null) await page.locator("#background-tasks-summary").click();
+      await expect(page.locator("#background-tasks-chip")).toBeVisible();
+      if ((await panel.getAttribute("open")) === null) await page.locator("#background-tasks-chip").click();
       await panel.locator(`[data-subagent-open="${runId}"]`).click();
       const modal = page.locator("#subagent-viewer-modal");
       await expect(modal).toHaveClass(/visible/);
@@ -311,8 +311,8 @@ test.describe("sub-agent viewer", () => {
 
       await openConversationPage(page, token, conversationId);
       const panel = page.locator("#background-tasks-panel");
-      await expect(panel).toBeVisible();
-      if ((await panel.getAttribute("open")) === null) await page.locator("#background-tasks-summary").click();
+      await expect(page.locator("#background-tasks-chip")).toBeVisible();
+      if ((await panel.getAttribute("open")) === null) await page.locator("#background-tasks-chip").click();
       await panel.locator(`[data-subagent-open="${runId}"]`).click();
       const modal = page.locator("#subagent-viewer-modal");
       await expect(modal).toHaveClass(/visible/);

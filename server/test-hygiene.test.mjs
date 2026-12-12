@@ -21,7 +21,8 @@ import {
 
 const SELF = path.resolve(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(path.dirname(SELF), '..');
-const SKIP_DIRS = new Set(['node_modules', '.git', 'data', 'logs', 'uploads', 'test-results', 'playwright-report']);
+// .oar-test-sdks: a checkout's test SDK folder (npm run test:sdks), vendor packages.
+const SKIP_DIRS = new Set(['node_modules', '.git', 'data', 'logs', 'uploads', 'test-results', 'playwright-report', '.oar-test-sdks']);
 const TEST_FILE_RE = /\.(test|spec)\.mjs$/;
 
 function collectTestFiles(dir, out = []) {

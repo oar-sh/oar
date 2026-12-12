@@ -1,0 +1,104 @@
+'use strict';
+
+// The sessions a bot talks to (migration 0054, `bot_session_links`): one row
+// per bot and conversation, at most one of a bot's rows its default (where a
+// plain Telegram message goes). A link goes with its bot and with its
+// conversation (ON DELETE CASCADE). The rules live here, in one transaction
+// each: a bot's first link becomes its default, and when the default is
+// unlinked the oldest link left takes its place (a live one before an
+// archived one). An archived conversation keeps its links: the bot skips it
+// while it is archived and takes it up again on unarchive. Every reader
+// tolerates a schema without the migration: it sees no links, and a write
+// says so.
+
+import { BOT_SESSION_LINKS_TABLE, hasBots } from '../migrations/0054-bots.mjs';
+
+function toText(value) {
+  return String(value ?? '').trim();
+}
+
+function rowToLink(row) {
+  return { conversationId: row.conversation_id, isDefault: row.is_default === 1, archived: row.archived === 1, createdAt: row.created_at };
+}
+
+export function createBotSessionLinkRepository(db, { now = () => new Date() } = {}) {
+  let ready = null;
+  function available() {
+    if (ready === null) {
+      try { ready = hasBots(db); } catch { ready = false; }
+    }
+    return ready;
+  }
+  function requireTables() {
+    if (!available()) throw new Error('The bots tables are missing (migration 0054 has not run).');
+  }
+
+  function listForBot(botId) {
+    if (!available()) return [];
+    return db.prepare(`
+      SELECT l.conversation_id, l.is_default, l.created_at, COALESCE(c.archived, 0) AS archived
+      FROM ${BOT_SESSION_LINKS_TABLE} l LEFT JOIN conversations c ON c.id = l.conversation_id
+      WHERE l.bot_id = ? ORDER BY l.created_at, l.rowid
+    `).all(toText(botId)).map(rowToLink);
+  }
+
+  // The oldest link left becomes the default, unless one is the default
+  // already: the oldest live one, else the oldest archived one.
+  function settleDefault(botId) {
+    const id = toText(botId);
+    if (db.prepare(`SELECT 1 FROM ${BOT_SESSION_LINKS_TABLE} WHERE bot_id = ? AND is_default = 1`).get(id)) return;
+    const first = db.prepare(`
+      SELECT l.conversation_id FROM ${BOT_SESSION_LINKS_TABLE} l LEFT JOIN conversations c ON c.id = l.conversation_id
+      WHERE l.bot_id = ? ORDER BY COALESCE(c.archived, 0), l.created_at, l.rowid LIMIT 1
+    `).get(id);
+    if (first) db.prepare(`UPDATE ${BOT_SESSION_LINKS_TABLE} SET is_default = 1 WHERE bot_id = ? AND conversation_id = ?`).run(id, first.conversation_id);
+  }
+
+  return {
+    available,
+
+    listForBot,
+
+    /** The conversation as the links need it: `{ id, archived }`, or null. */
+    conversation(conversationId) {
+      const row = db.prepare('SELECT id, archived FROM conversations WHERE id = ?').get(toText(conversationId));
+      return row ? { id: row.id, archived: row.archived === 1 } : null;
+    },
+
+    /** Links the conversation (idempotent); a bot's first link is its default. */
+    link(botId, conversationId) {
+      requireTables();
+      db.transaction(() => {
+        db.prepare(`INSERT OR IGNORE INTO ${BOT_SESSION_LINKS_TABLE} (bot_id, conversation_id, is_default, created_at) VALUES (?, ?, 0, ?)`)
+          .run(toText(botId), toText(conversationId), now().toISOString());
+        settleDefault(botId);
+      })();
+      return listForBot(botId);
+    },
+
+    /** Unlinks it (idempotent); a default unlinked hands over to the oldest link left. */
+    unlink(botId, conversationId) {
+      requireTables();
+      db.transaction(() => {
+        db.prepare(`DELETE FROM ${BOT_SESSION_LINKS_TABLE} WHERE bot_id = ? AND conversation_id = ?`).run(toText(botId), toText(conversationId));
+        settleDefault(botId);
+      })();
+      return listForBot(botId);
+    },
+
+    /** Makes a linked conversation the default; false when it is not linked. */
+    setDefault(botId, conversationId) {
+      requireTables();
+      const id = toText(botId);
+      const conv = toText(conversationId);
+      let changed = false;
+      db.transaction(() => {
+        if (!db.prepare(`SELECT 1 FROM ${BOT_SESSION_LINKS_TABLE} WHERE bot_id = ? AND conversation_id = ?`).get(id, conv)) return;
+        db.prepare(`UPDATE ${BOT_SESSION_LINKS_TABLE} SET is_default = 0 WHERE bot_id = ? AND is_default = 1`).run(id);
+        db.prepare(`UPDATE ${BOT_SESSION_LINKS_TABLE} SET is_default = 1 WHERE bot_id = ? AND conversation_id = ?`).run(id, conv);
+        changed = true;
+      })();
+      return changed;
+    },
+  };
+}

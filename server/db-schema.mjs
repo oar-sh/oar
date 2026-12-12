@@ -59,6 +59,8 @@ import { migrateProjectUsage } from './migrations/0050-project-usage.mjs';
 import { migrateBrowserLinks } from './migrations/0051-browser-links.mjs';
 import { migrateSliceMerged } from './migrations/0052-project-slice-merged.mjs';
 import { migratePlanStubs } from './migrations/0053-project-plan-stubs.mjs';
+import { migrateBots } from './migrations/0054-bots.mjs';
+import { migrateBotMessages } from './migrations/0055-bot-messages.mjs';
 import { noteCopilotSwitchMigrationFailed } from './services/copilot-settings-service.mjs';
 import { migrateImageConversationSchema } from './repositories/image-conversation-repository.mjs';
 
@@ -1244,6 +1246,22 @@ try {
   migratePlanStubs(db);
 } catch (error) {
   console.warn(`[projects] migration 0053 failed; retrying on next boot: ${error?.message || error}`);
+}
+
+// The relay's chat bots and their session links. Nothing reads them before
+// the bot service does, so a failure is logged and retried next boot.
+try {
+  migrateBots(db);
+} catch (error) {
+  console.warn(`[bots] migration 0054 failed; retrying on next boot: ${error?.message || error}`);
+}
+
+// The messages the bots sent, for a reply to one of them. Without the table
+// the bots still send; only the record is left out. Logged, retried next boot.
+try {
+  migrateBotMessages(db);
+} catch (error) {
+  console.warn(`[bots] migration 0055 failed; retrying on next boot: ${error?.message || error}`);
 }
 
 const conversationColumns = db.prepare(`PRAGMA table_info(conversations)`).all().map((c) => c.name);

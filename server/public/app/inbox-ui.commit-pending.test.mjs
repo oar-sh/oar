@@ -127,7 +127,8 @@ test('Reopen opens the project\'s page at the slice\'s Reopen dialog; a slice th
   posts.length = 0;
   row('parser').querySelector('.inbox-commit-pending-reopen').click();
   await settle();
-  assert.deepEqual(projectViews, [{ focus: 'prj_walnut' }]);
+  // The slice asked for: the page opens at it, not where it was left.
+  assert.deepEqual(projectViews, [{ focus: 'prj_walnut', slice: 'slc_parser' }]);
   assert.deepEqual(reopened, ['slc_parser']);
   assert.deepEqual(posts, [], 'the dialog asks first: nothing is sent');
 

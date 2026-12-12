@@ -1208,9 +1208,9 @@ test.describe("the reader moves while something of theirs is still on its way", 
     const position = await readingPosition(page);
     expect(await distanceFromEnd(page)).toBeGreaterThan(100);
 
-    // The background-task panel appears under the transcript.
+    // The background-task chip appears in the composer's label row.
     await reader.backgroundTasks(2);
-    await expect(page.locator("#background-tasks-panel")).toBeVisible();
+    await expect(page.locator("#background-tasks-chip")).toBeVisible();
     await page.waitForTimeout(600);
     expect(await readingPosition(page)).toEqual(position);
     expect(await distanceFromEnd(page)).toBeGreaterThan(100);

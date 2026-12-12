@@ -17,7 +17,8 @@ import { resolveOarRoot } from './oar-state-root.mjs';
  *   <root>/<sdk>/.leases/<folder>/<pid>-*.json  who uses a folder (agent-sdk-store.mjs)
  *   <root>/<sdk>/.store.lock                 held while one process installs or deletes
  *
- * <root> is <state root>/sdks, or OAR_SDK_DIR. <hash8> covers the pins
+ * <root> is <state root>/sdks, or OAR_SDK_DIR; for a checkout's tests and
+ * scripts, its test SDK folder (resolveTestSdkDir). <hash8> covers the pins
  * folder's files (package.json, lockfile, entries) and the platform, so a
  * changed entry file or a root shared by Windows and WSL never reuses a
  * folder made for something else.
@@ -277,21 +278,27 @@ export function findReadyAgentSdkDir(id, {
 
 export const AGENT_SDK_PACKAGE_ROOT = path.resolve(AGENT_SDK_PINS_DIR, '..', '..');
 
-/**
- * Whether this process takes the SDKs from the package's own node_modules:
- * a git checkout has them as devDependencies at the pinned versions.
- * OAR_AGENT_SDK_SOURCE=store makes a checkout use the store like an install
- * does.
- */
-export function agentSdksFromCheckout({ env = process.env, packageRoot = AGENT_SDK_PACKAGE_ROOT, fsImpl = fs } = {}) {
-  if (String(env?.OAR_AGENT_SDK_SOURCE || '').trim().toLowerCase() === 'store') return false;
+// The test SDK folder of a checkout, beside its node_modules (gitignored).
+export const TEST_SDK_DIR_NAME = '.oar-test-sdks';
+
+function isGitCheckout(packageRoot, fsImpl) {
   try { return fsImpl.existsSync(path.join(packageRoot, '.git')); } catch { return false; }
 }
 
 /**
+ * Whether this process may take the SDKs from the package's own
+ * node_modules: a git checkout. The root package names no SDK, so a checkout
+ * has one there only when someone installed it by hand (a "hand copy").
+ * OAR_AGENT_SDK_SOURCE=store makes a checkout ignore such copies.
+ */
+export function agentSdksFromCheckout({ env = process.env, packageRoot = AGENT_SDK_PACKAGE_ROOT, fsImpl = fs } = {}) {
+  if (String(env?.OAR_AGENT_SDK_SOURCE || '').trim().toLowerCase() === 'store') return false;
+  return isGitCheckout(packageRoot, fsImpl);
+}
+
+/**
  * Whether this process takes one SDK from the checkout: a checkout (above)
- * whose node_modules really holds the package. One installed without its
- * devDependencies (`npm install --omit=dev`) takes it from the store.
+ * whose node_modules really holds the package, installed there by hand.
  */
 export function agentSdkFromCheckout(id, { env = process.env, packageRoot = AGENT_SDK_PACKAGE_ROOT, fsImpl = fs } = {}) {
   const descriptor = getAgentSdkDescriptor(id);
@@ -301,6 +308,32 @@ export function agentSdkFromCheckout(id, { env = process.env, packageRoot = AGEN
   } catch {
     return false;
   }
+}
+
+/** The version of the SDK's hand copy in the checkout's node_modules, or null. */
+export function checkoutSdkVersion(id, { packageRoot = AGENT_SDK_PACKAGE_ROOT, fsImpl = fs } = {}) {
+  const descriptor = getAgentSdkDescriptor(id);
+  if (!descriptor) return null;
+  try {
+    const pkg = JSON.parse(fsImpl.readFileSync(path.join(packageRoot, 'node_modules', ...descriptor.packageName.split('/'), 'package.json'), 'utf8'));
+    return typeof pkg?.version === 'string' && pkg.version ? pkg.version : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Where a checkout's tests and scripts (no relay) take the SDKs from: a
+ * folder with the store's layout, filled by `npm run test:sdks`
+ * (scripts/test-sdks.mjs). OAR_TEST_SDK_DIR names another folder (CI, or a
+ * deep worktree past the store's path limit on Windows), else
+ * `<checkout>/.oar-test-sdks`. Null outside a git checkout: an installed
+ * package never reads it, and it is never the relay's store.
+ */
+export function resolveTestSdkDir({ env = process.env, packageRoot = AGENT_SDK_PACKAGE_ROOT, fsImpl = fs } = {}) {
+  if (!isGitCheckout(packageRoot, fsImpl)) return null;
+  const override = String(env?.OAR_TEST_SDK_DIR || '').trim();
+  return override ? path.resolve(override) : path.join(path.resolve(packageRoot), TEST_SDK_DIR_NAME);
 }
 
 export function isAgentSdkFolderName(name) {

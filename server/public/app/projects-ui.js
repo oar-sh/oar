@@ -33,13 +33,18 @@ import {
   forgetLastProject,
   groupProjectLines,
   isProjectGone,
+  movePageScroll,
   PROJECTS_CSS,
   readLastProject,
+  readListScroll,
+  readPageScroll,
   renderGroupProjectLine,
   readProjectDeepLink,
   renderProjects,
   selfRelayOf,
   writeLastProject,
+  writeListScroll,
+  writePageScroll,
 } from './projects-view.mjs';
 import {
   bindProjectPageHost,
@@ -82,6 +87,15 @@ let started = false;
 let changeTimer = null;
 let refreshTimer = null;
 let hostBound = false;
+// Where the view is scrolled to, kept in this browser when the view is left,
+// another page opens, or the app goes to the background. `pageScroll`: the
+// shown page's { relayId, projectId, top }, once its kept position was put
+// back after the paint with its answer (the "Loading…" paint would clamp
+// it). `listScroll`: the list's top once it shows its projects (null: not
+// followed). `listRestore`: the list's kept position waits for that paint.
+let pageScroll = null;
+let listScroll = null;
+let listRestore = false;
 
 export function isProjectsViewActive() {
   return active;
@@ -129,10 +143,58 @@ function renderNow() {
   const focused = focusProjectId ? host.querySelector('.project-row.is-focused') : null;
   if (scrollToFocus && focused) {
     scrollToFocus = false;
+    listRestore = false;
     focused.scrollIntoView?.({ block: 'center' });
+  } else if (listRestore && loaded) {
+    listRestore = false;
+    host.scrollTop = readListScroll(storage());
   } else {
     host.scrollTop = top;
   }
+  if (loaded && !listRestore) listScroll = host.scrollTop;
+}
+
+// A scroll of the transcript's place: the position of the page or list shown.
+function noteScroll() {
+  const host = document.getElementById('messages');
+  if (!active || !host) return;
+  if (pageScroll) {
+    if (host.querySelector(':scope > .project-page')?.dataset.projectId === pageScroll.projectId) pageScroll.top = host.scrollTop;
+  } else if (listScroll !== null && loaded && !isProjectPageOpen() && host.querySelector(':scope > .projects-view')) {
+    listScroll = host.scrollTop;
+  }
+}
+
+function keepScroll() {
+  noteScroll();
+  if (pageScroll) writePageScroll(storage(), pageScroll.relayId, pageScroll.projectId, pageScroll.top);
+  if (listScroll !== null) writeListScroll(storage(), listScroll);
+}
+
+// Once the page has painted with its answer: where it was left in this
+// browser, unless a slice of it was asked for (scrollToProjectSlice).
+function restorePageScroll(id, result, slice) {
+  const answer = result?.ok ? result.response : null;
+  const host = document.getElementById('messages');
+  if (!active || !host || openProjectPageId() !== id || !answer?.project) return;
+  const relayId = String(answer.relay?.id || '');
+  const projectId = String(answer.project.id || '') || id;
+  // Opened by its key: the position kept under the key goes to its id.
+  movePageScroll(storage(), relayId, id, projectId);
+  if (host.querySelector(':scope > .project-page')?.dataset.projectId !== projectId) return;
+  if (!slice) host.scrollTop = readPageScroll(storage(), relayId, projectId);
+  pageScroll = { relayId, projectId, top: host.scrollTop };
+}
+
+/** A slice asked for (the Inbox's), once its page shows it: its row in view, over the kept position. */
+export function scrollToProjectSlice(sliceId) {
+  const id = String(sliceId || '').trim();
+  const rows = active && id ? document.querySelectorAll('#messages > .project-page .project-slice[data-slice-id]') : [];
+  const row = [...rows].find((node) => node.dataset.sliceId === id);
+  if (!row) return false;
+  row.scrollIntoView?.({ block: 'center' });
+  noteScroll();
+  return true;
 }
 
 function setSelfRelay(next) {
@@ -192,6 +254,10 @@ export function noteProjectsChanged(detail) {
 
 export function leaveProjectsView() {
   if (!active) return false;
+  keepScroll();
+  pageScroll = null;
+  listScroll = null;
+  listRestore = false;
   active = false;
   closeProjectPage();
   document.body.classList.remove('projects-view-active', 'project-page-open');
@@ -216,14 +282,20 @@ function storage() {
 }
 
 // A project's page in the list's place; Back shows the list at its row.
-// `remembered`: opened as the project open last ({ relayId, projectId }).
-function showProjectPage(id, { remembered = null } = {}) {
+// `remembered`: opened as the project open last ({ relayId, projectId });
+// `slice`: a slice of it asked for, which takes the kept position's place.
+function showProjectPage(id, { remembered = null, slice = '' } = {}) {
+  keepScroll();
+  pageScroll = null;
+  listScroll = null;
+  listRestore = false;
   focusProjectId = id;
   scrollToFocus = true;
   const host = document.getElementById('messages');
   if (host) host.scrollTop = 0;
   return openProjectPage(id, { repaint: renderNow }).then((result) => {
     keepLastProject(id, result, remembered);
+    restorePageScroll(id, result, slice);
     return result;
   });
 }
@@ -241,12 +313,17 @@ function keepLastProject(id, result, remembered) {
   // Its id, not what it was opened by (a link may name its key, which can change).
   if (fits) return writeLastProject(storage(), relayId, String(answer.project.id || id));
   if (answer?.project || isProjectGone(result)) forgetLastProject(storage());
-  if (remembered && closeProjectPage()) showList();
+  if (remembered && closeProjectPage()) {
+    listRestore = true;
+    showList();
+  }
 }
 
 // The list again; Projects opens at it next time.
 function backToList() {
+  keepScroll();
   if (!closeProjectPage()) return;
+  pageScroll = null;
   forgetLastProject(storage());
   showList();
 }
@@ -267,8 +344,10 @@ export function closeProjectPageView() {
  * id, from a group's line) opens that project's page, and keeps the view open;
  * the page's first load is what it resolves to then. Without it, the view
  * opens at the project whose page was open last in this browser, if any.
+ * A page opens where it was left in this browser, the list too; `slice` (a
+ * slice of `focus` asked for) opens the page without it, for that slice.
  */
-export async function toggleProjectsView({ returnTo = '', focus = '' } = {}) {
+export async function toggleProjectsView({ returnTo = '', focus = '', slice = '' } = {}) {
   const focusId = String(focus || '').trim();
   // Open but painted over by something else: one tap shows it again, as from closed.
   let cameFrom = '';
@@ -279,7 +358,7 @@ export async function toggleProjectsView({ returnTo = '', focus = '' } = {}) {
   if (active && focusId) {
     document.getElementById('sidebar')?.classList.remove('open');
     document.getElementById('sidebar-overlay')?.classList.remove('visible');
-    return openProjectPageId() !== focusId ? showProjectPage(focusId) : null;
+    return openProjectPageId() !== focusId ? showProjectPage(focusId, { slice }) : null;
   }
   if (active) {
     const restoreId = previousConversationId || String(returnTo || '').trim();
@@ -319,7 +398,8 @@ export async function toggleProjectsView({ returnTo = '', focus = '' } = {}) {
   syncButton();
   const host = document.getElementById('messages');
   if (host) host.scrollTop = 0;
-  const opening = pageId ? showProjectPage(pageId, { remembered }) : null;
+  listRestore = !pageId;
+  const opening = pageId ? showProjectPage(pageId, { remembered, slice: focusId ? slice : '' }) : null;
   renderNow();
   document.getElementById('sidebar')?.classList.remove('open');
   document.getElementById('sidebar-overlay')?.classList.remove('visible');
@@ -472,6 +552,7 @@ function bindHost() {
   if (hostBound || !host) return;
   hostBound = true;
   bindProjectPageHost(host, { back: backToList });
+  host.addEventListener('scroll', noteScroll, { passive: true });
   // A project of this relay: a tap anywhere on its row opens its page, but
   // not on a control of the row, nor at the end of selecting text in it.
   host.addEventListener('click', (event) => {
@@ -512,6 +593,9 @@ export function startProjects() {
   void refreshProjects();
   // Back online (socket-handlers.js): an open project's page reads what it missed, in place.
   window.addEventListener?.('oar:relay-connected', () => { if (active) noteProjectPageCards(); });
+  // A reload or the app closed: the position survives it.
+  window.addEventListener?.('pagehide', () => { if (active) keepScroll(); });
+  document.addEventListener?.('visibilitychange', () => { if (active && document.visibilityState === 'hidden') keepScroll(); });
   refreshTimer = setInterval(() => { if (active && !isProjectPageOpen()) void refreshProjects(); }, REFRESH_MS);
   refreshTimer?.unref?.();
 }

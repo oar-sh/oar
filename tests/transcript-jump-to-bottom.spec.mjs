@@ -272,6 +272,9 @@ for (const [name, device] of Object.entries(DEVICES)) {
       }
     });
 
+    // The panel is a slide-up over the transcript now (its chip sits in the
+    // label row): appearing, opening and growing leave the composer where it
+    // is, and the reader at the end.
     test("the background-task panel appearing, opening and growing keeps a following reader at the end", async ({ page, request }) => {
       test.setTimeout(120_000);
       const relay = createRelay(request);
@@ -291,18 +294,20 @@ for (const [name, device] of Object.entries(DEVICES)) {
         // reader at the end when the panel appears.
         const top0 = await composerTop();
         await relay.backgroundTasks(1);
-        await expect(panel).toBeVisible();
-        expect(await composerTop()).toBeLessThan(top0);
+        await expect(page.locator("#background-tasks-chip")).toBeVisible();
+        await expect(panel).toBeHidden();
+        expect(Math.abs((await composerTop()) - top0)).toBeLessThanOrEqual(1);
         await expectAtBottom(page);
 
         // Opened, then growing.
-        if ((await panel.getAttribute("open")) === null) await press(page, page.locator("#background-tasks-summary"), touch);
+        if ((await panel.getAttribute("open")) === null) await press(page, page.locator("#background-tasks-chip"), touch);
         await expect(panel).toHaveAttribute("open", "");
         await expectAtBottom(page);
         const top1 = await composerTop();
+        await expect(panel).toBeVisible();
         await relay.backgroundTasks(3);
         await expect(rows).toHaveCount(3);
-        expect(await composerTop()).toBeLessThan(top1);
+        expect(Math.abs((await composerTop()) - top1)).toBeLessThanOrEqual(1);
         await expectAtBottom(page);
         await expect(page.locator("#jump-to-bottom-btn")).toBeHidden();
 
@@ -322,7 +327,7 @@ for (const [name, device] of Object.entries(DEVICES)) {
         const top2 = await composerTop();
         await relay.backgroundTasks(5);
         await expect(rows).toHaveCount(5);
-        expect(await composerTop()).toBeLessThan(top2);
+        expect(Math.abs((await composerTop()) - top2)).toBeLessThanOrEqual(1);
         await expectAtBottom(page);
         await page.waitForTimeout(2_000);
         await expectAtBottom(page);
@@ -340,7 +345,7 @@ for (const [name, device] of Object.entries(DEVICES)) {
         await expect(rows).toHaveCount(1);
         await page.waitForTimeout(300);
         const after = await transcript(page);
-        expect(after.clientHeight).toBeGreaterThan(up.clientHeight);
+        expect(after.clientHeight).toBe(up.clientHeight);
         expect(after.scrollTop).toBe(up.scrollTop);
       } finally {
         await relay.cleanup();
@@ -376,10 +381,10 @@ for (const [name, device] of Object.entries(DEVICES)) {
         await streamPart(1);
         await streamPart(2);
         await relay.backgroundTasks(1);
-        await expect(panel).toBeVisible();
+        await expect(page.locator("#background-tasks-chip")).toBeVisible();
         await streamPart(3);
         await streamPart(4);
-        if ((await panel.getAttribute("open")) === null) await press(page, page.locator("#background-tasks-summary"), touch);
+        if ((await panel.getAttribute("open")) === null) await press(page, page.locator("#background-tasks-chip"), touch);
         await expect(panel).toHaveAttribute("open", "");
         await streamPart(5);
         await relay.backgroundTasks(4);

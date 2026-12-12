@@ -59,7 +59,8 @@ test.describe.serial("Agent SDK rows", () => {
       overrides: ({ stateRoot }) => ({
         COPILOT_WEB_RELAY_AGENT_SDK_INSTALL_COMMAND: path.join(fixtures, `agent-sdk-install-stub${stubExt}`),
         OAR_SDK_DIR: path.join(stateRoot, "sdks"),
-        // This checkout's devDependencies must not stand in for the store.
+        // A copy hand-installed in this checkout's node_modules must not stand
+        // in for the store.
         OAR_AGENT_SDK_SOURCE: "store",
         // A few seconds of "installing", so the state and the log are seen.
         AGENT_SDK_STUB_SLEEP: "3",

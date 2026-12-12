@@ -5,7 +5,8 @@
 // focus on the first one; a menu of text lines only takes the focus itself.
 
 const LONG_PRESS_MS = 500;
-const LONG_PRESS_SLOP_PX = 10;
+/** How far a finger may wander during a long press, in px on either axis. */
+export const LONG_PRESS_SLOP_PX = 10;
 
 /** A horizontal rule between groups. */
 export const MENU_SEPARATOR = null;

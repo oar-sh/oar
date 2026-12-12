@@ -77,6 +77,8 @@ test.beforeEach(async () => {
   env.orientation = 'landscape-primary';
   env.coarse = true;
   el('background-tasks-panel').hidden = true;
+  el('background-tasks-chip').hidden = true;
+  el('task-console-modal').setAttribute('aria-hidden', 'true');
   body().classList.remove('shared-reader-mode', 'sidebar-collapsed');
   ui.syncPhoneTyping();
   await flush();
@@ -174,26 +176,26 @@ test('the 🤖 shows only while the task panel would, and opens it as an overlay
   assert.equal(robot.getAttribute('aria-label'), 'Background tasks: 2 background tasks running');
   assert.equal(press(robot).defaultPrevented, true);
   robot.click();
-  assert.equal(body().classList.contains('phone-typing-tasks-open'), true);
+  assert.equal(body().classList.contains('tasks-overlay-open'), true);
   assert.equal(robot.getAttribute('aria-expanded'), 'true');
   // A press inside the overlay keeps it and the focus.
   assert.equal(press(el('background-tasks-summary')).defaultPrevented, true);
-  assert.equal(body().classList.contains('phone-typing-tasks-open'), true);
+  assert.equal(body().classList.contains('tasks-overlay-open'), true);
   // A second tap hides it.
   press(robot);
   robot.click();
-  assert.equal(body().classList.contains('phone-typing-tasks-open'), false);
+  assert.equal(body().classList.contains('tasks-overlay-open'), false);
   // A press elsewhere hides it too.
   robot.click();
-  assert.equal(body().classList.contains('phone-typing-tasks-open'), true);
+  assert.equal(body().classList.contains('tasks-overlay-open'), true);
   press(el('messages'));
-  assert.equal(body().classList.contains('phone-typing-tasks-open'), false);
+  assert.equal(body().classList.contains('tasks-overlay-open'), false);
   // The panel going hides the 🤖 and the overlay.
   robot.click();
   el('background-tasks-panel').hidden = true;
   await flush();
   assert.equal(robot.hidden, true);
-  assert.equal(body().classList.contains('phone-typing-tasks-open'), false);
+  assert.equal(body().classList.contains('tasks-overlay-open'), false);
 });
 
 test('the keyboard going down brings the task line and the label row back', async () => {
@@ -201,12 +203,116 @@ test('the keyboard going down brings the task line and the label row back', asyn
   el('msg-input').focus();
   await keyboard(true);
   el('background-tasks-float').click();
-  assert.equal(body().classList.contains('phone-typing-tasks-open'), true);
+  assert.equal(body().classList.contains('tasks-overlay-open'), true);
   await keyboard(false);
   assert.equal(typing(), false, 'the overlay does not hold typing mode');
-  assert.equal(body().classList.contains('phone-typing-tasks-open'), false);
+  assert.equal(body().classList.contains('tasks-overlay-open'), false);
   assert.equal(el('background-tasks-float').hidden, true);
   assert.equal(el('composer-float-settings').hidden, true);
+});
+
+const overlayOpen = () => body().classList.contains('tasks-overlay-open');
+
+function showTaskPanel() {
+  el('background-tasks-summary').textContent = '1 background task running · 2 previews';
+  el('background-tasks-panel').hidden = false;
+  el('background-tasks-chip').hidden = false;
+}
+
+test('the task chip sits in the label row after the settings label', () => {
+  const chip = el('background-tasks-chip');
+  assert.equal(chip.parentElement, el('composer-label-row'));
+  assert.equal(chip.previousElementSibling, el('composer-settings-label'));
+  assert.equal(chip.getAttribute('aria-controls'), 'background-tasks-panel');
+  assert.match(indexHtml, /<button id="background-tasks-chip"[^>]* hidden><\/button>/, 'hidden until there are tasks');
+  // The panel is no row of its own: the stylesheet shows it only in the overlay.
+  const css = indexHtml.replace(/\s+/g, ' ');
+  assert.match(css, /#background-tasks-panel \{ display: none;/);
+  assert.match(css, /body\.tasks-overlay-open #background-tasks-panel:not\(\[hidden\]\) \{ display: block; position: absolute;/);
+});
+
+test('outside typing mode the chip opens the panel as a slide-up, unfolded', async () => {
+  showTaskPanel();
+  await flush();
+  const chip = el('background-tasks-chip');
+  const panel = el('background-tasks-panel');
+  assert.equal(typing(), false);
+  chip.click();
+  assert.equal(overlayOpen(), true);
+  assert.equal(panel.open, true, 'the overlay shows the rows');
+  assert.equal(chip.getAttribute('aria-expanded'), 'true');
+  assert.equal(press(chip).defaultPrevented, false, 'no focus hold outside typing mode');
+  // A second tap closes it, and the panel folds again.
+  chip.click();
+  assert.equal(overlayOpen(), false);
+  assert.equal(panel.open, false);
+  assert.equal(chip.getAttribute('aria-expanded'), 'false');
+});
+
+test('the overlay closes on a press elsewhere, Esc, its summary and the panel going', async () => {
+  showTaskPanel();
+  await flush();
+  const chip = el('background-tasks-chip');
+  chip.click();
+  press(el('background-tasks-list'));
+  assert.equal(overlayOpen(), true, 'a press inside keeps it');
+  press(el('messages'));
+  assert.equal(overlayOpen(), false);
+
+  chip.click();
+  document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  assert.equal(overlayOpen(), false);
+
+  chip.click();
+  const summaryClick = new window.MouseEvent('click', { bubbles: true, cancelable: true });
+  el('background-tasks-summary').dispatchEvent(summaryClick);
+  assert.equal(summaryClick.defaultPrevented, true, 'the summary does not fold the panel inside the overlay');
+  assert.equal(overlayOpen(), false);
+
+  chip.click();
+  el('background-tasks-panel').hidden = true;
+  await flush();
+  assert.equal(overlayOpen(), false);
+  assert.equal(chip.getAttribute('aria-expanded'), 'false');
+  // No panel, no overlay.
+  chip.click();
+  assert.equal(overlayOpen(), false);
+});
+
+test('a console opened from a row keeps the overlay, and takes the Esc', async () => {
+  showTaskPanel();
+  await flush();
+  el('background-tasks-chip').click();
+  const consoleModal = el('task-console-modal');
+  consoleModal.setAttribute('aria-hidden', 'false');
+  press(consoleModal);
+  assert.equal(overlayOpen(), true);
+  document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  assert.equal(overlayOpen(), true, 'the console closes first');
+  consoleModal.setAttribute('aria-hidden', 'true');
+  document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  assert.equal(overlayOpen(), false);
+});
+
+test('the 🤖 and the chip open the same overlay', async () => {
+  showTaskPanel();
+  el('background-tasks-chip').click();
+  assert.equal(overlayOpen(), true);
+  el('msg-input').focus();
+  await keyboard(true);
+  assert.equal(typing(), true);
+  assert.equal(el('background-tasks-float').getAttribute('aria-expanded'), 'true', 'one overlay, both buttons say so');
+  el('background-tasks-float').click();
+  assert.equal(overlayOpen(), false);
+  assert.equal(el('background-tasks-chip').getAttribute('aria-expanded'), 'false');
+});
+
+test('a shared reader gets no overlay', async () => {
+  showTaskPanel();
+  body().classList.add('shared-reader-mode');
+  el('background-tasks-chip').click();
+  assert.equal(overlayOpen(), false);
+  body().classList.remove('shared-reader-mode');
 });
 
 test('a phone on its side focuses no message box on a pick; its list collapses after one', () => {

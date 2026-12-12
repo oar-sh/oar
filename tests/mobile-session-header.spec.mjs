@@ -18,8 +18,10 @@ test.afterAll(() => settleFakeWorkers());
  * the header: the origin, the chips (watching, watched, scheduled) and the
  * folder, with their short labels ("↗ title", "👁 2", "⏰ 04:15", the folder's
  * last name), in ONE row that never wraps and scrolls sideways. A tap on the
- * folder shows its whole path. On a desktop the header keeps its one row and
- * the long labels.
+ * folder shows its whole path. When the chips fit beside the title they join
+ * its row instead (a wider phone with only the folder). On a desktop the meta
+ * line takes the long labels, on the title's row at 1920px and on a second
+ * row when narrowed: never a third.
  *
  * The conversation on screen is a real one: a lead session starts it with
  * create_session (the origin, "via agent · “…”", and the folder), it watches
@@ -297,25 +299,85 @@ test.describe.serial("the session header on a phone", () => {
     expect(header.height).toBeLessThan(withRows.height);
   });
 
-  test("desktop: the header keeps its one row, the chips under the title", async ({ page }) => {
-    await openChild(page, DESKTOP);
-    const { toggle, title, actions, watching, cwd, wrap } = await layout(page, {
+  test("a wider phone with only the folder: the folder joins the title's row", async ({ page }) => {
+    const viewport = { width: 600, height: 900 };
+    await openChild(page, viewport);
+    // With every chip the meta line takes the second row.
+    await expect(page.locator("#chat-header")).not.toHaveClass(/chat-meta-inline/);
+    // Only the folder: a style, not the hidden flags (the app's header sync
+    // would show them again); a width nudge runs the header's fit again.
+    await page.addStyleTag({ content: "#chat-title-origin, #chat-title-relay-events, #chat-title-relay-schedules, #chat-title-session-usage { display: none !important; }" });
+    await page.setViewportSize({ ...viewport, width: viewport.width - 1 });
+    await page.setViewportSize(viewport);
+    await expect(page.locator("#chat-header")).toHaveClass(/chat-meta-inline/);
+    const { toggle, title, actions, cwd } = await layout(page, {
+      toggle: "#sidebar-toggle",
+      title: "#chat-title-primary",
+      actions: "#chat-header-actions",
+      cwd: "#chat-title-cwd",
+    });
+    for (const [name, rect] of Object.entries({ title, actions, cwd })) {
+      expect(Math.abs(centreY(rect) - centreY(toggle)), name).toBeLessThan(10);
+    }
+    expect(cwd.x).toBeGreaterThanOrEqual(title.x + title.width - 1);
+    expect(actions.x).toBeGreaterThanOrEqual(cwd.x + cwd.width - 1);
+    // The short label: the folder's last name.
+    const cwdPath = await page.locator("#chat-title-cwd").getAttribute("title");
+    const folder = String(cwdPath).replace(/[\\/]+$/, "").split(/[\\/]/).pop();
+    expect(await page.locator("#chat-title-cwd").evaluate((element) => element.innerText.trim())).toBe(folder);
+  });
+
+  // The meta line's items, read with the title: every item on one row.
+  async function metaRow(page) {
+    const boxes = await layout(page, {
       toggle: "#sidebar-toggle",
       title: "#chat-title-primary",
       actions: "#chat-header-actions",
       watching: "#chat-title-relay-events .relay-watch-chip",
+      watched: "#chat-title-relay-events .conv-watched-badge",
+      scheduled: "#chat-title-relay-schedules .relay-schedule-chip",
       cwd: "#chat-title-cwd",
-      wrap: "#chat-title-wrap",
     });
-    // The title column sits between ☰ and the buttons, and holds the chips and the folder.
-    expect(wrap.x).toBeGreaterThanOrEqual(toggle.x + toggle.width);
-    expect(actions.x).toBeGreaterThanOrEqual(wrap.x + wrap.width - 1);
-    for (const rect of [title, watching, cwd]) {
-      expect(rect.x).toBeGreaterThanOrEqual(wrap.x - 1);
-      expect(rect.x + rect.width).toBeLessThanOrEqual(wrap.x + wrap.width + 1);
+    const { watching, watched, scheduled, cwd } = boxes;
+    for (const [name, rect] of Object.entries({ watched, scheduled, cwd })) {
+      expect(Math.abs(centreY(rect) - centreY(watching)), name).toBeLessThan(10);
     }
-    expect(watching.y).toBeGreaterThan(title.y);
-    expect(cwd.y).toBeGreaterThan(watching.y);
+    expect(watched.x).toBeGreaterThan(watching.x + watching.width - 1);
+    expect(scheduled.x).toBeGreaterThan(watched.x + watched.width - 1);
+    expect(cwd.x).toBeGreaterThan(scheduled.x + scheduled.width - 1);
+    return boxes;
+  }
+
+  test("desktop at 1920px: one line, the chips and the folder between the title and the buttons", async ({ page }) => {
+    const viewport = { width: 1920, height: 1000 };
+    await openChild(page, viewport);
+    await expect(page.locator("#chat-header")).toHaveClass(/chat-meta-inline/);
+    const { toggle, title, actions, watching, cwd } = await metaRow(page);
+    expect(Math.abs(centreY(watching) - centreY(title))).toBeLessThan(10);
+    expect(Math.abs(centreY(actions) - centreY(title))).toBeLessThan(10);
+    expect(title.x).toBeGreaterThanOrEqual(toggle.x + toggle.width);
+    expect(watching.x).toBeGreaterThanOrEqual(title.x + title.width - 1);
+    expect(actions.x).toBeGreaterThanOrEqual(cwd.x + cwd.width - 1);
+    expect(actions.x + actions.width).toBeLessThanOrEqual(viewport.width);
+  });
+
+  test("desktop narrowed: two lines, the chips in a row under the title, never three", async ({ page }) => {
+    for (const viewport of [DESKTOP, { width: 900, height: 800 }]) {
+      await openChild(page, viewport);
+      const { toggle, title, actions, watching } = await metaRow(page);
+      expect(Math.abs(centreY(actions) - centreY(title)), `${viewport.width}px`).toBeLessThan(10);
+      expect(actions.x + actions.width, `${viewport.width}px`).toBeLessThanOrEqual(viewport.width);
+      // At 1280px and 900px (zoom 1) the chips do not fit beside the title:
+      // the second line, under the title.
+      const inline = await page.locator("#chat-header").evaluate((element) => element.classList.contains("chat-meta-inline"));
+      expect(inline, `${viewport.width}px: two lines`).toBe(false);
+      expect(watching.y, `${viewport.width}px`).toBeGreaterThanOrEqual(title.y + title.height - 1);
+      expect(watching.x, `${viewport.width}px`).toBeGreaterThanOrEqual(toggle.x + toggle.width - 1);
+    }
+  });
+
+  test("desktop: the long labels, the whole path", async ({ page }) => {
+    await openChild(page, DESKTOP);
     // The long labels on a desktop.
     const shown = (selector) => page.locator(selector).evaluate((element) => element.innerText.trim());
     expect(await shown("#chat-title-origin")).toMatch(/^via agent · “Release lead/);

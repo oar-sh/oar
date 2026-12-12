@@ -66,7 +66,7 @@ function setup({ mode = 'agent', withService = true, approve = true, resolveConv
   const pushed = [];
   const asks = createRelayAskService({
     db,
-    pushQuestion: (question) => pushed.push(question),
+    notifyAsk: (question) => pushed.push(question),
     onSystemAnswer: (ask) => dispatcher.loopGuardCardAnswered(ask),
     logger: { log() {}, warn() {} },
   });

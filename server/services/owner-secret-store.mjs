@@ -18,6 +18,7 @@ import {
 } from '../../shared/relay-credentials.mjs';
 import { deriveFileCapabilityKey } from './file-capability.mjs';
 import { deriveMediaTagKey } from './media-tag.mjs';
+import { normalizeTelegramBotToken } from '../../shared/telegram-api.mjs';
 
 // Where the relay's own secrets live: `<dataDir>/relay-secrets.json`, owner
 // only (0600 where the OS has modes), written whole through a temp file and a
@@ -26,7 +27,16 @@ import { deriveMediaTagKey } from './media-tag.mjs';
 //
 //   { version: 1,
 //     owner: { hash, createdAt, rotatedAt, legacyPlaintext, rotatedVia? },
-//     agentKey }
+//     agentKey,
+//     bots?: { <botId>: { token, createdAt, updatedAt, webhookSecretHash? } } }
+//
+// `bots` holds the token of each chat bot of the relay (migration 0054 keeps
+// the rest of a bot in the database). A token is never sent to the browser.
+// `webhookSecretHash` is the SHA-256 (hex) of the secret a bot in webhook
+// mode gave Telegram's setWebhook; the secret itself is not kept anywhere.
+// A bot token is written over what the file holds at that moment, with only
+// `bots` changed: `oar setup --new-token` may have rotated the owner token on
+// disk while the relay runs, and that rotation must not be undone.
 //
 // First start of this version: the owner token moves out of config.json (and
 // out of relay-previous.json; a `--token` on the command line is taken when
@@ -87,6 +97,7 @@ export function parseRelaySecrets(raw) {
   const hash = toText(owner?.hash).toLowerCase();
   if (!HEX_64.test(hash)) return null;
   const agentKey = agentKeyBytes(parsed.agentKey) ? toText(parsed.agentKey) : '';
+  const bots = parseBotEntries(parsed.bots);
   return {
     version: Number(parsed.version) || RELAY_SECRETS_VERSION,
     owner: {
@@ -97,7 +108,34 @@ export function parseRelaySecrets(raw) {
       ...(toText(owner.rotatedVia) ? { rotatedVia: toText(owner.rotatedVia) } : {}),
     },
     agentKey,
+    ...(bots ? { bots } : {}),
   };
+}
+
+// A bot's id in relay-secrets.json and in the bots table (migration 0054).
+const BOT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+
+export function isBotId(value) {
+  return BOT_ID_RE.test(String(value ?? ''));
+}
+
+// `bots: { <botId>: { token, createdAt, updatedAt } }`, entries that are not
+// a bot id with a bot token's form left out. Null when none is left.
+function parseBotEntries(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const entries = [];
+  for (const [id, entry] of Object.entries(value)) {
+    const token = normalizeTelegramBotToken(entry?.token);
+    if (!isBotId(id) || !token) continue;
+    const webhookSecretHash = toText(entry.webhookSecretHash).toLowerCase();
+    entries.push([id, {
+      token,
+      createdAt: toText(entry.createdAt) || null,
+      updatedAt: toText(entry.updatedAt) || null,
+      ...(HEX_64.test(webhookSecretHash) ? { webhookSecretHash } : {}),
+    }]);
+  }
+  return entries.length ? Object.fromEntries(entries) : null;
 }
 
 export function readRelaySecretsFile(filePath, { fsImpl = fs } = {}) {
@@ -434,6 +472,80 @@ export function createOwnerSecretStore({
     return () => rotateListeners.delete(listener);
   }
 
+  function botEntry(botId) {
+    const bots = secrets?.bots;
+    const id = String(botId ?? '');
+    return bots && isBotId(id) && Object.hasOwn(bots, id) ? bots[id] : null;
+  }
+
+  // Reads the file, changes its `bots` only, writes it, then takes the new
+  // `bots` into memory. Throws when the file cannot be read or written (a
+  // token held only in memory would be gone at the next start).
+  function writeBots(change) {
+    const read = readRelaySecretsFile(filePath, { fsImpl });
+    let base;
+    if (read.status === 'ok') base = read.secrets;
+    else if (read.status === 'missing' && secrets) base = secrets;
+    else if (read.status === 'missing') throw new Error('The relay has no secrets file yet; start it once first.');
+    else throw new Error(`${filePath} could not be read (${read.status}); the bot token was not stored.`);
+    const bots = change({ ...(base.bots || {}) });
+    const { bots: _old, ...rest } = base;
+    const next = Object.keys(bots).length ? { ...rest, bots } : rest;
+    persist(next);
+    if (secrets) {
+      const { bots: _held, ...held } = secrets;
+      secrets = next.bots ? { ...held, bots: next.bots } : held;
+    } else {
+      secrets = next;
+    }
+  }
+
+  /** Stores (or replaces) a bot's token. Resolves `{ botId, createdAt, updatedAt }`. */
+  function setBotToken(botId, token) {
+    const id = String(botId ?? '');
+    if (!isBotId(id)) throw new Error('A bot id is 1-64 characters of A-Z, a-z, 0-9, _ and -, starting with a letter or digit.');
+    const value = normalizeTelegramBotToken(token);
+    if (!value) throw new Error('That is not a Telegram bot token (<digits>:<secret>, as BotFather gives it).');
+    const at = stamp();
+    let entry = null;
+    writeBots((bots) => {
+      const before = Object.hasOwn(bots, id) ? bots[id] : null;
+      entry = { token: value, createdAt: before?.createdAt || at, updatedAt: at, ...(before?.webhookSecretHash ? { webhookSecretHash: before.webhookSecretHash } : {}) };
+      return { ...bots, [id]: entry };
+    });
+    return { botId: id, createdAt: entry.createdAt, updatedAt: entry.updatedAt };
+  }
+
+  /** True when the bot had a token (now removed from the file). */
+  function deleteBotToken(botId) {
+    const id = String(botId ?? '');
+    if (!isBotId(id)) return false;
+    let removed = false;
+    writeBots((bots) => {
+      if (!Object.hasOwn(bots, id)) return bots;
+      removed = true;
+      const { [id]: _dropped, ...rest } = bots;
+      return rest;
+    });
+    return removed;
+  }
+
+  /**
+   * Stores the SHA-256 (64 hex) of a bot's webhook secret, or takes it out
+   * (`null`). Only for a bot with a token; throws otherwise or on a bad hash.
+   */
+  function setBotWebhookSecretHash(botId, hash) {
+    const id = String(botId ?? '');
+    const value = hash === null ? null : toText(hash).toLowerCase();
+    if (value !== null && !HEX_64.test(value)) throw new Error('A webhook secret hash is 64 hex characters.');
+    writeBots((bots) => {
+      if (!Object.hasOwn(bots, id)) throw new Error('This bot has no token on this relay.');
+      const { webhookSecretHash: _old, ...entry } = bots[id];
+      return { ...bots, [id]: value ? { ...entry, webhookSecretHash: value } : entry };
+    });
+    return true;
+  }
+
   /**
    * Boot comparison with the copy in app_settings: an owner hash that
    * changed with no OAR rotation (the file written by hand or by a process)
@@ -519,6 +631,16 @@ export function createOwnerSecretStore({
     mediaTagKey: () => deriveMediaTagKey(agentKeyBytes(secrets?.agentKey)),
     rotateOwnerToken,
     onRotate,
+    // Chat bot tokens (relay-secrets.json `bots`); the token is for the bot
+    // service's API client only, never for a route's answer.
+    setBotToken,
+    deleteBotToken,
+    botToken: (botId) => botEntry(botId)?.token || '',
+    hasBotToken: (botId) => !!botEntry(botId),
+    botTokenIds: () => Object.keys(secrets?.bots || {}),
+    // Webhook mode: the hash of the secret Telegram sends back, never the secret.
+    setBotWebhookSecretHash,
+    botWebhookSecretHash: (botId) => botEntry(botId)?.webhookSecretHash || '',
     reconcileWithSettings,
     recordOwnerHash,
     ownerTokenAlert: () => alert,

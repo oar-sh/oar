@@ -1213,7 +1213,7 @@ function measureSidebarHeaderMinWidthPx() {
   }
 
   // These keep their own width (Inbox grows with its count).
-  for (const id of ['status-btn', 'inbox-btn', 'projects-btn']) {
+  for (const id of ['status-btn', 'inbox-btn']) {
     const headerButton = document.getElementById(id);
     if (!isVisibleElement(headerButton)) continue;
     const buttonStyle = window.getComputedStyle(headerButton);
@@ -1242,7 +1242,7 @@ function measureSidebarHeaderMinWidthPx() {
 }
 
 // The head takes one of three forms by the docked list's own width, widest
-// first: W (+ New Chat, and Status, Inbox and Projects with their words), S
+// first: W (+ New Chat, and Status and Inbox with their words), S
 // (+ New and the words), I (New and the icons alone, as on a phone). Each
 // form's width is measured with its own classes set, never read off the head
 // as it stands, and kept until the type changes (a resize: the type follows
@@ -1605,7 +1605,7 @@ export function initSidebarLayout() {
       headFormPx = now;
       syncSidebarLayoutState();
     });
-    for (const id of ['status-btn', 'inbox-btn', 'projects-btn', 'inbox-count']) {
+    for (const id of ['status-btn', 'inbox-btn', 'inbox-count']) {
       const node = document.getElementById(id);
       if (node) headObserver.observe(node);
     }

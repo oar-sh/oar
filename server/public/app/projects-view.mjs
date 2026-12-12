@@ -102,6 +102,91 @@ export function forgetLastProject(storage) {
   } catch {}
 }
 
+// ─── Where the view was scrolled to ─────────────────────────────────────────
+
+/** A project page's scroll position, per relay and project: `{ top, at }`. */
+export const PAGE_SCROLL_PREFIX = 'oar.projectPage.scroll.';
+/** The projects whose position is kept; the least recently kept go first. */
+export const PAGE_SCROLL_MAX = 200;
+/** The list's own scroll position: `{ top, at }`, one entry. */
+export const LIST_SCROLL_KEY = 'oar.projects.listScroll';
+
+function pageScrollKey(relayId, projectId) {
+  return `${PAGE_SCROLL_PREFIX}${toText(relayId) || 'self'}.${toText(projectId)}`;
+}
+
+function readScrollEntry(storage, key) {
+  try {
+    const value = JSON.parse(storage.getItem(key) || 'null');
+    const top = Number(value?.top);
+    return Number.isFinite(top) && top > 0 ? { top: Math.round(top), at: Number(value.at) || 0 } : null;
+  } catch {
+    return null;
+  }
+}
+
+// Keeps `top` under `key` (0 or less: the entry goes); `prefix` and `max`
+// drop the least recently kept entries past the cap. Storage that throws keeps nothing.
+function keepScrollEntry(storage, key, top, now, prefix = '', max = 0) {
+  if (!storage) return;
+  try {
+    const value = Math.round(Number(top));
+    if (!Number.isFinite(value) || value <= 0) {
+      storage.removeItem(key);
+      return;
+    }
+    storage.setItem(key, JSON.stringify({ top: value, at: now }));
+    if (!prefix) return;
+    const entries = [];
+    for (let i = 0; i < storage.length; i += 1) {
+      const name = storage.key(i);
+      if (name && name.startsWith(prefix)) entries.push({ name, at: readScrollEntry(storage, name)?.at || 0 });
+    }
+    entries.sort((a, b) => a.at - b.at);
+    for (const entry of entries.slice(0, Math.max(0, entries.length - max))) storage.removeItem(entry.name);
+  } catch {}
+}
+
+/** A project page's kept scroll position in this browser, or 0. */
+export function readPageScroll(storage, relayId, projectId) {
+  if (!storage || !toText(projectId)) return 0;
+  return readScrollEntry(storage, pageScrollKey(relayId, projectId))?.top || 0;
+}
+
+/** Keeps a project page's scroll position; at the top, the entry goes. */
+export function writePageScroll(storage, relayId, projectId, top, now = Date.now()) {
+  if (!storage || !toText(projectId)) return;
+  keepScrollEntry(storage, pageScrollKey(relayId, projectId), top, now, PAGE_SCROLL_PREFIX, PAGE_SCROLL_MAX);
+}
+
+/**
+ * A page opened by the project's key: the position kept under the key goes
+ * to its id, unless the id has one of its own.
+ */
+export function movePageScroll(storage, relayId, fromId, toId) {
+  const from = toText(fromId);
+  const to = toText(toId);
+  if (!storage || !from || !to || from === to) return;
+  const key = pageScrollKey(relayId, from);
+  const entry = readScrollEntry(storage, key);
+  try {
+    storage.removeItem(key);
+  } catch {
+    return;
+  }
+  if (entry && !readPageScroll(storage, relayId, to)) writePageScroll(storage, relayId, to, entry.top, entry.at);
+}
+
+/** The list's kept scroll position in this browser, or 0. */
+export function readListScroll(storage) {
+  return storage ? readScrollEntry(storage, LIST_SCROLL_KEY)?.top || 0 : 0;
+}
+
+/** Keeps the list's scroll position; at the top, the entry goes. */
+export function writeListScroll(storage, top, now = Date.now()) {
+  keepScrollEntry(storage, LIST_SCROLL_KEY, top, now);
+}
+
 // The answers that say a project is not here for good.
 const PROJECT_GONE_CODES = new Set(['PROJECT_NOT_FOUND', 'PROJECT_DELETED', 'PROJECT_MOVED', 'REMOTE_RELAY_UNKNOWN']);
 
@@ -354,14 +439,7 @@ export function renderGroupProjectLine(doc, groupId, line) {
 
 // The view's and the line's look; projects-ui.js adds it to the page once.
 export const PROJECTS_CSS = `
-  #projects-btn {
-    flex: 0 0 auto; min-height: calc(28px * var(--ui-scale));
-    padding: calc(5px * var(--ui-scale)) calc(7px * var(--ui-scale));
-    background: var(--bg3); color: var(--text); border: 1px solid var(--border);
-    border-radius: calc(8px * var(--ui-scale)); cursor: pointer; font-weight: 600;
-    font-size: var(--fs-meta-md); white-space: nowrap;
-  }
-  #projects-btn:hover, #projects-btn[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+  #projects-btn[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
   body.projects-view-active #input-area, body.projects-view-active #pending-question-banner { display: none; }
   .projects-view { display: grid; gap: calc(10px * var(--ui-scale)); padding: calc(4px * var(--ui-scale)) 0 calc(12px * var(--ui-scale)); }
   .projects-toolbar { display: flex; justify-content: flex-end; font-size: var(--fs-meta-sm); color: var(--muted); }

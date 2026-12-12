@@ -113,6 +113,16 @@ test("two scratch relays share nothing; config keys and overrides are the caller
   assert.equal(fs.existsSync(one.stateRoot), false);
 });
 
+test("a scratch relay's SDK store stays in its state root: neither the host's nor a test SDK folder", async (t) => {
+  const own = await createScratchRelayEnv({ hostEnv: { ...HOST, OAR_SDK_DIR: "/home/dev/.oar/sdks", OAR_TEST_SDK_DIR: "/home/dev/ci/oar-test-sdks" }, platform: "linux" });
+  const spec = await createScratchRelayEnv({ hostEnv: HOST, platform: "linux", overrides: { OAR_SDK_DIR: "/home/dev/spec-sdks" } });
+  t.after(() => { own.cleanup(); spec.cleanup(); });
+  assert.equal("OAR_SDK_DIR" in own.env, false);
+  assert.equal("OAR_TEST_SDK_DIR" in own.env, false, "the developer variable is not passed on");
+  assert.deepEqual(inheritedEnvKeys(own.env), []);
+  assert.equal(spec.env.OAR_SDK_DIR, "/home/dev/spec-sdks");
+});
+
 test("win32: node's own folder and the system folders, and what Windows needs to start a process", async (t) => {
   const scratch = await createScratchRelayEnv({
     hostEnv: { ...HOST, SystemRoot: "C:\\Windows", ComSpec: "C:\\Windows\\System32\\cmd.exe", PATHEXT: ".COM;.EXE" },

@@ -70,7 +70,7 @@ function formatQuestionRow(row) {
   };
 }
 
-function boot({ inboundEnabled = true, client = null, boards = false, questionNotice = null, pairedRelays = null, pushQuestion = undefined, projects = false, checkAnswer = null } = {}) {
+function boot({ inboundEnabled = true, client = null, boards = false, questionNotice = null, pairedRelays = null, notifyAsk = undefined, projects = false, checkAnswer = null } = {}) {
   const db = new Database(':memory:');
   applySchema(db);
   seed(db);
@@ -88,7 +88,7 @@ function boot({ inboundEnabled = true, client = null, boards = false, questionNo
   const asks = createRelayAskService({
     db,
     relayEvents: { noteQuestion() {}, noteQuestionAnswered: (outcome) => told.push(outcome) },
-    ...(pushQuestion ? { pushQuestion } : {}),
+    ...(notifyAsk ? { notifyAsk } : {}),
     ...(checkAnswer ? { checkAnswer } : {}),
     logger: { log() {}, warn() {} },
   });
@@ -875,7 +875,7 @@ async function showAndTapBody(payload) {
   return { actions: shown[0].actions, opened, posts };
 }
 
-async function pushedQuestionPayload(db, question) {
+async function pushedQuestionPayload(db, question, method = 'notifyQuestion') {
   const payloads = [];
   const push = createPushDispatchService({
     db,
@@ -885,7 +885,7 @@ async function pushedQuestionPayload(db, question) {
     logger: { warn() {}, log() {} },
   });
   push.upsertSubscription({ deviceId: 'device-fixture', endpoint: 'https://push.example.test/device-fixture', keys: { p256dh: 'p', auth: 'a' } });
-  await push.notifyQuestion(question);
+  await push[method](question);
   assert.equal(payloads.length, 1, 'one push');
   return payloads[0];
 }
@@ -929,10 +929,10 @@ test('a Copilot question that is no permission keeps its one-tap answer', async 
 
 test('an urgent ask keeps its one-tap answer: it is a question, not an approval', async () => {
   const pushed = [];
-  const fx = boot({ pushQuestion: (question) => pushed.push(question) });
+  const fx = boot({ notifyAsk: (question) => pushed.push(question) });
   const ask = fx.asks.create({ conversationId: SESSION, createdBy: LEAD, urgency: 'now', ...QUESTION });
-  assert.equal(pushed.length, 1, 'urgency "now" pushes');
-  const payload = await pushedQuestionPayload(fx.db, pushed[0]);
+  assert.equal(pushed.length, 1, 'urgency "now" reaches the push');
+  const payload = await pushedQuestionPayload(fx.db, pushed[0], 'notifyAsk');
   assert.deepEqual(payload.data.choices, ['Postgres', 'SQLite']);
   const body = await tapChoice(payload.data, 1);
   const answered = await fx.call('POST', '/api/relay-question/:id/answer', { params: { id: ask.id }, body });

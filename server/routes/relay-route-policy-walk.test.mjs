@@ -10,6 +10,7 @@ import {
   RELAY_ROUTE_POLICY,
   SIGN_IN_API_ROUTES,
   BROWSER_LINK_API_ROUTES,
+  TELEGRAM_WEBHOOK_API_ROUTES,
   ROUTE_ACCESS,
   isCookieOnlyRoute,
   isFileCapabilityRoute,
@@ -39,6 +40,8 @@ import { registerAboutRoutes } from './about-routes.mjs';
 import { registerPreviewRoutes } from './preview-routes.mjs';
 import { registerAuthRoutes } from './auth-routes.mjs';
 import { registerBrowserLinkRoutes } from './browser-link-routes.mjs';
+import { registerBotRoutes } from './bot-routes.mjs';
+import { registerTelegramWebhookRoutes } from './telegram-webhook-routes.mjs';
 
 // The router walk (agent auth §10, test 5): every API route the relay
 // registers behind `auth` is in the route policy, every listed route still
@@ -67,6 +70,8 @@ const REGISTRARS = [
   registerAboutRoutes,
   registerAuthRoutes,
   registerBrowserLinkRoutes,
+  registerBotRoutes,
+  registerTelegramWebhookRoutes,
   registerPreviewRoutes,
 ];
 
@@ -139,7 +144,7 @@ test('every route behind auth is classified in the route policy', () => {
 
 test('nothing under /api is public unless it is meant to be (the sign-in exchange and the browser pairing check their own credential)', () => {
   const publicRoutes = routes.filter((route) => !route.authed && route.path.startsWith('/api/')).map((route) => route.key);
-  assert.deepEqual([...new Set(publicRoutes)].sort(), [...PUBLIC_API_ROUTES, ...SIGN_IN_API_ROUTES, ...BROWSER_LINK_API_ROUTES].sort());
+  assert.deepEqual([...new Set(publicRoutes)].sort(), [...PUBLIC_API_ROUTES, ...SIGN_IN_API_ROUTES, ...BROWSER_LINK_API_ROUTES, ...TELEGRAM_WEBHOOK_API_ROUTES].sort());
 });
 
 test('every route the policy lists still exists', () => {
@@ -234,6 +239,21 @@ test('person-only routes, group moves and the queued restart have the classifica
     assert.ok(routes.some((route) => route.key === key && route.authed), key);
   }
   assert.ok(routes.some((route) => route.key === 'POST /api/browser-link/pair' && !route.authed));
+  // The chat bots (their tokens, the start codes, the linked chat) are the person's.
+  for (const key of ['GET /api/bots', 'POST /api/bots', 'DELETE /api/bots/:id', 'POST /api/bots/:id/link-code', 'POST /api/bots/:id/unlink-chat', 'PATCH /api/bots/:id', 'POST /api/bots/:id/token', 'POST /api/bots/:id/restart-poll', 'POST /api/bots/:id/sessions/:conversationId', 'DELETE /api/bots/:id/sessions/:conversationId', 'POST /api/bots/:id/sessions/:conversationId/default']) {
+    const policy = RELAY_ROUTE_POLICY.get(key);
+    assert.deepEqual({ agent: policy?.agent, peer: policy?.peer }, { agent: ROUTE_ACCESS.deny, peer: ROUTE_ACCESS.deny }, key);
+    assert.ok(routes.some((route) => route.key === key && route.authed), key);
+  }
+  // A bot's mode switch is the person's; Telegram's webhook is outside `auth`
+  // (its secret is the fence) and in no column of the policy.
+  {
+    const policy = RELAY_ROUTE_POLICY.get('POST /api/bots/:id/mode');
+    assert.deepEqual({ agent: policy?.agent, peer: policy?.peer }, { agent: ROUTE_ACCESS.deny, peer: ROUTE_ACCESS.deny });
+    assert.ok(routes.some((route) => route.key === 'POST /api/bots/:id/mode' && route.authed));
+    assert.ok(routes.some((route) => route.key === 'POST /api/telegram/:botId/webhook' && !route.authed));
+    assert.equal(RELAY_ROUTE_POLICY.has('POST /api/telegram/:botId/webhook'), false);
+  }
   assert.equal(RELAY_ROUTE_POLICY.has('POST /api/browser-link/pair'), false);
   // The agent sessions settings (agent rights' levels and grants among them)
   // are the person's: neither an agent token nor a paired relay's key.
@@ -254,6 +274,8 @@ test('person-only routes, group moves and the queued restart have the classifica
     'POST /api/projects/:projectId/slices/:sliceId/check-again',
     'POST /api/projects/:projectId/slices/:sliceId/reopen',
     'POST /api/projects/:projectId/slices/:sliceId/move',
+    'POST /api/projects/:projectId/milestones/:milestoneId/slices/order',
+    'POST /api/projects/:projectId/milestones/order',
     'POST /api/projects/:projectId/milestones',
     'PATCH /api/projects/:projectId/milestones/:milestoneId',
     'POST /api/projects/:projectId/milestones/:milestoneId/close',

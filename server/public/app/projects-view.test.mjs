@@ -8,14 +8,22 @@ import {
   groupProjectLines,
   isProjectGone,
   LAST_PROJECT_KEY,
+  LIST_SCROLL_KEY,
+  movePageScroll,
   openThereUrl,
+  PAGE_SCROLL_MAX,
+  PAGE_SCROLL_PREFIX,
   PROJECTS_CHANGED_EVENT,
   projectsModel,
   projectStateText,
   readLastProject,
+  readListScroll,
+  readPageScroll,
   renderGroupProjectLine,
   renderProjects,
   writeLastProject,
+  writeListScroll,
+  writePageScroll,
 } from './projects-view.mjs';
 
 const { document: doc } = new JSDOM('<!doctype html><body></body>').window;
@@ -215,6 +223,64 @@ test('the project open last: one entry with its relay; broken data, an empty id 
   assert.equal(readLastProject(null), null);
   assert.doesNotThrow(() => writeLastProject(null, SELF, 'p-walnut'));
   assert.doesNotThrow(() => forgetLastProject(null));
+});
+
+test('the scroll positions: per relay and project, the top drops the entry, capped, a key\'s moves to the id; broken data reads as the top', () => {
+  const map = new Map();
+  const store = {
+    get length() { return map.size; },
+    key: (i) => [...map.keys()][i] ?? null,
+    getItem: (key) => (map.has(key) ? map.get(key) : null),
+    setItem: (key, value) => { map.set(key, String(value)); },
+    removeItem: (key) => { map.delete(key); },
+  };
+  const pageKey = (relay, id) => `${PAGE_SCROLL_PREFIX}${relay}.${id}`;
+  assert.equal(readPageScroll(store, SELF, 'p-walnut'), 0);
+  writePageScroll(store, SELF, 'p-walnut', 640.4, 1000);
+  assert.deepEqual(JSON.parse(map.get(pageKey(SELF, 'p-walnut'))), { top: 640, at: 1000 });
+  assert.equal(readPageScroll(store, SELF, 'p-walnut'), 640);
+  assert.equal(readPageScroll(store, 'instance-elsewhere', 'p-walnut'), 0, 'per relay');
+  writePageScroll(store, '', 'p-walnut', 50, 1000);
+  assert.ok(map.has(pageKey('self', 'p-walnut')), 'no relay id: "self"');
+  writePageScroll(store, '', 'p-walnut', 0, 1000);
+  assert.equal(map.has(pageKey('self', 'p-walnut')), false, 'at the top: the entry goes');
+  writePageScroll(store, SELF, '  ', 10);
+  assert.equal(map.size, 1, 'no id: nothing written');
+
+  // Opened by its key: the key's position goes to the id, unless the id has one.
+  writePageScroll(store, SELF, 'walnut', 90, 500);
+  movePageScroll(store, SELF, 'walnut', 'p-walnut');
+  assert.equal(map.has(pageKey(SELF, 'walnut')), false);
+  assert.equal(readPageScroll(store, SELF, 'p-walnut'), 640, 'the id\'s own stays');
+  writePageScroll(store, SELF, 'hedge', 90, 500);
+  movePageScroll(store, SELF, 'hedge', 'p-hedge');
+  assert.deepEqual(JSON.parse(map.get(pageKey(SELF, 'p-hedge'))), { top: 90, at: 500 });
+
+  for (let i = 0; i < PAGE_SCROLL_MAX + 3; i += 1) writePageScroll(store, SELF, `p-${i}`, 10, 2000 + i);
+  const pages = [...map.keys()].filter((key) => key.startsWith(PAGE_SCROLL_PREFIX));
+  assert.equal(pages.length, PAGE_SCROLL_MAX, 'capped');
+  assert.equal(map.has(pageKey(SELF, 'p-hedge')), false, 'the least recently kept go first');
+  assert.ok(map.has(pageKey(SELF, `p-${PAGE_SCROLL_MAX + 2}`)));
+
+  assert.equal(readListScroll(store), 0);
+  writeListScroll(store, 220, 3000);
+  assert.deepEqual(JSON.parse(map.get(LIST_SCROLL_KEY)), { top: 220, at: 3000 });
+  assert.equal(readListScroll(store), 220);
+  writeListScroll(store, 0);
+  assert.equal(map.has(LIST_SCROLL_KEY), false);
+
+  for (const bad of ['{not json', '"12"', '[]', 'null', JSON.stringify({ top: -5 }), JSON.stringify({ top: 'x' })]) {
+    map.set(LIST_SCROLL_KEY, bad);
+    assert.equal(readListScroll(store), 0, bad);
+  }
+  const refuse = () => { throw new Error('quota'); };
+  const broken = { length: 0, key: refuse, getItem: refuse, setItem: refuse, removeItem: refuse };
+  assert.equal(readPageScroll(broken, SELF, 'p-walnut'), 0);
+  assert.doesNotThrow(() => writePageScroll(broken, SELF, 'p-walnut', 10));
+  assert.doesNotThrow(() => movePageScroll(broken, SELF, 'walnut', 'p-walnut'));
+  assert.doesNotThrow(() => writeListScroll(broken, 10));
+  assert.equal(readListScroll(null), 0);
+  assert.doesNotThrow(() => writeListScroll(null, 10));
 });
 
 test('a failed project load is gone for good only on a definite answer', () => {

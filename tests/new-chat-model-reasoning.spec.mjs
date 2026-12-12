@@ -346,7 +346,7 @@ test.describe("New Chat starts a Claude API chat, and its composer switches bill
     await page.waitForLoadState("networkidle");
   });
 
-  test("the entry, its models and efforts, the lock note, the pill and the toggle", async ({ page }) => {
+  test("the entry, its models and efforts, the lock note, the billing word and the toggle", async ({ page }) => {
     await expect(page.locator("#new-conv-btn")).toBeEnabled();
     await page.locator("#new-conv-btn").click();
     await expect(page.locator("#new-conversation-model-modal")).toHaveClass(/visible/);
@@ -383,9 +383,9 @@ test.describe("New Chat starts a Claude API chat, and its composer switches bill
     await expect(page.locator("#model-select")).toHaveValue("claude-opus-5");
     await expect(page.locator("#reasoning-effort-select")).toHaveValue("high");
 
-    // The billing pill beside the composer's label, in the key's colour.
-    const pill = page.locator("#composer-billing-pill");
-    await expect(pill).toHaveText("API key");
+    // The billing word at the end of the composer's label, in the key's colour.
+    const pill = page.locator('#composer-settings-label [data-field="billing"]');
+    await expect(pill).toHaveText("API");
     await expect(pill).toHaveAttribute("data-billing", "claude-api");
     await expect(page.locator("#composer-settings-label")).toContainText("🔒");
 
@@ -396,10 +396,10 @@ test.describe("New Chat starts a Claude API chat, and its composer switches bill
     await expect(toggle.locator('[data-billing="claude"]')).toHaveAttribute("aria-pressed", "false");
     await expect(toggle.locator('[data-billing="claude"]')).not.toHaveAttribute("aria-disabled", "true");
 
-    // To the subscription: the chat, its note, its pill and its toggle follow.
+    // To the subscription: the chat, its note, its billing word and its toggle follow.
     await toggle.locator('[data-billing="claude"]').click();
     await expect(toggle.locator('[data-billing="claude"]')).toHaveAttribute("aria-pressed", "true");
-    await expect(pill).toHaveText("Subscription");
+    await expect(pill).toHaveText("Code");
     await expect(page.locator("#model-lock-note")).toHaveText("🔒 Session locked to Claude SDK models.");
     await expect(page.locator("#model-lock-note")).toHaveAttribute("data-provider", "claude");
     await expect(item.locator('.conv-provider-indicator[data-provider="claude"]')).toHaveText("Claude");
@@ -421,8 +421,24 @@ test.describe("New Chat starts a Claude API chat, and its composer switches bill
     await page.locator("#new-conversation-model-confirm").click();
     await expect.poll(() => bootstrapResponse !== null).toBe(true);
     expect(bootstrapResponse?.selectedProviderType).toBe("claude");
-    const pill = page.locator("#composer-billing-pill");
-    await expect(pill).toHaveText("Subscription");
+    const pill = page.locator('#composer-settings-label [data-field="billing"]');
+    await expect(pill).toHaveText("Code");
+    await expect(pill).toHaveAttribute("title", "Billing: Claude subscription");
+    // A tight label stacks the model over "effort · mode · Code"; a wide one keeps one line.
+    const lineTops = () => page.evaluate(() => {
+      const top = (selector) => document.querySelector(`#composer-settings-label ${selector}`).getBoundingClientRect().top;
+      return { model: top(".composer-settings-line-model"), rest: top(".composer-settings-line-rest") };
+    });
+    const viewport = page.viewportSize();
+    await page.setViewportSize({ width: 360, height: 800 });
+    await expect.poll(async () => { const tops = await lineTops(); return tops.rest - tops.model; }).toBeGreaterThan(6);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await expect.poll(async () => { const tops = await lineTops(); return Math.abs(tops.rest - tops.model); }).toBeLessThan(2);
+    if (viewport) await page.setViewportSize(viewport);
+    // A tap on the word opens the ⚙ panel at the Billing field.
+    await pill.click();
+    await expect(page.locator("#composer-settings")).toBeVisible();
+    await expect(page.locator('#claude-billing-toggle [data-billing="claude"]')).toBeFocused();
     const toggle = await composerControl(page, "#claude-billing-toggle");
     await expect(toggle).toBeVisible();
     await expect(toggle.locator('[data-billing="claude"]')).toHaveAttribute("aria-pressed", "true");
@@ -432,7 +448,7 @@ test.describe("New Chat starts a Claude API chat, and its composer switches bill
     try {
       expect((await request.post("/api/settings/claude-api", { headers, data: { enabled: false } })).ok()).toBe(true);
       await expect(toggle).toBeHidden();
-      await expect(pill).toBeHidden();
+      await expect(pill).toHaveCount(0);
     } finally {
       // On again; its model discovery goes to the harness's dead loopback port.
       await request.post("/api/settings/claude-api", { headers, data: { enabled: true } });

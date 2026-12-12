@@ -331,7 +331,7 @@ test('the installed SDK versions come from the agent SDK store, read for each an
   assert.equal(first.find((row) => row.id === 'github').sdkVersion, null);
   assert.equal(reads, 1, 'one snapshot per answer');
 
-  // Not in the store (a git checkout runs its devDependency then): the
+  // Not in the store (a git checkout runs a hand-installed copy then): the
   // package's own copy, as the loader would take it.
   claudeInstalled = null;
   const second = (await service.describe()).providers;

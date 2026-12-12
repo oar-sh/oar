@@ -50,8 +50,8 @@ test("phone landscape keeps portrait text size, the composer on screen, and the 
     await page.goto(`/?token=${encodeURIComponent(token)}`);
     await page.waitForLoadState("networkidle");
     const panel = page.locator("#background-tasks-panel");
-    await expect(panel).toBeVisible();
-    if ((await panel.getAttribute("open")) === null) await page.locator("#background-tasks-summary").click();
+    await expect(page.locator("#background-tasks-chip")).toBeVisible();
+    if ((await panel.getAttribute("open")) === null) await page.locator("#background-tasks-chip").click();
     await expect(panel).toHaveAttribute("open", "");
 
     const layout = await page.evaluate(() => {
@@ -73,10 +73,32 @@ test("phone landscape keeps portrait text size, the composer on screen, and the 
     expect(layout.sendBottom).toBeLessThanOrEqual(layout.viewportHeight);
     expect(layout.scrollHeight).toBeGreaterThan(layout.clientHeight);
 
+    // The chip opens the list as a slide-up (8px, 0.16s). Measure the list
+    // only once the panel's animation has ended and two frames in a row give
+    // the same box; a box from mid-animation is up to 8px too low.
     const list = page.locator("#background-panel-body");
-    const box = await list.boundingBox();
+    const box = await list.evaluate(async (el) => {
+      const panelEl = el.closest("details");
+      await Promise.all(panelEl.getAnimations().map((animation) => animation.finished));
+      const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+      const read = () => JSON.stringify(el.getBoundingClientRect());
+      let last = read();
+      // At most 60 frames (~1 s): a box that never settles is measured as it is then.
+      for (let frames = 0; frames < 60; frames += 1) {
+        await frame();
+        const next = read();
+        if (next === last) break;
+        last = next;
+      }
+      const { x, y, width, height } = el.getBoundingClientRect();
+      return { x, y, width, height };
+    });
+    // Start the swipe in the list's vertical middle, well inside it.
+    const x = Math.round(box.x + box.width / 2);
+    const fromY = Math.round(box.y + box.height / 2);
+    expect(await list.evaluate((el, [px, py]) => el.contains(document.elementFromPoint(px, py)), [x, fromY])).toBe(true);
     const cdp = await page.context().newCDPSession(page);
-    await touchSwipe(cdp, Math.round(box.x + box.width / 2), Math.round(box.y + box.height - 6), Math.round(box.y + 6));
+    await touchSwipe(cdp, x, fromY, Math.round(box.y + 2));
     await expect.poll(() => list.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
   } finally {
     if (conversationId) {

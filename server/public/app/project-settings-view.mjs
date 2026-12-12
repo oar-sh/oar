@@ -1,11 +1,12 @@
 // A project's settings and its home relay, on the project's page: what the
-// fold shows, from the page's answer (GET /api/projects/:projectId), without
-// the page. project-settings-ui.js saves and moves.
+// settings dialog (behind the page's ⚙) and the move under the page's head
+// show, from the page's answer (GET /api/projects/:projectId), without the
+// page. project-settings-ui.js opens the dialog, saves and moves.
 //
 // The settings show on a project of this relay that takes writes. An
 // archived project shows Unarchive alone; a project on its way to another
-// relay shows where to, "Resolve now" and "Cancel move"; a draft shows none
-// (it reads as a proposal). Every name, goal, note, URL and relay name goes into the page
+// relay shows where to, "Resolve now" and "Cancel move" on the page, and a
+// line in the dialog; a draft shows none (it reads as a proposal). Every name, goal, note, URL and relay name goes into the page
 // through textContent or an input's value, never as HTML.
 //
 // The standing rules are the owner's text for every session on the project
@@ -376,27 +377,24 @@ function homeNode(doc, model, targets) {
   return node;
 }
 
+export const SETTINGS_DIALOG_TITLE = 'Project settings';
+export const SETTINGS_MOVING_TEXT = 'It is moving to another relay: its settings can change again once the move settles. The move shows on the page, under its name.';
+
 /**
- * The settings fold, or null. `targets`: null before the person opened the
- * picker, `{ loading: true }` while the relays are asked, then `{ answer }`.
+ * The settings, as the settings dialog holds them, or null. `targets`: null
+ * before the person opened the picker, `{ loading: true }` while the relays
+ * are asked, then `{ answer }`. A moving project's move shows on the page
+ * (renderMoveStatus); here it has a line.
  */
-export function renderProjectSettings(doc, page, { open = false, targets = null, formatDate } = {}) {
+export function renderProjectSettings(doc, page, { targets = null, formatDate } = {}) {
   const model = settingsModel(page, { formatDate });
   if (!model) return null;
-  const fold = el(doc, 'details', 'project-settings');
+  const fold = el(doc, 'div', 'project-settings');
   fold.dataset.projectId = model.projectId;
   fold.dataset.mode = model.mode;
   if (model.version != null) fold.dataset.version = String(model.version);
-  fold.open = open;
-  fold.append(el(doc, 'summary', 'project-settings-head', model.mode === 'moving' ? 'Home relay' : 'Settings'));
   if (model.mode === 'moving') {
-    fold.open = true;
-    fold.append(el(doc, 'p', 'project-settings-moving', model.move.text));
-    if (model.move.awaitingText) fold.append(el(doc, 'p', 'project-settings-moving project-settings-awaiting', model.move.awaitingText));
-    if (model.move.stuckText) fold.append(el(doc, 'p', 'project-settings-stuck', model.move.stuckText));
-    const actions = el(doc, 'div', 'project-settings-actions');
-    actions.append(button(doc, 'Resolve now', 'settings-resolve', { projectId: model.projectId }), button(doc, 'Cancel move', 'settings-cancel-move', { projectId: model.projectId }));
-    fold.append(actions);
+    fold.append(el(doc, 'p', 'project-settings-hint', SETTINGS_MOVING_TEXT));
     return fold;
   }
   if (model.mode === 'archived') {
@@ -434,6 +432,47 @@ export function renderProjectSettings(doc, page, { open = false, targets = null,
   return fold;
 }
 
+/**
+ * A moving project's move, under the page's head: where to and since when,
+ * why it is stuck, "Resolve now" and "Cancel move". Null when it does not move.
+ */
+export function renderMoveStatus(doc, page, { formatDate } = {}) {
+  const model = settingsModel(page, { formatDate });
+  if (model?.mode !== 'moving') return null;
+  const node = el(doc, 'section', 'project-move-status');
+  node.dataset.projectId = model.projectId;
+  node.setAttribute('aria-label', 'Home relay');
+  node.append(el(doc, 'p', 'project-settings-moving', model.move.text));
+  if (model.move.awaitingText) node.append(el(doc, 'p', 'project-settings-moving project-settings-awaiting', model.move.awaitingText));
+  if (model.move.stuckText) node.append(el(doc, 'p', 'project-settings-stuck', model.move.stuckText));
+  const actions = el(doc, 'div', 'project-settings-actions');
+  actions.append(button(doc, 'Resolve now', 'settings-resolve', { projectId: model.projectId }), button(doc, 'Cancel move', 'settings-cancel-move', { projectId: model.projectId }));
+  node.append(actions);
+  return node;
+}
+
+export const SETTINGS_DIALOG_TITLE_ID = 'project-settings-dialog-title';
+
+/**
+ * The settings dialog's frame: its title, ✕, and the body the settings go in
+ * (.project-settings-dialog-body). project-settings-ui.js opens, fills and closes it.
+ */
+export function settingsDialogNode(doc) {
+  const dialog = el(doc, 'dialog', 'project-settings-dialog');
+  dialog.setAttribute('aria-labelledby', SETTINGS_DIALOG_TITLE_ID);
+  const head = el(doc, 'div', 'project-settings-dialog-head');
+  const title = el(doc, 'h2', 'project-settings-dialog-title', SETTINGS_DIALOG_TITLE);
+  title.id = SETTINGS_DIALOG_TITLE_ID;
+  const close = el(doc, 'button', 'project-settings-dialog-close', '✕');
+  close.type = 'button';
+  close.dataset.settingsClose = '';
+  close.setAttribute('aria-label', 'Close');
+  close.title = 'Close';
+  head.append(title, close);
+  dialog.append(head, el(doc, 'div', 'project-settings-dialog-body'));
+  return dialog;
+}
+
 // "Proposed by …": the proposed line as text, never a link, and its answers.
 function proposalNode(doc, model) {
   const { proposal } = model;
@@ -463,8 +502,38 @@ export function readSettingsForm(fold) {
 }
 
 export const PROJECT_SETTINGS_CSS = `
-  .project-settings { border: 1px solid var(--border); border-radius: calc(8px * var(--ui-scale)); background: var(--bg2); padding: calc(6px * var(--ui-scale)) calc(8px * var(--ui-scale)); }
-  .project-settings-head { cursor: pointer; font-weight: 600; }
+  /* The dialog: as wide as the screen allows, its body scrolls inside; a
+     press on the backdrop (the dialog itself, outside its parts) closes it. */
+  .project-settings-dialog {
+    box-sizing: border-box; width: min(calc(560px * var(--ui-scale)), calc(100vw - 16px)); max-width: none;
+    max-height: calc(100dvh - 16px); padding: 0; display: none; flex-direction: column; overflow: hidden;
+    background: var(--bg2); color: var(--text); border: 1px solid var(--border); border-radius: calc(10px * var(--ui-scale));
+    box-shadow: 0 8px 28px rgb(0 0 0 / 0.35); overflow-wrap: anywhere;
+  }
+  .project-settings-dialog[open] { display: flex; }
+  .project-settings-dialog::backdrop { background: rgb(0 0 0 / 0.45); }
+  .project-settings-dialog-head {
+    display: flex; align-items: center; justify-content: space-between; gap: calc(8px * var(--ui-scale));
+    padding: calc(8px * var(--ui-scale)) calc(12px * var(--ui-scale)); border-bottom: 1px solid var(--border);
+  }
+  .project-settings-dialog-title { margin: 0; font-size: var(--fs-core-subtitle); font-weight: 600; }
+  .project-settings-dialog-close {
+    background: var(--bg3); color: var(--text); border: 1px solid var(--border); border-radius: calc(6px * var(--ui-scale));
+    width: calc(32px * var(--ui-scale)); height: calc(32px * var(--ui-scale)); padding: 0; cursor: pointer; flex: none;
+  }
+  .project-settings-dialog-close:hover { border-color: var(--accent); color: var(--accent); }
+  .project-settings-dialog-body { overflow: auto; overscroll-behavior: contain; padding: calc(4px * var(--ui-scale)) calc(12px * var(--ui-scale)) calc(12px * var(--ui-scale)); }
+  /* Save and Archive stay in sight while the form scrolls (and under a phone's keyboard). */
+  .project-settings-dialog .project-settings-form > .project-settings-actions {
+    position: sticky; bottom: calc(-12px * var(--ui-scale)); background: var(--bg2);
+    padding: calc(6px * var(--ui-scale)) 0 calc(12px * var(--ui-scale)); margin-bottom: calc(-12px * var(--ui-scale));
+  }
+  .project-settings-dialog :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  /* A moving project's move, under the page's head. */
+  .project-move-status {
+    display: grid; gap: calc(6px * var(--ui-scale)); border: 1px solid var(--warn); border-radius: calc(8px * var(--ui-scale));
+    background: var(--bg2); padding: calc(6px * var(--ui-scale)) calc(8px * var(--ui-scale));
+  }
   .project-settings-proposal { border: 1px dashed var(--border); border-radius: calc(6px * var(--ui-scale)); padding: calc(4px * var(--ui-scale)) calc(6px * var(--ui-scale)); display: grid; gap: calc(4px * var(--ui-scale)); }
   .project-settings-proposal-line { margin: 0; }
   .project-settings-proposal-url { overflow-wrap: anywhere; }
@@ -485,4 +554,8 @@ export const PROJECT_SETTINGS_CSS = `
   .project-settings-count[data-band="at"] { color: var(--warn); font-weight: 600; }
   .project-settings-live { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
   @media (max-width: 640px) { .project-settings-button { min-height: calc(32px * var(--ui-scale)); } }
+  @media (max-width: 680px) {
+    .project-settings-button, .project-settings-dialog-close { min-height: 44px; min-width: 44px; }
+    .project-settings-dialog .project-settings-input { font-size: 16px; min-height: 44px; }
+  }
 `;

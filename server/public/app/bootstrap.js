@@ -497,9 +497,11 @@ import {
   fitHeaderPriorityActions,
   headerPriorityMenuIdsFor,
   headerReservedWidth,
+  holdHeaderFitWhilePressed,
   resolveHeaderActionAvailability,
   resolveQuestionBannerMode,
 } from './header-priority-actions.mjs';
+import { applyChatMetaInline } from './chat-header-meta.mjs';
 import { PHONE_LANDSCAPE_ATTRIBUTE, PHONE_LANDSCAPE_CHANGE_EVENT } from './phone-landscape.mjs';
 import { subscribeProviderReadiness, updateProviderReadinessInputs } from './provider-readiness.mjs';
 import { hasActiveShare, refreshShares, subscribeShares } from './share-state.js';
@@ -4920,15 +4922,13 @@ function applyChatActionsMenuState(state) {
 }
 
 // ── Priority+ header actions ──
-// Pins, hidden, search, context, Check Usage, Day/Night and fullscreen sit in
-// the header while it has room and fall back into ︙ in reverse priority
-// order (header-priority-actions.mjs decides; this measures and applies).
-// The twin ids the last fit put into ︙; null before the header was measured,
-// which keeps the menu's old reach (Day/Night, Check Usage).
+// Pins, hidden, search, context, Check Usage, Projects, Day/Night and fullscreen sit in the
+// header while it has room, else in ︙, the last first (header-priority-actions.mjs decides).
+// The twins the last fit put into ︙; null before any (the menu's old reach: Day/Night, Usage).
 let headerPriorityMenuIds = null;
-// The inputs the last full fit measured with (headerFitSignature); a pass
-// whose inputs are the same keeps the placement and measures nothing.
+// The inputs of the last full fit (headerFitSignature): the same ones measure nothing.
 let headerPriorityFitSignature = '';
+let headerFitHold = null; // a pointer pressing on the header holds the placement
 
 function headerPriorityActionAvailability() {
   const pins = document.getElementById('pinned-messages-btn');
@@ -4940,6 +4940,7 @@ function headerPriorityActionAvailability() {
     pinCount: Number(pins?.dataset.count || 0),
     hiddenCount: Number(hiddenBtn?.dataset.count || 0),
     fullscreenAvailable: fullscreen?.dataset.headerAvailable === '1',
+    projectsView: document.body.classList.contains('projects-view-active'),
   });
 }
 
@@ -4974,9 +4975,9 @@ function measureQuestionBanner(banner) {
 }
 
 // The width of everything on the header's first row that never overflows
-// (headerReservedWidth): its padding, ☰, the title's minimum, ︙, the
-// question banner's compact chip while it shares that row, and the flex gaps
-// between them. Read on every full pass: all of it moves with --font-scale.
+// (headerReservedWidth): its padding, ☰, the title's minimum, ︙, a view's ✕,
+// the question banner's compact chip while it shares that row, and the flex
+// gaps between them. Read on every full pass: all of it moves with --font-scale.
 function headerFixedWidth(header, bannerCompactWidth) {
   const style = getComputedStyle(header);
   const rootFont = cssPixels(getComputedStyle(document.documentElement).fontSize) || 16;
@@ -4986,6 +4987,7 @@ function headerFixedWidth(header, bannerCompactWidth) {
     toggle: document.getElementById('sidebar-toggle')?.offsetWidth || 0,
     banner: bannerCompactWidth,
     menu: document.getElementById('chat-actions-menu-wrap')?.offsetWidth || 0,
+    fixed: [document.getElementById('view-close-btn')?.offsetWidth || 0],
     gap: cssPixels(style.columnGap || style.gap),
     // On a phone the banner has a row of its own (the ≤680px header CSS).
     bannerOwnRow: isHeaderBannerOnOwnRow(),
@@ -5009,7 +5011,7 @@ function headerFitSignature(header, availability) {
     root.hasAttribute(PHONE_LANDSCAPE_ATTRIBUTE),
     isHeaderBannerOnOwnRow(),
     document.body.classList.contains('chat-title-editing'),
-    title?.hidden, title?.textContent,
+    title?.hidden, title?.textContent, document.getElementById('chat-title-meta')?.innerHTML,
     banner?.className, banner?.hidden, banner?.textContent,
     document.getElementById('sidebar-toggle')?.hidden,
     document.getElementById('chat-actions-menu-btn')?.hidden,
@@ -5046,7 +5048,7 @@ function syncHeaderPriorityFit({ force = false } = {}) {
   const header = document.getElementById('chat-header');
   const actions = document.getElementById('chat-header-actions');
   const measurable = !!(header && actions && header.clientWidth && typeof getComputedStyle === 'function');
-  if (!measurable) return keepHeaderPriorityPlacement(availability);
+  if (!measurable || headerFitHold?.holds()) return keepHeaderPriorityPlacement(availability);
   const signature = headerFitSignature(header, availability);
   if (!force && signature === headerPriorityFitSignature && Array.isArray(headerPriorityMenuIds)) {
     return keepHeaderPriorityPlacement(availability);
@@ -5091,13 +5093,14 @@ function syncHeaderPriorityFit({ force = false } = {}) {
     const inline = document.getElementById(action.inlineId);
     if (inline) inline.hidden = !inlineKeys.has(action.key);
   }
+  const metaWidth = applyChatMetaInline(header, { room: available - fit.used, phoneLandscape }); // after the icons: they come first
   if (banner) {
     const headerStyle = getComputedStyle(header);
     const mode = resolveQuestionBannerMode({
       visible: bannerSize.visible,
       ownRow,
       phoneLandscape,
-      room: available - fit.used + bannerSize.compact,
+      room: available - fit.used - metaWidth + bannerSize.compact,
       compact: bannerSize.compact,
       contentWidth: header.clientWidth - cssPixels(headerStyle.paddingLeft) - cssPixels(headerStyle.paddingRight),
       fullMin: bannerSize.fullMin,
@@ -5168,17 +5171,16 @@ function initHeaderPriorityActions({ sharedMode = false } = {}) {
     bindHeaderPriorityAction('hidden', () => openHiddenMessagesModal(), { inline: false });
     bindHeaderPriorityAction('search', () => openMessageSearchModal(), { inline: false });
     bindHeaderPriorityAction('context', () => { void showContext(); }, { inline: false });
-    bindHeaderPriorityAction('usage', () => {
-      showUsage().catch((error) => {
-        alert(error?.message || 'Failed to load usage');
-      });
-    });
+    bindHeaderPriorityAction('usage', () => showUsage().catch((error) => alert(error?.message || 'Failed to load usage')));
+    // 📁's own button opens Projects by its onclick (index.html); its twin here.
+    bindHeaderPriorityAction('projects', () => { void window.toggleProjectsView?.(); }, { inline: false });
     bindHeaderPriorityAction('fullscreen', () => { void toggleFullscreen(); }, { inline: false });
   }
   if (window.__headerPriorityObserversBound) return;
   window.__headerPriorityObserversBound = true;
   const forced = () => scheduleHeaderPrioritySync({ force: true });
   const header = document.getElementById('chat-header');
+  headerFitHold = holdHeaderFitWhilePressed({ header, win: window, release: forced });
   if (header && typeof ResizeObserver === 'function') {
     new ResizeObserver(forced).observe(header);
   } else {
@@ -5194,12 +5196,10 @@ function initHeaderPriorityActions({ sharedMode = false } = {}) {
       new MutationObserver(forced)
         .observe(title, { childList: true, characterData: true, subtree: true });
     }
-    // The pending-question banner shares the first row on a wide screen: it
-    // takes room when it shows (on a phone it has a row of its own).
-    const banner = document.getElementById('pending-question-banner');
-    if (banner) {
-      new MutationObserver(forced)
-        .observe(banner, { attributes: true, attributeFilter: ['class', 'hidden'], childList: true, characterData: true, subtree: true });
+    // The question banner and the meta chips can share the first row: each
+    // takes room when it shows or changes (on a phone the banner has its own).
+    for (const node of [document.getElementById('pending-question-banner'), document.getElementById('chat-title-meta')]) {
+      if (node) new MutationObserver(forced).observe(node, { attributes: true, attributeFilter: ['class', 'hidden'], childList: true, characterData: true, subtree: true });
     }
   }
   window.addEventListener(HEADER_ACTIONS_CHANGE_EVENT, forced);
@@ -5718,8 +5718,8 @@ async function initApp() {
     });
     // The ⚙ panel and the label row above the message box.
     initComposerSettings({ isSharedReaderMode, showContext: () => showContext() });
-    // A phone turned sideways: its typing mode folds the label row and the
-    // task line into floating buttons while the keyboard is up.
+    // A phone turned sideways: its typing mode folds the label row, with the
+    // task chip in it, into floating buttons while the keyboard is up.
     initPhoneLandscape({ isSharedReaderMode });
   }
   setupViewportTracking();

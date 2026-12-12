@@ -153,7 +153,7 @@ export function agentSdkNpmEnv(env) {
  * missing, and the store requires that package anyway. npm 11.16 and later
  * refuse --allow-scripts on a project install, so allowing it is no option.
  */
-export function agentSdkNpmArgs() {
+export function agentSdkNpmArgs({ preferOffline = false } = {}) {
   return [
     'ci',
     // Not a workspace of a package.json above the folder, whatever is there.
@@ -164,6 +164,9 @@ export function agentSdkNpmArgs() {
     '--no-audit', '--no-fund', '--no-update-notifier',
     // A line per fetch: the log moves while a slow link downloads.
     '--loglevel=http',
+    // A checkout's test folder (scripts/test-sdks.mjs) takes what npm's cache
+    // holds without asking the registry again.
+    ...(preferOffline ? ['--prefer-offline'] : []),
   ];
 }
 
@@ -217,9 +220,12 @@ export function createAgentSdkStore({
   leaseGraceMs = AGENT_SDK_LEASE_GRACE_MS,
   // Overrides the descriptors' host-CLI platforms (tests).
   hostCliPlatforms,
-  // A git checkout runs the SDKs it has installed as devDependencies: the
-  // status says so instead of "not installed"; per SDK (agentSdkFromCheckout).
+  // A git checkout runs the copies someone installed into its node_modules by
+  // hand: the status says so instead of "not installed"; per SDK
+  // (agentSdkFromCheckout).
   fromCheckout = () => false,
+  // Options of agentSdkNpmArgs (scripts/test-sdks.mjs: { preferOffline: true }).
+  npmArgs = {},
 } = {}) {
   const listeners = new Set();
   const readyHooks = new Set();
@@ -726,7 +732,7 @@ export function createAgentSdkStore({
     const npm = npmInvocation();
     const [command, args] = stub && !spawnsDisabled()
       ? [stub, [id]]
-      : [npm.command, agentSdkNpmArgs()];
+      : [npm.command, agentSdkNpmArgs(npmArgs)];
     // npm.cmd needs a shell on Windows: one quoted command line, no args.
     const batch = isBatchLauncher(command, platform);
     return spawnImpl(batch ? [command, ...args].map(quoteForCmd).join(' ') : command, batch ? [] : args, {

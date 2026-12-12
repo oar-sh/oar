@@ -509,7 +509,7 @@ export function syncChatHeaderWorkspaceLabel() {
     labelEl.dataset.cwdToggleBound = '1';
     labelEl.addEventListener('click', () => {
       // Only the two-label folder line toggles (not a cloud repo or the
-      // status view's text); on a desktop the class changes nothing.
+      // status view's text); on a desktop it shows the path unshortened.
       if (!labelEl.querySelector(`.${CHAT_META_SHORT_CLASS}`)) return;
       labelEl.classList.toggle('chat-title-cwd-expanded');
     });

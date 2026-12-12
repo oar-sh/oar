@@ -4,8 +4,9 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
 
-// The sidebar's head against the real index.html: Status, Inbox and Projects
-// each an icon and a word, named by their label and title; icons only (a
+// The sidebar's head against the real index.html: Status and Inbox each an
+// icon and a word, named by their label and title (📁 Projects went to the
+// chat header's actions); icons only (a
 // phone, or a list too narrow for the words) the icon alone, at least 44 px,
 // the Inbox count on the icon's corner; New Chat says New there, and + New
 // where only that is short. The Inbox count from a faked /api/inbox.
@@ -50,11 +51,12 @@ const rule = (css, selector) => {
   return at < 0 ? '' : css.slice(at, css.indexOf('}', at));
 };
 
-test('Status, Inbox and Projects: an icon and a word, the name as label and title', () => {
+test('Status and Inbox: an icon and a word, the name as label and title; Projects is no longer in the head', () => {
   assert.deepEqual(parts('status-btn'), { title: 'Status', label: 'Status', icon: '📋', iconHidden: 'true', word: 'Status' });
   assert.deepEqual(parts('inbox-btn'), { title: 'Inbox', label: 'Inbox', icon: '📥', iconHidden: 'true', word: 'Inbox' });
-  assert.deepEqual(parts('projects-btn'), { title: 'Projects', label: 'Projects', icon: '📁', iconHidden: 'true', word: 'Projects' });
   assert.equal(button('inbox-btn').getAttribute('aria-pressed'), 'false');
+  assert.equal(document.querySelector('.sidebar-header #projects-btn'), null, '📁 left the sidebar\'s head');
+  assert.equal(button('projects-btn').closest('#chat-header-actions')?.id, 'chat-header-actions', 'it is one of the chat header\'s actions');
   assert.equal(button('projects-btn').getAttribute('aria-pressed'), 'false');
   assert.equal(button('new-conv-btn').querySelector('.head-word')?.textContent, '+ New Chat');
   assert.equal(button('new-conv-btn').querySelector('.head-word > .head-word-wide')?.textContent, ' Chat');
@@ -87,7 +89,7 @@ test('icons only (a phone, or a list too narrow for the words): the icon alone, 
   const only = '.sidebar-header.head-icons-only';
   assert.match(rule(css, `${only} .head-word`), /display: none/);
   assert.match(rule(css, `${only} .head-word-phone`), /display: inline/);
-  const target = rule(css, `${only} #status-btn,\n  ${only} #inbox-btn,\n  ${only} #projects-btn`);
+  const target = rule(css, `${only} #status-btn,\n  ${only} #inbox-btn`);
   assert.match(target, /min-width: 44px/);
   assert.match(target, /min-height: 44px/);
   assert.match(target, /position: relative/);
@@ -105,7 +107,8 @@ test('icons only (a phone, or a list too narrow for the words): the icon alone, 
   assert.match(rule(css, '.sidebar-header.head-short #new-conv-btn'), /min-width: 44px/);
 });
 
-test('the list widens for all three buttons, Projects too', () => {
-  assert.match(storeSource, /for \(const id of \['status-btn', 'inbox-btn', 'projects-btn'\]\)/);
-  assert.match(storeSource, /for \(const id of \['status-btn', 'inbox-btn', 'projects-btn', 'inbox-count'\]\)/);
+test('the list widens for both buttons; Projects counts no more', () => {
+  assert.match(storeSource, /for \(const id of \['status-btn', 'inbox-btn'\]\)/);
+  assert.match(storeSource, /for \(const id of \['status-btn', 'inbox-btn', 'inbox-count'\]\)/);
+  assert.doesNotMatch(storeSource, /'projects-btn'/);
 });

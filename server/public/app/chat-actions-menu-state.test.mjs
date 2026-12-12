@@ -213,6 +213,25 @@ test('twins are relay-wide: they follow the fit with no conversation open too', 
   assert.equal(state.entries['chat-menu-usage'].hidden, true);
 });
 
+test('📁 Projects: a twin after Check Usage, in ︙ only while its header button does not fit, with a conversation open or none, never in the shared view', () => {
+  assert.equal(CHAT_ACTIONS_MENU_TWIN_IDS.indexOf('chat-menu-projects'), CHAT_ACTIONS_MENU_TWIN_IDS.indexOf('chat-menu-usage') + 1);
+  assert.equal(CHAT_ACTIONS_MENU_ENTRY_IDS.indexOf('chat-menu-projects'), CHAT_ACTIONS_MENU_ENTRY_IDS.indexOf('chat-menu-usage') + 1);
+  for (const base of [localConversation, { conversationId: null }]) {
+    const fitting = resolveChatActionsMenuState({ ...base, headerMenuIds: ['chat-menu-usage'] });
+    assert.equal(fitting.entries['chat-menu-projects'].hidden, true, 'inline: not in ︙');
+    const overflowing = resolveChatActionsMenuState({ ...base, headerMenuIds: ['chat-menu-fullscreen', 'chat-menu-projects', 'chat-menu-usage'] });
+    assert.deepEqual(
+      visibleChatActionsMenuEntryIds(overflowing).filter((id) => CHAT_ACTIONS_MENU_TWIN_IDS.includes(id)),
+      ['chat-menu-usage', 'chat-menu-projects', 'chat-menu-fullscreen'],
+    );
+    assert.deepEqual(overflowing.entries['chat-menu-projects'], { hidden: false, disabled: false });
+  }
+  const shared = resolveChatActionsMenuState({ sharedMode: true, headerMenuIds: ['chat-menu-projects', 'chat-menu-theme-toggle'] });
+  assert.equal(shared.entries['chat-menu-projects'].hidden, true);
+  // Before the header was measured its header button shows, so ︙ does not repeat it.
+  assert.equal(resolveChatActionsMenuState({}).entries['chat-menu-projects'].hidden, true);
+});
+
 test('the shared view: Day/Night in ︙ only while it does not fit, and no trigger with an empty menu', () => {
   const inMenu = resolveChatActionsMenuState({ sharedMode: true, headerMenuIds: ['chat-menu-theme-toggle', 'chat-menu-search'] });
   // A twin the shared view never offers stays hidden whatever the fit says.

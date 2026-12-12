@@ -22,6 +22,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { resolveTestSdkDir } from "../server/services/agent-sdk-paths.mjs";
 import { resolveDatabaseFile } from "../server/services/database-file.mjs";
 import { redactSecretsInText } from "../server/services/worker-secret-redaction.mjs";
 import { FETCH_BAD_PORTS } from "./helpers/fetchable-port.mjs";
@@ -323,7 +324,9 @@ export function removeStateRoot(stateRoot) {
  * deliberately relax one pin (the SDK path) or set a flag without copying the block.
  * `baseEnv` is what the pins go over: the host's environment for e2e, an
  * environment built from nothing for a scratch relay
- * (tests/helpers/scratch-relay-env.mjs).
+ * (tests/helpers/scratch-relay-env.mjs). `testSdkDir` is the agent SDK store
+ * the relay uses: this checkout's test SDK folder by default (null: none
+ * pinned, the store under the temp HOME).
  */
 export function buildRelayServerEnv({
   stateRoot,
@@ -339,6 +342,7 @@ export function buildRelayServerEnv({
   allowCli = false,
   overrides = {},
   baseEnv = process.env,
+  testSdkDir = resolveTestSdkDir({ env: process.env }),
 } = {}) {
   const fixtures = path.join(repoRoot, "server", "services", "fixtures");
   // host-platform: each stub is one Node script behind two launchers, and only
@@ -465,6 +469,14 @@ export function buildRelayServerEnv({
     // The branch suggestions of New Chat → Claude Cloud come from
     // `git ls-remote` against GitHub; no e2e run may talk to it.
     OAR_CLAUDE_CLOUD_BRANCH_LOOKUP: "off",
+
+    // --- Agent SDKs -------------------------------------------------------
+    // The SDK store of a test relay is the checkout's test SDK folder
+    // (npm run test:sdks fills it), never the host's: with HOME in the temp
+    // state root, the relay would otherwise download every SDK it reconciles
+    // into a fresh store at each start. A spec that tests the store itself
+    // (agent-sdk-install, agent-sdk-first-chat) sets its own.
+    ...(testSdkDir ? { OAR_SDK_DIR: testSdkDir } : {}),
 
     ...(disableCliSpawn ? { COPILOT_WEB_RELAY_DISABLE_CLI_SPAWN: disableCliSpawn } : {}),
     ...overrides,

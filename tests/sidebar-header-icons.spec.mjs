@@ -7,8 +7,9 @@ import { startRelayServer } from "./relay-server-harness.mjs";
 /**
  * The sidebar's head, with three questions waiting in the Inbox:
  *
- * - a phone (Pixel 7): New says New; Status, Inbox and Projects are icons
- *   only, each at least 44×44 and named by its label and title, ⬇ as large;
+ * - a phone (Pixel 7): New says New; Status and Inbox are icons only, each
+ *   at least 44×44 and named by its label and title, ⬇ as large (📁 Projects
+ *   is one of the chat header's actions, not the head's);
  *   the Inbox count is a badge on the icon, inside the button; one row,
  *   nothing out of the sidebar;
  * - wider, the list's own width picks the form: W (+ New Chat and each
@@ -18,7 +19,7 @@ import { startRelayServer } from "./relay-server-harness.mjs";
  *   may need more. At 1280 on first open: W. From 681 to 1280 one
  *   form and one row at every width. At 681 and font scale 1.5: I, one row,
  *   the list I's row and wider than half the window. A drag down and back up
- *   at 1920 and 1280, at font scale 1 and 1.5: one form change per edge crossed
+ *   at 1920 and 1280, at font scale 1 and 1.5, and at 1024 and 1.5: one form change per edge crossed
  *   (watched frame by frame), one row in every frame, the narrowest list at
  *   I's row with 44 px targets; near W's and S's edges the drag catches on
  *   the edge, from either side, and lets go a little past the catch. At 1920,
@@ -27,13 +28,13 @@ import { startRelayServer } from "./relay-server-harness.mjs";
  *   page opened again at "10", still W; caught at "10", the count's step to
  *   "100" (the badge's own, the easing slowed 20×) keeps W on one row in
  *   every frame, the list wider at once, while shut and open still ease.
- *   At 1280 and 1.5 W's row
+ *   At 1024 and 1.5 W's row (at 1280 it fits)
  *   is wider than half the window: the list opens at half in S, W is out of
  *   reach, the drag changes S and I once each way and catches at S's edge
  *   only; ten questions waiting there: the count "10" whole on its icon at
  *   the narrowest;
  * - a phone at the largest font (1.5; Pixel 7, 360 and 320 px wide): New, ⬇
- *   and the three icons on one row in the drawer, the count whole inside
+ *   and the two icons on one row in the drawer, the count whole inside
  *   its button.
  *
  * Screenshots of the head go to the test's output (sidebar-header-phone.png,
@@ -57,7 +58,6 @@ const SHOT_WIDTHS = [681, 720, 790];
 const BUTTONS = [
   { id: "status-btn", name: "Status", icon: "📋" },
   { id: "inbox-btn", name: "Inbox", icon: "📥" },
-  { id: "projects-btn", name: "Projects", icon: "📁" },
 ];
 
 test.describe.serial("the sidebar's head: icons on a phone; wider, the form by the list's width", () => {
@@ -105,12 +105,12 @@ test.describe.serial("the sidebar's head: icons on a phone; wider, the form by t
   async function showHead(page) {
     const head = page.locator("#sidebar .sidebar-header");
     await expect(async () => {
-      const inView = await page.locator("#projects-btn").evaluate((node) => {
+      const inView = await page.locator("#inbox-btn").evaluate((node) => {
         const rect = node.getBoundingClientRect();
         return rect.width > 0 && rect.left >= 0 && rect.right <= window.innerWidth;
       });
       if (!inView) await page.locator("#sidebar-toggle").click({ timeout: 3_000 });
-      await expect(page.locator("#projects-btn")).toBeInViewport({ ratio: 1, timeout: 2_000 });
+      await expect(page.locator("#inbox-btn")).toBeInViewport({ ratio: 1, timeout: 2_000 });
     }).toPass({ timeout: 30_000 });
     await settled(page);
     return head;
@@ -184,9 +184,10 @@ test.describe.serial("the sidebar's head: icons on a phone; wider, the form by t
       await expect(button.locator(".head-icon")).toHaveText(icon);
     }
     await expect(page.getByRole("button", { name: "Status", exact: true })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Projects", exact: true })).toBeVisible();
     await expect(page.locator("#inbox-btn")).toHaveAttribute("aria-label", "Inbox, 3 questions waiting");
-    await expect(page.locator("#projects-btn")).toHaveAttribute("aria-pressed", "false");
+    await expect(page.locator("#inbox-btn")).toHaveAttribute("aria-pressed", "false");
+    // 📁 left the head for the chat header.
+    await expect(page.locator("#sidebar .sidebar-header #projects-btn")).toHaveCount(0);
   }
 
   // The head's form as its classes give it (W, S or I), and the list's width
@@ -567,10 +568,12 @@ test.describe.serial("the sidebar's head: icons on a phone; wider, the form by t
       }
     });
 
-    for (const width of [1920, 1280]) {
-      for (const scale of [1, 1.5]) {
-        // At 1280 and 1.5 W's row is wider than half the window: out of reach.
-        const last = width === 1280 && scale === 1.5;
+    for (const width of [1920, 1280, 1024]) {
+      for (const scale of width === 1024 ? [1.5] : [1, 1.5]) {
+        // At 1280 and 1.5 W's row (about 530 px with "10") fits in half the
+        // window. At 1024 and 1.5 it is wider than half (512): W is out of
+        // reach, while S's row (about 490 px) still fits.
+        const last = width === 1024 && scale === 1.5;
         const capped = last;
         const half = width / 2;
         test(`${width} px at font scale ${scale}: ${capped ? "W out of reach, the list opens at half in S; " : ""}a drag down and back up, one form change per edge, the catch at ${capped ? "S's edge" : "W's and S's edges"}, one row${last ? "; ten questions at the narrowest" : ""}`, async ({ page }, testInfo) => {

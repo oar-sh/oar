@@ -20,6 +20,9 @@
 //   node scripts/pack-release.mjs [--ref <commit>] [--out <dir>]
 //
 // prints the tarball's path; publish exactly that file (`npm publish <tgz>`).
+// Before it packs, it runs the trust-downgrade check (npm-trust-check.mjs)
+// on that commit's locks and refuses to pack on a finding or a registry
+// document it cannot read; there is no switch to skip it.
 // OAR_PACK_NPM_CLI (a path to npm-cli.js) picks the npm that packs, else the
 // npm beside this Node.
 import { execFile } from 'node:child_process';
@@ -27,6 +30,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+
+import { assertTrustedTree } from './npm-trust-check.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const SHRINKWRAP = 'npm-shrinkwrap.json';
@@ -94,9 +99,18 @@ const TAR = process.platform === 'win32' // host-platform: the pack runs on this
 
 /**
  * Packs `ref` of `repo` (its tracked files, LF line ends) with the shipped
- * shrinkwrap into `out`; returns the tarball's path.
+ * shrinkwrap into `out`; returns the tarball's path. `trustCheck(dir,
+ * { fetchImpl, ...trustOptions })` runs on the commit's tree before the
+ * pack and throws to stop it; the tests inject it (or only `fetchImpl`) to
+ * stay offline. `trustOptions.timeoutMs` is the check's run-wide limit.
  */
-export async function packRelease({ repo = repoRoot, ref = 'HEAD', out, env = process.env } = {}) {
+export async function packRelease({
+  repo = repoRoot, ref = 'HEAD', out, env = process.env,
+  fetchImpl = fetch,
+  trustCheck = assertTrustedTree,
+  trustOptions = {},
+  log = (text) => process.stderr.write(`${text}\n`),
+} = {}) {
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'oar-pack-release-'));
   try {
     const src = path.join(work, 'src');
@@ -110,6 +124,7 @@ export async function packRelease({ repo = repoRoot, ref = 'HEAD', out, env = pr
     const lock = JSON.parse(fs.readFileSync(path.join(src, 'package-lock.json'), 'utf8'));
     if (lock.version !== manifest.version) throw new Error(`package-lock.json is for ${lock.version}, package.json says ${manifest.version}`);
     fs.writeFileSync(path.join(src, SHRINKWRAP), `${JSON.stringify(shrinkwrapFromLock(lock), null, 2)}\n`);
+    for (const line of await trustCheck(src, { fetchImpl, ...trustOptions }) || []) log(line);
 
     const dest = path.resolve(out || repo);
     fs.mkdirSync(dest, { recursive: true });

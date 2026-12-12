@@ -1,6 +1,8 @@
 .cursor/
 .vscode/
 node_modules/
+# The agent SDKs a checkout's tests load (npm run test:sdks).
+/.oar-test-sdks/
 server/config.json
 server/data/
 server/logs/

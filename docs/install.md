@@ -45,7 +45,7 @@ The relay is started as a systemd user service where a systemd user session exis
 
 ```bash
 curl -fsSL oar.sh/install | sh -s -- --yes
-curl -fsSL oar.sh/install | OAR_VERSION=0.9.41 OAR_PORT=3400 sh
+curl -fsSL oar.sh/install | OAR_VERSION=0.9.42 OAR_PORT=3400 sh
 ```
 
 The installer needs `curl` or `wget`, and `tar` when it fetches Node.js. It has no Node.js build for musl systems (Alpine) or for CPUs other than x64 and arm64; there, install Node.js yourself first. Releases before 0.9.8 are installed the same way, but their `oar setup` cannot start the relay: see [Start the relay](#start-the-relay).
@@ -81,7 +81,7 @@ node bin/oar.js setup   # writes server/config.json and makes a relay token, sho
 npm start               # the same as: node server/server.js
 ```
 
-A checkout keeps all of its state inside the repository (`server/config.json`, `server/data/`, `server/uploads/`, `server/logs/`) and never updates itself. It runs the agent SDKs that `npm install` puts into its `node_modules` instead of downloading them, as long as they are there (see [Agent SDKs](#agent-sdks)). `node server/server.js --port <port>` overrides the config's port for one run without saving it (`--token <token>` is read on the very first start only, when no relay token is stored yet: it becomes the relay token. Once the relay keeps its token, a `--token` is ignored with a warning, since other processes on the host can read a command line).
+A checkout keeps all of its state inside the repository (`server/config.json`, `server/data/`, `server/uploads/`, `server/logs/`) and never updates itself. It downloads the agent SDKs like a global install, into the same folder (see [Agent SDKs](#agent-sdks)). `node server/server.js --port <port>` overrides the config's port for one run without saving it (`--token <token>` is read on the very first start only, when no relay token is stored yet: it becomes the relay token. Once the relay keeps its token, a `--token` is ignored with a warning, since other processes on the host can read a command line).
 
 You can also write `server/config.json` by hand; every key you leave out takes its default (see the [configuration reference](configuration.md#configuration-reference-serverconfigjson)). It holds no token: the relay keeps its token's hash in its data folder, `node bin/oar.js setup` makes one and shows it once.
 
@@ -186,7 +186,7 @@ Claude, Claude API and DeepSeek chats run on the Claude Agent SDK, Cursor chats 
 
 On Android, run OAR inside a Debian under proot (for example with `proot-distro`), which counts as Linux arm64.
 
-**From a git checkout.** A checkout gets both SDKs, and koffi, as devDependencies at the same pinned versions with `npm install`, and runs them from its `node_modules`; it downloads nothing and leaves the SDK folder alone. It does so only while those packages are really installed there: after `npm install --omit=dev`, for example, it downloads and uses the SDKs like a global install. `OAR_AGENT_SDK_SOURCE=store` in its environment makes it download and use the SDKs like a global install does, in the same `sdks/` folder of the state root unless `OAR_SDK_DIR` names another.
+**From a git checkout.** A checkout's relay downloads and uses the SDKs like a global install, in the same `sdks/` folder of the state root unless `OAR_SDK_DIR` names another: `npm install` in the checkout does not install them. The first chat for a provider downloads its SDK, or run `node bin/oar.js sdk install claude` (or `cursor`) beforehand. The checkout's unit tests use a folder of their own, filled with `npm run test:sdks` (see `DEVELOPING.md`).
 
 ## Updating
 

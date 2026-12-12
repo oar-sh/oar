@@ -60,6 +60,7 @@ let verifyRefusal = null;
 let reopenRefusal = null;
 let reopenAnswer = { ok: true };
 let moveRefusal = null;
+let orderRefusal = null;
 let importDraft = false;
 // A held older-page request, for the switch-during-paging test.
 let heldOlder = null;
@@ -87,6 +88,8 @@ globalThis.fetch = async (rawUrl, options = {}) => {
     body = checkAnswer;
   } else if (url.pathname.endsWith('/move') && moveRefusal) {
     return new Response(JSON.stringify(moveRefusal.body), { status: moveRefusal.status, headers: { 'Content-Type': 'application/json' } });
+  } else if (url.pathname.endsWith('/order') && orderRefusal) {
+    return new Response(JSON.stringify(orderRefusal.body), { status: orderRefusal.status, headers: { 'Content-Type': 'application/json' } });
   } else if (url.pathname.endsWith('/reopen') && reopenRefusal) {
     return new Response(JSON.stringify(reopenRefusal.body), { status: reopenRefusal.status, headers: { 'Content-Type': 'application/json' } });
   } else if (url.pathname.endsWith('/reopen')) {
@@ -473,9 +476,10 @@ test('Move: a refusal stays in the dialog; a stale answer closes it, says so and
   await wait(50);
 });
 
-test('Back and Refresh stay pinned at the top; an edge once the page has scrolled under them, kept through a reload', async () => {
+test('Back, the funnel and 🔄 stay pinned at the top; an edge once the page has scrolled under them, kept through a reload', async () => {
   const toolbar = () => host.querySelector(':scope > .project-page > .project-page-toolbar');
-  assert.deepEqual([...toolbar().querySelectorAll('button')].map((node) => node.dataset.pageAction), ['back', 'refresh']);
+  assert.deepEqual([...toolbar().querySelectorAll('button')].map((node) => node.dataset.pageAction), ['back', 'page-filter', 'refresh'], 'no ⚙ where the project has no settings here');
+  assert.equal(host.querySelector('.project-page .project-settings'), null, 'no settings fold on the page');
   const css = document.getElementById('project-page-style').textContent;
   assert.match(css, /\.project-page-toolbar \{[^}]*position: sticky;[^}]*background: var\(--bg\)/);
   const scrolled = (top) => { host.scrollTop = top; host.dispatchEvent(new window.Event('scroll')); return toolbar().classList.contains('is-scrolled'); };
@@ -746,12 +750,30 @@ test('the Inbox\'s Reopen of a slice: on the open page, its slice unfolded and t
   }
 });
 
-// ─── Finished milestones hidden ─────────────────────────────────────────────
+// ─── The page funnel ─────────────────────────────────────────────────────────
 
 const { HIDE_FINISHED_PREFIX } = await import('./project-page-view.mjs');
 const hideKey = (projectId, relayId = SELF) => `${HIDE_FINISHED_PREFIX}${relayId}.${projectId}`;
-const hideToggle = () => host.querySelector('.project-page-head > button.project-page-hide-finished');
 const shownIds = () => Object.keys(milestonesOpen());
+const funnel = () => host.querySelector(':scope > .project-page .project-page-toolbar [data-page-action="page-filter"]');
+const popover = () => host.querySelector(':scope > .project-filter-popover');
+const searchField = () => popover()?.querySelector('.project-filter-search') || null;
+const openFunnel = () => funnel().dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+const funnelCount = () => funnel().querySelector('.project-funnel-count')?.textContent || '';
+const checkedMode = () => popover().querySelector('.project-filter-option > input:checked')?.value || '';
+function choose(mode) {
+  const input = popover().querySelector(`.project-filter-option > input[value="${mode}"]`);
+  input.checked = true;
+  input.dispatchEvent(new window.Event('change', { bubbles: true }));
+}
+function typeSearch(text) {
+  const field = searchField();
+  field.value = text;
+  field.setSelectionRange(text.length, text.length);
+  field.dispatchEvent(new window.Event('input', { bubbles: true }));
+}
+const pressKey = (node, key) => node.dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+const press = (node) => node.dispatchEvent(new window.MouseEvent('pointerdown', { bubbles: true }));
 // Closed, its verified slice reopenable; and an open one with every slice verified.
 const MIL_DONE = { id: 'mil_done', key: 'm0', title: 'Fence', state: 'closed', progress: { verified: 1, total: 1, dropped: 0, label: '1 of 1 verified' }, slices: [
   { id: 'slc_f1', key: 'f1', title: 'Posts', state: 'verified', version: 2, commitCheck: 'none', claimed: null, awaitingOwner: false, verified: { commit: 'fed4321', note: '', check: { result: 'ok' } } },
@@ -760,29 +782,47 @@ const MIL_ALL_VERIFIED = { id: 'mil_ok', key: 'm9', title: 'Gate', state: 'open'
   { id: 'slc_g1', key: 'g1', title: 'Hinge', state: 'verified', version: 1, commitCheck: 'none', claimed: null, awaitingOwner: false, verified: { commit: 'aaa1111', note: '', check: { result: 'ok' } } },
 ] };
 
-test('hide finished: off by default; the button hides the closed milestone, says how many, keeps the focus, and is kept per relay and project through a reload and a fresh page; again shows them and drops the entry', async () => {
+test('page funnel: All by default; its popover opens beside the page with the focus in its search; Unfinished leaves out the closed milestone, lights the funnel with the count, and is kept per relay and project through a reload and a fresh page; All again drops the entry', async () => {
   window.localStorage.clear();
   moreMilestones = [MIL_DONE, MIL_ALL_VERIFIED];
   try {
     host.replaceChildren();
     await ui.openProjectPage('prj_walnut', { repaint });
-    assert.deepEqual(shownIds(), ['mil_1', 'mil_done', 'mil_ok'], 'off by default');
-    assert.equal(hideToggle().getAttribute('aria-pressed'), 'false');
-    assert.equal(window.localStorage.getItem(hideKey('prj_walnut')), null, 'drawing the page keeps nothing');
+    assert.deepEqual(shownIds(), ['mil_1', 'mil_done', 'mil_ok'], 'All by default');
+    assert.equal(funnel().getAttribute('aria-expanded'), 'false');
+    assert.equal(popover(), null);
+    assert.equal(host.querySelector('.project-page-head button.project-page-hide-finished'), null, 'no Hide finished in the head');
     clear();
 
-    hideToggle().focus();
-    click('.project-page-head > button.project-page-hide-finished');
+    openFunnel();
+    assert.ok(popover(), 'open, beside the page in the transcript');
+    assert.equal(popover().previousElementSibling, host.querySelector(':scope > .project-page'));
+    assert.equal(funnel().getAttribute('aria-expanded'), 'true');
+    assert.equal(document.activeElement, searchField(), 'the focus is in its search');
+    assert.equal(checkedMode(), 'all');
+    assert.deepEqual([...popover().querySelectorAll('.project-filter-option-count')].map((node) => node.textContent), ['3', '2', '1']);
+
+    const shown = popover();
+    choose('unfinished');
     assert.deepEqual(shownIds(), ['mil_1', 'mil_ok'], 'the closed one goes; the open one with every slice verified stays');
-    assert.equal(hideToggle().getAttribute('aria-pressed'), 'true');
-    assert.equal(hideToggle().textContent, 'Hide finished · 1 hidden');
-    assert.equal(document.activeElement, hideToggle(), 'the button keeps the focus');
-    assert.equal(JSON.parse(window.localStorage.getItem(hideKey('prj_walnut'))).on, true);
+    assert.equal(popover(), shown, 'the popover stays as it is');
+    assert.equal(checkedMode(), 'unfinished');
+    assert.equal(funnel().classList.contains('is-filtered'), true);
+    assert.equal(funnelCount(), '1');
+    assert.equal(funnel().getAttribute('aria-expanded'), 'true', 'the redrawn funnel says it is open');
+    assert.equal(JSON.parse(window.localStorage.getItem(hideKey('prj_walnut'))).mode, 'unfinished');
     assert.deepEqual(requests, [], 'view only: nothing is sent');
 
     ui.noteProjectPageChanged({ projectId: 'prj_walnut' });
     await wait(DEBOUNCE);
     assert.deepEqual(shownIds(), ['mil_1', 'mil_ok'], 'a reload keeps it');
+    assert.equal(popover(), shown, 'and the popover');
+    pressKey(searchField(), 'Escape');
+    assert.equal(popover(), null, 'Esc closes it');
+    assert.equal(document.activeElement, funnel(), 'the focus goes back to the funnel');
+    assert.equal(funnel().getAttribute('aria-expanded'), 'false');
+    assert.equal(funnelCount(), '1', 'still filtered once closed');
+
     ui.closeProjectPage();
     host.replaceChildren();
     await ui.openProjectPage('prj_walnut', { repaint });
@@ -803,12 +843,15 @@ test('hide finished: off by default; the button hides the closed milestone, says
 
     host.replaceChildren();
     await ui.openProjectPage('prj_walnut', { repaint });
-    click('.project-page-head > button.project-page-hide-finished');
+    openFunnel();
+    choose('finished');
+    assert.deepEqual(shownIds(), ['mil_done']);
+    choose('all');
     assert.deepEqual(shownIds(), ['mil_1', 'mil_done', 'mil_ok']);
-    assert.equal(hideToggle().getAttribute('aria-pressed'), 'false');
-    assert.equal(hideToggle().textContent, 'Hide finished');
-    assert.equal(window.localStorage.getItem(hideKey('prj_walnut')), null, 'off: the entry goes');
+    assert.equal(funnel().classList.contains('is-filtered'), false);
+    assert.equal(window.localStorage.getItem(hideKey('prj_walnut')), null, 'All: the entry goes');
     ui.closeProjectPage();
+    assert.equal(popover(), null, 'closing the page closes the popover');
   } finally {
     moreMilestones = [];
     pageRelay = SELF;
@@ -816,21 +859,100 @@ test('hide finished: off by default; the button hides the closed milestone, says
   }
 });
 
-test('hide finished: the Inbox\'s Reopen of a slice in a hidden milestone shows that milestone anyway, open, uncounted; Hide finished again hides it', async () => {
+test('page funnel: a second click on the funnel closes the popover; a press outside closes it and gives the focus back; a press inside or on the funnel does not', async () => {
+  window.localStorage.clear();
+  try {
+    host.replaceChildren();
+    await ui.openProjectPage('prj_walnut', { repaint });
+    openFunnel();
+    press(searchField());
+    press(popover().querySelector('.project-filter-option > input'));
+    assert.ok(popover(), 'a press inside keeps it');
+    press(funnel());
+    assert.ok(popover(), 'a press on the funnel leaves it to the click');
+    openFunnel();
+    assert.equal(popover(), null, 'the funnel\'s second click closes it');
+    assert.equal(document.activeElement, funnel());
+
+    openFunnel();
+    press(host.querySelector('.project-page-name'));
+    assert.equal(popover(), null, 'a press outside closes it');
+    assert.equal(document.activeElement, funnel());
+    assert.equal(funnel().getAttribute('aria-expanded'), 'false');
+    ui.closeProjectPage();
+  } finally {
+    window.localStorage.clear();
+  }
+});
+
+test('page search: filters as it is typed and opens what it finds; a repaint and a reload keep its value, focus and caret; cleared, the folds are back as they were; never kept, and gone with another project', async () => {
+  window.localStorage.clear();
+  moreMilestones = [MIL_DONE, MIL_ALL_VERIFIED];
+  try {
+    host.replaceChildren();
+    await ui.openProjectPage('prj_walnut', { repaint });
+    assert.deepEqual(milestonesOpen(), { mil_1: true, mil_done: false, mil_ok: false });
+    openFunnel();
+    typeSearch('hin');
+    assert.deepEqual(milestonesOpen(), { mil_ok: true }, 'only the milestone of the slice found, open');
+    assert.equal(funnel().classList.contains('is-filtered'), true);
+    assert.equal(funnelCount(), '2');
+
+    const field = searchField();
+    field.setSelectionRange(1, 1);
+    repaint();
+    assert.equal(searchField(), field, 'the same field');
+    assert.deepEqual([field.value, field.selectionStart, document.activeElement === field], ['hin', 1, true]);
+    ui.noteProjectPageChanged({ projectId: 'prj_walnut' });
+    await wait(DEBOUNCE);
+    assert.deepEqual([searchField().value, searchField().selectionStart, document.activeElement === field], ['hin', 1, true], 'a reload keeps it');
+    assert.deepEqual(milestonesOpen(), { mil_ok: true });
+
+    // Closed by hand during the search: so through its repaints.
+    clickMilestone('mil_ok');
+    host.querySelector('.project-milestone-fold[data-milestone-id="mil_ok"]').open = false;
+    repaint();
+    assert.deepEqual(milestonesOpen(), { mil_ok: false });
+
+    typeSearch('');
+    assert.deepEqual(milestonesOpen(), { mil_1: true, mil_done: false, mil_ok: false }, 'as before the search');
+    assert.equal(funnel().classList.contains('is-filtered'), false);
+    assert.ok(Object.keys(window.localStorage).every((key) => !String(window.localStorage.getItem(key)).includes('hin')), 'the search is not kept');
+
+    typeSearch('beds');
+    assert.deepEqual(shownIds(), ['mil_1']);
+    ui.closeProjectPage();
+    host.replaceChildren();
+    await ui.openProjectPage('prj_walnut', { repaint });
+    assert.deepEqual(shownIds(), ['mil_1', 'mil_done', 'mil_ok'], 'a new visit starts without it');
+    openFunnel();
+    assert.equal(searchField().value, '');
+    typeSearch('beds');
+    await ui.openProjectPage('prj_other', { repaint });
+    assert.equal(popover(), null, 'another project closes the popover');
+    assert.deepEqual(shownIds(), ['mil_1', 'mil_done', 'mil_ok'], 'and clears the search');
+    ui.closeProjectPage();
+  } finally {
+    moreMilestones = [];
+    window.localStorage.clear();
+  }
+});
+
+test('page funnel: a Hide finished that was on reads as Unfinished; the Inbox\'s Reopen of a slice in a milestone it leaves out shows that milestone anyway, open, uncounted; choosing again hides it', async () => {
   window.localStorage.clear();
   moreMilestones = [MIL_DONE, MIL_ALL_VERIFIED];
   try {
     window.localStorage.setItem(hideKey('prj_walnut'), JSON.stringify({ on: true, at: 1 }));
     host.replaceChildren();
     await ui.openProjectPage('prj_walnut', { repaint });
-    assert.deepEqual(shownIds(), ['mil_1', 'mil_ok']);
+    assert.deepEqual(shownIds(), ['mil_1', 'mil_ok'], 'the old choice is kept');
     assert.equal(ui.revealProjectPageSlice('slc_g1'), false, 'a slice in a shown milestone: nothing to show');
     clear();
     assert.equal(ui.openSliceReopen('slc_f1'), true);
     assert.ok(reopenDialog(), 'its dialog is open');
     assert.deepEqual(milestonesOpen(), { mil_1: true, mil_done: true, mil_ok: false }, 'shown anyway, and open');
-    assert.equal(hideToggle().textContent, 'Hide finished · 0 hidden', 'not counted');
-    assert.equal(hideToggle().getAttribute('aria-pressed'), 'true');
+    assert.equal(funnelCount(), '', 'not counted');
+    assert.equal(funnel().classList.contains('is-filtered'), true);
     assert.deepEqual(requests, [], 'opening it sends nothing');
     reopenDialog().querySelector('.project-reopen-cancel').click();
     await wait(20);
@@ -838,9 +960,10 @@ test('hide finished: the Inbox\'s Reopen of a slice in a hidden milestone shows 
     await wait(DEBOUNCE);
     assert.deepEqual(shownIds(), ['mil_1', 'mil_done', 'mil_ok'], 'a reload keeps it shown');
 
-    click('.project-page-head > button.project-page-hide-finished');
-    click('.project-page-head > button.project-page-hide-finished');
-    assert.deepEqual(shownIds(), ['mil_1', 'mil_ok'], 'off and on again: hidden by the rule');
+    openFunnel();
+    choose('all');
+    choose('unfinished');
+    assert.deepEqual(shownIds(), ['mil_1', 'mil_ok'], 'chosen again: hidden by the rule');
     assert.equal(ui.revealProjectPageSlice('f1'), true, 'by its key');
     assert.deepEqual(shownIds(), ['mil_1', 'mil_done', 'mil_ok']);
     ui.closeProjectPage();
@@ -854,7 +977,31 @@ test('hide finished: the Inbox\'s Reopen of a slice in a hidden milestone shows 
   }
 });
 
-test('hide finished in a browser that keeps nothing: the button still hides and shows, through a re-render', async () => {
+test('page search: the Inbox\'s Reopen of a slice the search leaves out clears the search', async () => {
+  window.localStorage.clear();
+  moreMilestones = [MIL_DONE, MIL_ALL_VERIFIED];
+  try {
+    host.replaceChildren();
+    await ui.openProjectPage('prj_walnut', { repaint });
+    openFunnel();
+    typeSearch('hinge');
+    assert.deepEqual(shownIds(), ['mil_ok']);
+    assert.equal(ui.openSliceReopen('slc_s1'), true);
+    assert.ok(reopenDialog());
+    assert.equal(searchField().value, '', 'the field is cleared too');
+    assert.deepEqual(shownIds(), ['mil_1', 'mil_done', 'mil_ok']);
+    assert.equal(milestonesOpen().mil_1, true);
+    assert.equal(funnel().classList.contains('is-filtered'), false);
+    reopenDialog().querySelector('.project-reopen-cancel').click();
+    await wait(20);
+    ui.closeProjectPage();
+  } finally {
+    moreMilestones = [];
+    window.localStorage.clear();
+  }
+});
+
+test('page funnel in a browser that keeps nothing: the choice still filters, through a re-render', async () => {
   const proto = Object.getPrototypeOf(window.localStorage);
   const saved = { getItem: proto.getItem, setItem: proto.setItem, removeItem: proto.removeItem };
   const refuse = () => { throw new window.DOMException('quota', 'QuotaExceededError'); };
@@ -864,7 +1011,8 @@ test('hide finished in a browser that keeps nothing: the button still hides and 
     host.replaceChildren();
     await ui.openProjectPage('prj_walnut', { repaint });
     assert.deepEqual(shownIds(), ['mil_1', 'mil_done']);
-    click('.project-page-head > button.project-page-hide-finished');
+    openFunnel();
+    choose('unfinished');
     assert.deepEqual(shownIds(), ['mil_1']);
     repaint();
     assert.deepEqual(shownIds(), ['mil_1'], 'a re-render keeps it');
@@ -1188,6 +1336,379 @@ test('closing and opening the same project again while a reload is in flight kee
   } finally {
     pageSeq = 4;
     heldPage = null;
+    window.localStorage.clear();
+  }
+});
+
+// ─── A milestone's funnel ────────────────────────────────────────────────────
+
+const { SLICE_STATES_PREFIX, MILESTONE_FILTER_POPOVER_ID } = await import('./project-page-view.mjs');
+const statesKey = (projectId, relayId = SELF) => `${SLICE_STATES_PREFIX}${relayId}.${projectId}`;
+const milestoneFunnel = (id) => host.querySelector(`:scope > .project-page [data-page-action="milestone-filter"][data-milestone-id="${id}"]`);
+const milestonePopover = () => host.querySelector(`:scope > #${MILESTONE_FILTER_POPOVER_ID}`);
+const milestoneSearch = () => milestonePopover()?.querySelector('.project-filter-search') || null;
+const openMilestoneFunnel = (id) => milestoneFunnel(id).dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+const sliceIdsIn = (id) => [...host.querySelectorAll(`.project-milestone-fold[data-milestone-id="${id}"] .project-slice[data-slice-id]`)].map((row) => row.dataset.sliceId);
+const milestoneCount = (id) => milestoneFunnel(id).querySelector('.project-funnel-count')?.textContent || '';
+function chooseStates(states) {
+  for (const input of milestonePopover().querySelectorAll('input[name="project-milestone-filter-state"]')) {
+    const checked = states.includes(input.value);
+    if (input.checked === checked) continue;
+    input.checked = checked;
+    input.dispatchEvent(new window.Event('change', { bubbles: true }));
+  }
+}
+function typeMilestoneSearch(text) {
+  const field = milestoneSearch();
+  field.value = text;
+  field.setSelectionRange(text.length, text.length);
+  field.dispatchEvent(new window.Event('input', { bubbles: true }));
+}
+const milestoneAction = (action) => milestonePopover().querySelector(`[data-filter-action="${action}"]`).dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+// An open milestone with a slice in each of four states, one claimed by a session here; and an empty one.
+const MIL_MIXED = { id: 'mil_mix', key: 'm5', title: 'Orchard', state: 'open', progress: { verified: 1, total: 4, dropped: 0, label: '1 of 4 verified' }, slices: [
+  { id: 'slc_o1', key: 'o1', title: 'Plant', state: 'planned', version: 1, commitCheck: 'none', claimed: null, awaitingOwner: false },
+  { id: 'slc_o2', key: 'o2', title: 'Water', state: 'in_progress', version: 2, commitCheck: 'none', claimed: { conversationId: 'c-rain', local: true, title: 'Rain' }, awaitingOwner: false },
+  { id: 'slc_o3', key: 'o3', title: 'Prune', state: 'implemented', version: 3, commitCheck: 'none', claimed: null, awaitingOwner: false },
+  { id: 'slc_o4', key: 'o4', title: 'Pick', state: 'verified', version: 4, commitCheck: 'none', claimed: null, awaitingOwner: false, verified: { commit: 'bbb2222', note: '', check: { result: 'ok' } } },
+] };
+const MIL_EMPTY = { id: 'mil_empty', key: 'm6', title: 'Shed', state: 'open', progress: { verified: 0, total: 0, dropped: 0, label: '0 of 0 verified' }, slices: [] };
+
+test('milestone funnel: only on a milestone with slices; its popover opens beside the page with the focus in its search and the six states with counts; Esc, a second click and a press outside close it and give the focus back; one popover at a time', async () => {
+  window.localStorage.clear();
+  moreMilestones = [MIL_MIXED, MIL_EMPTY];
+  try {
+    host.replaceChildren();
+    await ui.openProjectPage('prj_walnut', { repaint });
+    assert.ok(milestoneFunnel('mil_mix'));
+    assert.equal(milestoneFunnel('mil_empty'), null, 'no slices: no funnel');
+    assert.equal(milestoneFunnel('mil_mix').getAttribute('aria-expanded'), 'false');
+    clear();
+
+    openMilestoneFunnel('mil_mix');
+    assert.ok(milestonePopover(), 'open, beside the page in the transcript');
+    assert.equal(milestoneFunnel('mil_mix').getAttribute('aria-expanded'), 'true');
+    assert.equal(document.activeElement, milestoneSearch(), 'the focus is in its search');
+    assert.deepEqual([...milestonePopover().querySelectorAll('input[name="project-milestone-filter-state"]')].map((input) => [input.value, input.checked]),
+      [['planned', true], ['ready', true], ['in_progress', true], ['implemented', true], ['verified', true], ['dropped', true]]);
+    assert.deepEqual([...milestonePopover().querySelectorAll('.project-filter-option-count')].map((node) => node.textContent), ['1', '0', '1', '1', '1', '0']);
+    assert.deepEqual([...milestonePopover().querySelectorAll('[data-filter-action]')].map((node) => node.textContent), ['All', 'None']);
+    press(milestoneSearch());
+    assert.ok(milestonePopover(), 'a press inside keeps it');
+    pressKey(milestoneSearch(), 'Escape');
+    assert.equal(milestonePopover(), null, 'Esc closes it');
+    assert.equal(document.activeElement, milestoneFunnel('mil_mix'), 'the focus goes back to its funnel');
+    assert.equal(milestoneFunnel('mil_mix').getAttribute('aria-expanded'), 'false');
+
+    openMilestoneFunnel('mil_mix');
+    press(milestoneFunnel('mil_mix'));
+    assert.ok(milestonePopover(), 'a press on the funnel leaves it to the click');
+    openMilestoneFunnel('mil_mix');
+    assert.equal(milestonePopover(), null, 'the funnel\'s second click closes it');
+    assert.equal(document.activeElement, milestoneFunnel('mil_mix'));
+
+    openMilestoneFunnel('mil_mix');
+    press(host.querySelector('.project-page-name'));
+    assert.equal(milestonePopover(), null, 'a press outside closes it');
+    assert.equal(document.activeElement, milestoneFunnel('mil_mix'));
+
+    openMilestoneFunnel('mil_mix');
+    openFunnel();
+    assert.equal(milestonePopover(), null, 'the page funnel closes it');
+    assert.ok(popover(), 'and opens its own');
+    openMilestoneFunnel('mil_mix');
+    assert.equal(host.querySelectorAll(':scope > .project-filter-popover').length, 1, 'one at a time');
+    assert.ok(milestonePopover());
+    assert.deepEqual(requests, [], 'view only: nothing is sent');
+    ui.closeProjectPage();
+    assert.equal(milestonePopover(), null, 'closing the page closes it');
+  } finally {
+    ui.closeProjectPage();
+    moreMilestones = [];
+    window.localStorage.clear();
+  }
+});
+
+test('milestone funnel: the states chosen filter its slices, light the funnel, leave its progress, and are kept per relay, project and milestone through a reload and a fresh page; None says no slice matches; All drops the entry', async () => {
+  window.localStorage.clear();
+  moreMilestones = [MIL_MIXED];
+  try {
+    host.replaceChildren();
+    await ui.openProjectPage('prj_walnut', { repaint });
+    assert.deepEqual(sliceIdsIn('mil_mix'), ['slc_o1', 'slc_o2', 'slc_o3', 'slc_o4']);
+    const progress = host.querySelector('.project-milestone-fold[data-milestone-id="mil_mix"] .project-milestone-progress').textContent;
+    openMilestoneFunnel('mil_mix');
+    const shown = milestonePopover();
+    chooseStates(['in_progress', 'implemented']);
+    assert.deepEqual(sliceIdsIn('mil_mix'), ['slc_o2', 'slc_o3']);
+    assert.equal(milestonePopover(), shown, 'the popover stays as it is');
+    assert.equal(milestoneFunnel('mil_mix').classList.contains('is-filtered'), true);
+    assert.equal(milestoneCount('mil_mix'), '2', 'the slices left out');
+    assert.equal(milestoneFunnel('mil_mix').getAttribute('aria-expanded'), 'true', 'the redrawn funnel says it is open');
+    assert.equal(host.querySelector('.project-milestone-fold[data-milestone-id="mil_mix"] .project-milestone-progress').textContent, progress, 'its progress counts every slice');
+    assert.deepEqual(sliceIdsIn('mil_1'), ['slc_s1'], 'another milestone: its own');
+    assert.deepEqual(JSON.parse(window.localStorage.getItem(statesKey('prj_walnut'))).milestones, { mil_mix: ['in_progress', 'implemented'] });
+
+    ui.noteProjectPageChanged({ projectId: 'prj_walnut' });
+    await wait(DEBOUNCE);
+    assert.deepEqual(sliceIdsIn('mil_mix'), ['slc_o2', 'slc_o3'], 'a reload keeps it');
+    assert.equal(milestonePopover(), shown, 'and the popover');
+    ui.closeProjectPage();
+    host.replaceChildren();
+    await ui.openProjectPage('prj_walnut', { repaint });
+    assert.deepEqual(sliceIdsIn('mil_mix'), ['slc_o2', 'slc_o3'], 'a fresh page keeps it');
+    ui.closeProjectPage();
+    host.replaceChildren();
+    await ui.openProjectPage('prj_other', { repaint });
+    assert.deepEqual(sliceIdsIn('mil_mix'), ['slc_o1', 'slc_o2', 'slc_o3', 'slc_o4'], 'another project: its own choice');
+    ui.closeProjectPage();
+    pageRelay = 'instance-elsewhere';
+    host.replaceChildren();
+    await ui.openProjectPage('prj_walnut', { repaint });
+    assert.deepEqual(sliceIdsIn('mil_mix'), ['slc_o1', 'slc_o2', 'slc_o3', 'slc_o4'], 'another relay: its own choice');
+    ui.closeProjectPage();
+    pageRelay = SELF;
+
+    host.replaceChildren();
+    await ui.openProjectPage('prj_walnut', { repaint });
+    openMilestoneFunnel('mil_mix');
+    milestoneAction('none');
+    assert.deepEqual(sliceIdsIn('mil_mix'), []);
+    assert.equal(host.querySelector('.project-milestone-fold[data-milestone-id="mil_mix"] .project-milestone-no-match')?.textContent, 'No slice matches');
+    assert.equal(milestoneCount('mil_mix'), '4');
+    milestoneAction('all');
+    assert.deepEqual(sliceIdsIn('mil_mix'), ['slc_o1', 'slc_o2', 'slc_o3', 'slc_o4']);
+    assert.equal(host.querySelector('.project-milestone-no-match'), null);
+    assert.equal(milestoneFunnel('mil_mix').classList.contains('is-filtered'), false);
+    assert.equal(window.localStorage.getItem(statesKey('prj_walnut')), null, 'All: the entry goes');
+    ui.closeProjectPage();
+  } finally {
+    ui.closeProjectPage();
+    moreMilestones = [];
+    pageRelay = SELF;
+    window.localStorage.clear();
+  }
+});
+
+test('milestone funnel: its search finds by key, title or owner, keeps its value, focus and caret through a repaint and a reload, works with the states and the page search, and is never kept', async () => {
+  window.localStorage.clear();
+  moreMilestones = [MIL_MIXED];
+  try {
+    host.replaceChildren();
+    await ui.openProjectPage('prj_walnut', { repaint });
+    openMilestoneFunnel('mil_mix');
+    typeMilestoneSearch('rain');
+    assert.deepEqual(sliceIdsIn('mil_mix'), ['slc_o2'], 'by its owner');
+    typeMilestoneSearch('o3');
+    assert.deepEqual(sliceIdsIn('mil_mix'), ['slc_o3'], 'by its key');
+    typeMilestoneSearch('pi');
+    assert.deepEqual(sliceIdsIn('mil_mix'), ['slc_o4'], 'by its title');
+    assert.equal(milestoneCount('mil_mix'), '3');
+
+    const field = milestoneSearch();
+    field.setSelectionRange(1, 1);
+    repaint();
+    assert.equal(milestoneSearch(), field, 'the same field');
+    assert.deepEqual([field.value, field.selectionStart, document.activeElement === field], ['pi', 1, true]);
+    assert.deepEqual(sliceIdsIn('mil_mix'), ['slc_o4'], 'a repaint keeps it');
+    ui.noteProjectPageChanged({ projectId: 'prj_walnut' });
+    await wait(DEBOUNCE);
+    assert.deepEqual([milestoneSearch().value, document.activeElement === field], ['pi', true], 'a reload keeps it');
+    assert.deepEqual(sliceIdsIn('mil_mix'), ['slc_o4']);
+
+    typeMilestoneSearch('p');
+    chooseStates(['planned', 'implemented']);
+    assert.deepEqual(sliceIdsIn('mil_mix'), ['slc_o1', 'slc_o3'], 'the search and the states both apply');
+    assert.ok(Object.keys(window.localStorage).every((key) => !String(window.localStorage.getItem(key)).includes('"p"')), 'the search is not kept');
+
+    openFunnel();
+    typeSearch('o1');
+    assert.deepEqual(sliceIdsIn('mil_mix'), ['slc_o1'], 'the page search applies too');
+    typeSearch('');
+    assert.deepEqual(sliceIdsIn('mil_mix'), ['slc_o1', 'slc_o3']);
+
+    ui.closeProjectPage();
+    host.replaceChildren();
+    await ui.openProjectPage('prj_walnut', { repaint });
+    assert.deepEqual(sliceIdsIn('mil_mix'), ['slc_o1', 'slc_o3'], 'a new visit keeps the states, not the search');
+    openMilestoneFunnel('mil_mix');
+    assert.equal(milestoneSearch().value, '');
+    ui.closeProjectPage();
+  } finally {
+    ui.closeProjectPage();
+    moreMilestones = [];
+    window.localStorage.clear();
+  }
+});
+
+test('the strip beside a head: a press on it that misses its buttons folds nothing; a press on the title still does', async () => {
+  window.localStorage.clear();
+  moreMilestones = [MIL_MIXED];
+  try {
+    host.replaceChildren();
+    await ui.openProjectPage('prj_walnut', { repaint });
+    const fold = () => host.querySelector('.project-milestone-fold[data-milestone-id="mil_mix"]');
+    const strip = () => fold().parentElement.querySelector(':scope > .project-milestone-tools');
+    assert.equal(fold().open, false);
+    assert.ok(strip(), 'its funnel and menu in a strip');
+    assert.equal(fold().contains(strip()), false, 'outside the summary');
+    strip().dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+    assert.equal(fold().open, false, 'the strip folds nothing');
+    clickMilestone('mil_mix');
+    assert.equal(fold().open, true, 'the title does');
+
+    const head = () => host.querySelector('button.project-slice-head[data-slice-fold="slc_o4"]');
+    const sliceStrip = () => head().parentElement.querySelector(':scope > .project-slice-tools');
+    assert.ok(sliceStrip(), 'the slice has its menu in a strip');
+    assert.equal(head().contains(sliceStrip()), false, 'outside its head');
+    assert.equal(head().getAttribute('aria-expanded'), 'false');
+    sliceStrip().dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+    assert.equal(head().getAttribute('aria-expanded'), 'false', 'the strip unfolds nothing');
+    head().dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+    assert.equal(head().getAttribute('aria-expanded'), 'true', 'the title does');
+    ui.closeProjectPage();
+  } finally {
+    ui.closeProjectPage();
+    moreMilestones = [];
+    window.localStorage.clear();
+  }
+});
+
+test('milestone funnel: the Inbox\'s link to a slice it leaves out shows that slice anyway, uncounted; choosing again hides it', async () => {
+  window.localStorage.clear();
+  moreMilestones = [MIL_MIXED];
+  try {
+    host.replaceChildren();
+    await ui.openProjectPage('prj_walnut', { repaint });
+    openMilestoneFunnel('mil_mix');
+    chooseStates(['verified']);
+    assert.deepEqual(sliceIdsIn('mil_mix'), ['slc_o4']);
+    assert.equal(ui.revealProjectPageSlice('slc_o4'), false, 'a slice shown: nothing to show');
+    assert.equal(ui.revealProjectPageSlice('o2'), true, 'by its key');
+    assert.deepEqual(sliceIdsIn('mil_mix'), ['slc_o2', 'slc_o4'], 'shown anyway');
+    assert.equal(milestoneCount('mil_mix'), '2', 'not counted');
+    ui.noteProjectPageChanged({ projectId: 'prj_walnut' });
+    await wait(DEBOUNCE);
+    assert.deepEqual(sliceIdsIn('mil_mix'), ['slc_o2', 'slc_o4'], 'a reload keeps it shown');
+    chooseStates(['verified', 'planned']);
+    assert.deepEqual(sliceIdsIn('mil_mix'), ['slc_o1', 'slc_o4'], 'chosen again: hidden by the rule');
+    ui.closeProjectPage();
+  } finally {
+    ui.closeProjectPage();
+    moreMilestones = [];
+    window.localStorage.clear();
+  }
+});
+
+// Drag and drop (project-page-drag.mjs): JSDOM lays nothing out, so the
+// milestone's rows get boxes, 36 px tall, one every 40 px from y 100.
+const BOX = (left, top, width, height) => ({ left, top, width, height, right: left + width, bottom: top + height, x: left, y: top });
+function layOutSlices(milestoneId) {
+  host.getBoundingClientRect = () => BOX(0, 0, 600, 4000);
+  const list = host.querySelector(`ol.project-slices[data-milestone-id="${milestoneId}"]`);
+  const rows = [...list.querySelectorAll(':scope > li.project-slice')];
+  list.getBoundingClientRect = () => BOX(20, 100, 560, rows.length * 40);
+  rows.forEach((row, i) => { row.getBoundingClientRect = () => BOX(20, 100 + i * 40, 560, 36); });
+}
+const pointer = (target, type, x, y) => target.dispatchEvent(new window.PointerEvent(type, {
+  bubbles: true, cancelable: true, pointerId: 1, pointerType: 'mouse', button: 0, buttons: type === 'pointerup' ? 0 : 1, clientX: x, clientY: y,
+}));
+const sliceHeadOf = (id) => host.querySelector(`li[data-slice-id="${id}"] .project-slice-head`);
+// o4 (the fourth row, y 220) dropped on the upper half of o1 (y 100).
+function dragO4OnO1() {
+  layOutSlices('mil_mix');
+  pointer(sliceHeadOf('slc_o4'), 'pointerdown', 40, 230);
+  pointer(sliceHeadOf('slc_o4'), 'pointermove', 40, 240);
+  pointer(document, 'pointermove', 40, 105);
+  pointer(document, 'pointerup', 40, 105);
+}
+const ORDER_PATH = '/api/projects/prj_walnut/milestones/mil_mix/slices/order';
+
+test('drag a slice: the page holds its repaints while the row moves and paints once after the drop, with the new order at once; it sends the full order with the milestone\'s version and reloads; the click of the drop unfolds nothing', async () => {
+  window.localStorage.clear();
+  moreMilestones = [{ ...MIL_MIXED, version: 7 }];
+  const frames = [window.requestAnimationFrame, window.cancelAnimationFrame];
+  window.requestAnimationFrame = () => 1;
+  window.cancelAnimationFrame = () => {};
+  try {
+    host.replaceChildren();
+    await ui.openProjectPage('prj_walnut', { repaint });
+    assert.equal(host.querySelector('ol.project-slices[data-milestone-id="mil_mix"]').dataset.sliceDrag, 'on');
+    const before = host.querySelector('.project-page');
+    clear();
+    layOutSlices('mil_mix');
+    pointer(sliceHeadOf('slc_o4'), 'pointerdown', 40, 230);
+    pointer(sliceHeadOf('slc_o4'), 'pointermove', 40, 240);
+    repaint();
+    assert.equal(host.querySelector('.project-page'), before, 'held: no repaint while the row moves');
+    pointer(document, 'pointermove', 40, 105);
+    assert.ok(host.querySelector('li[data-slice-id="slc_o1"]').classList.contains('project-drop-before'), 'the line above o1');
+    pointer(document, 'pointerup', 40, 105);
+    assert.notEqual(host.querySelector('.project-page'), before, 'one repaint after the drop');
+    assert.deepEqual(sliceIdsIn('mil_mix'), ['slc_o4', 'slc_o1', 'slc_o2', 'slc_o3'], 'the new order at once');
+    assert.equal(host.querySelector('.project-drop-before, .project-drop-after, .project-drag-source'), null);
+
+    const head = sliceHeadOf('slc_o4');
+    head.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
+    assert.equal(head.getAttribute('aria-expanded'), 'false', 'the click of the drop unfolds nothing');
+
+    await wait(30);
+    assert.deepEqual(requests.map((request) => [request.method, request.path]), [['POST', ORDER_PATH], ['GET', '/api/projects/prj_walnut']]);
+    assert.deepEqual(requests[0].body, { version: 7, order: ['slc_o4', 'slc_o1', 'slc_o2', 'slc_o3'] });
+    pointer(sliceHeadOf('slc_o4'), 'pointerdown', 40, 230);
+    pointer(sliceHeadOf('slc_o4'), 'pointerup', 40, 230);
+    sliceHeadOf('slc_o4').dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
+    assert.equal(sliceHeadOf('slc_o4').getAttribute('aria-expanded'), 'true', 'a later click does');
+    ui.closeProjectPage();
+  } finally {
+    ui.closeProjectPage();
+    [window.requestAnimationFrame, window.cancelAnimationFrame] = frames;
+    moreMilestones = [];
+    window.localStorage.clear();
+  }
+});
+
+test('drag a slice: a 409 says the milestone changed and reloads; another refusal says what it was and reloads; a filtered list drags nothing and says to clear the filter', async () => {
+  window.localStorage.clear();
+  moreMilestones = [{ ...MIL_MIXED, version: 7 }];
+  const frames = [window.requestAnimationFrame, window.cancelAnimationFrame];
+  window.requestAnimationFrame = () => 1;
+  window.cancelAnimationFrame = () => {};
+  const toast = () => document.getElementById('relay-toast')?.textContent || '';
+  try {
+    host.replaceChildren();
+    await ui.openProjectPage('prj_walnut', { repaint });
+    orderRefusal = { status: 409, body: { ok: false, error: 'the milestone changed meanwhile', code: 'PROJECT_CONFLICT' } };
+    clear();
+    dragO4OnO1();
+    await wait(30);
+    assert.match(toast(), /The milestone changed meanwhile\./);
+    assert.deepEqual(requests.map((request) => [request.method, request.path]), [['POST', ORDER_PATH], ['GET', '/api/projects/prj_walnut']]);
+    assert.deepEqual(sliceIdsIn('mil_mix'), ['slc_o1', 'slc_o2', 'slc_o3', 'slc_o4'], 'the reload shows the relay\'s order');
+
+    orderRefusal = { status: 400, body: { ok: false, error: 'the milestone is closed', code: 'PROJECT_MILESTONE_CLOSED' } };
+    clear();
+    dragO4OnO1();
+    await wait(30);
+    assert.match(toast(), /closed/);
+    assert.deepEqual(requests.map((request) => request.method), ['POST', 'GET']);
+
+    orderRefusal = null;
+    openMilestoneFunnel('mil_mix');
+    chooseStates(['planned', 'in_progress', 'implemented', 'verified']);
+    assert.equal(host.querySelector('ol.project-slices[data-milestone-id="mil_mix"]').dataset.sliceDrag, 'filtered');
+    clear();
+    dragO4OnO1();
+    await wait(30);
+    assert.deepEqual(requests, [], 'nothing is sent');
+    assert.match(toast(), /Clear the filter to reorder\./);
+    assert.deepEqual(sliceIdsIn('mil_mix'), ['slc_o1', 'slc_o2', 'slc_o3', 'slc_o4']);
+    ui.closeProjectPage();
+  } finally {
+    ui.closeProjectPage();
+    [window.requestAnimationFrame, window.cancelAnimationFrame] = frames;
+    orderRefusal = null;
+    moreMilestones = [];
     window.localStorage.clear();
   }
 });

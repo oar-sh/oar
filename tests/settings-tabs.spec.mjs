@@ -155,7 +155,7 @@ const LEGACY_SETTINGS_IDS = [
   "settings-shares-status",
 ];
 
-const TABS = ["general", "appearance", "providers", "relays", "security", "browser-link", "previews", "shares", "notifications"];
+const TABS = ["general", "appearance", "providers", "relays", "security", "browser-link", "previews", "shares", "notifications", "bots"];
 // Copilot leads, matching the DOM order in index.html: it is the default
 // provider, so its panel is the one a first-time visitor lands on.
 const PROVIDER_TABS = ["copilot", "openai", "claude", "claude-api", "claude-cloud", "grok", "cursor", "deepseek"];
@@ -206,7 +206,7 @@ async function expectActiveProviderTab(page, providerTab) {
 }
 
 test.describe("tabbed settings modal", () => {
-  test("renders nine top-level tabs with one panel visible at a time", async ({ page }) => {
+  test("renders ten top-level tabs with one panel visible at a time", async ({ page }) => {
     await loadApp(page);
     await openSettings(page, "general");
 
@@ -498,51 +498,105 @@ test.describe("tabbed settings modal", () => {
   });
 });
 
+const TOP_STRIP = "#settings-modal .settings-tab-strip:not(.settings-subtab-strip)";
+
+// The strip's state, and where `tabId` sits in it.
+function readStrip(page, selector, tabId) {
+  return page.evaluate(([stripSelector, id]) => {
+    const strip = document.querySelector(stripSelector);
+    const tab = document.getElementById(id);
+    const box = strip.getBoundingClientRect();
+    const tabBox = tab.getBoundingClientRect();
+    const style = getComputedStyle(strip);
+    return {
+      fade: strip.getAttribute("data-fade"),
+      mask: style.maskImage || style.webkitMaskImage || "none",
+      fadeWidth: parseFloat(style.scrollPaddingLeft) || 0,
+      scrollLeft: strip.scrollLeft,
+      room: strip.scrollWidth - strip.clientWidth,
+      tabLeft: tabBox.left - box.left,
+      tabRight: box.right - tabBox.right,
+    };
+  }, [selector, tabId]);
+}
+
+// Whole, and clear of a fade on either side that has one.
+function expectClear(state) {
+  const leftFade = state.fade === "left" || state.fade === "both";
+  const rightFade = state.fade === "right" || state.fade === "both";
+  expect(state.tabLeft).toBeGreaterThanOrEqual((leftFade ? state.fadeWidth : 0) - 1);
+  expect(state.tabRight).toBeGreaterThanOrEqual((rightFade ? state.fadeWidth : 0) - 1);
+}
+
+async function scrollStrip(page, selector, where) {
+  await page.evaluate(([stripSelector, to]) => {
+    const strip = document.querySelector(stripSelector);
+    const room = strip.scrollWidth - strip.clientWidth;
+    strip.scrollLeft = to === "end" ? room : to === "middle" ? Math.round(room / 2) : 0;
+  }, [selector, where]);
+}
+
+// Bots, the last tab, chosen without Playwright's own scroll into view: the
+// app brings it in whole, inside the strip's box and clear of any fade.
+// With `mustOverflow` the strip has to be too narrow for its tabs here, so
+// the test proves the sideways scroll rather than passing on a strip that fits.
+async function expectLastTabReachable(page, { mustOverflow = false, label = "" } = {}) {
+  await loadApp(page);
+  await openSettings(page, "general");
+  await page.locator("#settings-tab-bots").dispatchEvent("click");
+  await expectActiveTab(page, "bots");
+  const state = await readStrip(page, TOP_STRIP, "settings-tab-bots");
+  if (mustOverflow) {
+    console.log(`settings tab strip ${label}: room ${state.room} px, scrollLeft ${state.scrollLeft} px`);
+    expect(state.room).toBeGreaterThan(0);
+  }
+  if (state.room > 0) {
+    expect(state.scrollLeft).toBeGreaterThanOrEqual(state.room - 1);
+    expect(state.fade).toBe("left");
+  } else {
+    // It all fits: no fade, no mask.
+    expect(state.fade).toBeNull();
+    expect(state.mask).toBe("none");
+  }
+  expectClear(state);
+}
+
+// Above the phone breakpoint the strip scrolls sideways too when its tabs do
+// not fit (a narrow window, a larger font scale), so no tab is out of reach.
+test.describe("the tab strip above the phone breakpoint", () => {
+  test.describe("700 px wide", () => {
+    test.use({ viewport: { width: 700, height: 900 } });
+    test("Bots, the last tab, can be reached and shows whole", async ({ page }) => {
+      await expectLastTabReachable(page, { mustOverflow: true, label: "700 px" });
+    });
+  });
+
+  test.describe("768 px wide at 125 % text", () => {
+    test.use({ viewport: { width: 768, height: 900 } });
+    test("Bots, the last tab, can be reached and shows whole", async ({ page }) => {
+      await page.addInitScript(() => { window.localStorage.setItem("copilot_font_scale", "1.25"); });
+      await expectLastTabReachable(page, { mustOverflow: true, label: "768 px at 125 %" });
+    });
+  });
+
+  test.describe("a wide window", () => {
+    test.use({ viewport: { width: 1600, height: 900 } });
+    test("every tab fits: the strip has no fade", async ({ page }) => {
+      await expectLastTabReachable(page);
+      const state = await readStrip(page, TOP_STRIP, "settings-tab-general");
+      expect(state.room).toBeLessThanOrEqual(1);
+      expect(state.fade).toBeNull();
+    });
+  });
+});
+
 // The strip scrolls sideways on a phone, with no scrollbar: the side with
 // more tabs fades (tab-strip-fade.mjs marks it as data-fade), and the
 // selected tab is scrolled whole into view, clear of the fade.
 test.describe("the tab strip on a phone", () => {
   test.use({ viewport: { width: 390, height: 844 } });
 
-  const TOP_STRIP = "#settings-modal .settings-tab-strip:not(.settings-subtab-strip)";
-
-  // The strip's state, and where `tabId` sits in it.
-  function readStrip(page, selector, tabId) {
-    return page.evaluate(([stripSelector, id]) => {
-      const strip = document.querySelector(stripSelector);
-      const tab = document.getElementById(id);
-      const box = strip.getBoundingClientRect();
-      const tabBox = tab.getBoundingClientRect();
-      const style = getComputedStyle(strip);
-      return {
-        fade: strip.getAttribute("data-fade"),
-        mask: style.maskImage || style.webkitMaskImage || "none",
-        fadeWidth: parseFloat(style.scrollPaddingLeft) || 0,
-        scrollLeft: strip.scrollLeft,
-        room: strip.scrollWidth - strip.clientWidth,
-        tabLeft: tabBox.left - box.left,
-        tabRight: box.right - tabBox.right,
-      };
-    }, [selector, tabId]);
-  }
-
-  // Whole, and clear of a fade on either side that has one.
-  function expectClear(state) {
-    const leftFade = state.fade === "left" || state.fade === "both";
-    const rightFade = state.fade === "right" || state.fade === "both";
-    expect(state.tabLeft).toBeGreaterThanOrEqual((leftFade ? state.fadeWidth : 0) - 1);
-    expect(state.tabRight).toBeGreaterThanOrEqual((rightFade ? state.fadeWidth : 0) - 1);
-  }
-
-  async function scrollStrip(page, selector, where) {
-    await page.evaluate(([stripSelector, to]) => {
-      const strip = document.querySelector(stripSelector);
-      const room = strip.scrollWidth - strip.clientWidth;
-      strip.scrollLeft = to === "end" ? room : to === "middle" ? Math.round(room / 2) : 0;
-    }, [selector, where]);
-  }
-
-  test("Notifications shows whole when chosen, and the strip's end has no fade", async ({ page }) => {
+  test("Bots shows whole when chosen, and the strip's end has no fade", async ({ page }) => {
     await loadApp(page);
     await openSettings(page, "general");
 
@@ -562,22 +616,22 @@ test.describe("the tab strip on a phone", () => {
     await scrollStrip(page, TOP_STRIP, "start");
     await expect.poll(async () => (await readStrip(page, TOP_STRIP, "settings-tab-general")).fade).toBe("right");
 
-    // Notifications, the last tab: the strip goes to its end, where nothing fades
+    // Bots, the last tab: the strip goes to its end, where nothing fades
     // on the right. Clicked without Playwright's own scroll into view: the
     // app has to bring it in.
-    await page.locator("#settings-tab-notifications").dispatchEvent("click");
-    await expectActiveTab(page, "notifications");
-    await expect.poll(async () => (await readStrip(page, TOP_STRIP, "settings-tab-notifications")).fade).toBe("left");
-    state = await readStrip(page, TOP_STRIP, "settings-tab-notifications");
+    await page.locator("#settings-tab-bots").dispatchEvent("click");
+    await expectActiveTab(page, "bots");
+    await expect.poll(async () => (await readStrip(page, TOP_STRIP, "settings-tab-bots")).fade).toBe("left");
+    state = await readStrip(page, TOP_STRIP, "settings-tab-bots");
     expect(state.scrollLeft).toBeGreaterThanOrEqual(state.room - 1);
     expect(state.mask).toContain("to right");
     expectClear(state);
 
-    // Opened again on Notifications (from the start): scrolled to it at once.
+    // Opened again on Bots (from the start): scrolled to it at once.
     await page.evaluate(() => window.closeSettingsModal());
     await scrollStrip(page, TOP_STRIP, "start");
     await openSettings(page);
-    state = await readStrip(page, TOP_STRIP, "settings-tab-notifications");
+    state = await readStrip(page, TOP_STRIP, "settings-tab-bots");
     expect(state.fade).toBe("left");
     expectClear(state);
 

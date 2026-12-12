@@ -178,7 +178,19 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 // 824 since 2026-12-09: KaTeX ships its woff2 fonts only (40 entries fewer); the ceiling follows it down.
 // 825: the merged mark on a slice (server/migrations/0052-project-slice-merged.mjs).
 // 826: the plan stubs, their counter and the project's stub floor (server/migrations/0053-project-plan-stubs.mjs).
-const MAX_ENTRIES = 826;
+// 828: the chat bots' tables (server/migrations/0054-bots.mjs) and the Telegram Bot API client (shared/telegram-api.mjs).
+// 832: the bots' poller and linking (server/services/telegram-bot-service.mjs, server/services/telegram-bot-wiring.mjs,
+// server/repositories/bot-repository.mjs, server/routes/bot-routes.mjs).
+// 833: the header's ✕ that closes Projects, the Inbox, Status and Media (server/public/app/view-close-button.mjs).
+// 834: drag and drop on a project's page (server/public/app/project-page-drag.mjs).
+// 836: Settings → Bots (server/public/app/bots-settings.js, server/public/app/bots-settings-view.mjs).
+// 839: the bots' outbound notices (server/migrations/0055-bot-messages.mjs,
+// server/repositories/bot-message-repository.mjs, server/services/telegram-bot-outbound.mjs).
+// 840: the bots' webhook route (server/routes/telegram-webhook-routes.mjs).
+// 841: what the linked chat sends to a bot (server/services/telegram-bot-inbound.mjs).
+// 844: a conversation's bots in its row menu (server/repositories/bot-session-link-repository.mjs,
+// server/public/app/bot-session-menu.mjs, server/public/app/conversation-list-feedback.mjs).
+const MAX_ENTRIES = 844;
 // 6.25 MiB until 2026-10-07; the pinned messages and the fullscreen file
 // viewer (seven small modules) took the unpacked size to 6.27 MiB. 6.5 MiB
 // until 2026-10-11; the sub-agent records, the event subscriptions and
@@ -296,6 +308,8 @@ test('npm tarball contains no secrets, state, or tests, and stays lean', () => {
   // writes one, into the release tarball (tests/npm-policy/packed-install.test.mjs).
   const manifests = paths.filter((p) => /(^|\/)(package\.json|package-lock\.json|npm-shrinkwrap\.json)$/.test(p));
   assert.deepEqual(manifests, ['package.json'], `npm manifests besides the package's own:\n${manifests.join('\n')}`);
+  // A checkout's test SDK folder (npm run test:sdks) never ships.
+  assert.ok(!paths.some((p) => p === '.oar-test-sdks' || p.startsWith('.oar-test-sdks/')), 'tarball ships the test SDK folder');
   // The repository's npm settings are for development only.
   assert.ok(!paths.some((p) => /(^|\/)\.npmrc$/.test(p)), 'tarball ships an .npmrc');
   // The Copilot CLI extension is gone: Copilot runs on the SDK worker.

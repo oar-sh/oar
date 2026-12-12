@@ -346,9 +346,11 @@ export function createAboutService({
     }
   }
 
-  // The store's folder first, then the package's own node_modules: the order
-  // agent-sdk-loader.mjs loads them in (a git checkout runs its
-  // devDependency until the store has the pinned folder).
+  // The store's installed version first, then the package's own
+  // node_modules (a relay without a store status). For a copy installed by
+  // hand into a checkout's node_modules the store status already reports
+  // the pin as installed, so About shows the pin, not the hand copy's own
+  // version (oar doctor shows that).
   function sdkVersionFor(providerId, agentSdks) {
     const installed = String(agentSdks?.[providerId]?.installed || '').trim();
     if (installed) return installed;

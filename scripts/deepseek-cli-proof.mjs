@@ -59,9 +59,12 @@ import { fileURLToPath } from 'node:url';
 
 import { createDeepSeekClaudeBackend } from '../server/deepseek-worker/deepseek-claude-backend.mjs';
 import { startClaudeSession } from '../server/claude-worker/claude-sdk-adapter.mjs';
+import { resolveAgentSdkSource } from '../server/agent-sdk-loader.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const CLI = path.join(ROOT, 'node_modules/@anthropic-ai/claude-agent-sdk-linux-x64/claude');
+// The CLI the Claude SDK bundles, from where the tests load the SDK: a copy in
+// the checkout's node_modules, else its test SDK folder (npm run test:sdks).
+const CLI = path.join(resolveAgentSdkSource('claude')?.dir || ROOT, 'node_modules/@anthropic-ai/claude-agent-sdk-linux-x64/claude');
 const TURN_TIMEOUT_MS = 240_000;
 const PIN_MODES = ['all', 'endpoint', 'none'];
 const pinsArg = process.argv.slice(2).find((arg) => arg.startsWith('--pins='));

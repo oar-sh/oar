@@ -13,7 +13,12 @@
  *    rule: a new dependency it brings still resolves to its old version;
  *  - the recipe changes neither .npmrc nor any other package of the lock;
  *  - afterwards `npm ci` installs the young version from the lock, and a
- *    plain `npm install` keeps it: the fix stays without the flag.
+ *    plain `npm install` keeps it: the fix stays without the flag;
+ *  - scripts/agent-sdk-lock.mjs, which writes an agent SDK's pins lock,
+ *    follows the same rule: a young pin is refused, and the same flag on
+ *    its command line lets that one package through:
+ *
+ *      node scripts/agent-sdk-lock.mjs <sdk> --min-release-age-exclude=<pkg>
  *
  * Runs the npm OAR_TEST_NPM_CLI names (a path to npm-cli.js), else the npm
  * beside this Node. On npm 11.15 and 11.16, which know no exclude, it checks
@@ -29,9 +34,9 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { firstPackResult, npm, npmVersion } from "./npm-cli.mjs";
+import { firstPackResult, hostlessEnv, npm, npmVersion, run } from "./npm-cli.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const DAY_MS = 24 * 60 * 60_000;
@@ -45,6 +50,36 @@ const EXCLUDE_SINCE = [11, 17, 0];
 const PROBE = "oar-age-probe";
 // A dependency the young probe brings and the old one did not.
 const NEW_DEP = "oar-age-probe-new-dep";
+
+// Runs scripts/agent-sdk-lock.mjs's generate() for the pins folder "probe"
+// and prints what it threw and what npm saw: its arguments, its output, the
+// .npmrc of its work folder and the lock it wrote.
+const PINS_LOCK_CHILD = `
+import fs from "node:fs";
+import path from "node:path";
+import { generate } from ${JSON.stringify(pathToFileURL(path.join(repoRoot, "scripts", "agent-sdk-lock.mjs")).href)};
+import { npmSync } from ${JSON.stringify(pathToFileURL(path.join(repoRoot, "tests", "npm-policy", "npm-cli.mjs")).href)};
+const { pinsDir, excludes, env, tmpDir } = JSON.parse(process.argv[1]);
+let seen = null;
+const spawnSyncImpl = (_npm, args, { cwd }) => {
+  const result = npmSync(args, { cwd, env });
+  const lockFile = path.join(cwd, "package-lock.json");
+  seen = {
+    args,
+    output: String(result.stdout) + "\\n" + String(result.stderr),
+    npmrc: fs.readFileSync(path.join(cwd, ".npmrc")).toString("base64"),
+    lock: result.status === 0 && fs.existsSync(lockFile) ? JSON.parse(fs.readFileSync(lockFile, "utf8")) : null,
+  };
+  return result;
+};
+let error = null;
+try {
+  generate("probe", { pinsDir, excludes, spawnSyncImpl, npm: "npm", env, tmpDir, log: () => {} });
+} catch (caught) {
+  error = String(caught?.message || caught);
+}
+process.stdout.write(JSON.stringify({ error, seen }));
+`;
 
 let root = "";
 let registry = null;
@@ -149,7 +184,7 @@ test("the .npmrc age rule refuses a young version, and the one-command exclude i
   if (!atLeast(version, POLICY_SINCE)) return t.skip(`npm ${version} does not apply the .npmrc policy (11.15.0 or newer)`);
   t.diagnostic(`npm ${version}`);
 
-  registry = await startRegistry(await packAll());
+  registry ??= await startRegistry(await packAll());
   const project = path.join(root, "project");
   fs.mkdirSync(project, { recursive: true });
   const npmrc = fs.readFileSync(path.join(repoRoot, ".npmrc"));
@@ -204,4 +239,44 @@ test("the .npmrc age rule refuses a young version, and the one-command exclude i
   const again = await npm(["install", "--save-exact", `${NEW_DEP}@1.0.1`, ...common], options).then(() => null, (error) => error);
   assert.ok(again, "after the recipe the age rule still holds for everything else");
   assert.match(again.output, /ETARGET|notarget|No matching version/i);
+});
+
+test("agent-sdk-lock.mjs writes a pins lock under the same rule, and takes the same exclude", SLOW, async (t) => {
+  const version = await npmVersion();
+  if (!atLeast(version, POLICY_SINCE)) return t.skip(`npm ${version} does not apply the .npmrc policy (11.15.0 or newer)`);
+  registry ??= await startRegistry(await packAll());
+
+  const pinsDir = path.join(root, "pins");
+  fs.mkdirSync(path.join(pinsDir, "probe"), { recursive: true });
+  fs.writeFileSync(path.join(pinsDir, "probe", "pin.json"), JSON.stringify({ name: "oar-probe-pins", version: "0.0.0", private: true, dependencies: { [PROBE]: "1.0.1" } }, null, 2));
+  // The registry, cache and user config come from the environment: the
+  // work folder's .npmrc is the one the script copies, the repository's.
+  const env = { ...hostlessEnv(), npm_config_registry: registry.url, npm_config_cache: path.join(root, "npm-cache"), npm_config_userconfig: path.join(root, "no-user-npmrc") };
+  // The script runs npm with spawnSync, so it runs in a child process: in
+  // this one it would block the registry that npm is waiting for.
+  const lockFor = async (excludes) => {
+    const { stdout } = await run(process.execPath, ["--input-type=module", "-e", PINS_LOCK_CHILD, JSON.stringify({ pinsDir, excludes, env, tmpDir: root })], { cwd: root });
+    const { error, seen } = JSON.parse(stdout);
+    return { error, seen: { ...seen, npmrc: Buffer.from(seen.npmrc, "base64") } };
+  };
+
+  const { error: refused, seen: refusedRun } = await lockFor([]);
+  assert.match(String(refused), /npm install --package-lock-only failed for probe/, "a pin 2 days old got a lock");
+  assert.match(refusedRun.output, /ETARGET|notarget|No matching version/i);
+  assert.ok(refusedRun.npmrc.equals(fs.readFileSync(path.join(repoRoot, ".npmrc"))), "npm ran under the repository .npmrc");
+  assert.equal(fs.existsSync(path.join(pinsDir, "probe", "pin-lock.json")), false);
+  if (!atLeast(version, EXCLUDE_SINCE)) {
+    t.diagnostic(`npm ${version} has no min-release-age-exclude: the script itself refuses the flag there (npmVersionProblem)`);
+    return;
+  }
+
+  // npm resolves the young pin; its new dependency still waits 21 days. The
+  // script's own lock check then refuses this lock for its registry alone:
+  // a real pin resolves to registry.npmjs.org.
+  const { error: accepted, seen } = await lockFor([`--min-release-age-exclude=${PROBE}`]);
+  assert.ok(seen.args.includes(`--min-release-age-exclude=${PROBE}`));
+  assert.equal(seen.lock?.packages[`node_modules/${PROBE}`]?.version, "1.0.1");
+  assert.equal(seen.lock?.packages[`node_modules/${NEW_DEP}`]?.version, "1.0.0");
+  assert.match(String(accepted), /resolves to http:\/\/127\.0\.0\.1/);
+  assert.doesNotMatch(String(accepted), /failed for probe|the lock holds/);
 });

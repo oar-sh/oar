@@ -19,8 +19,9 @@ export function defaultIsProcessAlive(pid) {
 }
 
 let processTimes;
-// koffi for the kernel call: a checkout's devDependency, else the copy the
-// relay installs on demand (any installed version will do). Throws while
+// koffi for the kernel call: a copy installed by hand into a checkout's
+// node_modules, else the copy the relay installs on demand in its store (any
+// installed version will do; never a checkout's test SDK folder). Throws while
 // there is none. The folder is leased once loaded: its binary stays mapped
 // for the life of the process.
 export function loadRelayKoffi({ env = process.env, fromCheckout = agentSdkFromCheckout("koffi", { env }) } = {}) {

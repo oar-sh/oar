@@ -155,7 +155,7 @@ Earlier versions also read `restartGracefulTimeoutMs`, `restartReadyCooldownMs`,
 | `OAR_NO_CONSOLE_LOG=1` | Keep no copy of the relay's console in `relay-console.log` |
 | `OAR_STATE_ROOT` | State root of a global install, instead of `~/.oar` / `%APPDATA%\oar` |
 | `OAR_SDK_DIR` | Where the relay keeps the agent SDKs it downloads, instead of `sdks` in the state root. On Windows only, it must be a local folder of at most 120 characters. `oar uninstall --purge` leaves a folder outside the state root in place (see [Agent SDKs](install.md#agent-sdks)) |
-| `OAR_AGENT_SDK_SOURCE=store` | A git checkout downloads and uses the agent SDKs like a global install, instead of running its devDependencies. Without it, a checkout whose devDependencies lack the SDK packages (after `npm install --omit=dev`, for example) does the same |
+| `OAR_AGENT_SDK_SOURCE=store` | A git checkout ignores agent SDK packages someone installed into its `node_modules` by hand (and, outside the relay, its test SDK folder) and uses the store like a global install. A checkout's `package.json` names no SDK, so without such packages its relay uses the store anyway |
 | `OAR_NO_UPDATE_CHECK=1` | Never contact oar.sh, not even for a manual update check |
 | `OAR_UPDATE_MANIFEST_URL` | The version manifest the update check and `oar update` read, instead of `https://oar.sh/latest.json` |
 | `OAR_HOST_SUSPEND_DRY_RUN=1` | On a Windows relay, **Suspend host** logs the suspend instead of sleeping the machine |

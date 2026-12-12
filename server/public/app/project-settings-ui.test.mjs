@@ -4,9 +4,9 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
 
-// The settings fold on a project's page against the real index.html, with the
-// project routes faked: what each button sends, and what the page does with
-// the answer.
+// The project settings dialog (behind the page's ⚙) against the real index.html,
+// with the project routes faked: what each button sends, and what the page does
+// with the answer.
 const indexHtml = await readFile(fileURLToPath(new URL('../index.html', import.meta.url)), 'utf8');
 const dom = new JSDOM(indexHtml, { url: 'http://localhost/' });
 globalThis.window = dom.window;
@@ -81,7 +81,10 @@ const settle = () => wait(60);
 const repaint = () => ui.renderProjectPageInto(host);
 ui.bindProjectPageHost(host, { back: () => {} });
 const click = (selector) => host.querySelector(selector).dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
-const fold = () => host.querySelector('.project-page .project-settings');
+const dialogOf = () => host.querySelector('.project-settings-dialog');
+const fold = () => host.querySelector('.project-settings-dialog .project-settings');
+const gear = () => host.querySelector('.project-page [data-page-action="settings"]');
+const openGear = () => click('.project-page [data-page-action="settings"]');
 const notice = () => document.getElementById('relay-toast')?.textContent || document.getElementById('model-banner')?.textContent || '';
 const writes = () => requests.filter((request) => request.method !== 'GET');
 const typeInto = (name, value) => { fold().querySelector(`[name="${name}"]`).value = value; };
@@ -92,16 +95,29 @@ async function openFresh() {
   ui.closeProjectPage();
   await ui.openProjectPage('prj_walnut', { repaint });
   await settle();
+  openGear();
   requests.length = 0;
   confirms.length = 0;
   confirmAnswer = true;
 }
 
-test('the fold sits on the page, folded, with the project\'s values', async () => {
+test('the ⚙ in the page\'s toolbar opens the settings in a dialog beside the page, with the project\'s values; no fold on the page', async () => {
   await openFresh();
+  ui.closeProjectPage();
+  await ui.openProjectPage('prj_walnut', { repaint });
+  await settle();
+  assert.equal(host.querySelector('.project-page .project-settings'), null, 'no settings inline');
+  assert.equal(dialogOf(), null, 'closed until the gear is pressed');
+  assert.ok(gear().closest('.project-page-toolbar'));
+  assert.equal(gear().getAttribute('aria-label'), 'Project settings');
+  assert.equal(gear().getAttribute('aria-haspopup'), 'dialog');
+  assert.deepEqual([...host.querySelectorAll('.project-page-toolbar [data-page-action]')].map((node) => node.dataset.pageAction).slice(-3), ['page-filter', 'settings', 'refresh']);
+  openGear();
+  assert.equal(dialogOf().parentElement, host, 'a sibling of the page');
+  assert.ok(dialogOf().hasAttribute('open'));
+  assert.equal(dialogOf().querySelector('h2').textContent, 'Project settings');
   const node = fold();
   assert.ok(node);
-  assert.equal(node.open, false);
   assert.equal(node.dataset.mode, 'edit');
   assert.equal(node.querySelector('[name="name"]').value, 'Walnut');
   assert.ok(document.getElementById('project-settings-style'));
@@ -109,10 +125,9 @@ test('the fold sits on the page, folded, with the project\'s values', async () =
 
 test('Save sends only what changed, with the version shown, and keeps typed values over a repaint', async () => {
   await openFresh();
-  fold().open = true;
   typeInto('name', 'Walnut two');
   repaint();
-  assert.equal(fold().open, true);
+  assert.ok(dialogOf()?.hasAttribute('open'), 'the dialog stays open over a repaint');
   assert.equal(fold().querySelector('[name="name"]').value, 'Walnut two');
   answers.set('PATCH /api/projects/prj_walnut', [200, { ok: true, projectId: 'prj_walnut', state: 'active', version: 5 }]);
   click('[data-page-action="settings-save"]');
@@ -143,7 +158,6 @@ test('a project changed meanwhile: the page shows the new values and says so', a
 
 test('the standing rules: Save sends them with the version shown; the counter follows the typing', async () => {
   await openFresh();
-  fold().open = true;
   const box = fold().querySelector('textarea[name="rules"]');
   box.value = 'Run the tests first.';
   box.dispatchEvent(new window.Event('input', { bubbles: true }));
@@ -162,7 +176,6 @@ test('the standing rules: Save sends them with the version shown; the counter fo
 
 test('rules typed while the project changed stay, with a warning, over every repaint until saved; other typed fields show the new values', async () => {
   await openFresh();
-  fold().open = true;
   typeInto('name', 'Mine');
   typeInto('rules', 'My long rules');
   project = { ...project, name: 'Theirs', rules: 'Their rules', version: 5 };
@@ -262,9 +275,13 @@ test('the picker asks the relays only when opened; Move asks first and sends the
   await settle();
   assert.deepEqual(writes(), [{ method: 'POST', path: '/api/projects/prj_walnut/move', body: { toRelayId: 'relay-elm' } }]);
   assert.match(notice(), /has not answered yet/);
-  assert.equal(fold().dataset.mode, 'moving');
-  assert.equal(fold().open, true);
-  assert.match(fold().textContent, /Moving to elm since /);
+  assert.equal(dialogOf(), null, 'the dialog closes once the project moves');
+  assert.equal(document.activeElement, gear(), 'focus back on the gear');
+  const status = host.querySelector('.project-page .project-move-status');
+  assert.ok(status, 'the move shows on the page, under its head');
+  assert.ok(host.querySelector('.project-page-head').nextElementSibling === status || host.querySelector('.project-page-head').compareDocumentPosition(status) & window.Node.DOCUMENT_POSITION_FOLLOWING);
+  assert.match(status.textContent, /Moving to elm since /);
+  assert.ok(gear().querySelector('.project-page-gear-dot'), 'the gear has a dot while it moves');
 
   requests.length = 0;
   answers.set('POST /api/projects/prj_walnut/move/resolve', [200, { ok: true, state: 'cancelled', projectId: 'prj_walnut', toRelayId: 'relay-elm', code: 'PROJECT_MOVE_UNRESOLVED' }]);
@@ -273,6 +290,9 @@ test('the picker asks the relays only when opened; Move asks first and sends the
   await settle();
   assert.deepEqual(writes(), [{ method: 'POST', path: '/api/projects/prj_walnut/move/resolve', body: {} }]);
   assert.match(notice(), /Cancelled: the project stays here\./);
+  assert.equal(host.querySelector('.project-move-status'), null);
+  assert.equal(gear().querySelector('.project-page-gear-dot'), null);
+  openGear();
   assert.equal(fold().dataset.mode, 'edit');
 });
 
@@ -294,6 +314,7 @@ async function openWithProposal() {
   proposal = { ...PROPOSAL };
   await ui.openProjectPage('prj_walnut', { repaint });
   await settle();
+  openGear();
   requests.length = 0;
 }
 
@@ -324,7 +345,6 @@ test('Dismiss posts dismiss; a line changed meanwhile says so and reloads', asyn
 
 test('Edit puts the proposed line in the repository fields and sends nothing; Save then sends it as a repo change', async () => {
   await openWithProposal();
-  fold().open = true;
   click('[data-page-action="settings-repo-edit"]');
   await settle();
   assert.deepEqual(writes(), []);
@@ -334,4 +354,68 @@ test('Edit puts the proposed line in the repository fields and sends nothing; Sa
   click('[data-page-action="settings-save"]');
   await settle();
   assert.deepEqual(writes()[0].body, { repo: { url: 'https://example.com/fork.git', branch: 'release' }, version: 4 });
+});
+
+test('Esc, ✕ and a press on the backdrop close the dialog, and focus goes back to the gear', async () => {
+  await openFresh();
+  fold().querySelector('[name="name"]').dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  assert.equal(dialogOf(), null, 'Esc closes it');
+  assert.equal(document.activeElement, gear());
+  openGear();
+  click('.project-settings-dialog [data-settings-close]');
+  assert.equal(dialogOf(), null, '✕ closes it');
+  assert.equal(document.activeElement, gear());
+  openGear();
+  dialogOf().dispatchEvent(new window.MouseEvent('pointerdown', { bubbles: true }));
+  dialogOf().dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  assert.equal(dialogOf(), null, 'the backdrop closes it');
+  assert.equal(document.activeElement, gear());
+  openGear();
+  fold().querySelector('[name="goal"]').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  assert.ok(dialogOf(), 'a press inside stays open');
+  assert.deepEqual(writes(), [], 'closing sends nothing');
+});
+
+test('the open dialog keeps the field in focus and its caret over a repaint; another project closes it', async () => {
+  await openFresh();
+  const field = fold().querySelector('[name="name"]');
+  field.value = 'Walnut grove';
+  field.focus();
+  field.setSelectionRange(3, 5);
+  repaint();
+  const again = fold().querySelector('[name="name"]');
+  assert.notEqual(again, field, 'the settings were drawn anew');
+  assert.equal(again.value, 'Walnut grove');
+  assert.equal(document.activeElement, again);
+  assert.deepEqual([again.selectionStart, again.selectionEnd], [3, 5]);
+  ui.closeProjectPage();
+  assert.equal(dialogOf(), null, 'it goes with the page');
+});
+
+test('a text selection dragged out of a field onto the backdrop leaves the dialog open, with what was typed', async () => {
+  await openFresh();
+  const field = fold().querySelector('[name="name"]');
+  field.value = 'Walnut grove';
+  // Down inside the field, up on the backdrop: the click lands on the dialog.
+  field.dispatchEvent(new window.MouseEvent('pointerdown', { bubbles: true }));
+  dialogOf().dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  assert.ok(dialogOf()?.hasAttribute('open'), 'the dialog stays open');
+  assert.equal(fold().querySelector('[name="name"]').value, 'Walnut grove');
+  // A click on the dialog with no press before it closes nothing either.
+  dialogOf().dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  assert.ok(dialogOf(), 'no press, no close');
+  assert.deepEqual(writes(), []);
+});
+
+test('a button in focus (Save, Archive) keeps its focus over a repaint', async () => {
+  await openFresh();
+  for (const action of ['settings-save', 'settings-archive']) {
+    const button = fold().querySelector(`[data-page-action="${action}"]`);
+    button.focus();
+    repaint();
+    const again = fold().querySelector(`[data-page-action="${action}"]`);
+    assert.notEqual(again, button, `${action}: drawn anew`);
+    assert.equal(document.activeElement, again, action);
+  }
+  assert.deepEqual(writes(), [], 'a repaint sends nothing');
 });

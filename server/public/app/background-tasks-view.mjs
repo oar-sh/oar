@@ -715,6 +715,57 @@ export function panelSummaryText(taskCount, previewCount, endedCount = 0) {
   return parts.join(' · ');
 }
 
+// The chip's short form, where the summary cannot fit: "🤖 2 · 1 done · 2 previews".
+export function panelChipShortText(taskCount, previewCount, endedCount = 0) {
+  const parts = [];
+  if (taskCount) parts.push(`🤖 ${taskCount}`);
+  if (endedCount) parts.push(`${endedCount} done`);
+  if (previewCount) parts.push(`${previewCount} preview${previewCount === 1 ? '' : 's'}`);
+  return parts.join(' · ');
+}
+
+// The short form is only a fallback: it shows when the full summary would
+// overflow the chip. The chip's width comes from the row, never from its
+// text, so this answer cannot flip the width it was measured on.
+export function chipNeedsShortForm(contentWidth, roomWidth) {
+  return roomWidth > 0 && contentWidth > roomWidth;
+}
+
+let chipResizeObserver = null;
+
+function fitBackgroundTasksChip(chip) {
+  if (!chip || chip.hidden || !chip.classList) return;
+  chip.classList.remove('bg-chip-tight');
+  chip.classList.toggle('bg-chip-tight', chipNeedsShortForm(chip.scrollWidth, chip.clientWidth));
+}
+
+// The panel's chip in the composer's label row: "🤖 " and the summary at
+// every width, the short form where that cannot fit, a spinner while tasks
+// run. A tap opens the panel as a slide-up over the transcript
+// (phone-landscape-ui.js).
+function renderBackgroundTasksChip(taskCount, previewCount, endedCount) {
+  const chip = document.getElementById('background-tasks-chip');
+  if (!chip || typeof chip.setAttribute !== 'function') return;
+  const shown = taskCount + previewCount + endedCount > 0;
+  if (chip.hidden !== !shown) chip.hidden = !shown;
+  if (!shown) {
+    chip.innerHTML = '';
+    return;
+  }
+  const long = panelSummaryText(taskCount, previewCount, endedCount);
+  const short = panelChipShortText(taskCount, previewCount, endedCount);
+  const spinner = taskCount ? '<span class="bg-task-spinner" aria-hidden="true"></span> ' : '';
+  chip.innerHTML = `${spinner}<span class="bg-chip-full">🤖 <span class="bg-chip-long">${escHtml(long)}</span></span><span class="bg-chip-short">${escHtml(short)}</span>`;
+  const label = `Background tasks: ${long}`;
+  if (chip.getAttribute('title') !== label) chip.setAttribute('title', label);
+  if (chip.getAttribute('aria-label') !== label) chip.setAttribute('aria-label', label);
+  if (!chipResizeObserver && typeof ResizeObserver === 'function') {
+    chipResizeObserver = new ResizeObserver(() => fitBackgroundTasksChip(chip));
+    chipResizeObserver.observe(chip);
+  }
+  fitBackgroundTasksChip(chip);
+}
+
 export function renderBackgroundTasksPanel() {
   const panel = document.getElementById('background-tasks-panel');
   if (!panel) return;
@@ -722,6 +773,7 @@ export function renderBackgroundTasksPanel() {
   const tasks = conversationId ? (tasksByConversation.get(conversationId) || []) : [];
   const ended = conversationId ? visibleEndedTasks(conversationId) : [];
   const previews = conversationId ? getPreviewsForConversation(conversationId) : [];
+  renderBackgroundTasksChip(tasks.length, previews.length, ended.length);
   // Previews outlive the task that started the dev server, so the panel stays
   // up for them even once every background task has finished.
   if (!tasks.length && !ended.length && !previews.length) {

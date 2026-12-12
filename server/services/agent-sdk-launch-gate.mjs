@@ -6,7 +6,8 @@
  *
  * A worker kind on an SDK (the Claude workers on Claude's, Cursor on its
  * own) gets the store's ready folder, which it keeps for its whole life. A
- * checkout's devDependency needs no folder. A missing SDK is never waited
+ * copy installed by hand into a checkout's node_modules needs no folder. A
+ * missing SDK is never waited
  * for: the gate starts (or joins) its install, puts an "Installing the …
  * SDK" note in the conversation, and answers `deferred` at once. The
  * supervisor counts that as no launch and no failure, so the request that
@@ -84,7 +85,7 @@ export function createAgentSdkLaunchGate({
 
   /**
    * What the launch of `sdkSessionId` (worker kind `workerKind`) does:
-   * `{ sdk: null }` (no SDK, or a checkout's devDependency),
+   * `{ sdk: null }` (no SDK, or a checkout's hand-installed copy),
    * `{ sdk, dir }` (launch with this folder), or `{ sdk, deferred }` (not
    * launched now). Throws for an SDK that failed or has no build here.
    */

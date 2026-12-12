@@ -116,7 +116,7 @@ test('removeLinkDialogNode: names the link and the slice as text; Cancel and Rem
   assert.deepEqual([...dialog.querySelectorAll('button')].map((node) => node.textContent), ['Cancel', 'Remove']);
 });
 
-test('on a phone the "…" menus stay low and do not stretch their rows', async () => {
+test('on a phone the "…" menus stay low; a slice row does not stretch, a milestone row grows to the ⋮ height', async () => {
   const { PROJECT_PAGE_CSS } = await import('./project-page-view.mjs');
   const phone = PROJECT_PAGE_CSS.slice(PROJECT_PAGE_CSS.indexOf('@media (max-width: 680px)'), PROJECT_PAGE_CSS.indexOf('@media (max-width: 640px)'));
   for (const name of ['project-slice-menu', 'project-milestone-menu']) {
@@ -125,5 +125,5 @@ test('on a phone the "…" menus stay low and do not stretch their rows', async 
     assert.match(rule, /min-width: 38px;/, name);
   }
   assert.doesNotMatch(phone, /\.project-slice\.has-menu \{[^}]*min-height/);
-  assert.doesNotMatch(phone, /\.project-milestone-head \{[^}]*min-height/);
+  assert.match(phone, /\.project-milestone-head \{ align-items: center; min-height: calc\(26px - 6px \* var\(--ui-scale\)\); \}/);
 });

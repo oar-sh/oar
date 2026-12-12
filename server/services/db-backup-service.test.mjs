@@ -32,6 +32,7 @@ import {
   writeBackup,
   writeManifest,
 } from './db-backup-service.mjs';
+import { useTestSdkStore } from '../../tests/helpers/test-sdk-store.mjs';
 
 const NOW = new Date('2026-11-03T09:15:00.000Z');
 const COMMIT = '1512900aaaabbbbccccddddeeeeffff000011112';
@@ -949,7 +950,8 @@ function liveChild() {
   return child;
 }
 
-test('a progress file whose pid lives but is another process (reused after a crash or reboot) is not busy; the start removes it, saying so', async () => {
+test('a progress file whose pid lives but is another process (reused after a crash or reboot) is not busy; the start removes it, saying so', async (t) => {
+  useTestSdkStore(t);
   const install = makeInstall();
   const child = liveChild();
   try {

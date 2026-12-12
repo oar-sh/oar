@@ -494,6 +494,35 @@ test('phone: the list closed by hand goes forward to the session it came from', 
   assert.equal(t.sidebar.open, true, 'and back opens it again');
 });
 
+test('phone: 📁 on the list Back showed opens Projects over the session, and Back leaves it', () => {
+  const t = setup({ phone: true });
+  const projects = t.overlay('projects');
+  // Back's closer: openConversation(the session it came from), then the view goes.
+  projects.close = () => { t.openConversation('conv-otter'); projects.hide(); };
+  t.back();
+  assert.equal(t.sidebar.open, true);
+  assert.equal(t.sessionHistory.atList, true);
+  // 📁: Projects opens and closes the sidebar in the same go; one observer
+  // check reports both, the closing first, and the browser's pop lands
+  // before the next timer, as it did in the browser.
+  t.sidebar.open = false;
+  projects.open = true;
+  t.sessionHistory.overlayClosed('sidebar');
+  t.sessionHistory.overlayOpened({ name: 'projects', isOpen: projects.isOpen, close: projects.close });
+  t.browser.flush();
+  t.run();
+  assert.equal(projects.open, true, 'the list\'s way forward does not close it');
+  assert.deepEqual(t.sessionHistory.openOverlays, ['projects']);
+  assert.equal(t.sessionHistory.atList, false);
+  assert.deepEqual(t.kinds(), ['list', 'session', 'overlay']);
+  assert.equal(t.browser.index, 2);
+  t.back();
+  assert.equal(projects.open, false);
+  assert.equal(t.sidebar.open, false);
+  assert.equal(t.app.conv, 'conv-otter');
+  assert.equal(entryKind(t.browser.history.state), 'session');
+});
+
 test('desktop, installed app: the floor lies under the first session and swallows one back', () => {
   const t = setup({ guard: true });
   assert.deepEqual(t.kinds(), ['floor', 'session']);

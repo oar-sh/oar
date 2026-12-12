@@ -35,8 +35,8 @@ async function openPanel(page, token, conversationId) {
   await page.goto(`/?token=${encodeURIComponent(token)}`);
   await page.waitForLoadState("networkidle");
   const panel = page.locator("#background-tasks-panel");
-  await expect(panel).toBeVisible();
-  if ((await panel.getAttribute("open")) === null) await page.locator("#background-tasks-summary").click();
+  await expect(page.locator("#background-tasks-chip")).toBeVisible();
+  if ((await panel.getAttribute("open")) === null) await page.locator("#background-tasks-chip").click();
   await expect(panel).toHaveAttribute("open", "");
 }
 

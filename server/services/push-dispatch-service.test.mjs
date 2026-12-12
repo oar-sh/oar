@@ -941,3 +941,37 @@ test('a loop guard card pushes with a device active; another approval stays supp
   assert.equal(write.outcome, 'suppressed');
   assert.equal(sends.length, 3);
 });
+
+// ── relay_tool asks (notifyAsk) ───────────────────────────────────────────────
+
+test('notifyAsk: a normal-urgency ask makes no web push; urgency "now" pushes the same payload notifyQuestion does', async () => {
+  const sends = [];
+  const db = makeDb();
+  const { service } = makeService(db, { webpush: { sendNotification: async (_sub, body) => { sends.push(JSON.parse(body)); return { statusCode: 201 }; } } });
+  subscribeDevice(service);
+  const ask = { id: 'ask_fixture01', conversationId: 'conv-1', prompt: 'Which database?', choices: ['Postgres', 'SQLite'] };
+
+  assert.deepEqual(await service.notifyAsk({ ...ask, urgency: 'normal' }), { outcome: 'not-urgent' });
+  assert.deepEqual(await service.notifyAsk({ ...ask }), { outcome: 'not-urgent' }, 'no urgency is not urgent');
+  assert.equal(sends.length, 0, 'no web push for a normal ask');
+  assert.equal(service.questionNotice(ask.id), null, 'and no notice entry');
+
+  await service.notifyAsk({ ...ask, urgency: 'now' });
+  await service.notifyQuestion({ ...ask });
+  assert.equal(sends.length, 2);
+  const strip = ({ timestamp: _t, ...rest }) => rest;
+  assert.deepEqual(strip(sends[0]), strip(sends[1]), 'the same payload as a question');
+  assert.equal('urgency' in sends[0].data, false);
+  assert.equal(service.questionNotice(ask.id), 'reached');
+});
+
+test('notifyAsk: the loop guard\'s card still pushes past an active device', async () => {
+  const sends = [];
+  const db = makeDb();
+  const { service } = makeService(db, { hasActiveDevice: () => true, webpush: { sendNotification: async (_sub, body) => { sends.push(JSON.parse(body)); return { statusCode: 201 }; } } });
+  subscribeDevice(service);
+  const card = { id: 'ask_fixture02', conversationId: 'conv-1', prompt: 'Held.', choices: ['Allow once'], urgency: 'now' };
+  assert.equal((await service.notifyAsk({ ...card, urgency: 'now', context: { variant: 'loop_guard' } })).outcome, 'dispatched');
+  assert.equal((await service.notifyAsk(card)).outcome, 'suppressed', 'an ordinary urgent ask is suppressed while a device is active');
+  assert.equal(sends.length, 1);
+});

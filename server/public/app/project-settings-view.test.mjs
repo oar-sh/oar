@@ -9,12 +9,16 @@ import {
   RULES_KEPT_TEXT,
   RULES_MAX,
   RULES_NEAR,
+  SETTINGS_DIALOG_TITLE,
+  SETTINGS_MOVING_TEXT,
   forceCancelQuestion,
   keepTypedRules,
   moveOutcomeText,
   moveText,
   readSettingsForm,
+  renderMoveStatus,
   renderProjectSettings,
+  settingsDialogNode,
   settingsChanges,
   rulesCount,
   settingsModel,
@@ -47,13 +51,15 @@ function page(project = {}, extra = {}) {
   };
 }
 
-test('the fold shows only on a project of this relay that is not a draft', () => {
+test('the settings show only on a project of this relay that is not a draft', () => {
   assert.equal(settingsModel(null), null);
   assert.equal(settingsModel({ project: {} }), null);
   assert.equal(settingsModel(page({}, { home: { self: false, relayId: 'relay-b' } })), null);
   assert.equal(settingsModel(page({}, { home: null })), null);
   assert.equal(settingsModel(page({}, { readOnlyReason: 'draft' })), null);
   assert.equal(renderProjectSettings(doc, page({}, { readOnlyReason: 'draft' })), null);
+  assert.equal(renderMoveStatus(doc, page({}, { readOnlyReason: 'draft' })), null);
+  assert.equal(renderMoveStatus(doc, page()), null, 'no move, no status');
   assert.equal(settingsModel(page()).mode, 'edit');
 });
 
@@ -123,11 +129,16 @@ test('a save sends only what changed, with the version shown', () => {
   assert.deepEqual(settingsChanges(model, { ...form, repoUrl: '', repoBranch: '' }).changes, { repo: null });
 });
 
-test('a moving project shows where to, since when, Resolve now and Cancel move', () => {
+test('a moving project shows where to, since when, Resolve now and Cancel move on the page; the dialog says so in a line', () => {
   const moving = page({ moving: true }, { readOnlyReason: 'moving', move: { toRelayId: 'relay-elm-123456', toRelayName: HOSTILE, since: '2026-11-30T10:00:00.000Z', stuck: null } });
-  const fold = renderProjectSettings(doc, moving, { formatDate });
-  assert.equal(fold.dataset.mode, 'moving');
-  assert.equal(fold.open, true);
+  const settings = renderProjectSettings(doc, moving, { formatDate });
+  assert.equal(settings.dataset.mode, 'moving');
+  assert.equal(settings.textContent, SETTINGS_MOVING_TEXT);
+  assert.equal(settings.querySelector('button'), null, 'nothing to change while it moves');
+  const fold = renderMoveStatus(doc, moving, { formatDate });
+  assert.equal(fold.tagName, 'SECTION');
+  assert.equal(fold.className, 'project-move-status');
+  assert.equal(fold.dataset.projectId, 'p-quince-0001');
   assert.equal(fold.querySelector('img'), null);
   assert.equal(fold.querySelector('.project-settings-moving').textContent, `Moving to ${HOSTILE} since [2026-11-30]. It is read-only here until the move settles.`);
   assert.equal(fold.querySelector('.project-settings-stuck'), null);
@@ -141,7 +152,7 @@ test('a stuck move says why, for each case', () => {
     const text = moveText({ toRelayName: 'elm', stuck: { since: '2026-12-01T00:00:00.000Z', case: stuckCase === 'null' ? null : stuckCase } }, { formatDate }).stuckText;
     assert.equal(text, `Stuck since [2026-12-01]: ${words}.`);
   }
-  const fold = renderProjectSettings(doc, page({ moving: true }, { readOnlyReason: 'moving', move: { toRelayName: 'elm', stuck: { case: 'no_answer' } } }), { formatDate });
+  const fold = renderMoveStatus(doc, page({ moving: true }, { readOnlyReason: 'moving', move: { toRelayName: 'elm', stuck: { case: 'no_answer' } } }), { formatDate });
   assert.equal(fold.querySelector('.project-settings-stuck').textContent, `Stuck: ${MOVE_STUCK_TEXT.no_answer}.`);
 });
 
@@ -189,7 +200,7 @@ test('the picker offers the relays that can take it, and says why the others can
 
 test('a move that waits for the other relay\'s owner says so, not that it is stuck', () => {
   const moving = page({ moving: true }, { readOnlyReason: 'moving', move: { toRelayName: HOSTILE, awaiting: 'owner', stuck: null } });
-  const fold = renderProjectSettings(doc, moving, { formatDate });
+  const fold = renderMoveStatus(doc, moving, { formatDate });
   assert.equal(fold.querySelector('img'), null);
   assert.equal(fold.querySelector('.project-settings-awaiting').textContent, `Waiting for the owner of ${HOSTILE} to accept it.`);
   assert.equal(moveText({ toRelayName: 'elm' }).awaitingText, '');
@@ -321,4 +332,23 @@ test('a waiting repository proposal: who proposed it, the line as text, Confirm,
   for (const none of [undefined, null, {}, { proposalId: 'rpo_x' }, { url: 'https://example.com/a.git' }]) {
     assert.equal(renderProjectSettings(doc, page({}, { repoProposal: none })).querySelector('.project-settings-proposal'), null, JSON.stringify(none));
   }
+});
+
+test('the settings dialog: a titled native dialog with a ✕ and a body; the CSS lets its body scroll and keeps Save in sight', () => {
+  const dialog = settingsDialogNode(doc);
+  assert.equal(dialog.tagName, 'DIALOG');
+  assert.equal(dialog.className, 'project-settings-dialog');
+  const title = dialog.querySelector('h2');
+  assert.equal(title.textContent, SETTINGS_DIALOG_TITLE);
+  assert.equal(dialog.getAttribute('aria-labelledby'), title.id);
+  const close = dialog.querySelector('[data-settings-close]');
+  assert.equal(close.type, 'button');
+  assert.equal(close.getAttribute('aria-label'), 'Close');
+  assert.ok(dialog.querySelector('.project-settings-dialog-body'));
+  assert.equal(dialog.open, false, 'closed until the gear opens it');
+  assert.match(PROJECT_SETTINGS_CSS, /\.project-settings-dialog\[open\] \{ display: flex; \}/);
+  assert.match(PROJECT_SETTINGS_CSS, /\.project-settings-dialog-body \{ overflow: auto;/);
+  assert.match(PROJECT_SETTINGS_CSS, /\.project-settings-form > \.project-settings-actions \{\s*position: sticky;/);
+  assert.match(PROJECT_SETTINGS_CSS, /@media \(max-width: 680px\)[^]*\.project-settings-dialog-close \{ min-height: 44px; min-width: 44px; \}/);
+  assert.doesNotMatch(PROJECT_SETTINGS_CSS, /\.project-settings-head\b/, 'no fold summary any more');
 });

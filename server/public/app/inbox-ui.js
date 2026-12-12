@@ -728,7 +728,7 @@ async function handleAction(target) {
     const id = String(data.projectId || '').trim();
     if (!id) return;
     previousConversationId = '';
-    await window.toggleProjectsView?.({ focus: id });
+    await window.toggleProjectsView?.({ focus: id, slice: String(data.sliceId || '') });
     if (!window.openProjectSliceReopen?.(String(data.sliceId || ''))) {
       showTransientRelayNotice(`${data.sliceKey || 'That slice'} shows no Reopen now: it may have changed meanwhile.`, 6000);
     }

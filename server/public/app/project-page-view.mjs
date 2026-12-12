@@ -13,8 +13,10 @@
 //
 // The last visit is kept in this browser (localStorage, per relay and
 // project): the highest change number seen. So are the slices unfolded by
-// hand (every slice starts folded to its head and owner line) and the choice
-// to hide the finished (closed) milestones, off until made.
+// hand (every slice starts folded to its head and owner line) and the page
+// funnel's choice of milestones (all, unfinished or finished), and each
+// milestone funnel's choice of slice states, all until made. The funnels'
+// searches are the page's only, never kept.
 
 import { buildVerificationItem, formatInboxAge, inboxSessionUrl } from './inbox-view.mjs';
 import { formatPausedUntil, openThereUrl, progressView, projectStateText } from './projects-view.mjs';
@@ -32,9 +34,12 @@ export const SLICE_FOLDS_MAX = 200;
 export const MILESTONE_FOLDS_PREFIX = 'oar.projectPage.milestones.';
 // Projects whose milestones opened or closed by hand are kept; the least recently changed go first.
 export const MILESTONE_FOLDS_MAX = 200;
+// The page funnel's choice; the name is from when it was a Hide finished toggle.
 export const HIDE_FINISHED_PREFIX = 'oar.projectPage.hideFinished.';
-// Projects whose finished milestones are hidden; the least recently changed go first.
+// Projects whose funnel shows unfinished or finished milestones only; the least recently changed go first.
 export const HIDE_FINISHED_MAX = 200;
+// What the page funnel shows: every milestone, the open and parked ones, or the closed ones.
+export const PAGE_FILTER_MODES = Object.freeze(['all', 'unfinished', 'finished']);
 
 const SLICE_STATE_TEXT = Object.freeze({
   planned: 'Planned',
@@ -44,6 +49,15 @@ const SLICE_STATE_TEXT = Object.freeze({
   verified: 'Verified',
   dropped: 'Dropped',
 });
+// The states a milestone's funnel offers, in this order.
+export const SLICE_STATES = Object.freeze(Object.keys(SLICE_STATE_TEXT));
+// A milestone's funnel's choice of states, per relay and project.
+export const SLICE_STATES_PREFIX = 'oar.projectPage.sliceStates.';
+// Projects whose milestones show fewer than every state; the least recently changed go first.
+export const SLICE_STATES_MAX = 200;
+// The face of the milestone's and the slice's menu buttons.
+export const MENU_MARK = '⋮';
+export const NO_SLICE_MATCHES_TEXT = 'No slice matches';
 const CHECK_TEXT = Object.freeze({
   ok: 'on the target branch',
   not_on_target: 'not on the target branch',
@@ -259,31 +273,101 @@ export function pruneMilestoneFolds(storage, relayId, projectId, milestoneIds) {
   if (next.open.length + next.closed.length !== entry.open.length + entry.closed.length) keepMilestones(storage, key, next, entry.at);
 }
 
-// ─── Finished milestones hidden ─────────────────────────────────────────────
+// ─── The page funnel's milestones ───────────────────────────────────────────
 
-function hideFinishedKey(relayId, projectId) {
+function filterModeKey(relayId, projectId) {
   return `${HIDE_FINISHED_PREFIX}${toText(relayId) || 'self'}.${toText(projectId)}`;
 }
 
-function readHideEntry(storage, key) {
+const modeOf = (mode) => (PAGE_FILTER_MODES.includes(mode) ? mode : 'all');
+
+// { mode, at } for unfinished or finished. An entry from the Hide finished
+// toggle ({ on: true }) reads as unfinished: the same milestones it hid.
+function readModeEntry(storage, key) {
   try {
     const value = JSON.parse(storage.getItem(key) || 'null');
-    return isPlainObject(value) && value.on === true ? { on: true, at: Number(value.at) || 0 } : null;
+    if (!isPlainObject(value)) return null;
+    const mode = value.on === true ? 'unfinished' : modeOf(value.mode);
+    return mode === 'all' ? null : { mode, at: Number(value.at) || 0 };
   } catch {
     return null;
   }
 }
 
-/** Whether this browser hides the project's finished (closed) milestones; off unless chosen. */
-export function readHideFinished(storage, relayId, projectId) {
-  if (!storage || !toText(projectId)) return false;
-  return !!readHideEntry(storage, hideFinishedKey(relayId, projectId));
+/** Which milestones the page funnel shows in this browser: 'all' unless chosen (PAGE_FILTER_MODES). */
+export function readFilterMode(storage, relayId, projectId) {
+  if (!storage || !toText(projectId)) return 'all';
+  return readModeEntry(storage, filterModeKey(relayId, projectId))?.mode || 'all';
 }
 
-/** Keeps the choice to hide the finished milestones (`on`); off drops the entry. */
-export function writeHideFinished(storage, relayId, projectId, on, now = Date.now()) {
+/** Keeps the page funnel's choice; 'all' (or anything unknown) drops the entry. */
+export function writeFilterMode(storage, relayId, projectId, mode, now = Date.now()) {
   if (!storage || !toText(projectId)) return;
-  keepEntry(storage, hideFinishedKey(relayId, projectId), on ? { on: true, at: now } : null, HIDE_FINISHED_PREFIX, HIDE_FINISHED_MAX);
+  const kept = modeOf(mode);
+  keepEntry(storage, filterModeKey(relayId, projectId), kept === 'all' ? null : { mode: kept, at: now }, HIDE_FINISHED_PREFIX, HIDE_FINISHED_MAX);
+}
+
+// ─── A milestone's funnel: the slice states it shows ────────────────────────
+
+function sliceStatesKey(relayId, projectId) {
+  return `${SLICE_STATES_PREFIX}${toText(relayId) || 'self'}.${toText(projectId)}`;
+}
+
+// The states chosen, in SLICE_STATES order; null for every state (or no list).
+function statesOf(states) {
+  if (!Array.isArray(states)) return null;
+  const chosen = SLICE_STATES.filter((state) => states.includes(state));
+  return chosen.length === SLICE_STATES.length ? null : chosen;
+}
+
+// { milestones: Map id → states, at }: only milestones that show fewer than every state.
+function readStatesEntry(storage, key) {
+  try {
+    const value = JSON.parse(storage.getItem(key) || 'null');
+    if (!isPlainObject(value) || !isPlainObject(value.milestones)) return null;
+    const milestones = new Map();
+    for (const [id, states] of Object.entries(value.milestones)) {
+      const chosen = statesOf(states);
+      if (id && chosen) milestones.set(id, chosen);
+    }
+    return { milestones, at: Number(value.at) || 0 };
+  } catch {
+    return null;
+  }
+}
+
+function keepStates(storage, key, milestones, now) {
+  const value = milestones.size ? { milestones: Object.fromEntries(milestones), at: now } : null;
+  keepEntry(storage, key, value, SLICE_STATES_PREFIX, SLICE_STATES_MAX);
+}
+
+/** The slice states each milestone's funnel shows in this browser, by milestone id; a milestone not in it shows every state. */
+export function readSliceStateFilters(storage, relayId, projectId) {
+  if (!storage || !toText(projectId)) return new Map();
+  return readStatesEntry(storage, sliceStatesKey(relayId, projectId))?.milestones || new Map();
+}
+
+/** Keeps the states a milestone's funnel shows; every state (or null) drops the milestone's entry. */
+export function writeSliceStateFilter(storage, relayId, projectId, milestoneId, states, now = Date.now()) {
+  const id = toText(milestoneId);
+  if (!storage || !toText(projectId) || !id) return;
+  const key = sliceStatesKey(relayId, projectId);
+  const milestones = readStatesEntry(storage, key)?.milestones || new Map();
+  const chosen = statesOf(states);
+  if (chosen) milestones.set(id, chosen);
+  else milestones.delete(id);
+  keepStates(storage, key, milestones, now);
+}
+
+/** Drops the kept milestones that are no longer in `milestoneIds` (all of the project's milestones). */
+export function pruneSliceStateFilters(storage, relayId, projectId, milestoneIds) {
+  if (!storage || !toText(projectId)) return;
+  const key = sliceStatesKey(relayId, projectId);
+  const entry = readStatesEntry(storage, key);
+  if (!entry) return;
+  const known = new Set([...milestoneIds].map(toText).filter(Boolean));
+  const kept = new Map([...entry.milestones].filter(([id]) => known.has(id)));
+  if (kept.size !== entry.milestones.size) keepStates(storage, key, kept, entry.at);
 }
 
 /** The id of the milestone that holds a slice (by its id or key) in the page's answer, or ''. */
@@ -306,8 +390,9 @@ export function milestoneOfSlice(page, slice) {
  *
  * The merge: a milestone opened in one entry and closed in the other keeps
  * the `toId` entry's choice; the slices unfolded in either stay unfolded
- * (only unfolded ones are kept, so the two cannot disagree); finished
- * milestones hidden in either stay hidden (only the choice on is kept); of the last
+ * (only unfolded ones are kept, so the two cannot disagree); the funnel's
+ * choice of the `toId` entry stays, else the key's moves over, and so does
+ * each milestone funnel's choice of slice states; of the last
  * visits the later one counts, the higher change number. Each merged entry
  * keeps the later of the two times and goes through the same caps as any
  * write; the page's load then drops the milestones and slices gone from the
@@ -352,8 +437,15 @@ export function moveProjectEntries(storage, relayId, fromId, toId, newestSeq = n
     keepFolds(storage, key, [...new Set([...kept.open, ...slices.open])], Math.max(kept.at, slices.at));
   }
 
-  const hide = take(hideFinishedKey(relayId, from), readHideEntry);
-  if (hide && !readHideEntry(storage, hideFinishedKey(relayId, to))) writeHideFinished(storage, relayId, to, true, hide.at);
+  const mode = take(filterModeKey(relayId, from), readModeEntry);
+  if (mode && !readModeEntry(storage, filterModeKey(relayId, to))) writeFilterMode(storage, relayId, to, mode.mode, mode.at);
+
+  const states = take(sliceStatesKey(relayId, from), readStatesEntry);
+  if (states) {
+    const key = sliceStatesKey(relayId, to);
+    const kept = readStatesEntry(storage, key) || { milestones: new Map(), at: 0 };
+    keepStates(storage, key, new Map([...states.milestones, ...kept.milestones]), Math.max(kept.at, states.at));
+  }
 
   const seen = take(lastSeenKey(relayId, from), readEntry);
   if (seen) {
@@ -388,7 +480,19 @@ function ownerModel(claimed) {
   return { text: `${toText(owner.relayName) || 'another relay'} · ${shortId(id)}`, sessionId: '' };
 }
 
-function sliceModel(slice, { links, readOnly, working }) {
+// Being verified: implemented, not waiting on the owner's Verify, and a
+// working session carries it that neither implemented nor claimed it (a
+// checker). Conversation ids are unique across relays. A session's ref names
+// one slice, so a checker of two slices spins only the one its ref names.
+function isVerifying(slice, workingSessions) {
+  if (slice?.state !== 'implemented' || slice?.awaitingOwner === true) return false;
+  const id = toText(slice?.id);
+  const key = toText(slice?.key);
+  const makers = new Set([...list(slice?.implementers).map((who) => toText(obj(who).conversationId)), toText(obj(slice?.claimed).conversationId)].filter(Boolean));
+  return workingSessions.some((session) => ((id && session.sliceId === id) || (key && session.sliceKey === key)) && !makers.has(session.id));
+}
+
+function sliceModel(slice, { links, readOnly, working, workingSessions = [] }) {
   const verified = obj(slice?.verified);
   const isVerified = slice?.state === 'verified';
   const check = isVerified ? obj(verified.check) : {};
@@ -401,6 +505,7 @@ function sliceModel(slice, { links, readOnly, working }) {
     stateText: SLICE_STATE_TEXT[slice?.state] || 'Unknown',
     // In progress, and a session that carries it works now (on any relay).
     active: slice?.state === 'in_progress' && (working.has(`id:${toText(slice?.id)}`) || working.has(`key:${toText(slice?.key)}`)),
+    verifying: isVerifying(slice, workingSessions),
     owner: ownerModel(slice?.claimed),
     awaitingOwner: slice?.awaitingOwner === true,
     merged: mergedModel(slice?.merged),
@@ -414,8 +519,11 @@ function sliceModel(slice, { links, readOnly, working }) {
     reopen: !readOnly && isVerified,
     // Move to milestone…: set by pageModel, which sees the other milestones.
     move: false,
-    // The owner's "…" menu (sliceMenuItems): Edit, Reopen, Move, Drop, Restore.
+    // The owner's ⋮ menu (sliceMenuItems): Edit, Reopen, Move, Drop, Restore.
     menu: !readOnly && !!toText(slice?.id),
+    // Left out of the view by the page's search, or by its milestone's funnel (set by pageModel).
+    hidden: false,
+    filtered: false,
     version: Number.isSafeInteger(slice?.version) ? slice.version : null,
     links: links.filter((link) => toText(link?.sliceId) === toText(slice?.id)).map(linkModel),
     // The relay's warnings on this slice (project-warnings.mjs).
@@ -763,27 +871,120 @@ function changesModel(history, keys, { lastSeen, now }) {
   };
 }
 
+/** Whether the page funnel's `mode` leaves out a milestone in `state`. */
+export function modeHides(mode, state) {
+  if (mode === 'unfinished') return state === 'closed';
+  if (mode === 'finished') return state !== 'closed';
+  return false;
+}
+
 /**
- * The finished milestones the page hides: with `hideFinished`, every closed
- * one (an open milestone stays, all its slices verified or not: it can still
- * take slices) but those in `shownAnyway` (ids: a slice in it was asked for).
- * The view only: progress, usage and history count them as before.
+ * The milestones the page funnel leaves out: in `mode` unfinished every
+ * closed one (an open milestone stays, all its slices verified or not: it can
+ * still take slices), in finished every open and parked one, but never those
+ * in `shownAnyway` (ids: a slice in it was asked for). `options` are the
+ * funnel's choices with their counts. The view only: progress, usage and
+ * history count every milestone as before.
  */
-export function finishedFilter(milestones, { hideFinished = false, shownAnyway = null } = {}) {
+export function finishedFilter(milestones, { mode = 'all', shownAnyway = null } = {}) {
+  const chosen = modeOf(mode);
   const anyway = new Set(shownAnyway || []);
-  const hidden = hideFinished
-    ? list(milestones).filter((milestone) => milestone?.state === 'closed' && toText(milestone?.id) && !anyway.has(toText(milestone.id))).map((milestone) => toText(milestone.id))
-    : [];
-  const count = hidden.length;
+  const all = list(milestones).filter((milestone) => toText(milestone?.id));
+  const closed = all.filter((milestone) => milestone.state === 'closed').length;
+  const hidden = all.filter((milestone) => modeHides(chosen, milestone.state) && !anyway.has(toText(milestone.id))).map((milestone) => toText(milestone.id));
   return {
-    on: hideFinished === true,
+    mode: chosen,
     hidden: new Set(hidden),
-    count,
-    label: 'Hide finished',
-    countText: hideFinished ? `${count} hidden` : '',
-    title: hideFinished
-      ? `Closed milestones are hidden (${count}). Click to show them again.`
-      : 'Hide the closed milestones. Open ones stay, even when all their slices are verified.',
+    count: hidden.length,
+    options: [
+      { value: 'all', label: 'All', count: all.length, checked: chosen === 'all' },
+      { value: 'unfinished', label: 'Unfinished', hint: 'open and parked', count: all.length - closed, checked: chosen === 'unfinished' },
+      { value: 'finished', label: 'Finished', hint: 'closed', count: closed, checked: chosen === 'finished' },
+    ],
+  };
+}
+
+const hasText = (query, ...fields) => fields.some((field) => toText(field).toLocaleLowerCase().includes(query));
+
+/**
+ * The page's search over the route's milestones (`query`, any case): per
+ * milestone id, whether its own title or key holds it (`self`) and the ids
+ * of its slices whose key, title or owner session holds it. Null without a
+ * query.
+ */
+export function pageSearch(milestones, query) {
+  const wanted = toText(query).toLocaleLowerCase();
+  if (!wanted) return null;
+  const found = new Map();
+  for (const milestone of list(milestones)) {
+    const slices = list(milestone?.slices)
+      .filter((slice) => hasText(wanted, slice?.key, slice?.title, ownerModel(slice?.claimed)?.text))
+      .map((slice) => toText(slice?.id));
+    found.set(toText(milestone?.id), { self: hasText(wanted, milestone?.title, milestone?.key), slices: new Set(slices) });
+  }
+  return found;
+}
+
+/**
+ * Whether the page's search leaves a slice (by its id or key) out of view:
+ * neither it nor its milestone's own title or key holds the query.
+ */
+export function searchHidesSlice(page, query, slice) {
+  const found = pageSearch(obj(page).milestones, query);
+  const milestoneId = milestoneOfSlice(page, slice);
+  if (!found || !milestoneId) return false;
+  const milestone = list(obj(page).milestones).find((item) => toText(item?.id) === milestoneId);
+  const wanted = toText(slice);
+  const id = toText(list(milestone?.slices).find((item) => toText(item?.id) === wanted || toText(item?.key) === wanted)?.id);
+  const hit = found.get(milestoneId);
+  return !hit.self && !hit.slices.has(id);
+}
+
+// The funnel's face: lit while the page shows less than everything, with how
+// many milestones it leaves out; its title says what is chosen.
+function funnelModel(filter, milestones, { search, found }) {
+  const label = { all: 'All', unfinished: 'Unfinished', finished: 'Finished' }[filter.mode];
+  const hiddenMilestones = milestones.filter((milestone) => milestone.hidden).length;
+  const hiddenSlices = found ? milestones.filter((milestone) => !milestone.hidden).reduce((n, milestone) => n + milestone.slices.filter((slice) => slice.hidden).length, 0) : 0;
+  const active = filter.mode !== 'all' || !!found;
+  const parts = [`Filter: ${label}`];
+  if (found) parts.push(`search “${toText(search)}”`);
+  if (active) parts.push(`${plural(hiddenMilestones, 'milestone', 'milestones')}${hiddenSlices ? ` and ${plural(hiddenSlices, 'slice', 'slices')}` : ''} hidden`);
+  return { active, count: hiddenMilestones, title: parts.join(' · ') };
+}
+
+/**
+ * A milestone's own funnel over its slices (as the route has them): the
+ * states it shows (`states`, null for every one) and its search (`search`,
+ * any case) over a slice's key, title and owner session; a slice is left out
+ * when either leaves it out. `hidden`: the ids it leaves out, never one in
+ * `shownAnyway` (ids: a slice that was asked for). `options`: the six states
+ * as checkboxes, each with how many of the milestone's slices are in it.
+ */
+export function milestoneSliceFilter(slices, { states = null, search = '', shownAnyway = null } = {}) {
+  const chosen = statesOf(states);
+  const wanted = toText(search).toLocaleLowerCase();
+  const anyway = new Set(shownAnyway || []);
+  const all = list(slices).filter((slice) => toText(slice?.id));
+  const leftOut = (slice) => (chosen && !chosen.includes(toText(slice.state)))
+    || (!!wanted && !hasText(wanted, slice.key, slice.title, ownerModel(slice.claimed)?.text));
+  const hidden = new Set(all.filter((slice) => !anyway.has(toText(slice.id)) && leftOut(slice)).map((slice) => toText(slice.id)));
+  const active = !!chosen || !!wanted;
+  const parts = [`Filter slices: ${chosen ? `${chosen.length} of ${SLICE_STATES.length} states` : 'every state'}`];
+  if (wanted) parts.push(`search “${toText(search)}”`);
+  if (active) parts.push(`${plural(hidden.size, 'slice', 'slices')} hidden`);
+  return {
+    active,
+    states: chosen || [...SLICE_STATES],
+    hidden,
+    count: hidden.size,
+    title: parts.join(' · '),
+    options: SLICE_STATES.map((state) => ({
+      value: state,
+      label: SLICE_STATE_TEXT[state],
+      count: all.filter((slice) => slice.state === state).length,
+      checked: !chosen || chosen.includes(state),
+    })),
   };
 }
 
@@ -810,7 +1011,7 @@ export function closeBlockText(state, slices) {
 }
 
 /**
- * The entries of a milestone's "…" menu, in order: `{ id, label }` for an
+ * The entries of a milestone's ⋮ menu, in order: `{ id, label }` for an
  * action (`disabled` when it cannot go now), `{ label, note: true }` for the
  * reason under it. Rename always; Close (with its reason when blocked) or
  * Reopen; Park or Unpark; Add slice while it is not closed.
@@ -833,9 +1034,21 @@ export function milestoneMenuItems(milestone) {
 /**
  * The page, block by block, from the route's answer. `lastSeen`: the
  * highest change number of the last visit (null on a first visit);
- * `hideFinished` and `shownAnyway`: see finishedFilter.
+ * `filterMode` and `shownAnyway`: see finishedFilter; `search`: see
+ * pageSearch. A search keeps the milestones it finds (its own title, or a
+ * slice), and of a milestone found by a slice only the slices it finds.
+ * `sliceFilters`: each milestone funnel's `{ states, search }` by milestone
+ * id (milestoneSliceFilter), which leaves out slices beside the page's search;
+ * `shownSlices`: the ids of slices asked for, which no milestone funnel hides.
+ * Progress and counts count every slice.
  */
-export function pageModel(page, { lastSeen = null, now = Date.now(), formatDate = formatPausedUntil, formatTime = usageTimeText, hideFinished = false, shownAnyway = null } = {}) {
+// "" (no drag), "filtered" (a press says to clear the filter) or "on".
+function dragState(off, filtered) {
+  if (off) return '';
+  return filtered ? 'filtered' : 'on';
+}
+
+export function pageModel(page, { lastSeen = null, now = Date.now(), formatDate = formatPausedUntil, formatTime = usageTimeText, filterMode = 'all', shownAnyway = null, search = '', sliceFilters = null, shownSlices = null } = {}) {
   const data = obj(page);
   const project = obj(data.project);
   const readOnlyReason = toText(data.readOnlyReason);
@@ -846,19 +1059,26 @@ export function pageModel(page, { lastSeen = null, now = Date.now(), formatDate 
   const current = toText(data.currentMilestoneId);
   const activity = activityModel(data.activity, { now });
   // The slices a working session carries now, by id and by key.
-  const working = new Set(activity.sessions.filter((session) => session.working)
+  const workingSessions = activity.sessions.filter((session) => session.working);
+  const working = new Set(workingSessions
     .flatMap((session) => [session.sliceId && `id:${session.sliceId}`, session.sliceKey && `key:${session.sliceKey}`]).filter(Boolean));
-  const filter = finishedFilter(data.milestones, { hideFinished, shownAnyway });
+  const filter = finishedFilter(data.milestones, { mode: filterMode, shownAnyway });
+  const found = pageSearch(data.milestones, search);
   const milestones = list(data.milestones).map((milestone) => {
     keys.milestones.set(toText(milestone?.id), toText(milestone?.key));
     titles.milestones.set(toText(milestone?.id), toText(milestone?.title) || toText(milestone?.key));
     const slices = list(milestone?.slices).map((slice) => {
       keys.slices.set(toText(slice?.id), toText(slice?.key));
       titles.slices.set(toText(slice?.id), toText(slice?.title));
-      return sliceModel(slice, { links, readOnly, working });
+      return sliceModel(slice, { links, readOnly, working, workingSessions });
     });
     const kept = slices.filter((slice) => slice.state !== 'dropped');
     const state = toText(milestone?.state);
+    const hit = found?.get(toText(milestone?.id));
+    if (hit && !hit.self) for (const slice of slices) slice.hidden = !hit.slices.has(slice.id);
+    const searchHidden = !!found && !(hit && (hit.self || hit.slices.size));
+    const own = milestoneSliceFilter(milestone?.slices, { ...obj(sliceFilters?.get?.(toText(milestone?.id))), shownAnyway: shownSlices });
+    for (const slice of slices) slice.filtered = own.hidden.has(slice.id);
     return {
       id: toText(milestone?.id),
       key: toText(milestone?.key),
@@ -868,18 +1088,30 @@ export function pageModel(page, { lastSeen = null, now = Date.now(), formatDate 
       goal: toText(milestone?.goal),
       state,
       version: Number.isSafeInteger(milestone?.version) ? milestone.version : null,
-      // The owner's "…" menu: rename, close or reopen, park or unpark, add a slice.
+      // The owner's ⋮ menu: rename, close or reopen, park or unpark, add a slice.
       menu: !readOnly && !!toText(milestone?.id),
       closeBlock: closeBlockText(state, slices),
       closed: milestone?.state === 'closed',
       parked: milestone?.state === 'parked',
       progress: progressView(milestone?.progress),
       open: !!current && toText(milestone?.id) === current,
-      // A spinner while one of its slices is active; else a check once it is done.
-      running: slices.some((slice) => slice.active),
+      // A spinner while one of its slices is active or being verified; else a check once it is done.
+      running: slices.some((slice) => slice.active || slice.verifying),
       done: milestone?.state === 'closed' || (kept.length > 0 && kept.every((slice) => slice.state === 'verified')),
-      // Left out of the page while finished milestones are hidden.
-      hidden: filter.hidden.has(toText(milestone?.id)),
+      // Left out of the page by the funnel's choice, or by its search.
+      hidden: filter.hidden.has(toText(milestone?.id)) || searchHidden,
+      searchHidden,
+      // Its own funnel, while it has slices: lit while it leaves some out.
+      funnel: !!toText(milestone?.id) && slices.length > 0,
+      sliceFilter: own,
+      noMatchText: own.active && slices.length > 0 && slices.every((slice) => slice.hidden || slice.filtered) ? NO_SLICE_MATCHES_TEXT : '',
+      // Drag and drop (project-page-drag.mjs): its slices reorder by their
+      // heads ("on") unless a funnel or the page's search shows only part of
+      // them ("filtered"); the milestone moves by its head under All and
+      // Unfinished, not under a search or Finished. Never on a read-only page
+      // or a closed milestone.
+      sliceDrag: dragState(readOnly || state === 'closed' || !toText(milestone?.id) || slices.length < 2, own.active || !!found),
+      drag: dragState(readOnly || state === 'closed' || !toText(milestone?.id), !!found || filter.mode === 'finished'),
       slices,
     };
   });
@@ -913,9 +1145,14 @@ export function pageModel(page, { lastSeen = null, now = Date.now(), formatDate 
       milestones: {
         milestones,
         filter,
+        funnel: funnelModel(filter, milestones, { search, found }),
+        // Milestones move only while two of them may.
+        dragMilestones: milestones.filter((milestone) => milestone.drag).length > 1,
         emptyText: (() => {
           if (!milestones.length) return 'No milestones yet.';
-          return milestones.every((milestone) => milestone.hidden) ? 'Every milestone is finished and hidden.' : '';
+          if (!milestones.every((milestone) => milestone.hidden)) return '';
+          if (found) return 'No match.';
+          return filter.mode === 'finished' ? 'No milestone is finished yet.' : 'Every milestone is finished and hidden.';
         })(),
       },
       waiting: {
@@ -1015,6 +1252,7 @@ function block(doc, id, title) {
 
 const ACTIVE_MARK = Object.freeze({ className: 'project-activity-spinner', label: 'Active now' });
 const RUNNING_MARK = Object.freeze({ className: 'project-activity-spinner', label: 'Work running' });
+export const VERIFYING_MARK = Object.freeze({ className: 'project-activity-spinner', label: 'Being verified' });
 const DONE_MARK = Object.freeze({ className: 'project-activity-done', label: 'Done', text: '✓' });
 
 // The slot keeps its width with a mark in it or none: nothing moves when one comes or goes.
@@ -1048,7 +1286,7 @@ function hasFold(slice) {
 const DROPPABLE = new Set(['planned', 'ready', 'in_progress', 'implemented']);
 
 /**
- * The entries of a slice's "…" menu, in order (`{ id, label }`): Edit
+ * The entries of a slice's ⋮ menu, in order (`{ id, label }`): Edit
  * always; Reopen for a verified slice; Move to milestone when another open
  * or parked milestone takes it (`move`); Drop while it is not verified or
  * dropped; Restore for a dropped one (back to planned).
@@ -1062,10 +1300,10 @@ export function sliceMenuItems({ state = '', move = false } = {}) {
   return items;
 }
 
-// A slice's "…": beside its head (the head is the fold's button), with what
+// A slice's ⋮: beside its head (the head is the fold's button), with what
 // Reopen and Move read from their opener.
 function sliceMenuButton(doc, slice, projectId) {
-  const button = actionButton(doc, 'project-slice-menu', '…', { pageAction: 'slice-menu', projectId, sliceId: slice.id, sliceKey: slice.key, version: slice.version ?? '' });
+  const button = actionButton(doc, 'project-slice-menu', MENU_MARK, { pageAction: 'slice-menu', projectId, sliceId: slice.id, sliceKey: slice.key, version: slice.version ?? '' });
   button.setAttribute('aria-haspopup', 'menu');
   button.setAttribute('aria-label', `Slice ${slice.key || slice.title}: actions`);
   button.title = 'Slice actions';
@@ -1088,7 +1326,7 @@ function sliceNode(doc, slice, { projectId, open = false }) {
     head.setAttribute('aria-expanded', String(open));
     head.setAttribute('aria-controls', bodyId);
   }
-  head.append(activitySlot(doc, slice.active ? ACTIVE_MARK : null));
+  head.append(activitySlot(doc, slice.active ? ACTIVE_MARK : (slice.verifying ? VERIFYING_MARK : null)));
   head.append(el(doc, 'span', 'project-slice-chip', slice.stateText));
   if (slice.merged) {
     const mark = el(doc, 'span', `project-slice-merged${slice.merged.pending ? ' is-pending' : ''}`, slice.merged.text);
@@ -1114,7 +1352,9 @@ function sliceNode(doc, slice, { projectId, open = false }) {
     head.append(mark);
   }
   row.append(head);
-  if (slice.menu) row.append(sliceMenuButton(doc, slice, projectId));
+  // The ⋮ in a strip of its own down the row's right edge, outside the head:
+  // a tap beside it folds nothing.
+  if (slice.menu) row.append(toolsStrip(doc, 'project-slice-tools', [sliceMenuButton(doc, slice, projectId)]));
   if (slice.owner) {
     const owner = el(doc, 'div', 'project-slice-owner', 'Owner session: ');
     if (slice.owner.sessionId) owner.append(actionButton(doc, 'project-page-session', slice.owner.text, { pageAction: 'open', sessionId: slice.owner.sessionId }));
@@ -1457,17 +1697,27 @@ export function dropDialogNode(doc, { sliceKey = '' } = {}) {
   });
 }
 
-// A milestone's "…" button: outside its summary (no button inside a button),
+// A milestone's ⋮ button: outside its summary (no button inside a button),
 // pinned to the head's right edge.
 function milestoneMenuButton(doc, milestone) {
-  const button = actionButton(doc, 'project-milestone-menu', '…', { pageAction: 'milestone-menu', milestoneId: milestone.id });
+  const button = actionButton(doc, 'project-milestone-menu', MENU_MARK, { pageAction: 'milestone-menu', milestoneId: milestone.id });
   button.setAttribute('aria-haspopup', 'menu');
   button.setAttribute('aria-label', `Milestone ${milestone.title}: actions`);
   button.title = 'Milestone actions';
   return button;
 }
 
-function milestonesNode(doc, model, { unfolded }) {
+export const MILESTONE_FILTER_POPOVER_ID = 'project-milestone-filter-popover';
+
+// A head's right part: its buttons in a strip of their own, outside the
+// summary and the slice's head, so a tap there that misses a button does nothing.
+function toolsStrip(doc, className, buttons) {
+  const strip = el(doc, 'div', `project-head-tools ${className}`);
+  strip.append(...buttons);
+  return strip;
+}
+
+function milestonesNode(doc, model, { unfolded, milestoneFilterOpen = '' }) {
   const node = block(doc, 'milestones', 'Milestones and progress');
   const { milestones, emptyText } = model.blocks.milestones;
   if (emptyText) node.append(el(doc, 'p', 'project-page-empty', emptyText));
@@ -1477,6 +1727,7 @@ function milestonesNode(doc, model, { unfolded }) {
     fold.dataset.milestoneId = milestone.id;
     fold.open = milestone.open;
     const summary = el(doc, 'summary', 'project-milestone-head');
+    if (milestone.drag && model.blocks.milestones.dragMilestones) summary.dataset.milestoneDrag = milestone.drag;
     summary.append(activitySlot(doc, milestone.running ? RUNNING_MARK : (milestone.done ? DONE_MARK : null)));
     summary.append(el(doc, 'span', 'project-milestone-title', milestone.title));
     if (milestone.closed) summary.append(el(doc, 'span', 'project-milestone-closed', 'closed'));
@@ -1488,17 +1739,34 @@ function milestonesNode(doc, model, { unfolded }) {
     fold.append(summary);
     if (milestone.slices.length) {
       const slices = el(doc, 'ol', 'project-slices');
-      for (const slice of milestone.slices) slices.append(sliceNode(doc, slice, { projectId: model.id, open: unfolded.has(slice.id) }));
+      slices.dataset.milestoneId = milestone.id;
+      if (milestone.sliceDrag) slices.dataset.sliceDrag = milestone.sliceDrag;
+      for (const slice of milestone.slices) {
+        if (!slice.hidden && !slice.filtered) slices.append(sliceNode(doc, slice, { projectId: model.id, open: unfolded.has(slice.id) }));
+      }
       fold.append(slices);
+      if (milestone.noMatchText) fold.append(el(doc, 'p', 'project-page-empty project-milestone-no-match', milestone.noMatchText));
     } else {
       fold.append(el(doc, 'p', 'project-page-empty', 'No slices yet.'));
     }
-    if (!milestone.menu) {
+    const buttons = [];
+    if (milestone.funnel) {
+      buttons.push(funnelButton(doc, {
+        className: 'project-milestone-filter',
+        label: `Milestone ${milestone.title}: filter slices`,
+        popover: MILESTONE_FILTER_POPOVER_ID,
+        expanded: milestoneFilterOpen === milestone.id,
+        funnel: milestone.sliceFilter,
+        data: { pageAction: 'milestone-filter', milestoneId: milestone.id },
+      }));
+    }
+    if (milestone.menu) buttons.push(milestoneMenuButton(doc, milestone));
+    if (!buttons.length) {
       node.append(fold);
       continue;
     }
-    const wrap = el(doc, 'div', 'project-milestone has-menu');
-    wrap.append(fold, milestoneMenuButton(doc, milestone));
+    const wrap = el(doc, 'div', `project-milestone has-tools${buttons.length > 1 ? ' has-two-tools' : ''}${milestone.menu ? ' has-menu' : ''}`);
+    wrap.append(fold, toolsStrip(doc, 'project-milestone-tools', buttons));
     node.append(wrap);
   }
   if (model.addMilestone) node.append(actionButton(doc, 'project-page-add-milestone', 'Add milestone', { pageAction: 'add-milestone' }));
@@ -1631,27 +1899,128 @@ function changesNode(doc, model) {
   return node;
 }
 
-// The toggle that hides the finished milestones: shown while the project has
-// a closed milestone, or while it is on (so it can be turned off); on, it
-// says how many it hides.
-function hideFinishedButton(doc, model) {
-  const { milestones, filter } = model.blocks.milestones;
-  if (!filter.on && !milestones.some((milestone) => milestone.closed)) return null;
-  const button = actionButton(doc, 'project-page-hide-finished', filter.label, { pageAction: 'hide-finished' });
-  button.setAttribute('aria-pressed', String(filter.on));
-  button.title = filter.title;
-  if (filter.countText) button.append(el(doc, 'span', 'project-page-hide-count', ` · ${filter.countText}`));
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+// A funnel drawn in the text's colour (there is no funnel emoji).
+function funnelIcon(doc) {
+  const svg = doc.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('class', 'project-funnel-icon');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('focusable', 'false');
+  const path = doc.createElementNS(SVG_NS, 'path');
+  path.setAttribute('d', 'M2 3h12l-4.5 5.5V13l-3 1.5v-6z');
+  svg.append(path);
+  return svg;
+}
+
+/**
+ * A funnel button that opens a filter popover (`popover`: its id). `funnel`
+ * as funnelModel gives it: lit while filtered, with the count it hides.
+ */
+export function funnelButton(doc, { className = '', label = 'Filter', popover = '', expanded = false, funnel = {}, data = {} } = {}) {
+  const button = actionButton(doc, `project-funnel${className ? ` ${className}` : ''}${funnel.active ? ' is-filtered' : ''}`, undefined, data);
+  button.append(funnelIcon(doc));
+  if (funnel.active && funnel.count > 0) button.append(el(doc, 'span', 'project-funnel-count', String(funnel.count)));
+  button.setAttribute('aria-label', funnel.active ? `${label} (filtered)` : label);
+  button.setAttribute('aria-haspopup', 'dialog');
+  button.setAttribute('aria-expanded', String(expanded));
+  if (popover) button.setAttribute('aria-controls', popover);
+  button.title = funnel.title || label;
   return button;
+}
+
+// An icon button of the pinned bar: the emoji its face, the words its name.
+function toolbarIcon(doc, className, icon, label, data) {
+  const button = actionButton(doc, `${className} project-page-icon`, icon, data);
+  button.setAttribute('aria-label', label);
+  button.title = label;
+  return button;
+}
+
+export const SETTINGS_GEAR_LABEL = 'Project settings';
+
+// The ⚙ that opens the project's settings dialog; a dot while the project moves.
+function settingsGear(doc, { moving = false } = {}) {
+  const button = toolbarIcon(doc, `project-page-settings${moving ? ' is-moving' : ''}`, '⚙️', SETTINGS_GEAR_LABEL, { pageAction: 'settings' });
+  button.setAttribute('aria-haspopup', 'dialog');
+  if (moving) {
+    button.append(el(doc, 'span', 'project-page-gear-dot'));
+    button.title = `${SETTINGS_GEAR_LABEL} · the project is moving`;
+    button.setAttribute('aria-label', `${SETTINGS_GEAR_LABEL} (the project is moving)`);
+  }
+  return button;
+}
+
+export const PAGE_FILTER_POPOVER_ID = 'project-page-filter-popover';
+
+/**
+ * A filter popover (the page's funnel, a milestone's): a search field on top,
+ * then `options` as radio items (`type` 'radio') or checkboxes, each `{
+ * value, label, hint, count, checked }`, then `actions` (`{ id, label }`
+ * buttons, data-filter-action). It sits outside the page, so a repaint keeps
+ * what is typed; updateFilterPopover sets its choices and counts in place.
+ */
+export function filterPopoverNode(doc, { id, label, searchLabel, placeholder = '', search = '', type = 'radio', name, legend = 'Show', options = [], actions = [] }) {
+  const node = el(doc, 'div', 'project-filter-popover');
+  node.id = id;
+  node.setAttribute('role', 'dialog');
+  node.setAttribute('aria-label', label);
+  const input = doc.createElement('input');
+  input.type = 'search';
+  input.className = 'project-filter-search';
+  input.setAttribute('aria-label', searchLabel);
+  input.placeholder = placeholder;
+  input.autocomplete = 'off';
+  input.spellcheck = false;
+  input.value = search;
+  const set = el(doc, 'fieldset', 'project-filter-options');
+  set.append(el(doc, 'legend', 'project-filter-legend', legend));
+  for (const option of options) {
+    const row = el(doc, 'label', 'project-filter-option');
+    const choice = doc.createElement('input');
+    choice.type = type === 'checkbox' ? 'checkbox' : 'radio';
+    choice.name = name;
+    choice.value = option.value;
+    choice.checked = option.checked === true;
+    row.append(choice, el(doc, 'span', 'project-filter-option-label', option.label));
+    if (option.hint) row.append(el(doc, 'span', 'project-filter-option-hint', option.hint));
+    row.append(el(doc, 'span', 'project-filter-option-count', String(option.count ?? '')));
+    set.append(row);
+  }
+  node.append(input, set);
+  if (actions.length) {
+    const row = el(doc, 'div', 'project-filter-actions');
+    for (const action of actions) row.append(actionButton(doc, 'project-filter-action', action.label, { filterAction: action.id }));
+    node.append(row);
+  }
+  return node;
+}
+
+/** Sets a filter popover's choices (checked) and counts in place, from `options` as filterPopoverNode takes them. */
+export function updateFilterPopover(node, options = []) {
+  for (const option of options) {
+    const choice = [...node.querySelectorAll('.project-filter-option > input')].find((input) => input.value === option.value);
+    if (!choice) continue;
+    choice.checked = option.checked === true;
+    const count = choice.parentElement.querySelector('.project-filter-option-count');
+    if (count) count.textContent = String(option.count ?? '');
+  }
 }
 
 /**
  * The page's DOM. `page` the route's answer, or null while it loads;
  * `failed` a refusal to show instead (with `openThere`, the relay a moved
- * project went to); `settings(doc, page)` the settings fold, or null;
+ * project went to); `settings(doc, page)` what the page shows of the
+ * settings, or null: `{ gear, status }`, the ⚙ that opens them (`gear.moving`
+ * gives it a dot) and a moving project's move under the head;
  * `unfolded` the ids of the slices shown unfolded (every other one folded);
- * `hideFinished` and `shownAnyway` what finishedFilter hides.
+ * `filterMode`, `shownAnyway` and `search` what the page funnel leaves out
+ * (pageModel); `filterOpen` whether its popover is open. `sliceFilters` and
+ * `shownSlices` what the milestones' funnels leave out (pageModel);
+ * `milestoneFilterOpen` the id of the milestone whose funnel's popover is open.
  */
-export function renderProjectPage(doc, page, { lastSeen = null, now = Date.now(), failed = '', openThere = '', formatDate, formatTime, settings = null, unfolded = null, hideFinished = false, shownAnyway = null } = {}) {
+export function renderProjectPage(doc, page, { lastSeen = null, now = Date.now(), failed = '', openThere = '', formatDate, formatTime, settings = null, unfolded = null, filterMode = 'all', shownAnyway = null, search = '', filterOpen = false, sliceFilters = null, shownSlices = null, milestoneFilterOpen = '' } = {}) {
   const root = el(doc, 'div', 'project-page');
   const bar = el(doc, 'div', 'project-page-toolbar');
   bar.append(actionButton(doc, 'project-page-back', '← Projects', { pageAction: 'back' }));
@@ -1662,9 +2031,14 @@ export function renderProjectPage(doc, page, { lastSeen = null, now = Date.now()
     if (url) root.append(openThereLink(doc, url));
     return root;
   }
-  const model = pageModel(page, { lastSeen, now, formatDate, formatTime, hideFinished, shownAnyway });
+  const model = pageModel(page, { lastSeen, now, formatDate, formatTime, filterMode, shownAnyway, search, sliceFilters, shownSlices });
   root.dataset.projectId = model.id;
-  bar.append(actionButton(doc, 'project-page-refresh', 'Refresh', { pageAction: 'refresh' }));
+  const kit = settings?.(doc, page) || null;
+  const actions = el(doc, 'div', 'project-page-toolbar-actions');
+  actions.append(funnelButton(doc, { className: 'project-page-filter project-page-icon', popover: PAGE_FILTER_POPOVER_ID, expanded: filterOpen, funnel: model.blocks.milestones.funnel, data: { pageAction: 'page-filter' } }));
+  if (kit?.gear) actions.append(settingsGear(doc, kit.gear));
+  actions.append(toolbarIcon(doc, 'project-page-refresh', '🔄', 'Refresh', { pageAction: 'refresh' }));
+  bar.append(actions);
   const head = el(doc, 'header', 'project-page-head');
   const title = el(doc, 'h2', 'project-page-name', model.name);
   head.append(title, el(doc, 'span', 'project-state', model.stateText));
@@ -1688,12 +2062,9 @@ export function renderProjectPage(doc, page, { lastSeen = null, now = Date.now()
     head.append(node);
   }
   if (model.projectLinks.length) head.append(linksNode(doc, model.projectLinks));
-  const filterButton = hideFinishedButton(doc, model);
-  if (filterButton) head.append(filterButton);
   root.append(head);
-  const fold = settings?.(doc, page);
-  if (fold) root.append(fold);
-  root.append(milestonesNode(doc, model, { unfolded: new Set(unfolded || []) }), waitingNode(doc, model, { now }), runningNode(doc, model), usageNode(doc, model), changesNode(doc, model));
+  if (kit?.status) root.append(kit.status);
+  root.append(milestonesNode(doc, model, { unfolded: new Set(unfolded || []), milestoneFilterOpen }), waitingNode(doc, model, { now }), runningNode(doc, model), usageNode(doc, model), changesNode(doc, model));
   return root;
 }
 
@@ -1715,39 +2086,94 @@ export const PROJECT_PAGE_CSS = `
     padding: calc(14px * var(--ui-scale)) calc(10px * var(--ui-scale)) calc(6px * var(--ui-scale));
   }
   .project-page-toolbar.is-scrolled { box-shadow: 0 1px 0 var(--border), 0 2px 6px rgb(0 0 0 / 0.18); }
+  .project-page-toolbar-actions { display: flex; gap: calc(6px * var(--ui-scale)); align-items: center; }
   .project-page-toolbar button, .project-page-check-again, .project-page-older, .project-page-session,
-  .project-page-import-answer, .project-page-hide-finished, .project-reopen-actions button {
+  .project-page-import-answer, .project-reopen-actions button {
     background: var(--bg3); color: var(--text); border: 1px solid var(--border); border-radius: calc(6px * var(--ui-scale));
     padding: calc(3px * var(--ui-scale)) calc(8px * var(--ui-scale)); font-size: var(--fs-meta-sm); cursor: pointer; max-width: 100%;
     overflow-wrap: anywhere; text-align: left;
   }
   .project-page-toolbar button:hover, .project-page-check-again:hover, .project-page-older:hover, .project-page-session:hover,
-  .project-page-import-answer:hover, .project-page-hide-finished:hover, .project-reopen-actions button:hover { border-color: var(--accent); color: var(--accent); }
-  .project-page-hide-finished, .project-page-add-milestone { justify-self: start; }
-  /* A milestone's "…": pinned to the right of its head, outside the summary;
-     the head leaves it room. */
-  .project-milestone { position: relative; }
-  .project-milestone.has-menu > .project-milestone-fold > .project-milestone-head { padding-right: calc(34px * var(--ui-scale)); }
-  .project-milestone-menu {
-    position: absolute; top: calc(4px * var(--ui-scale)); right: calc(6px * var(--ui-scale));
-    min-width: calc(28px * var(--ui-scale)); line-height: 1; text-align: center !important;
+  .project-page-import-answer:hover, .project-reopen-actions button:hover { border-color: var(--accent); color: var(--accent); }
+  .project-page-toolbar button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  /* The bar's icon buttons: square, one size, the icon centred. */
+  .project-page-toolbar .project-page-icon {
+    position: relative; display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box;
+    width: calc(32px * var(--ui-scale)); height: calc(32px * var(--ui-scale)); padding: 0; line-height: 1; text-align: center;
   }
-  .project-milestone-menu, .project-page-add-milestone {
+  .project-page-gear-dot {
+    position: absolute; top: calc(-4px * var(--ui-scale)); right: calc(-4px * var(--ui-scale));
+    width: calc(10px * var(--ui-scale)); height: calc(10px * var(--ui-scale)); border-radius: 50%;
+    background: var(--warn); border: 2px solid var(--bg); box-sizing: content-box;
+  }
+  .project-funnel-icon { width: calc(15px * var(--ui-scale)); height: calc(15px * var(--ui-scale)); fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linejoin: round; }
+  /* Filtered: the accent's edge, and how many it leaves out. */
+  .project-funnel.is-filtered { border-color: var(--accent); color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, var(--bg3)); }
+  .project-funnel-count {
+    position: absolute; top: calc(-6px * var(--ui-scale)); right: calc(-6px * var(--ui-scale));
+    min-width: calc(16px * var(--ui-scale)); height: calc(16px * var(--ui-scale)); padding: 0 calc(3px * var(--ui-scale)); box-sizing: border-box;
+    border-radius: 999px; background: var(--accent); color: var(--bg); font-size: var(--fs-meta-xs); font-weight: 700; line-height: calc(16px * var(--ui-scale)); text-align: center;
+  }
+  /* A filter popover: under its funnel, outside the page (project-page-ui.js places it). */
+  .project-filter-popover {
+    position: fixed; z-index: 30; box-sizing: border-box; display: grid; gap: calc(8px * var(--ui-scale));
+    width: min(calc(280px * var(--ui-scale)), calc(100vw - 16px)); max-height: calc(100dvh - 16px); overflow: auto;
+    background: var(--bg2); color: var(--text); border: 1px solid var(--border); border-radius: calc(8px * var(--ui-scale));
+    padding: calc(10px * var(--ui-scale)); box-shadow: 0 6px 20px rgb(0 0 0 / 0.3); font-size: var(--fs-meta-sm);
+  }
+  .project-filter-search {
+    width: 100%; box-sizing: border-box; font: inherit; background: var(--bg); color: var(--text);
+    border: 1px solid var(--border); border-radius: calc(6px * var(--ui-scale)); padding: calc(5px * var(--ui-scale)) calc(7px * var(--ui-scale));
+  }
+  .project-filter-options { display: grid; gap: calc(2px * var(--ui-scale)); margin: 0; padding: 0; border: 0; min-width: 0; }
+  .project-filter-legend { padding: 0; margin-bottom: calc(2px * var(--ui-scale)); color: var(--muted); font-size: var(--fs-meta-xs); }
+  .project-filter-option {
+    display: flex; align-items: center; gap: calc(6px * var(--ui-scale)); cursor: pointer;
+    padding: calc(3px * var(--ui-scale)) calc(4px * var(--ui-scale)); border-radius: calc(4px * var(--ui-scale));
+  }
+  .project-filter-option:hover { background: var(--bg3); }
+  .project-filter-option-hint { color: var(--muted); font-size: var(--fs-meta-xs); }
+  .project-filter-option-count { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .project-filter-actions { display: flex; gap: calc(6px * var(--ui-scale)); }
+  .project-filter-action {
     background: var(--bg3); color: var(--text); border: 1px solid var(--border); border-radius: calc(6px * var(--ui-scale));
     padding: calc(3px * var(--ui-scale)) calc(8px * var(--ui-scale)); font-size: var(--fs-meta-sm); cursor: pointer;
   }
-  .project-milestone-menu:hover, .project-page-add-milestone:hover { border-color: var(--accent); color: var(--accent); }
-  .project-milestone-menu:focus-visible, .project-page-add-milestone:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-  .project-reopen-note[readonly] { color: var(--muted); }
-  /* A slice's "…": pinned to the right of its head; the head and owner line leave it room. */
-  .project-slice.has-menu { position: relative; padding-right: calc(38px * var(--ui-scale)); }
-  .project-slice-menu {
-    position: absolute; top: calc(3px * var(--ui-scale)); right: calc(4px * var(--ui-scale));
-    min-width: calc(28px * var(--ui-scale)); line-height: 1; text-align: center;
-    background: var(--bg3); color: var(--text); border: 1px solid var(--border); border-radius: calc(6px * var(--ui-scale));
-    padding: calc(2px * var(--ui-scale)) calc(8px * var(--ui-scale)); font-size: var(--fs-meta-sm); cursor: pointer;
+  .project-filter-action:hover { border-color: var(--accent); color: var(--accent); }
+  .project-filter-popover :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .project-page-add-milestone { justify-self: start; }
+  /* A head's right part: a strip of its own, outside the summary and the
+     slice's head, its buttons at the top; a tap in it that misses a button
+     does nothing. The head ends where the strip starts (a margin, not a
+     padding, so the summary does not reach under it). */
+  .project-head-tools {
+    position: absolute; top: 0; right: 0; box-sizing: border-box; cursor: default;
+    display: flex; gap: calc(4px * var(--ui-scale)); justify-content: flex-end; align-items: flex-start;
   }
-  .project-slice-menu:hover { border-color: var(--accent); color: var(--accent); }
+  .project-milestone { position: relative; --milestone-tools: calc(40px * var(--ui-scale)); }
+  .project-milestone.has-two-tools { --milestone-tools: calc(74px * var(--ui-scale)); }
+  .project-milestone.has-tools > .project-milestone-fold > .project-milestone-head { margin-right: var(--milestone-tools); }
+  .project-milestone-tools {
+    width: calc(var(--milestone-tools) + 9px * var(--ui-scale)); min-height: calc(34px * var(--ui-scale));
+    padding: calc(5px * var(--ui-scale)) calc(6px * var(--ui-scale)) 0 0;
+  }
+  /* The milestone's and the slice's ⋮: one size. */
+  .project-milestone-menu, .project-milestone-filter, .project-slice-menu {
+    position: relative; display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box;
+    min-width: calc(28px * var(--ui-scale)); height: calc(24px * var(--ui-scale)); line-height: 1; text-align: center !important;
+  }
+  .project-milestone-menu, .project-milestone-filter, .project-slice-menu, .project-page-add-milestone {
+    background: var(--bg3); color: var(--text); border: 1px solid var(--border); border-radius: calc(6px * var(--ui-scale));
+    padding: calc(3px * var(--ui-scale)) calc(8px * var(--ui-scale)); font-size: var(--fs-meta-sm); cursor: pointer;
+  }
+  .project-milestone-filter { padding: 0 calc(6px * var(--ui-scale)); }
+  .project-milestone-menu:hover, .project-milestone-filter:hover, .project-slice-menu:hover, .project-page-add-milestone:hover { border-color: var(--accent); color: var(--accent); }
+  .project-milestone-menu:focus-visible, .project-milestone-filter:focus-visible, .project-slice-menu:focus-visible, .project-page-add-milestone:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .project-milestone-no-match { margin-top: calc(6px * var(--ui-scale)); }
+  .project-reopen-note[readonly] { color: var(--muted); }
+  /* A slice's ⋮: in a strip down the row's right edge, in the room the row leaves it. */
+  .project-slice.has-menu { position: relative; padding-right: calc(38px * var(--ui-scale)); }
+  .project-slice-tools { bottom: 0; width: calc(38px * var(--ui-scale)); padding: calc(3px * var(--ui-scale)) calc(4px * var(--ui-scale)) 0 0; }
   /* A link's Remove: a small × after it. */
   .project-link-remove {
     background: none; color: var(--muted); border: 1px solid transparent; border-radius: calc(4px * var(--ui-scale));
@@ -1755,11 +2181,7 @@ export const PROJECT_PAGE_CSS = `
   }
   .project-link-remove:hover { color: var(--danger); border-color: var(--danger); }
   .project-link-remove:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-  .project-slice-menu:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-  /* Hide finished, on: the accent's edge and a tinted face, as a pressed toggle. */
-  .project-page-hide-finished[aria-pressed="true"] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, var(--bg3)); }
-  .project-page-hide-count { color: var(--muted); }
-  .project-page-hide-finished:focus-visible, .project-reopen-dialog :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .project-reopen-dialog :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   /* The Reopen dialog: modal, centred (the page resets every margin to 0), in the page's colours, within a phone's width. */
   .project-reopen-dialog {
     margin: auto; width: min(calc(440px * var(--ui-scale)), calc(100vw - 24px)); max-height: calc(100dvh - 24px); box-sizing: border-box; overflow: auto;
@@ -1887,16 +2309,42 @@ export const PROJECT_PAGE_CSS = `
     /* A finger's size from the width the phone offsets start at. */
     .project-page-toolbar button, .project-reopen-actions button { min-height: 44px; min-width: 44px; }
     .project-move-select { min-height: 44px; }
-    .project-page-hide-finished { min-height: 44px; }
+    /* 16 px text: a phone does not zoom in on the field it types into. */
+    .project-filter-search { min-height: 44px; font-size: 16px; }
+    .project-filter-option, .project-filter-action { min-height: 44px; }
     .project-page-add-milestone { min-height: 44px; }
-    /* The "…" menus stay low, like the fold marks, so they do not make rows taller;
-       a wider face keeps them easy to hit. */
+    /* The ⋮ menus and the milestone funnels stay low, like the fold marks, so
+       they do not make rows taller; a wider face keeps them easy to hit. */
     .project-slice.has-menu { padding-right: 48px; }
-    .project-slice-menu { min-height: 24px; min-width: 38px; top: 4px; right: 4px; }
+    .project-slice-tools { width: 48px; padding: 4px 4px 0 0; }
+    .project-slice-menu { min-height: 24px; min-width: 38px; }
     .project-link-remove { min-height: 44px; min-width: 44px; }
-    .project-milestone-menu { min-height: 24px; min-width: 38px; top: 2px; right: 4px; }
-    .project-milestone.has-menu > .project-milestone-fold > .project-milestone-head { padding-right: 48px; align-items: center; }
+    .project-milestone { --milestone-tools: 46px; }
+    .project-milestone.has-two-tools { --milestone-tools: 88px; }
+    .project-milestone-tools { padding: 3px 4px 0 0; }
+    .project-milestone-menu { min-height: 24px; min-width: 38px; }
+    .project-milestone-filter { min-height: 24px; min-width: 38px; }
+    .project-milestone.has-tools > .project-milestone-fold > .project-milestone-head { align-items: center; min-height: calc(26px - 6px * var(--ui-scale)); }
   }
+  /* Drag and drop (project-page-drag.mjs): a line where the row lands. */
+  .project-slices[data-slice-drag="on"] > .project-slice > .project-slice-head,
+  .project-milestone-head[data-milestone-drag="on"] { touch-action: pan-y; }
+  /* While a row is dragged, nothing selects text; outside a drag the heads' text selects as ever. */
+  .project-page-dragging, .project-page-dragging * { cursor: grabbing; user-select: none; -webkit-user-select: none; }
+  .project-drag-source { opacity: 0.35; }
+  .project-drag-lifted { box-shadow: 0 0 0 2px var(--accent); border-radius: calc(8px * var(--ui-scale)); }
+  .project-drag-ghost {
+    position: fixed; z-index: 12900; margin: 0; pointer-events: none; list-style: none;
+    background: var(--bg2); border: 1px solid var(--accent); border-radius: calc(8px * var(--ui-scale));
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45); opacity: 0.95; will-change: transform;
+  }
+  .project-drop-before, .project-drop-after { position: relative; }
+  .project-drop-before::before, .project-drop-after::after {
+    content: ''; position: absolute; left: calc(4px * var(--ui-scale)); right: calc(4px * var(--ui-scale)); height: calc(3px * var(--ui-scale));
+    border-radius: calc(2px * var(--ui-scale)); background: var(--accent); pointer-events: none;
+  }
+  .project-drop-before::before { top: calc(-4px * var(--ui-scale)); }
+  .project-drop-after::after { bottom: calc(-4px * var(--ui-scale)); }
   @media (max-width: 640px) {
     .project-slice-title { flex-basis: 100%; }
     /* The usage tables stack: one card per line, each value with its label. */

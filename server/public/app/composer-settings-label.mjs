@@ -1,6 +1,6 @@
-// The composer's settings label ("🔒 Opus 5.5 · high · Auto · 1M") and
-// its billing pill. Pure and DOM-free: composer-settings-ui.js reads the
-// selects' shown option texts and hands them in.
+// The composer's settings label ("🔒 Opus 5.5 · high · Auto · 1M · Code").
+// Pure and DOM-free: composer-settings-ui.js reads the selects' shown option
+// texts and the billing toggle and hands them in.
 
 export const COMPOSER_LABEL_SEPARATOR = ' · ';
 export const COMPOSER_LOCK_GLYPH = '🔒';
@@ -19,15 +19,36 @@ function clean(value) {
   return String(value ?? '').replace(/\s+/g, ' ').trim();
 }
 
+// The billing word that ends the label, by the billing toggle's value.
+const BILLING_WORDS = Object.freeze({
+  claude: Object.freeze({ text: 'Code', title: 'Billing: Claude subscription' }),
+  'claude-api': Object.freeze({ text: 'API', title: 'Billing: API key' }),
+});
+
 /**
- * The label's parts, in order: model, effort, mode, context window.
+ * The billing word at the end of the label, from the billing toggle's state:
+ * `{ visible, billing, text, title }`. Not shown when the toggle is hidden
+ * or says no billing.
+ */
+export function composerBillingWord({ toggleVisible = false, billing = '' } = {}) {
+  const value = clean(billing).toLowerCase();
+  const word = toggleVisible ? BILLING_WORDS[value] : null;
+  if (!word) return { visible: false, billing: '', text: '', title: '' };
+  return { visible: true, billing: value, text: word.text, title: word.title };
+}
+
+/**
+ * The label's parts, in order: model, effort, mode, context window, billing.
  * Each is `{ field, text }`; `field` names the panel field a tap on it opens
- * ('model' | 'effort' | 'mode' | 'tier'). The model part carries `locked`.
+ * ('model' | 'effort' | 'mode' | 'tier' | 'billing'). The model part carries
+ * `locked`, the billing part `billing` and `title`.
  *
  * - `cloud`: a cloud chat has no mode, effort or context window.
  * - an effort with no value or "Unavailable" is left out.
  * - the context window shows only when it is not the default.
  * - a hidden field (`hidden.mode` etc.) is left out.
+ * - `billing` ('claude' | 'claude-api') adds the billing word; the caller
+ *   passes it only while the billing toggle shows.
  */
 export function composerSettingsLabelParts({
   model = '',
@@ -37,6 +58,7 @@ export function composerSettingsLabelParts({
   mode = '',
   tier = '',
   tierValue = '',
+  billing = '',
   cloud = false,
   hidden = {},
 } = {}) {
@@ -61,7 +83,21 @@ export function composerSettingsLabelParts({
     const value = clean(tierValue).toLowerCase();
     if (tierText && !DEFAULT_TIER_VALUES.has(value)) parts.push({ field: 'tier', text: tierText });
   }
+  const word = composerBillingWord({ toggleVisible: true, billing });
+  if (word.visible) parts.push({ field: 'billing', text: word.text, billing: word.billing, title: word.title });
   return parts;
+}
+
+/**
+ * The label's two lines when it is tight: the model on top, the rest
+ * ("effort · mode · Code") below. On one line they read as one.
+ */
+export function composerSettingsLabelLines(parts = []) {
+  const list = Array.isArray(parts) ? parts : [];
+  return {
+    model: list.filter((part) => part.field === 'model'),
+    rest: list.filter((part) => part.field !== 'model'),
+  };
 }
 
 /** A part as it reads in the label: the model gets the lock in front. */
@@ -74,17 +110,4 @@ export function composerSettingsPartText(part) {
 export function composerSettingsLabelText(input = {}) {
   const parts = Array.isArray(input) ? input : composerSettingsLabelParts(input);
   return parts.map(composerSettingsPartText).filter(Boolean).join(COMPOSER_LABEL_SEPARATOR);
-}
-
-/**
- * The billing pill beside the label, from the billing toggle's state:
- * `{ visible, billing, text }`. Hidden when the toggle is hidden or says
- * no billing.
- */
-export function composerBillingPill({ toggleVisible = false, billing = '' } = {}) {
-  const value = clean(billing).toLowerCase();
-  if (!toggleVisible || (value !== 'claude' && value !== 'claude-api')) {
-    return { visible: false, billing: '', text: '' };
-  }
-  return { visible: true, billing: value, text: value === 'claude-api' ? 'API key' : 'Subscription' };
 }

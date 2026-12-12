@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import { devices, expect, test } from "@playwright/test";
 
+import { clickHeaderAction } from "./header-actions-helpers.mjs";
 import { apiOf, seeded } from "./project-seed-helpers.mjs";
 import { startRelayServer } from "./relay-server-harness.mjs";
 
@@ -59,12 +60,9 @@ test.describe.serial("a link to a project's page", () => {
   const projectsButton = (page) => page.locator("#projects-btn");
   const projectPage = (page) => page.locator("#messages > .project-page");
 
+  // 📁 in the chat header, or its twin under ︙ where the header has no room.
   async function tapProjects(page) {
-    if (!(await page.locator("#sidebar").evaluate((node) => node.classList.contains("open")))) {
-      await page.locator("#sidebar-toggle").tap();
-    }
-    await expect(projectsButton(page)).toBeInViewport({ ratio: 1 });
-    await projectsButton(page).tap();
+    await clickHeaderAction(page, "projects");
   }
 
   async function openLink(page, query, { last = origin } = {}) {

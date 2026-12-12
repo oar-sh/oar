@@ -42,6 +42,8 @@ import { archiveConfirmationFor } from './archive-confirm.mjs';
 import { arrangeConversationList, conversationGroupPosition, parseConversationTimeMs } from './conversation-group-order.mjs';
 import { describeDragItems, dropAnnouncement, groupMoveStep } from './conversation-group-drag.mjs';
 import { bindConversationListDrag } from './conversation-list-drag.mjs';
+import { announceConversationList, flashConversationRow } from './conversation-list-feedback.mjs';
+import { botSessionMenuItems } from './bot-session-menu.mjs';
 import { applyFetchedTurnStateToConversation } from './conversation-turn-state.mjs';
 import {
   groupActivityText,
@@ -3295,6 +3297,7 @@ function conversationMenuItems(id) {
     MENU_SEPARATOR,
     ...groupEntries,
     MENU_SEPARATOR,
+    ...botSessionMenuItems(id, conversation),
     conversation.archived === true
       ? { id: 'unarchive', label: 'Unarchive', onSelect: () => { void unarchiveConv(null, id); } }
       : { id: 'archive', label: 'Archive', onSelect: () => { void archiveConv(null, id); } },
@@ -3594,32 +3597,10 @@ async function placeConversationInGroupOrder(conversationId, groupId, beforeConv
   await applyConversationListDrop({ action: 'reorder', groupId, beforeConversationId }, conversationId);
 }
 
-/** Says what a drop did, for a screen reader. */
-function announceConversationList(text) {
-  const region = document.getElementById('conv-list-announce');
-  if (!region || !text) return;
-  // Emptied first so the same sentence twice is announced twice.
-  region.textContent = '';
-  requestAnimationFrame(() => { region.textContent = text; });
-}
-
-const CONV_ROW_FLASH_MS = 1200;
 // The relay's event moves the row; it may arrive after the call's answer, so
 // the row flashes again where the event puts it, for a moment after a drop.
 const CONV_ROW_FLASH_PENDING_MS = 3000;
 let pendingConvRowFlash = null;
-
-/** The moved row, briefly highlighted and brought into view. */
-function flashConversationRow(conversationId) {
-  const row = document.querySelector(`#conv-list .conv-item[data-conversation-id="${CSS.escape(String(conversationId))}"]`);
-  if (!row) return;
-  row.classList.remove('conv-drop-flash');
-  // Restarts the animation on a row that is still flashing.
-  void row.offsetWidth;
-  row.classList.add('conv-drop-flash');
-  setTimeout(() => row.classList.remove('conv-drop-flash'), CONV_ROW_FLASH_MS);
-  row.scrollIntoView?.({ block: 'nearest' });
-}
 
 /**
  * A drop from the sidebar (conversation-group-drag.mjs), or a step from the

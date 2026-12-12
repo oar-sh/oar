@@ -12,6 +12,7 @@ import { spawn } from 'node:child_process';
 
 import { ensureRelayRunning, findFreePort, isPortFree, probeRelayPort } from '../bin/oar.js';
 import { cliAgentToken } from './services/oar-cli-helpers.mjs';
+import { useTestSdkStore } from '../tests/helpers/test-sdk-store.mjs';
 
 function makeLayout(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'oar-relay-start-'));
@@ -216,6 +217,7 @@ test('a relay this start launched that is bringing over its database is said to 
 });
 
 test('a progress file whose pid now belongs to another process is no take-over: the server is started', async (t) => {
+  useTestSdkStore(t);
   const layout = makeLayout(t);
   // A crash in the middle left lock and progress file; the pid went to an
   // unrelated program that runs on.

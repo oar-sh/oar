@@ -640,6 +640,19 @@ export function createPushDispatchService({
   }
 
   /**
+   * A new card of relay_tool `ask` here (relay-ask-service.mjs), every one
+   * with its urgency: only urgency "now" is pushed, as a question, with the
+   * same payload (`urgency` is not part of it). The others resolve
+   * `not-urgent`; the bots may still take them (telegram-bot-outbound.mjs).
+   */
+  function notifyAsk(ask) {
+    if (!ask || typeof ask !== 'object' || ask.urgency !== 'now') return Promise.resolve({ outcome: 'not-urgent' });
+    const question = { ...ask };
+    delete question.urgency;
+    return notifyQuestion(question);
+  }
+
+  /**
    * A card a turn on a paired relay waits on, which this relay claimed
    * (remote-inbox-watch-service.mjs): the "questions" toggle and the
    * active-device suppression apply as to this relay's own. The tap opens
@@ -798,6 +811,7 @@ export function createPushDispatchService({
     deleteDevicesForDevice,
     dispatch,
     notifyQuestion,
+    notifyAsk,
     questionNotice,
     hasQuestionSubscribers,
     notifyRemoteCard,

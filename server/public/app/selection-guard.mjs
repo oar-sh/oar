@@ -38,6 +38,9 @@ export function createSelectionGuard() {
       }
       update();
     },
+    isPointerHeld(containerKey) {
+      return pointerHolds.has(String(containerKey || '').trim());
+    },
     isHeld(containerKey) {
       const key = String(containerKey || '').trim();
       if (!key) return anyHeld();
@@ -66,10 +69,39 @@ export function selectionIntersectsNode(node, doc = globalThis.document) {
 
 export const CHAT_CONTAINER_KEY = 'messages';
 
+// The roots of the views drawn in #messages in the transcript's place
+// (Projects' list and a project's page, Status, Inbox, Media).
+export const TRANSCRIPT_VIEW_ROOTS = '.projects-view, .project-page, .status-view, .inbox-view, .media-gallery';
+
+const elementOf = (node) => (node?.nodeType === 1 ? node : node?.parentElement || null);
+
+/**
+ * True when the selection lies on the transcript in `messagesEl`: it touches
+ * it, and neither of its ends sits in a node no longer in the page or on a
+ * view drawn there. Decided by where the selection lies, not by which view
+ * is up, so it holds at any moment of a view's coming and going.
+ */
+export function selectionHoldsTranscript(messagesEl, doc = globalThis.document) {
+  if (!messagesEl || !selectionIntersectsNode(messagesEl, doc)) return false;
+  let selection;
+  try { selection = doc.getSelection(); } catch { return false; }
+  for (const node of [selection?.anchorNode, selection?.focusNode]) {
+    if (!node) continue;
+    if (node.isConnected === false) return false;
+    const at = elementOf(node);
+    if (at && messagesEl.contains(at) && at.closest?.(TRANSCRIPT_VIEW_ROOTS)) return false;
+  }
+  return true;
+}
+
 export const chatSelectionGuard = createSelectionGuard();
 
-export function isChatInteractionHeld() {
-  return chatSelectionGuard.isHeld(CHAT_CONTAINER_KEY);
+export function isChatInteractionHeld(doc = globalThis.document) {
+  if (chatSelectionGuard.isPointerHeld(CHAT_CONTAINER_KEY)) return true;
+  if (!chatSelectionGuard.isHeld(CHAT_CONTAINER_KEY)) return false;
+  // A selection hold is judged again where the selection lies now: one set
+  // before its nodes went (a view left, the transcript redrawn) holds nothing.
+  return selectionHoldsTranscript(doc?.getElementById?.('messages'), doc);
 }
 
 export function bindChatSelectionGuard(doc = globalThis.document) {
@@ -86,8 +118,6 @@ export function bindChatSelectionGuard(doc = globalThis.document) {
   doc.addEventListener('pointercancel', clearPointer, { passive: true });
   doc.addEventListener('selectionchange', () => {
     const el = messagesEl();
-    chatSelectionGuard.setSelectionHolds(
-      el && selectionIntersectsNode(el, doc) ? [CHAT_CONTAINER_KEY] : [],
-    );
+    chatSelectionGuard.setSelectionHolds(selectionHoldsTranscript(el, doc) ? [CHAT_CONTAINER_KEY] : []);
   });
 }

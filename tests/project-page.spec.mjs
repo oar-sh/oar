@@ -206,9 +206,13 @@ test.describe.serial("a project's page", () => {
 
   test("desktop: the settings pause and resume the project, archive and unarchive it; the name stays text", async ({ page }) => {
     const projectPage = await openPage(page, DESKTOP);
-    const fold = projectPage.locator(".project-settings");
-    await expect(fold).toHaveJSProperty("open", false);
-    await fold.locator("summary").click();
+    await expect(projectPage.locator(".project-settings")).toHaveCount(0);
+    const gear = projectPage.locator('.project-page-toolbar [data-page-action="settings"]');
+    await gear.click();
+    const dialog = page.locator("dialog.project-settings-dialog");
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByRole("heading", { name: "Project settings" })).toBeVisible();
+    const fold = dialog.locator(".project-settings");
     await expect(fold.locator('[name="name"]')).toHaveValue(XSS_NAME);
     expect(await fold.locator("img, b").count()).toBe(0);
 
@@ -218,7 +222,7 @@ test.describe.serial("a project's page", () => {
     await fold.locator('[name="pauseNote"]').fill("resting over winter");
     await fold.locator('[data-page-action="settings-save"]').click();
     await expect(fold).not.toHaveAttribute("data-version", version);
-    await expect(fold).toHaveJSProperty("open", true);
+    await expect(dialog).toBeVisible();
     await expect(fold.locator('select[name="state"]')).toHaveValue("paused");
     await expect(fold.locator('[name="pausedUntil"]')).toHaveValue("2027-03-01");
     await expect(fold.locator('[name="pauseNote"]')).toHaveValue("resting over winter");
@@ -235,12 +239,15 @@ test.describe.serial("a project's page", () => {
     await expect(fold.locator('[data-page-action="settings-save"]')).toHaveCount(0);
     await fold.locator('[data-page-action="settings-unarchive"]').click();
     await expect(fold).toHaveAttribute("data-mode", "edit");
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(gear).toBeFocused();
     expect(await page.evaluate(() => window.__pageXss)).toBeUndefined();
   });
 
   for (const [where, options] of [["1920", { viewport: { width: 1920, height: 1080 } }], ["Pixel 7", devices["Pixel 7"]]]) {
     for (const theme of ["dark", "light"]) {
-      test(`${where}, ${theme}: scrolled down, Back and Refresh stay at the top, on the page's background, nothing over them, both work`, async ({ browser }) => {
+      test(`${where}, ${theme}: scrolled down, Back, the funnel and Refresh stay at the top, on the page's background, nothing over them, both work`, async ({ browser }) => {
         const context = await browser.newContext(options);
         await context.addInitScript((value) => { window.localStorage.setItem("copilot_theme", value); }, theme);
         try {
@@ -252,6 +259,7 @@ test.describe.serial("a project's page", () => {
             const bar = document.querySelector(".project-page-toolbar");
             return {
               back: rect(bar.querySelector('[data-page-action="back"]')),
+              filter: rect(bar.querySelector('[data-page-action="page-filter"]')),
               refresh: rect(bar.querySelector('[data-page-action="refresh"]')),
               scrolled: bar.classList.contains("is-scrolled"),
             };
@@ -259,7 +267,7 @@ test.describe.serial("a project's page", () => {
           const before = await buttons();
           expect(before.scrolled, "at the top: no edge").toBe(false);
           if (where === "Pixel 7") {
-            for (const name of ["back", "refresh"]) {
+            for (const name of ["back", "filter", "refresh"]) {
               expect(before[name].width, `${name} width`).toBeGreaterThanOrEqual(44);
               expect(before[name].height, `${name} height`).toBeGreaterThanOrEqual(44);
             }
@@ -278,7 +286,7 @@ test.describe.serial("a project's page", () => {
             }, at);
             await expect.poll(async () => (await buttons()).scrolled, `${depth}: the edge`).toBe(true);
             const after = await buttons();
-            for (const name of ["back", "refresh"]) {
+            for (const name of ["back", "filter", "refresh"]) {
               expect(after[name].top, `${depth}, ${name}: the same top`).toBeCloseTo(before[name].top, 0);
               expect(after[name].left, `${depth}, ${name}: the same place`).toBeCloseTo(before[name].left, 0);
             }
@@ -310,6 +318,7 @@ test.describe.serial("a project's page", () => {
       const opaque = (color) => !/rgba\(.*,\s*0(\.\d+)?\)$/.test(color) && color !== "transparent";
       return {
         back: hit(bar.querySelector('[data-page-action="back"]')),
+        filter: hit(bar.querySelector('[data-page-action="page-filter"]')),
         refresh: hit(bar.querySelector('[data-page-action="refresh"]')),
         background: getComputedStyle(bar).backgroundColor,
         page: getComputedStyle(document.body).backgroundColor,
@@ -318,15 +327,16 @@ test.describe.serial("a project's page", () => {
       };
     });
     expect(cover.back, `${depth}: nothing over Back`).toBe(true);
+    expect(cover.filter, `${depth}: nothing over the funnel`).toBe(true);
     expect(cover.refresh, `${depth}: nothing over Refresh`).toBe(true);
     expect(cover.opaque, `${depth}: the bar's background ${cover.background}`).toBe(true);
     expect(cover.background, `${depth}: the page's background`).toBe(cover.page);
     expect(cover.nameUnder, `${depth}: the name scrolled under the bar`).toBe(true);
   }
 
-  test("660 px, between the phone offsets and the phone: Back and Refresh are a finger's size", async ({ page }) => {
+  test("660 px, between the phone offsets and the phone: Back, the funnel and Refresh are a finger's size", async ({ page }) => {
     const projectPage = await openPage(page, { width: 660, height: 800 });
-    for (const action of ["back", "refresh"]) {
+    for (const action of ["back", "page-filter", "refresh"]) {
       const box = await projectPage.locator(`.project-page-toolbar [data-page-action="${action}"]`).boundingBox();
       expect(box.width, `${action} width`).toBeGreaterThanOrEqual(44);
       expect(box.height, `${action} height`).toBeGreaterThanOrEqual(44);
@@ -404,9 +414,10 @@ test.describe.serial("a project's page", () => {
   test("phone: one column, nothing wider than the screen", async ({ page }) => {
     const projectPage = await openPage(page, PHONE);
     await expect(projectPage.locator('[data-block="milestones"]')).toBeVisible();
-    await projectPage.locator(".project-settings summary").click();
-    await expect(projectPage.locator('.project-settings [name="name"]')).toBeVisible();
-    const overflow = await page.evaluate(() => [...document.querySelectorAll(".project-page *")].some((node) => node.getBoundingClientRect().right > window.innerWidth + 1));
+    await projectPage.locator('.project-page-toolbar [data-page-action="settings"]').click();
+    await expect(page.locator('.project-settings-dialog [name="name"]')).toBeVisible();
+    await expect(page.locator('.project-settings-dialog [data-page-action="settings-save"]')).toBeInViewport();
+    const overflow = await page.evaluate(() => [...document.querySelectorAll(".project-page *, .project-settings-dialog *")].some((node) => node.getBoundingClientRect().right > window.innerWidth + 1));
     expect(overflow).toBe(false);
   });
 });

@@ -16,8 +16,8 @@
 // menu is empty and the trigger hides.
 //
 // The twins of the header's priority+ actions (pins, hidden, search, context,
-// Day/Night, Check Usage, fullscreen) show only while their header button
-// does not fit; the header's fit pass hands in which ones that is.
+// Check Usage, Projects, Day/Night, fullscreen) show only while their header
+// button does not fit; the header's fit pass hands in which ones that is.
 //
 // A phone on its side hides the header's meta line, and with it the chips
 // that open something (the watching chip's list, the schedule chip's list,
@@ -54,6 +54,7 @@ export const CHAT_ACTIONS_MENU_ENTRY_IDS = Object.freeze([
   'chat-menu-context',
   'chat-menu-theme-toggle',
   'chat-menu-usage',
+  'chat-menu-projects',
   'chat-menu-fullscreen',
   'chat-menu-compact',
   'chat-menu-share-conversation',
@@ -90,6 +91,7 @@ export const CHAT_ACTIONS_MENU_TWIN_IDS = Object.freeze([
   'chat-menu-search',
   'chat-menu-context',
   'chat-menu-usage',
+  'chat-menu-projects',
   'chat-menu-theme-toggle',
   'chat-menu-fullscreen',
 ]);

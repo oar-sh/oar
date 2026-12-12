@@ -16,6 +16,8 @@ import {
 const PHONE_QUERY = '(max-width: 680px)';
 
 let sessionHistory = null;
+// The overlays' closers by name, once initSessionHistory ran (closeTranscriptView).
+let overlayClosers = new Map();
 let baseTitle = '';
 // The relay knew no conversation the page tried to open, and said so: the
 // empty screen stays until the reader opens one (no question jumps in).
@@ -116,9 +118,26 @@ const OVERLAY_HOSTS = [
   ['summary-modal', { attributes: true, attributeFilter: ['class', 'hidden'], childList: true, subtree: true }],
 ];
 
+// The views that take the transcript's place, which the header's ✕ closes.
+const TRANSCRIPT_VIEW_OVERLAYS = new Set(['inbox', 'status', 'media', 'projects']);
+
+/**
+ * The header's ✕: closes the view (`inbox`, `status`, `media`, `projects`)
+ * with Back's own closer, so it goes back where Back would, and its history
+ * entry goes as for any overlay closed by other means. False when there is
+ * no such closer (before initSessionHistory, the shared reader).
+ */
+export function closeTranscriptView(name) {
+  const close = TRANSCRIPT_VIEW_OVERLAYS.has(name) ? overlayClosers.get(name) : null;
+  if (!close) return false;
+  close();
+  return true;
+}
+
 function watchOverlays(closers) {
-  const overlays = overlayDescriptors(closers)
-    .filter((descriptor) => typeof descriptor.close === 'function')
+  const descriptors = overlayDescriptors(closers).filter((descriptor) => typeof descriptor.close === 'function');
+  overlayClosers = new Map(descriptors.map((descriptor) => [descriptor.name, () => descriptor.close()]));
+  const overlays = descriptors
     .map((descriptor) => ({
       name: descriptor.name,
       find: descriptor.find,

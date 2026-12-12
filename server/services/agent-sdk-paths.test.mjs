@@ -488,10 +488,35 @@ test('a checkout takes an SDK from its node_modules only while the package is th
     fs.mkdirSync(path.join(root, 'node_modules', '@cursor', 'sdk'), { recursive: true });
     fs.writeFileSync(path.join(root, 'node_modules', '@cursor', 'sdk', 'package.json'), '{}');
     assert.equal(agentSdkFromCheckout('cursor', { env: {}, packageRoot: root }), true);
-    assert.equal(agentSdkFromCheckout('claude', { env: {}, packageRoot: root }), false, 'installed without devDependencies: the store');
+    assert.equal(agentSdkFromCheckout('claude', { env: {}, packageRoot: root }), false, 'no hand copy in node_modules: not from the checkout');
     assert.equal(agentSdkFromCheckout('cursor', { env: { OAR_AGENT_SDK_SOURCE: 'store' }, packageRoot: root }), false);
     fs.rmSync(path.join(root, '.git'), { recursive: true });
     assert.equal(agentSdkFromCheckout('cursor', { env: {}, packageRoot: root }), false, 'an install, not a checkout');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a checkout\'s test SDK folder, and the version of a hand copy', async () => {
+  const { checkoutSdkVersion, resolveTestSdkDir } = await import('./agent-sdk-paths.mjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'oar-checkout-'));
+  try {
+    assert.equal(resolveTestSdkDir({ env: {}, packageRoot: root }), null, 'not a checkout');
+    assert.equal(resolveTestSdkDir({ env: { OAR_TEST_SDK_DIR: root }, packageRoot: root }), null, 'not even when named');
+    fs.mkdirSync(path.join(root, '.git'));
+    assert.equal(resolveTestSdkDir({ env: {}, packageRoot: root }), path.join(path.resolve(root), '.oar-test-sdks'));
+    assert.equal(resolveTestSdkDir({ env: { OAR_TEST_SDK_DIR: '  ' }, packageRoot: root }), path.join(path.resolve(root), '.oar-test-sdks'), 'blank: the default');
+    assert.equal(resolveTestSdkDir({ env: { OAR_TEST_SDK_DIR: 'rel/sdks' }, packageRoot: root }), path.resolve('rel/sdks'), 'made absolute');
+    assert.equal(resolveTestSdkDir({ env: { OAR_TEST_SDK_DIR: path.join(root, 'ci') }, packageRoot: root }), path.join(root, 'ci'));
+
+    assert.equal(checkoutSdkVersion('claude', { packageRoot: root }), null, 'no hand copy');
+    const dir = path.join(root, 'node_modules', '@anthropic-ai', 'claude-agent-sdk');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'package.json'), '{}');
+    assert.equal(checkoutSdkVersion('claude', { packageRoot: root }), null, 'no version field');
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ version: '0.3.400' }));
+    assert.equal(checkoutSdkVersion('claude', { packageRoot: root }), '0.3.400');
+    assert.equal(checkoutSdkVersion('somepkg', { packageRoot: root }), null);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

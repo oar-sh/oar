@@ -245,8 +245,8 @@ test.describe("thoughts setting", () => {
 
         await openConversationPage(page, token, conversationId, { expanded });
         const panel = page.locator("#background-tasks-panel");
-        await expect(panel).toBeVisible();
-        if ((await panel.getAttribute("open")) === null) await page.locator("#background-tasks-summary").click();
+        await expect(page.locator("#background-tasks-chip")).toBeVisible();
+        if ((await panel.getAttribute("open")) === null) await page.locator("#background-tasks-chip").click();
         await panel.locator(`[data-subagent-open="${runId}"]`).click();
         const modal = page.locator("#subagent-viewer-modal");
         await expect(modal).toHaveClass(/visible/);

@@ -12,6 +12,7 @@ export const HEADER_ACTIONS = Object.freeze({
   search: { inline: "#message-search-btn", menu: "#chat-menu-search" },
   context: { inline: "#context-btn", menu: "#chat-menu-context" },
   usage: { inline: "#usage-btn", menu: "#chat-menu-usage" },
+  projects: { inline: "#projects-btn", menu: "#chat-menu-projects" },
   theme: { inline: "#theme-toggle-btn", menu: "#chat-menu-theme-toggle" },
   fullscreen: { inline: "#fullscreen-btn", menu: "#chat-menu-fullscreen" },
 });

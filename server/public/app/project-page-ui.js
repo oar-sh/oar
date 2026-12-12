@@ -14,12 +14,13 @@ import { createCoalescedRefresh } from './inbox-view.mjs';
 import { captureDrafts, restoreDrafts } from './inbox-ui.js';
 import { closeContextMenu, openContextMenu } from './context-menu.mjs';
 import {
-  closeBlockText, dropDialogNode, fillMovePositions, ITEM_KEY_PATTERN, milestoneDialogNode, removeLinkDialogNode, sliceDialogNode, sliceMenuItems, milestoneMenuItems, milestoneOfSlice, moveDialogNode, moveProjectEntries, moveTargets,
-  PROJECT_PAGE_CSS, pruneMilestoneFolds, pruneUnfoldedSlices, readHideFinished, readLastSeen, readMilestoneFolds, readUnfoldedSlices, renderProjectPage,
-  reopenDialogNode, SINCE_VISIT_PAGES_MAX, writeHideFinished, writeLastSeen, writeMilestoneFold, writeSliceUnfolded,
+  closeBlockText, dropDialogNode, fillMovePositions, filterPopoverNode, finishedFilter, ITEM_KEY_PATTERN, milestoneDialogNode, modeHides, removeLinkDialogNode, sliceDialogNode, sliceMenuItems, milestoneMenuItems, milestoneOfSlice, moveDialogNode, moveProjectEntries, moveTargets,
+  MILESTONE_FILTER_POPOVER_ID, milestoneSliceFilter, PAGE_FILTER_POPOVER_ID, PROJECT_PAGE_CSS, pruneMilestoneFolds, pruneSliceStateFilters, pruneUnfoldedSlices, readFilterMode, readLastSeen, readMilestoneFolds, readSliceStateFilters, readUnfoldedSlices, renderProjectPage,
+  reopenDialogNode, searchHidesSlice, SINCE_VISIT_PAGES_MAX, SLICE_STATES, updateFilterPopover, writeFilterMode, writeLastSeen, writeMilestoneFold, writeSliceStateFilter, writeSliceUnfolded,
 } from './project-page-view.mjs';
 import { projectThereUrl } from './projects-view.mjs';
-import { captureSettings, renderSettingsNode, restoreSettings, settingsAct } from './project-settings-ui.js';
+import { bindProjectPageDrag, milestoneDropOrder, sliceDropOrder } from './project-page-drag.mjs';
+import { closeSettingsDialog, openSettingsDialog, pageSettings, refreshSettingsDialog, settingsAct, settingsDialogIn } from './project-settings-ui.js';
 import { projectImportAnswerRefusal, projectImportAnswerRequest } from './project-import-view.mjs';
 
 const CHANGE_DEBOUNCE_MS = 400;
@@ -53,10 +54,30 @@ let paint = () => {};
 let changeTimer = null;
 let nextPaired = false;
 let hostBound = false;
-// Hide finished, as chosen on this page (null: as this browser keeps it), and
-// the closed milestones shown anyway because a slice in one was asked for.
-let hideFinished = null;
+// The page funnel's milestones, as chosen on this page (null: as this browser
+// keeps it), and the milestones shown anyway because a slice in one was asked
+// for. The funnel's search lives here only; while it runs, `searchFolds`
+// holds the milestones as they were opened before it ({ before }) and those
+// opened or closed by hand during it ({ toggled }); every other milestone it
+// finds shows open.
+let filterMode = null;
 let shownAnyway = new Set();
+let searchText = '';
+let searchFolds = null;
+// The page funnel's popover while it is open, beside the page in its host.
+let filterPopover = null;
+// The milestones' funnels: each one's search by milestone id (the page's
+// only; its states are kept in this browser), the slices shown anyway because
+// one was asked for, and the one popover open ({ node, milestoneId }).
+let sliceSearches = new Map();
+let shownSlices = new Set();
+let milestoneFilter = null;
+// Drag and drop (project-page-drag.mjs): while a row is lifted or dragged the
+// page is not repainted (the rows under the pointer stay the ones measured);
+// a repaint asked for meanwhile comes once it is let go.
+let dragHeld = false;
+let heldPaint = false;
+const FILTERED_DRAG_TEXT = 'Clear the filter to reorder.';
 
 function storage() {
   try {
@@ -94,9 +115,14 @@ const storeIdOf = (answer) => String(answer?.project?.id || '') || projectId;
  * where the browser keeps nothing.
  */
 export function renderProjectPageInto(host) {
+  if (dragHeld) {
+    heldPaint = true;
+    return;
+  }
   const focused = captureDrafts(host);
   const folds = readMilestoneFolds(storage(), relayIdOf(page), storeIdOf(page));
-  for (const fold of host.querySelectorAll('.project-page .project-milestone-fold[data-milestone-id]')) folds.set(fold.dataset.milestoneId, fold.open);
+  for (const [id, open] of searchFolds ? searchFolds.before : shownFolds(host)) folds.set(id, open);
+  const searching = !!searchText.trim();
   const unfolded = readUnfoldedSlices(storage(), relayIdOf(page), storeIdOf(page));
   const shown = host.querySelector(':scope > .project-page');
   if (shown && shown.dataset.projectId === storeIdOf(page)) {
@@ -105,23 +131,64 @@ export function renderProjectPageInto(host) {
       else unfolded.delete(head.dataset.sliceFold);
     }
   }
-  const kept = captureSettings(host);
-  host.replaceChildren(renderProjectPage(document, page, { lastSeen, failed, openThere, settings: renderSettingsNode, unfolded, hideFinished: hideFinishedNow(), shownAnyway }));
-  restoreSettings(host, kept);
+  const next = renderProjectPage(document, page, {
+    lastSeen, failed, openThere, settings: pageSettings, unfolded, filterMode: filterModeNow(), shownAnyway, search: searchText, filterOpen: !!filterPopover,
+    sliceFilters: sliceFiltersNow(), shownSlices, milestoneFilterOpen: milestoneFilter?.milestoneId || '',
+  });
+  // What lives beside the page (the funnel's popover, the settings dialog)
+  // stays in place, so a repaint keeps its fields' values, focus and caret.
+  const overlays = pageOverlays(host);
+  if (overlays.length) {
+    for (const node of [...host.childNodes]) if (!overlays.includes(node)) node.remove();
+    host.insertBefore(next, overlays[0]);
+  } else {
+    host.replaceChildren(next);
+  }
+  refreshSettingsDialog(page);
   for (const fold of host.querySelectorAll('.project-milestone-fold[data-milestone-id]')) {
-    if (folds.has(fold.dataset.milestoneId)) fold.open = folds.get(fold.dataset.milestoneId);
+    const id = fold.dataset.milestoneId;
+    if (searching) fold.open = searchFolds?.toggled.get(id) ?? true;
+    else if (folds.has(id)) fold.open = folds.get(id);
   }
   restoreDrafts(host, focused);
   markScrolled(host);
+  // A page that loads again or is refused has no funnel: its popover goes.
+  if (filterPopover && !page) closePageFilter();
+  else if (filterPopover) syncPageFilter();
+  // So does a milestone's, once its funnel is gone (no slices, or not shown).
+  if (milestoneFilter && !milestoneFunnel()) closeMilestoneFilter();
+  else if (milestoneFilter) syncMilestoneFilter();
   if (!scrollWatched.has(host)) {
     scrollWatched.add(host);
-    host.addEventListener('scroll', () => markScrolled(host), { passive: true });
+    host.addEventListener('scroll', () => {
+      markScrolled(host);
+      placePageFilter();
+      placeMilestoneFilter();
+    }, { passive: true });
   }
 }
 
-// What the page shows for Hide finished: the choice made on it, else this browser's.
-function hideFinishedNow() {
-  return hideFinished ?? readHideFinished(storage(), relayIdOf(page), storeIdOf(page));
+// The milestones opened or closed on screen, by id.
+function shownFolds(host) {
+  return new Map([...host.querySelectorAll('.project-page .project-milestone-fold[data-milestone-id]')].map((fold) => [fold.dataset.milestoneId, fold.open]));
+}
+
+// The nodes beside the page in `host` that a repaint keeps.
+function pageOverlays(host) {
+  return [filterPopover, milestoneFilter?.node, settingsDialogIn(host)].filter((node) => node && node.parentNode === host);
+}
+
+// Each milestone funnel's states (kept in this browser) and search (this page's), by milestone id.
+function sliceFiltersNow() {
+  const filters = new Map();
+  for (const [id, states] of readSliceStateFilters(storage(), relayIdOf(page), storeIdOf(page))) filters.set(id, { states });
+  for (const [id, search] of sliceSearches) if (search.trim()) filters.set(id, { ...filters.get(id), search });
+  return filters;
+}
+
+// Which milestones the funnel shows: the choice made on the page, else this browser's.
+function filterModeNow() {
+  return filterMode ?? readFilterMode(storage(), relayIdOf(page), storeIdOf(page));
 }
 
 // Back and Refresh stay pinned; once the page has scrolled under them, an edge.
@@ -225,6 +292,7 @@ async function load() {
     // The milestones and slices kept that are gone from the project go too.
     if (Array.isArray(answer.milestones)) {
       pruneMilestoneFolds(storage(), relayId, storeId, answer.milestones.map((milestone) => milestone?.id));
+      pruneSliceStateFilters(storage(), relayId, storeId, answer.milestones.map((milestone) => milestone?.id));
       pruneUnfoldedSlices(storage(), relayId, storeId, answer.milestones.flatMap((milestone) => (Array.isArray(milestone?.slices) ? milestone.slices : []).map((slice) => slice?.id)));
     }
   } else if (!page || result.code) {
@@ -260,11 +328,24 @@ export function openProjectPage(id, { repaint = () => {} } = {}) {
     failed = '';
     openThere = '';
     lastSeen = null;
-    hideFinished = null;
-    shownAnyway = new Set();
+    resetFilter();
   }
   paint();
   return reload({ paired: true });
+}
+
+// Another project, or none: the funnels' choices are read again, the
+// searches are cleared and the popovers close; so does the settings dialog.
+function resetFilter() {
+  closeSettingsDialog({ focus: false });
+  filterMode = null;
+  shownAnyway = new Set();
+  searchText = '';
+  searchFolds = null;
+  sliceSearches = new Map();
+  shownSlices = new Set();
+  closePageFilter();
+  closeMilestoneFilter();
 }
 
 export function closeProjectPage() {
@@ -274,8 +355,7 @@ export function closeProjectPage() {
   failed = '';
   openThere = '';
   lastSeen = null;
-  hideFinished = null;
-  shownAnyway = new Set();
+  resetFilter();
   if (changeTimer) clearTimeout(changeTimer);
   changeTimer = null;
   closeReopen();
@@ -361,7 +441,7 @@ function closeReopen() {
   else reopenDialog.dispatchEvent(new window.Event('close'));
 }
 
-// The slice's "…" button on the page as drawn now (a reload draws a new one).
+// The slice's ⋮ button on the page as drawn now (a reload draws a new one).
 function sliceMenuOf(sliceId) {
   return [...document.querySelectorAll('.project-page [data-page-action="slice-menu"]')].find((node) => node.dataset.sliceId === sliceId) || null;
 }
@@ -455,7 +535,7 @@ function openReopen(opener) {
  */
 export function openSliceReopen(sliceId) {
   const id = String(sliceId || '').trim();
-  // The slice's "…" (Reopen's opener) while the page shows it verified.
+  // The slice's ⋮ (Reopen's opener) while the page shows it verified.
   const find = () => (rawSlice(id)?.state === 'verified' ? sliceMenuOf(id) : null);
   if (projectId && id && !find()) revealProjectPageSlice(id);
   const opener = projectId && id ? find() : null;
@@ -470,29 +550,254 @@ export function openSliceReopen(sliceId) {
 }
 
 /**
- * A slice asked for (by its id or key) whose milestone Hide finished leaves
- * out: that milestone is shown anyway, until Hide finished is chosen again
- * or the page closes. True when it was hidden and is drawn now.
+ * A slice asked for (by its id or key) that the page funnel leaves out: a
+ * search that hides it is cleared, and a milestone its choice leaves out is
+ * shown anyway, until a choice is made again or the page closes. One its
+ * milestone's funnel leaves out is shown anyway too, until that funnel's
+ * states are chosen again or the page closes. True when it was hidden and is
+ * drawn now.
  */
 export function revealProjectPageSlice(slice) {
-  const milestoneId = projectId && page ? milestoneOfSlice(page, String(slice || '').trim()) : '';
-  if (!milestoneId || shownAnyway.has(milestoneId) || !hideFinishedNow()) return false;
+  const wanted = String(slice || '').trim();
+  const milestoneId = projectId && page ? milestoneOfSlice(page, wanted) : '';
+  if (!milestoneId) return false;
+  let shown = false;
+  if (searchText.trim() && searchHidesSlice(page, searchText, wanted)) {
+    searchText = '';
+    const field = filterPopover?.querySelector('.project-filter-search');
+    if (field) field.value = '';
+    shown = true;
+  }
   const milestone = page.milestones.find((item) => String(item?.id || '') === milestoneId);
-  if (milestone?.state !== 'closed') return false;
-  shownAnyway.add(milestoneId);
+  if (!shownAnyway.has(milestoneId) && modeHides(filterModeNow(), milestone?.state)) {
+    shownAnyway.add(milestoneId);
+    shown = true;
+  }
+  const slices = Array.isArray(milestone?.slices) ? milestone.slices : [];
+  const sliceId = String((slices.find((item) => item?.id === wanted) || slices.find((item) => item?.key === wanted))?.id || '');
+  if (sliceId && milestoneSliceFilter(slices, { ...sliceFiltersNow().get(milestoneId), shownAnyway: shownSlices }).hidden.has(sliceId)) {
+    shownSlices.add(sliceId);
+    shown = true;
+  }
+  if (!shown) return false;
   paint();
+  searchFolds = searchText.trim() ? searchFolds : null;
   return true;
 }
 
-// Hide finished, on or off: kept in this browser per relay and project. Either
-// way the milestones shown anyway go back to the rule. The button keeps the focus.
-function toggleHideFinished() {
+// ─── The page funnel ─────────────────────────────────────────────────────────
+// Its popover sits beside the page in the host (pageOverlays), fixed under the
+// funnel: a repaint redraws the funnel and leaves the popover as it is. Esc,
+// a second click on the funnel or a press outside closes it, and the focus
+// goes back to the funnel.
+
+const pageFunnel = () => document.querySelector('.project-page [data-page-action="page-filter"]');
+
+function filterOptions() {
+  return finishedFilter(page?.milestones, { mode: filterModeNow() }).options;
+}
+
+// Under the funnel, its right edge at the funnel's, no taller than the screen
+// below it (a phone's keyboard takes its share of the visual viewport).
+function placePageFilter() {
+  placeUnder(filterPopover, filterPopover ? pageFunnel() : null);
+}
+
+function placeUnder(popover, funnel) {
+  if (!popover || !funnel) return;
+  const rect = funnel.getBoundingClientRect();
+  const width = document.documentElement.clientWidth || window.innerWidth || 0;
+  const height = window.visualViewport?.height || window.innerHeight || 0;
+  popover.style.top = `${Math.round(rect.bottom + 4)}px`;
+  popover.style.right = `${Math.max(8, Math.round(width - rect.right))}px`;
+  if (height) popover.style.maxHeight = `${Math.max(120, Math.round(height - rect.bottom - 12))}px`;
+}
+
+// After a repaint: the choices and counts as the page has them now.
+function syncPageFilter() {
+  updateFilterPopover(filterPopover, filterOptions());
+  placePageFilter();
+}
+
+function openPageFilter(funnel) {
+  const host = funnel.closest('.project-page')?.parentElement;
+  if (!page || !host || filterPopover) return;
+  closeMilestoneFilter();
+  const popover = filterPopoverNode(document, {
+    id: PAGE_FILTER_POPOVER_ID,
+    label: 'Filter milestones',
+    searchLabel: 'Search milestones and slices',
+    placeholder: 'Key, title or owner',
+    search: searchText,
+    name: 'project-page-filter-mode',
+    legend: 'Milestones',
+    options: filterOptions(),
+  });
+  const field = popover.querySelector('.project-filter-search');
+  field.addEventListener('input', () => setSearch(field.value));
+  popover.addEventListener('change', (event) => {
+    if (event.target?.name === 'project-page-filter-mode' && event.target.checked) setFilterMode(event.target.value);
+  });
+  popover.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape') return;
+    event.preventDefault();
+    event.stopPropagation();
+    closePageFilter({ focus: true });
+  });
+  filterPopover = popover;
+  host.append(popover);
+  funnel.setAttribute('aria-expanded', 'true');
+  placePageFilter();
+  document.addEventListener('pointerdown', pressOutsideFilter, true);
+  window.addEventListener('resize', placePageFilter);
+  window.visualViewport?.addEventListener?.('resize', placePageFilter);
+  field.focus({ preventScroll: true });
+}
+
+function closePageFilter({ focus = false } = {}) {
+  if (!filterPopover) return;
+  filterPopover.remove();
+  filterPopover = null;
+  document.removeEventListener('pointerdown', pressOutsideFilter, true);
+  window.removeEventListener('resize', placePageFilter);
+  window.visualViewport?.removeEventListener?.('resize', placePageFilter);
+  const funnel = pageFunnel();
+  funnel?.setAttribute('aria-expanded', 'false');
+  if (focus) funnel?.focus({ preventScroll: true });
+}
+
+// A press outside the popover closes it; one on the funnel is the funnel's
+// click, which closes it itself.
+function pressOutsideFilter(event) {
+  const target = event.target instanceof window.Node ? event.target : null;
+  if (!filterPopover || (target && (filterPopover.contains(target) || pageFunnel()?.contains(target)))) return;
+  closePageFilter({ focus: true });
+}
+
+// The funnel's choice: kept in this browser per relay and project; the
+// milestones shown anyway go back to the rule.
+function setFilterMode(mode) {
   if (!page) return;
-  hideFinished = !hideFinishedNow();
+  filterMode = mode;
   shownAnyway = new Set();
-  writeHideFinished(storage(), relayIdOf(page), storeIdOf(page), hideFinished);
+  writeFilterMode(storage(), relayIdOf(page), storeIdOf(page), mode);
   paint();
-  document.querySelector('.project-page .project-page-hide-finished')?.focus();
+}
+
+// The search filters as it is typed; the milestones it finds open, and the
+// folds come back as they were once it is cleared.
+function setSearch(value) {
+  const was = !!searchText.trim();
+  const now = !!String(value).trim();
+  const host = filterPopover?.parentElement;
+  if (!was && now && host) searchFolds = { before: shownFolds(host), toggled: new Map() };
+  searchText = String(value);
+  paint();
+  if (!now) searchFolds = null;
+}
+
+// ─── A milestone's funnel ────────────────────────────────────────────────────
+// The same kind of popover, over the milestone's slices: a search, the six
+// states as checkboxes with their counts, All and None. One at a time, beside
+// the page like the page funnel's; Esc, a second click on its funnel or a
+// press outside closes it, and the focus goes back to the funnel. The states
+// are kept in this browser per relay, project and milestone; the search lives
+// on the page only.
+
+const milestoneFunnel = () => (milestoneFilter
+  ? [...document.querySelectorAll('.project-page [data-page-action="milestone-filter"]')].find((node) => node.dataset.milestoneId === milestoneFilter.milestoneId) || null
+  : null);
+
+function milestoneFilterOptions(id) {
+  return milestoneSliceFilter(rawMilestone(id)?.slices, { ...sliceFiltersNow().get(id) }).options;
+}
+
+function placeMilestoneFilter() {
+  placeUnder(milestoneFilter?.node, milestoneFunnel());
+}
+
+function syncMilestoneFilter() {
+  updateFilterPopover(milestoneFilter.node, milestoneFilterOptions(milestoneFilter.milestoneId));
+  placeMilestoneFilter();
+}
+
+function openMilestoneFilter(funnel) {
+  const host = funnel.closest('.project-page')?.parentElement;
+  const id = funnel.dataset.milestoneId || '';
+  const milestone = rawMilestone(id);
+  if (!page || !host || !milestone || milestoneFilter) return;
+  closePageFilter();
+  const title = String(milestone.title || milestone.key || '').trim();
+  const node = filterPopoverNode(document, {
+    id: MILESTONE_FILTER_POPOVER_ID,
+    label: `Filter the slices of ${title || 'the milestone'}`,
+    searchLabel: 'Search slices',
+    placeholder: 'Key, title or owner',
+    search: sliceSearches.get(id) || '',
+    type: 'checkbox',
+    name: 'project-milestone-filter-state',
+    legend: 'Slice states',
+    options: milestoneFilterOptions(id),
+    actions: [{ id: 'all', label: 'All' }, { id: 'none', label: 'None' }],
+  });
+  const field = node.querySelector('.project-filter-search');
+  field.addEventListener('input', () => setSliceSearch(id, field.value));
+  node.addEventListener('change', (event) => {
+    if (event.target?.name !== 'project-milestone-filter-state') return;
+    setSliceStates(id, [...node.querySelectorAll('input[name="project-milestone-filter-state"]:checked')].map((input) => input.value));
+  });
+  node.addEventListener('click', (event) => {
+    const action = event.target instanceof Element ? event.target.closest('[data-filter-action]')?.dataset.filterAction : '';
+    if (action === 'all') setSliceStates(id, [...SLICE_STATES]);
+    else if (action === 'none') setSliceStates(id, []);
+  });
+  node.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape') return;
+    event.preventDefault();
+    event.stopPropagation();
+    closeMilestoneFilter({ focus: true });
+  });
+  milestoneFilter = { node, milestoneId: id };
+  host.append(node);
+  funnel.setAttribute('aria-expanded', 'true');
+  placeMilestoneFilter();
+  document.addEventListener('pointerdown', pressOutsideMilestoneFilter, true);
+  window.addEventListener('resize', placeMilestoneFilter);
+  window.visualViewport?.addEventListener?.('resize', placeMilestoneFilter);
+  field.focus({ preventScroll: true });
+}
+
+function closeMilestoneFilter({ focus = false } = {}) {
+  if (!milestoneFilter) return;
+  const funnel = milestoneFunnel();
+  milestoneFilter.node.remove();
+  milestoneFilter = null;
+  document.removeEventListener('pointerdown', pressOutsideMilestoneFilter, true);
+  window.removeEventListener('resize', placeMilestoneFilter);
+  window.visualViewport?.removeEventListener?.('resize', placeMilestoneFilter);
+  funnel?.setAttribute('aria-expanded', 'false');
+  if (focus) funnel?.focus({ preventScroll: true });
+}
+
+function pressOutsideMilestoneFilter(event) {
+  const target = event.target instanceof window.Node ? event.target : null;
+  if (!milestoneFilter || (target && (milestoneFilter.node.contains(target) || milestoneFunnel()?.contains(target)))) return;
+  closeMilestoneFilter({ focus: true });
+}
+
+// The states chosen: kept in this browser; the milestone's slices shown
+// anyway go back to the rule.
+function setSliceStates(id, states) {
+  if (!page) return;
+  writeSliceStateFilter(storage(), relayIdOf(page), storeIdOf(page), id, states);
+  for (const slice of rawMilestone(id)?.slices || []) shownSlices.delete(String(slice?.id || ''));
+  paint();
+}
+
+function setSliceSearch(id, value) {
+  if (String(value).trim()) sliceSearches.set(id, String(value));
+  else sliceSearches.delete(id);
+  paint();
 }
 
 // The Move dialog of a slice, one at a time, outside the page like Reopen's.
@@ -607,7 +912,7 @@ function rawMilestone(milestoneId) {
   return (Array.isArray(page?.milestones) ? page.milestones : []).find((item) => String(item?.id || '') === milestoneId) || null;
 }
 
-// The milestone's "…" button on the page as drawn now (a reload draws a new one).
+// The milestone's ⋮ button on the page as drawn now (a reload draws a new one).
 function milestoneMenuOf(milestoneId) {
   return [...document.querySelectorAll('.project-page [data-page-action="milestone-menu"]')].find((node) => node.dataset.milestoneId === milestoneId) || null;
 }
@@ -647,7 +952,7 @@ async function milestoneStep(milestoneId, step, opener) {
   focusBack(() => milestoneMenuOf(milestoneId), opener);
 }
 
-// The milestone's "…" menu, under its button; Escape gives the button the focus back.
+// The milestone's ⋮ menu, under its button; Escape gives the button the focus back.
 function openMilestoneMenu(opener) {
   const milestoneId = opener.dataset.milestoneId || '';
   const milestone = rawMilestone(milestoneId);
@@ -665,12 +970,12 @@ function openMilestoneMenu(opener) {
   });
 }
 
-// The "…" whose menu is open ({ opener, menu }), and the "…" whose menu a
+// The ⋮ whose menu is open ({ opener, menu }), and the ⋮ whose menu a
 // pointer-down on it has just closed: the click that follows must not open it again.
 let shownMenu = null;
 let pressedShut = null;
 
-// A second click on a "…" closes its menu. With a pointer the press closed it
+// A second click on a ⋮ closes its menu. With a pointer the press closed it
 // already (context-menu.mjs closes on a press outside the menu); a key's
 // click closes it here.
 function menuShutBy(opener) {
@@ -691,7 +996,7 @@ function notePress(event) {
   pressedShut = target && shownMenu?.menu.isConnected && shownMenu.opener.contains(target) ? shownMenu.opener : null;
 }
 
-// A "…" menu under its button (context-menu.mjs): `entries` as the view's
+// A ⋮ menu under its button (context-menu.mjs): `entries` as the view's
 // menu builders answer them, `run(id)` for the one chosen; Escape runs `focus`.
 function openMenuUnder(opener, entries, run, { label, focus }) {
   const items = entries.map((entry) => (entry.note ? { label: entry.label, note: true, id: entry.id } : {
@@ -725,14 +1030,14 @@ function rawSlice(sliceId) {
   return null;
 }
 
-// A slice's "…" menu: Edit, Reopen, Move, Drop, Restore (sliceMenuItems).
+// A slice's ⋮ menu: Edit, Reopen, Move, Drop, Restore (sliceMenuItems).
 function openSliceMenu(opener) {
   const sliceId = opener.dataset.sliceId || '';
   const slice = rawSlice(sliceId);
   if (!slice) return;
   const entries = sliceMenuItems({ state: slice.state, move: moveTargets(page, sliceId).length > 0 });
   const run = (id) => {
-    // Reopen and Move open from the "…" (it carries what they read) as drawn now.
+    // Reopen and Move open from the ⋮ (it carries what they read) as drawn now.
     const from = sliceMenuOf(sliceId) || opener;
     if (id === 'reopen') return openReopen(from);
     if (id === 'move') return openMove(from);
@@ -804,7 +1109,7 @@ function openSliceDialog(opener, { sliceId = '', milestoneId = '' } = {}) {
 
 // A link's Remove (×): asks first, then deletes it. A link has no version: one
 // removed meanwhile answers PROJECT_LINK_NOT_FOUND and the page reloads.
-// Focus goes back to the next link's Remove, else the slice's "…".
+// Focus goes back to the next link's Remove, else the slice's ⋮.
 function openRemoveLink(opener) {
   const data = { ...opener.dataset };
   const sliceId = data.sliceId || '';
@@ -982,7 +1287,13 @@ async function act(target, { back }) {
   if (action === 'slice-menu') return menuShutBy(target) ? null : openSliceMenu(target);
   if (action === 'remove-link') return openRemoveLink(target);
   if (action === 'add-milestone') return openMilestoneDialog(target);
-  if (action === 'hide-finished') return toggleHideFinished();
+  if (action === 'page-filter') return filterPopover ? closePageFilter({ focus: true }) : openPageFilter(target);
+  if (action === 'milestone-filter') {
+    const same = milestoneFilter?.milestoneId === data.milestoneId;
+    if (milestoneFilter) closeMilestoneFilter({ focus: same });
+    return same ? null : openMilestoneFilter(target);
+  }
+  if (action === 'settings') return openSettingsDialog(target.closest('.project-page')?.parentElement, page);
   const card = target.closest('.inbox-item');
   const single = action === 'check-again' || action === 'older' || action.startsWith('settings-');
   const buttons = single ? [target] : [...(card?.querySelectorAll('button') || [target])];
@@ -1017,6 +1328,60 @@ function noteMilestoneFold(head) {
   const fold = head.parentElement;
   if (!fold?.matches('details.project-milestone-fold[data-milestone-id]')) return;
   writeMilestoneFold(storage(), relayIdOf(page), storeIdOf(page), fold.dataset.milestoneId, !fold.open);
+  // During a search: kept through its repaints, and once it is cleared.
+  if (searchFolds) {
+    searchFolds.toggled.set(fold.dataset.milestoneId, !fold.open);
+    searchFolds.before.set(fold.dataset.milestoneId, !fold.open);
+  }
+}
+
+// The page's repaints wait while a row is held; the one asked for meanwhile
+// comes when it is let go.
+function holdRepaints(on) {
+  dragHeld = on;
+  if (on || !heldPaint) return;
+  heldPaint = false;
+  paint();
+}
+
+// A drop sends the full new order with the version shown; the page shows it
+// at once and reloads after the answer. A conflict says the list changed.
+async function sendOrder(url, body, staleText) {
+  const id = projectId;
+  const result = await request(url, { method: 'POST', body });
+  if (id !== projectId) return result;
+  if (!result.ok) {
+    const text = result.code === 'PROJECT_CONFLICT' ? staleText : (readableServerError(result.refusal) || 'The new order did not go through. Try again.');
+    showTransientRelayNotice(text, 6000);
+  }
+  await reload();
+  return result;
+}
+
+/**
+ * A row dropped (project-page-drag.mjs): a slice within its milestone, or a
+ * milestone among those shown (the others keep their places). Returns the
+ * call's promise, or null when the drop changes nothing.
+ */
+function dropRow(drop) {
+  if (!page || !Array.isArray(page.milestones)) return null;
+  const idOf = (item) => String(item?.id || '');
+  if (drop.kind === 'slice') {
+    const milestone = rawMilestone(drop.milestoneId);
+    const slices = Array.isArray(milestone?.slices) ? milestone.slices : [];
+    const order = sliceDropOrder(slices.map(idOf), drop.id, drop.target, drop.edge);
+    if (!order) return null;
+    const byId = new Map(slices.map((slice) => [idOf(slice), slice]));
+    page = { ...page, milestones: page.milestones.map((item) => (item === milestone ? { ...item, slices: order.map((sliceId) => byId.get(sliceId)) } : item)) };
+    paint();
+    return sendOrder(projectUrl(projectId, `/milestones/${encodeURIComponent(idOf(milestone))}/slices/order`), { version: versionOf(milestone.version), order }, 'The milestone changed meanwhile.');
+  }
+  const order = milestoneDropOrder(page.milestones.map(idOf), drop.shown, drop.id, drop.target, drop.edge);
+  if (!order) return null;
+  const byId = new Map(page.milestones.map((milestone) => [idOf(milestone), milestone]));
+  page = { ...page, milestones: order.map((milestoneId) => byId.get(milestoneId)) };
+  paint();
+  return sendOrder(projectUrl(projectId, '/milestones/order'), { version: versionOf(page.project?.version), order }, 'The project changed meanwhile.');
 }
 
 /** The page's buttons inside `host` (the transcript); `back()` shows the list again. */
@@ -1039,8 +1404,13 @@ export function bindProjectPageHost(host, { back = () => {} } = {}) {
       return;
     }
     const target = event.target instanceof Element ? event.target.closest('[data-page-action], [data-inbox-action="verify"], [data-inbox-action="reject"], [data-inbox-action="open"]') : null;
-    if (!target || !target.closest('.project-page')) return;
+    if (!target || !target.closest('.project-page, .project-settings-dialog')) return;
     event.preventDefault();
     void act(target, { back });
+  });
+  bindProjectPageDrag(host, {
+    onHold: holdRepaints,
+    onDrop: (drop) => { void dropRow(drop); },
+    onRefused: () => showTransientRelayNotice(FILTERED_DRAG_TEXT, 4000),
   });
 }

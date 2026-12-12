@@ -97,12 +97,16 @@ test("phone landscape: one-line header, a pick collapses the list without focus,
     await page.waitForTimeout(300);
     expect(await page.evaluate(() => document.activeElement?.id || "")).not.toBe("msg-input");
 
+    // The task panel stands nowhere: its chip sits in the label row.
+    await expect(page.locator("#composer-label-row #background-tasks-chip")).toBeVisible();
+    await expect(page.locator("#background-tasks-panel")).toBeHidden();
+
     // Typing mode: the message box focused and the keyboard's resize.
-    await expect(page.locator("#background-tasks-panel")).toBeVisible();
     await page.locator("#msg-input").focus();
     await page.setViewportSize({ width: SCREEN.width, height: 190 });
     await expect(page.locator("body")).toHaveClass(/\bphone-typing\b/);
     await expect(page.locator("#composer-label-row #composer-settings-label")).toBeHidden();
+    await expect(page.locator("#background-tasks-chip")).toBeHidden();
     await expect(page.locator("#background-tasks-panel")).toBeHidden();
     const gear = page.locator("#composer-float-settings");
     const robot = page.locator("#background-tasks-float");
@@ -129,7 +133,12 @@ test("phone landscape: one-line header, a pick collapses the list without focus,
     // The 🤖 shows the task panel over the composer; a second tap hides it.
     await robot.tap();
     await expect(page.locator("#background-tasks-panel")).toBeVisible();
-    const overlay = await page.locator("#background-tasks-panel").evaluate((el) => el.getBoundingClientRect().bottom);
+    // The panel slides up into place (tasks-overlay-up): read its box once
+    // the slide has ended, not halfway through it.
+    const overlay = await page.locator("#background-tasks-panel").evaluate(async (el) => {
+      await Promise.all(el.getAnimations().map((animation) => animation.finished));
+      return el.getBoundingClientRect().bottom;
+    });
     expect(overlay).toBeLessThanOrEqual(geometry.area.top + 0.5);
     await robot.tap();
     await expect(page.locator("#background-tasks-panel")).toBeHidden();
@@ -138,8 +147,28 @@ test("phone landscape: one-line header, a pick collapses the list without focus,
     await page.setViewportSize(SCREEN);
     await expect(page.locator("body")).not.toHaveClass(/\bphone-typing\b/);
     await expect(page.locator("#composer-settings-label")).toBeVisible();
-    await expect(page.locator("#background-tasks-panel")).toBeVisible();
+    await expect(page.locator("#background-tasks-chip")).toBeVisible();
+    await expect(page.locator("#background-tasks-panel")).toBeHidden();
     await expect(gear).toBeHidden();
+
+    // The chip opens the same overlay over the transcript; a tap elsewhere closes it.
+    await page.locator("#background-tasks-chip").tap();
+    await expect(page.locator("#background-tasks-panel")).toBeVisible();
+    await expect(page.locator("#background-tasks-chip")).toHaveAttribute("aria-expanded", "true");
+    // Read both once the slide has ended and the composer row has had two
+    // frames to settle after the keyboard went down.
+    const slideUp = await page.evaluate(async () => {
+      const panel = document.getElementById("background-tasks-panel");
+      await Promise.all(panel.getAnimations().map((animation) => animation.finished));
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      return {
+        panel: panel.getBoundingClientRect().bottom,
+        area: document.getElementById("input-area").getBoundingClientRect().top,
+      };
+    });
+    expect(slideUp.panel).toBeLessThanOrEqual(slideUp.area + 0.5);
+    await page.locator("#messages").tap({ position: { x: 20, y: 20 } });
+    await expect(page.locator("#background-tasks-panel")).toBeHidden();
   } finally {
     for (const id of ids.filter(Boolean)) {
       await request.post("/api/background-tasks", { headers, data: { conversationId: id, tasks: [] } }).catch(() => {});

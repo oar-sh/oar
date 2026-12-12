@@ -1,8 +1,9 @@
 // The agent SDKs (and koffi on Windows) are installed on demand from the pins
 // folders in server/agent-sdks/: an exact manifest (pin.json, package.json
 // once installed) and the lockfile `npm ci` installs from (pin-lock.json). A
-// git checkout runs the same versions from its own node_modules, so the root
-// package names every pin at the same version.
+// git checkout's tests load the same folders from its test SDK folder
+// (npm run test:sdks), its relay from the store, so the root package names
+// none of them: one place chooses a version, under the same 21-day rule.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -18,7 +19,7 @@ const readJson = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
 const EXACT_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 const ENTRIES = { claude: ['entry.mjs'], cursor: ['entry.mjs', 'entry-sqlite.mjs'], koffi: ['entry.cjs'] };
 // The package each folder exists for; the rest are its peers, which npm
-// installs beside it in a checkout too.
+// installs beside it.
 const MAIN = { claude: '@anthropic-ai/claude-agent-sdk', cursor: '@cursor/sdk', koffi: 'koffi' };
 
 test('the pins folders are claude, cursor and koffi, each with its entries', () => {
@@ -52,48 +53,58 @@ test('every pin is an exact version, and its lockfile may ship', () => {
   }
 });
 
-test('the root package holds every pin as a devDependency at the same version, for a checkout', () => {
+test('the root package names no package of a pins folder', () => {
   const root = readJson(path.join(repoRoot, 'package.json'));
-  const rootLock = readJson(path.join(repoRoot, 'package-lock.json'));
+  const fields = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies', 'bundleDependencies', 'bundledDependencies', 'overrides'];
   for (const id of listPinsFolders(pinsDir)) {
     const pkg = readJson(path.join(pinsDir, id, PIN_MANIFEST));
     assert.ok(pkg.dependencies[MAIN[id]], `${id}: the pins folder pins ${MAIN[id]}`);
-    for (const [name, version] of Object.entries(pkg.dependencies)) {
-      // An install gets them on demand; a shipped dependency would bring them back.
-      assert.equal(root.dependencies?.[name], undefined, `${id}: ${name} must not be a dependency of the package`);
-      assert.equal(root.devDependencies?.[name], version, `${id}: the root devDependencies name ${name} ${root.devDependencies?.[name]}, the pins folder ${version}`);
-      assert.equal(rootLock.packages[`node_modules/${name}`]?.version, version, `${id}: the root lockfile holds another ${name}`);
+    for (const name of Object.keys(pkg.dependencies)) {
+      for (const field of fields) {
+        const named = Array.isArray(root[field]) ? root[field].includes(name) : Object.hasOwn(root[field] || {}, name);
+        // Bump it in server/agent-sdks/<id>/pin.json and run scripts/agent-sdk-lock.mjs (DEVELOPING.md).
+        assert.equal(named, false, `${id}: ${name} belongs in server/agent-sdks/${id}/${PIN_MANIFEST}, not in the root package's ${field}`);
+      }
     }
   }
 });
 
 test('lockProblems finds what must not ship', () => {
   const pkg = { name: 'oar-agent-sdk-claude', dependencies: { a: '1.0.0' } };
+  const fetched = (name, version) => ({ version, resolved: `https://registry.npmjs.org/${name}/-/${name}-${version}.tgz`, integrity: 'sha512-AAAA' });
   const good = {
     name: pkg.name,
     packages: {
       '': { name: pkg.name, dependencies: { a: '1.0.0' } },
-      'node_modules/a': { version: '1.0.0' },
-      'node_modules/a-linux-x64-musl': { version: '1.0.0', os: ['linux'], libc: ['musl'] },
-      'node_modules/zod': { version: '4.6.7' },
+      'node_modules/a': fetched('a', '1.0.0'),
+      'node_modules/a-linux-x64-musl': { ...fetched('a-linux-x64-musl', '1.0.0'), os: ['linux'], libc: ['musl'] },
+      'node_modules/zod': fetched('zod', '4.6.7'),
     },
   };
   assert.deepEqual(lockProblems('claude', pkg, good), []);
   const bad = structuredClone(good);
   bad.packages['node_modules/a'].version = '1.0.1';
   bad.packages['node_modules/a-linux-x64-musl'].libc = undefined;
-  bad.packages['node_modules/b/node_modules/zod'] = { version: '4.3.6' };
-  bad.packages['node_modules/c'] = { version: '1.0.0', hasInstallScript: true };
+  bad.packages['node_modules/b/node_modules/zod'] = fetched('zod', '4.3.6');
+  bad.packages['node_modules/c'] = { ...fetched('c', '1.0.0'), hasInstallScript: true };
+  bad.packages['node_modules/d'] = { ...fetched('d', '1.0.0'), resolved: 'https://mirror.example.com/d/-/d-1.0.0.tgz' };
+  bad.packages['node_modules/e'] = { ...fetched('e', '1.0.0'), integrity: 'sha1-AAAA' };
   const problems = lockProblems('claude', pkg, bad).join('\n');
   assert.match(problems, /a: the lock holds 1\.0\.1/);
   assert.match(problems, /no "libc": \["musl"\]/);
   assert.match(problems, /zod 4\.3\.6, below 4\.6\.6/);
   assert.match(problems, /install script: c/);
+  assert.match(problems, /node_modules\/d resolves to https:\/\/mirror\.example\.com\//);
+  assert.match(problems, /node_modules\/e has no sha512 integrity/);
+  // A link entry (a workspace) has neither, and needs neither.
+  const linked = structuredClone(good);
+  linked.packages['node_modules/w'] = { resolved: 'w', link: true };
+  assert.deepEqual(lockProblems('claude', pkg, linked), []);
   // koffi's lock holds exactly koffi with a script.
   const koffiPkg = { name: 'oar-agent-sdk-koffi', dependencies: { koffi: '3.3.4' } };
   const koffiLock = {
     name: koffiPkg.name,
-    packages: { '': { name: koffiPkg.name, dependencies: { koffi: '3.3.4' } }, 'node_modules/koffi': { version: '3.3.4', hasInstallScript: true } },
+    packages: { '': { name: koffiPkg.name, dependencies: { koffi: '3.3.4' } }, 'node_modules/koffi': { ...fetched('koffi', '3.3.4'), hasInstallScript: true } },
   };
   assert.deepEqual(lockProblems('koffi', koffiPkg, koffiLock), []);
   koffiLock.packages['node_modules/koffi'].hasInstallScript = false;

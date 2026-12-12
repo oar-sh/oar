@@ -34,6 +34,14 @@
 //                                            the owner's "Move to milestone…"
 //                                            ({ milestone, after?, version,
 //                                            milestoneVersion })
+//   POST   /api/projects/:projectId/milestones/:milestoneId/slices/order
+//                                            the owner's drag of a slice: the
+//                                            milestone's slices in a new order
+//                                            ({ order, version }); not in a
+//                                            closed milestone
+//   POST   /api/projects/:projectId/milestones/order
+//                                            the owner's drag of a milestone
+//                                            ({ order, version: the project's })
 //   POST   /api/projects/:projectId/milestones
 //                                            add a milestone ({ key, title,
 //                                            goal?, after?, version: the
@@ -507,6 +515,44 @@ export function registerProjectRoutes(app, {
       logged('move slice', req.params.projectId, outcomeOf(error));
       sendError(res, error, 'move slice');
     }
+  });
+
+  // POST /api/projects/:projectId/milestones/:milestoneId/slices/order — the
+  // owner's drag on the page: { order: every slice id of the milestone, in the
+  // new order; version: the milestone's version as shown }. A stale version or
+  // another list is a 409 conflict whose details carry the current order. A
+  // closed milestone keeps its order (409 PROJECT_MILESTONE_CLOSED); the check
+  // and the write run in one synchronous step.
+  app.post('/api/projects/:projectId/milestones/:milestoneId/slices/order', auth, (req, res) => {
+    if (refuseRemote(req, res)) return;
+    ownerChange(res, 'reorder slices', req.params.projectId, (service) => {
+      const body = bodyOf(req);
+      const version = versionOf(body, 'version', 'milestone\'s version as shown');
+      if (!Array.isArray(body.order) || body.order.some((item) => typeof item !== 'string')) {
+        throw new ProjectError(PROJECT_ERRORS.invalid, 'order is the milestone\'s full list of slices', { field: 'order' });
+      }
+      const milestoneRef = toText(req.params.milestoneId);
+      const [milestone] = service.readProject(req.params.projectId, { historyLimit: 0, milestone: milestoneRef }).milestones;
+      if (milestone?.state === 'closed') {
+        throw new ProjectError(PROJECT_ERRORS.milestoneClosed, 'the milestone is closed: its slices keep their order', { milestoneId: milestone.id });
+      }
+      return service.reorderSlices({ kind: 'person' }, req.params.projectId, milestoneRef, body.order, { version });
+    });
+  });
+
+  // POST /api/projects/:projectId/milestones/order — the owner's drag of a
+  // milestone: { order: every milestone id of the project, in the new order;
+  // version: the project's version as shown }. Conflicts as above.
+  app.post('/api/projects/:projectId/milestones/order', auth, (req, res) => {
+    if (refuseRemote(req, res)) return;
+    ownerChange(res, 'reorder milestones', req.params.projectId, (service) => {
+      const body = bodyOf(req);
+      const version = versionOf(body, 'version', 'project\'s version as shown');
+      if (!Array.isArray(body.order) || body.order.some((item) => typeof item !== 'string')) {
+        throw new ProjectError(PROJECT_ERRORS.invalid, 'order is the full list of milestones', { field: 'order' });
+      }
+      return service.reorderMilestones({ kind: 'person' }, req.params.projectId, body.order, { version });
+    });
   });
 
   // ─── The owner's milestones, slices and links ──────────────────────────────

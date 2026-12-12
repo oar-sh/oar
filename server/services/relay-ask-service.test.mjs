@@ -34,7 +34,7 @@ function setup({ onSystemAnswer, onAnswered, checkAnswer } = {}) {
       noteQuestion: (question) => asked.push(question),
       noteQuestionAnswered: (outcome) => answered.push(outcome),
     },
-    pushQuestion: (question) => pushed.push(question),
+    notifyAsk: (question) => pushed.push(question),
     ...(onSystemAnswer ? { onSystemAnswer } : {}),
     ...(onAnswered ? { onAnswered } : {}),
     ...(checkAnswer ? { checkAnswer } : {}),
@@ -62,9 +62,11 @@ test('an ask is stored for its session, shown as kind ask, and told to the watch
   assert.equal(emitted.at(-1).event, RELAY_ASK_SOCKET_EVENT);
   assert.equal(emitted.at(-1).payload.pending, 1);
   assert.deepEqual(asked, [{ id: ask.id, conversationId: WORKER, prompt: 'Which database?', choices: ['Postgres', 'SQLite'], kind: 'ask' }]);
-  assert.equal(pushed.length, 0, 'no push for a normal ask');
+  // Every card reaches notifyAsk with its urgency; the web push takes only urgency now (push-dispatch-service).
+  assert.deepEqual(pushed, [{ id: ask.id, conversationId: WORKER, prompt: 'Which database?', choices: ['Postgres', 'SQLite'], urgency: 'normal' }]);
   service.create({ conversationId: LEAD, createdBy: LEAD, question: 'Now?', urgency: 'now' });
-  assert.equal(pushed.length, 1, 'urgency now pushes');
+  assert.equal(pushed.length, 2);
+  assert.equal(pushed.at(-1).urgency, 'now');
   assert.equal(service.get('ask_fixture02').session.startedBy, 'owner');
 });
 
@@ -290,6 +292,7 @@ test('the loop guard\'s card has no asker, so no agent may withdraw it; it is pu
   assert.equal(row.created_by, null);
   assert.deepEqual(JSON.parse(row.creator_json), { system: 'loop_guard', scheduleId: 'sch_1' });
   assert.deepEqual(pushed.at(-1).context, { variant: 'loop_guard' });
+  assert.equal(pushed.at(-1).urgency, 'now');
   assert.equal(service.pendingLoopGuardCard(LEAD).id, card.id);
   assert.equal(service.pendingLoopGuardCard(WORKER), null);
   for (const by of [{ byConversationId: LEAD }, { byConversationId: '' }, { byRelayId: 'instance-lab' }]) {

@@ -115,9 +115,10 @@ ignore-scripts=true  # no dependency's install script runs
   say nothing), so `devEngines.packageManager` in `package.json` asks for `>=11.15.0` with
   `onFail: "warn"`: npm warns, nothing fails. npm 12 reads the same `package-lock.json`, so
   `npm ci` works on both.
-- **The agent SDKs are root devDependencies too, under the same rule.** Bumping one (step 3 of
-  [Agent SDKs on demand](#agent-sdks-on-demand)) to a version under 21 days old needs the
-  one-command exclude below for each package you bump.
+- **The agent SDKs are not in the root package, but the same rule chooses their versions.**
+  `scripts/agent-sdk-lock.mjs` copies the repository `.npmrc` into the folder where npm writes a
+  pins lock, so a pin under 21 days old needs the exclude below for each package you bump (step 2
+  of [Agent SDKs on demand](#agent-sdks-on-demand)).
 
 ### An urgent fix younger than 21 days
 
@@ -128,7 +129,13 @@ one package on that one command:
 npm install --save-exact <pkg>@<version> --min-release-age-exclude=<pkg>
 ```
 
-(add `-D` for a devDependency). `.npmrc` stays as it is, and only the named package skips the age
+(add `-D` for a devDependency). For an agent SDK pin the same flag goes to the pins lock script:
+
+```sh
+node scripts/agent-sdk-lock.mjs claude --min-release-age-exclude=@anthropic-ai/claude-agent-sdk
+```
+
+`.npmrc` stays as it is, and only the named package skips the age
 rule: a dependency it brings still follows it, so npm takes the newest version in that dependency's
 range that is 21 days old, and fails only when no version in the range is. If the fix needs a younger
 one, read it and name it with a second `--min-release-age-exclude=<dep>`. The lockfile then holds the
@@ -138,6 +145,38 @@ and 11.16 apply the age rule but know no exclude and refuse the version). The re
 offline against a registry on 127.0.0.1, by `tests/npm-policy/release-age-override.test.mjs`
 (`OAR_TEST_NPM_CLI=<path to npm-cli.js>` picks the npm it runs):
 `node --test tests/npm-policy/release-age-override.test.mjs`.
+
+### The trust-downgrade check
+
+`npm run check:trust` (`scripts/npm-trust-check.mjs`) reads `package-lock.json` and
+`server/agent-sdks/*/pin-lock.json` and, for every package resolved from registry.npmjs.org, the
+registry's full document of that package (one fetch each). It refuses a locked version whose publish
+evidence is weaker than that of any version published before it: a staged publish (an approver),
+then a trusted publisher with a provenance attestation, then a provenance attestation, then none. A
+package that publishes from CI and then gets a release published by hand is what a stolen maintainer
+token looks like. Earlier means earlier by publish time, not by semver; a stable version is compared
+with stable versions only. The rules are pnpm's `trustPolicy: no-downgrade` (the script names the
+source it follows).
+
+- **Run it by hand after any `npm install` or `npm update` that changed `package-lock.json`.**
+  `scripts/agent-sdk-lock.mjs` and `scripts/pack-release.mjs` run it themselves (see below). It
+  needs the network, so it is not part of `npm test`; its own unit test
+  (`scripts/npm-trust-check.test.mjs`) is offline. `node scripts/npm-trust-check.mjs <lock>...`
+  checks named lockfiles, `--ref <commit>` a commit's locks.
+- It prints one line per problem and exits 1 on a downgrade or when a registry document cannot be
+  read: it fails closed. So does a lock that is not lockfileVersion 2 or 3, an entry (other than a
+  link or a bundled one) that does not come from registry.npmjs.org, a publish time that is not a
+  date, and a run that checked no version. One limit of 3 minutes holds for the whole run, and
+  after the first network failure no new fetch starts, so a release fails within minutes when the
+  registry hangs. Two points are stricter than pnpm: a junk publish time of the locked version
+  fails (pnpm compares it as no date), and prereleases are read in semver's loose grammar, as pnpm
+  does (`1.0.0beta1` is one). Behind a proxy, set `NODE_USE_ENV_PROXY=1` (Node's `fetch` uses no proxy
+  otherwise).
+- **A finding is resolved first**: lock an older or newer version that is not a downgrade. Only when
+  the drop is explained (a maintainer left CI publishing, say, and the release was checked) add it to
+  `scripts/npm-trust-exceptions.json`:
+  `[{ "package": "<name>@<version>", "reason": "<why it is fine>" }]`. Say why in the commit, as
+  for the release-age override. The check reports an entry that skips nothing any more; remove it.
 
 ### What a global install gets
 
@@ -159,6 +198,13 @@ of the four rules above applies there. What holds there:
   (`pack-release.mjs` refuses a tarball without the file; `OAR_PACK_NPM_CLI=<path to npm-cli.js>`
   picks the npm). On npm 12 only the exact pins hold; the dependencies of dependencies resolve
   afresh at install time.
+- **The trust check runs before the pack.** `pack-release.mjs` runs
+  [the trust-downgrade check](#the-trust-downgrade-check) on the packed commit's `package-lock.json`
+  and pin locks, with that commit's exceptions list, and prints its lines to stderr (stdout stays the
+  tarball's path). On a downgrade, or when a registry document cannot be read, it packs nothing and
+  exits 1. There is no switch to skip it: resolve the finding, or add an exception in a commit and
+  pack that commit. Packing therefore needs registry.npmjs.org (`NODE_USE_ENV_PROXY=1` behind a
+  proxy).
 - `tests/npm-policy/packed-install.test.mjs` packs `HEAD` that way, serves it from a registry on
   127.0.0.1 with the `_hasShrinkwrap` flag registry.npmjs.org sets (everything else passed on to
   the configured registry), installs it with `npm i -g` into a temp prefix and checks the tree: on
@@ -380,8 +426,9 @@ SDK.
 
 **Loader** (`server/agent-sdk-loader.mjs`, `loadAgentSdk(sdk, { entry })`). In order:
 `OAR_AGENT_SDK_DIR_<SDK>` (the folder the relay launched the worker with, kept for the worker's
-life), then in the relay the store's ready folder, then in a git checkout the devDependency;
-otherwise `AgentSdkMissingError`. The launch gate in `server-runtime.mjs`
+life), then in a git checkout a copy hand-installed in its `node_modules`, then in the relay the
+store's ready folder, then in a checkout's tests (any process of a checkout but the relay) the
+test SDK folder; otherwise `AgentSdkMissingError`, which names `npm run test:sdks` in a checkout. The launch gate in `server-runtime.mjs`
 (`agentSdkDirForLaunch`) maps claude, claude-api and deepseek workers to `claude` and cursor
 workers to `cursor`, and passes the folder on. A missing SDK never holds the request: the chat
 opens at once with the worker launch note *Installing the … SDK*, the turn stays queued, and the
@@ -390,14 +437,31 @@ queued until a later install (Retry in Settings, or the automatic retry) succeed
 `relay-singleton-guard.mjs`; without it a lock whose holder's start is unknown is stale on Windows
 when it was written before the last boot or its pid runs a program other than Node.
 
-**A checkout** runs the devDependencies and leaves the store alone: the root `package.json` names
-every pin of every folder as a devDependency at the same version. That holds only while the SDK
-packages are really installed in its `node_modules`; without them (after `npm install --omit=dev`,
-say) the checkout uses the store like an install. Only the pinned packages match: the root lockfile
-resolves their transitive dependencies on its own, so a checkout's tree can differ from the store's
-in those. `OAR_AGENT_SDK_SOURCE=store`
-makes a checkout use the store (in `~/.oar/sdks` or `%APPDATA%\oar\sdks`, shared with a global
-install, unless `OAR_SDK_DIR` names another folder).
+**A checkout.** The root `package.json` names no package of a pins folder
+(`server/agent-sdk-pins.test.mjs` holds that), so `npm ci` installs no SDK.
+
+- *A relay started from a checkout* uses the store exactly as an install does: the reconcile at
+  start installs the SDKs of the providers in use into `~/.oar/sdks` or `%APPDATA%\oar\sdks`
+  (shared with a global install on the same machine, unless `OAR_STATE_ROOT` or `OAR_SDK_DIR`
+  names another folder), and `oar sdk install <sdk>` writes there.
+- *The tests* (every other process of a checkout) load the SDKs from the checkout's test SDK
+  folder, `.oar-test-sdks/<sdk>/<version>-<hash8>/` at the root (gitignored, never packed), or
+  the absolute folder `OAR_TEST_SDK_DIR` names (a deep worktree on Windows, whose path would pass
+  the store's 120-character limit, or a CI runner's cache). `npm run test:sdks`
+  (`scripts/test-sdks.mjs`) fills it: the store's own install (`npm ci --ignore-scripts` from
+  `pin-lock.json`, marker, lock) with `--prefer-offline`, so a second checkout copies from npm's
+  cache. It fills `claude` and `cursor`, and `koffi` on Windows; `--reinstall` forces fresh
+  folders. It never touches the relay's store. A scratch relay a test starts gets the test folder
+  as its `OAR_SDK_DIR` (`tests/relay-server-harness.mjs`); the boot test's scratch relay
+  (`tests/helpers/scratch-relay-env.mjs`) keeps its store in its own state root. A unit test
+  that reads a real process's identity points its own `OAR_SDK_DIR` at the test folder for
+  that test (`tests/helpers/test-sdk-store.mjs`), so Windows finds koffi there.
+  `npm test` first runs `scripts/check-test-sdks.mjs`, which downloads nothing and stops the run
+  with the fill command when a folder is missing or from older pins.
+- *A hand copy*: an SDK package installed by hand in the checkout's `node_modules` (to try a
+  version before pinning it) wins over both; `oar doctor` shows it with its version against the
+  pin, and the check prints a note when they differ. `OAR_AGENT_SDK_SOURCE=store` skips hand
+  copies and the test folder: the process loads from the store only.
 
 **Bumping an SDK** (or one of its peers, or koffi):
 
@@ -408,14 +472,14 @@ install, unless `OAR_SDK_DIR` names another folder).
    a copy named `package.json` in a temporary folder). It also refuses a lock that holds
    another version than `pin.json`, a zod below 4.6.6, a musl build without
    `"libc": ["musl"]`, or a package with an install script (koffi's lock: exactly koffi, whose
-   script the install never runs; its binary comes from `@koromix/koffi-win32-<arch>`).
-3. In the repository root, `npm i -D -E <package>@<the same version>` for every version you
-   changed, a bumped peer included, so the checkout's devDependencies (exact, no `^`) and the root
-   lockfile match the pins.
-   `server/agent-sdk-pins.test.mjs` fails until they are equal. Do this on Linux too: the root
-   lockfile holds the same platform entries. The root `.npmrc` refuses a version under 21 days
-   old; for such a pin add `--min-release-age-exclude=<package>` to that command (see
-   [An urgent fix younger than 21 days](#an-urgent-fix-younger-than-21-days)).
+   script the install never runs; its binary comes from `@koromix/koffi-win32-<arch>`), and a
+   lock entry that is not from registry.npmjs.org or has no sha512. npm runs with the repository
+   `.npmrc` and must be 11.15.0 or newer, so a version under 21 days old is refused; for such a
+   pin add `--min-release-age-exclude=<package>` (npm 11.17.0 or newer; see
+   [An urgent fix younger than 21 days](#an-urgent-fix-younger-than-21-days)). Last, it runs
+   [the trust-downgrade check](#the-trust-downgrade-check) on the new lock (network); on a finding
+   it exits non-zero and the old `pin-lock.json` stays.
+3. Run `npm run test:sdks`: the changed pins fill a new folder in the test SDK folder.
 4. Read the new lock's platform entries: every Linux build names its `libc`, and a vendor that
    added or dropped a platform changes what *Not available on this platform* covers (update the
    platform table in `docs/install.md`).
@@ -453,6 +517,8 @@ Common routes:
 - Previews: `/api/previews`, `/api/previews/:token` (publish a local dev server; see `docs/preview-servers.md`)
 - Remote relays: `/api/relay/identity`, `/api/remote-relays`, `/api/remote-relays/:id`, `/api/remote-relays/:id/check`, `/api/remote-relays/pair`, `/api/settings/remote-relays`, `/api/settings/agent-sessions`; agent tool calls go through `/api/remote-relays/tool`, and workers read `/api/remote-relays/summary` and `/api/remote-relays/inflight`. With agent sessions on, the relay itself is a target of the tool (its name, or `this`): the dispatcher (`server/services/remote-relay-dispatcher.mjs`) hands such a call to the loopback client (`server/services/remote-relay-loopback.mjs`), which runs it through the relay's own Express handler in-process, with the relay's token and the `x-oar-remote-*` headers. A session an agent creates here therefore goes through the same routes as one a paired relay creates (bootstrap, message, conversation, questions, cancel-turn, archive); the inbound switch does not apply to a loopback request, and it alone may store an origin with `local: true`
 - Uploads: `/api/upload`, `/api/upload/:sha256/content`
+- Chat bots: `/api/bots` (GET: the bots, never a token; POST: add one with `{ name, token }`, checked with Telegram's getMe), `/api/bots/:id` (PATCH: `{ name?, flags? }`, the four notice flags; DELETE: the bot, its token and its links), `/api/bots/:id/token` (POST: `{ token }`, a new token for the same bot, checked with getMe, links kept; write only), `/api/bots/:id/link-code` (POST: a single-use start code for `/start CODE`, 10 minutes), `/api/bots/:id/unlink-chat` (POST), `/api/bots/:id/restart-poll` (POST: poll a stopped bot again, the chat link kept; no token in or out), `/api/bots/:id/sessions/:conversationId` (POST: link a session, the bot's first link its default, 409 for an archived one; DELETE: unlink, also of an archived one; the oldest live link left becomes the default, else the oldest archived one), `/api/bots/:id/sessions/:conversationId/default` (POST: make a linked session the default, 409 `BOT_SESSION_ARCHIVED` for an archived one). Person-only. A bot in GET has `sessions`, `[{ conversationId, isDefault, archived }]`. An archived session keeps its links; while it is archived, `telegram-bot-outbound.mjs` sends nothing for it to the bots it is linked to (other bots go by their flags) and `telegram-bot-inbound.mjs` answers a plain message to it as the default, a reply to its message and `/use` on it (by number, or by a name no live session matches) with a short text and queues nothing. The bots are wired in `server/services/telegram-bot-wiring.mjs`; `server/services/telegram-bot-service.mjs` long-polls each bot (it stops on a 409 conflict or a refused token) and links the chat that sends the code. The e2e specs point a test relay's bots at a fake Telegram (`tests/fake-telegram-api.mjs`) with `tests/telegram-fake-preload.mjs`, the only writer of the wiring's `TELEGRAM_TEST_HOOK`; the wiring takes it only as a loopback http URL, and no env var or setting reaches it.
+- Chat bots, webhook mode: `/api/bots/:id/mode` (POST: `{ mode: 'polling' | 'webhook' }`; person-only; webhook mode calls Telegram's setWebhook with the relay's public https address and a fresh random secret, polling calls deleteWebhook; a bot never polls and takes webhooks at once). `/api/telegram/:botId/webhook` (POST) is public by design (`TELEGRAM_WEBHOOK_API_ROUTES`): Telegram cannot send the relay's credentials, so it is fenced by `X-Telegram-Bot-Api-Secret-Token`, compared in constant time with that bot's stored SHA-256 of the secret (the secret itself is not kept, logged or shown). Every refusal is the same empty 401. Routes in `server/routes/telegram-webhook-routes.mjs`.
 
 All authenticated routes accept either:
 
@@ -1190,9 +1256,12 @@ using `/usr/bin/node`.
 
 ### Unit tests
 
-Unit tests are colocated as `*.test.mjs` and run with the Node test runner:
+Unit tests are colocated as `*.test.mjs` and run with the Node test runner. They load the agent
+SDKs from the checkout's test SDK folder, which you fill once per checkout (and again after a pin
+changes; `npm test` says when):
 
 ```bash
+npm run test:sdks  # once: the pinned agent SDKs into .oar-test-sdks (or OAR_TEST_SDK_DIR), from npm's cache when it can
 npm test           # quiet: prints only failing tests (with their file's stderr) and a summary line
 npm run test:verbose   # the same run with Node's spec reporter: every test, passing or not
 ```

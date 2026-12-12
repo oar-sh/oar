@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { devices, expect, test } from "@playwright/test";
 
 import { startConversation, settleFakeWorkers } from "./helpers/fake-worker.mjs";
+import { clickHeaderAction } from "./header-actions-helpers.mjs";
 import { apiOf, seeded } from "./project-seed-helpers.mjs";
 import { startRelayServer } from "./relay-server-harness.mjs";
 
@@ -24,6 +25,8 @@ import { startRelayServer } from "./relay-server-harness.mjs";
  * the next tap opens the view again at that page, the milestone still open.
  * Back walks the page, then the list.
  * However it is left, the session's transcript takes the list's place.
+ * The header's ✕ closes Projects, the Inbox, Status and Media with the
+ * history as Back leaves it.
  */
 
 test.use({ ...devices["Pixel 7"], browserName: "chromium" });
@@ -89,15 +92,11 @@ test.describe.serial("Projects when the app comes back", () => {
   const fold = (page, title) => projectPage(page).locator(".project-milestone-fold", { hasText: title });
 
   /**
-   * The Projects button sits in the session list, an overlay on a phone: off
-   * the screen (yet "visible") until the list is open.
+   * The Projects button: 📁 in the chat header, or its twin under ︙ where
+   * the header has no room for it.
    */
   async function tapProjects(page) {
-    if (!(await page.locator("#sidebar").evaluate((node) => node.classList.contains("open")))) {
-      await page.locator("#sidebar-toggle").tap();
-    }
-    await expect(projectsButton(page)).toBeInViewport({ ratio: 1 });
-    await projectsButton(page).tap();
+    await clickHeaderAction(page, "projects");
   }
 
   /**
@@ -261,6 +260,56 @@ test.describe.serial("Projects when the app comes back", () => {
     await expect.poll(() => convParam(page)).toBe(origin);
   });
 
+  test("the header's ✕ closes Projects, the Inbox, Status and Media as Back does: the same history length and position", async ({ page }) => {
+    const entry = () => page.evaluate(() => ({ length: history.length, position: history.state?.oarPos }));
+    const closeButton = page.locator("#view-close-btn");
+    const views = [
+      { name: "Projects", bodyClass: /\bprojects-view-active\b/, open: () => tapProjects(page) },
+      { name: "Inbox", bodyClass: /\binbox-view-active\b/, open: () => page.evaluate(() => window.toggleInboxView()) },
+      { name: "Status", bodyClass: /\bstatus-view-active\b/, open: () => page.evaluate(() => window.toggleStatusView()) },
+      { name: "Media", bodyClass: /\bmedia-view-active\b/, open: () => page.evaluate(() => window.toggleMediaView()) },
+    ];
+
+    await page.addInitScript((id) => { localStorage.setItem("copilot_last_conv", id); }, origin);
+    await page.goto(`${relay.baseUrl}/?token=${encodeURIComponent(relay.token)}`);
+    await page.waitForFunction(() => typeof window.toggleProjectsView === "function");
+    await expect(page.locator("#startup-loading")).toHaveCount(0);
+    await expect.poll(() => convParam(page)).toBe(origin);
+    // History entries are laid from the first touch on.
+    await page.locator("#messages").tap();
+    await expect(closeButton).toBeHidden();
+    const onSession = await entry();
+
+    for (const view of views) {
+      async function opened() {
+        await view.open();
+        await expect(page.locator("body")).toHaveClass(view.bodyClass);
+        // The view's own entry is laid on top of the session's.
+        await expect.poll(async () => (await entry()).position, view.name).toBeGreaterThan(onSession.position);
+      }
+      async function closed() {
+        await expect(page.locator("body")).not.toHaveClass(view.bodyClass);
+        await expect(closeButton).toBeHidden();
+        await expect.poll(() => convParam(page), view.name).toBe(origin);
+      }
+
+      // Back first: what it leaves is the measure.
+      await opened();
+      await page.goBack();
+      await closed();
+      await expect.poll(async () => (await entry()).position, view.name).toBe(onSession.position);
+      const afterBack = await entry();
+
+      // The ✕, labelled for the view, leaves the same.
+      await opened();
+      await expect(closeButton).toBeVisible();
+      await expect(closeButton).toHaveAttribute("aria-label", `Close ${view.name}`);
+      await closeButton.tap();
+      await closed();
+      await expect.poll(entry, view.name).toEqual(afterBack);
+    }
+  });
+
   test("left by Back, the button, a session or a link, the session's transcript takes the list's place; no history entry is added", async ({ page }) => {
     const { compost, soil } = sessions;
     const answer = (name) => page.locator("#messages .msg", { hasText: `${name} answer ${suffix}` });
@@ -311,10 +360,8 @@ test.describe.serial("Projects when the app comes back", () => {
         await expect(archived).toBeChecked();
       }
       await expect.poll(position).toBeGreaterThan(onSoil);
-      await openSidebar();
-      await expect(projectsButton(page)).toBeInViewport({ ratio: 1 });
       const before = await length();
-      await projectsButton(page).tap();
+      await tapProjects(page);
       await left("soil");
       // Its own entry taken back, none written for the session.
       await expect.poll(position).toBe(onSoil);

@@ -1303,6 +1303,17 @@ test('agentSdkNpmArgs: npm ci from the lockfile, scripts off for every pins fold
   }
   assert.ok(!args.includes('--no-ignore-scripts'));
   assert.ok(!args.some((arg) => arg.startsWith('--allow-scripts')));
+  assert.ok(!args.includes('--prefer-offline'), 'a relay install asks the registry');
+  assert.deepEqual(agentSdkNpmArgs({ preferOffline: true }), [...args, '--prefer-offline']);
+});
+
+test('a store made with npmArgs passes them to npm (the test SDK fill: --prefer-offline)', async (t) => {
+  const h = createHarness();
+  t.after(() => h.dispose());
+  const store = h.createStore({ npmArgs: { preferOffline: true } });
+  assert.equal(store.install('cursor').ok, true);
+  assert.deepEqual(h.npm.calls[0].args, agentSdkNpmArgs({ preferOffline: true }));
+  await waitFor(() => store.status('cursor').state === 'ready', 'ready');
 });
 
 test('the store never touches the real process environment when given its own', () => {
@@ -1330,10 +1341,10 @@ test('dispose: stops a running install and resolves its waiters', async (t) => {
   await waitFor(() => h.locks.held.size === 0, 'lock released');
 });
 
-test('a git checkout reports its SDKs ready from the devDependencies', (t) => {
+test('a git checkout reports its hand-installed SDKs ready', (t) => {
   const h = createHarness();
   t.after(() => h.dispose());
-  // The checkout has cursor installed, not claude (as after --omit=dev).
+  // The checkout has cursor installed by hand in its node_modules, not claude.
   const store = h.createStore({ fromCheckout: (sdk) => sdk === 'cursor' });
   assert.equal(store.status('claude').source, 'store');
   const status = store.status('cursor');
@@ -1341,7 +1352,7 @@ test('a git checkout reports its SDKs ready from the devDependencies', (t) => {
   assert.equal(status.source, 'checkout');
   assert.equal(status.installed, status.pinned);
   assert.equal(status.canInstall, false);
-  assert.equal(store.readyDir('cursor'), null, 'no store folder: the loader takes the devDependency');
+  assert.equal(store.readyDir('cursor'), null, 'no store folder: the loader takes the hand copy');
   assert.equal(store.snapshot().checkout, true);
   assert.equal(h.createStore().status('cursor').source, 'store');
 });

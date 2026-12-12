@@ -131,8 +131,8 @@ async function openApp(page, conversationId) {
 
 async function unfoldTasksPanel(page) {
   const panel = page.locator("#background-tasks-panel");
-  await expect(panel).toBeVisible({ timeout: 30_000 });
-  if ((await panel.getAttribute("open")) === null) await page.locator("#background-tasks-summary").click();
+  await expect(page.locator("#background-tasks-chip")).toBeVisible({ timeout: 30_000 });
+  if ((await panel.getAttribute("open")) === null) await page.locator("#background-tasks-chip").click();
   await expect(panel).toHaveAttribute("open", "");
 }
 

@@ -1,7 +1,14 @@
 // A project's settings and its home relay, on the project's page:
-// project-settings-view.mjs builds the fold; this module saves, archives,
-// moves and resolves. project-page-ui.js mounts the fold and hands the
-// fold's buttons here.
+// project-settings-view.mjs builds the settings and the move under the
+// page's head; this module opens the settings in a dialog behind the page's
+// ⚙, saves, archives, moves and resolves. project-page-ui.js draws the ⚙
+// and hands the buttons here.
+//
+// The dialog sits beside the page in its host, so a repaint keeps it open: it
+// draws the settings again in place and keeps what was typed (on the same
+// version), the field or button in focus and where its body was scrolled. ✕, Esc and a
+// press on the backdrop close it, with focus back on the ⚙; another project,
+// a page that is gone, or a move that starts close it too.
 //
 // A save sends the fields the person changed with the version they were
 // shown; when the project changed meanwhile (409 PROJECT_CONFLICT) the page
@@ -22,8 +29,10 @@ import {
   keepTypedRules,
   moveOutcomeText,
   readSettingsForm,
+  renderMoveStatus,
   renderProjectSettings,
   settingsChanges,
+  settingsDialogNode,
   settingsModel,
   syncRulesCount,
   targetsModel,
@@ -45,7 +54,7 @@ function addStyle() {
   document.head.append(style);
 }
 
-/** The fold for the page's answer, or null. */
+/** The settings for the page's answer, as the dialog holds them, or null. */
 export function renderSettingsNode(doc, page) {
   addStyle();
   const id = String(page?.project?.id || '');
@@ -56,31 +65,152 @@ export function renderSettingsNode(doc, page) {
   return renderProjectSettings(doc, page, { targets });
 }
 
-/** What a repaint keeps: the fold open or folded, and what was typed on the same version. */
-export function captureSettings(host) {
-  const fold = host?.querySelector?.('.project-page .project-settings');
+/**
+ * What the page draws of the settings (renderProjectPage's `settings`): the
+ * ⚙ (`gear`, with `moving` for its dot) and the move under the head
+ * (`status`); null where the project has no settings here.
+ */
+export function pageSettings(doc, page) {
+  addStyle();
+  const model = settingsModel(page);
+  if (!model) return null;
+  return { gear: { moving: model.mode === 'moving' }, status: renderMoveStatus(doc, page) };
+}
+
+// The field in focus, by name, with its caret (number and date fields have
+// none); a button in focus (Save, Archive, Move…, Resolve) by its action.
+function focusOf(fold) {
+  const active = fold.ownerDocument?.activeElement;
+  if (!active || !fold.contains(active)) return null;
+  const name = active.name || '';
+  const action = name ? '' : active.dataset?.pageAction || '';
+  if (!name && !action) return null;
+  let start = null;
+  let end = null;
+  try {
+    start = active.selectionStart ?? null;
+    end = active.selectionEnd ?? null;
+  } catch {}
+  return { name, action, start, end };
+}
+
+function focusedAgain(fold, focus) {
+  if (!focus) return null;
+  if (focus.name) return [...fold.querySelectorAll('[name]')].find((node) => node.name === focus.name) || null;
+  return [...fold.querySelectorAll('[data-page-action]')].find((node) => node.dataset.pageAction === focus.action) || null;
+}
+
+/** What a repaint keeps of the settings in `root` (the dialog): what was typed on the same version, focus and scroll. */
+export function captureSettings(root) {
+  const fold = root?.querySelector?.('.project-settings');
   if (!fold) return null;
   const box = fold.querySelector('.project-settings-form textarea[name="rules"]');
   const rules = box && box.value !== box.defaultValue ? { typed: box.value, shown: box.defaultValue } : null;
   const warned = !!fold.querySelector('.project-settings-rules-kept');
-  return { projectId: fold.dataset.projectId, version: fold.dataset.version, open: fold.open, form: readSettingsForm(fold), rules, warned };
+  const body = root.querySelector('.project-settings-dialog-body');
+  return { projectId: fold.dataset.projectId, version: fold.dataset.version, form: readSettingsForm(fold), rules, warned, focus: focusOf(fold), scrollTop: body?.scrollTop || 0 };
 }
 
-export function restoreSettings(host, kept) {
-  const fold = host?.querySelector?.('.project-page .project-settings');
+export function restoreSettings(root, kept) {
+  const fold = root?.querySelector?.('.project-settings');
   if (!fold || !kept || kept.projectId !== fold.dataset.projectId) return;
-  if (fold.dataset.mode !== 'moving') fold.open = kept.open;
   // The project changed meanwhile: its new values show, not the typed ones;
   // typed rules (a longer text) stay, said so.
-  if (kept.version !== fold.dataset.version) {
-    keepTypedRules(fold, kept.rules);
+  if (kept.version !== fold.dataset.version) keepTypedRules(fold, kept.rules);
+  else {
+    for (const node of fold.querySelectorAll('.project-settings-form [name]')) {
+      if (node.name in kept.form) node.value = kept.form[node.name];
+    }
+    // Kept rules stay said so until they are saved.
+    if (!kept.warned || !keepTypedRules(fold, kept.rules)) syncRulesCount(fold);
+  }
+  const body = root.querySelector('.project-settings-dialog-body');
+  if (body) body.scrollTop = kept.scrollTop;
+  const field = focusedAgain(fold, kept.focus);
+  if (!field) return;
+  field.focus({ preventScroll: true });
+  if (kept.focus.start == null) return;
+  try {
+    field.setSelectionRange(kept.focus.start, kept.focus.end);
+  } catch {}
+}
+
+// The settings dialog while it is open, beside the page in its host.
+let dialog = null;
+let focusGearOnClose = true;
+
+/** The open settings dialog in `host`, or null. */
+export function settingsDialogIn(host) {
+  return dialog && dialog.parentNode === host ? dialog : null;
+}
+
+const gearIn = (host) => host?.querySelector?.('.project-page [data-page-action="settings"]') || null;
+
+/** Opens the settings of the page's answer in a dialog in `host` (the page's host). */
+export function openSettingsDialog(host, page) {
+  if (dialog && !dialog.isConnected) dialog = null;
+  if (!host || dialog) return null;
+  const fold = renderSettingsNode(document, page);
+  if (!fold) return null;
+  const node = settingsDialogNode(document);
+  node.querySelector('.project-settings-dialog-body').append(fold);
+  dialog = node;
+  focusGearOnClose = true;
+  node.addEventListener('close', () => {
+    if (dialog !== node) return;
+    dialog = null;
+    node.remove();
+    if (focusGearOnClose) gearIn(host)?.focus();
+  });
+  node.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape') return;
+    event.preventDefault();
+    event.stopPropagation();
+    closeSettingsDialog();
+  });
+  // ✕, and a press on the backdrop: the press starts and ends on the dialog
+  // itself (a text selection dragged out of a field ends there too, and stays).
+  let pressedOnBackdrop = false;
+  node.addEventListener('pointerdown', (event) => { pressedOnBackdrop = event.target === node; });
+  node.addEventListener('click', (event) => {
+    const backdrop = pressedOnBackdrop && event.target === node;
+    pressedOnBackdrop = false;
+    if (backdrop || event.target?.closest?.('[data-settings-close]')) closeSettingsDialog();
+  });
+  host.append(node);
+  if (typeof node.showModal === 'function') node.showModal();
+  else node.setAttribute('open', '');
+  return node;
+}
+
+/** Closes the settings dialog; `focus` false leaves focus where it is (the page goes). */
+export function closeSettingsDialog({ focus = true } = {}) {
+  const node = dialog;
+  if (!node) return;
+  if (!node.isConnected) {
+    dialog = null;
     return;
   }
-  for (const node of fold.querySelectorAll('.project-settings-form [name]')) {
-    if (node.name in kept.form) node.value = kept.form[node.name];
-  }
-  // Kept rules stay said so until they are saved.
-  if (!kept.warned || !keepTypedRules(fold, kept.rules)) syncRulesCount(fold);
+  focusGearOnClose = focus;
+  if (node.open && typeof node.close === 'function') node.close();
+  else node.dispatchEvent(new window.Event('close'));
+}
+
+/**
+ * After a repaint: the open dialog shows the page's answer, with what was
+ * typed kept. It closes when the page has no settings (any more), shows
+ * another project, or the project started to move (its move shows on the page).
+ */
+export function refreshSettingsDialog(page) {
+  if (dialog && !dialog.isConnected) dialog = null;
+  if (!dialog) return;
+  const shown = dialog.querySelector('.project-settings');
+  const model = settingsModel(page);
+  if (!model || model.projectId !== shown?.dataset.projectId) return closeSettingsDialog({ focus: false });
+  if (model.mode === 'moving' && shown.dataset.mode !== 'moving') return closeSettingsDialog();
+  const kept = captureSettings(dialog);
+  shown.replaceWith(renderSettingsNode(document, page));
+  restoreSettings(dialog, kept);
 }
 
 // `saved`: what was typed went through, the rules with it.

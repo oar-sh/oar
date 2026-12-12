@@ -295,9 +295,9 @@ test.describe("workflow progress tree in the background-tasks panel", () => {
     await page.waitForLoadState("networkidle");
     await page.locator(".conv-item", { hasText: seedText }).first().click();
     const panel = page.locator("#background-tasks-panel");
-    await expect(panel).toBeVisible();
+    await expect(page.locator("#background-tasks-chip")).toBeVisible();
     if ((await panel.getAttribute("open")) === null) {
-      await page.locator("#background-tasks-summary").click();
+      await page.locator("#background-tasks-chip").click();
     }
     await expect(panel).toHaveAttribute("open", "");
     return panel;
@@ -511,9 +511,9 @@ test.describe("workflow progress tree in the background-tasks panel", () => {
       await page.waitForLoadState("networkidle");
 
       const panel = page.locator("#background-tasks-panel");
-      await expect(panel).toBeVisible();
+      await expect(page.locator("#background-tasks-chip")).toBeVisible();
       if ((await panel.getAttribute("open")) === null) {
-        await page.locator("#background-tasks-summary").click();
+        await page.locator("#background-tasks-chip").click();
       }
       await expect(panel).toHaveAttribute("open", "");
 

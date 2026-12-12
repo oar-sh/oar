@@ -7,6 +7,9 @@
 // order. This module is DOM-free: bootstrap.js measures, calls
 // fitHeaderPriorityActions and writes the result.
 //
+// The view's ✕ (view-close-button.mjs) and ︙ never overflow: the fit
+// reserves their widths (headerReservedWidth).
+//
 // Order is priority: the first entry is the LAST to overflow. Once one action
 // does not fit, it and every later one go into the menu, so a lower priority
 // action never "jumps" a higher one back into the header.
@@ -18,6 +21,7 @@ export const HEADER_PRIORITY_ACTIONS = Object.freeze([
   Object.freeze({ key: 'search', inlineId: 'message-search-btn', menuId: 'chat-menu-search' }),
   Object.freeze({ key: 'context', inlineId: 'context-btn', menuId: 'chat-menu-context' }),
   Object.freeze({ key: 'usage', inlineId: 'usage-btn', menuId: 'chat-menu-usage' }),
+  Object.freeze({ key: 'projects', inlineId: 'projects-btn', menuId: 'chat-menu-projects' }),
   Object.freeze({ key: 'theme', inlineId: 'theme-toggle-btn', menuId: 'chat-menu-theme-toggle' }),
   Object.freeze({ key: 'fullscreen', inlineId: 'fullscreen-btn', menuId: 'chat-menu-fullscreen' }),
 ]);
@@ -47,11 +51,11 @@ export const HEADER_BANNER_MAX_SHARE = 0.4;
 
 /**
  * The width of everything on the header's first row that never overflows:
- * its padding, ☰, the title's minimum, ︙, the question banner and the flex
- * gaps between them. Widths of 0 are elements that do not show. The banner
- * counts only while it shares the first row (`bannerOwnRow` false), and only
- * with its compact width ("❓ N"): the rest of it gives way before an action
- * does (resolveQuestionBannerMode).
+ * its padding, ☰, the title's minimum, ︙, the question banner, the `fixed`
+ * items and the flex gaps between them. Widths of 0 are elements that do not
+ * show. The banner counts only while it shares the first row (`bannerOwnRow`
+ * false), and only with its compact width ("❓ N"): the rest of it gives way
+ * before an action does (resolveQuestionBannerMode).
  *
  * @param {object} input
  * @param {number} [input.padding] left plus right padding
@@ -59,6 +63,8 @@ export const HEADER_BANNER_MAX_SHARE = 0.4;
  * @param {number} [input.toggle] ☰
  * @param {number} [input.banner] the question banner's compact chip
  * @param {number} [input.menu] ︙ (its wrapper)
+ * @param {number[]} [input.fixed] more items of that row that never go into
+ *   ︙, each with one gap (the view's ✕ while a view fills the transcript's place)
  * @param {number} [input.gap] the header's column gap
  * @param {boolean} [input.bannerOwnRow] the banner sits on a row of its own
  * @returns {number}
@@ -69,18 +75,17 @@ export function headerReservedWidth({
   toggle = 0,
   banner = 0,
   menu = 0,
+  fixed = [],
   gap = 0,
   bannerOwnRow = false,
 } = {}) {
   const size = (value) => (Number.isFinite(Number(value)) && Number(value) > 0 ? Number(value) : 0);
   let width = size(padding) + size(titleMin) + size(menu);
   let items = 2; // the title and #chat-header-actions
-  if (size(toggle)) {
-    width += size(toggle);
-    items += 1;
-  }
-  if (size(banner) && !bannerOwnRow) {
-    width += size(banner);
+  const shown = [size(toggle), size(banner) && !bannerOwnRow ? size(banner) : 0, ...(Array.isArray(fixed) ? fixed.map(size) : [])];
+  for (const item of shown) {
+    if (!item) continue;
+    width += item;
     items += 1;
   }
   return width + size(gap) * (items - 1);
@@ -135,6 +140,54 @@ export function resolveQuestionBannerMode({
   return space >= Math.max(0, Number(fullMin) || 0) ? 'full' : 'compact';
 }
 
+/** The class on #chat-header while the meta chips sit on the title's row. */
+export const HEADER_META_INLINE_CLASS = 'chat-meta-inline';
+
+/** The least width the folder chip keeps on the title's row, in rem (it shortens from the left). */
+export const HEADER_META_CWD_MIN_REM = 6;
+
+/** Room the chips need beyond their width before they join the title's row, in px. */
+export const HEADER_META_INLINE_HYSTERESIS = 8;
+
+/**
+ * Whether the meta chips (origin, watching, schedules, folder, usage) join
+ * the title's row or take a row of their own under it. The fit runs first:
+ * `room` is what the row leaves after ☰, the title's minimum, the inline
+ * actions, ︙ and the gap before the chips. The folder counts at most
+ * `cwdMin`, since it shortens; the other chips are never cut. To join, the
+ * chips need `hysteresis` px more than to stay, so the header does not
+ * flip at the border. An unmeasured room keeps them on their own row.
+ *
+ * @param {object} input
+ * @param {number} [input.room] the width left on the title's row
+ * @param {number[]} [input.chips] the shown chips' widths, the folder left out
+ * @param {number} [input.cwd] the folder chip's full width (0: not shown)
+ * @param {number} [input.cwdMin] the least the folder chip keeps
+ * @param {number} [input.gap] the gap between two chips
+ * @param {boolean} [input.wasInline] the chips sit on the title's row now
+ * @param {number} [input.hysteresis] HEADER_META_INLINE_HYSTERESIS
+ * @returns {{ inline: boolean, width: number }} `width`: the least width the
+ *   chips need (0 with none shown)
+ */
+export function resolveHeaderMetaInline({
+  room,
+  chips = [],
+  cwd = 0,
+  cwdMin = 0,
+  gap = 0,
+  wasInline = false,
+  hysteresis = HEADER_META_INLINE_HYSTERESIS,
+} = {}) {
+  const size = (value) => (Number.isFinite(Number(value)) && Number(value) > 0 ? Number(value) : 0);
+  const widths = (Array.isArray(chips) ? chips.map(size) : []).filter(Boolean);
+  if (size(cwd)) widths.push(size(cwdMin) ? Math.min(size(cwd), size(cwdMin)) : size(cwd));
+  if (!widths.length) return { inline: false, width: 0 };
+  const width = Math.ceil(widths.reduce((sum, item) => sum + item, 0) + size(gap) * (widths.length - 1));
+  const space = Number(room);
+  if (!Number.isFinite(space)) return { inline: false, width };
+  return { inline: space >= width + (wasInline ? 0 : size(hysteresis)), width };
+}
+
 /**
  * Whether each action may show at all, in the header or in the menu. Distinct
  * from the fit question, which is only about WHERE an available action shows.
@@ -145,6 +198,8 @@ export function resolveQuestionBannerMode({
  * @param {number} [input.pinCount] pins of the open conversation
  * @param {number} [input.hiddenCount] messages hidden from shared viewers
  * @param {boolean} [input.fullscreenAvailable] pwa-install.js's verdict (a phone, not installed)
+ * @param {boolean} [input.projectsView] Projects fills the transcript's place:
+ *   only 📁 shows there (with ✕ and ︙)
  * @returns {Record<string, boolean>}
  */
 export function resolveHeaderActionAvailability({
@@ -153,9 +208,14 @@ export function resolveHeaderActionAvailability({
   pinCount = 0,
   hiddenCount = 0,
   fullscreenAvailable = false,
+  projectsView = false,
 } = {}) {
   if (sharedMode) {
-    return { questions: false, pins: false, hidden: false, search: false, context: false, usage: false, theme: true, fullscreen: false };
+    return { questions: false, pins: false, hidden: false, search: false, context: false, usage: false, projects: false, theme: true, fullscreen: false };
+  }
+  // In Projects only 📁 shows (with the view's ✕ and ︙).
+  if (projectsView) {
+    return { questions: false, pins: false, hidden: false, search: false, context: false, usage: false, projects: true, theme: false, fullscreen: false };
   }
   return {
     questions: Number(questionCount) > 0,
@@ -164,6 +224,8 @@ export function resolveHeaderActionAvailability({
     search: true,
     context: true,
     usage: true,
+    // Always, with a conversation open or none, and in every view.
+    projects: true,
     theme: true,
     fullscreen: !!fullscreenAvailable,
   };
@@ -223,6 +285,41 @@ export function fitHeaderPriorityActions({
 export function headerPriorityMenuIdsFor(keys) {
   const wanted = new Set(keys || []);
   return HEADER_PRIORITY_ACTIONS.filter((action) => wanted.has(action.key)).map((action) => action.menuId);
+}
+
+/**
+ * Holds the header's placement while a pointer presses on it. A pass that
+ * moved the buttons between press and release (a view left a moment ago, a
+ * count arriving) would put the release on another button, and the click on
+ * the row: no action at all. A pass asked for meanwhile (`holds()` true) runs
+ * at the release, through `release`, after the click; `maxMs` ends a press
+ * whose release never comes.
+ */
+export function holdHeaderFitWhilePressed({ header, win = globalThis, release = () => {}, maxMs = 1000 } = {}) {
+  let pressed = false;
+  let wanted = false;
+  let timer = null;
+  const end = () => {
+    if (!pressed) return;
+    pressed = false;
+    win.clearTimeout?.(timer);
+    timer = null;
+    if (!wanted) return;
+    wanted = false;
+    release();
+  };
+  header?.addEventListener?.('pointerdown', () => {
+    pressed = true;
+    win.clearTimeout?.(timer);
+    timer = win.setTimeout?.(end, maxMs) ?? null;
+  }, true);
+  for (const type of ['pointerup', 'pointercancel']) win.addEventListener?.(type, end, true);
+  return {
+    holds() {
+      if (pressed) wanted = true;
+      return pressed;
+    },
+  };
 }
 
 /**

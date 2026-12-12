@@ -2,7 +2,7 @@
 // (to run them on npm 11 and on npm 12 without touching the machine's own
 // npm), else the npm beside this Node. Nothing of the host's relay or of a
 // parent `npm run` reaches it, except proxies and certificates.
-import { execFile } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -39,6 +39,16 @@ export function npm(args, options) {
   if (cli) return run(process.execPath, [cli, ...args], options);
   if (process.platform === "win32") return run(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", "npm", ...args], options); // host-platform: see npmCli
   return run("npm", args, options);
+}
+
+// The same npm, run synchronously (a script that takes a spawnSync, such as
+// scripts/agent-sdk-lock.mjs): spawnSync's result, output captured.
+export function npmSync(args, { cwd, env = hostlessEnv(), timeoutMs = 10 * 60_000 } = {}) {
+  const options = { cwd, env, timeout: timeoutMs, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, windowsHide: true };
+  const cli = npmCli();
+  if (cli) return spawnSync(process.execPath, [cli, ...args], options);
+  if (process.platform === "win32") return spawnSync(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", "npm", ...args], options); // host-platform: see npmCli
+  return spawnSync("npm", args, options);
 }
 
 // What `npm pack --json` printed for the (only) package packed: npm 11
