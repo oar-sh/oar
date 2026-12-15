@@ -13,6 +13,7 @@ import { buildCloudSourceRecord, CLAUDE_CLOUD_PROVIDER_TYPE, parseCloudSourceJso
 import { carryPlanOnlyToCompacted } from './conversation-preferences-service.mjs';
 import { isCopilotProviderType } from './copilot-settings-service.mjs';
 import { createSessionProjectRefs } from './session-project-ref.mjs';
+import { createBotSessionLinkRepository } from '../repositories/bot-session-link-repository.mjs';
 
 export const COMPACT_NOT_SUPPORTED_CODE = 'COMPACT_NOT_SUPPORTED';
 
@@ -87,6 +88,7 @@ export function createConversationCompactionService({
   newId = randomUUID,
 } = {}) {
   const projectRefs = db ? createSessionProjectRefs({ db }) : null;
+  const botLinks = db ? createBotSessionLinkRepository(db) : null;
   function refusal(provider, code, error) {
     return { ok: false, status: 409, code, error, provider };
   }
@@ -194,6 +196,9 @@ export function createConversationCompactionService({
       carryPlanOnlyToCompacted({ db, stmts, source, targetConversationId, updatedAt: createdAt });
       // And the project slice it works on.
       projectRefs?.carryToCompacted(sourceConversationId, targetConversationId);
+      // And its bot links, a bot's default with them: the archived source
+      // would leave the bot silent.
+      botLinks?.carryToCompacted(sourceConversationId, targetConversationId);
       // The model and effort the composer shows, as they are; the relay mode
       // is left to the plan-only carry above.
       db.prepare('UPDATE conversations SET preferred_model = ?, preferred_reasoning_effort = ? WHERE id = ?')

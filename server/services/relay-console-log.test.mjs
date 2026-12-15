@@ -7,6 +7,7 @@ import { EventEmitter } from 'node:events';
 
 import {
   RELAY_CONSOLE_LOG_FILE,
+  RELAY_SUPERVISOR_LOG_FILE,
   installRelayConsoleLog,
   resolveRelayConsoleLogPath,
 } from './relay-console-log.mjs';
@@ -289,4 +290,13 @@ test('the log goes where the relay keeps its logs', () => {
     }),
     '/home/dev/relay-logs/relay-console.log',
   );
+});
+
+test('resolveRelayConsoleLogPath names the supervisor log next to the console log', () => {
+  const pathImpl = path.posix;
+  for (const env of [{}, { COPILOT_WEB_RELAY_DATA_DIR: '/home/dev/relay-data' }, { COPILOT_WEB_RELAY_LOG_DIR: '/home/dev/relay-logs' }]) {
+    const consoleLog = resolveRelayConsoleLogPath({ env, serverDir: '/home/dev/relay/server', pathImpl });
+    const supervisorLog = resolveRelayConsoleLogPath({ env, serverDir: '/home/dev/relay/server', pathImpl, fileName: RELAY_SUPERVISOR_LOG_FILE });
+    assert.equal(supervisorLog, pathImpl.join(pathImpl.dirname(consoleLog), 'relay-supervisor.log'), JSON.stringify(env));
+  }
 });

@@ -120,7 +120,6 @@ register registerBrowserLinkRoutes arg1 object keyset=K14
 register registerPreviewRoutes arg0 app
 register registerPreviewRoutes arg1 object keyset=K15
 keyset K1 DEFAULT_CONVERSATION_SESSION_MODE
-keyset K1 DEFAULT_MODEL
 keyset K1 DEFAULT_QUESTION_TIMEOUT_MS
 keyset K1 DEFAULT_RELAY_MODE
 keyset K1 MAX_IMAGE_DATA_URL_LENGTH

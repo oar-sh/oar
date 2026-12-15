@@ -26,7 +26,6 @@ globalThis.setTimeout = (...args) => {
 
 const SETTINGS = Object.freeze({
   enabled: true,
-  defaultModel: 'claude-sonnet-5-5',
   environmentId: 'env_01EXAMPLEaaaaaaaaaaaaaaaa',
   environments: [
     { id: 'env_01EXAMPLEaaaaaaaaaaaaaaaa', name: 'Default' },
@@ -81,7 +80,7 @@ test('a relay without the routes shows a plain note, not an error', async () => 
   assert.equal(ui.isClaudeCloudEnabled(), false);
   assert.equal(el('claude-cloud-settings-status').textContent, 'Claude Cloud is not available on this relay.');
   assert.notEqual(el('claude-cloud-settings-status').dataset.state, 'error');
-  for (const id of ['claude-cloud-enabled-toggle', 'claude-cloud-environment-select', 'claude-cloud-model-select', 'claude-cloud-save-btn']) {
+  for (const id of ['claude-cloud-enabled-toggle', 'claude-cloud-environment-select', 'claude-cloud-save-btn']) {
     assert.equal(el(id).disabled, true, id);
   }
   assert.equal(el('claude-cloud-account-row').hidden, true);
@@ -89,7 +88,7 @@ test('a relay without the routes shows a plain note, not an error', async () => 
   getResponder = async () => SETTINGS;
 });
 
-test('the loaded settings fill the toggle, the account, the token line and both selects', async () => {
+test('the loaded settings fill the toggle, the account, the token line and the environment select', async () => {
   await ui.openClaudeCloudSettingsSection();
   assert.equal(ui.isClaudeCloudEnabled(), true);
   assert.equal(el('claude-cloud-enabled-toggle').checked, true);
@@ -109,38 +108,32 @@ test('the loaded settings fill the toggle, the account, the token line and both 
   ]);
   assert.equal(el('claude-cloud-environment-select').value, 'env_01EXAMPLEaaaaaaaaaaaaaaaa');
   assert.equal(el('claude-cloud-environment-note').hidden, true);
-  assert.deepEqual(optionValues('claude-cloud-model-select'), ['claude-opus-5', 'claude-sonnet-5-5']);
-  assert.deepEqual(optionLabels('claude-cloud-model-select'), ['Opus 5', 'Sonnet 5.5']);
-  assert.equal(el('claude-cloud-model-select').value, 'claude-sonnet-5-5');
-  assert.equal(el('claude-cloud-settings-status').textContent, 'Claude Cloud is enabled. Select Claude Cloud in New Chat to start with Sonnet 5.5.');
+  // No default model: the tab has no model select, and New Chat picks the model.
+  assert.equal(el('claude-cloud-model-select'), null);
+  assert.equal(el('claude-cloud-settings-status').textContent, 'Claude Cloud is enabled. Select Claude Cloud in New Chat.');
   assert.equal(el('claude-cloud-settings-status').dataset.state, 'active');
   assert.equal(el('claude-cloud-save-btn').disabled, false);
 });
 
-test('Save posts the two selects and nothing else', async () => {
+test('Save posts the environment and nothing else', async () => {
   requests.length = 0;
   const environment = el('claude-cloud-environment-select');
-  const model = el('claude-cloud-model-select');
   environment.value = 'env_01EXAMPLEbbbbbbbbbbbbbbbb';
   environment.dispatchEvent(new dom.window.Event('change'));
-  model.value = 'claude-opus-5';
-  model.dispatchEvent(new dom.window.Event('change'));
 
-  // A socket update that lands before Save must not undo the unsaved picks.
+  // A socket update that lands before Save must not undo the unsaved pick.
   ui.applyClaudeCloudSettingsState({ ...SETTINGS });
   assert.equal(environment.value, 'env_01EXAMPLEbbbbbbbbbbbbbbbb');
-  assert.equal(model.value, 'claude-opus-5');
 
   await ui.saveClaudeCloudSettings();
   const posts = requests.filter((request) => request.method === 'POST');
   assert.deepEqual(posts, [{
     url: '/api/settings/claude-cloud',
     method: 'POST',
-    body: { defaultModel: 'claude-opus-5', environmentId: 'env_01EXAMPLEbbbbbbbbbbbbbbbb' },
+    body: { environmentId: 'env_01EXAMPLEbbbbbbbbbbbbbbbb' },
   }]);
-  assert.equal(ui.getClaudeCloudSettings().defaultModel, 'claude-opus-5');
   assert.equal(ui.getClaudeCloudSettings().environmentId, 'env_01EXAMPLEbbbbbbbbbbbbbbbb');
-  assert.equal(model.value, 'claude-opus-5');
+  assert.equal(environment.value, 'env_01EXAMPLEbbbbbbbbbbbbbbbb');
 });
 
 test('a refused enable is shown in the tab and the toggle goes back', async () => {
@@ -278,7 +271,8 @@ test('the status line tells loading, unavailable, disabled and enabled apart', (
     { text: 'Claude Cloud is not available on this relay.', state: 'unconfigured' },
   );
   assert.equal(ui.claudeCloudStatusLine({ enabled: false }).state, 'unconfigured');
-  assert.equal(ui.claudeCloudStatusLine({ enabled: true, defaultModel: '' }).text, 'Claude Cloud is enabled. Select Claude Cloud in New Chat.');
+  // A relay of before may still name a default model: it is not shown.
+  assert.equal(ui.claudeCloudStatusLine({ enabled: true, defaultModel: 'claude-sonnet-5-5' }).text, 'Claude Cloud is enabled. Select Claude Cloud in New Chat.');
   assert.deepEqual(ui.claudeCloudStatusLine({ enabled: true }, { error: 'No.' }), { text: 'No.', state: 'error' });
 });
 

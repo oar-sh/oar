@@ -37,8 +37,7 @@ import { listenOnFetchablePort } from "./helpers/fetchable-port.mjs";
 export const FAKE_OPENAI_KEY = "sk-e2e-images-0000";
 
 // What GET /models lists, in this order. The relay keeps the ids that look
-// like OpenAI models (dall-e-3 is not one of them) and puts its own default
-// model (gpt-4o) first.
+// like OpenAI models (dall-e-3 is not one of them) and adds none of its own.
 export const FAKE_OPENAI_MODELS = Object.freeze(["gpt-image-2.5-flare", "gpt-image-2", "dall-e-3", "gpt-4o"]);
 
 // The size an "auto" (or missing) size is answered with.

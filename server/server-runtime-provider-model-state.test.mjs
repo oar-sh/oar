@@ -44,26 +44,41 @@ test('runtime Cursor: the upgrade through the getter shows what the old allowlis
     cursor_enabled_models: JSON.stringify(['gpt-test-b', 'gpt-test-retired']),
   });
   const settings = cursor.getCursorProviderSettings();
-  assert.deepEqual(settings.models, ['composer-2.5', 'gpt-test-b']);
+  assert.deepEqual(settings.models, ['gpt-test-b']);
+  assert.equal('model' in settings, false, 'no default model');
   assert.equal(settings.autoEnableNew, true);
   assert.equal(settings.fallback, false);
   assert.deepEqual(settings.unseenModels, []);
   const stored = JSON.parse(cursor.values.get('cursor_model_state'));
   assert.equal(stored.models['gpt-test-a'].on, false);
+  assert.equal(stored.models['composer-2.5'].on, false, 'no model is kept on as a default');
   assert.equal(stored.models['gpt-test-retired'].on, true);
   // The old key is left for a downgrade.
   assert.equal(cursor.values.get('cursor_enabled_models'), JSON.stringify(['gpt-test-b', 'gpt-test-retired']));
 });
 
-test('runtime Cursor: an empty save leaves the default; a save changes only what it showed', () => {
+test('runtime Cursor: an empty save turns every model off; a save changes only what it showed', () => {
   const cursor = createCursorProvider({ cursor_api_key: 'crsr_test_1111111111', cursor_models: DISCOVERED });
   assert.deepEqual(cursor.getCursorProviderSettings().models, ['composer-2.5', 'gpt-test-a', 'gpt-test-b', 'gpt-test-c']);
   assert.equal(cursor.setCursorProviderSettings({ enabledModels: [] }).ok, true);
-  assert.deepEqual(cursor.getCursorProviderSettings().models, ['composer-2.5']);
+  assert.deepEqual(cursor.getCursorProviderSettings().models, []);
   // A model found after the modal was drawn (it showed a and b only) stays as it is.
   cursor.values.set('cursor_models', JSON.stringify([...JSON.parse(DISCOVERED), 'gpt-test-new']));
   cursor.setCursorProviderSettings({ enabledModels: ['gpt-test-a'], shownModels: ['composer-2.5', 'gpt-test-a', 'gpt-test-b'] });
-  assert.deepEqual(cursor.getCursorProviderSettings().models, ['composer-2.5', 'gpt-test-a', 'gpt-test-new']);
+  assert.deepEqual(cursor.getCursorProviderSettings().models, ['gpt-test-a', 'gpt-test-new']);
+});
+
+test('runtime Cursor: no default model is read, written or added to the list', () => {
+  // A default model an older version stored stays in the table, unread.
+  const cursor = createCursorProvider({ cursor_api_key: 'crsr_test_1111111111', cursor_models: JSON.stringify(['gpt-test-a']), cursor_model: 'gpt-test-old' });
+  const settings = cursor.getCursorProviderSettings();
+  assert.equal('model' in settings, false);
+  assert.deepEqual(settings.availableModels, ['gpt-test-a']);
+  const saved = cursor.setCursorProviderSettings({ model: 'gpt-test-other', enabled: true });
+  assert.equal(saved.ok, true);
+  assert.equal('model' in saved, false);
+  assert.equal(cursor.values.get('cursor_model'), 'gpt-test-old', 'the stored key is left as it was');
+  assert.deepEqual(cursor.getCursorProviderSettings().availableModels, ['gpt-test-a']);
 });
 
 test('runtime Cursor: removing the key keeps the map, a key added again finds it', () => {
@@ -75,5 +90,5 @@ test('runtime Cursor: removing the key keeps the map, a key added again finds it
   cursor.setCursorProviderSettings({ apiKey: 'crsr_test_2222222222' });
   // Discovery lists the models again.
   cursor.values.set('cursor_models', DISCOVERED);
-  assert.deepEqual(cursor.getCursorProviderSettings().models, ['composer-2.5', 'gpt-test-c']);
+  assert.deepEqual(cursor.getCursorProviderSettings().models, ['gpt-test-c']);
 });

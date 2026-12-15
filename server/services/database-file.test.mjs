@@ -21,6 +21,7 @@ import {
   cliDbPath,
   defaultCliDbPath,
   holdsStartupOnly,
+  openRelayDatabase,
   renameWithRetry,
   resolveDatabaseFile,
   settleDatabaseFile,
@@ -777,6 +778,83 @@ test('a real kill during the set-aside (after its first rename): no -wal is left
     assert.equal(setting(path.join(dir, aside), 'late'), 'in the wal', 'its -wal rows went into the main file first');
     assert.equal(settle(dir).result.status, 'single', 'the next start runs on oar.db');
     assert.deepEqual(resolveDatabaseFile(dir).orphans, []);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ─── The boot's open: a relay just ended may hold the files (Windows) ────────
+
+// A database that refuses `failures` opens with `code` (at the WAL switch,
+// where a held -shm answers), then opens; the clock moves only by its sleeps.
+function heldDatabase(failures, code = 'SQLITE_IOERR_TRUNCATE') {
+  const seen = { opens: 0, closed: 0, pragmas: [], slept: [], warned: [] };
+  let now = 1_000;
+  class FakeDatabase {
+    constructor(file) { seen.opens += 1; this.file = file; this.try = seen.opens; }
+    pragma(text) {
+      seen.pragmas.push(text);
+      if (this.try <= failures) throw Object.assign(new Error('disk I/O error'), { code });
+      return 'wal';
+    }
+    prepare() { return { get: () => ({}) }; }
+    close() { seen.closed += 1; }
+  }
+  const options = {
+    clock: () => now,
+    sleep: (ms) => { seen.slept.push(ms); now += ms; },
+    logger: { warn: (line) => seen.warned.push(line) },
+  };
+  return { FakeDatabase, seen, options };
+}
+
+test('Windows: a database a relay just ended still holds is opened again every 100 ms, in WAL mode, saying so once', () => {
+  const { FakeDatabase, seen, options } = heldDatabase(3);
+  const db = openRelayDatabase(FakeDatabase, 'C:\\relay\\oar.db', { platform: 'win32', ...options });
+  assert.equal(db.try, 4);
+  assert.deepEqual(seen.slept, [100, 100, 100]);
+  assert.equal(seen.closed, 3, 'each refused open is closed');
+  assert.deepEqual(seen.pragmas, Array(4).fill('journal_mode = WAL'));
+  assert.deepEqual(seen.warned, ['[data] C:\\relay\\oar.db opened after 300 ms (4 tries): another process held it.']);
+});
+
+test('Windows: still held after the wait (5 s by default), the open fails with SQLite\'s error', () => {
+  const { FakeDatabase, seen, options } = heldDatabase(Infinity, 'SQLITE_BUSY');
+  assert.throws(() => openRelayDatabase(FakeDatabase, 'oar.db', { platform: 'win32', ...options }), (error) => error.code === 'SQLITE_BUSY');
+  assert.equal(seen.slept.reduce((sum, ms) => sum + ms, 0), 5000);
+  assert.equal(seen.opens, 51);
+  assert.equal(seen.closed, 51);
+  assert.deepEqual(seen.warned, []);
+});
+
+test('each code of a held database is waited out; any other error, and any error off Windows, fails at once', () => {
+  for (const code of ['SQLITE_IOERR', 'SQLITE_IOERR_SHMMAP', 'SQLITE_BUSY', 'SQLITE_LOCKED', 'SQLITE_CANTOPEN']) {
+    const { FakeDatabase, seen, options } = heldDatabase(1, code);
+    openRelayDatabase(FakeDatabase, 'oar.db', { platform: 'win32', ...options });
+    assert.equal(seen.opens, 2, code);
+  }
+  for (const code of ['SQLITE_CORRUPT', 'SQLITE_NOTADB', 'SQLITE_READONLY', null]) {
+    const { FakeDatabase, seen, options } = heldDatabase(1, code);
+    assert.throws(() => openRelayDatabase(FakeDatabase, 'oar.db', { platform: 'win32', ...options }));
+    assert.deepEqual([seen.opens, seen.slept.length], [1, 0], String(code));
+  }
+  for (const platform of ['linux', 'darwin']) {
+    const { FakeDatabase, seen, options } = heldDatabase(1);
+    assert.throws(() => openRelayDatabase(FakeDatabase, 'oar.db', { platform, ...options }), /disk I\/O error/);
+    assert.deepEqual([seen.opens, seen.slept.length], [1, 0], platform);
+  }
+});
+
+test('a real database opens in WAL mode, a new one is created', () => {
+  const dir = tempDir();
+  try {
+    const db = openRelayDatabase(Database, path.join(dir, DB_FILE_NAME), { logger: {} });
+    try {
+      assert.equal(db.pragma('journal_mode', { simple: true }), 'wal');
+    } finally {
+      db.close();
+    }
+    assert.ok(fs.existsSync(path.join(dir, DB_FILE_NAME)));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

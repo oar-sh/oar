@@ -340,7 +340,7 @@ test('results are compact JSON for every adapter, and parse back to the same obj
   const result = {
     ok: true,
     summary: 'relay_info → demo-relay: OAR 9.9.9',
-    providers: [{ provider: 'demo', configured: true, defaultModel: 'demo-model-1', modelCount: 2, efforts: ['low', 'high'] }],
+    providers: [{ provider: 'demo', configured: true, modelCount: 2, efforts: ['low', 'high'] }],
     note: 'two lines\nof text',
   };
   const text = formatRemoteRelayToolResult(result);

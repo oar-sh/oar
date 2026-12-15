@@ -32,16 +32,13 @@ test('parseClaudeSettingsUpdateRequest requires at least one field', () => {
   assert.equal(parseClaudeSettingsUpdateRequest({ models: ['claude-opus-5'] }).ok, true);
 });
 
-test('parseClaudeSettingsUpdateRequest rejects unsafe model ids', () => {
-  const result = parseClaudeSettingsUpdateRequest({ model: 'bad model !!' });
-  assert.equal(result.ok, false);
-  assert.match(result.error, /Invalid Claude model ID/);
-});
-
-test('parseClaudeSettingsUpdateRequest accepts bracketed capability variants', () => {
-  const result = parseClaudeSettingsUpdateRequest({ model: 'claude-opus-5[1m]' });
-  assert.equal(result.ok, true);
-  assert.equal(result.model, 'claude-opus-5[1m]');
+test('parseClaudeSettingsUpdateRequest takes a model and ignores it: there is no default model', () => {
+  for (const model of ['claude-opus-5[1m]', 'bad model !!', '']) {
+    const result = parseClaudeSettingsUpdateRequest({ model });
+    assert.equal(result.ok, true, model);
+    assert.equal('model' in result, false, model);
+  }
+  assert.deepEqual(parseClaudeSettingsUpdateRequest({ enabled: true, model: 'claude-sonnet-5' }), { ok: true, enabled: true });
 });
 
 test('parseClaudeSettingsUpdateRequest accepts an enabledModels selection', () => {
@@ -201,13 +198,11 @@ test('claude catalog composes with the openai catalog', () => {
   };
   const withOpenAI = buildModelCatalogWithOpenAIProvider(base, {
     enabled: true,
-    model: 'gpt-4o',
     models: ['gpt-4o'],
   });
   const combined = buildModelCatalogWithClaudeProvider(withOpenAI, {
     enabled: true,
-    model: 'claude-sonnet-5',
-    models: [],
+    models: ['claude-sonnet-5'],
   });
   assert.ok(combined.models.includes('gpt-4o'));
   assert.ok(combined.models.includes('claude-sonnet-5'));
@@ -287,11 +282,13 @@ test('parseClaudeSettingsUpdateRequest takes the attribution mode and refuses ju
   assert.match(bad.error, /Invalid Claude attribution mode \(one of oar, vanilla, off\)/);
 });
 
-test('claudeAttributionSettingsFields says what commits of the default model will carry', () => {
-  const fields = claudeAttributionSettingsFields({ model: 'claude-fable-5-1[1m]', attributionMode: 'oar' });
+test('claudeAttributionSettingsFields says what commits of the first model that is on will carry', () => {
+  const fields = claudeAttributionSettingsFields({ models: ['claude-fable-5-1[1m]', 'claude-sonnet-5'], attributionMode: 'oar' });
   assert.equal(fields.attributionMode, 'oar');
   assert.deepEqual(fields.attributionModes, ['oar', 'vanilla', 'off']);
   assert.equal(fields.attributionExample, 'Co-authored-by: Open Agent Relay (Claude Fable 5.1) <no-reply@oar.sh>');
+  assert.equal(claudeAttributionSettingsFields({ model: 'claude-sonnet-5', models: [] }).attributionExample,
+    'Co-authored-by: Open Agent Relay (Claude) <no-reply@oar.sh>', 'no model on: no model named');
   assert.equal(claudeAttributionSettingsFields({}).attributionMode, 'oar', 'absent means oar');
   assert.equal(claudeAttributionSettingsFields({ attributionMode: 'junk' }).attributionMode, 'oar');
 });

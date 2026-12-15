@@ -12,10 +12,8 @@ import {
   openAIImageModelQualities,
   openAIImageModelFamily,
   openAIImageModelNeedsOpenAIText,
-  OPENAI_IMAGE_DEFAULT_MODELS,
   OPENAI_IMAGE_NO_MODEL_CODE,
   openAIImageNoModelText,
-  pickOpenAIImageDefaultModel,
   parseOpenAIImageSize,
   validateOpenAIImageOptions,
 } from './openai-image-options.mjs';
@@ -35,17 +33,7 @@ test('a Copilot chat on an image model: one code, a pointer to OpenAI Image', ()
   assert.equal(openAIImageModelNeedsOpenAIText(' gpt-image-1 '), '"gpt-image-1" makes images: start an OpenAI Image chat (provider openai) for it.');
 });
 
-test('the default model of a new image session: a fixed order, then the first gpt-image listed', () => {
-  // A newer model the list offers is not picked over the default.
-  const listed = ['gpt-4o', 'gpt-image-2.6-flare', 'gpt-image-2.6-sunburst', 'gpt-image-2.5-flare-2026-09-08', 'gpt-image-2.5-flare', 'gpt-image-2', 'gpt-image-1'];
-  assert.equal(pickOpenAIImageDefaultModel(listed), 'gpt-image-2.5-flare');
-  assert.equal(pickOpenAIImageDefaultModel(listed.filter((id) => id !== 'gpt-image-2.5-flare')), 'gpt-image-2.5-flare-2026-09-08');
-  assert.equal(pickOpenAIImageDefaultModel(['gpt-image-2.6-flare', 'gpt-image-2', 'gpt-image-1']), 'gpt-image-2');
-  assert.equal(pickOpenAIImageDefaultModel(['gpt-4o', 'gpt-image-1-mini', 'gpt-image-2.6-flare']), 'gpt-image-1-mini', 'else the first gpt-image in the list');
-  assert.equal(pickOpenAIImageDefaultModel(['openai/GPT-Image-2.5-Flare']), 'openai/GPT-Image-2.5-Flare', 'in the list\'s casing');
-  assert.equal(pickOpenAIImageDefaultModel(['gpt-4o', 'dall-e-3']), '', 'dall-e is never picked');
-  assert.equal(pickOpenAIImageDefaultModel(), '');
-  assert.deepEqual([...OPENAI_IMAGE_DEFAULT_MODELS], ['gpt-image-2.5-flare', 'gpt-image-2.5-flare-2026-09-08', 'gpt-image-2']);
+test('an image session with no gpt-image model listed: its code and text', () => {
   assert.equal(OPENAI_IMAGE_NO_MODEL_CODE, 'OPENAI_IMAGE_NO_MODEL');
   assert.match(openAIImageNoModelText(), /no gpt-image model/);
 });

@@ -357,7 +357,7 @@ export function remoteRelayProviderDescription(providers = REMOTE_RELAY_PROVIDER
     + 'default: the same provider as this session). '
     + `send to a Claude session: one of ${sendProviders.join(', ')} (the subscription or the API key) switches its billing from the next turn, `
     + 'together with this message; the other billing must be set up there. Omit it to keep the session\'s billing. '
-    + 'relay_info: list that provider\'s models and the efforts each takes in full (without it: a count and the default model\'s efforts per provider).';
+    + 'relay_info: list that provider\'s models and the efforts each takes in full (without it: a model count and the efforts its models take per provider).';
 }
 
 export const REMOTE_RELAY_RESULT_STATUSES = Object.freeze([
@@ -909,7 +909,7 @@ export const REMOTE_RELAY_TOOL_INPUT_SCHEMA = Object.freeze({
       description: 'list_sessions: active = working now, recent = newest first (default), all = page through everything.',
     },
     query: { type: 'string', description: 'list_sessions: only sessions whose title contains this text.' },
-    limit: { type: 'integer', minimum: 1, maximum: REMOTE_RELAY_LIMITS.listMax, description: 'list_sessions: page size (default 20).' },
+    limit: { type: 'integer', minimum: 1, maximum: REMOTE_RELAY_LIMITS.listMax, description: 'list_sessions: page size (default 20); with scope all a page ends at the end of a session group, so it can hold more.' },
     cursor: { type: 'string', description: 'list_sessions: nextCursor from the previous page.' },
     last: { type: 'integer', minimum: 1, maximum: REMOTE_RELAY_LIMITS.readMax, description: 'read_session: how many recent messages (default 10).' },
     before: { type: 'string', description: 'read_session: olderCursor from the previous read, to page back.' },
@@ -931,7 +931,7 @@ export const REMOTE_RELAY_TOOL_INPUT_SCHEMA = Object.freeze({
     },
     model: {
       type: 'string',
-      description: 'create_session: model id (default: this session\'s model when the remote offers it, else the remote\'s default). '
+      description: 'create_session: model id, required unless the remote offers this session\'s model (then that one; else refused with the models on offer). '
         + 'send: switch the remote session to this model (default: it keeps its own). update_session: the session\'s model from now on. '
         + 'Must be an id relay_info with provider lists (Claude and Claude API also take "opus", "sonnet", "haiku"): '
         + 'an unknown id is refused with the close matches, nothing created or sent.',

@@ -6,8 +6,8 @@
 // subscription login.
 //
 // One key per relay, stored like the DeepSeek and Cursor keys in the settings
-// table and never sent to a browser. Next to it: the switch, the default
-// model, the discovered models and which of them are on for the composer
+// table and never sent to a browser. Next to it: the switch, the discovered
+// models and which of them are on for the composer
 // (provider-model-state.mjs), and an optional monthly spend cap. Commit attribution, the background command
 // limit, the effort levels and the compaction window are the Claude tab's, so
 // they are not stored here.
@@ -33,15 +33,11 @@ export const CLAUDE_API_PROVIDER_LABEL = 'Claude API';
 
 export const CLAUDE_API_KEY_SETTING_KEY = 'claude_api_key';
 export const CLAUDE_API_ENABLED_SETTING_KEY = 'claude_api_enabled';
-export const CLAUDE_API_MODEL_SETTING_KEY = 'claude_api_model';
 export const CLAUDE_API_MODELS_SETTING_KEY = 'claude_api_models';
 // The allowlist before 0.9.24: read once to build the model map, then left
 // as it is so an older version still finds it.
 export const CLAUDE_API_ENABLED_MODELS_SETTING_KEY = 'claude_api_enabled_models';
 export const CLAUDE_API_MONTHLY_CAP_SETTING_KEY = 'claude_api_monthly_cap_usd';
-// The derived default a new key replaced, kept until that key's models are
-// listed: a refused key must not move the default to another model.
-export const CLAUDE_API_CARRIED_MODEL_SETTING_KEY = 'claude_api_carried_model';
 
 // The highest monthly cap the field takes: far above any sane spend, low
 // enough that a typo of many digits is refused rather than stored.
@@ -183,9 +179,10 @@ function normalizeStoredModel(entry) {
 }
 
 /**
- * Reads `{ apiKey?, enabled?, model?, enabledModels?, autoEnableNew?,
- * monthlyCapUsd?, remove? }` from a request body. The key is never echoed in an error, and a
- * Claude login token or an Admin key is refused by its prefix.
+ * Reads `{ apiKey?, enabled?, enabledModels?, autoEnableNew?, monthlyCapUsd?,
+ * remove? }` from a request body. A `model` an older client sends is taken
+ * and ignored. The key is never echoed in an error, and a Claude login token
+ * or an Admin key is refused by its prefix.
  */
 export function parseClaudeApiSettingsUpdateRequest(body = {}) {
   const payload = body && typeof body === 'object' && !Array.isArray(body) ? body : {};
@@ -205,12 +202,6 @@ export function parseClaudeApiSettingsUpdateRequest(body = {}) {
     if (typeof payload.enabled !== 'boolean') return { ok: false, error: 'enabled must be true or false' };
     update.enabled = payload.enabled;
   }
-  if (hasOwn(payload, 'model')) {
-    // Empty: back to the derived default (the Claude tab's, else a Sonnet).
-    const model = payload.model === null ? '' : toText(payload.model);
-    if (model && !isUsableModelId(model)) return { ok: false, error: 'Invalid Claude API model ID' };
-    update.model = model;
-  }
   if (hasOwn(payload, 'enabledModels')) {
     if (!Array.isArray(payload.enabledModels)) return { ok: false, error: 'enabledModels must be a list' };
     update.enabledModels = uniqueModels(payload.enabledModels);
@@ -228,7 +219,7 @@ export function parseClaudeApiSettingsUpdateRequest(body = {}) {
     if (!cap.ok) return { ok: false, error: cap.error };
     update.monthlyCapUsd = cap.capUsd;
   }
-  if (Object.keys(update).length === 1) return { ok: false, error: 'No Claude API settings update provided' };
+  if (Object.keys(update).length === 1 && !hasOwn(payload, 'model')) return { ok: false, error: 'No Claude API settings update provided' };
   if (update.apiKey && !hasOwn(update, 'enabled')) update.enabled = true;
   return { ok: true, ...update };
 }
@@ -244,8 +235,8 @@ export function createClaudeApiSettingsService({
   // switched back to the subscription may still have one finishing a turn.
   countLiveKeyWorkers = () => 0,
   // The Claude provider's settings (server-runtime getClaudeProviderSettings):
-  // its model list stands in before the first discovery, its default model is
-  // preferred, and its effort levels are this provider's.
+  // its model list stands in before the first discovery, and its effort
+  // levels are this provider's.
   getClaudeProviderSettings = () => null,
   fetchImpl = globalThis.fetch,
   // Where OAR_ANTHROPIC_API_BASE_URL is read (a loopback fake API in tests).
@@ -304,21 +295,6 @@ export function createClaudeApiSettingsService({
     return uniqueModels(ids);
   }
 
-  /**
-   * The default carried over a key change when it is still offered, else the
-   * Claude tab's default model when it is offered, else the first Sonnet,
-   * else the first.
-   */
-  function defaultModelFor(offered, claudeSettings, carried = '') {
-    const fromCarried = carried ? offered.find((id) => id.toLowerCase() === lower(carried)) : '';
-    if (fromCarried) return fromCarried;
-    const claudeDefault = lower(claudeSettings?.model);
-    const fromClaude = claudeDefault ? offered.find((id) => id.toLowerCase() === claudeDefault) : '';
-    if (fromClaude) return fromClaude;
-    const bases = offered.filter((id) => !isClaudeLongContextModelId(id));
-    return bases.find((id) => /sonnet/i.test(id)) || bases[0] || offered[0] || toText(claudeSettings?.model);
-  }
-
   function readMonthlyCap() {
     const parsed = parseClaudeApiMonthlyCap(readSetting(CLAUDE_API_MONTHLY_CAP_SETTING_KEY));
     return parsed.ok ? parsed.capUsd : null;
@@ -330,16 +306,11 @@ export function createClaudeApiSettingsService({
     const enabledSetting = toText(readSetting(CLAUDE_API_ENABLED_SETTING_KEY));
     const claudeSettings = readClaudeSettings();
     const discovered = readDiscovered();
-    const offered = offeredModels(discovered, claudeSettings);
-    const stored = toText(readSetting(CLAUDE_API_MODEL_SETTING_KEY));
-    const carried = toText(readSetting(CLAUDE_API_CARRIED_MODEL_SETTING_KEY));
-    const model = stored && isUsableModelId(stored) ? stored : defaultModelFor(offered, claudeSettings, carried);
-    const availableModels = uniqueModels([model, ...offered]);
+    const availableModels = offeredModels(discovered, claudeSettings);
     const availableKeys = new Set(availableModels.map((id) => id.toLowerCase()));
-    // The default model always stays on; the others as the model map says.
+    // The models that are on, as the model map says.
     const enabled = modelState.resolve(CLAUDE_API_PROVIDER_TYPE, {
       availableModels,
-      defaultModel: model,
       legacyAllowlist: () => uniqueModels(readJsonList(CLAUDE_API_ENABLED_MODELS_SETTING_KEY)),
     });
     const models = uniqueModels(enabled.models);
@@ -395,7 +366,6 @@ export function createClaudeApiSettingsService({
       configured: !!apiKey,
       enabled: !!apiKey && (enabledSetting === '' || enabledSetting === 'true'),
       apiKey,
-      model,
       models,
       availableModels,
       enabledModels: models,
@@ -487,7 +457,6 @@ export function createClaudeApiSettingsService({
       // The model map stays: a key added again finds its models as they were.
       deleteSetting(CLAUDE_API_KEY_SETTING_KEY);
       deleteSetting(CLAUDE_API_MODELS_SETTING_KEY);
-      deleteSetting(CLAUDE_API_CARRIED_MODEL_SETTING_KEY);
       writeSetting(CLAUDE_API_ENABLED_SETTING_KEY, 'false', stamp);
       return {
         ok: true,
@@ -507,26 +476,15 @@ export function createClaudeApiSettingsService({
       writeSetting(CLAUDE_API_KEY_SETTING_KEY, apiKey, stamp);
       // Another key may belong to another organisation with other models.
       deleteSetting(CLAUDE_API_MODELS_SETTING_KEY);
-      // A default nobody picked was derived from the old key's list; until
-      // the new key's list is read, the fallback list keeps it if it can.
-      const stored = toText(readSetting(CLAUDE_API_MODEL_SETTING_KEY));
-      if (previous.configured && !stored && !parsed.model && previous.model) {
-        writeSetting(CLAUDE_API_CARRIED_MODEL_SETTING_KEY, previous.model, stamp);
-      }
     }
     if (hasOwn(parsed, 'enabled') || keyChanged) writeSetting(CLAUDE_API_ENABLED_SETTING_KEY, nextEnabled ? 'true' : 'false', stamp);
-    if (hasOwn(parsed, 'model')) {
-      if (parsed.model) writeSetting(CLAUDE_API_MODEL_SETTING_KEY, parsed.model, stamp);
-      else deleteSetting(CLAUDE_API_MODEL_SETTING_KEY);
-    }
     if (hasOwn(parsed, 'enabledModels') || hasOwn(parsed, 'autoEnableNew')) {
       // The models Select Models showed are set as ticked; an empty list
-      // leaves the default model alone, never all.
+      // turns them all off, never all on.
       modelState.select(CLAUDE_API_PROVIDER_TYPE, {
         enabledModels: parsed.enabledModels,
         // The rows the browser drew; an older page sends none.
         shownModels: parsed.shownModels || previous.availableModels,
-        defaultModel: getSettings().model,
         autoEnableNew: parsed.autoEnableNew,
       });
     }
@@ -539,7 +497,6 @@ export function createClaudeApiSettingsService({
     return {
       ok: true,
       removed: false,
-      previousModel: previous.model,
       keyChanged: keyChanged && previous.configured,
       discover,
       disabled: previous.enabled && !current.enabled,
@@ -589,8 +546,6 @@ export function createClaudeApiSettingsService({
         return { ok: false, models: settings.availableModels, error: 'Anthropic listed no Claude models for this key' };
       }
       writeSetting?.(CLAUDE_API_MODELS_SETTING_KEY, JSON.stringify(models), now().toISOString());
-      // The key's own list now decides the default.
-      deleteSetting?.(CLAUDE_API_CARRIED_MODEL_SETTING_KEY);
       const availableModels = getSettings().availableModels;
       const { added } = modelState.reconcile(CLAUDE_API_PROVIDER_TYPE, { availableModels });
       return { ok: true, models: availableModels, newModels: added, error: null };

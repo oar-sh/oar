@@ -20,11 +20,11 @@ const base = {
   },
 };
 
-test('parseGrokSettingsUpdateRequest accepts enable + model', () => {
+test('parseGrokSettingsUpdateRequest accepts enable, and takes a model only to ignore it', () => {
   const parsed = parseGrokSettingsUpdateRequest({ enabled: true, model: 'grok-4.5' });
   assert.equal(parsed.ok, true);
   assert.equal(parsed.enabled, true);
-  assert.equal(parsed.model, 'grok-4.5');
+  assert.equal('model' in parsed, false);
 });
 
 test('parseGrokSettingsUpdateRequest rejects empty body', () => {
@@ -69,9 +69,10 @@ test('parseGrokSettingsUpdateRequest refuses a key that is not text or not a key
   assert.deepEqual(parseGrokSettingsUpdateRequest({ remove: true, apiKey: 42 }), { ok: true, remove: true });
 });
 
-test('parseGrokSettingsUpdateRequest rejects invalid model ids', () => {
-  const parsed = parseGrokSettingsUpdateRequest({ model: 'not a model!!' });
-  assert.equal(parsed.ok, false);
+test('parseGrokSettingsUpdateRequest answers ok to a model alone, any model, and drops it', () => {
+  for (const model of ['grok-4.5', 'not a model!!', '']) {
+    assert.deepEqual(parseGrokSettingsUpdateRequest({ model }), { ok: true }, model);
+  }
 });
 
 test('buildModelCatalogWithGrokProvider is a no-op when disabled', () => {

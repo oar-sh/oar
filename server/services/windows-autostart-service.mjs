@@ -167,26 +167,76 @@ export function buildLauncherFile({ headerLines = ['@echo off'], bodyLines = [],
   return [...head, ...padding, 'exit /b', ':oar_begin', LAUNCHER_CODE_PAGE_LINE, ...bodyLines, ''].join('\r\n');
 }
 
+// The flag the loop starts the supervisor with (relay-self-restart.mjs).
+export const LAUNCHER_LOOP_FLAG = '--launcher-loop';
+// About 2 s between an exit and the next start: ping waits 1 s per echo after the first.
+const LAUNCHER_LOOP_PAUSE = '"%SystemRoot%\\System32\\ping.exe" -n 3 127.0.0.1 >nul';
+
 /**
  * The line that starts the relay and ends the script (buildLauncherFile).
- * `exit` hands on Node's exit code (`exit /b`, the earlier `ending`, gave
- * `cmd /c` 0). It closes no one's console: Task Scheduler and the Startup
- * folder each start a cmd of their own for a launcher.
+ *
+ * With `logTarget` (the launchers OAR writes now) it is one loop line: it
+ * starts `node server.js --launcher-loop` again after any exit but exactly
+ * 0, 78 (stopped on purpose) and 9009 (no such program; also a Node that is
+ * not there any more), each of which ends the loop and cmd with that code.
+ * `if errorlevel N` is "N or more", so exactly 0 is `if not errorlevel 1 if
+ * errorlevel 0`, and a native crash's negative code is not taken for 0.
+ * Any other exit appends `[date time] relay exited with code N; starting it
+ * again` to `logTarget` (`call echo`, so the time is the current one) and
+ * waits about 2 s; the supervisor backs off on its own (`--launcher-loop`).
+ * One line, so cmd has read all of it before Node starts and never reads on
+ * in a launcher rewritten meanwhile. A change of Node's path takes effect at
+ * the next full restart; until then the loop runs the old one, and ends
+ * once it is gone.
+ *
+ * Without `logTarget` it is the earlier form: `"node" "server.js" & exit`,
+ * where `exit` hands on Node's exit code (`exit /b`, an earlier `ending`,
+ * gave `cmd /c` 0). It closes no one's console: Task Scheduler and the
+ * Startup folder each start a cmd of their own for a launcher.
  */
-export function launcherNodeLine(nodePath, serverPath, { ending = 'exit' } = {}) {
-  return `"${escapeBatchValue(nodePath)}" "${escapeBatchValue(serverPath)}" & ${ending}`;
+export function launcherNodeLine(nodePath, serverPath, { ending = 'exit', logTarget = '' } = {}) {
+  const node = `"${escapeBatchValue(nodePath)}"`;
+  const run = `${node} "${escapeBatchValue(serverPath)}"`;
+  if (!logTarget) return `${run} & ${ending}`;
+  return [
+    'for /l %%n in (0,0,1) do (',
+    `(if not exist ${node} exit 9009)`,
+    ` & ${run} ${LAUNCHER_LOOP_FLAG}`,
+    ' & (if not errorlevel 1 if errorlevel 0 exit 0)',
+    ' & (if errorlevel 78 if not errorlevel 79 exit 78)',
+    ' & (if errorlevel 9009 if not errorlevel 9010 exit 9009)',
+    ` & call echo [%%DATE%% %%TIME%%] relay exited with code %%ERRORLEVEL%%; starting it again>>${logTarget}`,
+    ` & ${LAUNCHER_LOOP_PAUSE}`,
+    ')',
+  ].join('');
+}
+
+// Every Node line a launcher of any version has: `"node" "server.js"`, with
+// `& exit` or `& exit /b` after it, or inside the loop.
+const NODE_LINE_FORMS = [
+  /^"([^"]+)" "([^"]+)"(?: & exit(?: \/b)?)?$/,
+  /^for \/l %%n in \(0,0,1\) do \(\(if not exist "[^"]+" exit 9009\) & "([^"]+)" "([^"]+)" --launcher-loop & /,
+];
+
+function matchNodeLine(line) {
+  const text = line.trimEnd();
+  for (const form of NODE_LINE_FORMS) {
+    const match = text.match(form);
+    if (match) return { nodePath: match[1], serverPath: match[2] };
+  }
+  return null;
 }
 
 /**
- * The Node a launcher runs `serverPath` with, read from its Node line (with or
- * without the trailing `& exit` or `& exit /b`); null when it runs no such
- * server.
+ * The Node a launcher runs `serverPath` with, read from its Node line (the
+ * loop, or the line with or without the trailing `& exit` or `& exit /b`);
+ * null when it runs no such server.
  */
 export function readLauncherNodePath(script, serverPath) {
   const wanted = escapeBatchValue(serverPath).toLowerCase();
   for (const line of String(script == null ? '' : script).split(/\r?\n/)) {
-    const match = line.trimEnd().match(/^"([^"]+)" "([^"]+)"(?: & exit(?: \/b)?)?$/);
-    if (match && match[2].toLowerCase() === wanted) return match[1].replaceAll('%%', '%');
+    const match = matchNodeLine(line);
+    if (match && match.serverPath.toLowerCase() === wanted) return match.nodePath.replaceAll('%%', '%');
   }
   return null;
 }
@@ -198,7 +248,7 @@ export function readLauncherNodePath(script, serverPath) {
 export function otherInstallOf(script, packageRoot, pathImpl = path) {
   const own = pathImpl.resolve(String(packageRoot || '')).toLowerCase();
   for (const line of String(script == null ? '' : script).split(/\r?\n/)) {
-    const match = line.trimEnd().match(/^"[^"]+" "([^"]+)[\\/]server[\\/]server\.js"(?: & exit(?: \/b)?)?$/i);
+    const match = /^(.*)[\\/]server[\\/]server\.js$/i.exec(matchNodeLine(line)?.serverPath || '');
     if (match && pathImpl.resolve(match[1].replaceAll('%%', '%')).toLowerCase() !== own) return match[1].replaceAll('%%', '%');
   }
   return null;
@@ -261,14 +311,15 @@ export function buildWindowsAutostartScript({
 } = {}) {
   return buildLauncherFile({
     bodyLines: signInBodyLines({
-      packageRoot, nodePath, configPath, dataDir, logDir, workingDirectory, pathImpl, wait: true,
+      packageRoot, nodePath, configPath, dataDir, logDir, workingDirectory, pathImpl, wait: true, loop: true,
     }),
     coverBytes,
   });
 }
 
-// The entry's lines after the padding; `wait: false` is the earlier form.
-function signInBodyLines({ packageRoot, nodePath, configPath, dataDir, logDir, workingDirectory, pathImpl, wait }) {
+// The entry's lines after the padding; `wait: false` and `loop: false` are
+// the earlier forms (0.9.13 and before; 0.9.14 to 0.9.42).
+function signInBodyLines({ packageRoot, nodePath, configPath, dataDir, logDir, workingDirectory, pathImpl, wait, loop = false }) {
   requireLauncherInputs({ packageRoot, nodePath }, 'Windows autostart');
   const resolvedPackageRoot = pathImpl.resolve(String(packageRoot));
   const serverPath = pathImpl.join(resolvedPackageRoot, 'server', 'server.js');
@@ -280,21 +331,20 @@ function signInBodyLines({ packageRoot, nodePath, configPath, dataDir, logDir, w
   const cwdTarget = String(workingDirectory || '').trim()
     ? pathImpl.resolve(String(workingDirectory))
     : resolvedPackageRoot;
-  if (wait) {
-    const logTarget = `"${escapeBatchValue(pathImpl.join(cwdTarget, WINDOWS_AUTOSTART_LOG_FILENAME))}"`;
-    lines.push(...autostartWaitLines({ dataDir, logTarget, pathImpl }));
-  }
+  const logTarget = `"${escapeBatchValue(pathImpl.join(cwdTarget, WINDOWS_AUTOSTART_LOG_FILENAME))}"`;
+  if (wait) lines.push(...autostartWaitLines({ dataDir, logTarget, pathImpl }));
   lines.push(
     `cd /d "${escapeBatchValue(cwdTarget)}"`,
-    launcherNodeLine(pathImpl.resolve(String(nodePath)), serverPath, wait ? {} : { ending: 'exit /b' }),
+    launcherNodeLine(pathImpl.resolve(String(nodePath)), serverPath, loop ? { logTarget } : wait ? {} : { ending: 'exit /b' }),
   );
   return lines;
 }
 
 /**
- * The sign-in entries earlier versions generated, newest first: the padded
- * one before 0.9.14 shipped (no wait, `& exit /b`; needs `dataDir` and
- * `logDir`), 0.9.2 to 0.9.13, then 0.9.0 and 0.9.1 (pre-rebrand name).
+ * The sign-in entries earlier versions generated, newest first: 0.9.14 to
+ * 0.9.42 (no loop, `& exit`), the padded one before 0.9.14 shipped (no wait,
+ * `& exit /b`; both need `dataDir` and `logDir`), 0.9.2 to 0.9.13, then
+ * 0.9.0 and 0.9.1 (pre-rebrand name).
  */
 export function buildEarlierWindowsAutostartScripts({
   packageRoot,
@@ -321,6 +371,11 @@ export function buildEarlierWindowsAutostartScripts({
   const scripts = [];
   if (String(workingDirectory || '').trim()) {
     scripts.push(
+      buildLauncherFile({
+        bodyLines: signInBodyLines({
+          packageRoot, nodePath, configPath, dataDir, logDir, workingDirectory, pathImpl, wait: true,
+        }),
+      }),
       buildLauncherFile({
         bodyLines: signInBodyLines({
           packageRoot, nodePath, configPath, dataDir, logDir, workingDirectory, pathImpl, wait: false,

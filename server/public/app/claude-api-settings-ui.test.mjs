@@ -90,8 +90,6 @@ test('the key field is a password field the relay never fills', async () => {
   assert.equal(keyInput.value, '');
   assert.equal(keyInput.placeholder, 'Saved API key (enter to replace)');
   assert.equal(el('claude-api-enabled-toggle').checked, true);
-  assert.equal(el('claude-api-model-select').value, 'claude-sonnet-5-5');
-  assert.deepEqual(Array.from(el('claude-api-model-select').options).map((option) => option.value), SETTINGS.availableModels);
   assert.equal(el('claude-api-monthly-cap-input').value, '40');
   assert.equal(el('claude-api-settings-status').dataset.state, 'active');
   assert.equal(el('claude-api-remove-btn').disabled, false);
@@ -118,54 +116,26 @@ test('before the first discovery the tab says the models are the Claude tab\'s',
   ui.applyClaudeApiSettingsState(SETTINGS, { resetInputs: true });
 });
 
-function pickModel(model) {
-  el('claude-api-model-select').value = model;
-  el('claude-api-model-select').dispatchEvent(new window.Event('change'));
-}
-
-test('the first save of a key does not pin the default the select showed before discovery', async () => {
-  // A fresh relay: no key, and the select holds the Claude tab's list with
-  // its default, which the key may not have.
-  ui.applyClaudeApiSettingsState({
-    ...SETTINGS,
-    configured: false,
-    enabled: false,
-    discovered: false,
-    model: 'claude-sonnet-5',
-    availableModels: ['claude-sonnet-5', 'claude-opus-5'],
-  }, { resetInputs: true });
-  assert.equal(el('claude-api-model-select').value, 'claude-sonnet-5');
+test('Save sends the typed key and the cap, never a model, then forgets the key', async () => {
+  // Before the key's models are listed too: no model is named.
+  ui.applyClaudeApiSettingsState({ ...SETTINGS, configured: false, enabled: false, discovered: false }, { resetInputs: true });
   requests.length = 0;
   el('claude-api-key-input').value = TEST_KEY;
   await ui.saveClaudeApiSettings();
-  let body = requests.find((request) => request.method === 'POST').body;
-  assert.equal('model' in body, false, 'no model: the relay derives the default from the key\'s list');
-  assert.equal(body.apiKey, TEST_KEY);
-  // A pick from that pre-discovery list is not the key's either.
-  ui.applyClaudeApiSettingsState({ ...SETTINGS, discovered: false, model: 'claude-sonnet-5', availableModels: ['claude-sonnet-5', 'claude-opus-5'] }, { resetInputs: true });
-  pickModel('claude-opus-5');
-  requests.length = 0;
-  await ui.saveClaudeApiSettings();
-  body = requests.find((request) => request.method === 'POST').body;
-  assert.equal('model' in body, false);
+  assert.deepEqual(requests.find((request) => request.method === 'POST').body, { apiKey: TEST_KEY, monthlyCapUsd: 40, enabled: true });
   ui.applyClaudeApiSettingsState(SETTINGS, { resetInputs: true });
-});
-
-test('Save sends the typed key, the model and the cap, then forgets the key', async () => {
   requests.length = 0;
   el('claude-api-key-input').value = TEST_KEY;
-  // Picked by hand from the key's discovered list: saved as the default.
-  pickModel('claude-opus-5-5');
   el('claude-api-monthly-cap-input').value = '12.5';
   await ui.saveClaudeApiSettings();
   const post = requests.find((request) => request.method === 'POST');
   assert.match(post.url, /\/api\/settings\/claude-api$/);
-  assert.deepEqual(post.body, { apiKey: TEST_KEY, model: 'claude-opus-5-5', monthlyCapUsd: 12.5, enabled: true });
+  assert.deepEqual(post.body, { apiKey: TEST_KEY, monthlyCapUsd: 12.5, enabled: true });
   assert.equal(el('claude-api-key-input').value, '');
-  // Saved again without a new pick: the default is not sent again.
+  // Saved again with no key typed: the key is left out.
   requests.length = 0;
   await ui.saveClaudeApiSettings();
-  assert.equal('model' in requests.find((request) => request.method === 'POST').body, false);
+  assert.deepEqual(requests.find((request) => request.method === 'POST').body, { monthlyCapUsd: 12.5, enabled: true });
   // An emptied cap is "no cap".
   requests.length = 0;
   el('claude-api-monthly-cap-input').value = '';
@@ -262,15 +232,14 @@ test('with no key saved the switch, Remove and Refresh are off, and Save asks fo
   assert.deepEqual(ui.claudeApiSettingsStatus({ configured: true, enabled: false }).state, 'saved');
 });
 
-test('a refusal that moved the default model says so in the status line', () => {
+test('a refusal\'s status line names no default model, even from a relay that sends one', () => {
   const refused = { configured: true, enabled: true, discoveryError: { error: 'invalid x-api-key (401)' } };
-  assert.doesNotMatch(ui.claudeApiSettingsStatus(refused).text, /default model/);
-  const moved = ui.claudeApiSettingsStatus({
+  const line = ui.claudeApiSettingsStatus({
     ...refused,
     discoveryError: { ...refused.discoveryError, defaultModelChanged: { from: 'claude-sonnet-6', to: 'claude-opus-5' } },
   });
-  assert.equal(moved.state, 'error');
-  assert.match(moved.text, /the default model is claude-opus-5 \(was claude-sonnet-6\)\.$/);
+  assert.equal(line.state, 'error');
+  assert.equal(line.text, 'API key saved, but Anthropic refused it: invalid x-api-key (401)');
 });
 
 // ── The composer's billing toggle ────────────────────────────────────────

@@ -32,9 +32,9 @@ window.scrollTo = () => {};
 window.HTMLElement.prototype.scrollIntoView = function scrollIntoView() {};
 
 const HOSTILE = '<img src=x onerror=alert(1)>';
-const CLAUDE_ON = { configured: true, enabled: true, model: 'claude-sonnet-5', models: ['claude-sonnet-5'], availableModels: ['claude-sonnet-5'] };
-const CURSOR_ON = { configured: true, enabled: true, model: 'composer-2', models: ['composer-2'], availableModels: ['composer-2'] };
-const OFF = { configured: false, enabled: false, model: '', models: [] };
+const CLAUDE_ON = { configured: true, enabled: true, models: ['claude-sonnet-5'], availableModels: ['claude-sonnet-5'] };
+const CURSOR_ON = { configured: true, enabled: true, models: ['composer-2'], availableModels: ['composer-2'] };
+const OFF = { configured: false, enabled: false, models: [] };
 const settings = { claude: CLAUDE_ON, cursor: CURSOR_ON };
 const catalog = () => ({
   models: ['claude-sonnet-5'],

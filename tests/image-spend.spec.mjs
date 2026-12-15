@@ -338,6 +338,10 @@ test.describe("OpenAI image spend: the daily cap, Allow for today, Check Usage a
     await page.locator(SEL.newChatButton).click();
     await expect(page.locator(SEL.newChatModal)).toHaveClass(/visible/);
     await page.locator(SEL.newChatProvider).selectOption("openai-image");
+    // A fresh browser preselects the first listed model; the turn's prices
+    // are IMAGE_MODEL's, so it is picked.
+    await expect(page.locator(SEL.newChatModel)).not.toHaveValue("");
+    await page.locator(SEL.newChatModel).selectOption(IMAGE_MODEL);
     await expect(page.locator(SEL.newChatModel)).toHaveValue(IMAGE_MODEL);
     await page.locator(SEL.newChatConfirm).click();
     await expect.poll(() => bootstrapResponse !== null).toBe(true);

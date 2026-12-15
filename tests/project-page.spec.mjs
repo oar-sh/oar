@@ -165,6 +165,26 @@ test.describe.serial("a project's page", () => {
       await gravel().locator('[data-page-action="slice-menu"]').click();
       await page.locator(".context-menu button", { hasText: "Move to milestone…" }).click();
     };
+    // A move reloads the page, and the relay's word of it (projects_changed)
+    // reloads it once more a little later: both repaint the slice's row. The
+    // focus is checked once both answers are in and two frames are drawn.
+    const moved = async (submit) => {
+      let read = 0;
+      const count = async (response) => {
+        if (response.request().method() !== "GET" || !/^\/api\/projects\/[^/]+$/.test(new URL(response.url()).pathname)) return;
+        await response.finished().catch(() => {});
+        read += 1;
+      };
+      page.on("response", count);
+      try {
+        await submit();
+        await expect(dialog).toHaveCount(0);
+        await expect.poll(() => read, { message: "the move's reload and the one after the relay's word of it" }).toBeGreaterThanOrEqual(2);
+      } finally {
+        page.off("response", count);
+      }
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    };
 
     // Esc cancels: nothing moves, the focus is back on the slice's "…".
     await openMove();
@@ -183,8 +203,7 @@ test.describe.serial("a project's page", () => {
     await openMove();
     await dialog.locator('select[name="milestone"]').selectOption({ label: "Raised beds" });
     await dialog.locator('select[name="after"]').selectOption({ label: "After soil" });
-    await dialog.locator(".project-reopen-submit").click();
-    await expect(dialog).toHaveCount(0);
+    await moved(() => dialog.locator(".project-reopen-submit").click());
     await expect(beds).toHaveJSProperty("open", true);
     expect(await beds.locator(".project-slice-key").allTextContents()).toEqual(["soil", "gravel", "seeds"]);
     // Gravel has nothing to fold (Move is in its "…" menu): no fold to keep open.
@@ -196,8 +215,7 @@ test.describe.serial("a project's page", () => {
     await openMove();
     await dialog.locator('select[name="milestone"]').selectOption({ label: "Paths (parked: counts nowhere)" });
     await expect(dialog.locator('select[name="after"] option')).toHaveText(["At the end"]);
-    await dialog.locator(".project-reopen-submit").click();
-    await expect(dialog).toHaveCount(0);
+    await moved(() => dialog.locator(".project-reopen-submit").click());
     await expect(paths).toHaveJSProperty("open", true);
     await expect(paths.locator(".project-slice-key", { hasText: /^gravel$/ })).toHaveCount(1);
     await expect(gravel()).toBeFocused();

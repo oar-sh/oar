@@ -43,10 +43,7 @@ import {
   CLAUDE_LONG_CONTEXT_SUFFIX_PATTERN,
 } from '../../shared/model-id.mjs';
 import {
-  OPENAI_IMAGE_NO_MODEL_CODE,
   isOpenAIImageModelId,
-  openAIImageNoModelText,
-  pickOpenAIImageDefaultModel,
 } from '../../shared/openai-image-options.mjs';
 import { stripModelTierSuffix } from '../../shared/claude-cloud/repo-url.mjs';
 import {
@@ -61,20 +58,32 @@ import {
   bootstrapGroupRefusal,
   copilotImageModelRefusal,
   createConversationGroupHelpers,
+  modelRequiredRefusal,
   normalizeRelayModePreference,
 } from './sessions-helpers.mjs';
 
+/** The catalogue's id of the model a Copilot bootstrap names, or '' when the catalogue does not list it: no current or default model stands in. */
 export function resolveBootstrapModelSelection({
   requestedModel = '',
   modelState = null,
-  defaultModel = 'gpt-5.4-mini',
 } = {}) {
   const availableModels = Array.isArray(modelState?.models)
     ? modelState.models.map((value) => String(value || '').trim()).filter(Boolean)
     : [];
   const requested = String(requestedModel || '').trim();
-  if (requested && availableModels.includes(requested)) return requested;
-  return String(modelState?.currentModel || modelState?.defaultModel || defaultModel).trim() || defaultModel;
+  return requested && availableModels.includes(requested) ? requested : '';
+}
+
+/** Copilot's own models of the merged catalogue: listed for it, or for no provider in particular. */
+function copilotOwnModels(modelState = null) {
+  const providersByModel = modelState?.providersByModel && typeof modelState.providersByModel === 'object'
+    ? modelState.providersByModel
+    : {};
+  return (Array.isArray(modelState?.models) ? modelState.models : []).filter((modelId) => {
+    const providers = providersByModel[String(modelId || '').trim().toLowerCase()];
+    return !Array.isArray(providers) || providers.length === 0
+      || providers.some((provider) => String(provider || '').trim().toLowerCase() === 'github-copilot');
+  });
 }
 
 function normalizeRequestedProviderType(value = '') {
@@ -107,7 +116,6 @@ export function registerConversationBootstrapRoutes(app, deps, shared) {
     ensureRuntimeSessionBinding,
     SUPPORTED_RELAY_MODES,
     DEFAULT_RELAY_MODE,
-    DEFAULT_MODEL,
     sessionWorkerSupervisor,
     sessionWorkerRegistry,
     // The Copilot catalogue's resolution of a requested id (the first send's).
@@ -246,13 +254,10 @@ export function registerConversationBootstrapRoutes(app, deps, shared) {
     const catalogSelectedModel = resolveBootstrapModelSelection({
       requestedModel: req.body?.model,
       modelState,
-      defaultModel: DEFAULT_MODEL,
     });
     const requestedBootstrapModel = String(req.body?.model || '').trim();
-    const availableOpenAIModels = new Set([
-      String(openAISettings?.model || '').trim(),
-      ...(Array.isArray(openAISettings?.models) ? openAISettings.models : []),
-    ].map((value) => String(value || '').trim()).filter(Boolean));
+    const availableOpenAIModels = new Set((Array.isArray(openAISettings?.models) ? openAISettings.models : [])
+      .map((value) => String(value || '').trim()).filter(Boolean));
     const claudeSettings = getClaudeProviderSettings();
     // Include base ids of "[1m]" long-context variants: the composer and the
     // new-conversation modal only ever offer base ids (the 1M tier is picked
@@ -335,67 +340,66 @@ export function registerConversationBootstrapRoutes(app, deps, shared) {
         && availableDeepSeekModels.has(requestedBootstrapModel.toLowerCase())
       )
     );
+    // A chat starts only on a model the request names: no provider, settings
+    // or catalogue default stands in. Refused with the models on offer, so a
+    // caller that left it out recovers in one retry.
+    if (!requestedBootstrapModel) {
+      const namesCopilot = !useClaudeCloudProvider && !useOpenAIProvider && !useClaudeProvider && !useCursorProvider
+        && !useGrokProvider && !useDeepSeekProvider && !useClaudeApiProvider;
+      if (namesCopilot && !isCopilotEnabled()) {
+        return res.status(400).json(copilotOffCreateRefusal({ named: requestedProviderType === 'github' }));
+      }
+      return res.status(400).json(modelRequiredRefusal(useClaudeCloudProvider ? claudeCloudSettings.models
+        : useClaudeApiProvider ? claudeApiSettings.models
+        : requestedProviderType === 'openai-image' ? [...availableOpenAIModels].filter(isOpenAIImageModelId)
+        : useOpenAIProvider ? [...availableOpenAIModels]
+        : useClaudeProvider ? claudeSettings.models
+        : useCursorProvider ? cursorModelCatalog
+        : useGrokProvider ? grokModelCatalog
+        : useDeepSeekProvider ? deepseekModelCatalog
+        // Copilot named: its own models; nothing named: every model on offer.
+        : requestedProviderType === 'github' ? copilotOwnModels(modelState)
+        : modelState?.models));
+    }
     // Managed providers resolve the request against their own catalog only.
     // Routing it through the merged Copilot catalog first (resolveBootstrapModelSelection)
     // silently substituted that catalog's current model whenever the requested
     // id was missing from it, which is how a Cursor/Grok pick could come back
-    // bound to Opus.
-    // With no model in the request the shared catalog's current model is still
-    // honoured when the provider offers it, which is what callers that omit
-    // `model` relied on before.
-    const providerRequestedModel = (availableModels) => (
-      requestedBootstrapModel
-      || (isProviderModelAvailable(catalogSelectedModel, availableModels) ? catalogSelectedModel : '')
-    );
-    // An OpenAI Image chat asked for without a model starts on the image
-    // default the OpenAI list offers (else its first gpt-image), never on
-    // the shared catalog's current model, which makes no images.
-    const openAIImageDefaultModel = requestedProviderType === 'openai-image' && !requestedBootstrapModel
-      ? pickOpenAIImageDefaultModel([...availableOpenAIModels])
-      : '';
+    // bound to Opus. The request always names its model (refused above).
     const providerModelSelection = useClaudeCloudProvider
-      // The cloud takes plain ids; with no model in the request the tab's
-      // default applies (never the shared catalog's current model).
+      // The cloud takes plain ids.
       ? resolveProviderModelSelection({
           requestedModel: stripModelTierSuffix(requestedBootstrapModel),
-          configuredModel: claudeCloudSettings.defaultModel,
           availableModels: Array.isArray(claudeCloudSettings.models) ? claudeCloudSettings.models : [],
         })
       : useClaudeApiProvider
       ? resolveProviderModelSelection({
-          requestedModel: providerRequestedModel(availableClaudeApiModels),
-          configuredModel: claudeApiSettings.model,
+          requestedModel: requestedBootstrapModel,
           availableModels: availableClaudeApiModels,
         })
       : useOpenAIProvider
       ? resolveProviderModelSelection({
-          requestedModel: openAIImageDefaultModel || providerRequestedModel(availableOpenAIModels),
-          // The removed resolveOpenAISessionModel carried this last-resort id.
-          configuredModel: openAISettings.model || 'gpt-4o',
+          requestedModel: requestedBootstrapModel,
           availableModels: availableOpenAIModels,
         })
       : (useClaudeProvider
         ? resolveProviderModelSelection({
-            requestedModel: providerRequestedModel(availableClaudeModels),
-            configuredModel: claudeSettings.model,
+            requestedModel: requestedBootstrapModel,
             availableModels: availableClaudeModels,
           })
         : (useCursorProvider
           ? resolveProviderModelSelection({
-              requestedModel: providerRequestedModel(cursorModelCatalog),
-              configuredModel: cursorSettings.model,
+              requestedModel: requestedBootstrapModel,
               availableModels: cursorModelCatalog,
             })
           : (useGrokProvider
             ? resolveProviderModelSelection({
-                requestedModel: providerRequestedModel(grokModelCatalog),
-                configuredModel: grokSettings.model,
+                requestedModel: requestedBootstrapModel,
                 availableModels: grokModelCatalog,
               })
             : (useDeepSeekProvider
               ? resolveProviderModelSelection({
-                  requestedModel: providerRequestedModel(deepseekModelCatalog),
-                  configuredModel: deepseekSettings.model,
+                  requestedModel: requestedBootstrapModel,
                   availableModels: deepseekModelCatalog,
                 })
               : null))));
@@ -445,31 +449,20 @@ export function registerConversationBootstrapRoutes(app, deps, shared) {
     // cannot serve it: refused before anything is written.
     const copilotImageRefusal = useCopilotProvider ? copilotImageModelRefusal(requestedBootstrapModel || catalogSelectedModel) : null;
     if (copilotImageRefusal) return res.status(400).json(copilotImageRefusal);
-    // Copilot falls back to the catalogue's current model for an id it does
-    // not list, which New Chat (it only offers listed ids) never meets. An
-    // agent naming a mistyped id ("gpt-5-4") would get a session on another
-    // model than it asked for, or one its next send cannot reach: refused.
-    // A listed id is bound in the list's casing, and one with its effort
-    // ("gpt-5.4-high") as the listed id plus that effort: the catalogue
-    // lookup below knows exact base ids only and would fall back too.
+    // A Copilot chat starts on the id it names, never on the catalogue's
+    // current model: a mistyped id ("gpt-5-4") is refused with the close
+    // matches, from an agent or a person. A listed id is bound in the list's
+    // casing, and one with its effort ("gpt-5.4-high") as the listed id plus
+    // that effort. Before discovery (no list) the id is taken as asked.
     let copilotBoundModel = '';
     let copilotVariantEffort = '';
     let copilotRefusal = null;
     if (
-      remoteRequest.remote
-      && !useClaudeCloudProvider && !useOpenAIProvider && !useClaudeProvider && !useCursorProvider && !useGrokProvider
+      !useClaudeCloudProvider && !useOpenAIProvider && !useClaudeProvider && !useCursorProvider && !useGrokProvider
       && !useDeepSeekProvider && !useClaudeApiProvider
     ) {
       const mergedModels = Array.isArray(modelState?.models) ? modelState.models : [];
-      const providersByModel = modelState?.providersByModel && typeof modelState.providersByModel === 'object'
-        ? modelState.providersByModel
-        : {};
-      // Copilot's own: listed for it, or for no provider in particular.
-      const copilotModels = mergedModels.filter((modelId) => {
-        const providers = providersByModel[String(modelId || '').trim().toLowerCase()];
-        return !Array.isArray(providers) || providers.length === 0
-          || providers.some((provider) => String(provider || '').trim().toLowerCase() === 'github-copilot');
-      });
+      const copilotModels = copilotOwnModels(modelState);
       const reasoningByModel = modelState?.reasoningByModel && typeof modelState.reasoningByModel === 'object'
         ? modelState.reasoningByModel
         : {};
@@ -484,7 +477,7 @@ export function registerConversationBootstrapRoutes(app, deps, shared) {
       // providers list ("claude-opus-5-5": Claude and Cursor) passes those
       // checks and is refused as unknown after them.
       const otherProviders = mergedModels.some((modelId) => String(modelId || '').trim().toLowerCase() === requestedBootstrapModel.toLowerCase());
-      if (copilotCheck.status === 'known' && copilotCheck.model && !isAutoModelId(copilotCheck.model)) {
+      if ((copilotCheck.status === 'known' || copilotCheck.status === 'unchecked') && copilotCheck.model) {
         copilotBoundModel = copilotCheck.base || copilotCheck.model;
         copilotVariantEffort = copilotCheck.effort || '';
       }
@@ -600,11 +593,6 @@ export function registerConversationBootstrapRoutes(app, deps, shared) {
     }
 
     const selectedModel = providerModelSelection ? providerModelSelection.model : (copilotBoundModel || catalogSelectedModel);
-    // Asked for without a model, an image chat needs a gpt-image model in the
-    // OpenAI list; it never falls back to a chat model, which makes no images.
-    if (requestedProviderType === 'openai-image' && !requestedBootstrapModel && !openAIImageDefaultModel) {
-      return res.status(400).json({ ok: false, error: openAIImageNoModelText(), code: OPENAI_IMAGE_NO_MODEL_CODE });
-    }
     if (requestedProviderType === 'openai-image' && !isOpenAIImageModelId(selectedModel)) {
       return res.status(400).json({
         ok: false,

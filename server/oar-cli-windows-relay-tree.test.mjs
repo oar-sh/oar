@@ -18,17 +18,20 @@ const NODE = '"C:\\Program Files\\nodejs\\node.exe"';
 // An install of the global layout with a relay that ran once, and the host
 // it runs on: the process list (`processes`), what taskkill and schtasks were
 // asked (`calls`), and one log of the lines and questions in their order.
-function makeHost(t, { platform = 'win32' } = {}) {
+// `checkout`: a git checkout instead (config and data under server/), on a
+// host where a global install's state root exists all the same.
+function makeHost(t, { platform = 'win32', checkout = false } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'oar-cli-windows-tree-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
   const packageRoot = path.join(root, 'pkg');
   const serverDir = path.join(packageRoot, 'server');
   fs.mkdirSync(serverDir, { recursive: true });
   fs.writeFileSync(path.join(packageRoot, 'package.json'), JSON.stringify({ version: '9.9.9' }));
+  if (checkout) fs.mkdirSync(path.join(packageRoot, '.git'));
   const stateRoot = path.join(root, 'state');
-  const dataDir = path.join(stateRoot, 'data');
+  const dataDir = checkout ? path.join(serverDir, 'data') : path.join(stateRoot, 'data');
   fs.mkdirSync(dataDir, { recursive: true });
-  fs.writeFileSync(path.join(stateRoot, 'config.json'), JSON.stringify(CONFIG));
+  fs.writeFileSync(path.join(checkout ? serverDir : stateRoot, 'config.json'), JSON.stringify(CONFIG));
   fs.writeFileSync(path.join(dataDir, 'relay-secrets.json'), JSON.stringify({
     version: 1,
     owner: { hash: hashOwnerToken('old-token'), createdAt: '2026-01-01T00:00:00.000Z', rotatedAt: null, legacyPlaintext: false },
@@ -46,6 +49,7 @@ function makeHost(t, { platform = 'win32' } = {}) {
     // Called after each taskkill or schtasks call, with its arguments.
     onCall: null,
     bootTask: 'missing',
+    bootReads: 0,
   };
   host.writeLock = (pid) => fs.writeFileSync(path.join(dataDir, 'relay-server.lock'), JSON.stringify({ pid, startedAt: '2026-11-16T10:00:00.000Z', format: 2 }));
   host.output = () => host.log.filter((entry) => !entry.startsWith('? ')).join('\n');
@@ -80,7 +84,10 @@ function makeHost(t, { platform = 'win32' } = {}) {
     homeDir: path.join(root, 'home'),
     cwd: path.join(root, 'home'),
     platform,
-    env: { OAR_STATE_ROOT: stateRoot, LOCALAPPDATA: path.join(root, 'localappdata'), SystemRoot: path.join(root, 'Windows'), PATH: '' },
+    env: {
+      OAR_STATE_ROOT: stateRoot, LOCALAPPDATA: path.join(root, 'localappdata'), SystemRoot: path.join(root, 'Windows'), PATH: '',
+      ...(checkout ? { APPDATA: path.join(root, 'appdata') } : {}),
+    },
     logger: { log: (line) => host.log.push(String(line)), error: (line) => host.log.push(String(line)) },
     stdin: { isTTY: false },
     stdout: { isTTY: false },
@@ -94,7 +101,7 @@ function makeHost(t, { platform = 'win32' } = {}) {
     processListImpl: host.processListImpl,
     // Autostart as the host has it: no sign-in entry, the boot task as `bootTask` says.
     windowsAutostartImpl: { getState: () => ({ enabled: false }), listEntries: () => [] },
-    windowsBootAutostartImpl: { getState: async () => ({ taskStatus: host.bootTask }) },
+    windowsBootAutostartImpl: { getState: async () => { host.bootReads += 1; return { taskStatus: host.bootTask }; } },
     qrImpl: async () => null,
     interfaces: {},
     readyWaitMs: 200,
@@ -641,4 +648,128 @@ test('on Linux oar stop never reads the process list nor ends a process', async 
   }
   assert.deepEqual(host.calls, []);
   assert.doesNotMatch(host.output(), /session workers/);
+});
+
+// ─── The launcher's loop (windows-autostart-service.mjs launcherNodeLine) ─────
+
+// The cmd.exe of the boot task's launcher (pid 100), the supervisor's parent,
+// and the loop's backoff state beside the lock. A supervisor that ends while
+// the launcher runs is started again (`loop`), as the real loop does.
+function seedLauncher(host, relay, { launcherPath = path.join(host.root, 'state', 'oar-web-relay-launcher.cmd') } = {}) {
+  host.processes.unshift({ processId: 100, parentProcessId: 90, name: 'cmd.exe', commandLine: `C:\\Windows\\system32\\cmd.exe /d /c "${launcherPath}"`, createdAt: Date.now() - 70_000 });
+  fs.writeFileSync(path.join(host.dataDir, 'relay-supervisor-state.json'), JSON.stringify({ startedAt: Date.now(), streak: 2, clean: false }));
+  host.onCall = (call) => {
+    if (Number(call[2]) === 101 && host.pids().includes(100)) startNewRelay(host, relay);
+    return null;
+  };
+}
+
+test('oar stop sweeps the launcher before the supervisor', async (t) => {
+  const host = makeHost(t);
+  seedRelay(host);
+  const relay = fakeRelay(host, { exits: false });
+  relay.running = false;
+  seedLauncher(host, relay);
+  const silent = async () => { throw new Error('connect ECONNREFUSED'); };
+  assert.deepEqual(await runStop(host.options({ argv: ['--yes'], fetchImpl: silent })), { code: 0, reason: 'stopped' });
+  assert.deepEqual(host.killed(), [100, 101, 102, 110, 111, 112], 'the launcher first, one pid');
+  assert.deepEqual(host.pids(), [202]);
+  assert.equal(fs.existsSync(path.join(host.dataDir, 'relay-supervisor-state.json')), false, 'the backoff state goes with it');
+
+  // While the loop waits between two starts there is no supervisor: the launcher is still found.
+  const waiting = makeHost(t);
+  waiting.processes = [{ processId: 100, parentProcessId: 90, name: 'cmd.exe', commandLine: `cmd.exe /d /c "${path.join(waiting.root, 'state', 'oar-web-relay-launcher.cmd')}"`, createdAt: Date.now() - 1000 }];
+  assert.deepEqual(await runStop(waiting.options({ argv: ['--yes'], fetchImpl: silent })), { code: 0, reason: 'stopped' });
+  assert.deepEqual(waiting.killed(), [100]);
+});
+
+test('oar restart --now ends the old loop and starts one new launcher', async (t) => {
+  const host = makeHost(t);
+  seedRelay(host);
+  host.bootTask = 'ready';
+  const relay = fakeRelay(host, { exits: false });
+  seedLauncher(host, relay);
+  let launchersAtRun = null;
+  host.onCall = (call) => {
+    if (Number(call[2]) === 101 && host.pids().includes(100)) startNewRelay(host, relay);
+    if (call[1] !== '/run') return null;
+    // The task's MultipleInstancesPolicy is IgnoreNew: a /run while the old loop ran would start nothing.
+    launchersAtRun = host.processes.filter((entry) => entry.name === 'cmd.exe').map((entry) => entry.processId);
+    host.processes.push({ processId: 400, parentProcessId: 90, name: 'cmd.exe', commandLine: `cmd.exe /d /c "${path.join(host.root, 'state', 'oar-web-relay-launcher.cmd')}"`, createdAt: Date.now() });
+    startNewRelay(host, relay);
+    return { status: 0 };
+  };
+  const result = await runRestart(host.options({ argv: ['--now', '--yes'], fetchImpl: relay.fetch }));
+  assert.deepEqual(result, { code: 0, reason: 'restarted' });
+  assert.deepEqual(host.killed(), [100, 101, 102, 110, 111, 112]);
+  assert.deepEqual(launchersAtRun, [], 'the old loop had ended before schtasks /run');
+  assert.equal(host.calls.filter((call) => call[1] === '/run').length, 1);
+  assert.deepEqual(host.pids().sort(), [202, 400, 401, 402], 'one new launcher with its relay');
+});
+
+test('a server.js that a still-running launcher restarted is reported', async (t) => {
+  const host = makeHost(t);
+  seedRelay(host);
+  const relay = fakeRelay(host, { exits: false });
+  relay.running = false;
+  // A launcher this install did not write (another path): not known, not ended; its loop restarts the relay.
+  seedLauncher(host, relay, { launcherPath: path.join(host.root, 'elsewhere', 'my-relay.cmd') });
+  const silent = async () => { throw new Error('connect ECONNREFUSED'); };
+  assert.deepEqual(await runStop(host.options({ argv: ['--yes'], fetchImpl: silent })), { code: 1, reason: 'restarted-by-itself' });
+  assert.deepEqual(host.killed(), [101, 102, 110, 111, 112]);
+  assert.match(host.output(), /The relay started again by itself while it was stopped, so it is not stopped\./);
+  assert.match(host.output(), /taskkill \/PID 402 \/F {3}\(the runtime\)/);
+});
+
+// ─── A git checkout: no launcher, no boot task of its own ───────────────────
+
+// A global install's boot launcher and sign-in entry, each a cmd.exe loop of
+// its own (pids 600 and 610), running beside the checkout's relay.
+function seedGlobalLaunchers(host) {
+  const at = Date.now() - 80_000;
+  const startup = path.join(host.root, 'appdata', 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup', 'oar-web-relay.cmd');
+  host.processes.unshift(
+    { processId: 600, parentProcessId: 90, name: 'cmd.exe', commandLine: `cmd.exe /d /c "${path.join(host.root, 'state', 'oar-web-relay-launcher.cmd')}"`, createdAt: at },
+    { processId: 610, parentProcessId: 91, name: 'cmd.exe', commandLine: `cmd.exe /d /c "${startup}"`, createdAt: at },
+  );
+}
+
+test('oar stop from a git checkout: its relay is swept; no launcher is looked for, another install\'s is left alone', async (t) => {
+  const host = makeHost(t, { checkout: true });
+  seedRelay(host);
+  seedGlobalLaunchers(host);
+  const silent = async () => { throw new Error('connect ECONNREFUSED'); };
+  assert.deepEqual(await runStop(host.options({ argv: ['--yes'], fetchImpl: silent })), { code: 0, reason: 'stopped' });
+  assert.deepEqual(host.killed(), [101, 102, 110, 111, 112]);
+  assert.deepEqual(host.pids(), [600, 610, 202]);
+  assert.ok(!host.calls.some((call) => /schtasks/i.test(call[0])), 'no schtasks');
+
+  // Nothing of the checkout running, only the global install's loops: not running.
+  const idle = makeHost(t, { checkout: true });
+  seedGlobalLaunchers(idle);
+  assert.deepEqual(await runStop(idle.options({ fetchImpl: silent })), { code: 0, reason: 'not-running' });
+  assert.deepEqual(idle.calls, []);
+});
+
+test('oar restart --now from a git checkout: swept, then started in the background; the boot task is not asked nor run', async (t) => {
+  const host = makeHost(t, { checkout: true });
+  seedRelay(host);
+  seedGlobalLaunchers(host);
+  // The global install's boot task is ready; it is not this relay's.
+  host.bootTask = 'ready';
+  const relay = fakeRelay(host);
+  let leftAtStart = null;
+  const spawnImpl = () => {
+    leftAtStart = host.pids().filter((pid) => ours.includes(pid));
+    startNewRelay(host, relay);
+    return { exitCode: null, unref() {} };
+  };
+  const result = await runRestart(host.options({ argv: ['--now', '--yes'], fetchImpl: relay.fetch, spawnImpl }));
+  assert.deepEqual(result, { code: 0, reason: 'restarted' });
+  // The supervisor and the runtime ended with the stop; the workers, then the CLI under one.
+  assert.deepEqual(host.killed(), [110, 111, 112]);
+  assert.deepEqual(leftAtStart, []);
+  assert.ok(!host.calls.some((call) => /schtasks/i.test(call[0])), 'no schtasks');
+  assert.equal(host.bootReads, 0, 'the boot task is not read');
+  assert.deepEqual(host.pids().sort(), [202, 401, 402, 600, 610]);
 });

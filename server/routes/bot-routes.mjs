@@ -3,9 +3,10 @@
 // Chat bot routes (docs/plans/bot-interface.md, services/telegram-bot-service.mjs):
 //
 //   GET /api/bots                      the relay's bots (never a token)
-//   POST /api/bots                     add one: { name, token }; the token is
+//   POST /api/bots                     add one: { token, name? }; the token is
 //                                      checked with Telegram (getMe) and stored
-//                                      in relay-secrets.json
+//                                      in relay-secrets.json; without a name
+//                                      the bot takes the one Telegram has
 //   PATCH /api/bots/:id                { name?, flags? }: rename it, set its
 //                                      notice flags (BOT_FLAG_DEFAULTS)
 //   POST /api/bots/:id/token           { token }: a new token for the same

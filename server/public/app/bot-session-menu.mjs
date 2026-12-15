@@ -136,6 +136,8 @@ export function createBotSessionMenu({
   let bots = [];
   let loadedAt = 0;
   let inFlight = null;
+  // Counts replaceBot() calls: a read that started before one answers with an older list.
+  let generation = 0;
   let lastPoint = { x: 16, y: 16 };
   const listeners = new Set();
 
@@ -147,10 +149,12 @@ export function createBotSessionMenu({
 
   function refresh() {
     if (inFlight) return inFlight;
+    const startedAt = generation;
     inFlight = (async () => {
       try {
         const payload = await fetchJson('/api/bots');
-        if (payload && Array.isArray(payload.bots)) {
+        // Dropped when the list changed meanwhile; loadedAt stays, so the next menu asks again.
+        if (payload && Array.isArray(payload.bots) && startedAt === generation) {
           bots = payload.bots;
           loadedAt = now();
           changed();
@@ -173,6 +177,7 @@ export function createBotSessionMenu({
     if (!bot || !bot.id) return;
     const at = bots.findIndex((entry) => entry.id === bot.id);
     bots = at >= 0 ? [...bots.slice(0, at), bot, ...bots.slice(at + 1)] : [...bots, bot];
+    generation += 1;
     changed();
   }
 

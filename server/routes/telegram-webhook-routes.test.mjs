@@ -158,6 +158,8 @@ test('every refusal is the same 401 with an empty body', async () => {
     const secretB = lastSecret(app);
     app.repository.insert({ id: 'bot_p', name: 'Polls' });
     app.tokens.set('bot_p', '777777:TEST-not-a-real-token-three');
+    // A's secret with another last character, whatever that character is.
+    const wrongA = `${secretA.slice(0, -1)}${secretA.endsWith('A') ? 'B' : 'A'}`;
 
     const refusals = {
       notRunning,
@@ -167,7 +169,7 @@ test('every refusal is the same 401 with an empty body', async () => {
       noHeader: await webhook(app, 'bot_a', undefined, update),
       emptyHeader: await webhook(app, 'bot_a', '', update),
       tooLong: await webhook(app, 'bot_a', `${secretA}${'x'.repeat(257)}`, update),
-      wrong: await webhook(app, 'bot_a', `${secretA.slice(0, -1)}A`, update),
+      wrong: await webhook(app, 'bot_a', wrongA, update),
     };
     app.hashes.delete('bot_a');
     refusals.missingHash = await webhook(app, 'bot_a', secretA, update);

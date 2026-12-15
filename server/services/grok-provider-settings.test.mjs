@@ -74,12 +74,26 @@ test('remove clears the saved key; removing none is no change', () => {
   assert.equal(settings.readGrokApiKey(), '');
 });
 
-test('a key save leaves the switch and the model as they were', () => {
+test('a key save leaves the switch as it was', () => {
   const { settings } = makeGrokSettings();
-  settings.setGrokProviderSettings({ enabled: true, model: 'grok-test-model' });
+  settings.setGrokProviderSettings({ enabled: true });
   const result = settings.setGrokProviderSettings({ apiKey: SAVED_KEY });
   assert.equal(result.enabled, true);
-  assert.equal(result.model, 'grok-test-model');
+});
+
+test('no default model: none is read, a saved one is ignored, the stored key is left alone', () => {
+  const { settings, table } = makeGrokSettings();
+  // What an older version stored.
+  table.set('grok_model', 'grok-test-old');
+  table.set('grok_models', JSON.stringify(['grok-test-a', 'grok-test-b']));
+  const read = settings.getGrokProviderSettings();
+  assert.equal('model' in read, false);
+  assert.deepEqual(read.availableModels, ['grok-test-a', 'grok-test-b'], 'the old default is not added to the list');
+  const saved = settings.setGrokProviderSettings({ enabled: true, model: 'grok-test-other' });
+  assert.equal(saved.ok, true);
+  assert.equal('model' in saved, false);
+  assert.equal(table.get('grok_model'), 'grok-test-old');
+  assert.equal('model' in grokSettingsPayload(settings.getGrokProviderSettings()), false);
 });
 
 test('the credential in use: saved key, then XAI_API_KEY, then the host\'s grok login', () => {
@@ -110,7 +124,7 @@ test('the browser payload names the credential in use and drops anything else', 
   const payload = grokSettingsPayload({ enabled: true, apiKeyConfigured: true, credentialSource: 'saved', apiKey: SAVED_KEY });
   assert.equal(payload.credentialSource, 'saved');
   assert.equal(payload.apiKeyConfigured, true);
-  assert.equal(payload.model, 'grok-4.5');
+  assert.equal('model' in payload, false, 'no default model');
   assert.equal(JSON.stringify(payload).includes(SAVED_KEY), false);
   assert.equal(grokSettingsPayload({ credentialSource: 'elsewhere' }).credentialSource, null);
   assert.equal(grokSettingsPayload(null).credentialSource, null);
@@ -118,8 +132,10 @@ test('the browser payload names the credential in use and drops anything else', 
 
 test('a failed model discovery answers without any xAI key: the saved one, XAI_API_KEY or the login\'s', async () => {
   const loginKey = 'xai-test-login-7777777777777777';
-  const { settings } = makeGrokSettings({ env: { XAI_API_KEY: ENV_KEY }, cliAuthKey: { key: loginKey } });
+  const { settings, table } = makeGrokSettings({ env: { XAI_API_KEY: ENV_KEY }, cliAuthKey: { key: loginKey } });
   settings.setGrokProviderSettings({ enabled: true, apiKey: SAVED_KEY });
+  table.set('grok_models', JSON.stringify(['grok-test-a']));
+  table.set('grok_model', 'grok-test-old');
   const before = { GROK_CLI_COMMAND: process.env.GROK_CLI_COMMAND, GROK_COMMAND: process.env.GROK_COMMAND };
   // A CLI that is not there, in a folder named after each key: the spawn
   // error quotes the path, as a CLI or the API could quote a key.
@@ -131,6 +147,9 @@ test('a failed model discovery answers without any xAI key: the saved one, XAI_A
     assert.match(result.error, /^Grok model discovery failed: /);
     assert.match(result.error, /\[redacted\]/);
     for (const key of [SAVED_KEY, ENV_KEY, loginKey]) assert.equal(result.error.includes(key), false);
+    // The stored list stays, without the old default model.
+    assert.deepEqual(result.models, ['grok-test-a']);
+    assert.equal(table.get('grok_models'), JSON.stringify(['grok-test-a']));
   } finally {
     for (const [name, value] of Object.entries(before)) {
       if (value === undefined) delete process.env[name];

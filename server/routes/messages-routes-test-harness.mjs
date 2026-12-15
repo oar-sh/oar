@@ -30,7 +30,6 @@ export function makeRouteDeps(overrides = {}) {
     ensureSessionId: () => 'session-1',
     normalizeRelayMode: (value) => String(value || '').trim().toLowerCase() || null,
     DEFAULT_RELAY_MODE: 'default',
-    DEFAULT_MODEL: 'gpt-5',
     normalizeAttachments: () => [],
     collectReferenceAttachmentsFromText: () => ({ attachments: [] }),
     mergeMessageAttachments: (left, right) => [...(left || []), ...(right || [])],

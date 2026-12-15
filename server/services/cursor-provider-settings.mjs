@@ -1,6 +1,6 @@
 /**
- * The Cursor provider's settings: its key, switch, model and the models it
- * offers with their effort tiers, the dashboard session token for the live
+ * The Cursor provider's settings: its key, switch and the models it offers
+ * with their effort tiers, the dashboard session token for the live
  * plan-quota bars, and the manual plan allowances, all kept in the
  * app_settings table; and the model discovery through the Cursor Agent SDK.
  *
@@ -18,7 +18,6 @@ import { normalizeCursorAllowanceSettings } from './plan-usage-cursor.mjs';
 export const CURSOR_API_KEY_SETTING_KEY = 'cursor_api_key';
 const CURSOR_SESSION_TOKEN_SETTING_KEY = 'cursor_session_token';
 const CURSOR_ENABLED_SETTING_KEY = 'cursor_enabled';
-const CURSOR_MODEL_SETTING_KEY = 'cursor_model';
 const CURSOR_MODELS_SETTING_KEY = 'cursor_models';
 const CURSOR_ENABLED_MODELS_SETTING_KEY = 'cursor_enabled_models';
 const CURSOR_MODEL_EFFORTS_SETTING_KEY = 'cursor_model_efforts';
@@ -32,7 +31,6 @@ const CURSOR_ALLOWANCE_CURSOR_MODELS_SETTING_KEY = 'cursor_allowance_cursor_mode
 const CURSOR_ALLOWANCE_OTHER_MODELS_SETTING_KEY = 'cursor_allowance_other_models_usd';
 const CURSOR_ALLOWANCE_RESET_DAY_SETTING_KEY = 'cursor_allowance_reset_day';
 const CURSOR_EFFORT_LEVELS = new Set(['none', 'low', 'medium', 'high', 'xhigh', 'max']);
-const DEFAULT_CURSOR_MODEL = 'composer-2.5';
 const DEFAULT_CURSOR_MODELS = ['composer-2.5'];
 
 // Session cookie for cursor.com's dashboard API (live plan-quota bars). The
@@ -134,7 +132,6 @@ export function createCursorProviderSettings(deps) {
     const apiKey = readAppSettingValue(CURSOR_API_KEY_SETTING_KEY);
     const enabledSetting = readAppSettingValue(CURSOR_ENABLED_SETTING_KEY);
     const enabled = !!apiKey && (enabledSetting === '' || enabledSetting === 'true');
-    const model = readAppSettingValue(CURSOR_MODEL_SETTING_KEY) || DEFAULT_CURSOR_MODEL;
     let models = [];
     try {
       const parsed = JSON.parse(readAppSettingValue(CURSOR_MODELS_SETTING_KEY) || '[]');
@@ -146,12 +143,11 @@ export function createCursorProviderSettings(deps) {
     } catch {
       models = [];
     }
-    const availableModels = Array.from(new Set([model, ...(models.length ? models : DEFAULT_CURSOR_MODELS)]));
+    const availableModels = Array.from(new Set(models.length ? models : DEFAULT_CURSOR_MODELS));
     // The models that are on (Select Models and the model map) drive the
-    // catalog and composers; the default model always is.
+    // catalog and composers.
     const enabledModels = providerModelState.resolve('cursor', {
       availableModels,
-      defaultModel: model,
       legacyAllowlist: () => {
         const parsed = JSON.parse(readAppSettingValue(CURSOR_ENABLED_MODELS_SETTING_KEY) || '[]');
         return Array.isArray(parsed)
@@ -179,7 +175,6 @@ export function createCursorProviderSettings(deps) {
       configured: !!apiKey,
       enabled,
       apiKey,
-      model,
       models: resolvedModels,
       availableModels,
       enabledModels: resolvedModels,
@@ -322,7 +317,6 @@ export function createCursorProviderSettings(deps) {
     const { stmts, providerModelState } = deps;
     const payload = update && typeof update === 'object' ? update : {};
     const apiKey = payload.apiKey;
-    const model = payload.model;
     const enabled = payload.enabled;
     const enabledModels = payload.enabledModels;
     const remove = payload.remove === true;
@@ -330,10 +324,6 @@ export function createCursorProviderSettings(deps) {
       return { ok: false, error: 'Cursor settings are unavailable' };
     }
     const existing = getCursorProviderSettings();
-    const normalizedModel = String(model || existing.model || '').trim() || DEFAULT_CURSOR_MODEL;
-    if (!isSafeCursorModelId(normalizedModel)) {
-      return { ok: false, error: 'Invalid Cursor model ID' };
-    }
     const nowIso = new Date().toISOString();
     if (remove) {
       const providerCandidates = Array.isArray(stmts?.listRuntimeSessionProviderCandidates?.all?.())
@@ -367,7 +357,6 @@ export function createCursorProviderSettings(deps) {
       stmts.deleteAppSetting.run(CURSOR_MODEL_EFFORTS_SETTING_KEY);
       stmts.deleteAppSetting.run(CURSOR_MODEL_REASONING_OFF_SETTING_KEY);
       stmts.upsertAppSetting.run(CURSOR_ENABLED_SETTING_KEY, 'false', nowIso);
-      stmts.upsertAppSetting.run(CURSOR_MODEL_SETTING_KEY, normalizedModel, nowIso);
     } else {
       const normalizedApiKey = String(apiKey || '').trim();
       if (normalizedApiKey) {
@@ -380,10 +369,9 @@ export function createCursorProviderSettings(deps) {
       const nextEnabled = typeof enabled === 'boolean' ? enabled : (normalizedApiKey ? true : existing.enabled);
       if (nextEnabled && !hasApiKey) return { ok: false, error: 'Cursor API key is not configured' };
       stmts.upsertAppSetting.run(CURSOR_ENABLED_SETTING_KEY, nextEnabled ? 'true' : 'false', nowIso);
-      stmts.upsertAppSetting.run(CURSOR_MODEL_SETTING_KEY, normalizedModel, nowIso);
       if (Array.isArray(enabledModels) || typeof payload.autoEnableNew === 'boolean') {
         // The models Select Models showed are set as ticked; an empty list
-        // leaves the default model alone, never all.
+        // turns them all off, never all on.
         providerModelState.select('cursor', {
           enabledModels: Array.isArray(enabledModels)
             ? enabledModels.map((value) => String(value || '').trim()).filter((value) => value && isSafeCursorModelId(value))
@@ -392,7 +380,6 @@ export function createCursorProviderSettings(deps) {
           shownModels: Array.isArray(payload.shownModels)
             ? payload.shownModels.map((value) => String(value || '').trim()).filter((value) => value && isSafeCursorModelId(value))
             : getCursorProviderSettings().availableModels,
-          defaultModel: normalizedModel,
           autoEnableNew: payload.autoEnableNew,
         });
       }
@@ -402,7 +389,6 @@ export function createCursorProviderSettings(deps) {
       ok: true,
       configured: current.configured,
       enabled: current.enabled,
-      model: current.model,
       models: current.models,
       availableModels: current.availableModels,
       autoEnableNew: current.autoEnableNew,
@@ -458,7 +444,7 @@ export function createCursorProviderSettings(deps) {
         return { ok: false, models: settings.models, error: 'Cursor model discovery returned no models' };
       }
       const nowIso = new Date().toISOString();
-      const models = Array.from(new Set([settings.model, ...discovered])).filter(Boolean);
+      const models = Array.from(new Set(discovered));
       stmts.upsertAppSetting.run(CURSOR_MODELS_SETTING_KEY, JSON.stringify(models), nowIso);
       stmts.upsertAppSetting.run(CURSOR_MODEL_EFFORTS_SETTING_KEY, JSON.stringify(effortsByModel), nowIso);
       stmts.upsertAppSetting.run(CURSOR_MODEL_REASONING_OFF_SETTING_KEY, JSON.stringify(reasoningOffByModel), nowIso);

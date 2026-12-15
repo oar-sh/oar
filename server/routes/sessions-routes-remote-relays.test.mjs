@@ -153,7 +153,7 @@ function setup({ withRemoteRelays = true, modelCatalog = null, extraDeps = () =>
   };
 
   const bootstrap = (body = {}, headers = {}) => call('POST /api/conversation/bootstrap', {
-    body: { title: 'report builder follow-up', relayMode: 'agent', ...body },
+    body: { title: 'report builder follow-up', relayMode: 'agent', model: 'gpt-5.4-mini', ...body },
     headers,
   });
   const insertMessage = (id, conversationId, role, text, origin = null) => {
@@ -346,7 +346,7 @@ test('deleting a conversation ends its agent rights\' grants', async () => {
   assert.deepEqual(fx.repository.listUnlocksByPrefix('right:'), []);
 });
 
-test('an agent\'s bootstrap with a Copilot model the catalogue lacks is refused; the user\'s falls back as before', async () => {
+test('a bootstrap with a Copilot model the catalogue lacks is refused, an agent\'s or the user\'s: no current model stands in', async () => {
   const fx = setup();
   const refused = await fx.bootstrap({ origin: ORIGIN, model: 'gpt-5-4-mini' }, agentHeaders);
   assert.equal(refused.status, 400);
@@ -372,8 +372,10 @@ test('an agent\'s bootstrap with a Copilot model the catalogue lacks is refused;
   assert.equal(auto.status, 200);
 
   const human = await fx.bootstrap({ model: 'gpt-5-4-mini' });
-  assert.equal(human.status, 200);
-  assert.equal(human.body.selectedModel, 'gpt-5.4-mini');
+  assert.equal(human.status, 400);
+  assert.equal(human.body.code, 'COPILOT_MODEL_UNAVAILABLE');
+  assert.deepEqual(human.body.suggestedModels, ['gpt-5.4-mini']);
+  assert.equal(fx.db.prepare(`SELECT COUNT(*) AS n FROM conversations`).get().n, 3, 'only the listed, variant and auto chats');
 });
 
 // Claude and Cursor both list the Claude-form id; Copilot lists its dotted id.
@@ -415,6 +417,7 @@ test('before Copilot discovery ("auto" only) an agent\'s model is not refused; a
   const early = setup({ modelCatalog: { models: ['auto'], currentModel: 'auto', defaultModel: 'auto', providersByModel: {} } });
   const unchecked = await early.bootstrap({ origin: ORIGIN, model: 'gpt-5.4' }, agentHeaders);
   assert.notEqual(unchecked.body.code, 'COPILOT_MODEL_UNAVAILABLE');
+  assert.equal(unchecked.body.selectedModel, 'gpt-5.4', 'taken as asked, not the catalogue\'s "auto"');
 
   const merged = setup({
     modelCatalog: {

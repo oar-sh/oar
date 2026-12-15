@@ -14,7 +14,6 @@ import {
 import {
   DEEPSEEK_PROVIDER_TYPE,
   DEEPSEEK_REASONING_EFFORTS,
-  DEFAULT_DEEPSEEK_MODEL,
 } from '../../shared/deepseek-models.mjs';
 import { createFixedWindowRateLimiter } from '../services/rate-limit-service.mjs';
 import { createShareRepository } from '../repositories/share-repository.mjs';
@@ -135,8 +134,7 @@ export function withoutCopilotModels(modelState = {}) {
 
 export function buildModelCatalogWithClaudeProvider(modelState = {}, claudeSettings = {}) {
   const configured = claudeSettings?.enabled === true;
-  const model = String(claudeSettings?.model || '').trim();
-  if (!configured || !model) return { ...modelState };
+  if (!configured) return { ...modelState };
   const baseModels = copilotListedModelIds(modelState);
   const claudeModels = Array.isArray(claudeSettings?.models)
     ? claudeSettings.models.map((value) => String(value || '').trim()).filter(Boolean)
@@ -148,7 +146,7 @@ export function buildModelCatalogWithClaudeProvider(modelState = {}, claudeSetti
   const defaultContextBases = new Set();
   const claudeBaseModels = [];
   const seenClaudeBases = new Set();
-  for (const claudeModelId of [model, ...claudeModels]) {
+  for (const claudeModelId of claudeModels) {
     const isLongContextVariant = CLAUDE_LONG_CONTEXT_SUFFIX_PATTERN.test(claudeModelId);
     const baseId = claudeModelId.replace(CLAUDE_LONG_CONTEXT_SUFFIX_PATTERN, '');
     if (!baseId) continue;
@@ -231,18 +229,17 @@ export function buildModelCatalogWithClaudeProvider(modelState = {}, claudeSetti
 
 export function buildModelCatalogWithOpenAIProvider(modelState = {}, openAISettings = {}) {
   const configured = openAISettings?.enabled === true;
-  const model = String(openAISettings?.model || '').trim();
-  if (!configured || !model) return { ...modelState };
+  if (!configured) return { ...modelState };
   const baseModels = copilotListedModelIds(modelState);
   const openAIModels = Array.isArray(openAISettings?.models)
     ? openAISettings.models.map((value) => String(value || '').trim()).filter(Boolean)
     : [];
-  const models = Array.from(new Set([model, ...openAIModels, ...(Array.isArray(modelState?.models) ? modelState.models : [])]));
+  const models = Array.from(new Set([...openAIModels, ...(Array.isArray(modelState?.models) ? modelState.models : [])]));
   const reasoningByModel = { ...(modelState?.reasoningByModel || {}) };
   const openAIReasoningByModel = {};
   const modelMetadataByModel = { ...(modelState?.modelMetadataByModel || {}) };
   const providersByModel = { ...(modelState?.providersByModel || {}) };
-  for (const openAIModel of [model, ...openAIModels]) {
+  for (const openAIModel of openAIModels) {
     const providersKey = String(openAIModel || '').trim();
     const lowerKey = providersKey.toLowerCase();
     const reasoningKey = openAIModel.toLowerCase();
@@ -281,15 +278,14 @@ export function buildModelCatalogWithOpenAIProvider(modelState = {}, openAISetti
 
 export function buildModelCatalogWithCursorProvider(modelState = {}, cursorSettings = {}) {
   const configured = cursorSettings?.enabled === true;
-  const model = String(cursorSettings?.model || '').trim();
-  if (!configured || !model) return { ...modelState };
+  if (!configured) return { ...modelState };
   const baseModels = copilotListedModelIds(modelState);
   const cursorModelList = Array.isArray(cursorSettings?.models)
     ? cursorSettings.models.map((value) => String(value || '').trim()).filter(Boolean)
     : [];
   const cursorModels = [];
   const seenCursorModels = new Set();
-  for (const cursorModelId of [model, ...cursorModelList]) {
+  for (const cursorModelId of cursorModelList) {
     const lowerId = cursorModelId.toLowerCase();
     if (seenCursorModels.has(lowerId)) continue;
     seenCursorModels.add(lowerId);
@@ -321,7 +317,7 @@ export function buildModelCatalogWithCursorProvider(modelState = {}, cursorSetti
     cursorReasoningByModel[lowerKey] = [...cursorEfforts];
     // Only claim a model cannot turn reasoning off where discovery actually said
     // so. Before the first refresh on an upgraded install there is no map at
-    // all, and a configured model discovery never saw has no entry in it —
+    // all, and a listed model discovery never saw has no entry in it —
     // asserting "unsupported" in either case would relabel a working off switch.
     if (
       cursorSettings?.reasoningOffDiscovered === true
@@ -366,15 +362,14 @@ export function buildModelCatalogWithCursorProvider(modelState = {}, cursorSetti
 
 export function buildModelCatalogWithGrokProvider(modelState = {}, grokSettings = {}) {
   const configured = grokSettings?.enabled === true;
-  const model = String(grokSettings?.model || '').trim();
-  if (!configured || !model) return { ...modelState };
+  if (!configured) return { ...modelState };
   const baseModels = copilotListedModelIds(modelState);
   const grokModelList = Array.isArray(grokSettings?.models)
     ? grokSettings.models.map((value) => String(value || '').trim()).filter(Boolean)
     : [];
   const grokModels = [];
   const seenGrokModels = new Set();
-  for (const grokModelId of [model, ...grokModelList]) {
+  for (const grokModelId of grokModelList) {
     const lowerId = grokModelId.toLowerCase();
     if (seenGrokModels.has(lowerId)) continue;
     seenGrokModels.add(lowerId);
@@ -429,12 +424,11 @@ export function buildModelCatalogWithGrokProvider(modelState = {}, grokSettings 
 
 export function buildModelCatalogWithDeepSeekProvider(modelState = {}, deepseekSettings = {}) {
   const configured = deepseekSettings?.enabled === true;
-  const model = String(deepseekSettings?.model || '').trim();
-  if (!configured || !model) return { ...modelState };
+  if (!configured) return { ...modelState };
   const deepseekModels = [];
   const seenDeepSeekModels = new Set();
   const listed = Array.isArray(deepseekSettings?.models) ? deepseekSettings.models : [];
-  for (const candidate of [model, ...listed]) {
+  for (const candidate of listed) {
     const modelId = String(candidate || '').trim();
     const lowerId = modelId.toLowerCase();
     if (!modelId || seenDeepSeekModels.has(lowerId)) continue;
@@ -485,14 +479,13 @@ export function buildModelCatalogWithDeepSeekProvider(modelState = {}, deepseekS
  */
 export function buildModelCatalogWithClaudeApiProvider(modelState = {}, claudeApiSettings = {}) {
   const configured = claudeApiSettings?.enabled === true;
-  const model = String(claudeApiSettings?.model || '').trim();
-  if (!configured || !model) return { ...modelState };
+  if (!configured) return { ...modelState };
   const listed = Array.isArray(claudeApiSettings?.models) ? claudeApiSettings.models : [];
   const longContextBases = new Set();
   const defaultContextBases = new Set();
   const baseModels = [];
   const seenBases = new Set();
-  for (const candidate of [model, ...listed]) {
+  for (const candidate of listed) {
     const modelId = String(candidate || '').trim();
     if (!modelId) continue;
     const isLongContextVariant = CLAUDE_LONG_CONTEXT_SUFFIX_PATTERN.test(modelId);
@@ -947,7 +940,7 @@ export function registerSessionsRoutes(app, deps) {
 
   function getDeepSeekProviderSettings() {
     return deepseekSettingsService?.getSettings?.()
-      || { configured: false, enabled: false, model: DEFAULT_DEEPSEEK_MODEL, models: [], availableModels: [] };
+      || { configured: false, enabled: false, models: [], availableModels: [] };
   }
 
   function getClaudeApiProviderSettings() {

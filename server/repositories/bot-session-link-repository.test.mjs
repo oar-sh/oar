@@ -112,4 +112,40 @@ test('without the bots tables: no links to read, and a write says so', () => {
   assert.deepEqual(links.listForBot('bot_a'), []);
   assert.throws(() => links.link('bot_a', 'conv-1'), /migration 0054/);
   assert.throws(() => links.setDefault('bot_a', 'conv-1'), /migration 0054/);
+  assert.equal(links.carryToCompacted('conv-1', 'conv-2'), 0, 'a compaction moves nothing and does not throw');
+});
+
+test('a compaction moves every link to the successor, in its place, a default with it; none is left on the source, none doubled', () => {
+  const { db, links } = setup();
+  links.link('bot_a', 'conv-1');
+  links.link('bot_a', 'conv-2');
+  links.link('bot_b', 'conv-3');
+  links.link('bot_b', 'conv-1');
+  links.link('bot_b', 'conv-2');
+  const placeBefore = links.listForBot('bot_a').find((link) => link.conversationId === 'conv-1').createdAt;
+  // The successor: bot_b has it already, bot_a does not.
+  db.prepare(`INSERT INTO conversations (id, title, sdk_session_id, status, created_at, updated_at) VALUES ('conv-next', 'Next', 'conv-next', 'active', ?, ?)`).run(NOW, NOW);
+  links.link('bot_b', 'conv-next');
+  db.prepare(`UPDATE conversations SET archived = 1, compacted_into = 'conv-next' WHERE id = 'conv-1'`).run();
+
+  assert.equal(links.carryToCompacted('conv-1', 'conv-next'), 2);
+  const a = links.listForBot('bot_a');
+  assert.deepEqual(ids(a), ['conv-next', 'conv-2'], 'in the source\'s place');
+  assert.deepEqual(defaults(a), ['conv-next'], 'the default goes along');
+  assert.equal(a[0].createdAt, placeBefore);
+  const b = links.listForBot('bot_b');
+  assert.deepEqual(ids(b), ['conv-3', 'conv-2', 'conv-next'], 'a link the successor had already is not doubled');
+  assert.deepEqual(defaults(b), ['conv-3'], 'a default elsewhere stays');
+  assert.equal(db.prepare(`SELECT COUNT(*) AS n FROM bot_session_links WHERE conversation_id = 'conv-1'`).get().n, 0, 'nothing left on the source');
+  assert.equal(links.carryToCompacted('conv-1', 'conv-next'), 0, 'twice is a no-op');
+});
+
+test('a compaction of a default the successor was linked to already: the successor becomes the default', () => {
+  const { db, links } = setup();
+  links.link('bot_a', 'conv-1');
+  links.link('bot_a', 'conv-2');
+  assert.equal(links.carryToCompacted('conv-1', 'conv-2'), 1);
+  assert.deepEqual(ids(links.listForBot('bot_a')), ['conv-2']);
+  assert.deepEqual(defaults(links.listForBot('bot_a')), ['conv-2']);
+  assert.equal(db.prepare(`SELECT COUNT(*) AS n FROM bot_session_links WHERE is_default = 1`).get().n, 1);
 });

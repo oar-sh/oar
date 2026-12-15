@@ -224,7 +224,8 @@ test('saving a key discovers the models, announces the change and never answers 
   assert.equal(saved.body.warning, null);
   assert.equal(saved.body.discoveryError, null);
   assert.equal(saved.body.discovered, true);
-  assert.deepEqual(saved.body.availableModels, ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-opus-5-5[1m]']);
+  assert.deepEqual(saved.body.availableModels, ['claude-opus-5-5', 'claude-opus-5-5[1m]', 'claude-sonnet-5-5']);
+  assert.equal('model' in saved.body, false, 'no default model');
   assert.equal(claudeApi.fetchCalls.length, 1);
   assert.equal(claudeApi.fetchCalls[0].url, 'https://api.anthropic.com/v1/models?limit=1000');
   assert.equal(JSON.stringify(saved.body).includes(TEST_KEY), false);
@@ -236,6 +237,7 @@ test('saving a key discovers the models, announces the change and never answers 
 
   const read = await callRoute(route(app, 'GET', '/api/settings/claude-api'));
   assert.equal(read.body.configured, true);
+  assert.equal('model' in read.body, false, 'no default model');
   assert.equal('apiKey' in read.body, false);
   assert.equal(JSON.stringify(read.body).includes(TEST_KEY), false);
 });
@@ -273,9 +275,16 @@ test('the monthly cap is validated and stored; a bad one stores nothing', async 
   assert.equal(saved.body.monthlyCapUsd, 75.5);
   const cleared = await post(app, { monthlyCapUsd: null });
   assert.equal(cleared.body.monthlyCapUsd, null);
-  for (const body of [{ model: 'gpt-5.5' }, { enabled: 'on' }, {}]) {
+  for (const body of [{ enabled: 'on' }, {}]) {
     assert.equal((await post(app, body)).statusCode, 400, JSON.stringify(body));
   }
+  // A model is taken and ignored, whatever it holds: no default model is stored.
+  for (const model of ['gpt-5.5', 'claude-sonnet-5-5']) {
+    const ignored = await post(app, { model });
+    assert.equal(ignored.statusCode, 200, model);
+    assert.equal('model' in ignored.body, false);
+  }
+  assert.equal(claudeApi.values.has('claude_api_model'), false);
 });
 
 test('a failed discovery keeps the Claude tab\'s list, warns without the key and changes nothing else', async () => {
@@ -287,7 +296,7 @@ test('a failed discovery keeps the Claude tab\'s list, warns without the key and
   assert.equal(saved.statusCode, 200);
   assert.equal(saved.body.discovered, false);
   assert.deepEqual(saved.body.availableModels, CLAUDE_SETTINGS.availableModels);
-  assert.equal(saved.body.model, 'claude-sonnet-5');
+  assert.equal('model' in saved.body, false);
   assert.match(saved.body.warning, /401/);
   assert.equal(saved.body.warning.includes(TEST_KEY), false);
   assert.equal(claudeApi.values.has('claude_api_models'), false);
@@ -297,9 +306,8 @@ test('a failed discovery keeps the Claude tab\'s list, warns without the key and
   assert.equal(claudeApi.values.get('claude_api_key'), TEST_KEY);
   assert.equal(saved.body.discoveryError.code, 'unauthorized');
   assert.match(saved.body.discoveryError.error, /401/);
+  assert.equal('defaultModelChanged' in saved.body.discoveryError, false);
   assert.equal(saved.body.discoveryError.error.includes(TEST_KEY), false);
-  // The first key: the default stays the Claude tab's, so nothing moved.
-  assert.equal(saved.body.discoveryError.defaultModelChanged, null);
 });
 
 test('a Console key that does not start with sk-ant-api is saved and discovered', async () => {
@@ -434,12 +442,12 @@ test('bootstrap refuses Claude API without a key or while it is switched off', a
   assert.equal(bindingCalls.length + offHarness.bindingCalls.length + noService.bindingCalls.length, 0);
 });
 
-test('bootstrap creates a claude-api conversation on the default model with the Claude efforts', async () => {
+test('bootstrap creates a claude-api conversation on the model it names with the Claude efforts', async () => {
   const claudeApi = createClaudeApiService({
     initial: { claude_api_key: TEST_KEY, claude_api_models: JSON.stringify([{ id: 'claude-opus-5-5', contextWindow: 1000000 }, { id: 'claude-sonnet-5-5' }]) },
   });
   const { app, bindingCalls } = createHarness({ claudeApiSettingsService: claudeApi.service });
-  const response = await bootstrap(app, { providerType: 'claude-api', reasoningEffort: 'ultracode' });
+  const response = await bootstrap(app, { providerType: 'claude-api', model: 'claude-sonnet-5-5', reasoningEffort: 'ultracode' });
   assert.equal(response.statusCode, 200);
   assert.equal(bindingCalls.length, 1);
   assert.equal(bindingCalls[0].model, 'claude-sonnet-5-5');
@@ -509,7 +517,6 @@ test('model variants list the Claude API models while the provider is on', async
   const { app } = createHarness({ claudeApiSettingsService: claudeApi.service });
   const response = await callRoute(route(app, 'GET', '/api/model-variants'));
   assert.deepEqual(response.body.claudeApiModels, {
-    defaultModel: 'claude-sonnet-5-5',
     availableModels: ['claude-sonnet-5-5'],
     enabledModels: ['claude-sonnet-5-5'],
     discovered: true,
@@ -526,7 +533,7 @@ test('bootstrap refuses a new Claude API chat while this month\'s cap is reached
   const error = 'This month\'s estimated Claude API spend, $5.10, has reached the monthly cap of $5.00 set in Settings → Providers → Claude API.';
   const reason = 'This month\'s estimated Claude API spend, $5.10, has reached the monthly cap of $5.00.';
   const reached = createHarness({ claudeApiSettingsService: claudeApi.service, getClaudeApiCapState: () => ({ reached: true, error, reason }) });
-  const response = await bootstrap(reached.app, { providerType: 'claude-api' });
+  const response = await bootstrap(reached.app, { providerType: 'claude-api', model: 'claude-sonnet-5' });
   assert.equal(response.statusCode, 409);
   assert.equal(response.body.code, 'CLAUDE_API_CAP_REACHED');
   // The place is named once, in the remedy.
@@ -535,13 +542,13 @@ test('bootstrap refuses a new Claude API chat while this month\'s cap is reached
   assert.equal(reached.bindingCalls.length, 0);
 
   const unreadable = createHarness({ claudeApiSettingsService: claudeApi.service, getClaudeApiCapState: () => { throw new Error('totals unreadable'); } });
-  const unreadableResponse = await bootstrap(unreadable.app, { providerType: 'claude-api' });
+  const unreadableResponse = await bootstrap(unreadable.app, { providerType: 'claude-api', model: 'claude-sonnet-5' });
   assert.equal(unreadableResponse.body.code, 'CLAUDE_API_CAP_REACHED');
   assert.equal(unreadable.bindingCalls.length, 0);
 
   // Below the cap, and for any other provider at the cap, nothing changes.
   const below = createHarness({ claudeApiSettingsService: claudeApi.service, getClaudeApiCapState: () => ({ reached: false }) });
-  assert.equal((await bootstrap(below.app, { providerType: 'claude-api' })).statusCode, 200);
+  assert.equal((await bootstrap(below.app, { providerType: 'claude-api', model: 'claude-sonnet-5' })).statusCode, 200);
   assert.equal(below.bindingCalls.length, 1);
   const subscription = createHarness({ claudeApiSettingsService: claudeApi.service, getClaudeApiCapState: () => ({ reached: true, error }) });
   const onClaude = await bootstrap(subscription.app, { providerType: 'claude', model: 'claude-sonnet-5' });

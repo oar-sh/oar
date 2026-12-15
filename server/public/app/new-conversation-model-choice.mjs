@@ -26,24 +26,24 @@ export function buildNewConversationModelChoices(options = []) {
 }
 
 /**
- * The model New Chat starts on, from the values its list offers: the
- * composer's last model when the list has it, else the provider's own
- * default (Claude API's settings model; the list is sorted by name, so its
- * first entry is no default), else Auto when allowed, else ''. '' leaves the
- * list's first entry.
+ * The model New Chat starts on, from the values its list offers: the last
+ * model a New Chat of this provider started on (per browser) when the list
+ * has it, else the list's first entry; '' only for an empty list. A choice
+ * of the UI, never a default model of the relay: the request names it.
  */
-export function preselectNewConversationModel(values = [], {
-  storedModel = '',
-  providerDefault = '',
-  allowAuto = true,
-} = {}) {
-  const offered = new Set((Array.isArray(values) ? values : []).map((value) => String(value || '').trim()).filter(Boolean));
+export function preselectNewConversationModel(values = [], { storedModel = '' } = {}) {
+  const offered = (Array.isArray(values) ? values : []).map((value) => String(value || '').trim()).filter(Boolean);
   const stored = String(storedModel || '').trim();
-  if (stored && offered.has(stored)) return stored;
-  const fallback = String(providerDefault || '').trim();
-  if (fallback && offered.has(fallback)) return fallback;
-  if (allowAuto && offered.has('auto')) return 'auto';
-  return '';
+  if (stored && offered.includes(stored)) return stored;
+  return offered[0] || '';
+}
+
+/** What a picker of a provider with no models yet shows: no default model stands in. */
+export const NO_MODELS_TEXT = 'No models — Refresh models';
+
+/** The browser storage key of the last model a New Chat of `provider` started on. */
+export function newChatModelStorageKey(provider = '') {
+  return `oar_new_chat_model_${normalizeProviderKey(provider) || 'github'}`;
 }
 
 function normalizeProviderKey(provider = '') {

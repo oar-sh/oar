@@ -2011,7 +2011,8 @@
     outline: none;
     font-size: var(--fs-meta-md);
   }
-  .settings-row input[type="text"] {
+  .settings-row input[type="text"],
+  .settings-row > .bots-token-input {
     background: var(--bg);
     color: var(--text);
     border: 1px solid var(--border);
@@ -5554,6 +5555,11 @@
   #security-session-list { width: 100%; }
   .security-session-row { gap: calc(5px * var(--ui-scale)); align-items: flex-start; flex-wrap: wrap; }
   .security-session-info { flex: 1 1 14em; min-width: 0; }
+  /* A bot's card is a column: a 14em basis there would be 14em of height. */
+  .bots-bot > .security-session-info { flex: 0 0 auto; }
+  /* "Send to Telegram": a headed run of rows as in the other tabs, no box. */
+  .bots-flags { border: 0; margin: 0; padding: 0; min-width: 0; width: 100%; }
+  .bots-flags > legend { padding: 0; }
   .security-session-name { overflow-wrap: anywhere; }
   .security-session-meta { margin-top: calc(2px * var(--ui-scale)); overflow-wrap: anywhere; }
   .security-session-row .summary-btn { flex: 0 0 auto; }
@@ -10040,14 +10046,6 @@
               placeholder="sk-..."
               aria-label="OpenAI API key"
             >
-            <label for="openai-model-input" class="settings-gap-sm">OpenAI model ID</label>
-            <input
-              id="openai-model-input"
-              type="text"
-              value="gpt-4o"
-              placeholder="gpt-4o"
-              aria-label="OpenAI model ID"
-            >
             <label for="openai-base-url-input" class="settings-gap-sm">Base URL <span style="font-weight:normal;opacity:.7;">(optional, default: https://api.openai.com/v1)</span></label>
             <input
               id="openai-base-url-input"
@@ -10163,19 +10161,11 @@
             <div class="settings-help settings-gap-sm">Running Claude sessions continue on the previous account until their workers restart; new sessions use the new account.</div>
           </div>
           <div class="settings-row settings-row-column settings-gap">
-            <label for="claude-model-input">Claude SDK</label>
+            <label for="claude-enabled-toggle">Claude SDK</label>
             <div class="settings-row settings-row-full settings-row-lead">
               <label for="claude-enabled-toggle">Enable Claude for New Chat model selection</label>
               <input id="claude-enabled-toggle" type="checkbox" onchange="toggleClaudeProvider(this.checked)">
             </div>
-            <label for="claude-model-input" class="settings-gap-sm">Claude model ID</label>
-            <input
-              id="claude-model-input"
-              type="text"
-              value="claude-sonnet-5"
-              placeholder="claude-sonnet-5"
-              aria-label="Claude model ID"
-            >
             <label for="claude-attribution-select" class="settings-gap-sm">Commit attribution</label>
             <select id="claude-attribution-select" aria-label="Commit attribution" onchange="window.previewClaudeAttribution?.(this.value)">
               <option value="oar">OAR — Co-authored-by: Open Agent Relay (model)</option>
@@ -10232,8 +10222,6 @@
               aria-describedby="claude-api-key-help"
             >
             <div id="claude-api-key-help" class="settings-help">An API key from the Claude Console (<a href="https://platform.claude.com/settings/keys" target="_blank" rel="noopener noreferrer">platform.claude.com → API keys</a>). It is stored on the relay host, never sent back to a browser, and used only for Claude API chats and for listing the key's models. Claude login tokens and Admin keys are refused.</div>
-            <label for="claude-api-model-select" class="settings-gap-sm">Default model</label>
-            <select id="claude-api-model-select" aria-label="Claude API default model"></select>
             <div id="claude-api-models-status" class="settings-help" hidden></div>
             <label for="claude-api-monthly-cap-input" class="settings-gap-sm">Monthly cap in US dollars (optional)</label>
             <input
@@ -10287,8 +10275,6 @@
             <label for="claude-cloud-environment-select" class="settings-gap">Cloud environment</label>
             <select id="claude-cloud-environment-select" aria-label="Cloud environment" style="max-width: 100%;" disabled></select>
             <div id="claude-cloud-environment-note" class="settings-help" hidden></div>
-            <label for="claude-cloud-model-select" class="settings-gap-sm">Default model</label>
-            <select id="claude-cloud-model-select" aria-label="Default model for cloud chats" style="max-width: 100%;" disabled></select>
             <div id="claude-cloud-settings-status" class="settings-help settings-provider-status">Loading Claude Cloud settings…</div>
             <div style="display: flex; gap: calc(4px * var(--ui-scale)) calc(7px * var(--ui-scale)); margin-top: calc(4px * var(--ui-scale)); flex-wrap: wrap; align-items: center;">
               <button id="claude-cloud-save-btn" type="button" class="summary-btn" onclick="saveClaudeCloudSettings()" disabled>Save Claude Cloud settings</button>
@@ -10376,23 +10362,12 @@
             <div class="settings-help">Uses a saved xAI API key if set, otherwise XAI_API_KEY in the relay's environment, otherwise the host's <code>grok login</code>. Under tmux (Linux, macOS), with neither key set, an XAI_API_KEY in your <code>~/.profile</code> or the tmux server's environment comes before the login. The key stays on the relay; this page only learns whether one is saved. A new key reaches running Grok chats when they restart with their next message.</div>
           </div>
           <div class="settings-row settings-row-column settings-gap">
-            <label for="grok-model-input">Grok</label>
+            <label for="grok-enabled-toggle">Grok</label>
             <div class="settings-row settings-row-full settings-row-lead">
               <label for="grok-enabled-toggle">Enable Grok for New Chat model selection</label>
               <input id="grok-enabled-toggle" type="checkbox" onchange="toggleGrokProvider(this.checked)">
             </div>
-            <label for="grok-model-input" class="settings-gap-sm">Grok model ID</label>
-            <input
-              id="grok-model-input"
-              type="text"
-              value="grok-4.5"
-              placeholder="grok-4.5"
-              aria-label="Grok model ID"
-            >
             <div id="grok-settings-status" class="settings-help settings-provider-status">Loading Grok settings…</div>
-            <div class="settings-actions">
-              <button id="grok-save-btn" type="button" class="summary-btn" onclick="saveGrokSettings()">Save Grok settings</button>
-            </div>
             <div class="settings-help">Uses a saved xAI API key if set, otherwise XAI_API_KEY in the relay's environment, otherwise the host's <code>grok login</code>. Disabling also rebinds conversations that have not sent a message yet.</div>
           </div>
           <div class="settings-row settings-row-column settings-gap">
@@ -10450,14 +10425,6 @@
               autocomplete="off"
               placeholder="Cursor API key…"
               aria-label="Cursor API key"
-            >
-            <label for="cursor-model-input" class="settings-gap-sm">Cursor model ID</label>
-            <input
-              id="cursor-model-input"
-              type="text"
-              value="composer-2.5"
-              placeholder="composer-2.5"
-              aria-label="Cursor model ID"
             >
             <div id="cursor-settings-status" class="settings-help settings-provider-status">Loading Cursor settings…</div>
             <div class="settings-actions">
@@ -10546,11 +10513,6 @@
               placeholder="DeepSeek API key…"
               aria-label="DeepSeek API key"
             >
-            <label for="deepseek-model-select" class="settings-gap-sm">Default model</label>
-            <select id="deepseek-model-select" aria-label="DeepSeek default model">
-              <option value="deepseek-flash">deepseek-flash</option>
-              <option value="deepseek-v4-pro">deepseek-v4-pro</option>
-            </select>
             <label for="deepseek-attribution-select" class="settings-gap-sm">Commit attribution</label>
             <select id="deepseek-attribution-select" aria-label="DeepSeek commit attribution">
               <option value="oar">OAR: Co-authored-by: Open Agent Relay (DeepSeek …)</option>

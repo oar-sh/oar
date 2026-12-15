@@ -115,7 +115,8 @@ test('GET /api/settings/openai answers the cap (the default until saved) and tod
   assert.equal(fresh.body.imageDailyCapUsd, 5);
   assert.equal(fresh.body.imagesAllowedToday, false);
   assert.equal(fresh.body.imagesAllowedAt, null);
-  assert.equal(fresh.body.imageDefaultModel, 'gpt-image-2', 'the other fields as before');
+  assert.equal('imageDefaultModel' in fresh.body, false, 'no image default model');
+  assert.equal('model' in fresh.body, false, 'no default model');
 
   fx.stmts.upsertAppSetting.run(OPENAI_IMAGE_SPEND_SETTING_KEYS.dailyCapUsd, '0', NOW);
   fx.stmts.upsertAppSetting.run(OPENAI_IMAGE_SPEND_SETTING_KEYS.overrideDay, JSON.stringify(TODAY), NOW);

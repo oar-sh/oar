@@ -150,7 +150,6 @@ export function registerModelRoutes(app, deps, shared) {
       copilotModelState: getCopilotModelState(),
       openaiModels: openAISettings?.enabled === true
         ? {
-            defaultModel: openAISettings.model,
             availableModels: Array.isArray(openAISettings.availableModels) ? openAISettings.availableModels : [],
             enabledModels: Array.isArray(openAISettings.models) ? openAISettings.models : [],
             ...modelStateFields(openAISettings),
@@ -158,7 +157,6 @@ export function registerModelRoutes(app, deps, shared) {
         : null,
       claudeModels: claudeSettings?.enabled === true
         ? {
-            defaultModel: claudeSettings.model,
             availableModels: Array.isArray(claudeSettings.availableModels) ? claudeSettings.availableModels : [],
             enabledModels: Array.isArray(claudeSettings.models) ? claudeSettings.models : [],
             ...modelStateFields(claudeSettings),
@@ -166,7 +164,6 @@ export function registerModelRoutes(app, deps, shared) {
         : null,
       cursorModels: cursorSettings?.enabled === true
         ? {
-            defaultModel: cursorSettings.model,
             availableModels: Array.isArray(cursorSettings.availableModels) ? cursorSettings.availableModels : [],
             enabledModels: Array.isArray(cursorSettings.models) ? cursorSettings.models : [],
             ...modelStateFields(cursorSettings),
@@ -174,7 +171,6 @@ export function registerModelRoutes(app, deps, shared) {
         : null,
       grokModels: grokSettings?.enabled === true
         ? {
-            defaultModel: grokSettings.model,
             availableModels: Array.isArray(grokSettings.availableModels) ? grokSettings.availableModels : [],
             enabledModels: Array.isArray(grokSettings.models) ? grokSettings.models : [],
             ...modelStateFields(grokSettings),
@@ -182,7 +178,6 @@ export function registerModelRoutes(app, deps, shared) {
         : null,
       deepseekModels: deepseekSettings?.enabled === true
         ? {
-            defaultModel: deepseekSettings.model,
             availableModels: Array.isArray(deepseekSettings.availableModels) ? deepseekSettings.availableModels : [],
             enabledModels: Array.isArray(deepseekSettings.models) ? deepseekSettings.models : [],
             ...modelStateFields(deepseekSettings),
@@ -192,7 +187,6 @@ export function registerModelRoutes(app, deps, shared) {
       // (the tab shows them as on the Claude tab).
       claudeApiModels: claudeApiSettings?.enabled === true
         ? {
-            defaultModel: claudeApiSettings.model,
             availableModels: Array.isArray(claudeApiSettings.availableModels) ? claudeApiSettings.availableModels : [],
             enabledModels: Array.isArray(claudeApiSettings.models) ? claudeApiSettings.models : [],
             discovered: claudeApiSettings.discovered === true,
@@ -219,7 +213,7 @@ export function registerModelRoutes(app, deps, shared) {
       // Copilot is switched off its CLI is not asked at all.
       const [cliRefresh, providerRefresh] = await Promise.allSettled([
         isCopilotEnabled() ? refreshModelVariantCatalogFromCli() : null,
-        refreshProviderModels({ table: providerRefreshTable, reason: 'manual-refresh' }),
+        refreshProviderModels({ table: providerRefreshTable, reason: 'manual-refresh', ...(modelRefreshLedger?.redact ? { redact: modelRefreshLedger.redact } : {}) }),
       ]);
       if (cliRefresh.status === 'rejected') throw cliRefresh.reason;
       const results = providerRefresh.status === 'fulfilled' ? providerRefresh.value.results : {};

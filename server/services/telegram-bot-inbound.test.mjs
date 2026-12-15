@@ -5,6 +5,7 @@ import Database from 'better-sqlite3';
 import { applySchema } from '../db-schema.mjs';
 import { createBotMessageRepository } from '../repositories/bot-message-repository.mjs';
 import { createBotRepository } from '../repositories/bot-repository.mjs';
+import { createBotSessionLinkRepository } from '../repositories/bot-session-link-repository.mjs';
 import {
   ANSWER_IN_OAR_TEXT,
   ARCHIVED_DEFAULT_TEXT,
@@ -338,6 +339,20 @@ test('/status names the default session, whether it works, and the open question
   const ctx = setup();
   await ctx.send('/status');
   assert.deepEqual(ctx.api.texts(), ['Default session: Night build (idle)\nLinked sessions: 2\nOpen questions in them: 0']);
+});
+
+test('a compaction of the default: a plain text lands in the successor, not in the archived source', async () => {
+  const ctx = setup();
+  const NEXT = 'conv-fixture-next';
+  // As the compaction does it: the successor made, the source archived into it, its links carried.
+  ctx.db.prepare(`INSERT INTO conversations (id, title, created_at, updated_at) VALUES (?, 'Night build (compacted)', ?, ?)`).run(NEXT, AT, AT);
+  ctx.db.prepare('UPDATE conversations SET archived = 1, compacted_into = ? WHERE id = ?').run(NEXT, NIGHT);
+  createBotSessionLinkRepository(ctx.db).carryToCompacted(NIGHT, NEXT);
+  await ctx.send('Go on.');
+  assert.equal(ctx.loopback.requests.length, 1, 'queued, not refused as archived');
+  assert.equal(ctx.loopback.requests[0].body.conversationId, NEXT);
+  assert.equal(ctx.loopback.requests[0].body.text, 'Go on.');
+  assert.ok(!ctx.api.texts().includes(ARCHIVED_DEFAULT_TEXT));
 });
 
 test('skip while archived: each prompt to an archived session is refused with a line and never queued; unarchive takes it again', async () => {

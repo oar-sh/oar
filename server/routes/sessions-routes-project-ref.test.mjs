@@ -222,7 +222,7 @@ function setup({ sdkSessionId = '', workerStatus = 'ready', onLaunch = null, pro
     return captured;
   };
   const bootstrap = async (body = {}, headers = {}, loopback = false, principal = undefined) => {
-    const created = await call('POST /api/conversation/bootstrap', { body: { title: 'Sample chat', relayMode: 'agent', ...body }, headers, loopback, principal });
+    const created = await call('POST /api/conversation/bootstrap', { body: { title: 'Sample chat', relayMode: 'agent', model: 'gpt-5.4-mini', ...body }, headers, loopback, principal });
     assert.equal(created.status, 200, JSON.stringify(created.body));
     return created.body.conversationId;
   };
@@ -287,7 +287,7 @@ const conversationCount = (fx) => fx.db.prepare('SELECT COUNT(*) AS n FROM conve
 test('a bootstrap stores the project and slice it names and answers them; the list and the detail show them', async () => {
   const fx = setup();
   const ids = withProjects(fx.db);
-  const created = await fx.call('POST /api/conversation/bootstrap', { body: { title: 'Slice work', relayMode: 'agent', project: 'alpha', slice: 's1' } });
+  const created = await fx.call('POST /api/conversation/bootstrap', { body: { title: 'Slice work', relayMode: 'agent', model: 'gpt-5.4-mini', project: 'alpha', slice: 's1' } });
   assert.equal(created.status, 200, JSON.stringify(created.body));
   const id = created.body.conversationId;
   const ref = { homeRelayId: SELF_ID, projectId: ids.alpha, sliceId: ids.s1 };
@@ -296,7 +296,7 @@ test('a bootstrap stores the project and slice it names and answers them; the li
   assert.match(stored.setAt, /^\d{4}-\d\d-\d\dT/);
   assert.deepEqual({ ...stored, setAt: undefined }, { ...ref, setAt: undefined });
 
-  const plain = await fx.call('POST /api/conversation/bootstrap', { body: { title: 'Plain', relayMode: 'agent' } });
+  const plain = await fx.call('POST /api/conversation/bootstrap', { body: { title: 'Plain', relayMode: 'agent', model: 'gpt-5.4-mini' } });
   assert.equal(plain.body.projectRef, null, 'always answered, null for none');
   assert.equal(fx.row(plain.body.conversationId).project_ref_json, null);
 
@@ -319,7 +319,7 @@ test('a project that cannot take the session refuses the bootstrap, and nothing 
   ];
   for (const [fields, code] of cases) {
     const before = conversationCount(fx);
-    const refused = await fx.call('POST /api/conversation/bootstrap', { body: { title: 'Refused', relayMode: 'agent', ...fields } });
+    const refused = await fx.call('POST /api/conversation/bootstrap', { body: { title: 'Refused', relayMode: 'agent', model: 'gpt-5.4-mini', ...fields } });
     assert.notEqual(refused.status, 200, JSON.stringify(fields));
     assert.equal(refused.body.code, code, JSON.stringify(refused.body));
     assert.match(refused.body.error, /No conversation was created\.$/);
@@ -331,7 +331,7 @@ test('before the relay knows its instance id, a named project is unavailable and
   const fx = setup({ instanceId: '' });
   withProjects(fx.db);
   const before = conversationCount(fx);
-  const refused = await fx.call('POST /api/conversation/bootstrap', { body: { title: 'Early', relayMode: 'agent', project: 'alpha' } });
+  const refused = await fx.call('POST /api/conversation/bootstrap', { body: { title: 'Early', relayMode: 'agent', model: 'gpt-5.4-mini', project: 'alpha' } });
   assert.equal(refused.status, 503);
   assert.equal(refused.body.code, PROJECT_REF_UNAVAILABLE);
   assert.equal(conversationCount(fx), before);
@@ -357,7 +357,7 @@ test('a bootstrap keeps who started it; a lineage only from this relay\'s own ag
 
   // A claim no key bound (an older relay on the owner token): no lineage.
   const claimed = await fx.call('POST /api/conversation/bootstrap', {
-    body: { title: 'Claimed chat', relayMode: 'agent', origin: { ...PAIRED_ORIGIN, lineage: [{ relayId: 'relay-id-win', conversationId: 'conv-innocent' }] } },
+    body: { title: 'Claimed chat', relayMode: 'agent', model: 'gpt-5.4-mini', origin: { ...PAIRED_ORIGIN, lineage: [{ relayId: 'relay-id-win', conversationId: 'conv-innocent' }] } },
     headers: agentHeaders,
   });
   assert.equal(claimed.status, 200, JSON.stringify(claimed.body));
@@ -440,7 +440,7 @@ test('a project archived while the bootstrap runs rolls it all back: no conversa
   const insert = fx.stmts.insertConv;
   fx.stmts.insertConv = { run: (...args) => { archive(fx.db, 'alpha'); return insert.run(...args); } };
   const before = conversationCount(fx);
-  const refused = await fx.call('POST /api/conversation/bootstrap', { body: { title: 'Raced', relayMode: 'agent', project: 'alpha', slice: 's1' } });
+  const refused = await fx.call('POST /api/conversation/bootstrap', { body: { title: 'Raced', relayMode: 'agent', model: 'gpt-5.4-mini', project: 'alpha', slice: 's1' } });
   assert.equal(refused.body.code, E.archived, JSON.stringify(refused.body));
   assert.match(refused.body.error, /No conversation was created\.$/);
   assert.equal(conversationCount(fx), before);
@@ -453,7 +453,7 @@ test('a project archived while the bootstrap runs rolls it all back: no conversa
   const place = fx.conversationGroups.setMembership;
   fx.conversationGroups.setMembership = () => ({ ok: false });
   const counted = conversationCount(fx);
-  const gone = await fx.call('POST /api/conversation/bootstrap', { body: { title: 'Grouped', relayMode: 'agent', project: 'beta', group: 'Crew' } });
+  const gone = await fx.call('POST /api/conversation/bootstrap', { body: { title: 'Grouped', relayMode: 'agent', model: 'gpt-5.4-mini', project: 'beta', group: 'Crew' } });
   fx.conversationGroups.setMembership = place;
   assert.equal(gone.status, 400, JSON.stringify(gone.body));
   assert.equal(conversationCount(fx), counted);
@@ -481,12 +481,12 @@ test('a settled ref from a paired relay is stored only from this relay\'s own re
   const far = { homeRelayId: 'relay-id-win', projectId: 'proj-far-0001', sliceId: 'slice-far-0001' };
 
   // The owner token (or anyone else) cannot hand one in.
-  const plain = await fx.call('POST /api/conversation/bootstrap', { body: { title: 'Owner', relayMode: 'agent', settledProjectRef: far } });
+  const plain = await fx.call('POST /api/conversation/bootstrap', { body: { title: 'Owner', relayMode: 'agent', model: 'gpt-5.4-mini', settledProjectRef: far } });
   assert.equal(plain.status, 200);
   assert.equal(plain.body.projectRef, null);
   assert.equal(fx.row(plain.body.conversationId).project_ref_json, null);
   const before = conversationCount(fx);
-  const named = await fx.call('POST /api/conversation/bootstrap', { body: { title: 'Owner', relayMode: 'agent', project: 'proj-far-0001', settledProjectRef: far } });
+  const named = await fx.call('POST /api/conversation/bootstrap', { body: { title: 'Owner', relayMode: 'agent', model: 'gpt-5.4-mini', project: 'proj-far-0001', settledProjectRef: far } });
   assert.equal(named.body.code, E.notFound, 'looked up here instead');
   assert.equal(conversationCount(fx), before);
   const patched = await fx.call(ROUTE, { params: { id: plain.body.conversationId }, body: { settings: { project: 'proj-far-0001' }, settledProjectRef: far } });
@@ -517,7 +517,7 @@ test('a paired relay hands in the ref of a project it keeps itself; one naming a
   // create_session from that relay: the session starts linked to its project.
   const before = conversationCount(fx);
   for (const ref of [third, { ...own, unverified: true }]) {
-    const refused = await fx.call('POST /api/conversation/bootstrap', { body: { title: 'Paired chat', relayMode: 'agent', origin: PAIRED_ORIGIN, project: ref.projectId, settledProjectRef: ref }, ...peer });
+    const refused = await fx.call('POST /api/conversation/bootstrap', { body: { title: 'Paired chat', relayMode: 'agent', model: 'gpt-5.4-mini', origin: PAIRED_ORIGIN, project: ref.projectId, settledProjectRef: ref }, ...peer });
     assert.equal(refused.body.code, E.notFound, JSON.stringify(ref));
   }
   assert.equal(conversationCount(fx), before);
@@ -565,7 +565,7 @@ test('a paused project refuses an agent\'s new session and creates nothing; with
   const ids = withProjects(fx.db);
   pause(fx.db, 'alpha');
   const lead = await fx.owned();
-  const body = { title: 'Agent chat', relayMode: 'agent', origin: LOCAL_ORIGIN(lead), project: 'alpha', slice: 's1' };
+  const body = { title: 'Agent chat', relayMode: 'agent', model: 'gpt-5.4-mini', origin: LOCAL_ORIGIN(lead), project: 'alpha', slice: 's1' };
   const refused = await assertHeld(fx, { body, headers: loopbackHeaders, loopback: true }, 'this relay\'s agent');
   assert.match(refused.error, /^The project "alpha" is paused until 2026-12-20: a new agent session on it needs the owner's Allow\. No conversation was created\.$/);
   assert.deepEqual(refused.details, { projectId: ids.alpha, key: 'alpha', pausedUntil: '2026-12-20T00:00:00.000Z' });
@@ -583,7 +583,7 @@ test('the person\'s own New Chat on a paused project is never held', async () =>
   const fx = setup();
   withProjects(fx.db);
   pause(fx.db, 'alpha');
-  const body = { title: 'My chat', relayMode: 'agent', project: 'alpha' };
+  const body = { title: 'My chat', relayMode: 'agent', model: 'gpt-5.4-mini', project: 'alpha' };
   const owned = await assertStarted(fx, { body }, 'the owner token');
   assert.equal(storedRef(fx, owned).homeRelayId, SELF_ID);
   await assertStarted(fx, { body, principal: BROWSER }, 'a browser');
@@ -593,7 +593,7 @@ test('the pausedProjectAllowed flag counts only on the loopback or a paired rela
   const fx = setup();
   withProjects(fx.db);
   pause(fx.db, 'alpha');
-  const body = { title: 'Far chat', relayMode: 'agent', project: 'alpha', origin: PAIRED_ORIGIN, pausedProjectAllowed: true };
+  const body = { title: 'Far chat', relayMode: 'agent', model: 'gpt-5.4-mini', project: 'alpha', origin: PAIRED_ORIGIN, pausedProjectAllowed: true };
   // An older relay on the owner token, or a browser, speaking for another relay's agent.
   await assertHeld(fx, { body, headers: agentHeaders }, 'the owner token with remote facts');
   await assertHeld(fx, { body, headers: agentHeaders, principal: BROWSER }, 'a browser with remote facts');
@@ -617,13 +617,13 @@ test('a paired relay\'s paused project settled by this relay\'s own tool is held
   withProjects(fx.db);
   const lead = await fx.owned();
   const far = { homeRelayId: 'relay-id-win', projectId: 'proj-far-0001', sliceId: null, paused: { key: 'far-plan', pausedUntil: null } };
-  const body = { title: 'Agent chat', relayMode: 'agent', origin: LOCAL_ORIGIN(lead), project: 'far-plan', settledProjectRef: far };
+  const body = { title: 'Agent chat', relayMode: 'agent', model: 'gpt-5.4-mini', origin: LOCAL_ORIGIN(lead), project: 'far-plan', settledProjectRef: far };
   const refused = await assertHeld(fx, { body, headers: loopbackHeaders, loopback: true }, 'settled and paused');
   assert.match(refused.error, /^The project "far-plan" is paused: /);
   const id = await assertStarted(fx, { body: { ...body, pausedProjectAllowed: true }, headers: loopbackHeaders, loopback: true }, 'allowed');
   assert.deepEqual(Object.keys(storedRef(fx, id)).sort(), ['homeRelayId', 'projectId', 'setAt', 'sliceId']);
   // A settled ref from anyone else is not believed, and neither is its pause.
-  const plain = await assertStarted(fx, { body: { title: 'Owner', relayMode: 'agent', settledProjectRef: far } }, 'the owner token');
+  const plain = await assertStarted(fx, { body: { title: 'Owner', relayMode: 'agent', model: 'gpt-5.4-mini', settledProjectRef: far } }, 'the owner token');
   assert.equal(fx.row(plain).project_ref_json, null);
 });
 

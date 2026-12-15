@@ -27,6 +27,7 @@ import { pausedBootstrapRefusal } from './project-pause-hold.mjs';
 import { createProjectParts } from './project-tool.mjs';
 import { markRemoteRelayLoopbackRequest } from './remote-relay-inbound.mjs';
 import { BROWSER_ERROR_CODES } from '../../shared/browser-link-protocol.mjs';
+import { pageConversationRows } from '../public/app/conversation-group-order.mjs';
 
 // ─── Fixtures ────────────────────────────────────────────────────────────────
 
@@ -382,7 +383,9 @@ function createFakeRemote() {
           start = ordered.findIndex((conv) => conv.id === query.beforeConversationId) + 1;
         }
         const limit = Number(query.limit) || 40;
-        const rows = ordered.slice(start, start + limit);
+        // pageByGroups: the relay's own paging, which keeps session groups whole.
+        const grouped = remote.pageByGroups ? pageConversationRows([...remote.conversations.values()], remote.groups, { ...query, limit }) : null;
+        const rows = grouped ? grouped.rows : ordered.slice(start, start + limit);
         // A relay whose cursor row vanished serves that row's group again.
         if (remote.repeatFirstRow && rows.length) rows.push(rows[0]);
         const last = rows[rows.length - 1];
@@ -406,7 +409,7 @@ function createFakeRemote() {
             ...(conv.projectRef !== undefined ? { projectRef: conv.projectRef } : {}),
             ...(conv.activityAt ? { activityAt: conv.activityAt } : {}),
           })),
-          pageInfo: {
+          pageInfo: grouped ? grouped.pageInfo : {
             hasMore: start + limit < ordered.length,
             nextCursor: last ? { beforeConversationId: last.id, beforeUpdatedAt: last.updatedAt } : null,
           },
@@ -2049,14 +2052,15 @@ test('create_session mirrors the caller: provider, model and mode', async () => 
   assert.match(post.text, REMOTE_PROMPT_HEADER_PATTERN);
 });
 
-test('create_session falls back to the remote default model and honours explicit choices', async () => {
+test('create_session without a model is refused with the offered list when the target lacks this session\'s model, and honours explicit choices', async () => {
   const fallback = setup({ caller: { provider: 'github', model: 'gpt-9-unknown' } });
   const result = await fallback.run('create_session', { relay: 'linux-test', text: PROMPT, wait_seconds: 0 });
-  assert.equal(result.body.status, 'queued');
-  assert.equal(result.body.provider, 'github');
-  assert.equal(result.body.model, 'gpt-5.6-luna', '/api/status defaultModel for github');
-  assert.equal(result.body.modelSource, 'remote default');
-  assert.match(result.body.modelNote, /does not offer gpt-9-unknown/);
+  assert.equal(result.status, 400, JSON.stringify(result.body));
+  assert.equal(result.body.code, 'REMOTE_RELAY_UNKNOWN_MODEL');
+  assert.equal(result.body.remoteCode, 'MODEL_REQUIRED');
+  assert.match(result.body.error, /^Name a model: [^.]*gpt-5\.6-luna[^]*\. No session was created\.$/);
+  assert.ok(result.body.models.includes('gpt-5.6-luna'), JSON.stringify(result.body.models));
+  assert.equal(fallback.remote.callsTo('POST', '/api/conversation/bootstrap').length, 0, 'no default model stands in');
 
   const explicit = setup();
   const chosen = await explicit.run('create_session', {
@@ -2544,21 +2548,20 @@ test('relay_info describes providers, workspaces and modes, tolerating missing r
   assert.equal(result.body.protocol, 0, 'no identity route: an older relay');
   const byName = Object.fromEntries(result.body.providers.map((entry) => [entry.provider, entry]));
   assert.deepEqual(Object.keys(byName), ['github', 'openai', 'claude', 'cursor', 'grok', 'claude-cloud', 'deepseek', 'claude-api']);
-  assert.deepEqual(byName['claude-cloud'], { provider: 'claude-cloud', configured: false, defaultModel: null, models: [] },
+  assert.deepEqual(byName['claude-cloud'], { provider: 'claude-cloud', configured: false, models: [] },
     'a relay without the Claude Cloud settings route has no such provider');
-  assert.deepEqual(byName.deepseek, { provider: 'deepseek', configured: false, defaultModel: null, models: [] },
+  assert.deepEqual(byName.deepseek, { provider: 'deepseek', configured: false, models: [] },
     'a relay without the DeepSeek settings route has no such provider');
-  assert.deepEqual(byName['claude-api'], { provider: 'claude-api', configured: false, defaultModel: null, models: [] },
+  assert.deepEqual(byName['claude-api'], { provider: 'claude-api', configured: false, models: [] },
     'a relay without the Claude API settings route has no such provider');
   assert.deepEqual(byName.github, {
     provider: 'github',
     configured: true,
-    defaultModel: 'gpt-5.6-luna',
     models: ['gpt-5.6-luna', 'claude-sonnet-5'],
     engine: 'sdk',
   });
   assert.deepEqual(byName.claude.models, ['claude-sonnet-5', 'claude-opus-5']);
-  assert.deepEqual(byName.openai, { provider: 'openai', configured: true, defaultModel: 'gpt-4o', models: ['gpt-4o'] });
+  assert.deepEqual(byName.openai, { provider: 'openai', configured: true, models: ['gpt-4o'] });
   assert.equal(byName.cursor.configured, false);
   assert.equal(byName.grok.configured, false);
   assert.deepEqual(result.body.workspaces, {
@@ -2581,7 +2584,7 @@ test('relay_info lists DeepSeek with its models while the remote has it switched
   const result = await run('relay_info', { relay: 'linux-test', provider: 'deepseek' });
   const deepseek = result.body.providers.find((entry) => entry.provider === 'deepseek');
   assert.equal(deepseek.configured, true);
-  assert.equal(deepseek.defaultModel, 'deepseek-flash');
+  assert.equal('defaultModel' in deepseek, false, 'no default model');
   assert.deepEqual(deepseek.models, ['deepseek-flash', 'deepseek-v4-pro']);
 
   // Saved key, switched off: listed, but not as a provider to start with.
@@ -2601,7 +2604,7 @@ test('relay_info lists Claude API with its models while the remote has it switch
   const result = await run('relay_info', { relay: 'linux-test', provider: 'claude-api' });
   const claudeApi = result.body.providers.find((entry) => entry.provider === 'claude-api');
   assert.equal(claudeApi.configured, true);
-  assert.equal(claudeApi.defaultModel, 'claude-sonnet-5-5');
+  assert.equal('defaultModel' in claudeApi, false, 'no default model');
   assert.deepEqual(claudeApi.models, ['claude-sonnet-5-5', 'claude-opus-5-5']);
 
   // Saved key, switched off: listed, but not as a provider to start with.
@@ -2615,8 +2618,9 @@ test('create_session takes deepseek and claude-api, as forwarded by a worker tha
     const { run, remote } = setup();
     remote.settings[provider] = { configured: true, enabled: true, model, models: [model] };
     // What the worker's validator hands on, without any provider list.
-    const forwarded = validateRemoteRelayToolInput({ action: 'create_session', ...CREATE_ARGS, provider });
+    const forwarded = validateRemoteRelayToolInput({ action: 'create_session', ...CREATE_ARGS, provider, model });
     assert.equal(forwarded.args.provider, provider);
+    assert.equal(forwarded.args.model, model);
     const result = await run('create_session', forwarded.args);
     assert.equal(result.status, 200, JSON.stringify(result.body));
     assert.equal(result.body.provider, provider);
@@ -2655,7 +2659,7 @@ test('relay_info lists Claude Cloud when the remote has it switched on, without 
   assert.equal(result.status, 200);
   const cloud = result.body.providers.find((entry) => entry.provider === 'claude-cloud');
   assert.equal(cloud.configured, true);
-  assert.equal(cloud.defaultModel, 'claude-sonnet-5-5');
+  assert.equal('defaultModel' in cloud, false, 'no default model');
   assert.deepEqual(cloud.models, ['claude-sonnet-5-5', 'claude-sonnet-5']);
   assert.equal('efforts' in cloud, false);
   assert.match(cloud.note, /create_session needs repo/);
@@ -2667,7 +2671,6 @@ test('relay_info lists Claude Cloud when the remote has it switched on, without 
   assert.deepEqual(off.body.providers.find((entry) => entry.provider === 'claude-cloud'), {
     provider: 'claude-cloud',
     configured: false,
-    defaultModel: 'claude-sonnet-5-5',
     models: [],
   });
 });
@@ -2691,7 +2694,7 @@ function withLargeCatalog(remote, { groups = 45 } = {}) {
   return many;
 }
 
-test('relay_info answers a summary by default: per provider the counts and the default model\'s efforts, no model lists', async () => {
+test('relay_info answers a summary by default: per provider the counts and the efforts its models take, no model lists or default model', async () => {
   const { run, remote } = setup();
   const many = withLargeCatalog(remote);
   const result = await run('relay_info', { relay: 'linux-test' });
@@ -2705,20 +2708,18 @@ test('relay_info answers a summary by default: per provider the counts and the d
   assert.deepEqual(byName.claude, {
     provider: 'claude',
     configured: true,
-    defaultModel: 'demo-model-1',
     modelCount: 1 + many.length,
     efforts: ['none', 'low', 'medium', 'high', 'xhigh', 'max'],
   });
   assert.deepEqual(byName.github, {
     provider: 'github',
     configured: true,
-    defaultModel: 'gpt-5.6-luna',
     modelCount: 2,
     efforts: ['low', 'medium', 'high'],
     engine: 'sdk',
   });
-  assert.deepEqual(byName.grok, { provider: 'grok', configured: true, defaultModel: 'demo-grok-1', modelCount: 3, efforts: ['low', 'high'] });
-  assert.deepEqual(byName.deepseek, { provider: 'deepseek', configured: true, defaultModel: 'demo-deep-1', modelCount: 2 }, 'no efforts known: none listed');
+  assert.deepEqual(byName.grok, { provider: 'grok', configured: true, modelCount: 3, efforts: ['low', 'high'] });
+  assert.deepEqual(byName.deepseek, { provider: 'deepseek', configured: true, modelCount: 2 }, 'no efforts known: none listed');
   assert.equal('efforts' in byName['claude-cloud'], false, 'a cloud session takes no effort');
   assert.equal(byName['claude-cloud'].modelCount, 2);
   assert.match(byName['claude-cloud'].note, /create_session needs repo/);
@@ -2742,9 +2743,9 @@ test('relay_info summary: an unconfigured provider has no count, and a remote wi
   remote.settings.copilot = { engine: 'sdk', engines: ['sdk'], enabled: false };
   const result = await run('relay_info', { relay: 'linux-test' });
   const byName = Object.fromEntries(result.body.providers.map((entry) => [entry.provider, entry]));
-  assert.deepEqual(byName.cursor, { provider: 'cursor', configured: false, defaultModel: 'composer-2.5', modelCount: 0 });
-  assert.deepEqual(byName.deepseek, { provider: 'deepseek', configured: false, defaultModel: null, modelCount: 0 });
-  assert.deepEqual(byName.github, { provider: 'github', configured: false, defaultModel: null, modelCount: 0, engine: 'sdk' });
+  assert.deepEqual(byName.cursor, { provider: 'cursor', configured: false, modelCount: 0 });
+  assert.deepEqual(byName.deepseek, { provider: 'deepseek', configured: false, modelCount: 0 });
+  assert.deepEqual(byName.github, { provider: 'github', configured: false, modelCount: 0, engine: 'sdk' });
   assert.equal(result.body.groups, null);
   assert.match(result.body.groupsNote, /create_session cannot take group there\.$/);
   assert.equal('moreGroups' in result.body, false);
@@ -2823,7 +2824,7 @@ test('relay_info verbose answers the full output: every provider with its models
   assert.deepEqual(byName.grok.models, ['demo-grok-1', 'demo-grok-2', 'demo-grok-3']);
   assert.deepEqual(byName.grok.efforts, [{ efforts: ['low', 'high'], models: ['demo-grok-1'] }]);
   assert.deepEqual(byName.github, {
-    provider: 'github', configured: true, defaultModel: 'gpt-5.6-luna', models: ['gpt-5.6-luna', 'claude-sonnet-5'],
+    provider: 'github', configured: true, models: ['gpt-5.6-luna', 'claude-sonnet-5'],
     efforts: [{ efforts: ['low', 'medium', 'high'], models: ['gpt-5.6-luna'] }], engine: 'sdk',
   });
   for (const entry of result.body.providers) assert.ok(Array.isArray(entry.models), entry.provider);
@@ -2852,8 +2853,8 @@ test('create_session opens a Claude Cloud session on a paired relay from repo an
   const [bootstrap] = remote.callsTo('POST', '/api/conversation/bootstrap');
   assert.equal(bootstrap.body.providerType, 'claude-cloud');
   assert.deepEqual(bootstrap.body.cloudSource, { repoUrl: 'https://github.com/example-org/sample-repo', branch: 'feature/banner' });
-  // What New Chat does: the tab's default model unless one is asked for, and no effort.
-  assert.equal('model' in bootstrap.body, false, 'this session\'s model is not mirrored into the cloud');
+  // This session's model, which the cloud offers, and no effort.
+  assert.equal(bootstrap.body.model, 'claude-sonnet-5', 'this session\'s model is mirrored when the cloud offers it');
   assert.equal('reasoningEffort' in bootstrap.body, false);
   assert.equal('cwd' in bootstrap.body, false);
   assert.equal(bootstrap.body.origin.relayName, 'win-test');
@@ -2862,7 +2863,7 @@ test('create_session opens a Claude Cloud session on a paired relay from repo an
   assert.equal(result.body.provider, 'claude-cloud');
   assert.equal(result.body.repo, 'https://github.com/example-org/sample-repo');
   assert.equal(result.body.branch, 'feature/banner');
-  assert.equal(result.body.modelSource, 'remote default');
+  assert.equal(result.body.modelSource, 'same as this session');
   assert.equal('effort' in result.body, false);
   assert.equal(remote.callsTo('POST', '/api/message').length, 1);
 
@@ -2914,7 +2915,7 @@ test('create_session for Claude Cloud needs repo, takes it with that provider al
 
 test('create_session for Claude Cloud says when the provider is off there, and passes the bootstrap\'s own refusals on', async () => {
   const { run, remote } = setup();
-  const args = { relay: 'linux-test', text: PROMPT, provider: 'claude-cloud', repo: 'example-org/sample-repo' };
+  const args = { relay: 'linux-test', text: PROMPT, provider: 'claude-cloud', model: 'claude-sonnet-5-5', repo: 'example-org/sample-repo' };
   // A relay that predates the provider: no settings route.
   const absent = await run('create_session', args);
   assert.equal(absent.body.code, CODES.providerUnavailable);
@@ -3727,6 +3728,7 @@ test('create_session here opens a Claude Cloud session from repo and branch', as
     relay: 'this',
     text: 'Fix the sample banner on the branch feature/banner and push it.',
     provider: 'claude-cloud',
+    model: 'claude-sonnet-5-5',
     repo: 'https://github.com/example-org/sample-repo.git',
     branch: 'feature/banner',
     wait_seconds: 0,
@@ -3736,7 +3738,7 @@ test('create_session here opens a Claude Cloud session from repo and branch', as
   assert.equal(bootstrap.body.providerType, 'claude-cloud');
   assert.deepEqual(bootstrap.body.cloudSource, { repoUrl: 'https://github.com/example-org/sample-repo', branch: 'feature/banner' });
   assert.equal(bootstrap.body.origin.local, true);
-  assert.equal('model' in bootstrap.body, false);
+  assert.equal(bootstrap.body.model, 'claude-sonnet-5-5');
   assert.equal(result.body.repo, 'https://github.com/example-org/sample-repo');
   assert.equal(result.body.branch, 'feature/banner');
   assert.equal(result.body.provider, 'claude-cloud');
@@ -3781,6 +3783,44 @@ test('list_sessions pages by the row\'s sort time and group, and drops a group s
   local.repeatFirstRow = true;
   const all = await run('list_sessions', { relay: 'this', scope: 'all', limit: 10 });
   assert.deepEqual(all.body.sessions.map((session) => session.id), ['conv-kid', 'conv-human', 'c-1']);
+});
+
+test('list_sessions scope all walks the same complete set at every page size, groups larger than a page included', async () => {
+  const { run, local, clock } = setupLocal();
+  local.pageByGroups = true;
+  local.groups = {
+    grp_big: { id: 'grp_big', name: null, displayName: 'lane lead', parentConversationId: 'big-head', memberCount: 46, liveMemberCount: 46 },
+    grp_mid: { id: 'grp_mid', name: null, displayName: 'checker', parentConversationId: 'mid-head', memberCount: 10, liveMemberCount: 10 },
+  };
+  const at = (minute) => new Date(Date.UTC(2026, 8, 20, 8, minute)).toISOString();
+  const ids = [];
+  const add = (id, minute, group) => {
+    ids.push(id);
+    local.addConversation({ id, title: id, updatedAt: at(minute), ...(group ? { groupId: group, groupRole: id.endsWith('-head') ? 'head' : 'member' } : {}) });
+  };
+  for (let index = 0; index < 74; index += 1) add(`solo-${String(index).padStart(3, '0')}`, index * 3);
+  add('big-head', 1, 'grp_big');
+  for (let index = 0; index < 45; index += 1) add(`big-${String(index).padStart(2, '0')}`, 2 + index * 4, 'grp_big');
+  add('mid-head', 40, 'grp_mid');
+  for (let index = 0; index < 9; index += 1) add(`mid-${index}`, 41 + index, 'grp_mid');
+  assert.equal(ids.length, 130);
+  assert.equal([...local.conversations.values()].filter((conv) => conv.groupId).length, 56);
+
+  for (const limit of [1, 3, 7, 20, 100]) {
+    const walked = [];
+    let cursor;
+    for (let page = 0; page < 200; page += 1) {
+      clock.now += 1_001; // stay clear of the per-minute limit
+      const answer = await run('list_sessions', { relay: 'this', scope: 'all', limit, ...(cursor ? { cursor } : {}) });
+      assert.equal(answer.status, 200, JSON.stringify(answer.body));
+      walked.push(...answer.body.sessions.map((session) => session.id));
+      cursor = answer.body.nextCursor;
+      if (!cursor) break;
+    }
+    assert.equal(cursor, null, `limit ${limit}: the walk ends`);
+    assert.equal(new Set(walked).size, walked.length, `limit ${limit}: no session twice`);
+    assert.deepEqual([...walked].sort(), [...ids].sort(), `limit ${limit}: every session`);
+  }
 });
 
 test('list_sessions and read_session show the session group a session sits in', async () => {
@@ -5311,6 +5351,7 @@ test('create_session with group for claude-cloud passes it on', async () => {
     relay: 'linux-test',
     text: 'Fix the sample banner on feature/banner and push it.',
     provider: 'claude-cloud',
+    model: 'claude-sonnet-5-5',
     repo: 'example-org/sample-repo',
     branch: 'feature/banner',
     group: 'Docs batch',
@@ -6139,7 +6180,7 @@ test('create_session passes images and image with its first message after the bo
   const { run, remote } = setup();
   takesImages(remote);
   listsImageModel(remote);
-  const result = await run('create_session', { ...CREATE, provider: 'openai', images: [IMAGE_PATHS[0]], image: { count: 2 } });
+  const result = await run('create_session', { ...CREATE, provider: 'openai', model: 'gpt-image-2', images: [IMAGE_PATHS[0]], image: { count: 2 } });
   assert.equal(result.status, 200, JSON.stringify(result.body));
   const bootstrap = remote.callsTo('POST', '/api/conversation/bootstrap')[0].body;
   assert.equal(Object.prototype.hasOwnProperty.call(bootstrap, 'imagePaths'), false, 'the bootstrap gets none');
@@ -6149,7 +6190,7 @@ test('create_session passes images and image with its first message after the bo
   assert.deepEqual(post.body.image, { count: 2 });
 });
 
-test('an OpenAI session started with images and no model takes the image default of the target\'s list', async () => {
+test('an OpenAI session started with images and no model mirrors this session\'s image model or is refused with the image models on offer', async () => {
   const listOpenAI = (remote, models) => {
     remote.models.models.push(...models);
     for (const model of models) remote.models.providersByModel[model] = ['openai-byok'];
@@ -6163,20 +6204,6 @@ test('an OpenAI session started with images and no model takes the image default
     return { result, bootstrap: remote.callsTo('POST', '/api/conversation/bootstrap')[0].body };
   };
 
-  // The default when listed; a text model of this session is not mirrored.
-  const listed = await created({ models: ['gpt-image-1', 'gpt-image-2.5-flare'], args: { images: [IMAGE_PATHS[0]] } });
-  assert.equal(listed.bootstrap.model, 'gpt-image-2.5-flare');
-  assert.equal(listed.result.body.modelSource, 'remote default');
-  assert.equal(listed.result.body.modelNote, undefined);
-
-  // A newer model the list offers does not win over the default.
-  const newer = await created({ models: ['gpt-image-2.6-flare', 'gpt-image-2.6-sunburst', 'gpt-image-2.5-flare'], args: { images: [IMAGE_PATHS[0]] } });
-  assert.equal(newer.bootstrap.model, 'gpt-image-2.5-flare');
-
-  // Else the next of the fixed order; image options alone make an image session too.
-  const second = await created({ models: ['gpt-image-1', 'gpt-image-2', 'dall-e-3'], args: { image: { count: 2 } } });
-  assert.equal(second.bootstrap.model, 'gpt-image-2');
-
   // An image model of this session that the target lists is mirrored.
   const mirrored = await created({ caller: { model: 'gpt-image-1' }, models: ['gpt-image-1', 'gpt-image-2.5-flare'], args: { images: [IMAGE_PATHS[0]] } });
   assert.equal(mirrored.bootstrap.model, 'gpt-image-1');
@@ -6186,15 +6213,17 @@ test('an OpenAI session started with images and no model takes the image default
   const text = await created({ models: ['gpt-image-2.5-flare'], args: {} });
   assert.equal(text.bootstrap.model, 'gpt-4o');
 
-  // No gpt-image model listed there: refused, nothing created.
+  // A text model of this session: never the list's image default; refused
+  // with the image models on offer, nothing created.
   const { run, remote } = setup({ caller: { provider: 'openai', model: 'gpt-4o' } });
   takesImages(remote);
-  listOpenAI(remote, ['dall-e-3']);
+  listOpenAI(remote, ['gpt-image-1', 'gpt-image-2.5-flare']);
   const none = await run('create_session', { ...CREATE, provider: 'openai', images: [IMAGE_PATHS[0]] });
   assert.equal(none.status, 400, JSON.stringify(none.body));
   assert.equal(none.body.code, 'REMOTE_RELAY_UNKNOWN_MODEL');
-  assert.equal(none.body.remoteCode, 'OPENAI_IMAGE_NO_MODEL');
-  assert.match(none.body.error, /has no gpt-image model.*No session was created\./);
+  assert.equal(none.body.remoteCode, 'MODEL_REQUIRED');
+  assert.equal(none.body.error, 'Name a model: gpt-image-1, gpt-image-2.5-flare. No session was created.');
+  assert.deepEqual(none.body.models, ['gpt-image-1', 'gpt-image-2.5-flare']);
   assert.equal(remote.callsTo('POST', '/api/conversation/bootstrap').length, 0);
 });
 
@@ -6274,7 +6303,7 @@ test('the target\'s IMAGE_INPUT_REFUSED is an invalid input with its words; crea
   assert.equal(sent.body.error, 'Relay "linux-test" refused the images or image options: claude-sonnet-5 makes no images; images go to an OpenAI image session. Nothing was sent.');
   assert.equal(remote.callsTo('POST', '/api/message').length, 1, 'a refusal is not replayed');
 
-  const created = await run('create_session', { ...CREATE, provider: 'openai', images: [IMAGE_PATHS[1]] });
+  const created = await run('create_session', { ...CREATE, provider: 'openai', model: 'gpt-image-2', images: [IMAGE_PATHS[1]] });
   assert.equal(created.status, 400);
   assert.equal(created.body.code, CODES.invalidInput);
   assert.equal(created.body.session, 'conv-new-2');
@@ -6482,7 +6511,7 @@ test('create_session of an image session is refused before the bootstrap while t
   takesImages(remote);
   listsImageModel(remote);
   withImageSpendRoutes(remote, { usage: REACHED });
-  const refused = await run('create_session', { ...CREATE, provider: 'openai', image: { preset: 'Wallpaper 4K' } });
+  const refused = await run('create_session', { ...CREATE, provider: 'openai', model: 'gpt-image-2', image: { preset: 'Wallpaper 4K' } });
   assert.equal(refused.status, 409, JSON.stringify(refused.body));
   assert.equal(refused.body.code, CODES.providerUnavailable);
   assert.equal(refused.body.remoteCode, 'OPENAI_IMAGE_DAILY_CAP_REACHED');
@@ -6491,7 +6520,7 @@ test('create_session of an image session is refused before the bootstrap while t
   assert.equal(remote.callsTo('POST', '/api/conversation/bootstrap').length, 0);
   assert.equal(remote.callsTo('POST', '/api/message').length, 0);
 
-  // A model named outright is checked the same way, images or not.
+  // An image model named without images or image options is checked the same way.
   const named = await run('create_session', { ...CREATE, provider: 'openai', model: 'gpt-image-2' });
   assert.equal(named.status, 409);
   assert.equal(remote.callsTo('POST', '/api/conversation/bootstrap').length, 0);
@@ -6508,7 +6537,7 @@ test('create_session goes on when the owner allowed today, below the cap, withou
     takesImages(remote);
     listsImageModel(remote);
     withImageSpendRoutes(remote, { usage });
-    const created = await run('create_session', { ...CREATE, provider: 'openai', image: { count: 1 } });
+    const created = await run('create_session', { ...CREATE, provider: 'openai', model: 'gpt-image-2', image: { count: 1 } });
     assert.equal(created.status, 200, JSON.stringify({ usage, body: created.body }));
     assert.equal(remote.callsTo('GET', '/api/image-usage').length, 1);
     assert.equal(remote.callsTo('POST', '/api/conversation/bootstrap').length, 1);
@@ -6606,7 +6635,7 @@ test('a remote with Copilot switched off lists github as not set up; one that sa
   remote.settings.copilot = { engine: 'sdk', engines: ['sdk'], enabled: false, cliFound: true };
   const off = await run('relay_info', { relay: 'linux-test', verbose: true });
   const byName = Object.fromEntries(off.body.providers.map((entry) => [entry.provider, entry]));
-  assert.deepEqual(byName.github, { provider: 'github', configured: false, defaultModel: null, models: [], engine: 'sdk' });
+  assert.deepEqual(byName.github, { provider: 'github', configured: false, models: [], engine: 'sdk' });
   assert.match(off.body.summary, /providers openai, claude/);
 
   remote.settings.copilot = { engine: 'sdk', engines: ['sdk'], enabled: true, cliFound: true };

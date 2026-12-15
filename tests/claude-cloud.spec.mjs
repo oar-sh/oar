@@ -55,11 +55,13 @@ import { startRelayServer } from "./relay-server-harness.mjs";
  * story on a conversation of its own, in order.
  */
 
-const DEFAULT_MODEL = "claude-sonnet-5-5";
+// A model the Cloud list offers on a fresh relay: the Claude catalog's own
+// (server/services/claude-provider-settings.mjs), no other default stands in.
+const DEFAULT_MODEL = "claude-sonnet-5";
 const FOLDER_REPO_URL = "https://github.com/example-org/sample-repo";
 const FOLDER_BRANCH = "main";
 // What the relay's commit attribution (mode OAR, the default) says for DEFAULT_MODEL.
-const OAR_TRAILER = "Co-authored-by: Open Agent Relay (Claude Sonnet 5.5) <no-reply@oar.sh>";
+const OAR_TRAILER = "Co-authored-by: Open Agent Relay (Claude Sonnet 5) <no-reply@oar.sh>";
 
 const PROFILES = [
   {
@@ -141,15 +143,40 @@ async function openConversation(page, conversationId) {
   await expect(page.locator("#msg-input")).toBeVisible();
 }
 
-/** On a phone the sidebar is a drawer that starts closed; ☰ opens it. */
+/** Whether the topmost element at New Chat's centre is New Chat or inside it. */
+function newChatOnTop(element) {
+  const box = element.getBoundingClientRect();
+  if (!(box.width > 0 && box.height > 0)) return false;
+  const top = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+  return !!top && element.contains(top);
+}
+
+/**
+ * New Chat sits in the sidebar: on a phone a drawer that starts closed, on a
+ * desktop a list that may be collapsed (body.sidebar-collapsed, store.js).
+ * ☰ opens it when New Chat is off screen, the list is collapsed, or something
+ * else covers New Chat's centre. ☰ toggles, so it is clicked only while the
+ * list is shut: on an open desktop list it would collapse it. Then New Chat
+ * must be in view and on top, so a covered button cannot pass.
+ */
 async function showSidebar(page) {
   const button = page.locator("#new-conv-btn");
-  const onScreen = await button.evaluate((element) => {
+  await expect(button).toBeAttached();
+  const { offScreen, collapsed, shut } = await button.evaluate((element) => {
     const box = element.getBoundingClientRect();
-    return box.width > 0 && box.right > 0 && box.left < window.innerWidth;
+    const listCollapsed = document.body.classList.contains("sidebar-collapsed");
+    // The drawer's breakpoint (isOverlaySidebarViewport in store.js).
+    const drawer = window.matchMedia("(max-width: 680px)").matches;
+    return {
+      offScreen: !(box.width > 0 && box.right > 0 && box.left < window.innerWidth),
+      collapsed: listCollapsed,
+      shut: drawer ? !document.getElementById("sidebar")?.classList.contains("open") : listCollapsed,
+    };
   });
-  if (!onScreen) await page.locator("#sidebar-toggle").click();
+  const covered = !(await button.evaluate(newChatOnTop));
+  if ((offScreen || collapsed || covered) && shut) await page.locator("#sidebar-toggle").click();
   await expect(button).toBeInViewport();
+  await expect.poll(() => button.evaluate(newChatOnTop), { message: "New Chat is covered" }).toBe(true);
 }
 
 async function openNewChatModal(page) {
@@ -291,7 +318,8 @@ for (const profile of PROFILES) {
       );
       // The first active environment is taken and stored without a Save.
       await expect(environmentSelect).toHaveValue(FAKE_CLOUD_ENVIRONMENTS[0].id);
-      await expect(page.locator("#claude-cloud-model-select")).toHaveValue(DEFAULT_MODEL);
+      // No default-model field: New Chat picks the model.
+      await expect(page.locator("#claude-cloud-model-select")).toHaveCount(0);
 
       const listings = fake.requestsTo("GET", "/v1/environment_providers");
       expect(listings.length).toBeGreaterThan(listingsWhileOff);
@@ -318,7 +346,10 @@ for (const profile of PROFILES) {
       // A cloud session has no effort choice. Its select is emptied, which
       // once kept every message of the chat from being sent.
       await expect(page.locator("#new-conversation-reasoning-row")).toBeHidden();
-      await expect(page.locator("#new-conversation-model-select")).toHaveValue(DEFAULT_MODEL);
+      // The first listed model is preselected; this chat names DEFAULT_MODEL.
+      const cloudModels = page.locator("#new-conversation-model-select");
+      await expect(cloudModels).toHaveValue(String(await cloudModels.locator("option").first().getAttribute("value")));
+      await cloudModels.selectOption(DEFAULT_MODEL);
 
       // The folder: a checkout with an invented GitHub remote.
       await page.locator("#new-conversation-cwd-select").selectOption("__custom__");

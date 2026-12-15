@@ -1,13 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
-import { fileURLToPath } from 'node:url';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { RELAY_STOP_EXIT_CODE } from './relay-exit-codes.mjs';
 import { relayRuntimeNodeFlags } from './relay-heap-guard.mjs';
-import { RELAY_RUNTIME_FLAG, runDirectRelaySupervisor, spawnRelayRuntime, withoutTokenArg } from './relay-self-restart.mjs';
+import {
+  LAUNCHER_BACKOFF_STEPS_MS, RELAY_LAUNCHER_LOOP_FLAG, RELAY_RUNTIME_FLAG, createLauncherBackoff, formatUptime, runDirectRelaySupervisor,
+  spawnRelayRuntime, withoutLauncherLoopArg, withoutTokenArg,
+} from './relay-self-restart.mjs';
 import { RELAY_RESTART_EXIT_CODE } from './relay-exit-codes.mjs';
 
 const MINUTE = 60 * 1000;
@@ -22,6 +28,7 @@ const NO_SYSTEMCTL = (command, args) => { throw new Error(`unexpected ${command}
 // systemd unless `hosting` says so; `systemctl` answers the handover's calls.
 async function supervise(exits, {
   runMs = 1000, onDelay = () => {}, hosting = { systemd: false }, systemctl = NO_SYSTEMCTL, delay = null, pid = 4321,
+  args = [], launcherBackoff = null,
   // How a runtime's exit is delivered: on the next turn by default; the
   // handover tests deliver it from an I/O callback, as a real child's is.
   deliverExit = setImmediate,
@@ -32,15 +39,18 @@ async function supervise(exits, {
   const signals = new EventEmitter();
   let clock = 0;
   let exitCode = null;
+  let logsAtExit = null;
   await runDirectRelaySupervisor({
     hosting,
     pid,
     handoverWaitMs: 30_000,
-    spawnSyncImpl: (command, args, options) => {
-      calls.push([command, ...args].join(' '));
-      return systemctl(command, args, { signals, options });
+    spawnSyncImpl: (command, argv, options) => {
+      calls.push([command, ...argv].join(' '));
+      return systemctl(command, argv, { signals, options });
     },
     scriptPath: 'server.js',
+    args,
+    launcherBackoff,
     spawnImpl: () => {
       const child = Object.assign(new EventEmitter(), { pid: spawned.length + 1, exitCode: null, stdout: null, stderr: null });
       spawned.push(child);
@@ -51,13 +61,16 @@ async function supervise(exits, {
     },
     nodeFlags: () => ({ flags: [] }),
     delay: delay ? (ms) => delay(ms, signals) : async () => { onDelay(signals); },
-    exitImpl: (code) => { exitCode = code; },
+    exitImpl: (code) => { exitCode = code; logsAtExit = logs.slice(); },
     logger: { log: (line) => logs.push(line), error: (line) => logs.push(line) },
     signals,
     now: () => clock,
+    stdout: null,
+    stderr: null,
   });
   assert.equal(signals.listenerCount('SIGINT'), 0, 'its handlers are taken off');
-  return { spawned: spawned.length, exitCode, logs, calls };
+  assert.equal(signals.listenerCount('exit'), 0);
+  return { spawned: spawned.length, exitCode, logs, calls, logsAtExit };
 }
 
 test('a runtime that stops on purpose is not restarted, and its code goes on', async () => {
@@ -296,6 +309,7 @@ test('spawnRelayRuntime still starts the runtime when the heap guard throws', ()
   });
   assert.deepEqual(args, ['--enable-source-maps', '/home/dev/oar/server/server.js', RELAY_RUNTIME_FLAG]);
   assert.deepEqual(logs.filter((line) => line.includes('heap')), ['[relay] starting the runtime without heap flags: no statfs']);
+  assert.deepEqual(logs.filter((line) => line.includes('launched')), ['[supervisor] launched runtime pid=7 script=server.js']);
 });
 
 test('--token goes to the first runtime only: a restart or a crash relaunches without it', async () => {
@@ -328,4 +342,291 @@ test('--token goes to the first runtime only: a restart or a crash relaunches wi
     assert.deepEqual(argv.slice(argv.indexOf(RELAY_RUNTIME_FLAG) + 1), ['--port', '4999', '--owner-pid', '7'], 'the other arguments stay');
   }
   assert.deepEqual(withoutTokenArg(['--token=x', '--port', '1', '--token']), ['--port', '1']);
+});
+
+// ─── what the supervisor logs ────────────────────────────────────────────────
+
+test('every runtime exit is logged with its code, signal and uptime, a clean one too', async () => {
+  const { spawned, exitCode, logs } = await supervise([75, 1, [null, 'SIGKILL'], 0], { runMs: 90 * 1000 });
+  assert.equal(spawned, 4);
+  assert.equal(exitCode, 0);
+  assert.deepEqual(logs.filter((line) => line.startsWith('[supervisor] runtime exited')), [
+    '[supervisor] runtime exited code=75 signal=none after=1m30s',
+    '[supervisor] runtime exited code=1 signal=none after=1m30s',
+    '[supervisor] runtime exited code=none signal=SIGKILL after=1m30s',
+    '[supervisor] runtime exited code=0 signal=none after=1m30s',
+  ]);
+  const stopped = await supervise([RELAY_STOP_EXIT_CODE], { runMs: 4200 });
+  assert.ok(stopped.logs.includes('[supervisor] runtime exited code=78 signal=none after=4.2s'), stopped.logs.join('\n'));
+  assert.deepEqual([formatUptime(0), formatUptime(3 * 3600_000 + 7 * 60_000), formatUptime(52 * 3600_000)], ['0.0s', '3h07m', '2d04h']);
+});
+
+test('the supervisor logs why it exits before it exits (crash limit, launch failure, stop)', async () => {
+  const exiting = (result) => result.logsAtExit.filter((line) => line.startsWith('[supervisor] supervisor exiting'));
+  assert.deepEqual(exiting(await supervise([1, 1, 1])), ['[supervisor] supervisor exiting code=1 reason=crash-limit']);
+  assert.deepEqual(exiting(await supervise([0])), ['[supervisor] supervisor exiting code=0 reason=stop']);
+  assert.deepEqual(exiting(await supervise([RELAY_STOP_EXIT_CODE])), ['[supervisor] supervisor exiting code=78 reason=stopped-on-purpose']);
+  const signalled = await supervise([1, 0], { onDelay: (signals) => signals.emit('SIGTERM') });
+  assert.deepEqual(exiting(signalled), ['[supervisor] supervisor exiting code=0 reason=signal signal=SIGTERM']);
+
+  // The runtime cannot be started at all.
+  const logs = [];
+  let exitCode = null;
+  let logsAtExit = null;
+  await runDirectRelaySupervisor({
+    hosting: { systemd: false },
+    spawnSyncImpl: NO_SYSTEMCTL,
+    scriptPath: 'server.js',
+    spawnImpl: () => {
+      const child = Object.assign(new EventEmitter(), { pid: undefined, exitCode: null, stdout: null, stderr: null });
+      setImmediate(() => child.emit('error', Object.assign(new Error('spawn node ENOENT'), { code: 'ENOENT' })));
+      return child;
+    },
+    nodeFlags: () => ({ flags: [] }),
+    exitImpl: (code) => { exitCode = code; logsAtExit = logs.slice(); },
+    logger: { log: (line) => logs.push(line), error: (line) => logs.push(line) },
+    signals: new EventEmitter(),
+    stdout: null,
+    stderr: null,
+  });
+  assert.equal(exitCode, 1);
+  assert.deepEqual(logsAtExit.slice(-2), [
+    '[supervisor] runtime launch failed: spawn node ENOENT',
+    '[supervisor] supervisor exiting code=1 reason=launch-failed',
+  ]);
+
+  // Any other way out (here an 'exit' while it still runs) is said too, once.
+  const other = await supervise([1, 0], { onDelay: (signals) => signals.emit('exit', 7) });
+  assert.ok(other.logs.includes('[supervisor] supervisor exiting code=7 reason=unexpected'), other.logs.join('\n'));
+  assert.equal(other.logs.filter((line) => /reason=unexpected/.test(line)).length, 1);
+});
+
+test('an EPIPE on the supervisor\'s stdout is logged once and does not end it; the runtime keeps running', async () => {
+  const fakeStream = () => Object.assign(new EventEmitter(), { written: [], write(chunk) { this.written.push(String(chunk)); return true; } });
+  const stdout = fakeStream();
+  const stderr = fakeStream();
+  const fileLines = [];
+  let child = null;
+  let killed = false;
+  let exitCode = null;
+  await runDirectRelaySupervisor({
+    hosting: { systemd: false },
+    spawnSyncImpl: NO_SYSTEMCTL,
+    scriptPath: 'server.js',
+    spawnImpl: () => {
+      child = Object.assign(new EventEmitter(), { pid: 5, exitCode: null, stdout: new EventEmitter(), stderr: new EventEmitter(), kill() { killed = true; } });
+      setImmediate(() => {
+        child.stdout.emit('data', 'before\n');
+        const epipe = Object.assign(new Error('write EPIPE'), { code: 'EPIPE' });
+        stdout.emit('error', epipe);
+        stdout.emit('error', epipe);
+        child.stdout.emit('data', 'after\n');
+        child.stderr.emit('data', 'still here\n');
+        child.emit('exit', 0, null);
+      });
+      return child;
+    },
+    nodeFlags: () => ({ flags: [] }),
+    exitImpl: (code) => { exitCode = code; },
+    logger: { log() {}, error() {} },
+    signals: new EventEmitter(),
+    stdout,
+    stderr,
+    fileLog: { write: (level, line) => fileLines.push(`${level} ${line}`) },
+  });
+  assert.equal(killed, false, 'the runtime is left alone');
+  assert.equal(exitCode, 0, 'it ended when the runtime did, not before');
+  assert.deepEqual(stdout.written, ['before\n'], 'nothing more goes to the failed stream');
+  assert.deepEqual(stderr.written, ['still here\n'], 'the other stream is still served');
+  assert.deepEqual(fileLines, ["error [supervisor] stdout failed (EPIPE); the runtime's output is no longer relayed to it."]);
+  assert.equal(stdout.listenerCount('error'), 0, 'its handler is taken off');
+});
+
+test('a real supervisor whose stdout reader goes away keeps running, and its runtime runs to the end', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oar-supervisor-epipe-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const done = path.join(dir, 'runtime-done');
+  const logPath = path.join(dir, 'logs', 'relay-supervisor.log');
+  const runtime = path.join(dir, 'runtime.mjs');
+  // The runtime prints for a while after the reader is gone, then exits 0.
+  fs.writeFileSync(runtime, `import fs from 'node:fs';
+let n = 0;
+const timer = setInterval(() => {
+  process.stdout.write('line ' + (n += 1) + '\\n');
+  if (n >= 40) { clearInterval(timer); fs.writeFileSync(${JSON.stringify(done)}, 'ok'); process.exit(0); }
+}, 25);
+`);
+  const supervisorScript = path.join(dir, 'supervisor.mjs');
+  fs.writeFileSync(supervisorScript, `import { runDirectRelaySupervisor } from ${JSON.stringify(pathToFileURL(fileURLToPath(new URL('./relay-self-restart.mjs', import.meta.url))).href)};
+import { installRelayConsoleLog } from ${JSON.stringify(pathToFileURL(fileURLToPath(new URL('./services/relay-console-log.mjs', import.meta.url))).href)};
+const fileLog = installRelayConsoleLog({ logPath: ${JSON.stringify(logPath)}, env: {} });
+await runDirectRelaySupervisor({
+  scriptPath: ${JSON.stringify(runtime)},
+  env: {}, execArgv: [], hosting: { systemd: false }, spawnSyncImpl: () => ({ status: 1 }),
+  nodeFlags: () => ({ flags: [] }), logger: console, fileLog,
+});
+`);
+  const supervisor = spawn(process.execPath, [supervisorScript], { cwd: dir, env: {}, stdio: ['ignore', 'pipe', 'ignore'] });
+  // Gone after its first line: the next writes fail with EPIPE.
+  supervisor.stdout.once('data', () => supervisor.stdout.destroy());
+  const [code, signal] = await once(supervisor, 'exit');
+  const log = fs.readFileSync(logPath, 'utf8');
+  assert.equal(signal, null, log);
+  assert.equal(code, 0, log);
+  assert.equal(fs.existsSync(done), true, 'the runtime ran to its end');
+  assert.equal(log.match(/stdout failed \(EPIPE\)/g)?.length, 1, log);
+  assert.match(log, /\[supervisor\] runtime exited code=0 signal=none after=/);
+  assert.match(log, /\[supervisor\] supervisor exiting code=0 reason=stop/);
+});
+
+// ─── the Windows launcher's loop (--launcher-loop) ───────────────────────────
+
+// A state file in memory, for createLauncherBackoff.
+function memoryFs() {
+  const files = new Map();
+  return {
+    files,
+    mkdirSync() {},
+    readFileSync(file) { if (!files.has(file)) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); return files.get(file); },
+    writeFileSync(file, text) { files.set(file, String(text)); },
+  };
+}
+
+const STATE = '/home/dev/.oar/data/relay-supervisor-state.json';
+
+test('a relaunch soon after an unclean end waits by the backoff steps', async () => {
+  let clock = 1_000_000;
+  const fsImpl = memoryFs();
+  const backoff = createLauncherBackoff({ statePath: STATE, fsImpl, now: () => clock, bootTime: () => 0 });
+  const waits = [];
+  for (let start = 0; start < 7; start += 1) {
+    waits.push(backoff.begin().waitMs);
+    // Killed a minute later: no end() is ever said.
+    clock += 60_000;
+  }
+  assert.deepEqual(waits, [0, 10_000, 30_000, 60_000, 120_000, 300_000, 300_000], 'capped at 5 min, never given up');
+  assert.deepEqual(LAUNCHER_BACKOFF_STEPS_MS, [10_000, 30_000, 60_000, 120_000, 300_000]);
+
+  // The supervisor waits that long before it spawns, and says so.
+  const logs = [];
+  const delays = [];
+  let spawned = 0;
+  let exitCode = null;
+  await runDirectRelaySupervisor({
+    hosting: { systemd: false },
+    spawnSyncImpl: NO_SYSTEMCTL,
+    scriptPath: 'server.js',
+    args: ['--launcher-loop'],
+    launcherBackoff: { begin: () => ({ streak: 2, waitMs: 30_000 }), end() {} },
+    spawnImpl: () => {
+      spawned += 1;
+      const child = Object.assign(new EventEmitter(), { pid: 9, exitCode: null, stdout: null, stderr: null });
+      setImmediate(() => child.emit('exit', 0, null));
+      return child;
+    },
+    nodeFlags: () => ({ flags: [] }),
+    delay: async (ms) => { delays.push([ms, spawned]); },
+    exitImpl: (code) => { exitCode = code; },
+    logger: { log: (line) => logs.push(line), error: (line) => logs.push(line) },
+    signals: new EventEmitter(),
+    stdout: null,
+    stderr: null,
+  });
+  assert.deepEqual(delays, [[30_000, 0]], 'the wait comes before the first spawn');
+  assert.equal(spawned, 1);
+  assert.equal(exitCode, 0);
+  assert.ok(logs.includes('[supervisor] the relay ended uncleanly 2 times in a row within 10 min; waiting 30 s before it starts again'), logs.join('\n'));
+});
+
+test('a first start in this boot and a start after a clean exit do not wait', async () => {
+  const fsImpl = memoryFs();
+  let clock = 5_000_000;
+  const make = (bootTime = 0) => createLauncherBackoff({ statePath: STATE, fsImpl, now: () => clock, bootTime: () => bootTime });
+  // No state at all.
+  assert.deepEqual(make().begin(), { streak: 0, waitMs: 0 });
+  clock += 60_000;
+  assert.equal(make().begin().streak, 1, 'unclean and soon: it grows');
+  // A start before this boot.
+  clock += 60_000;
+  assert.deepEqual(make(clock - 1000).begin(), { streak: 0, waitMs: 0 });
+  // A clean end (0, 78, a stop) resets it.
+  clock += 60_000;
+  assert.equal(make().begin().streak, 1);
+  const cleanRun = make();
+  clock += 60_000;
+  assert.equal(cleanRun.begin().streak, 2);
+  cleanRun.end(true);
+  assert.equal(JSON.parse(fsImpl.files.get(STATE)).clean, true);
+  clock += 60_000;
+  assert.deepEqual(make().begin(), { streak: 0, waitMs: 0 });
+  // A start more than 10 minutes after the one before.
+  clock += 11 * MINUTE;
+  assert.deepEqual(make().begin(), { streak: 0, waitMs: 0 });
+  // A state file that cannot be read is no earlier start.
+  fsImpl.files.set(STATE, '{not json');
+  clock += 1000;
+  assert.deepEqual(make().begin(), { streak: 0, waitMs: 0 });
+
+  // The supervisor says how it ended: clean for 0, 78 and a stop by signal; not for a crash limit.
+  for (const [exits, clean] of [[[0], true], [[RELAY_STOP_EXIT_CODE], true], [[1, 1, 1], false]]) {
+    const ends = [];
+    await supervise(exits, { launcherBackoff: { begin: () => ({ streak: 0, waitMs: 0 }), end: (value) => ends.push(value) }, args: ['--launcher-loop'] });
+    assert.deepEqual(ends, [clean], String(exits));
+  }
+});
+
+test('SIGTERM during the wait exits 0 without a runtime', async () => {
+  const signals = new EventEmitter();
+  const logs = [];
+  let spawned = 0;
+  let exitCode = null;
+  let ended = null;
+  await runDirectRelaySupervisor({
+    hosting: { systemd: false },
+    spawnSyncImpl: NO_SYSTEMCTL,
+    scriptPath: 'server.js',
+    args: ['--launcher-loop'],
+    launcherBackoff: { begin: () => ({ streak: 4, waitMs: 120_000 }), end: (clean) => { ended = clean; } },
+    spawnImpl: () => { spawned += 1; throw new Error('no runtime expected'); },
+    nodeFlags: () => ({ flags: [] }),
+    // The wait never ends by itself; the stop comes during it.
+    delay: (ms) => { if (ms === 120_000) setImmediate(() => signals.emit('SIGTERM')); return new Promise(() => {}); },
+    exitImpl: (code) => { exitCode = code; },
+    logger: { log: (line) => logs.push(line), error: (line) => logs.push(line) },
+    signals,
+    stdout: null,
+    stderr: null,
+  });
+  assert.equal(spawned, 0);
+  assert.equal(exitCode, 0);
+  assert.equal(ended, true, 'a stop is a clean end');
+  assert.ok(logs.includes('[supervisor] supervisor exiting code=0 reason=signal signal=SIGTERM'), logs.join('\n'));
+});
+
+test('--launcher-loop does not reach the runtime', async () => {
+  const launches = [];
+  await runDirectRelaySupervisor({
+    hosting: { systemd: false },
+    spawnSyncImpl: NO_SYSTEMCTL,
+    scriptPath: 'server.js',
+    args: ['--port', '4999', '--launcher-loop', '--owner-pid', '7'],
+    launcherBackoff: { begin: () => ({ streak: 0, waitMs: 0 }), end() {} },
+    spawnImpl: (_command, argv) => {
+      launches.push(argv);
+      const child = Object.assign(new EventEmitter(), { pid: launches.length, exitCode: null, stdout: null, stderr: null });
+      setImmediate(() => child.emit('exit', launches.length === 1 ? 1 : 0, null));
+      return child;
+    },
+    nodeFlags: () => ({ flags: [] }),
+    delay: async () => {},
+    exitImpl: () => {},
+    logger: { log() {}, error() {} },
+    signals: new EventEmitter(),
+    stdout: null,
+    stderr: null,
+  });
+  assert.equal(launches.length, 2, 'the first start and the relaunch after a crash');
+  for (const argv of launches) assert.deepEqual(argv.slice(argv.indexOf(RELAY_RUNTIME_FLAG) + 1), ['--port', '4999', '--owner-pid', '7']);
+  assert.deepEqual(withoutLauncherLoopArg(['--launcher-loop', '--x']), ['--x']);
+  assert.equal(RELAY_LAUNCHER_LOOP_FLAG, '--launcher-loop');
 });

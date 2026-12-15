@@ -75,8 +75,8 @@ const SEL = Object.freeze({
 // The Size select's "Custom…" entry.
 const SIZE_CUSTOM_VALUE = "__custom__";
 
-// The image default of a relay whose OpenAI list has it (New Chat and an
-// agent's create_session without a model both pick it).
+// The image model these tests pick by name: neither New Chat nor an agent's
+// create_session has a default model to fall back on.
 const IMAGE_MODEL = "gpt-image-2.5-flare";
 // The pause before each event of the fake's stream: two partials and the
 // final image take three of them.
@@ -195,8 +195,8 @@ test.describe("OpenAI image sessions", () => {
       configured: true,
       enabled: true,
       baseUrl: fake.baseUrl,
-      imageDefaultModel: IMAGE_MODEL,
     }));
+    expect(settings.payload).not.toHaveProperty("imageDefaultModel");
     expect(JSON.stringify(settings.payload)).not.toContain(FAKE_OPENAI_KEY);
     await expect.poll(async () => (await api("/api/models")).payload?.models || [])
       .toEqual(expect.arrayContaining([IMAGE_MODEL, "gpt-image-2"]));
@@ -214,15 +214,18 @@ test.describe("OpenAI image sessions", () => {
     });
     await loadApp(page);
 
-    // New Chat → OpenAI Image: only image models, the relay's image default first.
+    // New Chat → OpenAI Image: only image models. A fresh browser has no last
+    // used model, so the first listed is preselected; the owner picks another.
     await expect(page.locator(SEL.newChatButton)).toBeEnabled();
     await page.locator(SEL.newChatButton).click();
     await expect(page.locator(SEL.newChatModal)).toHaveClass(/visible/);
     await page.locator(SEL.newChatProvider).selectOption("openai-image");
-    await expect(page.locator(SEL.newChatModel)).toHaveValue(IMAGE_MODEL);
+    await expect(page.locator(SEL.newChatModel)).not.toHaveValue("");
     const offered = await page.locator(`${SEL.newChatModel} option`).evaluateAll((options) => options.map((option) => option.value));
     expect(offered).toEqual(expect.arrayContaining([IMAGE_MODEL, "gpt-image-2"]));
     expect(offered.every((model) => model.startsWith("gpt-image-") || model.startsWith("dall-e-")), offered.join(", ")).toBe(true);
+    await expect(page.locator(SEL.newChatModel)).toHaveValue(offered[0]);
+    await page.locator(SEL.newChatModel).selectOption(IMAGE_MODEL);
     await page.locator(SEL.newChatConfirm).click();
     await expect.poll(() => bootstrapResponse !== null).toBe(true);
     expect(bootstrapResponse?.selectedProviderType).toBe("openai");
@@ -362,6 +365,7 @@ test.describe("OpenAI image sessions", () => {
     const call = tool(orchestrator, "create_session", {
       relay: "this",
       provider: "openai",
+      model: IMAGE_MODEL,
       cwd: workDir,
       title: "spring fair poster",
       text: "Turn the sketch into a tall poster for the spring fair",

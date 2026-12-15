@@ -124,7 +124,6 @@ export function registerRelayBoardRoutes(app, deps) {
     resolveRequestedModel,
     resolveRequestedReasoningEffort,
     DEFAULT_RELAY_MODE,
-    DEFAULT_MODEL,
     formatRelayBoardRow,
     pushDispatchService,
     relayEventService,
@@ -312,14 +311,16 @@ export function registerRelayBoardRoutes(app, deps) {
           : (selected.mode || planBoardFollowupMode(chosen) || board.mode)) || DEFAULT_RELAY_MODE;
         const convId = String(board?.conversationId || '').trim();
         const runtimeSession = stmts.getRuntimeSessionByConversation?.get?.(convId) || null;
+        // The chat's own model; none (an old chat) leaves the row without one,
+        // and the claim fails it with "Choose a model in ⚙": no default stands in.
         const latestModel = stmts.getLatestConversationModel?.get?.(convId)?.model || null;
-        const modelResolution = typeof resolveRequestedModel === 'function'
-          ? resolveRequestedModel(latestModel || DEFAULT_MODEL)
-          : { ok: true, model: latestModel || DEFAULT_MODEL, modelVariantId: latestModel || DEFAULT_MODEL, reasoningEffort: null };
-        const resolvedBaseModel = modelResolution?.ok ? String(modelResolution.model || '').trim() : (latestModel || DEFAULT_MODEL);
-        const resolvedVariantModel = modelResolution?.ok
-          ? String(modelResolution.modelVariantId || latestModel || resolvedBaseModel).trim()
-          : String(latestModel || resolvedBaseModel).trim();
+        const modelResolution = latestModel && typeof resolveRequestedModel === 'function'
+          ? resolveRequestedModel(latestModel)
+          : { ok: true, model: latestModel, modelVariantId: latestModel, reasoningEffort: null };
+        const resolvedBaseModel = (modelResolution?.ok ? String(modelResolution.model || '').trim() : latestModel) || null;
+        const resolvedVariantModel = (modelResolution?.ok
+          ? String(modelResolution.modelVariantId || latestModel || resolvedBaseModel || '').trim()
+          : String(latestModel || resolvedBaseModel || '').trim()) || null;
         const resolvedReasoningEffort = (modelResolution?.ok
           ? String(modelResolution.reasoningEffort || '').trim() || null
           : null) || conversationEffortFor(convId, resolvedBaseModel);

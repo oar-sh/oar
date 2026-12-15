@@ -177,13 +177,19 @@ test('a saved model the catalog no longer lists is refused with 409, and nothing
   assertPreferences(fx, 'gpt-4.9-retired', 'high');
 });
 
-test('a turn on the catalog default does not write that default back as the conversation\'s choice', async () => {
+test('an old chat with no model of its own is refused with "Choose a model in ⚙", never given the catalog default', async () => {
   // Nothing to keep: no saved model, no runtime model, no earlier message.
   const fx = boot({ preferredModel: null, preferredEffort: null, runtimeModel: null });
   const { status, body } = await fx.send({ text: 'first words' });
-  assert.equal(status, 200, JSON.stringify(body));
-  assert.equal(fx.queueRow(body.messageId).model, CATALOG_FIRST);
+  assert.equal(status, 409, JSON.stringify(body));
+  assert.equal(body.code, 'CONVERSATION_MODEL_REQUIRED');
+  assert.equal(body.error, 'This conversation has no model of its own. Choose a model in ⚙ and send again. Nothing was sent.');
+  assert.equal(fx.queueCount(), 0, 'nothing queued');
   assertPreferences(fx, null, null);
+  // With a model named, the same send goes through on it.
+  const named = await fx.send({ text: 'first words', model: CATALOG_FIRST });
+  assert.equal(named.status, 200, JSON.stringify(named.body));
+  assert.equal(fx.queueRow(named.body.messageId).model, CATALOG_FIRST);
 });
 
 test('an explicit model without an effort is saved; the clamped effort is not', async () => {

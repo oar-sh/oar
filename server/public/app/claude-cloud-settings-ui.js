@@ -3,8 +3,8 @@
 //
 // One payload shape everywhere: GET and POST /api/settings/claude-cloud and the
 // `claude_cloud_settings_updated` socket event all carry
-// { enabled, defaultModel, environmentId, environments, environmentsError,
-//   account, token, models }, so every source goes through
+// { enabled, environmentId, environments, environmentsError, account, token,
+//   models }, so every source goes through
 // applyClaudeCloudSettingsState and rendering is idempotent.
 //
 // The tab is always there so the provider can be switched on from it. A relay
@@ -17,8 +17,6 @@
 import { showTransientRelayNotice } from './store.js';
 import { loadClaudeCloudSettings, updateClaudeCloudSettings } from './api-client.js';
 import { selectSettingsTab } from './settings-tabs.js';
-import { humanizeModelLabel } from './model-selector-options.mjs';
-import { claudeCloudDefaultModel, claudeCloudModelIds } from './claude-cloud-ui.mjs';
 
 // null until the first successful read: "never answered" is not "disabled".
 let settingsState = null;
@@ -65,7 +63,6 @@ function normalizeSettingsPayload(payload = {}, previous = null) {
     : fallback);
   return {
     enabled: has('enabled') ? payload.enabled === true : keep('enabled', false),
-    defaultModel: has('defaultModel') ? oneLine(payload.defaultModel) : keep('defaultModel', ''),
     environmentId: has('environmentId') ? oneLine(payload.environmentId) : keep('environmentId', ''),
     environments: has('environments')
       ? (Array.isArray(payload.environments) ? payload.environments : null)
@@ -171,10 +168,6 @@ export function claudeCloudEnvironmentNoteText(settings) {
     : 'The environments of the account are listed once Claude Cloud is enabled.';
 }
 
-export function claudeCloudModelOptions(settings) {
-  return claudeCloudModelIds(settings).map((value) => ({ value, label: humanizeModelLabel(value) || value }));
-}
-
 export function claudeCloudStatusLine(settings, { loadFailed = false, error = '' } = {}) {
   if (error) return { text: error, state: 'error' };
   if (!settings) {
@@ -182,13 +175,7 @@ export function claudeCloudStatusLine(settings, { loadFailed = false, error = ''
       ? { text: 'Claude Cloud is not available on this relay.', state: 'unconfigured' }
       : { text: 'Loading Claude Cloud settings…', state: 'pending' };
   }
-  if (settings.enabled) {
-    const model = oneLine(settings.defaultModel);
-    return {
-      text: `Claude Cloud is enabled. Select Claude Cloud in New Chat${model ? ` to start with ${humanizeModelLabel(model) || model}` : ''}.`,
-      state: 'active',
-    };
-  }
+  if (settings.enabled) return { text: 'Claude Cloud is enabled. Select Claude Cloud in New Chat.', state: 'active' };
   return {
     text: 'Not enabled. Enable to offer Claude Cloud in New Chat (needs a Claude login on the relay host).',
     state: 'unconfigured',
@@ -221,14 +208,12 @@ function fillSelect(select, options, selectedValue, emptyLabel) {
 }
 
 function ensureInputTracking() {
-  for (const id of ['claude-cloud-environment-select', 'claude-cloud-model-select']) {
-    const select = document.getElementById(id);
-    if (!select || select.dataset.claudeCloudDirtyTracking === '1') continue;
-    select.dataset.claudeCloudDirtyTracking = '1';
-    select.addEventListener('change', () => {
-      inputsDirty = true;
-    });
-  }
+  const select = document.getElementById('claude-cloud-environment-select');
+  if (!select || select.dataset.claudeCloudDirtyTracking === '1') return;
+  select.dataset.claudeCloudDirtyTracking = '1';
+  select.addEventListener('change', () => {
+    inputsDirty = true;
+  });
 }
 
 export function renderClaudeCloudSettingsSection() {
@@ -238,7 +223,6 @@ export function renderClaudeCloudSettingsSection() {
   const settings = settingsState;
   const available = !!settings;
   const environmentOptions = claudeCloudEnvironmentOptions(settings);
-  const modelOptions = claudeCloudModelOptions(settings);
 
   const toggle = document.getElementById('claude-cloud-enabled-toggle');
   if (toggle) {
@@ -276,10 +260,6 @@ export function renderClaudeCloudSettingsSection() {
     environmentNote.textContent = noteText;
     environmentNote.hidden = !noteText;
   }
-
-  const modelSelect = document.getElementById('claude-cloud-model-select');
-  fillSelect(modelSelect, modelOptions, claudeCloudDefaultModel(settings), 'No model available');
-  if (modelSelect) modelSelect.disabled = !available || updateInFlight || !modelOptions.length;
 
   const saveButton = document.getElementById('claude-cloud-save-btn');
   if (saveButton) saveButton.disabled = !available || updateInFlight;
@@ -355,10 +335,9 @@ export async function toggleClaudeCloudProvider(enabled) {
 }
 
 export async function saveClaudeCloudSettings() {
-  const defaultModel = String(document.getElementById('claude-cloud-model-select')?.value || '').trim();
   const environmentId = String(document.getElementById('claude-cloud-environment-select')?.value || '').trim();
   await submitClaudeCloudSettings(
-    { defaultModel: defaultModel || undefined, environmentId: environmentId || undefined },
+    { environmentId: environmentId || undefined },
     {
       successNotice: () => 'Claude Cloud settings saved.',
       failureText: 'Failed to save Claude Cloud settings.',

@@ -295,9 +295,11 @@ test.describe("Claude API usage card", () => {
     expect(switchBody.code).toBe("CLAUDE_API_CAP_REACHED");
     expect(switchBody.error).toMatch(/\$0\.75, has reached the monthly cap of \$0\.50/);
 
+    // A new chat names its model: one Claude API offers here.
+    const claudeApi = await (await request.get(`${relay.baseUrl}/api/settings/claude-api`, { headers: headers() })).json();
     const created = await request.post(`${relay.baseUrl}/api/conversation/bootstrap`, {
       headers: headers(),
-      data: { providerType: "claude-api", title: "over the cap" },
+      data: { providerType: "claude-api", model: claudeApi.models[0], title: "over the cap" },
     });
     expect(created.status()).toBe(409);
     expect((await created.json()).code).toBe("CLAUDE_API_CAP_REACHED");

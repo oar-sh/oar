@@ -105,7 +105,7 @@ function setup({ modelState = COPILOT_CATALOG, openAISettings = OPENAI_ON } = {}
     await handler(asOwner({ body, headers: {}, query, params, socket: {} }), res);
     return captured;
   };
-  const bootstrap = (body) => call('POST /api/conversation/bootstrap', { body: { title: 'Poster draft', relayMode: 'agent', ...body } });
+  const bootstrap = (body) => call('POST /api/conversation/bootstrap', { body: { title: 'Poster draft', relayMode: 'agent', model: 'gpt-5.4-mini', ...body } });
   // A conversation whose runtime row names `provider`, as a launched one has.
   const conversationOn = async (provider, model) => {
     const created = await bootstrap({});

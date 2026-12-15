@@ -5,16 +5,6 @@
 // SDK-free and side-effect free: imported by the server, the session workers
 // and the browser.
 
-// The models a new image session gets when the caller names none, in this
-// order, the first the relay's OpenAI list has; else the first gpt-image id
-// listed. A newer model the list offers (2.6 and up) is never picked by
-// itself: a session gets one only when it is named.
-export const OPENAI_IMAGE_DEFAULT_MODELS = Object.freeze([
-  'gpt-image-2.5-flare',
-  'gpt-image-2.5-flare-2026-09-08',
-  'gpt-image-2',
-]);
-export const OPENAI_IMAGE_DEFAULT_MODEL = OPENAI_IMAGE_DEFAULT_MODELS[0];
 // An image session asked for without a model on a relay whose OpenAI list
 // has no gpt-image model at all.
 export const OPENAI_IMAGE_NO_MODEL_CODE = 'OPENAI_IMAGE_NO_MODEL';
@@ -111,22 +101,6 @@ export const OPENAI_IMAGE_MODEL_NEEDS_OPENAI_CODE = 'IMAGE_MODEL_NEEDS_OPENAI';
 
 export function openAIImageModelNeedsOpenAIText(model = '') {
   return `"${String(model || '').trim().slice(0, 120)}" makes images: start an OpenAI Image chat (provider openai) for it.`;
-}
-
-/**
- * The model a new image session gets when the caller names none, from the
- * ids the relay's OpenAI provider lists: the first of
- * OPENAI_IMAGE_DEFAULT_MODELS listed, else the first gpt-image id in the
- * list's order, else '' (the caller refuses with OPENAI_IMAGE_NO_MODEL_CODE).
- * Returned in the list's own casing.
- */
-export function pickOpenAIImageDefaultModel(models = []) {
-  const ids = (Array.isArray(models) ? models : []).map((value) => String(value || '').trim()).filter(Boolean);
-  for (const wanted of OPENAI_IMAGE_DEFAULT_MODELS) {
-    const listed = ids.find((id) => bareModelId(id) === wanted);
-    if (listed) return listed;
-  }
-  return ids.find((id) => bareModelId(id).startsWith('gpt-image-')) || '';
 }
 
 export function openAIImageNoModelText(where = 'this relay') {

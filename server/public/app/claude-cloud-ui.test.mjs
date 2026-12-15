@@ -8,7 +8,6 @@ import {
   buildCloudSourceWarnings,
   cloudFolderStatusText,
   claudeCloudComposerModelIds,
-  claudeCloudDefaultModel,
   claudeCloudModelIds,
   cloudAttachmentRejection,
   cloudAttachmentRejectionNotice,
@@ -306,24 +305,18 @@ test('only a cloud chat swaps the reasoning and context rows for repository and 
   assert.equal(newChatRowVisibility('openai-image').imageSize, true);
 });
 
-test('the New Chat model list is the settings list plus its default', () => {
-  const settings = { models: ['claude-opus-5', ' claude-sonnet-5-5 ', 'claude-opus-5', 'auto', ''], defaultModel: 'claude-sonnet-5-5' };
+test('the New Chat model list is the settings list, no default model added', () => {
+  const settings = { models: ['claude-opus-5', ' claude-sonnet-5-5 ', 'claude-opus-5', 'auto', ''] };
   assert.deepEqual(claudeCloudModelIds(settings), ['claude-opus-5', 'claude-sonnet-5-5']);
-  assert.equal(claudeCloudDefaultModel(settings), 'claude-sonnet-5-5');
-  // A default the list does not carry is still offered.
-  assert.deepEqual(
-    claudeCloudModelIds({ models: ['claude-opus-5'], defaultModel: 'claude-sonnet-5-5' }),
-    ['claude-opus-5', 'claude-sonnet-5-5'],
-  );
-  assert.equal(claudeCloudDefaultModel({ models: ['claude-opus-5'] }), 'claude-opus-5');
+  // A default model a relay of before still names is not offered on its own.
+  assert.deepEqual(claudeCloudModelIds({ models: ['claude-opus-5'], defaultModel: 'claude-sonnet-5-5' }), ['claude-opus-5']);
   assert.deepEqual(claudeCloudModelIds(null), []);
-  assert.equal(claudeCloudDefaultModel(null), '');
 });
 
 test('the composer falls back to the Claude rows of the catalog until settings load', () => {
   assert.deepEqual(
     claudeCloudComposerModelIds({
-      settings: { models: ['claude-sonnet-5-5'], defaultModel: 'claude-sonnet-5-5' },
+      settings: { models: ['claude-sonnet-5-5'] },
       catalogModels: ['gpt-5.4-mini', 'claude-opus-5'],
       providersByModel: { 'claude-opus-5': ['claude'] },
     }),
@@ -349,7 +342,7 @@ test('the composer falls back to the Claude rows of the catalog until settings l
 test('the conversation\'s own model is always on the composer list', () => {
   assert.deepEqual(
     claudeCloudComposerModelIds({
-      settings: { models: ['claude-sonnet-5-5'], defaultModel: 'claude-sonnet-5-5' },
+      settings: { models: ['claude-sonnet-5-5'] },
       conversationModel: 'claude-opus-5[1m]',
     }),
     ['claude-sonnet-5-5', 'claude-opus-5'],

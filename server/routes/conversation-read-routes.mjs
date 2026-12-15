@@ -639,7 +639,7 @@ export function registerConversationReadRoutes(app, deps, shared) {
       path,
       folderMode: workspaceRootSettingsRow(path)?.attribution_mode || null,
       providerMode: provider?.attributionMode,
-      model: String(model || '').trim() || provider?.model,
+      model: String(model || '').trim() || (Array.isArray(provider?.models) ? provider.models[0] : ''),
     });
   }
 

@@ -577,7 +577,6 @@ export async function loadClaudeSettings() {
 
 export async function updateClaudeSettings({
   enabled = undefined,
-  model = undefined,
   enabledModels = undefined,
   shownModels = undefined,
   autoEnableNew = undefined,
@@ -586,7 +585,6 @@ export async function updateClaudeSettings({
 } = {}) {
   const payload = {};
   if (typeof enabled === 'boolean') payload.enabled = enabled;
-  if (typeof model === 'string' && model.trim()) payload.model = model.trim();
   if (Array.isArray(enabledModels)) payload.enabledModels = enabledModels;
   if (Array.isArray(shownModels)) payload.shownModels = shownModels;
   if (typeof autoEnableNew === 'boolean') payload.autoEnableNew = autoEnableNew;
@@ -708,7 +706,6 @@ export async function loadGrokSettings() {
  */
 export async function updateGrokSettings({
   enabled = undefined,
-  model = undefined,
   enabledModels = undefined,
   shownModels = undefined,
   autoEnableNew = undefined,
@@ -719,7 +716,6 @@ export async function updateGrokSettings({
   if (remove === true) payload.remove = true;
   else if (typeof apiKey === 'string' && apiKey.trim()) payload.apiKey = apiKey.trim();
   if (typeof enabled === 'boolean') payload.enabled = enabled;
-  if (typeof model === 'string' && model.trim()) payload.model = model.trim();
   if (Array.isArray(enabledModels)) payload.enabledModels = enabledModels;
   if (Array.isArray(shownModels)) payload.shownModels = shownModels;
   if (typeof autoEnableNew === 'boolean') payload.autoEnableNew = autoEnableNew;
@@ -752,12 +748,10 @@ export async function loadClaudeCloudSettings() {
 
 export async function updateClaudeCloudSettings({
   enabled = undefined,
-  defaultModel = undefined,
   environmentId = undefined,
 } = {}) {
   const payload = {};
   if (typeof enabled === 'boolean') payload.enabled = enabled;
-  if (typeof defaultModel === 'string' && defaultModel.trim()) payload.defaultModel = defaultModel.trim();
   if (typeof environmentId === 'string' && environmentId.trim()) payload.environmentId = environmentId.trim();
   return settingsRequest('/api/settings/claude-cloud', payload, 'Failed to update Claude Cloud settings');
 }
@@ -787,7 +781,6 @@ export async function loadClaudeCloudBranches(repo) {
 
 export async function updateOpenAISettings({
   apiKey = '',
-  model = undefined,
   baseUrl = undefined,
   enabled = undefined,
   enabledModels = undefined,
@@ -799,9 +792,6 @@ export async function updateOpenAISettings({
     apiKey: String(apiKey || '').trim(),
     remove: remove === true,
   };
-  // Every Settings call names the model; the Select Models save does not, and
-  // must not reset the default model to gpt-4o.
-  if (model !== undefined) payload.model = String(model || '').trim() || 'gpt-4o';
   if (typeof baseUrl === 'string') payload.baseUrl = String(baseUrl).trim();
   if (typeof enabled === 'boolean') payload.enabled = enabled;
   if (Array.isArray(enabledModels)) payload.enabledModels = enabledModels;
@@ -873,7 +863,6 @@ export async function loadCursorSettings() {
 
 export async function updateCursorSettings({
   apiKey = '',
-  model = undefined,
   enabled = undefined,
   enabledModels = undefined,
   shownModels = undefined,
@@ -884,9 +873,6 @@ export async function updateCursorSettings({
     apiKey: String(apiKey || '').trim(),
     remove: remove === true,
   };
-  // Only send the model when the caller chose one: an enabled-models-only save
-  // must not reset the configured default model.
-  if (typeof model === 'string' && model.trim()) payload.model = model.trim();
   if (typeof enabled === 'boolean') payload.enabled = enabled;
   if (Array.isArray(enabledModels)) payload.enabledModels = enabledModels;
   if (Array.isArray(shownModels)) payload.shownModels = shownModels;
@@ -900,13 +886,12 @@ export async function loadDeepSeekSettings() {
 
 /**
  * Saves what the caller names: a key (written, never read back), the switch,
- * the default model, the enabled models, the base URL (null = DeepSeek's
+ * the enabled models, the base URL (null = DeepSeek's
  * own), the attribution and the monthly budget (null = none); `remove`
  * takes the key out.
  */
 export async function updateDeepSeekSettings({
   apiKey = '',
-  model = undefined,
   enabled = undefined,
   enabledModels = undefined,
   shownModels = undefined,
@@ -925,7 +910,6 @@ export async function updateDeepSeekSettings({
   if (!payload.remove) {
     const key = String(apiKey || '').trim();
     if (key) payload.apiKey = key;
-    if (typeof model === 'string' && model.trim()) payload.model = model.trim();
     if (typeof enabled === 'boolean') payload.enabled = enabled;
     if (Array.isArray(enabledModels)) payload.enabledModels = enabledModels;
     if (Array.isArray(shownModels)) payload.shownModels = shownModels;
@@ -949,12 +933,11 @@ export async function loadClaudeApiSettings() {
 
 /**
  * Saves what the caller names on the Claude API tab: a key (written, never
- * read back), the switch, the default model, the enabled models and the
- * monthly cap in US dollars (null = no cap); `remove` takes the key out.
+ * read back), the switch, the enabled models and the monthly cap in US
+ * dollars (null = no cap); `remove` takes the key out.
  */
 export async function updateClaudeApiSettings({
   apiKey = '',
-  model = undefined,
   enabled = undefined,
   enabledModels = undefined,
   shownModels = undefined,
@@ -968,7 +951,6 @@ export async function updateClaudeApiSettings({
   if (!payload.remove) {
     const key = String(apiKey || '').trim();
     if (key) payload.apiKey = key;
-    if (typeof model === 'string' && model.trim()) payload.model = model.trim();
     if (typeof enabled === 'boolean') payload.enabled = enabled;
     if (Array.isArray(enabledModels)) payload.enabledModels = enabledModels;
     if (Array.isArray(shownModels)) payload.shownModels = shownModels;

@@ -35,9 +35,10 @@ function cursorFunction(startMarker) {
   return cursorSource.slice(start, end + 4);
 }
 
-test('cursor provider constants pin the composer default', () => {
-  assert.match(cursorSource, /const DEFAULT_CURSOR_MODEL = 'composer-2\.5';/);
+test('cursor provider constants: the built-in list before discovery, and no default model', () => {
   assert.match(cursorSource, /const DEFAULT_CURSOR_MODELS = \['composer-2\.5'\];/);
+  assert.doesNotMatch(cursorSource, /DEFAULT_CURSOR_MODEL\b/);
+  assert.doesNotMatch(cursorSource, /'cursor_model'/, 'the stored default model key is neither read nor written');
 });
 
 test('cursor discovery records whether a model can actually turn reasoning off', () => {

@@ -5,6 +5,81 @@ All notable changes to OAR are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.9.43] — 2026-12-15
+
+Highlights: every chat names its model. There is no runtime default model
+any more: New Chat, `create_session` and the API start a chat only on a
+model they name, the provider tabs lose their Default model fields, and a
+one-time step at the first start gives old chats the default they ran on.
+On Windows, OAR's autostart launcher starts the relay again after it exits,
+and a relay started right after another stopped no longer refuses. One
+database migration, 0056, runs at the first start.
+
+### Added
+
+- **On Windows, OAR's autostart launcher starts the relay again after it exits.** The launcher Windows autostart runs (at sign-in from the Startup folder, or at system start from the `oar-relay` scheduled task) now starts the relay again about 2 s after any exit but a clean stop, a stop on purpose or a missing Node, and adds "relay exited with code N; starting it again" to its log (`oar-web-relay.log` at sign-in, `oar-web-relay-launcher.log` at system start). A relay that keeps ending uncleanly within 10 minutes waits longer before each new start: 10 s, 30 s, 1 min, 2 min, then 5 min each time; it never gives up, and a clean end resets the count. There is nothing new to install: autostart is turned on as before (`oar autostart signin` or `boot`, `oar service install`, `oar setup`, or Settings → General), and 0.9.43 brings the launchers OAR wrote earlier up to date at its first start (a hand-edited one is left alone). `oar stop` and `oar restart --now` end the launcher's loop first, so a stopped relay stays stopped. `oar start` has no such loop.
+- **The relay's supervisor keeps its own log.** `relay-supervisor.log`, in the logs folder next to `relay-console.log`, names every exit of the relay with its code, signal and uptime, a launch that failed, and the supervisor's own exit with its reason. A broken console pipe no longer stops the relay.
+
+### Changed
+
+- **A new chat starts only on a model it names.** `POST /api/conversation/bootstrap` (and a first `/api/message` that creates a chat) without a model answers 400 `MODEL_REQUIRED` with the models on offer (naming Copilot, Copilot's own models), for every provider; no tab, settings or catalogue model stands in. `relay_tool` `create_session` without a model takes the calling session's model when the target offers it (Claude Cloud and image sessions too), else it is refused: "Name a model: <offered list>. No session was created." New Chat preselects the model last started for that provider in this browser, else the first listed; a provider with no models says "No models — Refresh models". Scripts that left the model out now name one from the list the refusal gives. The **Default model** and model ID fields leave the provider tabs (OpenAI, Claude, Claude API, Claude Cloud, Cursor, DeepSeek, Grok): the settings routes no longer send `model` or `defaultModel` (nor OpenAI's `imageDefaultModel`) and ignore them on save, and a stored default stays in the database unread. Discovery no longer adds that model to a provider's list, and **Select Models** no longer keeps it on. A Copilot model the catalogue does not list is refused for a person as for an agent (`COPILOT_MODEL_UNAVAILABLE`). `relay_info` no longer reports a provider's `defaultModel`; its summary lists the model count and the efforts its models take.
+- **A message to an existing chat runs on that chat's model, never on a default.** A message that names no model keeps the chat's own. From the web UI, an old chat with no model of its own takes the model the composer shows: the message carries it. A schedule, a relay event or an agent's `relay_tool` `send` that names no model takes the model the chat's messages last named; with none, it does not run: an agent's send to such a Copilot chat is refused at once (409 `CONVERSATION_MODEL_REQUIRED`, "Choose a model in ⚙ and send again. Nothing was sent."), and a schedule's or a relay event's turn fails with "This conversation has no model of its own, so this turn did not run. Choose a model in ⚙ and send the message again." (`relay.model-required`).
+- **Old live chats keep their provider's former default as their own model.** On upgrade, once (migration 0056), a live chat with no model of its own gets the default its provider tab had in effect: the one it last saved, else the one it fell back to without a saved one (a saved id that is not a valid model id counts as none). Archived chats are left as they are, and so are Copilot chats (see Upgrade notes); the relay log counts the chats by provider.
+- **Settings → Bots: a bot added without a name takes the one it has in Telegram.** That is the name set in BotFather, before its username. The add form puts the token first; **Name (optional)**, under it, still sets a name of your own. A bot's card has no gap under its name, the token field looks like the other fields, and **Send to Telegram** has no box around it.
+- **Clearer relay log lines.** A stale lock the relay takes over names its holder's pid, start time and age ("ended uncleanly"). The `[relay] memory` line every 10 minutes adds external and array-buffer memory, the machine's free and total memory, the longest event-loop delay and, on Windows, the commit charge; while that charge is over 90% of its limit, the line comes every minute.
+- **Every process OAR ends is logged first, and the relay never ends itself by mistake.** A `[kill]` line names the process and who asked; ending pid 1 or lower, the relay's own process or its parent is refused and logged. An npm left over from an agent SDK install is ended only when OAR is sure it is that npm.
+
+### Fixed
+
+- **On Windows a relay started right after another stopped no longer refuses with "Relay already running".** A relay whose supervisor was just killed can still answer for a few seconds. At its boot the relay now waits up to 5 s for the lock's holder to end, and takes the lock once it has ("ended after this start waited … ms" in the log). A holder still running after that is refused as before; the message says it waited. The first open of the database likewise tries again for up to 5 s while the old relay still holds its files (`SQLITE_IOERR`, `BUSY`, `LOCKED` or `CANTOPEN`). Other systems do not wait.
+- **A compacted session's Telegram bot links follow it.** When a session is compacted, its links to bots, and its place as a bot's default, move to the new session; before, the old, archived session kept them and the bot went quiet.
+- **The session menu's bot entries no longer go stale.** An older answer no longer overwrites a newer link, unlink or default change, so the menu no longer offers **Link to bot** right after a link.
+- **Provider keys no longer show in discovery warnings or in what a worker sends.** A model-discovery warning after a settings save, the Claude API's discovery error and a **Refresh models** result could carry a provider key; they are now redacted, and so are keys set only in the relay's environment (such as `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`) in what a session's worker sends to the relay.
+- **`relay_tool` `list_sessions` with scope `all` no longer skips sessions of a large group.** A page now runs to the end of the group its last session is in, even past `limit`.
+- **`update_project`'s `slices.move` takes a slice key in any case** before it checks rights, so it is no longer refused halfway, after earlier steps were applied.
+- **`append_note` also escapes a signature look-alike hidden behind invisible characters**, such as zero-width or direction marks.
+- **A project's page keeps keyboard focus** on a slice or a button when a move or another session's change repaints it.
+
+### Upgrade notes
+
+- **One database migration, 0056, runs at the first start.** It changes no table: it only gives old live chats a model (see Changed).
+- **Copilot chats are not stamped.** Copilot had no default model of its own, so migration 0056 leaves its live chats with no model as they are. From the web UI such a chat takes the model the composer shows on its next send. A schedule, a relay event or an agent's send that names no model takes the model the chat's messages last named; with none, it does not run and asks to choose a model in ⚙. To keep such a chat working from schedules, events and agents, open it and choose its model in ⚙.
+- **Name a model in scripts.** Callers of the API and agents that start chats without a model get `MODEL_REQUIRED` with the list to choose from.
+- **No new packages.** The root `package.json` and `package-lock.json` are unchanged. The Claude agent SDK stays at 0.3.319; its pinned lock moves ten of its dependencies to newer patch or minor releases. 0.9.42's **Update** button and `oar update` install 0.9.43 as before.
+- **Windows autostart:** at its first start 0.9.43 rewrites the launchers OAR wrote earlier (a hand-edited one stays as it is); the restart loop runs from the next sign-in or system start.
+- **Developers, after pulling:** the Claude SDK's lock changed; run `npm run test:sdks` again when `npm test` asks for it.
+
+### Downgrade notes
+
+Going back to 0.9.42 is possible: `oar update --to 0.9.42` or `npm install
+-g @oar-sh/oar@0.9.42` (in a git checkout: `git checkout v0.9.42`, `npm ci`,
+then a relay restart). Migration 0056 changed only data: 0.9.42 starts on
+the database as it is, without a warning. What changes:
+
+- **Chats keep the models 0056 gave them.** 0.9.42 reads that model as the
+  chat's own, as 0.9.43 does.
+- **The provider tabs' Default model fields come back** with the values
+  saved before 0.9.43 (0.9.43 left them in the database and ignored any
+  change), and 0.9.42 again uses them for a chat or a send that names no
+  model.
+- **On Windows with autostart on, turn autostart off before you go back.**
+  0.9.42 does not recognise the launcher 0.9.43 wrote and leaves it in
+  place: it keeps starting 0.9.42 again after every exit but a clean stop,
+  without the waits between starts, so a forced `oar stop --now` can see
+  the relay come back. Run `oar autostart off` on 0.9.43, go back, then
+  turn autostart on again on 0.9.42 (`oar autostart signin` or `boot`).
+  `relay-supervisor.log` and the supervisor's state file stay behind and
+  do no harm.
+- **Going back to 0.9.41 or older,** the 0.9.42 notes apply as well: the
+  bots go quiet, and that version drops the bot tokens from
+  `relay-secrets.json` the next time it writes that file. Keep your bot
+  tokens at hand before you go back.
+
+### Known issues
+
+- On a phone, the ⋮ menu buttons and a milestone's funnel on a project's page are smaller (24 × 38 px) than the page's other 44 px touch targets.
+- In a desktop browser, a message sent right after you reopen a chat can, rarely, neither show in the chat nor reach the relay. If your message does not show, send it again. A fix is planned for the next release.
+
 ## [0.9.42] — 2026-12-12
 
 Highlights: Telegram bots. Add a bot in Settings, link your chat, and your

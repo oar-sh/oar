@@ -17,6 +17,7 @@ import { spawn } from 'node:child_process';
 import diagnosticsChannel from 'node:diagnostics_channel';
 
 import { windowsSystemToolPath } from '../../shared/windows-system-tools.mjs';
+import { checkKillTarget } from '../../shared/process-kill-guard.mjs';
 
 // How long taskkill may take before the abort goes ahead without it.
 export const TREE_KILL_TIMEOUT_MS = 5_000;
@@ -101,6 +102,7 @@ export function killWindowsProcessTree(pid, {
 } = {}) {
   const treePid = Math.trunc(Number(pid));
   if (!(treePid > 0)) return Promise.resolve(false);
+  if (!checkKillTarget(treePid, { tree: true, by: 'claude-cli-process' })) return Promise.resolve(false);
   return new Promise((resolve) => {
     let settled = false;
     let timer = null;

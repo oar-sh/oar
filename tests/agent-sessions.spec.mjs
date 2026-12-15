@@ -136,7 +136,7 @@ test.describe.serial("agent sessions on this relay", () => {
     // What a worker asks at start: nothing is paired and the local target is
     // off, so it leaves the tool out.
     const summary = await api("/api/remote-relays/summary");
-    expect(summary.payload).toEqual({ count: 0, online: 0, localEnabled: false });
+    expect(summary.payload).toEqual({ count: 0, online: 0, localEnabled: false, browser: false });
 
     orchestratorTitle = `report builder ${Date.now()}`;
     orchestrator = await conversationWithRunningTurn(orchestratorTitle);
@@ -184,7 +184,7 @@ test.describe.serial("agent sessions on this relay", () => {
     ]);
     await page.evaluate(() => window.agentSessionsSocket.close());
     expect((await api("/api/settings/agent-sessions")).payload).toEqual({ enabled: true, maxWaitSeconds: 1800, ...SETTINGS_SHAPE });
-    expect((await api("/api/remote-relays/summary")).payload).toEqual({ count: 0, online: 0, localEnabled: true });
+    expect((await api("/api/remote-relays/summary")).payload).toEqual({ count: 0, online: 0, localEnabled: true, browser: false });
 
     const listed = await tool(orchestrator, "list_relays");
     expect(listed.status).toBe(200);
@@ -196,6 +196,7 @@ test.describe.serial("agent sessions on this relay", () => {
       version: expect.any(String),
       permission: "full",
       unlocked: true,
+      browser: { connected: 0, linked: 0, tabs: 0 },
     });
     expect(listed.payload.limits).toEqual({ maxWaitSeconds: 1800, maxActiveSessions: 4 });
 
@@ -386,10 +387,12 @@ test.describe.serial("an agent starts a Claude Cloud session on this relay", () 
       .filter((request) => request.body?.config?.sources?.[0]?.url === repoUrl);
   }
 
+  // A new chat names its model: the first the Claude Cloud tab lists.
   async function bootstrapCloudChat(repoUrl, title) {
+    const settings = await api("/api/settings/claude-cloud");
     const bootstrap = await api("/api/conversation/bootstrap", {
       method: "POST",
-      body: { providerType: "claude-cloud", title, cloudSource: { repoUrl } },
+      body: { providerType: "claude-cloud", model: settings.payload.models[0], title, cloudSource: { repoUrl } },
     });
     expect(bootstrap.status, JSON.stringify(bootstrap.payload)).toBe(200);
     return bootstrap.payload.conversationId;
@@ -488,14 +491,14 @@ test.describe.serial("an agent starts a Claude Cloud session on this relay", () 
     expect(result.payload.reply.text).toContain(prompt);
 
     // The fake API was asked for exactly this repository and branch, with the
-    // account's environment and the Claude Cloud tab's default model.
+    // account's environment and the calling session's model (it named none).
     const creates = createsFor(REPO_URL);
     expect(creates).toHaveLength(1);
     expect(creates[0].authorized).toBe(true);
     expect(creates[0].body.environment_id).toBe(FAKE_CLOUD_ENVIRONMENTS[0].id);
     expect(creates[0].body.config.sources).toEqual([{ type: "git_repository", url: REPO_URL, revision: BRANCH }]);
     const settings = await api("/api/settings/claude-cloud");
-    expect(creates[0].body.config.model).toBe(settings.payload.defaultModel);
+    expect(creates[0].body.config.model).toBe(settings.payload.models[0]);
 
     // The conversation is a cloud chat with the local origin.
     const detail = await api(`/api/conversation/${result.payload.session}?limit=5`);

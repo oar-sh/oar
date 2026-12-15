@@ -50,7 +50,10 @@ const FILTERED = "Clear the filter to reorder.";
 const HEDGE_ROWS = Array.from({ length: 24 }, (_, index) => `row${String(index + 1).padStart(2, "0")}`);
 
 test.describe.serial("slices and milestones reorder by drag on a project's page", () => {
-  test.describe.configure({ timeout: 240_000 });
+  // Measured with two workers: the relay's start and seed (beforeAll) 6-22 s,
+  // the first test with it 25-48 s, the others 5-20 s, and 69 s once when the
+  // host stalled both workers. The config's 60 s is too tight for that; this is not.
+  test.describe.configure({ timeout: 120_000 });
   test.use(DESKTOP);
 
   let relay = null;
@@ -127,7 +130,26 @@ test.describe.serial("slices and milestones reorder by drag on a project's page"
     return sent;
   }
 
-  const fold = (page, id) => page.locator(`.project-page .project-milestone-fold[data-milestone-id="${id}"]`);
+  // The later event for a check that nothing went out or moved: the page
+  // sends a drop's order in the release itself and requests show in the order
+  // they go out, so once a request the page makes two frames later is seen,
+  // every order before it is in `sent` and drawn. Answered here, not by the relay.
+  const SETTLED_PATH = "/e2e-settled";
+  const settledPages = new WeakSet();
+  let settledCount = 0;
+  async function settled(page) {
+    if (!settledPages.has(page)) {
+      settledPages.add(page);
+      await page.route((url) => url.pathname === SETTLED_PATH, (route) => route.fulfill({ status: 204 }));
+    }
+    const url = `${SETTLED_PATH}?n=${++settledCount}`;
+    const seen = page.waitForRequest((request) => request.url().endsWith(url));
+    await page.evaluate((target) => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+      .then(() => fetch(target, { method: "POST" })), url);
+    await seen;
+  }
+
+  const fold =(page, id) => page.locator(`.project-page .project-milestone-fold[data-milestone-id="${id}"]`);
   const milestoneHead = (page, id) => fold(page, id).locator("summary.project-milestone-head").first();
   // A milestone's funnel and ⋮ sit in a strip beside its fold, not inside it.
   const milestoneTools = (page, id) => page.locator(`.project-page .project-milestone:has(> .project-milestone-fold[data-milestone-id="${id}"]) > .project-milestone-tools`);
@@ -324,7 +346,7 @@ test.describe.serial("slices and milestones reorder by drag on a project's page"
       },
     });
     await page.mouse.up();
-    await page.waitForTimeout(500);
+    await settled(page);
     expect(sent).toEqual([]);
     expect(await shownSlices(page, trees.id)).toEqual(order);
     expect((await orchard()).milestones.get("trees").order).toEqual(order);
@@ -370,7 +392,7 @@ test.describe.serial("slices and milestones reorder by drag on a project's page"
     await expect(toast(page)).toContainText(FILTERED);
     await pageSearch(page, "");
     await closeFilter(page);
-    await page.waitForTimeout(500);
+    await settled(page);
     expect(sent.length).toBe(2);
     expect(await shownMilestones(page)).toEqual([beds, hedges, fence, trees]);
   });
@@ -405,7 +427,7 @@ test.describe.serial("slices and milestones reorder by drag on a project's page"
     await expect(toast(page)).toContainText(FILTERED);
     await pageSearch(page, "");
     await closeFilter(page);
-    await page.waitForTimeout(500);
+    await settled(page);
     expect(sent).toEqual([]);
     expect(await shownSlices(page, trees.id)).toEqual(order);
   });
@@ -435,7 +457,7 @@ test.describe.serial("slices and milestones reorder by drag on a project's page"
     await expect(heads).toHaveCount(2);
     await mouseDrag(page, heads.nth(1), heads.nth(0));
     await expect(page.locator(".project-drag-ghost")).toHaveCount(0);
-    await page.waitForTimeout(500);
+    await settled(page);
     expect(sent).toEqual([]);
   });
 
@@ -461,7 +483,7 @@ test.describe.serial("slices and milestones reorder by drag on a project's page"
       await page.keyboard.press("Escape");
       await page.keyboard.press("Escape");
     }
-    await page.waitForTimeout(500);
+    await settled(page);
     expect(sent).toEqual([]);
     expect(await shownSlices(page, trees.id)).toEqual(order);
   });
@@ -513,7 +535,7 @@ test.describe.serial("slices and milestones reorder by drag on a project's page"
       for (let step = 1; step <= 6; step += 1) await touch("touchMove", swipe.x, swipe.y + 200 - step * 30);
       await touch("touchEnd", 0, 0);
       await expect.poll(() => page.locator("#messages").evaluate((node) => node.scrollTop)).toBeGreaterThan(0);
-      await page.waitForTimeout(500);
+      await settled(page);
       expect(sent.length).toBe(1);
     } finally {
       await context.close();
@@ -543,7 +565,7 @@ test.describe.serial("slices and milestones reorder by drag on a project's page"
     await expect.poll(marked, { timeout: 5_000 }).not.toEqual(first);
     await page.keyboard.press("Escape");
     await page.mouse.up();
-    await page.waitForTimeout(500);
+    await settled(page);
     expect(sent).toEqual([]);
   });
 
@@ -562,8 +584,17 @@ test.describe.serial("slices and milestones reorder by drag on a project's page"
       hold: async () => {
         // A mark on the rows under the pointer: a repaint would replace them.
         await page.evaluate(() => { for (const node of document.querySelectorAll(".project-page li.project-slice")) node.dataset.e2eHeld = "1"; });
+        // The page has the change once its reload answers with it and that answer is read.
+        const pagePath = `/api/projects/${encodeURIComponent(before.id)}`;
+        const reloaded = page.waitForResponse(async (response) => {
+          if (response.request().method() !== "GET" || new URL(response.url()).pathname !== pagePath) return false;
+          const answer = await response.json().catch(() => null);
+          const shown = (answer?.milestones || []).find((milestone) => milestone.id === beds.id)?.slices?.map((slice) => slice.id);
+          return JSON.stringify(shown) === JSON.stringify([...bedsOrder].reverse());
+        });
         await changeSliceOrder(beds, [...bedsOrder].reverse());
-        await page.waitForTimeout(2_000);
+        await reloaded;
+        await settled(page);
         expect(await shownSlices(page, beds.id)).toEqual(bedsOrder);
         await expect(row(page, moving)).toHaveAttribute("data-e2e-held", "1");
         await expect(page.locator(".project-drag-ghost")).toHaveCount(1);

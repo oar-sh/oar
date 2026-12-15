@@ -1,5 +1,6 @@
 // Settings → Bots (docs/plans/bot-interface.md, slice 3): the relay's
-// Telegram bots. Add one (name and token), make a start code and its t.me
+// Telegram bots. Add one (its token; the name from Telegram unless one is
+// typed), make a start code and its t.me
 // link, see whether the bot polls and restart a stopped poll, set its four
 // notice flags, replace its token, unlink its chat, remove it.
 //
@@ -99,20 +100,20 @@ function buildAddForm() {
   const section = make('section', { className: 'settings-section', attrs: { id: 'bots-add-section', 'aria-labelledby': 'bots-add-title' } });
   section.append(
     make('h3', { className: 'settings-section-title', text: 'Add a Telegram bot', attrs: { id: 'bots-add-title' } }),
-    make('div', { className: 'settings-help', text: 'Make a bot with @BotFather in Telegram and paste its token here. The relay checks it with Telegram and keeps it in its secrets file; it is never shown again.' }),
+    make('div', { className: 'settings-help', text: 'Make a bot with @BotFather in Telegram and paste its token here. The relay checks it with Telegram, names the bot as Telegram does, and keeps the token in its secrets file; it is never shown again.' }),
   );
-  const nameRow = make('div', { className: 'settings-row settings-gap' });
-  nameRow.append(
-    make('label', { text: 'Name', attrs: { for: 'bots-add-name' } }),
-    make('input', { attrs: { id: 'bots-add-name', type: 'text', maxlength: '60', autocomplete: 'off', spellcheck: 'false', placeholder: 'Phone' } }),
-  );
-  const tokenRow = make('div', { className: 'settings-row settings-gap-sm' });
+  const tokenRow = make('div', { className: 'settings-row settings-gap' });
   tokenRow.append(make('label', { text: 'Bot token', attrs: { for: 'bots-add-token' } }), tokenInput('bots-add-token', 'Bot token'));
+  const nameRow = make('div', { className: 'settings-row settings-gap-sm' });
+  nameRow.append(
+    make('label', { text: 'Name (optional)', attrs: { for: 'bots-add-name' } }),
+    make('input', { attrs: { id: 'bots-add-name', type: 'text', maxlength: '60', autocomplete: 'off', spellcheck: 'false', placeholder: 'The name in Telegram' } }),
+  );
   const actions = make('div', { className: 'security-actions settings-gap' });
   actions.append(button('Add bot', () => addBot(), { action: 'add' }));
   const status = make('div', { className: 'settings-help settings-provider-status', attrs: { id: 'bots-add-status', role: 'status', 'aria-live': 'polite' } });
   status.hidden = true;
-  section.append(nameRow, tokenRow, actions, status);
+  section.append(tokenRow, nameRow, actions, status);
   return section;
 }
 

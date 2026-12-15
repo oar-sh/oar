@@ -53,10 +53,10 @@ Copilot turns report their own per-turn billing to the relay, which appears as t
 
 *On oar.sh: [OpenAI](https://oar.sh/docs/providers/openai/)*
 
-Save your key in **⚙️ Settings → Providers → OpenAI**, together with the **OpenAI model ID** (default `gpt-4o`) and an optional **Base URL** (default `https://api.openai.com/v1`). **Enable OpenAI API key for New Chat model selection** is on once a key is saved, and saving discovers the endpoint's models from `/v1/models`.
+Save your key in **⚙️ Settings → Providers → OpenAI**, together with an optional **Base URL** (default `https://api.openai.com/v1`). **Enable OpenAI API key for New Chat model selection** is on once a key is saved, and saving discovers the endpoint's models from `/v1/models`.
 
 - **OpenAI (BYOK)** conversations run the Copilot runtime against that endpoint with your key. They need the Copilot CLI installed on the relay host (see [GitHub Copilot](#github-copilot)), not signed in.
-- **OpenAI Image (BYOK)** conversations are chats whose replies are images. **New Chat** asks for **Quality** and **Size** instead of reasoning effort, and **Edit this image** under a generated image iterates on it. The relay calls the OpenAI Images API itself (`/images/generations`, or `/images/edits` with the attached or generated images, all of them in order, the first as the base); these turns never go to the Copilot runtime, but an image conversation's worker is the Copilot one, so the Copilot CLI must be installed on the relay host here too. A new image chat starts on the first of `gpt-image-2.5-flare`, `gpt-image-2.5-flare-2026-09-08` and `gpt-image-2` that the key's model list has, else on the first `gpt-image-*` model listed; a newer model the list offers is used only when you pick it. With no `gpt-image-*` model on, an image chat without a model is refused (`OPENAI_IMAGE_NO_MODEL`).
+- **OpenAI Image (BYOK)** conversations are chats whose replies are images. **New Chat** asks for **Quality** and **Size** instead of reasoning effort, and **Edit this image** under a generated image iterates on it. The relay calls the OpenAI Images API itself (`/images/generations`, or `/images/edits` with the attached or generated images, all of them in order, the first as the base); these turns never go to the Copilot runtime, but an image conversation's worker is the Copilot one, so the Copilot CLI must be installed on the relay host here too. **New Chat** offers the image models of the key's list and preselects the one you last started an image chat on, else the first listed. A new chat always names its model: one asked for without a model is refused with the models on offer (`MODEL_REQUIRED`).
 
 In an image chat the composer's **⚙** settings have **Image size** (the model's sizes, and **Custom…** for any W×H a gpt-image model takes, checked as you type: an invalid size keeps the message as a draft), **Quality**, **Count** (1 to 4; not on dall-e-3), and for gpt-image models **Format** (PNG, WebP, JPEG) and **Background** (Auto, Transparent, Opaque; Transparent not with JPEG). This browser keeps the size, count, format, background and preset per chat; the quality is saved with the chat. While the image is made the reply's bubble shows a placeholder with a running timer, the size and the quality, then the partial previews gpt-image models stream (two per image), then the final image. A second try after a failed first one starts the placeholder over. Previews are for your open clients only: they are no part of the transcript, of shared views, of the media gallery or of what agents read, and their files are deleted when the turn ends, well or not. dall-e models send no previews.
 
@@ -89,7 +89,7 @@ Turns on your own key are counted in **Check Usage** on the Copilot tab, as **To
 
 *On oar.sh: [Claude](https://oar.sh/docs/providers/claude/)*
 
-Turn on **⚙️ Settings → Providers → Claude → Enable Claude for New Chat model selection**, and set the default model under **Claude model ID**. The relay authenticates through the Claude credentials on the host machine (`~/.claude`), so there is no key to enter.
+Turn on **⚙️ Settings → Providers → Claude → Enable Claude for New Chat model selection**. The relay authenticates through the Claude credentials on the host machine (`~/.claude`), so there is no key to enter.
 
 Claude turns run on the Claude Code build bundled with the Agent SDK, so they need no Claude Code CLI on the host. Once the CLI is installed or updated from the panel (see [below](#installing-a-provider-cli-from-the-relay)) and the relay has restarted, turns run on that CLI instead; `CLAUDE_CODE_EXECUTABLE` in the relay's environment names one too. The CLI itself is needed for the account row, **Relogin** and **Logout**, and for Claude Cloud's login.
 
@@ -106,7 +106,7 @@ The same panel manages the account itself. The row at the top names the signed-i
 
 If Claude has never been logged in on the host, running `claude` there once works too.
 
-Enabling Claude also runs model discovery against the Agent SDK and adds the discovered `claude-*` model IDs to the pickers (default model `claude-sonnet-5`). Use **🤗 Select Models → Claude SDK** to choose which of them appear in the composer; the configured default model always stays enabled. Discovery runs the Claude Code build bundled with the Agent SDK, so `claude update` alone never surfaces a new Claude model: that arrives with an OAR update, whose relay downloads the new Agent SDK when it starts.
+Enabling Claude also runs model discovery against the Agent SDK and adds the discovered `claude-*` model IDs to the pickers. Use **🤗 Select Models → Claude SDK** to choose which of them appear in the composer. Discovery runs the Claude Code build bundled with the Agent SDK, so `claude update` alone never surfaces a new Claude model: that arrives with an OAR update, whose relay downloads the new Agent SDK when it starts.
 
 What Claude conversations support:
 
@@ -131,9 +131,9 @@ Claude chats on a Claude Console API key instead of your subscription. Paste the
 
 The turns are billed to the Console organisation the key belongs to. A Claude API chat runs on the same Claude worker as a Claude chat, with the same tools, modes, question cards, sub-agents, steering, background tasks and `[1m]` long-context variants. Sub-agents, compaction, web search and Ultracode workflows run on the key too. That worker runs on the Claude Agent SDK, which the relay downloads when you save the key or switch Claude API on, unless a Claude or DeepSeek setup already did (see [Agent SDKs](install.md#agent-sdks)); the tab has the same **Claude Agent SDK** row as the Claude tab.
 
-**Models.** Saving the key asks Anthropic which models it may use (`GET /v1/models`), and so do switching Claude API on again and **Refresh models**. Until the first answer the tab offers the Claude tab's models; when a later call fails, the stored list stays. **🤗 Select Models → Claude API** chooses which of them appear in the composer. The default model is the Claude tab's default if the key offers it, else the first Sonnet, unless you choose another one on the tab.
+**Models.** Saving the key asks Anthropic which models it may use (`GET /v1/models`), and so do switching Claude API on again and **Refresh models**. Until the first answer the tab offers the Claude tab's models; when a later call fails, the stored list stays. **🤗 Select Models → Claude API** chooses which of them appear in the composer.
 
-**Shared with the Claude tab.** Commit attribution, the background command limit, the effort levels (Ultracode included) and the compaction window are the Claude tab's, so a switch changes only who pays. The Claude API tab holds the key, the switch, the default model, the model list and the monthly cap.
+**Shared with the Claude tab.** Commit attribution, the background command limit, the effort levels (Ultracode included) and the compaction window are the Claude tab's, so a switch changes only who pays. The Claude API tab holds the key, the switch, the model list and the monthly cap.
 
 **One `~/.claude`.** Claude API chats use the same Claude Code folder as subscription chats (`~/.claude`, or `CLAUDE_CONFIG_DIR`): the same global skills, plugins, MCP servers and transcripts. That is what lets a chat keep its session when it switches. What keeps the two billings apart:
 
@@ -182,7 +182,6 @@ A Claude Cloud chat runs Claude Code in a sandbox at Anthropic instead of on the
 
 - the account the chats are billed to, and where the relay reads the login from and until when it is valid. The login itself is changed on the Claude tab (**Claude login** jumps there);
 - **Cloud environment**: the environments of the account. With none saved, the relay takes the first active one and saves it. An account without any gets its default one when you open [claude.ai/code](https://claude.ai/code) once;
-- **Default model** for new cloud chats (`claude-sonnet-5-5` until you change it). The list is the Claude provider's models without their `[1m]` variants, plus the default.
 
 Switching Claude Cloud off takes it out of **New Chat**. Cloud conversations that already exist keep working.
 
@@ -217,7 +216,7 @@ Under the fields OAR warns about what the cloud clone will not have: commits tha
 - No relay tools inside the sandbox: no `preview`, no `relay_tool`, no media embedded by host path
 - No background task panel
 
-**Started by an agent.** An agent in another session can start a cloud chat with the `relay_tool` tool, naming the repository and, if it wants one, the branch (`repo` and `branch`): an agent on a [paired relay](agents-together.md#remote-relays), under the rules for starting any session from there, or an agent on this relay once [agent sessions](agents-together.md#agent-sessions) are switched on. The same checks apply as in **New Chat** (the provider is on, an environment is set, the repository is on GitHub), and a chat without a requested model starts with the tab's default model. It can also read, prompt, wait for and stop a cloud chat you created.
+**Started by an agent.** An agent in another session can start a cloud chat with the `relay_tool` tool, naming the repository and, if it wants one, the branch (`repo` and `branch`): an agent on a [paired relay](agents-together.md#remote-relays), under the rules for starting any session from there, or an agent on this relay once [agent sessions](agents-together.md#agent-sessions) are switched on. The same checks apply as in **New Chat** (the provider is on, an environment is set, the repository is on GitHub). Without a requested model it gets the calling session's model when the cloud offers it; else it is refused with the models on offer. It can also read, prompt, wait for and stop a cloud chat you created.
 
 **What OAR does with the Claude login.** Claude Cloud uses the login the Claude CLI keeps on the relay host (`.credentials.json` in `~/.claude`, or in `CLAUDE_CONFIG_DIR`) to call the Anthropic API endpoints the Claude CLI itself uses for cloud sessions and account usage. **These endpoints are not a documented public API.** Anthropic can change them without notice; cloud chats and the live usage figures then fail with a note until OAR is updated. If you are not comfortable with a program other than the CLI using its login this way, leave the provider off.
 
@@ -233,7 +232,7 @@ Under the fields OAR warns about what the cloud clone will not have: commits tha
 
 *On oar.sh: [Cursor](https://oar.sh/docs/providers/cursor/)*
 
-Paste your Cursor API key in **⚙️ Settings → Providers → Cursor**; **Enable Cursor for New Chat model selection** is on once a key is saved. Saving the key runs model discovery and also discovers each model's supported reasoning-effort tiers; use **🤗 Select Models → Cursor SDK** to choose which models appear in the composer (the configured default model, `composer-2.5` unless you change it, always stays enabled).
+Paste your Cursor API key in **⚙️ Settings → Providers → Cursor**; **Enable Cursor for New Chat model selection** is on once a key is saved. Saving the key runs model discovery and also discovers each model's supported reasoning-effort tiers; use **🤗 Select Models → Cursor SDK** to choose which models appear in the composer.
 
 The Cursor SDK is not part of OAR's package: the relay downloads it from npm when you save the key, or at the first Cursor chat if it is still missing (40–50 MB; see [Agent SDKs](install.md#agent-sdks)). The **Cursor SDK** row in the tab shows its state and the pinned and installed version, with the install log and **Retry** or **Reinstall**. Cursor publishes no build for Windows on arm64, Android, 32-bit ARM or FreeBSD: there the row says *Not available on this platform*.
 
@@ -276,12 +275,11 @@ bar in **Check Usage**. The preview and `relay_tool` tools come from OAR's MCP s
 them `oar__preview` and `oar__relay_tool`); a new chat's first prompt waits until that server is connected,
 10 seconds at most. The CLI cuts a tool result above a byte limit; OAR starts it with 65,536 bytes
 (`GROK_MAX_MCP_OUTPUT_BYTES`), and a value in the worker's environment wins (see
-[environment variables](configuration.md#environment-variables)). The model is fixed per conversation (ACP has no mid-session switch; the default
-is `grok-4.5`), and question cards are not available — the protocol has no ask-user surface.
+[environment variables](configuration.md#environment-variables)). The model is fixed per conversation (ACP has no mid-session switch), and question cards are not available — the protocol has no ask-user surface.
 
 ## DeepSeek
 
-Paste your DeepSeek API key in **⚙️ Settings → Providers → DeepSeek**; **Enable DeepSeek for New Chat model selection** is on once a key is saved. Saving the key asks DeepSeek which models it serves (`GET /models`), and **🤗 Select Models → DeepSeek** chooses which of them appear in the composer. Without an answer from DeepSeek the tab offers `deepseek-flash` and `deepseek-v4-pro`. The default model is `deepseek-flash` unless you choose another one on the tab.
+Paste your DeepSeek API key in **⚙️ Settings → Providers → DeepSeek**; **Enable DeepSeek for New Chat model selection** is on once a key is saved. Saving the key asks DeepSeek which models it serves (`GET /models`), and **🤗 Select Models → DeepSeek** chooses which of them appear in the composer. Without an answer from DeepSeek the tab offers `deepseek-flash` and `deepseek-v4-pro`.
 
 A DeepSeek chat runs Claude Code on the relay host, the build bundled with the Agent SDK, against DeepSeek's [Anthropic-compatible API](https://api-docs.deepseek.com/guides/anthropic_api). The agent works in the chat's folder with Claude Code's tools, and DeepSeek's model does the thinking. The turns are billed to the DeepSeek account the key belongs to. The relay downloads the Agent SDK when you save the key, unless a Claude or Claude API setup already did (see [Agent SDKs](install.md#agent-sdks)); the tab has the same **Claude Agent SDK** row as the Claude tab.
 
@@ -366,13 +364,17 @@ panel and, for an install, the same confirmation sheet.
 
 The **Model** field in the composer's **⚙** settings is the union of every enabled provider's catalog, filtered to the models the active conversation's provider can actually serve:
 
-- **Copilot** models are discovered from the installed Copilot CLI runtime a few seconds after the relay starts, and refreshed by the sessions that run on it. Each model shows the reasoning efforts and context window the runtime reports. The list starts with `auto`, then groups models by vendor (OpenAI, Anthropic, Google, xAI, Microsoft, Azure OpenAI, Moonshot AI, then any others alphabetically), newest version first. Before the first discovery, a fresh relay offers a curated set: `gpt-5.4`, `gpt-5.4-mini` (the default), `gpt-5.3-codex`, `claude-sonnet-4.6`, and `claude-haiku-4.5`.
+- **Copilot** models are discovered from the installed Copilot CLI runtime a few seconds after the relay starts, and refreshed by the sessions that run on it. Each model shows the reasoning efforts and context window the runtime reports. The list starts with `auto`, then groups models by vendor (OpenAI, Anthropic, Google, xAI, Microsoft, Azure OpenAI, Moonshot AI, then any others alphabetically), newest version first. Before the first discovery, a fresh relay offers a curated set: `gpt-5.4`, `gpt-5.4-mini`, `gpt-5.3-codex`, `claude-sonnet-4.6`, and `claude-haiku-4.5`.
 - **OpenAI (BYOK)** models are discovered from `/v1/models` when the key is saved or re-enabled.
 - **Claude** models are discovered from the Agent SDK when the provider is enabled. Bracketed `[1m]` long-context variants (such as `claude-opus-5[1m]`) do not appear as separate entries; they surface as a 1M option in the composer's **Context window** field for the base model.
 - **Claude API** models are discovered from Anthropic's `/v1/models` with the key when it is saved, the provider is re-enabled, or on **Refresh models**. Before the first discovery the Claude provider's list is used, and when discovery fails the stored list is kept. `[1m]` variants work as for Claude.
-- **Claude Cloud** has no discovery of its own: its picker offers the Claude provider's models under their plain ids, plus the tab's default model.
+- **Claude Cloud** has no discovery of its own: its picker offers the Claude provider's models under their plain ids.
 - **Cursor** models (and their per-model reasoning-effort tiers) are discovered when the API key is saved or the provider is re-enabled.
 - **Grok** models are discovered from the Grok CLI over ACP when the provider is enabled, after a sign-in, and after a CLI install from the panel.
 - **DeepSeek** models are discovered from DeepSeek's `/models` when the key is saved, the provider is re-enabled, or the base URL changes. When discovery fails the stored list is kept, and before the first discovery the tab offers `deepseek-flash` and `deepseek-v4-pro`.
+
+**A new chat always names its model.** New Chat sends the model it shows; `POST /api/conversation/bootstrap` without a `model` (and a first `/api/message` that creates the chat) is refused with 400 `MODEL_REQUIRED` and the models on offer in `supportedModels`, for every provider. A message to an existing chat without a model keeps that chat's own model; an old chat that has none is refused with "Choose a model in ⚙" (409 `CONVERSATION_MODEL_REQUIRED`) and never given another model, and a turn of such a chat queued another way (a schedule, a relay event, a plan card) fails with the same note (`relay.model-required`). No provider has a default model: the provider tabs have no default-model field, and discovery lists only what the provider reports.
+
+On upgrade, once, each live chat that had no model of its own keeps its provider's former default as its own model (migration 0056): the default its provider tab last saved, or, when it saved none or one that is not a valid model id, the built-in default the tab fell back to (Claude `claude-sonnet-5`, Claude Cloud `claude-sonnet-5-5`, Cursor `composer-2.5`, DeepSeek `deepseek-flash`, Grok `grok-4.5`, OpenAI `gpt-4o`; Claude API the model it worked out from its own and Claude's models). Archived chats and Copilot chats are left as they are; the relay log names how many of each provider it stamped and left. A Copilot chat left so takes the model the composer shows on its next send from the web UI; another send that names no model gets "Choose a model in ⚙", save that one through the message route runs on the model the chat's last message named, when there is one.
 
 Use **🤗 Select Models** to choose which variants show up in the composer, then **💾 Save enabled models**; **Refresh** reruns discovery for every enabled runtime. The modal has one tab per runtime — **Copilot**, **OpenAI**, **Claude SDK**, **Claude API**, **Cursor SDK**, **Grok**, **DeepSeek** — and each tab lists only the models that runtime serves; there is no cross-runtime switching inside a conversation. Claude Cloud has no tab there.

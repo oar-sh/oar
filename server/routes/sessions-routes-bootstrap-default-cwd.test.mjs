@@ -9,7 +9,7 @@ import {
 import { resolveBootstrapModelSelection } from './conversation-bootstrap-routes.mjs';
 import { normalizePreferredReasoningEffort } from './sessions-helpers.mjs';
 
-test('parseOpenAISettingsUpdateRequest accepts save and remove requests', () => {
+test('parseOpenAISettingsUpdateRequest accepts save and remove requests, without a model', () => {
   assert.deepEqual(parseOpenAISettingsUpdateRequest({
     apiKey: 'sk-test',
     model: 'gpt-4o',
@@ -17,7 +17,6 @@ test('parseOpenAISettingsUpdateRequest accepts save and remove requests', () => 
     ok: true,
     remove: false,
     apiKey: 'sk-test',
-    model: 'gpt-4o',
     enabled: true,
   });
   assert.deepEqual(parseOpenAISettingsUpdateRequest({
@@ -27,7 +26,6 @@ test('parseOpenAISettingsUpdateRequest accepts save and remove requests', () => 
     ok: true,
     remove: true,
     apiKey: '',
-    model: 'gpt-4o',
     enabled: false,
   });
 });
@@ -61,25 +59,17 @@ test('resolveBootstrapModelSelection prefers requested model when supported', ()
   const selected = resolveBootstrapModelSelection({
     requestedModel: 'gpt-5.4-mini',
     modelState: { models: ['gpt-5.4-mini', 'claude-4-sonnet'], currentModel: 'claude-4-sonnet' },
-    defaultModel: 'gpt-5.4-mini',
   });
   assert.equal(selected, 'gpt-5.4-mini');
 });
 
-test('resolveBootstrapModelSelection falls back to current/default model', () => {
-  const selectedCurrent = resolveBootstrapModelSelection({
+test('resolveBootstrapModelSelection picks no current or default model for one the catalogue does not list', () => {
+  const unlisted = resolveBootstrapModelSelection({
     requestedModel: 'unknown-model',
     modelState: { models: ['gpt-5.4-mini'], currentModel: 'gpt-5.4-mini', defaultModel: 'gpt-5.4-mini' },
-    defaultModel: 'gpt-5.4-mini',
   });
-  assert.equal(selectedCurrent, 'gpt-5.4-mini');
-
-  const selectedFallback = resolveBootstrapModelSelection({
-    requestedModel: '',
-    modelState: { models: [] },
-    defaultModel: 'gpt-5.4-mini',
-  });
-  assert.equal(selectedFallback, 'gpt-5.4-mini');
+  assert.equal(unlisted, '');
+  assert.equal(resolveBootstrapModelSelection({ requestedModel: '', modelState: { models: [], currentModel: 'gpt-5.4-mini' } }), '');
 });
 
 // platform-agnostic: request parsing only reads the body alias and hands the

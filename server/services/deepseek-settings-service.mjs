@@ -4,8 +4,8 @@
 //
 // One API key per relay, stored like the OpenAI and Cursor keys in the
 // settings table and never sent to the browser. Next to it: the switch, the
-// default model, the discovered models and which of them are on for the
-// composer (provider-model-state.mjs), an optional base URL, and the commit
+// discovered models and which of them are on for the composer
+// (provider-model-state.mjs), an optional base URL, and the commit
 // attribution of DeepSeek chats. Discovery asks DeepSeek's `GET /models`
 // (shared/deepseek-api.mjs); when it has not run or failed, the built-in list
 // stands in.
@@ -17,7 +17,6 @@ import {
   DEEPSEEK_REASONING_EFFORTS,
   DEFAULT_DEEPSEEK_ATTRIBUTION,
   DEFAULT_DEEPSEEK_BASE_URL,
-  DEFAULT_DEEPSEEK_MODEL,
   DEFAULT_DEEPSEEK_MODELS,
   isDeepSeekModelId,
 } from '../../shared/deepseek-models.mjs';
@@ -27,7 +26,6 @@ import { createProviderModelStateStore } from './provider-model-state.mjs';
 
 export const DEEPSEEK_API_KEY_SETTING_KEY = 'deepseek_api_key';
 export const DEEPSEEK_ENABLED_SETTING_KEY = 'deepseek_enabled';
-export const DEEPSEEK_MODEL_SETTING_KEY = 'deepseek_model';
 export const DEEPSEEK_MODELS_SETTING_KEY = 'deepseek_models';
 // The allowlist before 0.9.24: read once to build the model map, then left
 // as it is so an older version still finds it.
@@ -99,11 +97,10 @@ function parseMonthlyBudgetCurrency(value) {
 }
 
 /**
- * Reads `{ apiKey?, enabled?, model?, enabledModels?, autoEnableNew?,
- * baseUrl?, attribution?, monthlyBudget?, monthlyBudgetCurrency?,
- * startingBalance?, startingBalanceEdited?, remove? }` from a
- * request body. The
- * key is never echoed in an error.
+ * Reads `{ apiKey?, enabled?, enabledModels?, autoEnableNew?, baseUrl?,
+ * attribution?, monthlyBudget?, monthlyBudgetCurrency?, startingBalance?,
+ * startingBalanceEdited?, remove? }` from a request body. A `model` an older
+ * client sends is taken and ignored. The key is never echoed in an error.
  */
 export function parseDeepSeekSettingsUpdateRequest(body = {}) {
   const payload = body && typeof body === 'object' && !Array.isArray(body) ? body : {};
@@ -118,11 +115,6 @@ export function parseDeepSeekSettingsUpdateRequest(body = {}) {
   if (hasOwn(payload, 'enabled')) {
     if (typeof payload.enabled !== 'boolean') return { ok: false, error: 'enabled must be true or false' };
     update.enabled = payload.enabled;
-  }
-  if (hasOwn(payload, 'model')) {
-    const model = toText(payload.model) || DEFAULT_DEEPSEEK_MODEL;
-    if (!isUsableModelId(model)) return { ok: false, error: 'Invalid DeepSeek model ID' };
-    update.model = model;
   }
   if (hasOwn(payload, 'enabledModels')) {
     if (!Array.isArray(payload.enabledModels)) return { ok: false, error: 'enabledModels must be a list' };
@@ -166,7 +158,7 @@ export function parseDeepSeekSettingsUpdateRequest(body = {}) {
     if (monthlyBudgetCurrency === undefined) return { ok: false, error: 'monthlyBudgetCurrency must be "USD", "CNY" or empty' };
     update.monthlyBudgetCurrency = monthlyBudgetCurrency;
   }
-  if (Object.keys(update).length === 1) return { ok: false, error: 'No DeepSeek settings update provided' };
+  if (Object.keys(update).length === 1 && !hasOwn(payload, 'model')) return { ok: false, error: 'No DeepSeek settings update provided' };
   if (update.apiKey && !hasOwn(update, 'enabled')) update.enabled = true;
   return { ok: true, ...update };
 }
@@ -192,11 +184,6 @@ export function createDeepSeekSettingsService({
     } catch {
       return [];
     }
-  }
-
-  function readModel() {
-    const stored = toText(readSetting(DEEPSEEK_MODEL_SETTING_KEY));
-    return stored && isUsableModelId(stored) ? stored : DEFAULT_DEEPSEEK_MODEL;
   }
 
   function readBaseUrl() {
@@ -233,13 +220,11 @@ export function createDeepSeekSettingsService({
   function getSettings() {
     const apiKey = toText(readSetting(DEEPSEEK_API_KEY_SETTING_KEY));
     const enabledSetting = toText(readSetting(DEEPSEEK_ENABLED_SETTING_KEY));
-    const model = readModel();
     const discovered = readList(DEEPSEEK_MODELS_SETTING_KEY);
-    const availableModels = uniqueModels([model, ...(discovered.length ? discovered : DEFAULT_DEEPSEEK_MODELS)]);
-    // The default model always stays on; the others as the model map says.
+    const availableModels = uniqueModels(discovered.length ? discovered : DEFAULT_DEEPSEEK_MODELS);
+    // The models that are on, as the model map says.
     const enabled = modelState.resolve(DEEPSEEK_PROVIDER_TYPE, {
       availableModels,
-      defaultModel: model,
       legacyAllowlist: () => readList(DEEPSEEK_ENABLED_MODELS_SETTING_KEY),
     });
     const models = uniqueModels(enabled.models);
@@ -247,7 +232,6 @@ export function createDeepSeekSettingsService({
       configured: !!apiKey,
       enabled: !!apiKey && (enabledSetting === '' || enabledSetting === 'true'),
       apiKey,
-      model,
       models,
       availableModels,
       autoEnableNew: enabled.autoEnableNew,
@@ -336,15 +320,13 @@ export function createDeepSeekSettingsService({
       }
     }
     if (hasOwn(parsed, 'enabled') || keyChanged) writeSetting(DEEPSEEK_ENABLED_SETTING_KEY, nextEnabled ? 'true' : 'false', stamp);
-    if (hasOwn(parsed, 'model')) writeSetting(DEEPSEEK_MODEL_SETTING_KEY, parsed.model, stamp);
     if (hasOwn(parsed, 'enabledModels') || hasOwn(parsed, 'autoEnableNew')) {
       // The models Select Models showed are set as ticked; an empty list
-      // leaves the default model alone, never all.
+      // turns them all off, never all on.
       modelState.select(DEEPSEEK_PROVIDER_TYPE, {
         enabledModels: parsed.enabledModels,
         // The rows the browser drew; an older page sends none.
         shownModels: parsed.shownModels || previous.availableModels,
-        defaultModel: readModel(),
         autoEnableNew: parsed.autoEnableNew,
       });
     }

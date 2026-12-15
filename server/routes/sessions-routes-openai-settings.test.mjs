@@ -11,7 +11,6 @@ test('parses provider toggles without requiring an API key', () => {
       ok: true,
       remove: false,
       apiKey: '',
-      model: 'gpt-4o',
       enabled: false,
     },
   );
@@ -28,26 +27,41 @@ test('parses provider toggles without requiring an API key', () => {
 
 test('baseUrl is only included when explicitly provided', () => {
   assert.deepEqual(
-    parseOpenAISettingsUpdateRequest({ model: 'gpt-4o' }),
+    parseOpenAISettingsUpdateRequest({ enabled: true }),
     {
       ok: true,
       remove: false,
       apiKey: '',
-      model: 'gpt-4o',
-      enabled: undefined,
+      enabled: true,
     },
   );
   assert.deepEqual(
-    parseOpenAISettingsUpdateRequest({ model: 'gpt-4o', baseUrl: 'https://proxy.example/v1' }),
+    parseOpenAISettingsUpdateRequest({ baseUrl: 'https://proxy.example/v1' }),
     {
       ok: true,
       remove: false,
       apiKey: '',
-      model: 'gpt-4o',
       baseUrl: 'https://proxy.example/v1',
       enabled: undefined,
     },
   );
+});
+
+test('a model is taken and ignored: there is no default model', () => {
+  for (const model of ['gpt-4o', 'bad model !!', '']) {
+    assert.deepEqual(parseOpenAISettingsUpdateRequest({ model }), {
+      ok: true,
+      remove: false,
+      apiKey: '',
+      enabled: undefined,
+    }, model);
+  }
+  assert.deepEqual(parseOpenAISettingsUpdateRequest({ remove: true, model: 'gpt-4o' }), {
+    ok: true,
+    remove: true,
+    apiKey: '',
+    enabled: false,
+  });
 });
 
 test('saving a new API key enables OpenAI unless explicitly disabled', () => {
@@ -83,15 +97,17 @@ test('OpenAI models are merged only when OpenAI API key is enabled', () => {
   });
   assert.deepEqual(configuredButDisabled.models, ['claude-sonnet']);
 
+  // An older settings object's model is no default: only the list is offered.
   const enabled = buildModelCatalogWithOpenAIProvider(base, {
     configured: true,
     enabled: true,
     model: 'gpt-4o',
     models: ['gpt-4o-mini'],
   });
-  assert.deepEqual(enabled.models, ['gpt-4o', 'gpt-4o-mini', 'claude-sonnet']);
-  assert.equal(enabled.modelMetadataByModel['gpt-4o'].provider, 'openai-byok');
-  assert.deepEqual(enabled.reasoningByProvider.openai['gpt-4o'], ['none']);
+  assert.deepEqual(enabled.models, ['gpt-4o-mini', 'claude-sonnet']);
+  assert.equal(enabled.modelMetadataByModel['gpt-4o-mini'].provider, 'openai-byok');
+  assert.deepEqual(enabled.reasoningByProvider.openai['gpt-4o-mini'], ['none']);
+  assert.equal(enabled.modelMetadataByModel['gpt-4o'], undefined);
   assert.equal(enabled.defaultModel, undefined);
 });
 

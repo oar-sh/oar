@@ -100,8 +100,9 @@ test.describe("Claude API settings", () => {
     await expect(page.locator("#claude-api-enabled-toggle")).toBeChecked();
     await expect(page.locator("#claude-api-key-input")).toHaveValue("");
     await expect(page.locator("#claude-api-key-input")).toHaveAttribute("placeholder", /Saved API key/);
-    await expect(page.locator("#claude-api-model-select option")).toHaveText(DISCOVERED);
-    await expect(page.locator("#claude-api-model-select")).toHaveValue("claude-sonnet-5-5");
+    // The key's list, and no default-model field on the tab.
+    await expect.poll(async () => (await readSettings()).availableModels).toEqual(expect.arrayContaining(DISCOVERED));
+    await expect(page.locator("#claude-api-model-select")).toHaveCount(0);
     await expect(page.locator("#claude-api-monthly-cap-input")).toHaveValue("25");
     await expect(page.locator("#claude-api-models-status")).toBeHidden();
 
@@ -130,17 +131,16 @@ test.describe("Claude API settings", () => {
     const before = fake.seen.length;
     await page.locator("#claude-api-refresh-btn").click();
     await expect.poll(() => fake.seen.length).toBeGreaterThan(before);
-    await expect(page.locator("#claude-api-model-select option")).toHaveText(DISCOVERED);
+    await expect.poll(async () => (await readSettings()).availableModels).toEqual(expect.arrayContaining(DISCOVERED));
   });
 
-  test("the default model and the cap are saved; an emptied cap is no cap", async ({ page }) => {
+  test("the cap is saved; an emptied cap is no cap; no default model is kept", async ({ page }) => {
     await loadApp(page);
     await openTab(page);
-    await page.locator("#claude-api-model-select").selectOption("claude-opus-5-5");
     await page.locator("#claude-api-monthly-cap-input").fill("");
     await page.locator("#claude-api-save-btn").click();
-    await expect.poll(async () => (await readSettings()).model).toBe("claude-opus-5-5");
-    expect((await readSettings()).monthlyCapUsd).toBeNull();
+    await expect.poll(async () => (await readSettings()).monthlyCapUsd).toBeNull();
+    expect(await readSettings()).not.toHaveProperty("model");
     await expect(page.locator("#claude-api-monthly-cap-input")).toHaveValue("");
     await expect(page.locator("#claude-api-monthly-cap-input")).toHaveAttribute("placeholder", "No cap");
   });
@@ -156,8 +156,8 @@ test.describe("Claude API settings", () => {
     await expect(tab).toHaveClass(/active/);
     const rows = page.locator(".model-variant-checkbox[data-claude-api-model]");
     await expect(rows).toHaveCount(DISCOVERED.length);
-    // The default model stays on and cannot be turned off.
-    await expect(page.locator('.model-variant-checkbox[data-claude-api-model="claude-opus-5-5"]')).toBeDisabled();
+    // No default model: every row can be turned off.
+    await expect(page.locator('.model-variant-checkbox[data-claude-api-model="claude-opus-5-5"]')).toBeEnabled();
     await page.locator('.model-variant-checkbox[data-claude-api-model="claude-haiku-4-5-20251001"]').uncheck();
     await page.locator("#summary-modal-save-models").click();
     await expect.poll(async () => (await readSettings()).models).not.toContain("claude-haiku-4-5-20251001");

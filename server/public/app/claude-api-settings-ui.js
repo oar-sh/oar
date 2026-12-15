@@ -1,6 +1,6 @@
 // Settings → Providers → Claude API: Claude chats on an API key from the
 // Claude Console. The key (written, never read back: the tab only says that
-// one is saved), the switch, the default model and the monthly spend cap.
+// one is saved), the switch and the monthly spend cap.
 // The relay asks Anthropic for the key's models when a key is saved, when the
 // provider is switched on again, and on Refresh models. Commit attribution,
 // the background command limit, the effort levels and the compaction window
@@ -16,15 +16,9 @@ export const CLAUDE_API_KEYS_URL = 'https://platform.claude.com/settings/keys';
 
 let updateInFlight = false;
 let inputsDirty = false;
-// The default model was picked by hand since the tab was filled. Only such a
-// pick, from the key's own list, is saved as the default: a save that sends
-// whatever the select shows would pin a model the key may not have (before
-// discovery the select shows the Claude tab's list).
-let modelChosen = false;
 let state = {
   configured: false,
   enabled: false,
-  model: '',
   availableModels: [],
   discovered: false,
   monthlyCapUsd: null,
@@ -34,7 +28,6 @@ const listeners = new Set();
 
 const CONTROL_IDS = [
   'claude-api-key-input',
-  'claude-api-model-select',
   'claude-api-monthly-cap-input',
   'claude-api-enabled-toggle',
   'claude-api-save-btn',
@@ -47,14 +40,13 @@ function element(id) {
 }
 
 function ensureInputTracking() {
-  for (const id of ['claude-api-key-input', 'claude-api-model-select', 'claude-api-monthly-cap-input']) {
+  for (const id of ['claude-api-key-input', 'claude-api-monthly-cap-input']) {
     const input = element(id);
     if (!input || input.dataset.claudeApiDirtyTracking === '1') continue;
     input.dataset.claudeApiDirtyTracking = '1';
-    input.addEventListener(input.tagName === 'SELECT' ? 'change' : 'input', () => {
+    input.addEventListener('input', () => {
       inputsDirty = true;
       if (id === 'claude-api-monthly-cap-input') showCapError('');
-      if (id === 'claude-api-model-select') modelChosen = true;
     });
   }
 }
@@ -64,18 +56,6 @@ function setControlsDisabled(disabled) {
     const control = element(id);
     if (control) control.disabled = disabled;
   }
-}
-
-function fillModelSelect(select) {
-  const models = Array.from(new Set([state.model, ...state.availableModels].filter(Boolean)));
-  select.innerHTML = '';
-  for (const model of models) {
-    const option = document.createElement('option');
-    option.value = model;
-    option.textContent = model;
-    select.appendChild(option);
-  }
-  select.value = state.model;
 }
 
 /** The cap as the field shows it: "25", "12.5", or '' for none. */
@@ -116,11 +96,7 @@ export function claudeApiSettingsStatus(settings = {}) {
   // Anthropic refused the key when it was saved or its models refreshed: the
   // key stays saved, and the tab says why it does not work yet.
   if (settings.configured === true && settings.discoveryError?.error) {
-    const changed = settings.discoveryError.defaultModelChanged;
-    const note = changed?.from && changed?.to
-      ? ` Until it lists this key's models, the default model is ${changed.to} (was ${changed.from}).`
-      : '';
-    return { text: `API key saved, but Anthropic refused it: ${settings.discoveryError.error}${note}`, state: 'error' };
+    return { text: `API key saved, but Anthropic refused it: ${settings.discoveryError.error}`, state: 'error' };
   }
   if (settings.configured === true && settings.enabled === true) {
     return {
@@ -154,7 +130,6 @@ export function applyClaudeApiSettingsState(settings = {}, { resetInputs = false
   state = {
     configured: settings?.configured === true,
     enabled: settings?.configured === true && settings?.enabled === true,
-    model: String(settings?.model || state.model || '').trim(),
     availableModels: available.length ? available : state.availableModels,
     discovered: settings?.discovered === true,
     monthlyCapUsd: Number.isFinite(cap) && cap > 0 ? cap : null,
@@ -174,17 +149,12 @@ export function applyClaudeApiSettingsState(settings = {}, { resetInputs = false
     keyInput.value = '';
     keyInput.placeholder = state.configured ? 'Saved API key (enter to replace)' : 'Claude Console API key…';
   }
-  const modelSelect = element('claude-api-model-select');
-  if (modelSelect && !keepInputs) fillModelSelect(modelSelect);
   const capInput = element('claude-api-monthly-cap-input');
   if (capInput && !keepInputs) {
     capInput.value = claudeApiCapInputText(state.monthlyCapUsd);
     showCapError('');
   }
-  if (resetInputs) {
-    inputsDirty = false;
-    modelChosen = false;
-  }
+  if (resetInputs) inputsDirty = false;
   const toggle = element('claude-api-enabled-toggle');
   if (toggle) {
     toggle.checked = state.enabled;
@@ -197,7 +167,7 @@ export function applyClaudeApiSettingsState(settings = {}, { resetInputs = false
   const modelsNote = element('claude-api-models-status');
   if (modelsNote) {
     modelsNote.textContent = state.configured && !state.discovered
-      ? 'Not listed by Anthropic yet: these are the Claude tab\'s models until the key\'s list is read.'
+      ? 'Not listed by Anthropic yet: the Claude tab\'s models stand in until the key\'s list is read.'
       : '';
     modelsNote.hidden = !modelsNote.textContent;
   }
@@ -220,7 +190,6 @@ export async function refreshClaudeApiSettingsState() {
 /** Called when the Settings modal opens. */
 export async function syncClaudeApiSettingsInputs() {
   inputsDirty = false;
-  modelChosen = false;
   ensureInputTracking();
   const status = element('claude-api-settings-status');
   const settings = await refreshClaudeApiSettingsState();
@@ -269,18 +238,12 @@ export async function saveClaudeApiSettings() {
     capInput?.focus?.();
     return;
   }
-  // A pick from the key's discovered list; otherwise the relay keeps the
-  // default it has, or derives one from the key's models.
-  const model = modelChosen && state.discovered
-    ? String(element('claude-api-model-select')?.value || '').trim()
-    : '';
   await runUpdate({
     apiKey,
-    ...(model ? { model } : {}),
     monthlyCapUsd: cap.capUsd,
     enabled: state.configured ? state.enabled : true,
   }, {
-    successText: (result) => (result.model ? `Claude API settings saved for ${result.model}.` : 'Claude API settings saved.'),
+    successText: 'Claude API settings saved.',
     failureText: 'Failed to save Claude API settings.',
     resetInputs: true,
   });
@@ -356,7 +319,6 @@ export function openClaudeTabFromClaudeApi() {
 export function __resetClaudeApiSettingsUiForTests() {
   updateInFlight = false;
   inputsDirty = false;
-  modelChosen = false;
-  state = { configured: false, enabled: false, model: '', availableModels: [], discovered: false, monthlyCapUsd: null, discoveryError: null };
+  state = { configured: false, enabled: false, availableModels: [], discovered: false, monthlyCapUsd: null, discoveryError: null };
   listeners.clear();
 }

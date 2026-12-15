@@ -211,10 +211,9 @@ import {
   mergeUnseenByTab,
   modelCheckboxSelection,
   modelRefreshBlockFields,
-  modelRowSdkModelId,
   modelSelectionSignature,
   modelTabAutoEnableNew,
-  modelTabFallbackModel,
+  modelTabFellBack,
   normalizeCopilotModelState,
   renderModelAutoEnableRowHtml,
   renderModelFallbackWarningHtml,
@@ -391,7 +390,6 @@ import {
   toggleClaudeProvider,
   applyClaudeSettingsState,
   refreshClaudeSettingsState,
-  saveGrokSettings,
   toggleGrokProvider,
   applyGrokSettingsState,
   refreshGrokSettingsState,
@@ -2770,7 +2768,6 @@ function applyModelVariantCatalogState(payload) {
       : [],
     claudeModels: payload?.claudeModels && typeof payload.claudeModels === 'object'
       ? {
-        defaultModel: String(payload.claudeModels.defaultModel || '').trim(),
         availableModels: Array.isArray(payload.claudeModels.availableModels)
           ? payload.claudeModels.availableModels.map((value) => String(value || '').trim()).filter(Boolean)
           : [],
@@ -2782,7 +2779,6 @@ function applyModelVariantCatalogState(payload) {
       : null,
     cursorModels: payload?.cursorModels && typeof payload.cursorModels === 'object'
       ? {
-        defaultModel: String(payload.cursorModels.defaultModel || '').trim(),
         availableModels: Array.isArray(payload.cursorModels.availableModels)
           ? payload.cursorModels.availableModels.map((value) => String(value || '').trim()).filter(Boolean)
           : [],
@@ -2794,7 +2790,6 @@ function applyModelVariantCatalogState(payload) {
       : null,
     grokModels: payload?.grokModels && typeof payload.grokModels === 'object'
       ? {
-        defaultModel: String(payload.grokModels.defaultModel || '').trim(),
         availableModels: Array.isArray(payload.grokModels.availableModels)
           ? payload.grokModels.availableModels.map((value) => String(value || '').trim()).filter(Boolean)
           : [],
@@ -2806,7 +2801,6 @@ function applyModelVariantCatalogState(payload) {
       : null,
     deepseekModels: payload?.deepseekModels && typeof payload.deepseekModels === 'object'
       ? {
-        defaultModel: String(payload.deepseekModels.defaultModel || '').trim(),
         availableModels: Array.isArray(payload.deepseekModels.availableModels)
           ? payload.deepseekModels.availableModels.map((value) => String(value || '').trim()).filter(Boolean)
           : [],
@@ -2818,7 +2812,6 @@ function applyModelVariantCatalogState(payload) {
       : null,
     claudeApiModels: payload?.claudeApiModels && typeof payload.claudeApiModels === 'object'
       ? {
-        defaultModel: String(payload.claudeApiModels.defaultModel || '').trim(),
         availableModels: Array.isArray(payload.claudeApiModels.availableModels)
           ? payload.claudeApiModels.availableModels.map((value) => String(value || '').trim()).filter(Boolean)
           : [],
@@ -2832,7 +2825,6 @@ function applyModelVariantCatalogState(payload) {
     // (the OpenAI tab then lists its models as managed in settings).
     openaiModels: payload?.openaiModels && typeof payload.openaiModels === 'object'
       ? {
-        defaultModel: String(payload.openaiModels.defaultModel || '').trim(),
         availableModels: Array.isArray(payload.openaiModels.availableModels)
           ? payload.openaiModels.availableModels.map((value) => String(value || '').trim()).filter(Boolean)
           : [],
@@ -3006,10 +2998,8 @@ function renderModelVariantCatalogBody() {
   const claudeCatalog = modelVariantCatalogState.claudeModels;
   if (claudeCatalog?.availableModels?.length) {
     const claudeEnabledSet = new Set(claudeCatalog.enabledModels || []);
-    const claudeDefaultModel = String(claudeCatalog.defaultModel || '').trim();
     const providerRows = [];
     for (const [index, claudeModelId] of claudeCatalog.availableModels.entries()) {
-      const isDefaultModel = claudeModelId === claudeDefaultModel;
       providerRows.push({
         variantId: `${claudeModelId}--provider-claude`,
         baseModelId: claudeModelId,
@@ -3017,10 +3007,8 @@ function renderModelVariantCatalogBody() {
         label: humanizeModelLabel(claudeModelId),
         releaseStatus: null,
         reasoningEffort: null,
-        // The default model always stays enabled; deselecting it would leave
-        // Claude conversations without a model.
-        selectable: !isDefaultModel,
-        enabled: claudeEnabledSet.has(claudeModelId) || isDefaultModel,
+        selectable: true,
+        enabled: claudeEnabledSet.has(claudeModelId),
         claudeModelId,
         sortOrder: index,
       });
@@ -3030,10 +3018,8 @@ function renderModelVariantCatalogBody() {
   const cursorCatalog = modelVariantCatalogState.cursorModels;
   if (cursorCatalog?.availableModels?.length) {
     const cursorEnabledSet = new Set(cursorCatalog.enabledModels || []);
-    const cursorDefaultModel = String(cursorCatalog.defaultModel || '').trim();
     const providerRows = [];
     for (const [index, cursorModelId] of cursorCatalog.availableModels.entries()) {
-      const isDefaultModel = cursorModelId === cursorDefaultModel;
       providerRows.push({
         variantId: `${cursorModelId}--provider-cursor`,
         baseModelId: cursorModelId,
@@ -3041,10 +3027,8 @@ function renderModelVariantCatalogBody() {
         label: humanizeModelLabel(cursorModelId),
         releaseStatus: null,
         reasoningEffort: null,
-        // The default model always stays enabled; deselecting it would leave
-        // Cursor conversations without a model.
-        selectable: !isDefaultModel,
-        enabled: cursorEnabledSet.has(cursorModelId) || isDefaultModel,
+        selectable: true,
+        enabled: cursorEnabledSet.has(cursorModelId),
         cursorModelId,
         sortOrder: index,
       });
@@ -3054,10 +3038,8 @@ function renderModelVariantCatalogBody() {
   const grokCatalog = modelVariantCatalogState.grokModels;
   if (grokCatalog?.availableModels?.length) {
     const grokEnabledSet = new Set(grokCatalog.enabledModels || []);
-    const grokDefaultModel = String(grokCatalog.defaultModel || '').trim();
     const providerRows = [];
     for (const [index, grokModelId] of grokCatalog.availableModels.entries()) {
-      const isDefaultModel = grokModelId === grokDefaultModel;
       providerRows.push({
         variantId: `${grokModelId}--provider-grok`,
         baseModelId: grokModelId,
@@ -3065,10 +3047,8 @@ function renderModelVariantCatalogBody() {
         label: humanizeModelLabel(grokModelId),
         releaseStatus: null,
         reasoningEffort: null,
-        // The default model always stays enabled; deselecting it would leave
-        // Grok conversations without a model.
-        selectable: !isDefaultModel,
-        enabled: grokEnabledSet.has(grokModelId) || isDefaultModel,
+        selectable: true,
+        enabled: grokEnabledSet.has(grokModelId),
         grokModelId,
         sortOrder: index,
       });
@@ -3078,10 +3058,8 @@ function renderModelVariantCatalogBody() {
   const deepseekCatalog = modelVariantCatalogState.deepseekModels;
   if (deepseekCatalog?.availableModels?.length) {
     const deepseekEnabledSet = new Set(deepseekCatalog.enabledModels || []);
-    const deepseekDefaultModel = String(deepseekCatalog.defaultModel || '').trim();
     const providerRows = [];
     for (const [index, deepseekModelId] of deepseekCatalog.availableModels.entries()) {
-      const isDefaultModel = deepseekModelId === deepseekDefaultModel;
       providerRows.push({
         variantId: `${deepseekModelId}--provider-deepseek`,
         baseModelId: deepseekModelId,
@@ -3089,9 +3067,8 @@ function renderModelVariantCatalogBody() {
         label: humanizeModelLabel(deepseekModelId),
         releaseStatus: null,
         reasoningEffort: null,
-        // The default model always stays enabled, as for the other providers.
-        selectable: !isDefaultModel,
-        enabled: deepseekEnabledSet.has(deepseekModelId) || isDefaultModel,
+        selectable: true,
+        enabled: deepseekEnabledSet.has(deepseekModelId),
         deepseekModelId,
         sortOrder: index,
       });
@@ -3101,12 +3078,10 @@ function renderModelVariantCatalogBody() {
   const claudeApiCatalog = modelVariantCatalogState.claudeApiModels;
   if (claudeApiCatalog?.availableModels?.length) {
     const claudeApiEnabledSet = new Set(claudeApiCatalog.enabledModels || []);
-    const claudeApiDefaultModel = String(claudeApiCatalog.defaultModel || '').trim();
     // Named by model; two snapshots that would read the same keep their ids.
     const claudeApiLabels = distinctModelLabels(claudeApiCatalog.availableModels);
     const providerRows = [];
     for (const [index, claudeApiModelId] of claudeApiCatalog.availableModels.entries()) {
-      const isDefaultModel = claudeApiModelId === claudeApiDefaultModel;
       providerRows.push({
         variantId: `${claudeApiModelId}--provider-claude-api`,
         baseModelId: claudeApiModelId,
@@ -3114,9 +3089,8 @@ function renderModelVariantCatalogBody() {
         label: claudeApiLabels.get(claudeApiModelId) || claudeApiModelId,
         releaseStatus: null,
         reasoningEffort: null,
-        // The default model always stays enabled, as for the other providers.
-        selectable: !isDefaultModel,
-        enabled: claudeApiEnabledSet.has(claudeApiModelId) || isDefaultModel,
+        selectable: true,
+        enabled: claudeApiEnabledSet.has(claudeApiModelId),
         claudeApiModelId,
         sortOrder: index,
       });
@@ -3183,7 +3157,7 @@ function renderModelVariantCatalogBody() {
     ? renderModelAutoEnableRowHtml(modelVariantCatalogProviderTab, tabAutoEnableNew)
     : '';
   const fallbackWarningHtml = renderModelFallbackWarningHtml(
-    modelTabFallbackModel(modelVariantCatalogState, modelVariantCatalogProviderTab),
+    modelTabFellBack(modelVariantCatalogState, modelVariantCatalogProviderTab),
   );
   const providerTabButtons = `
     <div class="summary-tab-strip" style="display:flex;flex-wrap:wrap;gap:calc(4px * var(--ui-scale)) calc(5px * var(--ui-scale));align-items:center;">
@@ -3246,10 +3220,6 @@ function renderModelVariantCatalogBody() {
         : '';
       const variantRowsHtml = variantRows.map((row) => {
         const selectable = row.selectable !== false;
-        // SDK-provider rows (Claude/Cursor/Grok/DeepSeek/OpenAI) carry their own
-        // enabled flag; only Copilot variant rows read the enabledVariantIds
-        // selection (renderModelVariantCheckboxHtml).
-        const sdkProviderModelId = modelRowSdkModelId(row);
         const effortChip = row.reasoningEffort
           ? ` <span class="model-reasoning-chip">${escHtml(row.reasoningEffort)}</span>`
           : '';
@@ -3257,11 +3227,7 @@ function renderModelVariantCatalogBody() {
         const statusChip = unavailable
           ? ' <span class="model-reasoning-chip model-reasoning-chip-warn">unavailable</span>'
           : '';
-        const fixedChip = !selectable
-          ? (sdkProviderModelId
-            ? ' <span class="model-reasoning-chip">default model</span>'
-            : ' <span class="model-reasoning-chip">managed in settings</span>')
-          : '';
+        const fixedChip = !selectable ? ' <span class="model-reasoning-chip">managed in settings</span>' : '';
         const newChip = isUnseenModelRow(row, tabUnseenIds) ? renderNewModelChipHtml() : '';
         return `
           <label class="model-variant-row">
@@ -3383,7 +3349,7 @@ async function saveSelectedModelsFromModal() {
   const body = document.getElementById('summary-modal-body');
   if (!body) return;
   // Each provider's rendered rows: `enabled` the ticked model ids, `shown`
-  // every rendered one (the locked default model too). Read from the DOM,
+  // every rendered one. Read from the DOM,
   // never the catalog state: a models_updated may already hold a model this
   // render does not show, and the relay changes only the shown ids.
   const providerSelection = (attribute) => {
@@ -3484,7 +3450,6 @@ async function saveSelectedModelsFromModal() {
       applyClaudeApiSettingsState(savedClaudeApi);
     }
     if (openaiSelection.inputs.length) {
-      // No model named: the selection only, the default model stays.
       const savedOpenAI = await updateOpenAISettings({
         enabledModels: openaiSelection.enabled,
         shownModels: openaiSelection.shown,
@@ -6289,7 +6254,6 @@ window.applyAvailableUpdate = applyAvailableUpdate;
 window.cancelRunningUpdate = cancelRunningUpdate;
 window.dismissAvailableUpdate = dismissAvailableUpdate;
 window.dismissUpdateOutcome = dismissUpdateOutcome;
-window.saveGrokSettings = saveGrokSettings;
 window.saveDeepSeekSettings = saveDeepSeekSettings;
 window.removeDeepSeekSettings = removeDeepSeekSettings;
 window.toggleDeepSeekProvider = toggleDeepSeekProvider;

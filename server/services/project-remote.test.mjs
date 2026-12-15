@@ -136,7 +136,7 @@ function makeRelay(w, name) {
     },
     db,
     getCallerContext: async (conversationId) => ({
-      conversationId, title: 'planner', provider: 'claude', mode: 'agent', processingRowId: 'q-1', userMessageId: 'q-1', hops: 0, origins: [],
+      conversationId, title: 'planner', provider: 'claude', model: 'claude-sonnet-5', mode: 'agent', processingRowId: 'q-1', userMessageId: 'q-1', hops: 0, origins: [],
       ...(relay.callers.get(conversationId) || {}),
     }),
     requestApproval: async (request) => { relay.approvals.push(request); return true; },

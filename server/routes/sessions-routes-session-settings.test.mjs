@@ -234,7 +234,7 @@ function setup({ sdkSessionId = '', workerStatus = 'ready', onLaunch = null, pro
     return captured;
   };
   const bootstrap = async (body = {}, headers = {}, loopback = false, principal = undefined) => {
-    const created = await call('POST /api/conversation/bootstrap', { body: { title: 'Sample chat', relayMode: 'agent', ...body }, headers, loopback, principal });
+    const created = await call('POST /api/conversation/bootstrap', { body: { title: 'Sample chat', relayMode: 'agent', model: 'gpt-5.4-mini', ...body }, headers, loopback, principal });
     assert.equal(created.status, 200, JSON.stringify(created.body));
     return created.body.conversationId;
   };
@@ -503,7 +503,7 @@ test('a group the settings route made is one create_session can name; a new one 
   const groupId = made.body.groupCreated.id;
   // Both resolve against the same list with the same rule.
   const byName = await fx.call('POST /api/conversation/bootstrap', {
-    body: { title: 'Next part', relayMode: 'agent', origin: LOCAL_ORIGIN(lead), group: 'release PREP' }, headers: loopbackHeaders, loopback: true,
+    body: { title: 'Next part', relayMode: 'agent', model: 'gpt-5.4-mini', origin: LOCAL_ORIGIN(lead), group: 'release PREP' }, headers: loopbackHeaders, loopback: true,
   });
   assert.equal(byName.status, 200, JSON.stringify(byName.body));
   assert.equal(byName.body.group.id, groupId);
@@ -516,7 +516,7 @@ test('a group the settings route made is one create_session can name; a new one 
   const count = () => fx.db.prepare('SELECT COUNT(*) AS n FROM conversations').get().n;
   const conversationsBefore = count();
   const unknown = await fx.call('POST /api/conversation/bootstrap', {
-    body: { title: 'Elsewhere', relayMode: 'agent', origin: LOCAL_ORIGIN(lead), group: 'Not there', groupCreateAllowed: true }, headers: loopbackHeaders, loopback: true,
+    body: { title: 'Elsewhere', relayMode: 'agent', model: 'gpt-5.4-mini', origin: LOCAL_ORIGIN(lead), group: 'Not there', groupCreateAllowed: true }, headers: loopbackHeaders, loopback: true,
   });
   assert.equal(unknown.status, 403, JSON.stringify(unknown.body));
   assert.equal(unknown.body.code, 'AGENT_RIGHT_REQUIRED');
@@ -524,7 +524,7 @@ test('a group the settings route made is one create_session can name; a new one 
   assert.equal(count(), conversationsBefore);
   assert.equal(fx.conversationGroups.listGroups().length, groupsBefore, 'no group made');
   // The person's own bootstrap naming an unknown group is refused as before.
-  const person = await fx.call('POST /api/conversation/bootstrap', { body: { title: 'Mine', relayMode: 'agent', group: 'Not there' } });
+  const person = await fx.call('POST /api/conversation/bootstrap', { body: { title: 'Mine', relayMode: 'agent', model: 'gpt-5.4-mini', group: 'Not there' } });
   assert.equal(person.status, 400);
   assert.equal(person.body.code, 'SESSION_GROUP_NOT_FOUND');
 });
@@ -807,10 +807,10 @@ test('a session starts plan-only through create_session\'s bootstrap: in plan, r
   assert.equal(fx.row(id).preferred_relay_mode, 'plan', 'no mode named: plan');
   const named = await fx.bootstrap({ title: 'Plan lane 2', relayMode: 'plan', planOnly: true });
   assert.equal(fx.row(named).plan_only, 1);
-  const refused = await fx.call('POST /api/conversation/bootstrap', { body: { title: 'Bad', relayMode: 'agent', planOnly: true } });
+  const refused = await fx.call('POST /api/conversation/bootstrap', { body: { title: 'Bad', relayMode: 'agent', model: 'gpt-5.4-mini', planOnly: true } });
   assert.equal(refused.status, 400);
   assert.equal(refused.body.code, 'PLAN_ONLY_MODE');
-  const typed = await fx.call('POST /api/conversation/bootstrap', { body: { title: 'Bad', planOnly: 'yes' } });
+  const typed = await fx.call('POST /api/conversation/bootstrap', { body: { title: 'Bad', model: 'gpt-5.4-mini', planOnly: 'yes' } });
   assert.equal(typed.status, 400);
   // Plan mode alone never sets it.
   const plain = await fx.bootstrap({ title: 'Plain plan', relayMode: 'plan' });
@@ -1028,7 +1028,7 @@ test('an agent token starts no session past relay_tool: bootstrap refuses it, th
   const before = count();
   for (const principal of [agentPrincipal(lead), CLI_AGENT_PRINCIPAL]) {
     const refused = await fx.call('POST /api/conversation/bootstrap', {
-      body: { title: 'Side job', relayMode: 'agent', origin: LOCAL_ORIGIN(lead) },
+      body: { title: 'Side job', relayMode: 'agent', model: 'gpt-5.4-mini', origin: LOCAL_ORIGIN(lead) },
       headers: loopbackHeaders,
       principal,
     });
@@ -1065,7 +1065,7 @@ test('this relay\'s agent makes a group with the level or a session grant; it is
   assert.equal(granted.conversationGroups.getGroup(viaGrant.body.groupCreated.id).agentMade, true);
   // The bootstrap too: the new session goes into the group it makes.
   const started = await fx.call('POST /api/conversation/bootstrap', {
-    body: { title: 'Next part', relayMode: 'agent', origin: LOCAL_ORIGIN(lead), group: 'Fresh batch' }, headers: loopbackHeaders, loopback: true,
+    body: { title: 'Next part', relayMode: 'agent', model: 'gpt-5.4-mini', origin: LOCAL_ORIGIN(lead), group: 'Fresh batch' }, headers: loopbackHeaders, loopback: true,
   });
   assert.equal(started.status, 200, JSON.stringify(started.body));
   assert.equal(started.body.group.name, 'Fresh batch');
@@ -1111,7 +1111,7 @@ test('two calls on one ticket: one group at most, and the ticket is gone', async
   const { lead } = await fx.agentMade();
   await fx.allow(lead, 'once', 'Shared');
   const results = await Promise.all(['A', 'B'].map((title) => fx.call('POST /api/conversation/bootstrap', {
-    body: { title, relayMode: 'agent', origin: LOCAL_ORIGIN(lead), group: 'Shared' }, headers: loopbackHeaders, loopback: true,
+    body: { title, relayMode: 'agent', model: 'gpt-5.4-mini', origin: LOCAL_ORIGIN(lead), group: 'Shared' }, headers: loopbackHeaders, loopback: true,
   })));
   // The second either found the group the first made (and joined it) or
   // came before it and found no ticket left.
@@ -1126,7 +1126,7 @@ test('an "Allow once" ticket outlives a refusal after the decision, and goes onl
   const { lead, child } = await fx.agentMade();
   const ticket = (subject) => fx.agentRights.hasOnceTicket({ conversationId: lead, right: 'groups', subject });
   const start = (extra = {}) => fx.call('POST /api/conversation/bootstrap', {
-    body: { title: 'Next part', relayMode: 'agent', origin: LOCAL_ORIGIN(lead), group: 'Retry batch', ...extra }, headers: loopbackHeaders, loopback: true,
+    body: { title: 'Next part', relayMode: 'agent', model: 'gpt-5.4-mini', origin: LOCAL_ORIGIN(lead), group: 'Retry batch', ...extra }, headers: loopbackHeaders, loopback: true,
   });
   await fx.allow(lead, 'once', 'Retry batch');
   // The bootstrap refuses a field it checks after the group's decision: nothing made, the ticket stays.
@@ -1165,7 +1165,7 @@ test('a ticket gone by the time the group is made: refused, nothing made; two pa
   fx.agentRights.hasOnceTicket = () => true;
   const before = conversations();
   const gone = await fx.call('POST /api/conversation/bootstrap', {
-    body: { title: 'Gone part', relayMode: 'agent', origin: LOCAL_ORIGIN(lead), group: 'Gone batch' }, headers: loopbackHeaders, loopback: true,
+    body: { title: 'Gone part', relayMode: 'agent', model: 'gpt-5.4-mini', origin: LOCAL_ORIGIN(lead), group: 'Gone batch' }, headers: loopbackHeaders, loopback: true,
   });
   assert.equal(gone.status, 403, JSON.stringify(gone.body));
   assert.equal(gone.body.code, 'AGENT_RIGHT_REQUIRED');
@@ -1204,7 +1204,7 @@ test('a new name that names several groups by the commit is refused as ambiguous
   };
   const conversations = fx.db.prepare('SELECT COUNT(*) AS n FROM conversations').get().n;
   const refused = await fx.call('POST /api/conversation/bootstrap', {
-    body: { title: 'Twice part', relayMode: 'agent', origin: LOCAL_ORIGIN(lead), group: 'Twice batch' }, headers: loopbackHeaders, loopback: true,
+    body: { title: 'Twice part', relayMode: 'agent', model: 'gpt-5.4-mini', origin: LOCAL_ORIGIN(lead), group: 'Twice batch' }, headers: loopbackHeaders, loopback: true,
   });
   assert.equal(refused.status, 400, JSON.stringify(refused.body));
   assert.equal(refused.body.code, 'SESSION_GROUP_AMBIGUOUS');
@@ -1248,20 +1248,20 @@ test('the flag counts from a paired relay\'s key only: never from an agent token
   // The bootstrap: with the flag the paired relay's session goes into the
   // new group; without it, today's answer (no group, the note).
   const started = await fx.call('POST /api/conversation/bootstrap', {
-    body: { title: 'Afar 2', relayMode: 'agent', origin: PAIRED_ORIGIN, group: 'Paired fresh', groupCreateAllowed: true }, headers: agentHeaders, principal: peerPrincipal(WIN),
+    body: { title: 'Afar 2', relayMode: 'agent', model: 'gpt-5.4-mini', origin: PAIRED_ORIGIN, group: 'Paired fresh', groupCreateAllowed: true }, headers: agentHeaders, principal: peerPrincipal(WIN),
   });
   assert.equal(started.status, 200, JSON.stringify(started.body));
   assert.equal(started.body.group.name, 'Paired fresh');
   assert.equal(fx.conversationGroups.getGroup(started.body.group.id).agentMade, true);
   const noted = await fx.call('POST /api/conversation/bootstrap', {
-    body: { title: 'Afar 3', relayMode: 'agent', origin: PAIRED_ORIGIN, group: 'Paired other' }, headers: agentHeaders, principal: peerPrincipal(WIN),
+    body: { title: 'Afar 3', relayMode: 'agent', model: 'gpt-5.4-mini', origin: PAIRED_ORIGIN, group: 'Paired other' }, headers: agentHeaders, principal: peerPrincipal(WIN),
   });
   assert.equal(noted.status, 200, JSON.stringify(noted.body));
   assert.equal(noted.body.group, null);
   assert.match(noted.body.groupNote, /No session group "Paired other" here/);
   assert.equal(groupNamed(fx, 'Paired other'), null);
   // The owner's own bootstrap with the flag: an unknown group is refused as before.
-  const person = await fx.call('POST /api/conversation/bootstrap', { body: { title: 'Mine', relayMode: 'agent', group: 'Owner new', groupCreateAllowed: true } });
+  const person = await fx.call('POST /api/conversation/bootstrap', { body: { title: 'Mine', relayMode: 'agent', model: 'gpt-5.4-mini', group: 'Owner new', groupCreateAllowed: true } });
   assert.equal(person.status, 400);
   assert.equal(groupNamed(fx, 'Owner new'), null);
 });

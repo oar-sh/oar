@@ -5,6 +5,7 @@ import { readFile } from 'fs/promises';
 
 import { collectProcessDescendants, isChildProcessOf } from '../../shared/worker-runtime/process-tree.mjs';
 import { windowsSystemToolPath } from '../../shared/windows-system-tools.mjs';
+import { killablePids } from '../../shared/process-kill-guard.mjs';
 
 function normalizeSessionId(value) {
   const text = String(value || '').trim();
@@ -558,6 +559,9 @@ export function createSessionWorkerProcessInspector({
   snapshotCacheMs = SNAPSHOT_CACHE_MS,
   slowReadMs = SLOW_READ_MS,
   logger = null,
+  // Never stopped, whatever the list says: the relay and its parent.
+  selfPid = process.pid,
+  parentPid = process.ppid,
 } = {}) {
   const cacheMs = Math.max(0, Number(snapshotCacheMs) || 0);
   const slowMs = Math.max(0, Number(slowReadMs) || 0);
@@ -738,9 +742,12 @@ export function createSessionWorkerProcessInspector({
   }
 
   function buildStopWindowsPidsScript(ids) {
+    const keep = uniquePids([selfPid, parentPid]);
     return [
       '$ErrorActionPreference = "Continue"',
       '$ids = @(' + ids.join(',') + ')',
+      // Not walked into and not stopped, should a reused pid make either look like a child.
+      '$keep = @(' + (keep.length ? keep.join(',') : '0') + ')',
       'try {',
       // A child is a process started after its parent: the pid of an ended
       // process is handed out again, and the worker of another session must
@@ -759,7 +766,7 @@ export function createSessionWorkerProcessInspector({
       '  $changed = $false',
       '  foreach ($proc in $snapshot) {',
       '    if ($targets.Contains([int]$proc.parentProcessId) -and -not $targets.Contains([int]$proc.processId)) {',
-      '      if ($proc.worker) { continue }',
+      '      if ($proc.worker -or $keep -contains [int]$proc.processId) { continue }',
       '      $parentCreatedAt = [int64]$createdAt[[int]$proc.parentProcessId]',
       '      if ($parentCreatedAt -gt 0 -and [int64]$proc.createdAt -gt 0 -and [int64]$proc.createdAt -lt $parentCreatedAt) { continue }',
       '      [void]$targets.Add([int]$proc.processId)',
@@ -771,6 +778,7 @@ export function createSessionWorkerProcessInspector({
       '$seen = [System.Collections.Generic.HashSet[int]]::new()',
       '$ids = @($ordered + $ids | Where-Object { $seen.Add([int]$_) })',
       'foreach ($id in $ids) {',
+      '  if ($keep -contains [int]$id) { continue }',
       '  try { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue } catch {}',
       '}',
       'exit 0',
@@ -787,7 +795,7 @@ export function createSessionWorkerProcessInspector({
 
   /** Stops the processes (and what they started) off the thread. Resolves to the pids asked for; rejects when PowerShell failed or timed out. */
   function stopWindowsPidsAsync(pids) {
-    const ids = uniquePids(pids);
+    const ids = killablePids(uniquePids(pids), { tree: true, by: 'session-worker-stop windows', selfPid, parentPid, logger: logger || console });
     if (!ids.length) return Promise.resolve([]);
     return new Promise((resolve, reject) => {
       execFileImpl(

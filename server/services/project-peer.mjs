@@ -547,25 +547,25 @@ function moveSteps(args, readView, target) {
     const found = findMilestoneOrNull(view, ref);
     if (found) parked.delete(found.id);
   }
-  // A slice's id by its key (a slice this call adds gets a stand-in), and
-  // the milestone each slice sits in.
+  // A slice's id by its key, lowercased as the store matches keys (a slice
+  // this call adds gets a stand-in), and the milestone each slice sits in.
   const idOfKey = new Map();
   const homeOf = new Map();
   for (const milestone of readView?.milestones || []) {
     for (const slice of milestone.slices || []) {
-      idOfKey.set(String(slice.key), slice.id.toLowerCase());
+      idOfKey.set(String(slice.key).toLowerCase(), slice.id.toLowerCase());
       homeOf.set(slice.id.toLowerCase(), milestone.id);
     }
   }
   for (const item of args.slices?.add || []) {
-    const id = `new:${text(item.key)}`;
-    idOfKey.set(text(item.key), id);
+    const id = `new:${text(item.key).toLowerCase()}`;
+    idOfKey.set(text(item.key).toLowerCase(), id);
     const milestone = findMilestoneOrNull(view, item.milestone);
     if (milestone) homeOf.set(id, milestone.id);
   }
   const sliceIdOf = (ref) => {
-    const wanted = text(ref);
-    return wanted.toLowerCase().startsWith(SLICE_ID_PREFIX) ? wanted.toLowerCase() : idOfKey.get(wanted) || null;
+    const wanted = text(ref).toLowerCase();
+    return wanted.startsWith(SLICE_ID_PREFIX) ? wanted : idOfKey.get(wanted) || null;
   };
   return items.map((item) => {
     const sliceId = sliceIdOf(item.slice);

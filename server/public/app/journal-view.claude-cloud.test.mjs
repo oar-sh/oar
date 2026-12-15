@@ -37,7 +37,6 @@ const REPO_URL = 'https://github.com/example-org/sample-repo';
 const FOLDER = '/home/dev/sample-repo';
 const CLOUD_SETTINGS = {
   enabled: true,
-  defaultModel: 'claude-sonnet-5-5',
   environmentId: 'env_01EXAMPLEaaaaaaaaaaaaaaaa',
   environments: [{ id: 'env_01EXAMPLEaaaaaaaaaaaaaaaa', name: 'Default' }],
   environmentsError: null,
@@ -146,9 +145,9 @@ test('picking Claude Cloud swaps the effort row for Repository and Branch', asyn
   assert.equal(el('new-conversation-reasoning-row').hidden, true);
   assert.equal(el('new-conversation-context-row').style.display, 'none');
   assert.equal(el('new-conversation-size-row').style.display, 'none');
-  // The tab's models, its default selected, no Auto.
+  // The tab's models, no Auto; with no cloud chat started yet, the first listed (the tab's default is not read).
   assert.deepEqual(optionValues('new-conversation-model-select'), ['claude-opus-5', 'claude-sonnet-5-5']);
-  assert.equal(el('new-conversation-model-select').value, 'claude-sonnet-5-5');
+  assert.equal(el('new-conversation-model-select').value, 'claude-opus-5');
   assert.match(el('new-conversation-provider-help').textContent, /^Claude Cloud chats run in a sandbox at Anthropic/);
   assert.match(el('new-conversation-cwd-status').textContent, /^The chat runs in the cloud\./);
   // No folder picked and no relay default: nothing to look up, nothing to warn about.
@@ -201,7 +200,7 @@ test('a server rejection is shown next to the field it is about', async () => {
   await journal.confirmNewConversationModel();
   const [request] = requestsTo('/api/conversation/bootstrap');
   assert.deepEqual(request.body, {
-    model: 'claude-sonnet-5-5',
+    model: 'claude-opus-5',
     providerType: 'claude-cloud',
     relayMode: 'agent',
     workspaceRootPath: FOLDER,
@@ -231,6 +230,8 @@ test('a started cloud chat opens with its cloud field and leaves the last-used m
   });
   assert.equal(localStorage.getItem('copilot_selected_model'), 'gpt-5.4-mini');
   assert.equal(localStorage.getItem('copilot_selected_reasoning_effort'), 'high');
+  // The cloud's own last model is what its next New Chat preselects.
+  assert.equal(localStorage.getItem('oar_new_chat_model_claude-cloud'), 'claude-sonnet-5-5');
 });
 
 test('the next open starts from empty cloud fields, and Copilot keeps its effort row', async () => {

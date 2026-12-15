@@ -170,7 +170,7 @@ function setup({ withPause = false, overrides = {} } = {}) {
   };
   const bootstrap = async (body = {}, headers = {}, loopback = false) => {
     const created = await call('POST /api/conversation/bootstrap', {
-      body: { title: 'Nightly report', relayMode: 'agent', ...body },
+      body: { title: 'Nightly report', relayMode: 'agent', model: 'gpt-5.4-mini', ...body },
       headers,
       loopback,
     });
@@ -458,7 +458,9 @@ test('a running turn of a session the registry has not seen still refuses the ar
 });
 
 test('a row an idle worker claims while the archive stops it ends as failed, not processing', async () => {
-  const alive = new Set([process.pid]);
+  // A pid of its own: the kill guard refuses this process and its parent.
+  const WORKER_PID = 2_147_482_000;
+  const alive = new Set([WORKER_PID]);
   let fxRef = null;
   let conv = null;
   const fx = setup({
@@ -483,7 +485,7 @@ test('a row an idle worker claims while the archive stops it ends as failed, not
   fxRef = fx;
   conv = await fx.bootstrap();
   fx.queue(conv, 'msg-claimed', { text: 'scheduled sweep' });
-  fx.deps.sessionWorkerRegistry.upsertWorker({ sdkSessionId: conv, status: 'ready', pid: process.pid });
+  fx.deps.sessionWorkerRegistry.upsertWorker({ sdkSessionId: conv, status: 'ready', pid: WORKER_PID });
 
   const archived = await fx.archive(conv);
   assert.equal(archived.status, 200, JSON.stringify(archived.body));

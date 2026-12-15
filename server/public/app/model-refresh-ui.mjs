@@ -83,11 +83,9 @@ export function modelTabAutoEnableNew(catalogState, tab) {
   return typeof value === 'boolean' ? value : null;
 }
 
-/** The default model the tab fell back to, or '' while it has not. */
-export function modelTabFallbackModel(catalogState, tab) {
-  const state = tabState(catalogState, tab);
-  if (state?.fallback !== true) return '';
-  return String(state.defaultModel || '').trim();
+/** Whether every model the user had on in the tab has left its list. */
+export function modelTabFellBack(catalogState, tab) {
+  return tabState(catalogState, tab)?.fallback === true;
 }
 
 /**
@@ -138,8 +136,7 @@ export function renderModelAutoEnableRowHtml(tab, checked) {
 
 /**
  * The model ids a Select Models save sends for one provider, read from its
- * rendered checkboxes: `enabled` the ticked ones, `shown` all of them (the
- * locked default model too). The relay turns only the shown ids on or off,
+ * rendered checkboxes: `enabled` the ticked ones, `shown` all of them. The relay turns only the shown ids on or off,
  * so a model a refresh added after this render, already in the catalog state
  * but not on screen, keeps its state. Reads `attribute` of each input, or its
  * `value` without one.
@@ -181,7 +178,6 @@ export function modelSelectionSignature(catalogState) {
       const block = catalogState?.[key];
       return [key, block
         ? {
-          defaultModel: String(block.defaultModel || ''),
           availableModels: idList(block.availableModels),
           enabledModels: idList(block.enabledModels),
           autoEnableNew: typeof block.autoEnableNew === 'boolean' ? block.autoEnableNew : null,
@@ -235,27 +231,22 @@ export function applyUnsavedModelTicks(inputs, ticks) {
 
 /**
  * The OpenAI tab's rows from `openaiModels`, one per offered model, like
- * Cursor's: the default model is always on and cannot be unticked.
+ * Cursor's: each is on when the user turned it on.
  */
 export function buildOpenAIModelRows(openaiCatalog, labelFor = (id) => id) {
   const enabledSet = new Set(idList(openaiCatalog?.enabledModels));
-  const defaultModel = String(openaiCatalog?.defaultModel || '').trim();
-  return idList(openaiCatalog?.availableModels).map((openaiModelId, index) => {
-    const isDefaultModel = openaiModelId === defaultModel;
-    return {
-      variantId: `${openaiModelId}--provider-openai-byok`,
-      baseModelId: openaiModelId,
-      provider: 'openai-byok',
-      label: labelFor(openaiModelId),
-      releaseStatus: null,
-      reasoningEffort: null,
-      // The default model always stays enabled, as for the other providers.
-      selectable: !isDefaultModel,
-      enabled: enabledSet.has(openaiModelId) || isDefaultModel,
-      openaiModelId,
-      sortOrder: index,
-    };
-  });
+  return idList(openaiCatalog?.availableModels).map((openaiModelId, index) => ({
+    variantId: `${openaiModelId}--provider-openai-byok`,
+    baseModelId: openaiModelId,
+    provider: 'openai-byok',
+    label: labelFor(openaiModelId),
+    releaseStatus: null,
+    reasoningEffort: null,
+    selectable: true,
+    enabled: enabledSet.has(openaiModelId),
+    openaiModelId,
+    sortOrder: index,
+  }));
 }
 
 // The row field and checkbox attribute of each provider with its own
@@ -280,8 +271,8 @@ export function modelRowSdkModelId(row) {
 /**
  * The checkbox of a Select Models row. A provider row carries its model id
  * (`data-cursor-model`, …) and its own on flag; a Copilot row is on when its
- * variant is in `selectedVariantIds`. A row that is not selectable (the
- * default model) is disabled.
+ * variant is in `selectedVariantIds`. A row that is not selectable is
+ * disabled.
  */
 export function renderModelVariantCheckboxHtml(row, selectedVariantIds) {
   const selectable = row?.selectable !== false;
@@ -294,10 +285,9 @@ export function renderModelVariantCheckboxHtml(row, selectedVariantIds) {
 }
 
 /** The tab's warning while every model the user had on has vanished. */
-export function renderModelFallbackWarningHtml(defaultModel) {
-  const model = String(defaultModel || '').trim();
-  if (!model) return '';
-  return `<div class="model-fallback-warning" style="font-size:0.78rem;color:var(--warn,#f7c873)">⚠️ None of the models you turned on are offered any more; ${escapeHtml(model)} is used until you pick others.</div>`;
+export function renderModelFallbackWarningHtml(fellBack) {
+  if (fellBack !== true) return '';
+  return '<div class="model-fallback-warning" style="font-size:0.78rem;color:var(--warn,#f7c873)">⚠️ None of the models you turned on are offered any more. Turn on others.</div>';
 }
 
 // The tab of a provider id whose tab is named differently; the others share it.

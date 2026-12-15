@@ -176,7 +176,7 @@ function setup(t, { paired = [WIN], agentSessions = null } = {}) {
       status(code) { captured.status = code; return res; },
       json(payload) { captured.body = payload; return res; },
     };
-    const full = { title: 'Import chat', cwd: folder, ...body };
+    const full = { title: 'Import chat', cwd: folder, model: MODEL, ...body };
     let headers = {};
     if (who === 'paired') {
       headers = agentHeaders;
@@ -378,10 +378,10 @@ test('only the person starts an import: an agent token, this relay\'s relay_tool
 });
 
 test('a provider whose read-only hold the relay does not enforce is refused: IMPORT_PROVIDER_NOT_OFFERED, nothing created', async (t) => {
-  for (const providerType of ['cursor', 'grok']) {
+  for (const [providerType, model] of [['cursor', 'composer-2.5'], ['grok', 'grok-4.5']]) {
     const fx = setup(t);
     const before = fx.counts();
-    const out = await fx.start({ projectImport: WALNUT, providerType });
+    const out = await fx.start({ projectImport: WALNUT, providerType, model });
     assert.equal(out.status, 400, `${providerType}: ${JSON.stringify(out.body)}`);
     assert.equal(out.body.code, IMPORT_START_CODES.providerNotOffered, providerType);
     assertNothing(fx, before, providerType);

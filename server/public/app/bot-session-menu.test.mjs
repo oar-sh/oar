@@ -184,6 +184,34 @@ test('the factory: row entries after a read; a link changes the next menu; failu
   assert.deepEqual(state.notices, ['This conversation is not linked to the bot.']);
 });
 
+test('a read that started before a link and answers after it does not undo the link', async () => {
+  const held = [];
+  const linked = bot('bot_a', 'Phone', [{ conversationId: 'conv-1', isDefault: true }]);
+  const instance = createBotSessionMenu({
+    fetchJson: async (url, init = {}) => {
+      if (url === '/api/bots') return new Promise((resolve) => held.push(resolve));
+      assert.equal(`${init.method} ${url}`, 'POST /api/bots/bot_a/sessions/conv-1');
+      return { bot: linked };
+    },
+    openMenu: () => null,
+    getConversation: (id) => ({ id }),
+    now: () => 1_000_000,
+  });
+  const read = instance.refresh();
+  assert.equal(held.length, 1);
+  await instance.act('link', bot('bot_a', 'Phone'), 'conv-1');
+  // The read answers with the list as the relay had it before the link.
+  held[0]({ bots: [bot('bot_a', 'Phone')] });
+  await read;
+  assert.deepEqual(labels(instance.rowItems('conv-1', { id: 'conv-1' })), ['Default session of bot “Phone”', 'Unlink from bot “Phone”', '—']);
+
+  // A read that starts after the link still lands.
+  const next = instance.refresh();
+  held.at(-1)({ bots: [linked, bot('bot_b', 'Tablet')] });
+  await next;
+  assert.deepEqual(instance.bots().map((entry) => entry.id), ['bot_a', 'bot_b']);
+});
+
 test('several bots: the second menu opens where the pointer went down, read fresh', async () => {
   const { state, instance } = fakes([bot('bot_a', 'Phone', [{ conversationId: 'conv-1', isDefault: true }]), bot('bot_b', 'Tablet')]);
   await instance.refresh();

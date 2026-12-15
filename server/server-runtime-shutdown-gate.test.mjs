@@ -64,3 +64,13 @@ test('the socket delivery path refuses rows while a shutdown is queued, before a
 test('the runtime state tells the routes whether a shutdown is queued', () => {
   assert.match(runtimeSource, /get relayShutdownQueued\(\) \{ return relayRestartQueue\.isQueued\(\); \}/);
 });
+
+test('the runtime\'s exit handler logs its code before it releases the lock', () => {
+  // With the stale-lock line at the next start: no exit line before a stale
+  // lock means the runtime was killed or aborted natively.
+  const handler = sliceBetween(runtimeSource, "process.on('exit', (code) => {", '\n});\n');
+  const line = handler.indexOf('console.log(`[relay] runtime exit code=${code}`)');
+  assert.notEqual(line, -1);
+  assert.ok(line < handler.indexOf('relaySingletonGuard.release()'), 'logged first');
+  assert.match(runtimeSource, /for \(const signal of \['SIGTERM', 'SIGINT'\]\) process\.on\(signal, \(\) => \{ void shutdownRuntime\(signal\); \}\);/);
+});

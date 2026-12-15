@@ -10,6 +10,7 @@
 // Never throws: the caller decides what a timeout means.
 // ---------------------------------------------------------------------------
 
+import { checkKillTarget } from '../../shared/process-kill-guard.mjs';
 import { createProcessIdentityReader, judgeSessionWorkerProcess } from './session-worker-process-service.mjs';
 
 const DEFAULT_GRACEFUL_TIMEOUT_MS = 3_000;
@@ -148,6 +149,8 @@ export async function stopSessionWorkerProcesses({
   // still get theirs; the re-check below decides about that pid.
   const refused = new Map();
   const signal = (pid, name) => {
+    // Never the relay itself or its supervisor, whatever the list says.
+    if (!checkKillTarget(pid, { by: 'session-worker-stop' })) return;
     try {
       killImpl(pid, name);
     } catch (error) {

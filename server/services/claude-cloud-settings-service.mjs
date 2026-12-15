@@ -2,9 +2,8 @@
 
 // Settings of the Claude Cloud provider (Settings → Providers → Claude Cloud).
 //
-// Three stored values: the switch (off by default), the default model of a
-// new cloud chat, and the cloud environment its sessions run in. Everything
-// else the tab shows is read, never stored: the account from the Claude CLI's
+// Two stored values: the switch (off by default) and the cloud environment
+// its sessions run in. Everything else the tab shows is read, never stored: the account from the Claude CLI's
 // own status, the state of its login from the credentials module (source and
 // expiry, never the token), the environments from the cloud.
 //
@@ -16,9 +15,7 @@ import { stripModelTierSuffix } from '../../shared/claude-cloud/repo-url.mjs';
 import { CLAUDE_CLOUD_PROVIDER_TYPE, isSafeClaudeCloudId } from './claude-cloud-session-service.mjs';
 
 export const CLAUDE_CLOUD_ENABLED_SETTING_KEY = 'claude_cloud_enabled';
-export const CLAUDE_CLOUD_DEFAULT_MODEL_SETTING_KEY = 'claude_cloud_default_model';
 export const CLAUDE_CLOUD_ENVIRONMENT_SETTING_KEY = 'claude_cloud_environment_id';
-export const DEFAULT_CLAUDE_CLOUD_MODEL = 'claude-sonnet-5-5';
 
 const ENVIRONMENTS_CACHE_MS = 60_000;
 
@@ -33,12 +30,12 @@ function hasOwn(object, key) {
 /**
  * The cloud's model ids for a Claude catalog: the tier suffix dropped
  * ("claude-opus-5[1m]" and "claude-opus-5" are one cloud model), no
- * duplicates, the default first.
+ * duplicates.
  */
-export function buildClaudeCloudModelList(defaultModel, catalogModels = []) {
+export function buildClaudeCloudModelList(catalogModels = []) {
   const out = [];
   const seen = new Set();
-  for (const candidate of [defaultModel, ...(Array.isArray(catalogModels) ? catalogModels : [])]) {
+  for (const candidate of Array.isArray(catalogModels) ? catalogModels : []) {
     const model = stripModelTierSuffix(candidate);
     const key = model.toLowerCase();
     if (!model || seen.has(key) || !isSafeClaudeModelId(model)) continue;
@@ -48,18 +45,16 @@ export function buildClaudeCloudModelList(defaultModel, catalogModels = []) {
   return out;
 }
 
-/** Reads `{ enabled?, defaultModel?, environmentId? }` from a request body. */
+/**
+ * Reads `{ enabled?, environmentId? }` from a request body. A `defaultModel`
+ * an older client sends is taken and ignored.
+ */
 export function parseClaudeCloudSettingsUpdateRequest(body = {}) {
   const payload = body && typeof body === 'object' && !Array.isArray(body) ? body : {};
   const update = {};
   if (hasOwn(payload, 'enabled')) {
     if (typeof payload.enabled !== 'boolean') return { ok: false, error: 'enabled must be true or false' };
     update.enabled = payload.enabled;
-  }
-  if (hasOwn(payload, 'defaultModel')) {
-    const model = stripModelTierSuffix(payload.defaultModel);
-    if (!model || !isSafeClaudeModelId(model)) return { ok: false, error: 'Invalid Claude Cloud model ID' };
-    update.defaultModel = model;
   }
   if (hasOwn(payload, 'environmentId')) {
     const environmentId = payload.environmentId === null ? '' : payload.environmentId;
@@ -68,7 +63,7 @@ export function parseClaudeCloudSettingsUpdateRequest(body = {}) {
     if (trimmed && !isSafeClaudeCloudId(trimmed)) return { ok: false, error: 'Invalid environment id' };
     update.environmentId = trimmed;
   }
-  if (!Object.keys(update).length) return { ok: false, error: 'No Claude Cloud settings update provided' };
+  if (!Object.keys(update).length && !hasOwn(payload, 'defaultModel')) return { ok: false, error: 'No Claude Cloud settings update provided' };
   return { ok: true, ...update };
 }
 
@@ -95,32 +90,25 @@ export function createClaudeCloudSettingsService({
     return toText(readSetting(CLAUDE_CLOUD_ENABLED_SETTING_KEY)) === 'true';
   }
 
-  function readDefaultModel() {
-    const stored = stripModelTierSuffix(readSetting(CLAUDE_CLOUD_DEFAULT_MODEL_SETTING_KEY));
-    return stored && isSafeClaudeModelId(stored) ? stored : DEFAULT_CLAUDE_CLOUD_MODEL;
-  }
-
   function readEnvironmentId() {
     const stored = toText(readSetting(CLAUDE_CLOUD_ENVIRONMENT_SETTING_KEY));
     return isSafeClaudeCloudId(stored) ? stored : '';
   }
 
-  function listModels(defaultModel) {
+  function listModels() {
     const claude = getClaudeProviderSettings() || {};
     const catalog = Array.isArray(claude.models) && claude.models.length
       ? claude.models
       : (Array.isArray(claude.availableModels) ? claude.availableModels : []);
-    return buildClaudeCloudModelList(defaultModel, catalog);
+    return buildClaudeCloudModelList(catalog);
   }
 
   /** What is stored, without any I/O beyond the settings table. */
   function getSettings() {
-    const defaultModel = readDefaultModel();
     return {
       enabled: readEnabled(),
-      defaultModel,
       environmentId: readEnvironmentId(),
-      models: listModels(defaultModel),
+      models: listModels(),
       providerType: CLAUDE_CLOUD_PROVIDER_TYPE,
     };
   }
@@ -223,7 +211,6 @@ export function createClaudeCloudSettingsService({
     const settings = getSettings();
     return {
       enabled: settings.enabled,
-      defaultModel: settings.defaultModel,
       environmentId: settings.environmentId || null,
       environments: listing.environments,
       environmentsError: listing.environmentsError,
@@ -252,7 +239,6 @@ export function createClaudeCloudSettingsService({
       };
     }
     if (hasOwn(parsed, 'enabled')) writeSetting(CLAUDE_CLOUD_ENABLED_SETTING_KEY, parsed.enabled ? 'true' : 'false');
-    if (hasOwn(parsed, 'defaultModel')) writeSetting(CLAUDE_CLOUD_DEFAULT_MODEL_SETTING_KEY, parsed.defaultModel);
     if (hasOwn(parsed, 'environmentId')) {
       if (parsed.environmentId) writeSetting(CLAUDE_CLOUD_ENVIRONMENT_SETTING_KEY, parsed.environmentId);
       else if (typeof deleteSetting === 'function') deleteSetting(CLAUDE_CLOUD_ENVIRONMENT_SETTING_KEY);

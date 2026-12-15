@@ -26,6 +26,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { readEnvValue, windowsSystemRoot, windowsSystemToolPath } from '../../shared/windows-system-tools.mjs';
+import { checkKillTarget } from '../../shared/process-kill-guard.mjs';
 
 export const COMMIT_CHECK_RESULTS = Object.freeze(['ok', 'pending', 'missing', 'not_on_target']);
 export const COMMIT_CHECK_PENDING_REASONS = Object.freeze([
@@ -502,6 +503,7 @@ export function createCommitChecker({
   function killTree(child) {
     const pid = child?.pid;
     if (!pid) return;
+    if (!checkKillTarget(pid, { tree: true, by: 'project-commit-check' })) return;
     if (windows) {
       try {
         const killer = spawnImpl(windowsSystemToolPath('taskkill', { env: gitEnv }), ['/PID', String(pid), '/T', '/F'], {

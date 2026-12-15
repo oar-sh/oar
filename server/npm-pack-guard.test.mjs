@@ -190,7 +190,11 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 // 841: what the linked chat sends to a bot (server/services/telegram-bot-inbound.mjs).
 // 844: a conversation's bots in its row menu (server/repositories/bot-session-link-repository.mjs,
 // server/public/app/bot-session-menu.mjs, server/public/app/conversation-list-feedback.mjs).
-const MAX_ENTRIES = 844;
+// 846: code moved out so the line ceilings could go down (server/services/provider-refresh-secrets.mjs,
+// server/services/remote-relay-list-page.mjs).
+// 847: old live chats keep their provider's former default model (server/migrations/0056-old-chat-models.mjs).
+// 848: the kill guard (shared/process-kill-guard.mjs).
+const MAX_ENTRIES = 848;
 // 6.25 MiB until 2026-10-07; the pinned messages and the fullscreen file
 // viewer (seven small modules) took the unpacked size to 6.27 MiB. 6.5 MiB
 // until 2026-10-11; the sub-agent records, the event subscriptions and

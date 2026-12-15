@@ -194,7 +194,7 @@ test('bootstrap rejects the cursor provider when no API key is configured', asyn
   const { app, bindingCalls } = createBootstrapHarness({
     cursorSettings: { configured: false, enabled: false, model: 'composer-2.5', models: [] },
   });
-  const response = await callBootstrap(app, { providerType: 'cursor' });
+  const response = await callBootstrap(app, { providerType: 'cursor', model: 'composer-2.5' });
   assert.equal(response.statusCode, 400);
   assert.equal(response.body.code, 'CURSOR_NOT_CONFIGURED');
   assert.equal(response.body.error, 'Cursor API key is not configured');
@@ -244,7 +244,7 @@ test('bootstrap stores the relay mode the caller is in', async () => {
   const { app, preparedRuns } = createBootstrapHarness({
     supportedRelayModes: ['agent', 'plan', 'ask'],
   });
-  const response = await callBootstrap(app, { relayMode: 'plan' });
+  const response = await callBootstrap(app, { relayMode: 'plan', model: 'gpt-5.4-mini' });
   assert.equal(response.statusCode, 200);
   assert.equal(response.body.preferredRelayMode, 'plan');
   // Bootstrap writes the preferences row, so defaulting here would reset the
@@ -257,7 +257,7 @@ test('bootstrap falls back to the default relay mode for an unknown or missing o
     const { app, preparedRuns } = createBootstrapHarness({
       supportedRelayModes: ['agent', 'plan'],
     });
-    const response = await callBootstrap(app, { relayMode });
+    const response = await callBootstrap(app, { relayMode, model: 'gpt-5.4-mini' });
     assert.equal(response.body.preferredRelayMode, 'agent', String(relayMode));
     assert.equal(preferenceWrite(preparedRuns)?.args?.[0], 'agent', String(relayMode));
   }
@@ -483,46 +483,38 @@ test('implicit provider inference selects cursor for cursor-only models', async 
 });
 
 // An OpenAI Image chat asked for by its provider ("openai-image") without a model.
-test('an OpenAI Image chat without a model starts on the image default (a fixed order), else the first gpt-image listed', async () => {
+test('an OpenAI Image chat without a model is refused with the image models on offer: no image default stands in', async () => {
   const openAI = (models) => ({ configured: true, enabled: true, model: 'gpt-4o', models: ['gpt-4o', ...models] });
-  const cases = [
-    [['gpt-image-1', 'gpt-image-2.6-flare', 'gpt-image-2.6-sunburst', 'gpt-image-2.5-flare-2026-09-08', 'gpt-image-2.5-flare'], 'gpt-image-2.5-flare'],
-    [['gpt-image-2.6-flare', 'gpt-image-2.5-flare-2026-09-08', 'gpt-image-2'], 'gpt-image-2.5-flare-2026-09-08'],
-    [['gpt-image-2.6-flare', 'gpt-image-2'], 'gpt-image-2'],
-    [['dall-e-3', 'gpt-image-1', 'gpt-image-1.5'], 'gpt-image-1'],
-  ];
-  for (const [models, expected] of cases) {
-    const { app, bindingCalls } = createBootstrapHarness({ openAISettings: openAI(models) });
-    const response = await callBootstrap(app, { providerType: 'openai-image' });
-    assert.equal(response.statusCode, 200, JSON.stringify(response.body));
-    assert.equal(response.body.selectedModel, expected);
-    assert.equal(response.body.selectedProviderType, 'openai');
-    assert.equal(bindingCalls[0].options.providerType, 'openai');
-  }
-  // A model named wins; a plain OpenAI chat keeps its configured model.
-  const named = createBootstrapHarness({ openAISettings: openAI(['gpt-image-1', 'gpt-image-2.5-flare']) });
-  assert.equal((await callBootstrap(named.app, { providerType: 'openai-image', model: 'gpt-image-1' })).body.selectedModel, 'gpt-image-1');
-  assert.equal((await callBootstrap(named.app, { providerType: 'openai' })).body.selectedModel, 'gpt-4o');
-  // No gpt-image model on (dall-e is never picked): refused with its own code.
-  const none = createBootstrapHarness({ openAISettings: openAI(['dall-e-3']) });
-  const refused = await callBootstrap(none.app, { providerType: 'openai-image' });
-  assert.equal(refused.statusCode, 400);
-  assert.equal(refused.body.code, 'OPENAI_IMAGE_NO_MODEL');
-  assert.match(refused.body.error, /has no gpt-image model/);
+  const { app, bindingCalls } = createBootstrapHarness({ openAISettings: openAI(['gpt-image-1', 'gpt-image-2.5-flare', 'dall-e-3']) });
+  const refused = await callBootstrap(app, { providerType: 'openai-image' });
+  assert.equal(refused.statusCode, 400, JSON.stringify(refused.body));
+  assert.equal(refused.body.code, 'MODEL_REQUIRED');
+  assert.deepEqual(refused.body.supportedModels, ['gpt-image-1', 'gpt-image-2.5-flare', 'dall-e-3']);
+  assert.equal(bindingCalls.length, 0, 'no chat was created');
+  // Nor a plain OpenAI chat: the tab's model does not stand in.
+  const plain = await callBootstrap(app, { providerType: 'openai' });
+  assert.equal(plain.statusCode, 400);
+  assert.equal(plain.body.code, 'MODEL_REQUIRED');
+  // A model named is taken.
+  assert.equal((await callBootstrap(app, { providerType: 'openai-image', model: 'gpt-image-1' })).body.selectedModel, 'gpt-image-1');
   // A chat model named for an image chat: refused as before.
-  const chatModel = await callBootstrap(none.app, { providerType: 'openai-image', model: 'gpt-4o' });
+  const chatModel = await callBootstrap(app, { providerType: 'openai-image', model: 'gpt-4o' });
   assert.equal(chatModel.statusCode, 400);
   assert.equal(chatModel.body.code, 'OPENAI_IMAGE_MODEL_REQUIRED');
 });
 
-test('the OpenAI settings name the image default New Chat preselects', async () => {
+test('the OpenAI settings name no default model, for chats or images', async () => {
   const read = async (openAISettings) => {
     const { app } = createBootstrapHarness({ openAISettings });
     return (await callRoute(app.routes.get('GET /api/settings/openai'), { headers: {}, body: {}, query: {}, params: {} })).body;
   };
-  assert.equal((await read({ configured: true, enabled: true, model: 'gpt-4o', models: ['gpt-image-1', 'gpt-image-2'] })).imageDefaultModel, 'gpt-image-2');
-  assert.equal((await read({ configured: true, enabled: true, model: 'gpt-image-2.6-flare', models: ['gpt-image-2.5-flare'] })).imageDefaultModel, 'gpt-image-2.5-flare');
-  assert.equal((await read({ configured: true, enabled: true, model: 'gpt-4o', models: ['gpt-image-1', 'gpt-image-2.6-flare'] })).imageDefaultModel, 'gpt-image-1');
-  assert.equal((await read({ configured: true, enabled: true, model: 'gpt-4o', models: ['gpt-4o'] })).imageDefaultModel, null);
-  assert.equal((await read({ configured: true, enabled: false, model: 'gpt-4o', models: ['gpt-image-2'] })).imageDefaultModel, null);
+  for (const settings of [
+    { configured: true, enabled: true, model: 'gpt-4o', models: ['gpt-image-1', 'gpt-image-2'] },
+    { configured: true, enabled: false, model: 'gpt-4o', models: ['gpt-image-2'] },
+  ]) {
+    const body = await read(settings);
+    assert.equal(body.configured, true);
+    assert.equal('model' in body, false);
+    assert.equal('imageDefaultModel' in body, false);
+  }
 });

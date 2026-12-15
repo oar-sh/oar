@@ -155,10 +155,12 @@ session it works in, as far as the other relay offers it. A `send` sets a sessio
 when it names one; without a mode the session keeps its own (before 0.9.20 it got the caller's
 mode). The approval card shows a mode for a `send` only when one was named. The providers to choose from are the
 other relay's, as `relay_info` lists them; an unknown one is refused with that list. `relay_info`
-answers a summary (per provider the default model, its efforts and a model count; the 15 groups with the
+answers a summary (per provider a model count and the efforts its models take; the 15 groups with the
 latest activity); with `provider` it lists that provider's models and efforts, with `verbose: true` everything. A session
 started before a relay update can use the providers the update added, without a restart. A `send` that names no model or effort
-keeps the ones the session there uses. A model in `create_session` or `send` that the provider
+keeps the ones the session there uses. A `create_session` that names no model gets the caller's model when that
+provider there offers it, else it is refused with the models on offer ("Name a model: … No session was created.");
+no default model is picked. A model in `create_session` or `send` that the provider
 does not list there (the list New Chat offers) is refused before anything is created or sent,
 with the close matches ("Unknown model 'gpt-5-4' for Copilot on relay …; did you mean 'gpt-5.4'?"); for
 Claude, `opus`, `sonnet` and `haiku` stand for the newest listed model of that name, and a Copilot model named with its effort
@@ -167,7 +169,7 @@ provider yet (its model discovery has not run), the model is passed on unchecked
 says so. A [Claude Cloud](providers.md#claude-cloud) session
 is started with `provider: "claude-cloud"`, a `repo` (a GitHub URL or `owner/repo`, for example
 `example-org/sample-repo`) and an optional `branch` instead of a folder; without a model it gets
-the default model of the other relay's Claude Cloud tab. Claude Cloud must be switched on there.
+the caller's model when the cloud offers it, else it is refused with the list. Claude Cloud must be switched on there.
 A cloud session that exists can be read, prompted, waited for and stopped like any other.
 
 A [Claude API](providers.md#claude-api) session is started with `provider: "claude-api"`; Claude
@@ -327,9 +329,8 @@ lists per model family (`{"size":"1536x1024","quality":"high","count":2}`). `upd
 `image` sets the session's own defaults: the fields named replace those defaults, the others stay
 (`auto`, 1 and `png` set one back), and a turn's `image` overrides them field by field; a preset
 is a turn's only, never a default. `create_session` with provider `openai`, `images` or `image` and no `model` starts on
-the relay's image default (the first of `gpt-image-2.5-flare`, its dated snapshot and `gpt-image-2`
-that its OpenAI list has, else the first `gpt-image-*` listed); with none listed it is refused
-(`OPENAI_IMAGE_NO_MODEL`) and nothing is created. `images` or `image` with another provider or a
+the caller's model only when that makes images and the relay lists it; else it is refused with the image models
+on offer (`MODEL_REQUIRED`) and nothing is created. `images` or `image` with another provider or a
 model that makes no images is refused before anything is created.
 
 The target relay reads the files itself and takes only what lies inside the session's working

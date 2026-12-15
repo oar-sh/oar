@@ -15,6 +15,8 @@
  * is untouched.
  */
 
+import { checkKillTarget } from '../../shared/process-kill-guard.mjs';
+
 /** Refusal used by every spawn path when the relay runs with CLI spawns off. */
 export const CLI_SPAWN_DISABLED_ERROR = 'cli spawns disabled';
 
@@ -131,9 +133,12 @@ export function quoteForCmd(value) {
 export function killTree(child, signal, {
   platform = process.platform,
   processKillImpl = process.kill.bind(process),
+  // checkKillTarget's options: who kills, and the pids never killed.
+  guard = {},
 } = {}) {
   if (!child || child.exitCode !== null) return;
   const pid = Number(child.pid);
+  if (child.pid && !checkKillTarget(pid, { by: 'cli-process-runner', ...guard, tree: platform !== 'win32' })) return;
   if (platform !== 'win32' && Number.isInteger(pid) && pid > 0) {
     try {
       processKillImpl(-pid, signal);

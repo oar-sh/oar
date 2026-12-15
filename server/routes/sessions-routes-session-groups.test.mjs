@@ -174,7 +174,7 @@ function setup(overrides = {}) {
   };
   const bootstrap = async (body = {}, headers = {}, loopback = false) => {
     const created = await call('POST /api/conversation/bootstrap', {
-      body: { title: 'Sample chat', relayMode: 'agent', ...body },
+      body: { title: 'Sample chat', relayMode: 'agent', model: 'gpt-5.4-mini', ...body },
       headers,
       loopback,
     });
@@ -624,7 +624,7 @@ test('bootstrap with group (id) puts the new session into that group and answers
   const fx = setup();
   const groupId = await handGroup(fx, 'Docs batch', ['Docs A', 'Docs B']);
   fx.emitted.length = 0;
-  const created = await fx.call('POST /api/conversation/bootstrap', { body: { title: 'Docs C', group: groupId } });
+  const created = await fx.call('POST /api/conversation/bootstrap', { body: { title: 'Docs C', model: 'gpt-5.4-mini', group: groupId } });
   assert.equal(created.status, 200, JSON.stringify(created.body));
   const id = created.body.conversationId;
   assert.equal(fx.conversationGroups.groupOfConversation(id)?.id, groupId);
@@ -637,11 +637,11 @@ test('bootstrap with group (id) puts the new session into that group and answers
 test('bootstrap with group by name, case-insensitive', async () => {
   const fx = setup();
   const groupId = await handGroup(fx, 'Docs batch', ['Docs A']);
-  const created = await fx.call('POST /api/conversation/bootstrap', { body: { title: 'Docs C', group: '  docs   BATCH ' } });
+  const created = await fx.call('POST /api/conversation/bootstrap', { body: { title: 'Docs C', model: 'gpt-5.4-mini', group: '  docs   BATCH ' } });
   assert.equal(created.status, 200, JSON.stringify(created.body));
   assert.equal(created.body.group.id, groupId);
   // An empty group is no group.
-  const plain = await fx.call('POST /api/conversation/bootstrap', { body: { title: 'Plain', group: '' } });
+  const plain = await fx.call('POST /api/conversation/bootstrap', { body: { title: 'Plain', model: 'gpt-5.4-mini', group: '' } });
   assert.equal(plain.status, 200);
   assert.equal(plain.body.group, null);
 });
@@ -651,7 +651,7 @@ test('bootstrap with an unknown group refuses with the groups listed and creates
   const groupId = await handGroup(fx, 'Docs batch', ['Docs A']);
   const before = conversationCount(fx);
   fx.emitted.length = 0;
-  const refused = await fx.call('POST /api/conversation/bootstrap', { body: { title: 'Lost', group: 'Release' } });
+  const refused = await fx.call('POST /api/conversation/bootstrap', { body: { title: 'Lost', model: 'gpt-5.4-mini', group: 'Release' } });
   assert.equal(refused.status, 400);
   assert.equal(refused.body.code, 'SESSION_GROUP_NOT_FOUND');
   assert.equal(refused.body.error, `No session group "Release" here. Groups: Docs batch (${groupId}). No conversation was created.`);
@@ -660,13 +660,13 @@ test('bootstrap with an unknown group refuses with the groups listed and creates
   assert.deepEqual(fx.emitted, []);
   // A relay with no group at all says so.
   const empty = setup();
-  const none = await empty.call('POST /api/conversation/bootstrap', { body: { group: 'grp_missing' } });
+  const none = await empty.call('POST /api/conversation/bootstrap', { body: { model: 'gpt-5.4-mini', group: 'grp_missing' } });
   assert.equal(none.status, 400);
   assert.match(none.body.error, /this relay has no session groups/);
   assert.deepEqual(none.body.groups, []);
   assert.equal(conversationCount(empty), 0);
   // Not text: refused as well.
-  const typed = await fx.call('POST /api/conversation/bootstrap', { body: { group: 7 } });
+  const typed = await fx.call('POST /api/conversation/bootstrap', { body: { model: 'gpt-5.4-mini', group: 7 } });
   assert.equal(typed.status, 400);
   assert.equal(typed.body.code, 'SESSION_GROUP_INVALID');
   assert.equal(conversationCount(fx), before);
@@ -677,13 +677,13 @@ test('bootstrap with an ambiguous group name refuses and asks for the id', async
   const first = await handGroup(fx, 'Release', ['R1']);
   const second = await handGroup(fx, 'release', ['R2']);
   const before = conversationCount(fx);
-  const refused = await fx.call('POST /api/conversation/bootstrap', { body: { group: 'RELEASE' } });
+  const refused = await fx.call('POST /api/conversation/bootstrap', { body: { model: 'gpt-5.4-mini', group: 'RELEASE' } });
   assert.equal(refused.status, 400);
   assert.equal(refused.body.code, 'SESSION_GROUP_AMBIGUOUS');
   assert.match(refused.body.error, /names several session groups here: .*Pass the id\. No conversation was created\./);
   assert.deepEqual(refused.body.groups.map((group) => group.id).sort(), [first, second].sort());
   assert.equal(conversationCount(fx), before);
-  const byId = await fx.call('POST /api/conversation/bootstrap', { body: { group: second } });
+  const byId = await fx.call('POST /api/conversation/bootstrap', { body: { model: 'gpt-5.4-mini', group: second } });
   assert.equal(byId.body.group.id, second);
 });
 
@@ -694,7 +694,7 @@ test('bootstrap of an agent-created local session with group uses that group, no
   const creatorGroup = fx.conversationGroups.groupOfConversation(lead).id;
   const groupId = await handGroup(fx, 'QA batch', ['QA A']);
   const created = await fx.call('POST /api/conversation/bootstrap', {
-    body: { title: 'QA B', origin: LOCAL_ORIGIN(lead), group: 'qa batch' },
+    body: { title: 'QA B', model: 'gpt-5.4-mini', origin: LOCAL_ORIGIN(lead), group: 'qa batch' },
     headers: loopbackHeaders,
     loopback: true,
   });
@@ -708,11 +708,11 @@ test('bootstrap of an agent-created local session with group uses that group, no
 test('bootstrap from a paired relay with group groups the session; without group it stays ungrouped', async () => {
   const fx = setup();
   const groupId = await handGroup(fx, 'Docs batch', ['Docs A']);
-  const grouped = await fx.call('POST /api/conversation/bootstrap', { body: { title: 'From afar', origin: PAIRED_ORIGIN, group: groupId }, headers: agentHeaders });
+  const grouped = await fx.call('POST /api/conversation/bootstrap', { body: { title: 'From afar', model: 'gpt-5.4-mini', origin: PAIRED_ORIGIN, group: groupId }, headers: agentHeaders });
   assert.equal(grouped.status, 200, JSON.stringify(grouped.body));
   assert.equal(fx.conversationGroups.groupOfConversation(grouped.body.conversationId).id, groupId);
   assert.deepEqual(grouped.body.group, { id: groupId, name: 'Docs batch', role: 'member' });
-  const plain = await fx.call('POST /api/conversation/bootstrap', { body: { title: 'From afar 2', origin: PAIRED_ORIGIN }, headers: agentHeaders });
+  const plain = await fx.call('POST /api/conversation/bootstrap', { body: { title: 'From afar 2', model: 'gpt-5.4-mini', origin: PAIRED_ORIGIN }, headers: agentHeaders });
   assert.equal(plain.status, 200);
   assert.equal(plain.body.group, null);
   assert.equal(fx.conversationGroups.groupOfConversation(plain.body.conversationId), null);
@@ -731,7 +731,7 @@ test('bootstrap rolls the create back when the group is gone at commit time', as
   fx.emitted.length = 0;
   let refused;
   try {
-    refused = await fx.call('POST /api/conversation/bootstrap', { body: { title: 'Late', origin: PAIRED_ORIGIN, group: groupId }, headers: agentHeaders });
+    refused = await fx.call('POST /api/conversation/bootstrap', { body: { title: 'Late', model: 'gpt-5.4-mini', origin: PAIRED_ORIGIN, group: groupId }, headers: agentHeaders });
   } finally {
     fx.conversationGroups.setMembership = realSetMembership;
   }
@@ -747,12 +747,12 @@ test('bootstrap rolls the create back when the group is gone at commit time', as
 
 test('bootstrap without group answers group null (and the creator\'s group for a local agent create)', async () => {
   const fx = setup();
-  const own = await fx.call('POST /api/conversation/bootstrap', { body: { title: 'Mine' } });
+  const own = await fx.call('POST /api/conversation/bootstrap', { body: { title: 'Mine', model: 'gpt-5.4-mini' } });
   assert.equal(own.status, 200);
   assert.equal(Object.prototype.hasOwnProperty.call(own.body, 'group'), true);
   assert.equal(own.body.group, null);
   const child = await fx.call('POST /api/conversation/bootstrap', {
-    body: { title: 'Docs pass', origin: LOCAL_ORIGIN(own.body.conversationId) },
+    body: { title: 'Docs pass', model: 'gpt-5.4-mini', origin: LOCAL_ORIGIN(own.body.conversationId) },
     headers: loopbackHeaders,
     loopback: true,
   });
@@ -774,6 +774,7 @@ test('a claude-cloud bootstrap with group lands in the named group, not the crea
     body: {
       title: 'Cloud B',
       providerType: 'claude-cloud',
+      model: 'claude-sonnet-5',
       cloudSource: { repoUrl: 'https://github.com/example-org/example-repo', branch: 'feature/x' },
       origin: LOCAL_ORIGIN(lead),
       group: groupId,
@@ -792,7 +793,7 @@ test('a bootstrap refusal names at most 20 groups and counts the rest', async ()
   const fx = setup();
   for (let index = 0; index < 22; index += 1) await handGroup(fx, `Batch ${String(index).padStart(2, '0')}`, [`Member ${index}`]);
   const before = conversationCount(fx);
-  const refused = await fx.call('POST /api/conversation/bootstrap', { body: { group: 'Release' } });
+  const refused = await fx.call('POST /api/conversation/bootstrap', { body: { model: 'gpt-5.4-mini', group: 'Release' } });
   assert.equal(refused.status, 400);
   assert.equal(refused.body.groups.length, 20);
   assert.equal(refused.body.groupsTotal, 22);

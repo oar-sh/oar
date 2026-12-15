@@ -37,21 +37,24 @@ export const MODEL_REFRESH_ERROR_MAX_CHARS = 240;
 const REDACTED = '[redacted]';
 
 /**
- * A refresh error without the provider's secrets: each one given is cut out
+ * An error text without the provider's secrets: each one given is cut out
  * wherever it appears, and so is whatever follows "Bearer" or an
- * Authorization header an answer echoed back. Then capped.
+ * Authorization header an answer echoed back. Not capped.
  */
-export function redactModelRefreshError(text, secrets = []) {
+export function redactProviderSecrets(text, secrets = []) {
   let out = String(text ?? '');
   for (const secret of Array.isArray(secrets) ? secrets : []) {
     const value = String(secret ?? '').trim();
     if (value.length >= 4) out = out.split(value).join(REDACTED);
   }
-  out = out
+  return out
     .replace(/\b(authorization\s*["']?\s*[:=]\s*["']?)(?:bearer\s+)?[^\s"',;}]+/gi, `$1${REDACTED}`)
-    .replace(/\bbearer\s+(?!\[redacted\])[^\s"',;}]+/gi, `Bearer ${REDACTED}`)
-    .replace(/\s+/g, ' ')
-    .trim();
+    .replace(/\bbearer\s+(?!\[redacted\])[^\s"',;}]+/gi, `Bearer ${REDACTED}`);
+}
+
+/** A refresh error as the ledger keeps it: redactProviderSecrets, on one line, capped. */
+export function redactModelRefreshError(text, secrets = []) {
+  const out = redactProviderSecrets(text, secrets).replace(/\s+/g, ' ').trim();
   return out.length > MODEL_REFRESH_ERROR_MAX_CHARS ? `${out.slice(0, MODEL_REFRESH_ERROR_MAX_CHARS - 1)}…` : out;
 }
 
@@ -147,7 +150,16 @@ export function createModelRefreshLedger({
     return last[meta.id];
   }
 
-  /** `fn` with every call noted against `provider`; a throw counts as a failure. */
+  /** `text` without `provider`'s secrets (redactProviderSecrets), for an answer or a log line. */
+  function redact(provider, text) {
+    return redactProviderSecrets(text, secretsOf(modelRefreshProvider(provider)?.id || provider));
+  }
+
+  /**
+   * `fn` with every call noted against `provider`; a throw counts as a
+   * failure. A failed result's error comes back without the provider's
+   * secrets, as its caller answers or logs it.
+   */
   function track(provider, fn) {
     if (typeof fn !== 'function') return fn;
     return async (...args) => {
@@ -159,11 +171,14 @@ export function createModelRefreshLedger({
         throw error;
       }
       record(provider, result);
+      if (result && typeof result === 'object' && result.ok !== true && result.error) {
+        return { ...result, error: redact(provider, result.error) };
+      }
       return result;
     };
   }
 
-  return { readLast, record, track, noteNewModels, takeNewModels };
+  return { readLast, record, track, redact, noteNewModels, takeNewModels };
 }
 
 /** The check's own settings: `{ auto, intervalHours, excluded }`. */
@@ -298,13 +313,16 @@ export function buildProviderRefreshTable({
  * `{ results: { <provider>: result }, changed }`: a provider that is off or
  * has no refresh is skipped; a refresh that throws answers ok:false with the
  * provider's current models. `changed` tells whether any provider's offered
- * models changed or a refresh found models it had not seen before.
+ * models changed or a refresh found models it had not seen before. A failed
+ * result's error goes through `redact(provider, text)` (the ledger's: the
+ * provider's keys out) before it is answered or logged.
  */
 export async function refreshProviderModels({
   table = {},
   providers = MODEL_REFRESH_PROVIDERS.map((provider) => provider.id),
   reason = 'manual-refresh',
   gate = 'isEnabled',
+  redact = (_provider, text) => redactProviderSecrets(text),
 } = {}) {
   const ids = providers.filter((id) => table[id]);
   const before = new Map(ids.map((id) => [id, JSON.stringify(table[id].currentModels?.() || [])]));
@@ -319,13 +337,16 @@ export async function refreshProviderModels({
   ids.forEach((id, index) => {
     const outcome = settled[index];
     const label = modelRefreshProvider(id)?.label || id;
-    const result = outcome.status === 'fulfilled' && outcome.value && typeof outcome.value === 'object'
+    const settledResult = outcome.status === 'fulfilled' && outcome.value && typeof outcome.value === 'object'
       ? outcome.value
       : {
           ok: false,
           models: table[id].currentModels?.() || [],
           error: outcome.reason?.message || `${label} model discovery failed`,
         };
+    const result = settledResult.ok !== true && settledResult.error
+      ? { ...settledResult, error: redact(id, settledResult.error) }
+      : settledResult;
     results[id] = result;
     if (result.skipped === true) return;
     if (Array.isArray(result.newModels) && result.newModels.length) changed = true;

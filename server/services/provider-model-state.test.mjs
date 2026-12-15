@@ -26,11 +26,11 @@ function createSettings(initial = {}) {
   };
 }
 
-// What a picker showed before 0.9.24: the default, then the allowlist when
-// one of its ids was still offered, else everything.
-function legacyVisible({ allowlist, available, defaultModel }) {
+// What a picker showed before 0.9.24, less its default model (there is none
+// now): the allowlist when one of its ids was still offered, else everything.
+function legacyVisible({ allowlist, available }) {
   const offered = allowlist.filter((id) => available.includes(id));
-  return [...new Set([defaultModel, ...(offered.length ? offered : available)])];
+  return [...new Set(offered.length ? offered : available)];
 }
 
 test('providerModelStateKey names Copilot and Claude API after their settings', () => {
@@ -49,8 +49,8 @@ test('migration keeps exactly what the pickers showed', async (t) => {
   for (const { name, allowlist } of cases) {
     await t.test(name, () => {
       const state = migrateFromAllowlist({ allowlist, available, now: NOW });
-      const before = legacyVisible({ allowlist, available, defaultModel: 'model-a' });
-      const after = resolveEnabled(state, available, 'model-a');
+      const before = legacyVisible({ allowlist, available });
+      const after = resolveEnabled(state, available);
       assert.deepEqual(after.models, before);
       assert.equal(after.fallback, false);
       assert.deepEqual(after.unseen, []);
@@ -71,7 +71,7 @@ test('migration keeps stale allowlist ids on and the rest of the list off', () =
 test('a fully stale allowlist is dropped: no warning after the upgrade', () => {
   const state = migrateFromAllowlist({ allowlist: ['gone-model'], available: ['model-a'], now: NOW });
   assert.deepEqual(Object.keys(state.models), ['model-a']);
-  assert.deepEqual(resolveEnabled(state, ['model-a'], 'model-a'), { models: ['model-a'], fallback: false, unseen: [], autoEnableNew: true });
+  assert.deepEqual(resolveEnabled(state, ['model-a']), { models: ['model-a'], fallback: false, unseen: [], autoEnableNew: true });
 });
 
 test('a new id follows the switch and is flagged unseen', async (t) => {
@@ -82,7 +82,7 @@ test('a new id follows the switch and is flagged unseen', async (t) => {
     assert.equal(changed, true);
     assert.equal(next.models['model-new'].unseen, true);
     assert.equal(next.models['model-new'].firstSeen, LATER.toISOString());
-    const resolved = resolveEnabled(next, ['model-a', 'model-b', 'model-new'], 'model-a');
+    const resolved = resolveEnabled(next, ['model-a', 'model-b', 'model-new']);
     assert.deepEqual(resolved.models, ['model-a', 'model-new']);
     assert.deepEqual(resolved.unseen, ['model-new']);
   });
@@ -90,7 +90,7 @@ test('a new id follows the switch and is flagged unseen', async (t) => {
     const state = { ...migrateFromAllowlist({ available: ['model-a'], now: NOW }), autoEnableNew: false };
     const { state: next, added } = reconcileDiscovered(state, ['model-a', 'model-new'], { now: LATER });
     assert.deepEqual(added, [{ id: 'model-new', on: false }]);
-    const resolved = resolveEnabled(next, ['model-a', 'model-new'], 'model-a');
+    const resolved = resolveEnabled(next, ['model-a', 'model-new']);
     assert.deepEqual(resolved.models, ['model-a']);
     assert.deepEqual(resolved.unseen, ['model-new']);
   });
@@ -107,35 +107,35 @@ test('a known id only has its lastSeen moved and changes nothing visible', () =>
 
 test('a model turned off stays off when it vanishes and comes back', () => {
   let state = migrateFromAllowlist({ available: ['model-a', 'model-b', 'model-c'], now: NOW });
-  state = applySelection(state, ['model-a', 'model-c'], ['model-a', 'model-b', 'model-c'], { defaultModel: 'model-a', now: NOW });
+  state = applySelection(state, ['model-a', 'model-c'], ['model-a', 'model-b', 'model-c'], { now: NOW });
   assert.equal(state.models['model-b'].on, false);
   // model-b leaves the list; a save from the modal (which no longer shows it)
   // must not touch it.
-  state = applySelection(state, ['model-a', 'model-c'], ['model-a', 'model-c'], { defaultModel: 'model-a', now: NOW });
+  state = applySelection(state, ['model-a', 'model-c'], ['model-a', 'model-c'], { now: NOW });
   assert.equal(state.models['model-b'].on, false);
   const back = reconcileDiscovered(state, ['model-a', 'model-b', 'model-c'], { now: LATER });
   assert.deepEqual(back.added, []);
-  assert.deepEqual(resolveEnabled(back.state, ['model-a', 'model-b', 'model-c'], 'model-a').models, ['model-a', 'model-c']);
+  assert.deepEqual(resolveEnabled(back.state, ['model-a', 'model-b', 'model-c']).models, ['model-a', 'model-c']);
 });
 
-test('unticking everything leaves only the default model, never all', () => {
+test('unticking everything leaves no model, never all', () => {
   let state = migrateFromAllowlist({ available: ['model-a', 'model-b', 'model-c'], now: NOW });
-  state = applySelection(state, [], ['model-a', 'model-b', 'model-c'], { defaultModel: 'model-b', now: NOW });
-  assert.equal(state.models['model-b'].on, true);
-  const resolved = resolveEnabled(state, ['model-a', 'model-b', 'model-c'], 'model-b');
-  assert.deepEqual(resolved.models, ['model-b']);
+  state = applySelection(state, [], ['model-a', 'model-b', 'model-c'], { now: NOW });
+  assert.equal(state.models['model-b'].on, false);
+  const resolved = resolveEnabled(state, ['model-a', 'model-b', 'model-c']);
+  assert.deepEqual(resolved.models, []);
   // Unticked on purpose, nothing vanished: no warning.
   assert.equal(resolved.fallback, false);
 });
 
-test('when every enabled model vanishes the default stands in with a warning', () => {
+test('when every enabled model vanishes the warning is set; no model stands in', () => {
   let state = migrateFromAllowlist({ available: ['model-a', 'model-b', 'model-c'], now: NOW });
-  state = applySelection(state, ['model-b', 'model-c'], ['model-a', 'model-b', 'model-c'], { defaultModel: 'model-a', now: NOW });
-  const resolved = resolveEnabled(state, ['model-a', 'model-d'], 'model-a');
-  assert.deepEqual(resolved.models, ['model-a', 'model-d']);
+  state = applySelection(state, ['model-b', 'model-c'], ['model-a', 'model-b', 'model-c'], { now: NOW });
+  const resolved = resolveEnabled(state, ['model-a', 'model-d']);
+  assert.deepEqual(resolved.models, ['model-d']);
   assert.equal(resolved.fallback, false, 'model-d is new and follows the switch');
-  const switchedOff = resolveEnabled({ ...state, autoEnableNew: false }, ['model-a', 'model-d'], 'model-a');
-  assert.deepEqual(switchedOff.models, ['model-a']);
+  const switchedOff = resolveEnabled({ ...state, autoEnableNew: false }, ['model-a', 'model-d']);
+  assert.deepEqual(switchedOff.models, []);
   assert.equal(switchedOff.fallback, true);
 });
 
@@ -144,10 +144,10 @@ test('ids match case-insensitively and keep the casing first seen', () => {
   assert.deepEqual(Object.keys(state.models), ['model-a', 'model-b']);
   const { added } = reconcileDiscovered(state, ['MODEL-A', 'Model-B'], { now: LATER });
   assert.deepEqual(added, []);
-  state = applySelection(state, ['MODEL-A'], ['MODEL-A', 'MODEL-B'], { defaultModel: 'model-a', now: NOW });
+  state = applySelection(state, ['MODEL-A'], ['MODEL-A', 'MODEL-B'], { now: NOW });
   assert.deepEqual(Object.keys(state.models), ['model-a', 'model-b']);
   assert.equal(state.models['model-b'].on, false);
-  assert.deepEqual(resolveEnabled(state, ['Model-A', 'Model-B'], 'Model-A').models, ['Model-A']);
+  assert.deepEqual(resolveEnabled(state, ['Model-A', 'Model-B']).models, ['Model-A']);
 });
 
 test('markSeen clears every New flag once', () => {
@@ -174,21 +174,21 @@ test('the store migrates once from the old allowlist and leaves that key alone',
   const settings = createSettings({ cursor_enabled_models: JSON.stringify(['model-b']) });
   const store = createProviderModelStateStore({ ...settings, now: () => NOW });
   const legacy = () => JSON.parse(settings.readSetting('cursor_enabled_models'));
-  const first = store.resolve('cursor', { availableModels: ['model-a', 'model-b', 'model-c'], defaultModel: 'model-a', legacyAllowlist: legacy });
-  assert.deepEqual(first.models, ['model-a', 'model-b']);
+  const first = store.resolve('cursor', { availableModels: ['model-a', 'model-b', 'model-c'], legacyAllowlist: legacy });
+  assert.deepEqual(first.models, ['model-b']);
   assert.ok(settings.values.has('cursor_model_state'));
   assert.equal(settings.values.get('cursor_enabled_models'), JSON.stringify(['model-b']));
   // Later the old key is not read.
   settings.values.set('cursor_enabled_models', JSON.stringify(['model-c']));
-  const second = store.resolve('cursor', { availableModels: ['model-a', 'model-b', 'model-c'], defaultModel: 'model-a', legacyAllowlist: legacy });
-  assert.deepEqual(second.models, ['model-a', 'model-b']);
+  const second = store.resolve('cursor', { availableModels: ['model-a', 'model-b', 'model-c'], legacyAllowlist: legacy });
+  assert.deepEqual(second.models, ['model-b']);
 });
 
 test('the store selects, reconciles and marks seen', () => {
   const settings = createSettings();
   const store = createProviderModelStateStore({ ...settings, now: () => NOW });
-  store.select('grok', { enabledModels: [], shownModels: ['model-a', 'model-b'], defaultModel: 'model-a', autoEnableNew: false });
-  assert.deepEqual(store.resolve('grok', { availableModels: ['model-a', 'model-b'], defaultModel: 'model-a' }).models, ['model-a']);
+  store.select('grok', { enabledModels: ['model-a'], shownModels: ['model-a', 'model-b'], autoEnableNew: false });
+  assert.deepEqual(store.resolve('grok', { availableModels: ['model-a', 'model-b'] }).models, ['model-a']);
   const { added, changed } = store.reconcile('grok', { availableModels: ['model-a', 'model-b', 'model-new'] });
   assert.deepEqual(added, [{ id: 'model-new', on: false }]);
   assert.equal(changed, true);
@@ -196,8 +196,8 @@ test('the store selects, reconciles and marks seen', () => {
   assert.equal(store.markSeen('grok'), false);
   // A save that only flips the switch leaves the models as they are, even
   // when it names the selection as undefined.
-  store.select('grok', { enabledModels: ['model-new'], shownModels: ['model-a', 'model-b', 'model-new'], defaultModel: 'model-a' });
-  store.select('grok', { enabledModels: undefined, shownModels: ['model-a', 'model-b', 'model-new'], defaultModel: 'model-a', autoEnableNew: true });
+  store.select('grok', { enabledModels: ['model-new'], shownModels: ['model-a', 'model-b', 'model-new'] });
+  store.select('grok', { enabledModels: undefined, shownModels: ['model-a', 'model-b', 'model-new'], autoEnableNew: true });
   const state = store.read('grok');
   assert.equal(state.autoEnableNew, true);
   assert.equal(state.models['model-b'].on, false);
@@ -231,8 +231,8 @@ test('a save changes only the models it showed: one a refresh added after the mo
   store.ensure('cursor', { availableModels: ['model-a', 'model-b'] });
   store.reconcile('cursor', { availableModels: ['model-a', 'model-b', 'model-new'] });
   // Save from the modal that never showed model-new: model-b unticked.
-  store.select('cursor', { enabledModels: ['model-a'], shownModels: ['model-a', 'model-b'], defaultModel: 'model-a' });
-  const resolved = store.resolve('cursor', { availableModels: ['model-a', 'model-b', 'model-new'], defaultModel: 'model-a' });
+  store.select('cursor', { enabledModels: ['model-a'], shownModels: ['model-a', 'model-b'] });
+  const resolved = store.resolve('cursor', { availableModels: ['model-a', 'model-b', 'model-new'] });
   assert.deepEqual(resolved.models, ['model-a', 'model-new']);
 });
 
@@ -242,34 +242,34 @@ test('a save right after models_updated, before the modal re-rendered, leaves th
   // models_updated: model-new arrived (off, the switch is off); the page has not re-rendered.
   state = reconcileDiscovered(state, ['model-a', 'model-b', 'model-new'], { now: LATER }).state;
   // The user had ticked model-new on another device meanwhile.
-  state = applySelection(state, ['model-a', 'model-new'], ['model-a', 'model-b', 'model-new'], { defaultModel: 'model-a', now: LATER });
+  state = applySelection(state, ['model-a', 'model-new'], ['model-a', 'model-b', 'model-new'], { now: LATER });
   // This page saves what it drew: model-a and model-b, both on.
-  state = applySelection(state, ['model-a', 'model-b'], ['model-a', 'model-b'], { defaultModel: 'model-a', now: LATER });
-  assert.deepEqual(resolveEnabled(state, ['model-a', 'model-b', 'model-new'], 'model-a').models, ['model-a', 'model-b', 'model-new']);
+  state = applySelection(state, ['model-a', 'model-b'], ['model-a', 'model-b'], { now: LATER });
+  assert.deepEqual(resolveEnabled(state, ['model-a', 'model-b', 'model-new']).models, ['model-a', 'model-b', 'model-new']);
 });
 
 test('no warning after unticking everything when the old allowlist had a stale id', () => {
   let state = migrateFromAllowlist({ allowlist: ['model-a', 'old-model'], available: ['model-default', 'model-a', 'model-b'], now: NOW });
   assert.equal(state.models['old-model'].on, true);
-  state = applySelection(state, [], ['model-default', 'model-a', 'model-b'], { defaultModel: 'model-default', now: LATER });
-  const resolved = resolveEnabled(state, ['model-default', 'model-a', 'model-b'], 'model-default');
-  assert.deepEqual(resolved.models, ['model-default']);
+  state = applySelection(state, [], ['model-default', 'model-a', 'model-b'], { now: LATER });
+  const resolved = resolveEnabled(state, ['model-default', 'model-a', 'model-b']);
+  assert.deepEqual(resolved.models, []);
   assert.equal(resolved.fallback, false);
 });
 
 test('a model that was on and then leaves the list still warns, before or after a save', () => {
   // Without any save (the map as an upgrade or a 0.9.24 build wrote it).
   const migrated = migrateFromAllowlist({ allowlist: ['model-a'], available: ['model-default', 'model-a', 'model-b'], now: NOW });
-  assert.equal(resolveEnabled({ ...migrated, autoEnableNew: false }, ['model-default', 'model-b'], 'model-default').fallback, true);
+  assert.equal(resolveEnabled({ ...migrated, autoEnableNew: false }, ['model-default', 'model-b']).fallback, true);
   // After a save that showed it on.
-  const saved = applySelection(migrated, ['model-a'], ['model-default', 'model-a', 'model-b'], { defaultModel: 'model-default', now: LATER });
+  const saved = applySelection(migrated, ['model-a'], ['model-default', 'model-a', 'model-b'], { now: LATER });
   assert.equal(saved.selectedAt, LATER.toISOString());
-  assert.equal(resolveEnabled({ ...saved, autoEnableNew: false }, ['model-default', 'model-b'], 'model-default').fallback, true);
+  assert.equal(resolveEnabled({ ...saved, autoEnableNew: false }, ['model-default', 'model-b']).fallback, true);
   // A map from before selectedAt: read as having none.
   const legacy = JSON.parse(JSON.stringify(saved));
   delete legacy.selectedAt;
   assert.equal(normalizeProviderModelState(legacy).selectedAt, null);
-  assert.equal(resolveEnabled({ ...legacy, autoEnableNew: false }, ['model-default', 'model-b'], 'model-default').fallback, true);
+  assert.equal(resolveEnabled({ ...legacy, autoEnableNew: false }, ['model-default', 'model-b']).fallback, true);
 });
 
 test('a save of the switch alone stamps nothing', () => {

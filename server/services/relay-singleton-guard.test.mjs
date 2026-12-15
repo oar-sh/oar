@@ -8,7 +8,7 @@ import { spawnSync } from 'child_process';
 import { fileURLToPath } from 'url';
 
 import { readAgentSdkPin } from './agent-sdk-paths.mjs';
-import { createRelaySingletonGuard, defaultIsProcessAlive, loadRelayKoffi, lockHolderMayRun, processIdentity, processImageName, processStartedAt, relayImageNames } from './relay-singleton-guard.mjs';
+import { bootHolderExitWaitMs, createRelaySingletonGuard, defaultIsProcessAlive, loadRelayKoffi, lockHolderMayRun, processIdentity, processImageName, processStartedAt, relayImageNames, staleHolderText } from './relay-singleton-guard.mjs';
 import { scratchEnv } from './scratch-env-test-harness.mjs';
 import { useTestSdkStore } from '../../tests/helpers/test-sdk-store.mjs';
 
@@ -56,6 +56,21 @@ test('a stale lock from a dead process is recovered', () => {
   // A second acquire with the pid reported dead should recover and succeed.
   const payload = createRelaySingletonGuard({ lockPath, pid: 2, token: 'tok', isProcessAlive: () => false }).acquire();
   assert.equal(payload.pid, 2);
+});
+
+test('the stale-lock recovery line names the previous holder\'s pid and start', () => {
+  const lockPath = tmpLock();
+  const startedAt = '2026-01-10T22:00:00.000Z';
+  fs.writeFileSync(lockPath, JSON.stringify({ format: 2, pid: 4711, tokenHash: 'other', startedAt, holder: null }));
+  const warnings = [];
+  const payload = createRelaySingletonGuard({
+    lockPath, pid: 2, token: 'tok', isProcessAlive: () => false, logger: { warn: (line) => warnings.push(line) },
+    clock: () => Date.parse(startedAt) + 95 * 60_000,
+  }).acquire();
+  assert.equal(payload.pid, 2);
+  assert.deepEqual(warnings, [`[server] Recovered stale singleton lock: ${lockPath} (holder pid=4711, started ${startedAt}, 95 min ago, ended uncleanly)`]);
+  assert.equal(staleHolderText(null), 'holder unknown: the lock could not be read');
+  assert.equal(staleHolderText({ pid: 9 }), 'holder pid=9, started unknown, ended uncleanly');
 });
 
 test('a legacy plaintext-token lock still matches for ownership', () => {
@@ -615,6 +630,78 @@ test('the relay started on a held lock says so in one line naming it, and exits 
   assert.equal(lines.filter((line) => line.includes('launched runtime')).length, 1, 'started once');
   assert.ok(!lines.some((line) => /crash/.test(line)));
   assert.ok(fs.existsSync(lockPath), 'the held lock is left alone');
+});
+
+// ─── The boot waits a while for a holder that may be ending (Windows) ────────
+
+// A relay's lock (format 2, its holder known), and a guard whose clock moves
+// only by its sleeps; `alive(calls)` answers kill(0) for the holder. It waits
+// as the boot does unless `options` say otherwise.
+function endingHolder({ alive, onSleep = () => {}, ...options } = {}) {
+  const lockPath = tmpLock();
+  fs.writeFileSync(lockPath, JSON.stringify({ format: 2, pid: 7348, tokenHash: crypto.createHash('sha256').update('tok').digest('hex'), startedAt: LOCKED_AT, holder: { start: 'win:1' } }));
+  const seen = { asked: 0, slept: [], warned: [] };
+  let now = 50_000;
+  const guard = createRelaySingletonGuard({
+    lockPath,
+    pid: 100,
+    token: 'tok',
+    platform: 'win32',
+    holderExitWaitMs: bootHolderExitWaitMs('win32'),
+    isProcessAlive: (pid) => (pid === 7348 ? alive((seen.asked += 1)) : false),
+    identityOf: (pid) => (pid === 7348 ? { start: 'win:1' } : null),
+    bootIdOf: () => '',
+    clock: () => now,
+    sleep: (ms) => { seen.slept.push(ms); now += ms; onSleep(seen, lockPath); },
+    logger: { warn: (line) => seen.warned.push(line) },
+    ...options,
+  });
+  return { guard, lockPath, seen };
+}
+
+test('the boot waits 5 s on Windows for a holder that may still run, and nowhere else', () => {
+  assert.equal(bootHolderExitWaitMs('win32'), 5000);
+  assert.equal(bootHolderExitWaitMs('linux'), 0);
+  assert.equal(bootHolderExitWaitMs('darwin'), 0);
+});
+
+test('a relay that ends while the boot waits leaves a stale lock: recovered, saying when it ended', () => {
+  const { guard, lockPath, seen } = endingHolder({ alive: (call) => call <= 3 });
+  assert.equal(guard.acquire().pid, 100);
+  assert.deepEqual(seen.slept, [100, 100, 100], 'asked again every 100 ms');
+  assert.equal(seen.warned[0], "[server] The relay lock's holder (pid=7348) ended after this start waited 300 ms.");
+  assert.match(seen.warned[1], /^\[server\] Recovered stale singleton lock: .*holder pid=7348/);
+  assert.equal(JSON.parse(fs.readFileSync(lockPath, 'utf8')).pid, 100);
+});
+
+test('a relay still running after the wait holds the lock: the refusal says it waited', () => {
+  const { guard, lockPath, seen } = endingHolder({ alive: () => true });
+  assert.throws(() => guard.acquire(), (error) => {
+    assert.equal(error.code, 'ERELAYLOCKED');
+    assert.match(error.message, /^Relay already running \(pid=7348, startedAt=2026-10-20T19:00:15\.000Z, still running after this start waited 5 s; lock /);
+    assert.match(error.message, /held by relay process 7348: oar stop/);
+    return true;
+  });
+  assert.equal(seen.slept.reduce((sum, ms) => sum + ms, 0), 5000, 'no longer than the wait');
+  assert.deepEqual(seen.warned, []);
+  assert.equal(JSON.parse(fs.readFileSync(lockPath, 'utf8')).pid, 7348, 'the held lock is left alone');
+});
+
+test('a relay that stops cleanly while the boot waits (its lock gone with it): the start takes the lock', () => {
+  let ended = false;
+  const { guard, seen } = endingHolder({
+    alive: () => !ended,
+    onSleep: (state, lockPath) => { if (state.slept.length === 2) { fs.unlinkSync(lockPath); ended = true; } },
+  });
+  assert.equal(guard.acquire().pid, 100);
+  assert.deepEqual(seen.slept, [100, 100]);
+});
+
+test('without the wait (the default: the SDK store\'s and the migration\'s locks) a live holder is refused at once', () => {
+  const { guard, seen } = endingHolder({ alive: () => true, holderExitWaitMs: undefined });
+  assert.throws(() => guard.acquire(), (error) => error.code === 'ERELAYLOCKED' && !/still running/.test(error.message));
+  assert.deepEqual(seen.slept, []);
+  assert.equal(seen.asked, 1);
 });
 
 // ─── Locks this version writes (format 2) never go by the clock ──────────────

@@ -133,6 +133,11 @@ test("row menu: link, default, unlink; several bots behind Telegram bots…; the
   // The header's ︙ menu opens the same list for the open conversation.
   await page.keyboard.press("Escape");
   await page.evaluate((id) => window.openConversation(id), second);
+  // openConversation resolves before history has caught up: the session's entry
+  // is written after the pop that takes out the closed list's entry. The switch
+  // has landed once history holds it; ︙ then takes its entry above it.
+  await page.waitForFunction((id) => window.history.state?.oarConv === id
+    && new URLSearchParams(window.location.search).get("conv") === id, second);
   await page.locator("#chat-actions-menu-btn").click();
   const botsEntry = page.locator("#chat-menu-bots");
   await expect(botsEntry).toBeVisible();

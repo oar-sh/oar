@@ -50,11 +50,15 @@ export function validateBotName(name) {
   return '';
 }
 
-/** The body of POST /api/bots, or { error }. */
+/**
+ * The body of POST /api/bots, or { error }. The token is the only field
+ * needed: an empty name is left out and the relay takes Telegram's.
+ */
 export function newBotRequest({ name = '', token = '' } = {}) {
   const error = validateBotName(name) || validateBotToken(token);
   if (error) return { error };
-  return { body: { name: toText(name), token: toText(token) } };
+  const named = toText(name);
+  return { body: named ? { name: named, token: toText(token) } : { token: toText(token) } };
 }
 
 /** The body of PATCH /api/bots/:id for one flag. */

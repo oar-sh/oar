@@ -1,9 +1,11 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { monitorEventLoopDelay } from 'perf_hooks';
 import v8 from 'v8';
 
 import { resolveDataDir } from './services/data-dir-resolution.mjs';
+import { loadRelayKoffi } from './services/relay-singleton-guard.mjs';
 
 // The config.json key an operator sets to pin the runtime's heap (MB). A key
 // and not an env var: a shell's NODE_OPTIONS is lost on the next relaunch by
@@ -125,6 +127,11 @@ export function nodeDefaultOldSpaceMb(heapSizeLimit = v8.getHeapStatistics().hea
 function resolveConfigPath(env, serverDir) {
   const fromEnv = String(env?.COPILOT_WEB_RELAY_CONFIG || '').trim();
   return fromEnv ? path.resolve(fromEnv) : path.join(String(serverDir || ''), 'config.json');
+}
+
+/** The relay's data folder as the runtime resolves it, from the supervisor's side. */
+export function relayDataDirOf({ env = process.env, serverDir, fsImpl = fs } = {}) {
+  return resolveDataDir({ env, configPath: resolveConfigPath(env, serverDir), serverDir, fsImpl });
 }
 
 /**
@@ -296,9 +303,64 @@ function toMb(bytes) {
   return Math.round((Number(bytes) || 0) / MB);
 }
 
-/** `[relay] memory rss=<MB> heapUsed=<MB> heapLimit=<MB>` */
-export function formatMemoryLine({ rss, heapUsed, heapLimit }) {
-  return `[relay] memory rss=${toMb(rss)} heapUsed=${toMb(heapUsed)} heapLimit=${toMb(heapLimit)}`;
+const known = (value) => value !== undefined && value !== null && Number.isFinite(Number(value));
+
+/**
+ * `[relay] memory rss=<MB> heapUsed=<MB> heapLimit=<MB>`, then what is known
+ * of `external=<MB> arrayBuffers=<MB> free=<MB> total=<MB>` (the machine's),
+ * `commit=<MB>/<MB>` (Windows) and `loopDelayMax=<ms>` (since the last line).
+ */
+export function formatMemoryLine({ rss, heapUsed, heapLimit, external, arrayBuffers, free, total, commit, loopDelayMaxMs }) {
+  const fields = [`rss=${toMb(rss)}`, `heapUsed=${toMb(heapUsed)}`, `heapLimit=${toMb(heapLimit)}`];
+  for (const [name, value] of [['external', external], ['arrayBuffers', arrayBuffers], ['free', free], ['total', total]]) {
+    if (known(value)) fields.push(`${name}=${toMb(value)}`);
+  }
+  if (known(commit?.used) && known(commit?.limit)) fields.push(`commit=${toMb(commit.used)}/${toMb(commit.limit)}`);
+  if (known(loopDelayMaxMs)) fields.push(`loopDelayMax=${Math.round(Number(loopDelayMaxMs))}`);
+  return `[relay] memory ${fields.join(' ')}`;
+}
+
+let memoryStatus;
+/**
+ * The machine's commit charge on Windows, `{ used, limit }` in bytes
+ * (GlobalMemoryStatusEx: the page file total and what of it is free), or
+ * null: not Windows, no koffi yet, or the call failed. Never throws.
+ */
+export function readCommitCharge({ platform = process.platform, loadKoffi = loadRelayKoffi } = {}) {
+  if (platform !== 'win32') return null;
+  try {
+    if (memoryStatus?.loadKoffi !== loadKoffi) {
+      // Not installed yet: asked again at the next line.
+      const koffi = loadKoffi();
+      // A binding that fails is not tried again (a type is defined once).
+      memoryStatus = { loadKoffi, call: null };
+      // MEMORYSTATUSEX: two DWORDs, then seven DWORDLONGs (64 bytes).
+      const struct = koffi.struct('OAR_MEMORYSTATUSEX', {
+        dwLength: 'uint32',
+        dwMemoryLoad: 'uint32',
+        ullTotalPhys: 'uint64',
+        ullAvailPhys: 'uint64',
+        ullTotalPageFile: 'uint64',
+        ullAvailPageFile: 'uint64',
+        ullTotalVirtual: 'uint64',
+        ullAvailVirtual: 'uint64',
+        ullAvailExtendedVirtual: 'uint64',
+      });
+      memoryStatus = {
+        loadKoffi,
+        size: koffi.sizeof(struct),
+        call: koffi.load('kernel32.dll').func('bool __stdcall GlobalMemoryStatusEx(_Inout_ OAR_MEMORYSTATUSEX *status)'),
+      };
+    }
+    if (!memoryStatus.call) return null;
+    const status = { dwLength: memoryStatus.size, dwMemoryLoad: 0, ullTotalPhys: 0, ullAvailPhys: 0, ullTotalPageFile: 0, ullAvailPageFile: 0, ullTotalVirtual: 0, ullAvailVirtual: 0, ullAvailExtendedVirtual: 0 };
+    if (!memoryStatus.call(status)) return null;
+    const limit = Number(status.ullTotalPageFile);
+    const used = limit - Number(status.ullAvailPageFile);
+    return limit > 0 && used >= 0 ? { used, limit } : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -320,32 +382,66 @@ export function createHeapWatch({ threshold = 0.8, logger = console } = {}) {
   };
 }
 
+// Above this share of the commit limit the line comes every minute.
+const COMMIT_HIGH_SHARE = 0.9;
+
+function commitHigh(commit) {
+  return known(commit?.used) && Number(commit?.limit) > 0 && commit.used / commit.limit > COMMIT_HIGH_SHARE;
+}
+
+// The longest event-loop delay since the last read, in ms; null where it
+// cannot be measured.
+function createLoopDelayProbe(monitor = monitorEventLoopDelay) {
+  let histogram = null;
+  try {
+    histogram = monitor({ resolution: 20 });
+    histogram.enable();
+  } catch {
+    histogram = null;
+  }
+  return () => {
+    if (!histogram) return null;
+    const max = Number(histogram.max) / 1e6;
+    histogram.reset();
+    return Number.isFinite(max) && max > 0 ? max : null;
+  };
+}
+
 /**
  * The runtime's memory in the status log: a line now and every 10 minutes,
- * and a silent check every minute that says when heapUsed crosses 80 % of
- * the limit. Both timers are unref'd; returns them for runtimeTimers.
+ * and a check every minute that says when heapUsed crosses 80 % of the
+ * limit, and that logs the line itself while the machine's commit charge is
+ * over 90 % of its limit (Windows). Both timers are unref'd; returns them
+ * for runtimeTimers.
  */
 export function startRelayMemoryLog({
   logger = console,
   memoryUsage = () => process.memoryUsage(),
   heapLimit = () => v8.getHeapStatistics().heap_size_limit,
+  freeMem = () => os.freemem(),
+  totalMem = () => os.totalmem(),
+  commitCharge = () => readCommitCharge(),
+  loopDelayMax = createLoopDelayProbe(),
   logIntervalMs = 10 * 60 * 1000,
   watchIntervalMs = 60 * 1000,
 } = {}) {
   const watch = createHeapWatch({ logger });
   const sample = () => {
-    const { rss, heapUsed } = memoryUsage();
-    return { rss, heapUsed, heapLimit: heapLimit() };
+    const { rss, heapUsed, external, arrayBuffers } = memoryUsage();
+    return { rss, heapUsed, heapLimit: heapLimit(), external, arrayBuffers, free: freeMem(), total: totalMem(), commit: commitCharge() };
   };
-  const logLine = () => {
-    const now = sample();
-    logger?.log?.(formatMemoryLine(now));
+  const logLine = (now = sample()) => {
+    logger?.log?.(formatMemoryLine({ ...now, loopDelayMaxMs: loopDelayMax() }));
     watch.check(now);
   };
   logLine();
-  const log = setInterval(logLine, logIntervalMs);
+  const log = setInterval(() => logLine(), logIntervalMs);
   log.unref?.();
-  const check = setInterval(() => watch.check(sample()), watchIntervalMs);
+  const check = setInterval(() => {
+    const now = sample();
+    if (commitHigh(now.commit)) logLine(now);
+    else watch.check(now);
+  }, watchIntervalMs);
   check.unref?.();
   return { log, check };
 }

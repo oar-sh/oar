@@ -47,7 +47,10 @@
 //   random-looking token, though not by the exact saved text. The snapshots
 //   a worker posts for a task without a file do pass here.
 //
-// A provider registers its key by one entry in SAVED_PROVIDER_KEY_SETTINGS.
+// A provider registers its key by one entry in SAVED_PROVIDER_KEY_SETTINGS,
+// and a key it takes from the relay's environment by its variable's name in
+// PROVIDER_KEY_ENV_VARS (an xAI key set only there reaches the Grok worker
+// as well).
 
 import { DEEPSEEK_PROVIDER_TYPE } from '../../shared/deepseek-models.mjs';
 import { replaceRangesAcrossEscapes } from '../../shared/task-output-text.mjs';
@@ -75,6 +78,27 @@ export const SAVED_PROVIDER_KEY_SETTINGS = Object.freeze([
   Object.freeze({ provider: CLAUDE_API_PROVIDER_TYPE, settingKey: CLAUDE_API_KEY_SETTING_KEY }),
   Object.freeze({ provider: GROK_PROVIDER_TYPE, settingKey: GROK_API_KEY_SETTING_KEY }),
 ]);
+
+/**
+ * The environment variables, per provider (the model refresh's ids), that
+ * hold a key the relay or its workers use without it being saved in the
+ * settings: a key that is only in the relay's environment.
+ */
+export const PROVIDER_KEY_ENV_VARS = Object.freeze({
+  github: Object.freeze(['GH_TOKEN', 'GITHUB_TOKEN', 'COPILOT_PROVIDER_API_KEY']),
+  openai: Object.freeze(['OPENAI_API_KEY']),
+  claude: Object.freeze(['ANTHROPIC_API_KEY']),
+  'claude-api': Object.freeze(['OAR_CLAUDE_API_KEY']),
+  cursor: Object.freeze(['CURSOR_API_KEY', 'CURSOR_SESSION_TOKEN']),
+  grok: Object.freeze(['XAI_API_KEY']),
+  deepseek: Object.freeze(['DEEPSEEK_API_KEY']),
+});
+
+/** The provider keys in `env` (one provider's, or every provider's), as they are set. */
+export function readEnvProviderKeys(env = {}, provider = null) {
+  const names = provider ? (PROVIDER_KEY_ENV_VARS[provider] || []) : Object.values(PROVIDER_KEY_ENV_VARS).flat();
+  return names.map((name) => env?.[name]).filter((value) => typeof value === 'string' && value.trim());
+}
 
 // JSON bodies are shallow in practice; a deeper one is left as it is below
 // this depth rather than walked without end.
@@ -281,6 +305,9 @@ export function isWorkerPostRequest(req) {
 export function createWorkerPostRedaction({
   readSetting = () => '',
   entries = SAVED_PROVIDER_KEY_SETTINGS,
+  // The keys no setting holds, read with the saved ones: the provider keys
+  // in the relay's environment (readEnvProviderKeys(process.env)).
+  readOtherKeys = () => [],
   log = (line) => console.warn(line),
 } = {}) {
   let warned = false;
@@ -308,7 +335,7 @@ export function createWorkerPostRedaction({
 
   function readAndRemember() {
     try {
-      remember(readSavedProviderKeys({ readSetting, entries }));
+      remember(normalizeSecrets([...readSavedProviderKeys({ readSetting, entries }), ...(readOtherKeys() || [])]));
     } catch (error) {
       // The settings could not be read: the post loses the keys read before,
       // and the relay says so once rather than refusing every worker post.

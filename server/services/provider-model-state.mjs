@@ -17,9 +17,8 @@
 // turned off stays off when it vanishes from the list and comes back. A
 // Select Models save stamps selectedAt and the lastSeen of every model it
 // showed: only a model that was on and left the list after that save makes
-// the "every model you turned on has left" warning. The
-// default model is always on. Ids match case-insensitively; the casing of the
-// first sighting is kept.
+// the "every model you turned on has left" warning. Ids match
+// case-insensitively; the casing of the first sighting is kept.
 //
 // Copilot keeps its rows in `model_variants`; its map (`copilot_model_state`)
 // only remembers which base models are known, which variant rows were turned
@@ -167,31 +166,27 @@ export function reconcileDiscovered(state, ids = [], { now = new Date() } = {}) 
 }
 
 /**
- * The models a provider offers: the default model, then every available id
- * that is on, in the available order. An available id the map does not hold
- * yet follows the switch. Never "all": with everything off only the default
- * is left. `fallback` is set when every model the user had on has left the
- * list, so the default stands in for them (the Select Models warning).
- * `unseen` is the available ids still flagged new.
+ * The models a provider offers: every available id that is on, in the
+ * available order. An available id the map does not hold yet follows the
+ * switch. Never "all": with everything off none is left. `fallback` is set
+ * when every model the user had on has left the list (the Select Models
+ * warning). `unseen` is the available ids still flagged new.
  */
-export function resolveEnabled(state, availableIds = [], defaultModel = '') {
+export function resolveEnabled(state, availableIds = []) {
   const current = normalizeProviderModelState(state) || { autoEnableNew: true, models: {} };
   const index = keyIndex(current);
-  const fallbackModel = normalizeProviderModelId(defaultModel);
-  const fallbackKey = fallbackModel.toLowerCase();
   const available = uniqueIds(availableIds);
   const availableKeys = new Set(available.map((id) => id.toLowerCase()));
   const enabled = available.filter((id) => {
-    if (id.toLowerCase() === fallbackKey) return false;
     const entry = lookup(current, index, id);
     return entry ? entry.on : current.autoEnableNew;
   });
-  const models = uniqueIds([fallbackModel, ...enabled]);
+  const models = uniqueIds(enabled);
   // A model that left before the last save (an old allowlist's stale id, one
   // gone when the user unticked everything) is no reason to warn.
   const selectedAt = current.selectedAt || '';
   const vanishedOn = Object.entries(current.models)
-    .some(([id, entry]) => entry.on && id.toLowerCase() !== fallbackKey && !availableKeys.has(id.toLowerCase())
+    .some(([id, entry]) => entry.on && !availableKeys.has(id.toLowerCase())
       && !!entry.lastSeen && entry.lastSeen >= selectedAt);
   const unseen = available.filter((id) => lookup(current, index, id)?.unseen === true);
   return {
@@ -205,19 +200,18 @@ export function resolveEnabled(state, availableIds = [], defaultModel = '') {
 /**
  * A save from Select Models: each shown id is on when it was ticked, else
  * off; ids that were not shown (a model that left the list, or one a refresh
- * added after the modal was drawn) keep their state. The default model is
- * always on. A save that showed models stamps selectedAt and their lastSeen
- * (they were on the list). `autoEnableNew`, when a boolean, sets the switch.
+ * added after the modal was drawn) keep their state. A save that showed
+ * models stamps selectedAt and their lastSeen (they were on the list).
+ * `autoEnableNew`, when a boolean, sets the switch.
  */
-export function applySelection(state, enabledIds = [], shownIds = [], { defaultModel = '', autoEnableNew, now = new Date() } = {}) {
+export function applySelection(state, enabledIds = [], shownIds = [], { autoEnableNew, now = new Date() } = {}) {
   const next = cloneState(state);
   const stamp = isoNow(now);
   const index = keyIndex(next);
   const enabledKeys = new Set(uniqueIds(enabledIds).map((id) => id.toLowerCase()));
-  const fallbackModel = normalizeProviderModelId(defaultModel);
-  const shown = uniqueIds([...(fallbackModel ? [fallbackModel] : []), ...(Array.isArray(shownIds) ? shownIds : [])]);
+  const shown = uniqueIds(Array.isArray(shownIds) ? shownIds : []);
   for (const id of shown) {
-    const on = enabledKeys.has(id.toLowerCase()) || id.toLowerCase() === fallbackModel.toLowerCase();
+    const on = enabledKeys.has(id.toLowerCase());
     const known = lookup(next, index, id);
     if (known) {
       known.on = on;
@@ -338,8 +332,8 @@ export function createProviderModelStateStore({
     return migrated;
   }
 
-  function resolve(provider, { availableModels = [], defaultModel = '', legacyAllowlist = [] } = {}) {
-    return resolveEnabled(ensure(provider, { availableModels, legacyAllowlist }), availableModels, defaultModel);
+  function resolve(provider, { availableModels = [], legacyAllowlist = [] } = {}) {
+    return resolveEnabled(ensure(provider, { availableModels, legacyAllowlist }), availableModels);
   }
 
   /**
@@ -351,14 +345,13 @@ export function createProviderModelStateStore({
   function select(provider, {
     enabledModels,
     shownModels = [],
-    defaultModel = '',
     autoEnableNew,
     availableModels = shownModels,
     legacyAllowlist = [],
   } = {}) {
     const state = ensure(provider, { availableModels, legacyAllowlist });
     const next = Array.isArray(enabledModels)
-      ? applySelection(state, enabledModels, shownModels, { defaultModel, autoEnableNew, now: now() })
+      ? applySelection(state, enabledModels, shownModels, { autoEnableNew, now: now() })
       : applySelection(state, [], [], { autoEnableNew, now: now() });
     write(provider, next);
     return next;

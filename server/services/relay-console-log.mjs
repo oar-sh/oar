@@ -18,6 +18,10 @@ import { format } from 'util';
 import { RELAY_CREDENTIAL_PATTERN } from '../../shared/relay-credentials.mjs';
 
 export const RELAY_CONSOLE_LOG_FILE = 'relay-console.log';
+// The supervisor's own (server.js without --relay-runtime): a file of its
+// own, as the runtime rotates relay-console.log by rename and a second holder
+// would then write into `.1`.
+export const RELAY_SUPERVISOR_LOG_FILE = 'relay-supervisor.log';
 export const RELAY_CONSOLE_LOG_DISABLE_ENV = 'OAR_NO_CONSOLE_LOG';
 
 const DEFAULT_MAX_BYTES = 5 * 1024 * 1024;
@@ -48,14 +52,15 @@ function escapeRegExp(value) {
 /**
  * Where the console log goes: the log directory the environment names, else
  * `logs` under a data directory the environment names (a relay with its own
- * data keeps its own log), else `logs` next to the server.
+ * data keeps its own log), else `logs` next to the server. `fileName` names
+ * another log in that directory (RELAY_SUPERVISOR_LOG_FILE).
  */
-export function resolveRelayConsoleLogPath({ env = process.env, serverDir, pathImpl = path } = {}) {
+export function resolveRelayConsoleLogPath({ env = process.env, serverDir, pathImpl = path, fileName = RELAY_CONSOLE_LOG_FILE } = {}) {
   const logDir = String(env?.COPILOT_WEB_RELAY_LOG_DIR || '').trim();
   const dataDir = String(env?.COPILOT_WEB_RELAY_DATA_DIR || '').trim();
   const dir = logDir
     || (dataDir ? pathImpl.join(dataDir, 'logs') : pathImpl.join(String(serverDir || process.cwd()), 'logs'));
-  return pathImpl.join(pathImpl.resolve(dir), RELAY_CONSOLE_LOG_FILE);
+  return pathImpl.join(pathImpl.resolve(dir), fileName);
 }
 
 /**

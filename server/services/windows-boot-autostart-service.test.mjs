@@ -40,6 +40,7 @@ import {
   buildEarlierWindowsAutostartScripts,
   buildWindowsAutostartScript,
   dataDriveRoot,
+  readLauncherNodePath,
 } from './windows-autostart-service.mjs';
 import { resolveRelayStateDirs } from './oar-state-layout.mjs';
 import { scratchEnv } from './scratch-env-test-harness.mjs';
@@ -532,7 +533,7 @@ test('the boot launcher puts the Node folder at the end of PATH, before anything
   assert.ok(pathLine > 0, 'Node folder appended to PATH');
   assert.ok(pathLine < lines.findIndex((line) => line.startsWith('cd /d ')));
   // The relay itself still runs on the absolute path.
-  assert.ok(lines.includes(`"${NODE_PATH}" "${PACKAGE_ROOT}\\server\\server.js" & exit`));
+  assert.ok(lines.at(-2).includes(`& "${NODE_PATH}" "${PACKAGE_ROOT}\\server\\server.js" --launcher-loop & `));
   assert.ok(!lines.some((line) => line.includes('COPILOT_WEB_RELAY_NODE')));
 });
 
@@ -571,7 +572,7 @@ test('the boot launcher waits for %TEMP% and the data drive before cd and Node',
     ':oar_start', 'set "OAR_WAIT="', 'set "OAR_WAIT_TEMP="', 'set "OAR_WAIT_DATA="', 'set "OAR_TEMP="',
   ]);
   assert.ok(at(':oar_start') < at('cd /d '));
-  assert.ok(at('cd /d ') < at(`"${NODE_PATH}"`));
+  assert.ok(at('cd /d ') < at('for /l %%n in (0,0,1) do ('));
 });
 
 test('the wait for both is limited to 300 s in all, not per item', () => {
@@ -590,7 +591,8 @@ test('a wait that runs out logs one line next to the launcher naming what is mis
   const lines = launcherLines({ dataDir: LATE_DATA_DIR, logDir: LATE_LOG_DIR });
   const log = `>>"%~dp0${BOOT_LAUNCHER_LOG_FILENAME}"`;
   const echo = (missing) => `echo [%DATE% %TIME%] Still missing after 300 s: ${missing}; starting the relay anyway.${log}`;
-  const logLines = lines.filter((line) => /(^| )echo \[/.test(line));
+  // The wait's lines (the loop's relaunch line is its own test's).
+  const logLines = lines.filter((line) => /(^| )echo \[/.test(line) && !line.startsWith('for /l '));
   // One guard per combination, so exactly one line is written.
   assert.deepEqual(logLines, [
     `if defined OAR_WAIT_TEMP if defined OAR_WAIT_DATA ${echo('TEMP folder "%OAR_TEMP%" and data drive "R:\\"')}`,
@@ -606,7 +608,7 @@ test('without a data drive to wait for, the launcher waits for %TEMP% alone', ()
     const lines = launcherLines({ dataDir });
     assert.ok(!lines.some((line) => line.includes('OAR_WAIT_DATA')), dataDir || 'no data folder');
     assert.ok(lines.includes('if not defined OAR_WAIT_TEMP goto oar_start'));
-    assert.deepEqual(lines.filter((line) => /(^| )echo \[/.test(line)), [
+    assert.deepEqual(lines.filter((line) => /(^| )echo \[/.test(line) && !line.startsWith('for /l ')), [
       `echo [%DATE% %TIME%] Still missing after 300 s: TEMP folder "%OAR_TEMP%"; starting the relay anyway.>>"%~dp0${BOOT_LAUNCHER_LOG_FILENAME}"`,
     ]);
   }
@@ -666,7 +668,8 @@ const EARLIER_INPUTS = {
   pathImpl: path.win32,
 };
 const EARLIER_LAUNCHERS = buildEarlierBootLauncherScripts(EARLIER_INPUTS);
-const [EARLIER_LAUNCHER] = EARLIER_LAUNCHERS;
+// The padded 120 s form before 0.9.14 (the first is 0.9.14 to 0.9.42's).
+const [, EARLIER_LAUNCHER] = EARLIER_LAUNCHERS;
 // The sign-in entries OAR generates and generated for the same install.
 const GENERATED_SIGNIN_ENTRY = buildWindowsAutostartScript({ ...EARLIER_INPUTS, pathImpl: path.win32 });
 const PRE_REBRAND_SIGNIN_ENTRY = buildEarlierWindowsAutostartScripts({ ...EARLIER_INPUTS, pathImpl: path.win32 }).at(-1);
@@ -881,7 +884,7 @@ test('the boot launcher pins the data and log folders before Node starts', () =>
   const dataLine = lines.indexOf(`set "COPILOT_WEB_RELAY_DATA_DIR=${DATA_DIR}"`);
   const logLine = lines.indexOf('set "COPILOT_WEB_RELAY_LOG_DIR=C:\\Users\\dev\\100%% logs"');
   assert.ok(dataLine > 0 && logLine > 0, 'both folders pinned');
-  assert.ok(Math.max(dataLine, logLine) < lines.findIndex((line) => line.startsWith(`"${NODE_PATH}"`)));
+  assert.ok(Math.max(dataLine, logLine) < lines.findIndex((line) => line.includes(`"${NODE_PATH}" "`)));
   assert.ok(!launcherLines().some((line) => line.includes('COPILOT_WEB_RELAY_DATA_DIR')), 'none when none are given');
 });
 
@@ -930,7 +933,7 @@ function withWaitLoop(script) {
 }
 
 test('every launcher an earlier version generated is brought up to date; the new one then stays as it is', async () => {
-  assert.equal(EARLIER_LAUNCHERS.length, 3);
+  assert.equal(EARLIER_LAUNCHERS.length, 4);
   assert.ok(EARLIER_LAUNCHER.includes('if %OAR_TEMP_WAIT% geq 120 goto oar_temp_missing'), 'the 120 s form');
   assert.ok(EARLIER_LAUNCHER.includes(`set "COPILOT_WEB_RELAY_DATA_DIR=${DATA_DIR}"`), 'with the pinned folders');
   assert.match(EARLIER_LAUNCHER, /server\.js" & exit \/b\r\n$/, 'and the Node line that dropped its exit code');
@@ -941,7 +944,7 @@ test('every launcher an earlier version generated is brought up to date; the new
     const refreshed = harness.fsImpl.files.get(LAUNCHER);
     assert.ok(launcherScriptsMatch(refreshed, GENERATED_LAUNCHER));
     assert.ok(refreshed.includes('if %OAR_WAIT% geq 300 goto oar_wait_over'));
-    assert.match(refreshed, /server\.js" & exit\r\n$/);
+    assert.match(refreshed, /--launcher-loop & [^\r\n]*\)\r\n$/, 'it ends with the loop');
     assert.deepEqual((await harness.service.getState()).customisations, []);
     // The next start (after another update, say) leaves it byte for byte.
     assert.equal(harness.service.refreshInstalledLauncher(), false);
@@ -1049,7 +1052,7 @@ test('a cmd still running an earlier boot launcher reads blanks and exit /b in t
         logDir: `${profile}\\AppData\\Roaming\\oar\\logs`,
         coverBytes: Buffer.byteLength(earlier, 'utf8'),
       });
-      assert.match(earlier, /server\.js"( & exit \/b)?\r\n$/, 'the Node line ends the earlier launcher');
+      assert.match(earlier, /server\.js"( & exit( \/b)?)?\r\n$/, 'the Node line ends the earlier launcher');
       const oldLength = Buffer.byteLength(earlier, 'utf8');
       // Just after the Node line, and after its line break.
       for (const offset of [oldLength - 2, oldLength]) {
@@ -1059,7 +1062,7 @@ test('a cmd still running an earlier boot launcher reads blanks and exit /b in t
       }
       const lines = next.split('\r\n');
       assert.deepEqual(lines.slice(0, 4), [...earlier.split('\r\n').slice(0, 3), 'goto oar_begin']);
-      assert.ok(lines.at(-2).endsWith('server.js" & exit'));
+      assert.ok(lines.at(-2).startsWith('for /l %%n in (0,0,1) do ('));
     }
   }
 });
@@ -1072,7 +1075,15 @@ function withScratchRelay(fn) {
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'oar-launcher-run-'));
   try {
     fs.mkdirSync(path.join(scratch, 'pkg', 'server'), { recursive: true });
-    fs.writeFileSync(path.join(scratch, 'pkg', 'server', 'server.js'), 'process.exit(Number(process.env.OAR_TEST_EXIT || 0));\n');
+    // The first run exits with OAR_TEST_EXIT, any run after it with 0 (a relaunch that ends cleanly).
+    fs.writeFileSync(path.join(scratch, 'pkg', 'server', 'server.js'), [
+      "const fs = require('fs');",
+      "const runs = require('path').join(__dirname, 'runs');",
+      "const before = fs.existsSync(runs) ? fs.readFileSync(runs, 'utf8').length : 0;",
+      "fs.appendFileSync(runs, 'x');",
+      'process.exit(before ? 0 : Number(process.env.OAR_TEST_EXIT || 0));',
+      '',
+    ].join('\n'));
     return fn(scratch, {
       packageRoot: path.join(scratch, 'pkg'),
       nodePath: process.execPath,
@@ -1088,6 +1099,7 @@ function withScratchRelay(fn) {
 // Writes `script` and runs it the way the task does: cmd.exe /d /c "<file>".
 function runBatch(file, script, env = {}) {
   fs.writeFileSync(file, script);
+  fs.rmSync(path.join(path.dirname(file), 'pkg', 'server', 'runs'), { force: true });
   const cmd = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe');
   const result = spawnSync(cmd, ['/d', '/c', `"${file}"`], {
     env: scratchEnv(path.dirname(file), env),
@@ -1098,13 +1110,23 @@ function runBatch(file, script, env = {}) {
   return { status: result.status, output: `${result.stdout}${result.stderr}` };
 }
 
-test('cmd /d /c returns the exit code Node ended the generated launcher with', { skip: process.platform !== 'win32' }, () => {
+test('the generated launcher relaunches after exit 3 and logs it; 0 and 78 end it with their code', { skip: process.platform !== 'win32' }, () => {
   withScratchRelay((scratch, inputs) => {
     const launcher = path.join(scratch, BOOT_LAUNCHER_FILENAME);
-    assert.equal(runBatch(launcher, buildBootLauncherScript(inputs), { OAR_TEST_EXIT: '3' }).status, 3);
-    assert.equal(runBatch(launcher, buildBootLauncherScript(inputs), { OAR_TEST_EXIT: '0' }).status, 0);
+    const runs = () => fs.readFileSync(path.join(scratch, 'pkg', 'server', 'runs'), 'utf8').length;
+    assert.equal(runBatch(launcher, buildBootLauncherScript(inputs), { OAR_TEST_EXIT: '3' }).status, 0, 'the relaunch ended cleanly');
+    assert.equal(runs(), 2);
+    const log = fs.readFileSync(path.join(scratch, BOOT_LAUNCHER_LOG_FILENAME), 'utf8').trim().split(/\r?\n/);
+    assert.equal(log.length, 1);
+    assert.match(log[0], /^\[.+\] relay exited with code 3; starting it again$/);
+    for (const code of ['0', '78']) {
+      assert.equal(runBatch(launcher, buildBootLauncherScript(inputs), { OAR_TEST_EXIT: code }).status, Number(code));
+      assert.equal(runs(), 1, `no relaunch after ${code}`);
+    }
+    // 0.9.14 to 0.9.42: `& exit` handed the code on and ended.
+    assert.equal(runBatch(launcher, buildEarlierBootLauncherScripts(inputs)[0], { OAR_TEST_EXIT: '3' }).status, 3);
     // The form before: `& exit /b` reported 0 whatever Node returned.
-    assert.equal(runBatch(launcher, buildEarlierBootLauncherScripts(inputs)[0], { OAR_TEST_EXIT: '3' }).status, 0);
+    assert.equal(runBatch(launcher, buildEarlierBootLauncherScripts(inputs)[1], { OAR_TEST_EXIT: '3' }).status, 0);
   });
 });
 
@@ -1112,14 +1134,14 @@ test('a TEMP with quotes and a space does not stop the launcher before Node', { 
   withScratchRelay((scratch, inputs) => {
     fs.mkdirSync(path.join(scratch, 'My Temp'));
     const launcher = path.join(scratch, BOOT_LAUNCHER_FILENAME);
-    const env = { OAR_TEST_EXIT: '3', TEMP: `"${path.join(scratch, 'My Temp')}"` };
+    const env = { OAR_TEST_EXIT: '78', TEMP: `"${path.join(scratch, 'My Temp')}"` };
     const run = runBatch(launcher, buildBootLauncherScript(inputs), env);
-    assert.equal(run.status, 3, `Node ran and ended the launcher: ${run.output}`);
+    assert.equal(run.status, 78, `Node ran and ended the launcher: ${run.output}`);
     assert.ok(!/unexpected/i.test(run.output), run.output);
     assert.ok(!fs.existsSync(path.join(scratch, BOOT_LAUNCHER_LOG_FILENAME)), 'TEMP is there: nothing to log');
     // 0.9.13's wait (`if not "%TEMP%"==""`) stopped right there.
-    const before = runBatch(launcher, buildEarlierBootLauncherScripts(inputs)[1], env);
-    assert.notEqual(before.status, 3);
+    const before = runBatch(launcher, buildEarlierBootLauncherScripts(inputs)[2], env);
+    assert.notEqual(before.status, 78);
     assert.match(before.output, /unexpected/i);
   });
 });
@@ -1171,7 +1193,7 @@ test('with no TEMP, the wait for the data drive runs out cleanly, even with & an
 test('the launcher a refresh writes keeps the Node the earlier one ran', () => {
   const otherNode = 'C:\\nvm4w\\nodejs\\node.exe';
   // 0.9.11 to 0.9.13, all of it in capitals but the first line.
-  const [, earlier] = buildEarlierBootLauncherScripts({
+  const [, , earlier] = buildEarlierBootLauncherScripts({
     ...EARLIER_INPUTS, nodePath: otherNode,
   });
   const harness = createHarness();
@@ -1195,7 +1217,7 @@ test('a repaired launcher that kept its own Node does not read as customised', a
 
 test('the refresh says whether the launcher it found ran the relay on the package database', () => {
   // 7e1ccfd's padded launcher pinned the data folder; 0.9.13's and 0.9.2's did not.
-  for (const [index, pinnedData] of [[0, true], [1, false], [2, false]]) {
+  for (const [index, pinnedData] of [[0, true], [1, true], [2, false], [3, false]]) {
     const harness = createHarness({ tasks: { [BOOT_TASK_NAME]: GENERATED_TASK_XML } });
     harness.fsImpl.files.set(LAUNCHER, EARLIER_LAUNCHERS[index]);
     const found = [];
@@ -1213,7 +1235,7 @@ test('with a dataDir in config.json, the boot launcher still pins the state root
   const harness = createHarness({ tasks: { [BOOT_TASK_NAME]: GENERATED_TASK_XML } });
   const configured = path.win32.join('D:\\', 'own', 'data');
   harness.fsImpl.files.set(CONFIG_PATH, JSON.stringify({ dataDir: configured }));
-  harness.fsImpl.files.set(LAUNCHER, EARLIER_LAUNCHERS[1]);
+  harness.fsImpl.files.set(LAUNCHER, EARLIER_LAUNCHERS[2]);
   assert.equal(harness.service.refreshInstalledLauncher(), true);
   const launcher = String(harness.fsImpl.files.get(LAUNCHER));
   // The folder every launcher of a global install pins (resolveRelayStateDirs).
@@ -1727,4 +1749,49 @@ test('the export reads the task by its literal name in the root folder, as UTF-8
     buildTaskExportCommand("it's"),
     "$ErrorActionPreference = 'Stop'; [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false; [Console]::Out.Write((Export-ScheduledTask -TaskName 'it''s' -TaskPath '\\'))",
   );
+});
+test('the boot launcher passes --launcher-loop and logs each relaunch', () => {
+  const script = buildBootLauncherScript({
+    packageRoot: PACKAGE_ROOT,
+    nodePath: NODE_PATH,
+    configPath: CONFIG_PATH,
+    workingDirectory: OAR_ROOT,
+    pathImpl: path.win32,
+  });
+  const lines = script.split('\r\n');
+  const loop = lines.at(-2);
+  assert.equal(lines.at(-1), '', 'the loop line is the last one');
+  assert.ok(loop.startsWith('for /l %%n in (0,0,1) do ('), loop);
+  assert.ok(loop.includes(`"${NODE_PATH}" "${PACKAGE_ROOT}\\server\\server.js" --launcher-loop & `));
+  assert.ok(loop.includes(`relay exited with code %%ERRORLEVEL%%; starting it again>>"%~dp0${BOOT_LAUNCHER_LOG_FILENAME}"`));
+  for (const exit of ['exit 0)', 'exit 78)', 'exit 9009)']) assert.ok(loop.includes(exit), exit);
+  assert.equal(lines.filter((line) => line.includes('server.js')).length, 1, 'one start line');
+});
+
+test('a launcher rewritten while its loop runs is never read on', () => {
+  for (const profile of ['C:\\Users\\dev', 'C:\\Users\\dev-\u00e4\u00f6\u00fc \u6587\u5b57']) {
+    const inputs = {
+      packageRoot: `${profile}\\AppData\\Roaming\\npm\\node_modules\\@oar-sh\\oar`,
+      configPath: `${profile}\\AppData\\Roaming\\oar\\config.json`,
+      workingDirectory: `${profile}\\AppData\\Roaming\\oar`,
+      dataDir: `${profile}\\AppData\\Roaming\\oar\\data`,
+      logDir: `${profile}\\AppData\\Roaming\\oar\\logs`,
+      pathImpl: path.win32,
+    };
+    // The loop that runs, then an update that moves Node elsewhere.
+    const running = buildBootLauncherScript({ ...inputs, nodePath: 'C:\\Program Files\\nodejs\\node.exe' });
+    const next = buildBootLauncherScript({ ...inputs, nodePath: 'C:\\nvm4w\\nodejs\\node.exe', coverBytes: Buffer.byteLength(running, 'utf8') });
+    // The loop is the running file's last line: cmd has read it whole before
+    // Node starts, and only `exit` leaves it, so it never reads on.
+    assert.match(running, /--launcher-loop & [^\r\n]*\)\r\n$/);
+    // Were it ever to read on, the offsets past the old loop line land in blanks, then exit /b.
+    const oldLength = Buffer.byteLength(running, 'utf8');
+    for (const offset of [oldLength - 2, oldLength]) {
+      const [line, after] = Buffer.from(next, 'utf8').subarray(offset).toString('utf8').split('\r\n');
+      assert.equal(line.trim(), '', `blank at offset ${offset}`);
+      assert.equal(after, 'exit /b', `then exit /b at offset ${offset}`);
+    }
+    assert.equal(readLauncherNodePath(running, `${inputs.packageRoot}\\server\\server.js`), 'C:\\Program Files\\nodejs\\node.exe');
+    assert.equal(readLauncherNodePath(next, `${inputs.packageRoot}\\server\\server.js`), 'C:\\nvm4w\\nodejs\\node.exe');
+  }
 });

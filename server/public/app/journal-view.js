@@ -127,6 +127,8 @@ import {
   buildNewConversationModelChoices,
   newConversationContextTierState,
   preselectNewConversationModel,
+  newChatModelStorageKey,
+  NO_MODELS_TEXT,
   reasoningChoicesForProviderModel,
   resolvePreferredReasoningEffort,
 } from './new-conversation-model-choice.mjs';
@@ -143,7 +145,6 @@ import { decorateGroupProjectLines, projectGroupMenuItems } from './projects-ui.
 import {
   CLAUDE_CLOUD_PROVIDER,
   buildCloudSourceWarnings,
-  claudeCloudDefaultModel,
   claudeCloudModelIds,
   cloudBootstrapErrorModel,
   cloudFolderStatusText,
@@ -1626,6 +1627,11 @@ function modelProvidersForCatalogModel(catalog = {}, modelId = '') {
   return providers.map((provider) => String(provider || '').trim().toLowerCase()).filter(Boolean);
 }
 
+// The models a provider's settings list (their `models`).
+function settingsModelIds(settings) {
+  return Array.isArray(settings?.models) ? settings.models.map((entry) => String(entry || '').trim()).filter(Boolean) : [];
+}
+
 function modelMatchesNewConversationProvider(catalog = {}, modelId = '', providerType = 'github') {
   const normalizedModelId = String(modelId || '').trim();
   if (!normalizedModelId) return false;
@@ -1639,56 +1645,16 @@ function modelMatchesNewConversationProvider(catalog = {}, modelId = '', provide
   const hasDeepSeek = providers.includes('deepseek');
   const hasClaudeApi = providers.includes('claude-api');
   if (wantsOpenAI) {
-    if (hasOpenAIByok) return true;
-    const settingsModel = String(newConversationOpenAISettingsCache?.model || '').trim();
-    const settingsModels = Array.isArray(newConversationOpenAISettingsCache?.models)
-      ? newConversationOpenAISettingsCache.models.map((entry) => String(entry || '').trim()).filter(Boolean)
-      : [];
-    if (normalizedModelId === settingsModel || settingsModels.includes(normalizedModelId)) return true;
+    if (hasOpenAIByok || settingsModelIds(newConversationOpenAISettingsCache).includes(normalizedModelId)) return true;
     // Fallback when provider metadata is temporarily stale/missing.
-    if (providers.length === 0 && isLikelyOpenAIModelId(normalizedModelId)) return true;
-    return false;
+    return providers.length === 0 && isLikelyOpenAIModelId(normalizedModelId);
   }
-  if (normalizedProvider === 'claude') {
-    if (hasClaude) return true;
-    const claudeModel = String(newConversationClaudeSettingsCache?.model || '').trim();
-    const claudeModels = Array.isArray(newConversationClaudeSettingsCache?.models)
-      ? newConversationClaudeSettingsCache.models.map((entry) => String(entry || '').trim()).filter(Boolean)
-      : [];
-    return normalizedModelId === claudeModel || claudeModels.includes(normalizedModelId);
-  }
-  if (normalizedProvider === 'cursor') {
-    if (hasCursor) return true;
-    const cursorModel = String(newConversationCursorSettingsCache?.model || '').trim();
-    const cursorModels = Array.isArray(newConversationCursorSettingsCache?.models)
-      ? newConversationCursorSettingsCache.models.map((entry) => String(entry || '').trim()).filter(Boolean)
-      : [];
-    return normalizedModelId === cursorModel || cursorModels.includes(normalizedModelId);
-  }
-  if (normalizedProvider === 'grok') {
-    if (hasGrok) return true;
-    const grokModel = String(newConversationGrokSettingsCache?.model || '').trim();
-    const grokModels = Array.isArray(newConversationGrokSettingsCache?.models)
-      ? newConversationGrokSettingsCache.models.map((entry) => String(entry || '').trim()).filter(Boolean)
-      : [];
-    return normalizedModelId === grokModel || grokModels.includes(normalizedModelId);
-  }
-  if (normalizedProvider === 'deepseek') {
-    if (hasDeepSeek) return true;
-    const deepseekModel = String(newConversationDeepSeekSettingsCache?.model || '').trim();
-    const deepseekModels = Array.isArray(newConversationDeepSeekSettingsCache?.models)
-      ? newConversationDeepSeekSettingsCache.models.map((entry) => String(entry || '').trim()).filter(Boolean)
-      : [];
-    return normalizedModelId === deepseekModel || deepseekModels.includes(normalizedModelId);
-  }
-  if (normalizedProvider === 'claude-api') {
-    if (hasClaudeApi) return true;
-    const claudeApiModel = String(newConversationClaudeApiSettingsCache?.model || '').trim();
-    const claudeApiModels = Array.isArray(newConversationClaudeApiSettingsCache?.models)
-      ? newConversationClaudeApiSettingsCache.models.map((entry) => String(entry || '').trim()).filter(Boolean)
-      : [];
-    return normalizedModelId === claudeApiModel || claudeApiModels.includes(normalizedModelId);
-  }
+  // Each runtime's own rows, else the models its settings list.
+  if (normalizedProvider === 'claude') return hasClaude || settingsModelIds(newConversationClaudeSettingsCache).includes(normalizedModelId);
+  if (normalizedProvider === 'cursor') return hasCursor || settingsModelIds(newConversationCursorSettingsCache).includes(normalizedModelId);
+  if (normalizedProvider === 'grok') return hasGrok || settingsModelIds(newConversationGrokSettingsCache).includes(normalizedModelId);
+  if (normalizedProvider === 'deepseek') return hasDeepSeek || settingsModelIds(newConversationDeepSeekSettingsCache).includes(normalizedModelId);
+  if (normalizedProvider === 'claude-api') return hasClaudeApi || settingsModelIds(newConversationClaudeApiSettingsCache).includes(normalizedModelId);
   // Claude API serves the Claude provider's ids: still none of Copilot's.
   const claudeOnly = hasClaude && providers.every((provider) => provider === 'claude' || provider === 'claude-api');
   if (claudeOnly) return false;
@@ -1843,10 +1809,6 @@ async function populateNewConversationReasoningSelect(selectedModel = '') {
   }
 }
 
-function storedComposerModel() {
-  return String(localStorage.getItem(MODEL_STORAGE_KEY) || '').trim();
-}
-
 function updateNewConversationProviderHelp(provider = 'github') {
   const help = document.getElementById('new-conversation-provider-help');
   if (!help) return;
@@ -1924,25 +1886,17 @@ async function populateNewConversationModelSelect(providerType = 'github') {
   // The rows follow the provider even when it has no model to offer, so a
   // provider switch never leaves another provider's fields on screen.
   syncNewConversationProviderRows(normalizedProvider);
-  if (!target.options.length) return false;
-  const storedModel = storedComposerModel();
-  if (isCloud) {
-    // The tab's default, not the last model another provider's chat used.
-    const cloudDefault = claudeCloudDefaultModel(newConversationClaudeCloudSettingsCache, eligibleModels);
-    if (cloudDefault) target.value = cloudDefault;
-  } else {
-    // An OpenAI Image chat starts on the relay's image default (its OpenAI
-    // settings name it) unless the last model used is an image one it offers.
-    const providerDefault = normalizedProvider === 'claude-api'
-      ? newConversationClaudeApiSettingsCache?.model
-      : (normalizedProvider === 'openai-image' ? newConversationOpenAISettingsCache?.imageDefaultModel : '');
-    const preselected = preselectNewConversationModel(Array.from(target.options, (option) => option.value), {
-      storedModel,
-      providerDefault,
-      allowAuto: normalizedProvider !== 'openai-image',
-    });
-    if (preselected) target.value = preselected;
+  if (!target.options.length) {
+    // An empty provider says so; there is no model to fall back to.
+    target.appendChild(Object.assign(document.createElement('option'), { value: '', textContent: NO_MODELS_TEXT, disabled: true, selected: true }));
+    updateNewConversationProviderHelp(normalizedProvider);
+    return false;
   }
+  // The last model this provider's New Chat started on, else the list's first.
+  let lastUsed = '';
+  try { lastUsed = String(localStorage.getItem(newChatModelStorageKey(normalizedProvider)) || '').trim(); } catch {}
+  const preselected = preselectNewConversationModel(Array.from(target.options, (option) => option.value), { storedModel: lastUsed });
+  if (preselected) target.value = preselected;
   updateNewConversationProviderHelp(normalizedProvider);
   syncNewConversationReasoningLabel(normalizedProvider);
   populateNewConversationSizeSelect(normalizedProvider, target.value);
@@ -2565,7 +2519,7 @@ async function openNewConversationModelModal() {
   const confirm = document.getElementById('new-conversation-model-confirm');
   if (confirm) confirm.hidden = !options.length;
   if (options.length && !(await populateNewConversationModelSelect(providerSelect?.value || options[0].value))) {
-    showTransientRelayNotice('No model is currently available for a new conversation.', 5000);
+    showTransientRelayNotice(`${NO_MODELS_TEXT} in Settings → Providers.`, 5000);
     return;
   }
   const modelSelect = document.getElementById('new-conversation-model-select');
@@ -2633,6 +2587,9 @@ async function openBootstrappedConversation({
   // local chat starts with.
   if (selectedProvider !== CLAUDE_CLOUD_PROVIDER) rememberBootstrappedSelection(payload);
   rememberNewChatProvider(selectedProvider);
+  // What this provider's next New Chat preselects.
+  const startedModel = String(payload?.selectedModel || payload?.preferredModel || '').trim();
+  try { if (startedModel) localStorage.setItem(newChatModelStorageKey(selectedProvider), startedModel); } catch {}
   // The chosen size becomes the new chat's own, read when its composer is built.
   if (selectedProvider === 'openai-image' && selectedSize) rememberImageComposerValues(conversationId, { size: selectedSize });
   await refreshConversations();

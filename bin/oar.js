@@ -12,6 +12,7 @@ import {
 } from '../server/services/oar-state-migration-service.mjs';
 import { readConfiguredDataDir, resolveDataDir, resolveUploadDir } from '../server/services/data-dir-resolution.mjs';
 import { RELAY_STOP_EXIT_CODE } from '../server/relay-exit-codes.mjs';
+import { RELAY_SUPERVISOR_STATE_FILE } from '../server/relay-self-restart.mjs';
 import { RESCUE_DIR_NAME, TAKEOVER_PROGRESS_FILE } from '../server/services/earlier-database-service.mjs';
 import {
   NATIVE_BUILD_COMMAND, buildBetterSqlite3, discardSavedSqliteBinding, finishSelfUpdateBuild, needsSourceBuild, prepareSelfUpdateBuild,
@@ -39,13 +40,14 @@ import { describeConfiguredTunnel, describeTunnelState } from '../server/service
 import { createPrompter, PromptAborted, runMenu } from '../server/services/oar-cli-menu.mjs';
 import { createWindowsPortCheck, isWsl, isWslNat, windowsPortWarning } from '../server/services/oar-cli-wsl.mjs';
 import { readEnvValue, windowsSystemToolPath } from '../shared/windows-system-tools.mjs';
+import { checkKillTarget } from '../shared/process-kill-guard.mjs';
 import { createProcessLister } from '../server/services/process-list-service.mjs';
 import {
   findRelayProcesses, isSameProcess, relayProcessesLeft, stopRelayProcesses, taskkillLine, waitRelayProcessesGone,
 } from '../server/services/windows-relay-process-tree.mjs';
-import { backupPathFor, createWindowsAutostartService } from '../server/services/windows-autostart-service.mjs';
+import { WINDOWS_AUTOSTART_FILENAME, backupPathFor, createWindowsAutostartService, resolveWindowsStartupDirectory } from '../server/services/windows-autostart-service.mjs';
 import {
-  BOOT_ELEVATION_SCRIPT_FILENAME, BOOT_TASK_NAME, BOOT_TASK_XML_FILENAME,
+  BOOT_ELEVATION_SCRIPT_FILENAME, BOOT_LAUNCHER_FILENAME, BOOT_TASK_NAME, BOOT_TASK_XML_FILENAME,
   bootTaskLabel, createWindowsBootAutostartService, describeHandMade, describeWindowsAutostart, handMadeLines, switchBlockers,
 } from '../server/services/windows-boot-autostart-service.mjs';
 
@@ -1196,16 +1198,26 @@ const WINDOWS_TREE_LINE = '[oar] On Windows this also ends the relay\'s session 
  * `look(before)` reads the process list and finds them; `list` and `kill`
  * are what the sweep stops them with. `kill` is taskkill by its full path,
  * one pid, never /T: /T follows parent pids, which Windows hands out again.
+ * `forgetBackoff()` deletes the launcher loop's backoff state
+ * (relay-self-restart.mjs), so the next start does not wait.
  */
 function windowsRelayTree(ctx, paths) {
   const lister = ctx.processListImpl || createProcessLister({ platform: ctx.platform, systemToolPath: (name) => windowsSystemToolPath(name, { env: ctx.env }) });
   const serverDir = path.join(ctx.packageRoot, 'server');
   const lockPath = relayLockPath(ctx, paths);
   const list = () => lister.list();
+  // The boot and the sign-in launcher, whose cmd.exe loops (windows-autostart-service.mjs).
+  // A checkout has neither (autostart is for global installs): one found
+  // there is another install's.
+  const launcherPaths = [];
+  if (!paths.layout.checkout) {
+    launcherPaths.push(path.join(paths.layout.root, BOOT_LAUNCHER_FILENAME));
+    try { launcherPaths.push(path.join(resolveWindowsStartupDirectory(ctx.env), WINDOWS_AUTOSTART_FILENAME)); } catch {}
+  }
   // Runtimes of the folder seen beside the one the lock names: another relay's.
   const foreign = [];
   const look = async (before) => {
-    const found = findRelayProcesses(await list(), { serverDir, lockPid: readRelayLock(lockPath)?.pid, before, foreign });
+    const found = findRelayProcesses(await list(), { serverDir, lockPid: readRelayLock(lockPath)?.pid, before, foreign, launcherPaths });
     if (found.runtime) {
       for (const proc of found.otherRuntimes) if (!foreign.some((known) => isSameProcess(known, proc))) foreign.push(proc);
     }
@@ -1214,6 +1226,7 @@ function windowsRelayTree(ctx, paths) {
   return {
     list,
     look,
+    forgetBackoff: () => { try { fs.unlinkSync(path.join(path.dirname(lockPath), RELAY_SUPERVISOR_STATE_FILE)); } catch {} },
     // While what runs cannot be told apart, the lock and the list are read
     // again, at most `lockSettleMs`: a runtime takes the lock 1-2 s after it
     // starts.
@@ -1228,6 +1241,8 @@ function windowsRelayTree(ctx, paths) {
     },
     // `{ ok }`, or `{ ok: false, reason }` with what taskkill said (access denied).
     kill: (pid) => {
+      // Never this command or the shell that runs it, whatever the list says.
+      if (!checkKillTarget(pid, { by: 'oar stop', logger: null })) return { ok: false, reason: 'that is this oar command or its shell' };
       try {
         const result = ctx.spawnSyncImpl(windowsSystemToolPath('taskkill', { env: ctx.env }), ['/PID', String(pid), '/F'], {
           encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 15_000, windowsHide: true,
@@ -1256,7 +1271,7 @@ function windowsListUnreadable(ctx, error) {
   return { code: 1, reason: 'process-list-unreadable' };
 }
 
-const KIND_TEXT = { supervisor: 'the supervisor', runtime: 'the runtime', worker: 'a session worker', descendant: 'started by the relay' };
+const KIND_TEXT = { launcher: 'the launcher', supervisor: 'the supervisor', runtime: 'the runtime', worker: 'a session worker', descendant: 'started by the relay' };
 
 // Processes that may be this relay's but cannot be told from another's: none is ended.
 function reportUnclearRelay(ctx, found) {
@@ -1267,8 +1282,10 @@ function reportUnclearRelay(ctx, found) {
 /**
  * Stops what is left of this install's relay on Windows, kind by kind
  * (stopRelayProcesses), and waits until all of it has ended, at most
- * `treeWaitMs`. A process that starts meanwhile (the boot task starts the
- * relay again after a failure) is none of what it stops. Nothing is ended
+ * `treeWaitMs`. The launcher goes first (its loop would start the relay
+ * again), and the loop's backoff state with it. A process that starts
+ * meanwhile (the launcher starts the relay again after an exit) is none of
+ * what it stops. Nothing is ended
  * while this relay's processes cannot be told apart (`unclear`), and it is
  * no success while a server.js of this install that it did not end still
  * runs. `{ ok, reason, startedAt, restarted }`, `restarted` the server.js
@@ -1294,6 +1311,7 @@ async function sweepWindowsRelay(ctx, tree) {
       for (const proc of found.workers) logger.log(`[oar]   ${taskkillLine(proc.processId)}`);
     }
     const stopped = await stopRelayProcesses({ targets: found.targets, list: tree.list, kill: tree.kill });
+    tree.forgetBackoff?.();
     failed = stopped.failed;
     if (failed.length) {
       logger.error('[oar] taskkill could not end these, so they still run:');
@@ -1349,7 +1367,7 @@ async function confirmWindowsSweep(ctx, paths, found, question, command) {
 function reportWindowsStop(ctx, sweep) {
   if (!sweep.ok) return { code: 1, reason: sweep.reason };
   if (sweep.restarted.length) {
-    // The boot task starts the relay again after a failure.
+    // The launcher starts the relay again after an exit.
     ctx.logger.error('[oar] The relay started again by itself while it was stopped, so it is not stopped. End it yourself:');
     for (const proc of sweep.restarted) ctx.logger.error(`[oar]   ${taskkillLine(proc.processId)}   (${KIND_TEXT[proc.kind]})`);
     return { code: 1, reason: 'restarted-by-itself' };
@@ -1427,12 +1445,13 @@ async function startedWindowsRelay(ctx, paths) {
 
 /**
  * Starts the relay again after a sweep that began at `startedAt`: `{ ok,
- * reason }`. A runtime the lock names that started meanwhile (the boot task
- * starts the relay again after a failure) is the start: its answer is waited
+ * reason }`. A runtime the lock names that started meanwhile (the launcher
+ * starts the relay again after an exit) is the start: its answer is waited
  * for, and no second relay starts. While a runtime of the folder runs that
  * cannot be told apart, nothing starts. Else this install's boot task
  * (`schtasks /run`), or the background start of `oar start` where there is
- * none or it is refused.
+ * none or it is refused. A checkout has no boot task: one there is a global
+ * install's.
  */
 async function startWindowsRelayAgain(ctx, paths, tree, startedAt) {
   const { logger } = ctx;
@@ -1448,7 +1467,7 @@ async function startWindowsRelayAgain(ctx, paths, tree, startedAt) {
     logger.log(`[oar] Windows started the relay again by itself (process ${found.runtime.processId}); no second one is started.`);
     return startedWindowsRelay(ctx, paths);
   }
-  if (await windowsBootTaskReady(ctx, paths)) {
+  if (!paths.layout.checkout && await windowsBootTaskReady(ctx, paths)) {
     if (runQuiet(windowsSystemToolPath('schtasks', { env: ctx.env }), ['/run', '/tn', BOOT_TASK_NAME], ctx)) {
       logger.log(`[oar] Started the relay through its ${bootTaskLabel(BOOT_TASK_NAME)}.`);
       return startedWindowsRelay(ctx, paths);

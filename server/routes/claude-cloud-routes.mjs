@@ -2,9 +2,9 @@
 
 // Routes of the Claude Cloud provider (`claude-cloud`):
 //
-//   GET  /api/settings/claude-cloud   the provider tab: switch, default model,
-//                                     environment, account, login state
-//   POST /api/settings/claude-cloud   { enabled?, defaultModel?, environmentId? }
+//   GET  /api/settings/claude-cloud   the provider tab: switch, environment,
+//                                     account, login state, models
+//   POST /api/settings/claude-cloud   { enabled?, environmentId? }
 //   POST /api/claude-cloud-session    the worker's binding report
 //   GET  /api/claude-cloud-session    `?conversationId=` (or the sdk session
 //                                     id) → the stored binding a starting

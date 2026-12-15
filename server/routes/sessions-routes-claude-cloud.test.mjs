@@ -60,7 +60,7 @@ function setup({
   environments = [{ id: ENVIRONMENT_ID, name: 'Default', state: 'active' }],
   hasToken = true,
   withCloudServices = true,
-  claudeSettings = { configured: true, enabled: true, model: 'claude-sonnet-5', models: ['claude-sonnet-5', 'claude-opus-5[1m]', 'claude-opus-5'] },
+  claudeSettings = { configured: true, enabled: true, models: ['claude-sonnet-5', 'claude-opus-5[1m]', 'claude-opus-5', 'claude-sonnet-5-5'] },
   archiveSession = async () => {},
   unarchiveSession = async () => {},
 } = {}) {
@@ -180,6 +180,7 @@ function setup({
 
 const cloudRequest = (extra = {}) => ({
   providerType: 'claude-cloud',
+  model: 'claude-sonnet-5-5',
   title: 'Fix the slug helper',
   cloudSource: { repoUrl: REPO_URL, branch: 'dev/feature' },
   ...extra,
@@ -193,7 +194,7 @@ test('bootstrap creates a cloud conversation: provider, model, repository, no fo
   assert.equal(res.statusCode, 200);
   assert.equal(res.body.ok, true);
   assert.equal(res.body.selectedProviderType, 'claude-cloud');
-  assert.equal(res.body.selectedModel, 'claude-sonnet-5-5', 'the tab default, never the shared catalog\'s current model');
+  assert.equal(res.body.selectedModel, 'claude-sonnet-5-5', 'the model the request names');
   assert.equal(res.body.preferredReasoningEffort, 'none', 'a cloud session takes no effort');
   assert.equal(res.body.configuredWorkspaceRootPath, null);
   assert.deepEqual(res.body.cloud, {
@@ -288,7 +289,7 @@ test('bootstrap takes cloud model ids only: a tier suffix is dropped, an unknown
   const unknown = await harness.bootstrap(cloudRequest({ model: 'gpt-5.4-mini' }));
   assert.equal(unknown.statusCode, 400);
   assert.equal(unknown.body.code, 'CLAUDE_CLOUD_MODEL_UNAVAILABLE');
-  assert.deepEqual(unknown.body.supportedModels, ['claude-sonnet-5-5', 'claude-sonnet-5', 'claude-opus-5']);
+  assert.deepEqual(unknown.body.supportedModels, ['claude-sonnet-5', 'claude-opus-5', 'claude-sonnet-5-5']);
 });
 
 test('the Claude provider is untouched: its bootstrap binds claude and carries no cloud', async () => {

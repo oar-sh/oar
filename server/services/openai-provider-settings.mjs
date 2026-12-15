@@ -1,6 +1,6 @@
 /**
- * The OpenAI provider's settings: its key, switch, model, endpoint and the
- * models it offers, all kept in the app_settings table, and the model
+ * The OpenAI provider's settings: its key, switch, endpoint and the models
+ * it offers, all kept in the app_settings table, and the model
  * discovery against the endpoint's /models.
  *
  * createOpenAIProviderSettings(deps) binds the relay's settings reader, its
@@ -10,10 +10,8 @@
 
 import { isOpenAIModelId, isSafeProviderModelId } from '../../shared/model-id.mjs';
 
-const DEFAULT_OPENAI_MODEL = 'gpt-4o';
 export const OPENAI_API_KEY_SETTING_KEY = 'openai_api_key';
 const OPENAI_ENABLED_SETTING_KEY = 'openai_enabled';
-const OPENAI_MODEL_SETTING_KEY = 'openai_model';
 const OPENAI_MODELS_SETTING_KEY = 'openai_models';
 const OPENAI_BASE_URL_SETTING_KEY = 'openai_base_url';
 const DEFAULT_OPENAI_BASE_URL = 'https://api.openai.com/v1';
@@ -54,12 +52,15 @@ export function createOpenAIProviderSettings(deps) {
     } catch {
       return { ok: false, models: settings.models, error: 'OpenAI model discovery returned invalid JSON' };
     }
-    const models = Array.from(new Set([
-      settings.model,
-      ...(Array.isArray(payload?.data) ? payload.data : [])
+    const models = Array.from(new Set(
+      (Array.isArray(payload?.data) ? payload.data : [])
         .map((entry) => String(entry?.id || '').trim())
         .filter((modelId) => isOpenAIModelId(modelId)),
-    ])).filter(Boolean);
+    ));
+    // Nothing listed: the stored list stays.
+    if (!models.length) {
+      return { ok: false, models: settings.models, error: 'OpenAI model discovery returned no models' };
+    }
     stmts.upsertAppSetting.run(OPENAI_MODELS_SETTING_KEY, JSON.stringify(models), new Date().toISOString());
     const { added } = providerModelState.reconcile('openai', { availableModels: getOpenAIProviderSettings().availableModels });
     return { ok: true, models, newModels: added, error: null };
@@ -70,7 +71,6 @@ export function createOpenAIProviderSettings(deps) {
     const apiKey = readAppSettingValue(OPENAI_API_KEY_SETTING_KEY);
     const enabledSetting = readAppSettingValue(OPENAI_ENABLED_SETTING_KEY);
     const enabled = !!apiKey && (enabledSetting === '' || enabledSetting === 'true');
-    const model = readAppSettingValue(OPENAI_MODEL_SETTING_KEY) || DEFAULT_OPENAI_MODEL;
     let models = [];
     try {
       const parsed = JSON.parse(readAppSettingValue(OPENAI_MODELS_SETTING_KEY) || '[]');
@@ -80,15 +80,14 @@ export function createOpenAIProviderSettings(deps) {
     } catch {
       models = [];
     }
-    const availableModels = Array.from(new Set([model, ...models]));
+    const availableModels = Array.from(new Set(models));
     // Every discovered model was offered before the model map: an upgrade
     // keeps them all on.
-    const enabledModels = providerModelState.resolve('openai', { availableModels, defaultModel: model });
+    const enabledModels = providerModelState.resolve('openai', { availableModels });
     return {
       configured: !!apiKey,
       enabled,
       apiKey,
-      model,
       models: enabledModels.models,
       availableModels,
       enabledModels: enabledModels.models,
@@ -104,7 +103,6 @@ export function createOpenAIProviderSettings(deps) {
     const { stmts, providerModelState } = deps;
     const payload = update && typeof update === 'object' ? update : {};
     const apiKey = payload.apiKey;
-    const model = payload.model;
     const enabled = payload.enabled;
     const enabledModels = payload.enabledModels;
     const remove = payload.remove === true;
@@ -114,10 +112,6 @@ export function createOpenAIProviderSettings(deps) {
       return { ok: false, error: 'OpenAI settings are unavailable' };
     }
     const existing = getOpenAIProviderSettings();
-    const normalizedModel = String(model || existing.model || '').trim() || DEFAULT_OPENAI_MODEL;
-    if (!isSafeProviderModelId(normalizedModel)) {
-      return { ok: false, error: 'Invalid OpenAI model ID' };
-    }
     const nowIso = new Date().toISOString();
     if (remove) {
       const providerCandidates = Array.isArray(stmts?.listRuntimeSessionProviderCandidates?.all?.())
@@ -149,7 +143,6 @@ export function createOpenAIProviderSettings(deps) {
       stmts.deleteAppSetting.run(OPENAI_API_KEY_SETTING_KEY);
       stmts.deleteAppSetting.run(OPENAI_MODELS_SETTING_KEY);
       stmts.upsertAppSetting.run(OPENAI_ENABLED_SETTING_KEY, 'false', nowIso);
-      stmts.upsertAppSetting.run(OPENAI_MODEL_SETTING_KEY, normalizedModel, nowIso);
     } else {
       const normalizedApiKey = String(apiKey || '').trim();
       if (normalizedApiKey) {
@@ -160,7 +153,6 @@ export function createOpenAIProviderSettings(deps) {
       const nextEnabled = typeof enabled === 'boolean' ? enabled : (normalizedApiKey ? true : existing.enabled);
       if (nextEnabled && !hasApiKey) return { ok: false, error: 'OpenAI API key is not configured' };
       stmts.upsertAppSetting.run(OPENAI_ENABLED_SETTING_KEY, nextEnabled ? 'true' : 'false', nowIso);
-      stmts.upsertAppSetting.run(OPENAI_MODEL_SETTING_KEY, normalizedModel, nowIso);
       if (hasBaseUrl) {
         const normalizedBaseUrl = String(baseUrl || '').trim();
         if (normalizedBaseUrl && normalizedBaseUrl !== DEFAULT_OPENAI_BASE_URL) {
@@ -171,7 +163,7 @@ export function createOpenAIProviderSettings(deps) {
       }
       if (Array.isArray(enabledModels) || typeof payload.autoEnableNew === 'boolean') {
         // The models Select Models showed are set as ticked; an empty list
-        // leaves the default model alone, never all.
+        // turns them all off, never all on.
         providerModelState.select('openai', {
           enabledModels: Array.isArray(enabledModels)
             ? enabledModels.map((value) => String(value || '').trim()).filter((value) => value && isSafeProviderModelId(value))
@@ -180,7 +172,6 @@ export function createOpenAIProviderSettings(deps) {
           shownModels: Array.isArray(payload.shownModels)
             ? payload.shownModels.map((value) => String(value || '').trim()).filter((value) => value && isSafeProviderModelId(value))
             : getOpenAIProviderSettings().availableModels,
-          defaultModel: normalizedModel,
           autoEnableNew: payload.autoEnableNew,
         });
       }
@@ -190,7 +181,6 @@ export function createOpenAIProviderSettings(deps) {
       ok: true,
       configured: current.configured,
       enabled: current.enabled,
-      model: current.model,
       models: current.models,
       availableModels: current.availableModels,
       autoEnableNew: current.autoEnableNew,

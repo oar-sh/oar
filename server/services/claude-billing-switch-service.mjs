@@ -72,7 +72,6 @@ function refusal(status, code, error, extra = {}) {
 
 function modelListFor(settings) {
   return new Set([
-    String(settings?.model || '').trim(),
     ...(Array.isArray(settings?.availableModels) ? settings.availableModels : []),
     ...(Array.isArray(settings?.models) ? settings.models : []),
   ].map((value) => String(value || '').trim().toLowerCase()).filter(Boolean));

@@ -35,6 +35,8 @@ const LINUX_X64 = Object.freeze({ platform: 'linux', arch: 'x64', libc: 'glibc' 
 const LINUX_ARM64 = Object.freeze({ platform: 'linux', arch: 'arm64', libc: 'glibc' });
 const WIN32_X64 = Object.freeze({ platform: 'win32', arch: 'x64', libc: null });
 const STORE_PID = 31_337;
+// The relay's supervisor, as the store is told it.
+const STORE_PARENT_PID = 31_336;
 const INSTALL_TIMEOUT_MS = 999_000;
 const RETRY_DELAYS_MS = Object.freeze([1_000, 5_000, 15_000]);
 const NPM_ENOTFOUND = 'npm error code ENOTFOUND\nnpm error network request to https://registry.example.test/@cursor%2fsdk failed\n';
@@ -293,6 +295,7 @@ function createHarness({ host = LINUX_X64, platform = 'linux' } = {}) {
         pinsDir,
         ids: ['claude', 'cursor', 'koffi'],
         pid: STORE_PID,
+        parentPid: STORE_PARENT_PID,
         spawnImpl: npm.spawnImpl,
         processKillImpl: npm.kill,
         setTimeoutImpl: timers.setTimeoutImpl,
@@ -827,6 +830,59 @@ test('reconcile: removes partial and trash folders and a final-named folder with
   assert.equal(h.locks.held.size, 0);
 });
 
+// An install's partial folder whose owner file names `owner`, its npm alive
+// as far as the lease check can tell; reconciled on `platform`.
+async function reconcileOrphan(t, owner, { platform = 'linux', identityOf } = {}) {
+  const h = createHarness(platform === 'win32' ? { host: WIN32_X64, platform } : {});
+  t.after(() => h.dispose());
+  // An SDK this harness reconciles on that platform.
+  const id = platform === 'win32' ? 'cursor' : 'claude';
+  const pin = h.pin(id);
+  const partial = path.join(h.sdkDir(id), `${pin.dirName}.partial-0f0f0f`);
+  writeJson(path.join(partial, '.owner.json'), { format: 2, ...owner });
+  h.live.add(owner.pid);
+  const lines = [];
+  const store = h.createStore({ ...(identityOf ? { identityOf } : {}), logger: { log: (line) => lines.push(line), warn: (line) => lines.push(line) } });
+  await store.reconcile({ inUse: [] });
+  return { h, lines, partial };
+}
+
+test('an orphan whose start cannot be told is not killed (koffi missing, tasklist failed)', async (t) => {
+  // No holder identity in the record (written without koffi).
+  const unrecorded = await reconcileOrphan(t, { pid: 7777, holder: null }, { platform: 'win32' });
+  assert.deepEqual(unrecorded.h.npm.taskkills, []);
+  assert.deepEqual(unrecorded.h.npm.kills, []);
+  assert.equal(fs.existsSync(unrecorded.partial), false, 'its folder still goes where it can');
+  // A recorded holder whose pid cannot be told now (no koffi, tasklist failed).
+  for (const platform of ['win32', 'linux']) {
+    const unknown = await reconcileOrphan(t, { pid: 7777, holder: { start: 'win:1000' } }, { platform, identityOf: () => null });
+    assert.deepEqual(unknown.h.npm.taskkills, [], platform);
+    assert.deepEqual(unknown.h.npm.kills, [], platform);
+  }
+});
+
+test('an orphan whose pid now runs node.exe with another start is not killed', async (t) => {
+  // The lease reading lets it run (a live node.exe); its start says it is another process.
+  const reused = await reconcileOrphan(t, { pid: 7777, holder: { start: 'win:1000' } }, { platform: 'win32', identityOf: () => ({ start: 'win:9000' }) });
+  assert.deepEqual(reused.h.npm.taskkills, []);
+  const otherBoot = await reconcileOrphan(t, { pid: 7777, holder: { start: 'ticks:7777', bootId: 'boot-old' } }, { identityOf: () => ({ start: 'ticks:7777', bootId: 'boot-test' }) });
+  assert.deepEqual(otherBoot.h.npm.kills, [], 'same ticks in another boot is another process');
+  const same = await reconcileOrphan(t, { pid: 7777, holder: { start: 'win:1000' } }, { platform: 'win32', identityOf: () => ({ start: 'win:1000' }) });
+  assert.deepEqual(same.h.npm.taskkills, [['/PID', '7777', '/T', '/F']], 'the npm it recorded is still killed');
+  assert.ok(same.lines.includes('[kill] pid=7777 tree=yes by=agent-sdk-store orphan'), same.lines.join('\n'));
+});
+
+test('an orphan record naming the relay\'s own pid or its parent is never killed', async (t) => {
+  for (const platform of ['win32', 'linux']) {
+    for (const pid of [STORE_PID, STORE_PARENT_PID]) {
+      const { h, lines } = await reconcileOrphan(t, { pid, holder: { start: `ticks:${pid}` } }, { platform });
+      assert.deepEqual(h.npm.taskkills, [], `${platform} ${pid}`);
+      assert.deepEqual(h.npm.kills, [], `${platform} ${pid}`);
+      assert.ok(lines.some((line) => line.startsWith(`[kill] refused pid=${pid} `)), lines.join('\n'));
+    }
+  }
+});
+
 test('reconcile: installs only the SDKs in use that are missing', async (t) => {
   const h = createHarness();
   t.after(() => h.dispose());
@@ -1220,11 +1276,11 @@ test('win32: a cancel, and the npm of a dead install, end with their whole proce
   // What taskkill does to it.
   child.exitCode = 1;
   child.emit('close', 1);
-  // An owner file a dead relay left, whose npm still runs.
+  // An owner file a dead relay left, whose npm still runs (its start known).
   const pin = h.pin('cursor');
   const partial = path.join(h.sdkDir('cursor'), `${pin.dirName}.partial-abcdef`);
   fs.mkdirSync(partial, { recursive: true });
-  fs.writeFileSync(path.join(partial, '.owner.json'), JSON.stringify({ format: 2, pid: 7777, holder: null }));
+  fs.writeFileSync(path.join(partial, '.owner.json'), JSON.stringify({ format: 2, pid: 7777, holder: { start: 'ticks:7777' } }));
   h.live.add(7777);
   await waitFor(() => h.locks.held.size === 0, 'cancelled install let go of the lock');
   await store.reconcile({ inUse: [] });

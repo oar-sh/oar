@@ -2,17 +2,19 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
-  CLAUDE_API_CARRIED_MODEL_SETTING_KEY,
   CLAUDE_API_ENABLED_MODELS_SETTING_KEY,
   CLAUDE_API_KEY_SETTING_KEY,
   CLAUDE_API_MODELS_SETTING_KEY,
-  CLAUDE_API_MODEL_SETTING_KEY,
   CLAUDE_API_MONTHLY_CAP_SETTING_KEY,
   classifyClaudeApiKey,
   createClaudeApiSettingsService,
   parseClaudeApiMonthlyCap,
   parseClaudeApiSettingsUpdateRequest,
 } from './claude-api-settings-service.mjs';
+
+// The keys an older version stored a default model in: left in place, unread.
+const OLD_MODEL_KEY = 'claude_api_model';
+const OLD_CARRIED_MODEL_KEY = 'claude_api_carried_model';
 
 // Invented placeholders, short enough not to look like real keys.
 const TEST_KEY = 'sk-ant-api03-test-1111';
@@ -141,10 +143,10 @@ test('the parser takes each field on its own, refuses bad values and never echoe
   assert.equal(badKey.ok, false);
   assert.equal(badKey.error.includes('sk short'), false);
   assert.equal(parseClaudeApiSettingsUpdateRequest({ apiKey: 42 }).ok, false);
-  assert.equal(parseClaudeApiSettingsUpdateRequest({ model: 'claude-opus-5-5[1m]' }).model, 'claude-opus-5-5[1m]');
-  assert.equal(parseClaudeApiSettingsUpdateRequest({ model: '' }).model, '');
-  assert.equal(parseClaudeApiSettingsUpdateRequest({ model: 'gpt-5.5' }).ok, false);
-  assert.equal(parseClaudeApiSettingsUpdateRequest({ model: 'claude-x; rm -rf' }).ok, false);
+  // A model is taken and ignored: there is no default model.
+  for (const model of ['claude-opus-5-5[1m]', '', null, 'gpt-5.5', 'claude-x; rm -rf']) {
+    assert.deepEqual(parseClaudeApiSettingsUpdateRequest({ model }), { ok: true, remove: false }, String(model));
+  }
   assert.deepEqual(
     parseClaudeApiSettingsUpdateRequest({ enabledModels: ['claude-opus-5-5', 'gpt-5.5', 'Claude-Opus-5-5', 'claude-opus-5-5[1m]'] }).enabledModels,
     ['claude-opus-5-5', 'claude-opus-5-5[1m]'],
@@ -167,12 +169,12 @@ test('the monthly cap: empty is no cap, else a positive amount with at most two 
   }
 });
 
-test('before any discovery the Claude tab stands in: its list, its default model and its efforts', () => {
+test('before any discovery the Claude tab stands in: its list and its efforts', () => {
   const settings = service(createStore()).getSettings();
   assert.equal(settings.configured, false);
   assert.equal(settings.enabled, false);
   assert.equal(settings.discovered, false);
-  assert.equal(settings.model, 'claude-sonnet-5');
+  assert.equal('model' in settings, false, 'no default model');
   assert.deepEqual(settings.availableModels, CLAUDE_SETTINGS.availableModels);
   assert.deepEqual(settings.models, CLAUDE_SETTINGS.availableModels);
   assert.deepEqual(settings.effortsByModel['claude-sonnet-5'], ['none', 'low', 'medium', 'high', 'xhigh', 'max', 'ultracode']);
@@ -185,20 +187,26 @@ test('before any discovery the Claude tab stands in: its list, its default model
   assert.equal(settings.label, 'Claude API');
 });
 
-test('the default model: the Claude tab\'s when offered, else the first Sonnet, else the first', () => {
+test('no default model: a stored or carried one is not read or added to the list, a posted one not stored', () => {
   const store = createStore({
+    [CLAUDE_API_KEY_SETTING_KEY]: TEST_KEY,
     [CLAUDE_API_MODELS_SETTING_KEY]: JSON.stringify([{ id: 'claude-opus-5-5' }, { id: 'claude-sonnet-5-5' }]),
+    [OLD_MODEL_KEY]: 'claude-haiku-5-5',
+    [OLD_CARRIED_MODEL_KEY]: 'claude-haiku-4-5',
   });
-  assert.equal(service(store).getSettings().model, 'claude-sonnet-5-5');
-  const claudeDefaultOffered = service(store, {
-    getClaudeProviderSettings: () => ({ ...CLAUDE_SETTINGS, model: 'Claude-Opus-5-5' }),
-  });
-  assert.equal(claudeDefaultOffered.getSettings().model, 'claude-opus-5-5');
-  store.values.set(CLAUDE_API_MODELS_SETTING_KEY, JSON.stringify([{ id: 'claude-opus-5-5' }, { id: 'claude-haiku-5-5' }]));
-  assert.equal(service(store).getSettings().model, 'claude-opus-5-5');
-  // A stored choice wins.
-  store.values.set(CLAUDE_API_MODEL_SETTING_KEY, 'claude-haiku-5-5');
-  assert.equal(service(store).getSettings().model, 'claude-haiku-5-5');
+  const settings = service(store).getSettings();
+  assert.equal('model' in settings, false);
+  assert.deepEqual(settings.availableModels, ['claude-opus-5-5', 'claude-sonnet-5-5']);
+  assert.equal('model' in service(store).describe(), false);
+  const saved = service(store).update(parseClaudeApiSettingsUpdateRequest({ model: 'claude-sonnet-5-5' }));
+  assert.equal(saved.ok, true);
+  assert.equal('model' in saved.settings, false);
+  assert.equal('previousModel' in saved, false);
+  assert.equal(store.values.get(OLD_MODEL_KEY), 'claude-haiku-5-5');
+  // A key change leaves both old keys as they were.
+  service(store).update(parseClaudeApiSettingsUpdateRequest({ apiKey: OTHER_KEY }));
+  assert.equal(store.values.get(OLD_MODEL_KEY), 'claude-haiku-5-5');
+  assert.equal(store.values.get(OLD_CARRIED_MODEL_KEY), 'claude-haiku-4-5');
 });
 
 test('saving a key stores it, switches the provider on and asks for discovery; describe never shows it', () => {
@@ -244,37 +252,23 @@ test('a rotated key is reported, drops the discovered list, and switching off is
   assert.equal(on.discover, true);
 });
 
-test('a new key Anthropic refuses keeps the default the old key gave, while the fallback list has it', async () => {
-  // The Claude tab's own default is another model of its list.
-  const claudeTab = { ...CLAUDE_SETTINGS, model: 'claude-opus-5', availableModels: ['claude-opus-5', 'claude-sonnet-5-5', 'claude-haiku-4-5'] };
+test('a new key Anthropic refuses offers the Claude tab\'s list until its own is read', async () => {
+  const claudeTab = { ...CLAUDE_SETTINGS, availableModels: ['claude-opus-5', 'claude-sonnet-5-5', 'claude-haiku-4-5'] };
   const store = createStore({ [CLAUDE_API_KEY_SETTING_KEY]: TEST_KEY });
   const env = { OAR_ANTHROPIC_API_BASE_URL: 'http://127.0.0.1:4012' };
   const svc = (extra = {}) => service(store, { getClaudeProviderSettings: () => claudeTab, env, ...extra });
   assert.equal((await svc({ fetchImpl: modelsFetch(DISCOVERED) }).refreshModels()).ok, true);
-  assert.equal(svc().getSettings().model, 'claude-sonnet-5-5');
 
-  const rotated = svc().update(parseClaudeApiSettingsUpdateRequest({ apiKey: OTHER_KEY }));
-  assert.equal(rotated.previousModel, 'claude-sonnet-5-5');
+  svc().update(parseClaudeApiSettingsUpdateRequest({ apiKey: OTHER_KEY }));
   const refused = async () => ({ ok: false, status: 401, text: async () => 'invalid x-api-key', json: async () => ({}) });
   assert.equal((await svc({ fetchImpl: refused }).refreshModels()).ok, false);
-  // The fallback list has it: still the default, not the Claude tab's.
   assert.equal(svc().getSettings().discovered, false);
-  assert.equal(svc().getSettings().model, 'claude-sonnet-5-5');
-  assert.equal(store.values.has(CLAUDE_API_MODEL_SETTING_KEY), false);
+  assert.deepEqual(svc().getSettings().availableModels, claudeTab.availableModels);
+  assert.equal(store.values.has(OLD_CARRIED_MODEL_KEY), false, 'nothing is carried');
 
   // The new key's own list decides once it is read.
   assert.equal((await svc({ fetchImpl: modelsFetch(DISCOVERED.slice(0, 1)) }).refreshModels()).ok, true);
-  assert.equal(store.values.has(CLAUDE_API_CARRIED_MODEL_SETTING_KEY), false);
-  assert.equal(svc().getSettings().model, 'claude-opus-5-5');
-
-  // A default the fallback list lacks gives way, and a picked one is never carried.
-  const lacking = createStore({ [CLAUDE_API_KEY_SETTING_KEY]: TEST_KEY, [CLAUDE_API_MODELS_SETTING_KEY]: JSON.stringify([{ id: 'claude-sonnet-6' }]) });
-  const lackingSvc = () => service(lacking, { getClaudeProviderSettings: () => claudeTab });
-  assert.equal(lackingSvc().update(parseClaudeApiSettingsUpdateRequest({ apiKey: OTHER_KEY })).previousModel, 'claude-sonnet-6');
-  assert.equal(lackingSvc().getSettings().model, 'claude-opus-5');
-  const picked = createStore({ [CLAUDE_API_KEY_SETTING_KEY]: TEST_KEY, [CLAUDE_API_MODEL_SETTING_KEY]: 'claude-haiku-4-5' });
-  service(picked).update(parseClaudeApiSettingsUpdateRequest({ apiKey: OTHER_KEY }));
-  assert.equal(picked.values.has(CLAUDE_API_CARRIED_MODEL_SETTING_KEY), false);
+  assert.deepEqual(svc().getSettings().availableModels, ['claude-opus-5-5', 'claude-opus-5-5[1m]']);
 });
 
 test('switching on without a key is refused', () => {
@@ -283,7 +277,7 @@ test('switching on without a key is refused', () => {
   assert.match(result.error, /not configured/);
 });
 
-test('the composer list keeps the default model and only models that are offered', () => {
+test('the composer list holds only the models that are on and offered, no default model', () => {
   const store = createStore({
     [CLAUDE_API_KEY_SETTING_KEY]: TEST_KEY,
     [CLAUDE_API_MODELS_SETTING_KEY]: JSON.stringify([{ id: 'claude-opus-5-5' }, { id: 'claude-sonnet-5-5' }, { id: 'claude-haiku-5-5' }]),
@@ -292,33 +286,27 @@ test('the composer list keeps the default model and only models that are offered
   settings.update(parseClaudeApiSettingsUpdateRequest({ model: 'claude-opus-5-5', enabledModels: ['claude-haiku-5-5', 'claude-retired-4'] }));
   // The old allowlist is no longer written; the model map holds the choice.
   assert.equal(store.values.has(CLAUDE_API_ENABLED_MODELS_SETTING_KEY), false);
-  const current = settings.getSettings();
-  assert.equal(current.model, 'claude-opus-5-5');
-  assert.deepEqual(current.models, ['claude-opus-5-5', 'claude-haiku-5-5']);
-  // An empty choice leaves the default model alone, never every model.
+  assert.equal(store.values.has(OLD_MODEL_KEY), false, 'a posted model is not stored');
+  assert.deepEqual(settings.getSettings().models, ['claude-haiku-5-5']);
+  // An empty choice turns every model off, never every model on.
   settings.update(parseClaudeApiSettingsUpdateRequest({ enabledModels: [] }));
-  assert.deepEqual(settings.getSettings().models, ['claude-opus-5-5']);
-  // An empty model goes back to the derived default.
-  settings.update(parseClaudeApiSettingsUpdateRequest({ model: '' }));
-  assert.equal(store.values.has(CLAUDE_API_MODEL_SETTING_KEY), false);
-  assert.equal(settings.getSettings().model, 'claude-sonnet-5-5');
+  assert.deepEqual(settings.getSettings().models, []);
 });
 
 test('an allowlist saved before the model map shows the same models', () => {
   const store = createStore({
     [CLAUDE_API_KEY_SETTING_KEY]: TEST_KEY,
-    [CLAUDE_API_MODEL_SETTING_KEY]: 'claude-opus-5-5',
     [CLAUDE_API_MODELS_SETTING_KEY]: JSON.stringify([{ id: 'claude-opus-5-5' }, { id: 'claude-sonnet-5-5' }, { id: 'claude-haiku-5-5' }]),
     [CLAUDE_API_ENABLED_MODELS_SETTING_KEY]: JSON.stringify(['claude-haiku-5-5']),
   });
   const current = service(store).getSettings();
-  assert.deepEqual(current.models, ['claude-opus-5-5', 'claude-haiku-5-5']);
+  assert.deepEqual(current.models, ['claude-haiku-5-5']);
   assert.equal(current.autoEnableNew, true);
   assert.equal(current.fallback, false);
 });
 
 test('a model listed later follows the switch; removing the key keeps the map', async () => {
-  const store = createStore({ [CLAUDE_API_KEY_SETTING_KEY]: TEST_KEY, [CLAUDE_API_MODEL_SETTING_KEY]: 'claude-opus-5-5' });
+  const store = createStore({ [CLAUDE_API_KEY_SETTING_KEY]: TEST_KEY });
   const listed = { data: [{ id: 'claude-opus-5-5' }, { id: 'claude-sonnet-5-5' }] };
   const settings = service(store, { fetchImpl: async (...args) => modelsFetch(listed.data)(...args) });
   await settings.refreshModels();
@@ -370,13 +358,13 @@ test('discovery stores the Claude models with their details, adds [1m] ids and k
   const ok = await service(store, { env, fetchImpl: modelsFetch(DISCOVERED, calls) }).refreshModels();
   assert.equal(ok.ok, true);
   // Opus has a 1M window; Sonnet 5.5 is not on the Claude tab with [1m].
-  assert.deepEqual(ok.models, ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-opus-5-5[1m]', 'claude-haiku-5-5']);
+  assert.deepEqual(ok.models, ['claude-opus-5-5', 'claude-opus-5-5[1m]', 'claude-sonnet-5-5', 'claude-haiku-5-5']);
   assert.equal(calls[0].url, 'http://127.0.0.1:4012/v1/models?limit=1000');
   assert.equal(calls[0].options.headers['x-api-key'], TEST_KEY);
 
   const settings = service(store).getSettings();
   assert.equal(settings.discovered, true);
-  assert.equal(settings.model, 'claude-sonnet-5-5');
+  assert.equal('model' in settings, false);
   assert.deepEqual(settings.modelDetails['claude-opus-5-5'], {
     id: 'claude-opus-5-5',
     displayName: 'Claude Opus 5.5',

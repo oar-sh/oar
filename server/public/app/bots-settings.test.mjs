@@ -118,6 +118,24 @@ test('add: the token field is a password field, emptied at once, never in storag
   assert.match(card().querySelector('.bots-poll-state').textContent, /Running/);
 });
 
+test('add: the token alone is enough; the name field is optional and comes after it', async () => {
+  settings.resetBotsSettingsForTest();
+  bots = [];
+  await settings.refreshBotsSection();
+  const token = el('bots-add-token');
+  const name = el('bots-add-name');
+  assert.ok(token.compareDocumentPosition(name) & dom.window.Node.DOCUMENT_POSITION_FOLLOWING, 'the token field comes first');
+  assert.equal(name.required, false);
+  assert.match(document.querySelector('label[for="bots-add-name"]').textContent, /optional/);
+
+  name.value = '';
+  token.value = TOKEN;
+  const added = await settings.addBot();
+  assert.equal(added.name, 'home_test_bot');
+  assert.deepEqual(requests.at(-1), { method: 'POST', path: '/api/bots', body: { token: TOKEN } });
+  assert.equal(el('bots-add-status').hidden, true);
+});
+
 test('a stopped poll shows why and since when, with a Restart that calls restart-poll', async () => {
   settings.resetBotsSettingsForTest();
   bots = [baseBot()];
@@ -248,4 +266,55 @@ test('a connect before Settings → Bots was opened reads no bots', async () => 
   window.dispatchEvent(new window.CustomEvent('oar:relay-connected'));
   await settle();
   assert.equal(requests.length, before);
+});
+
+// The value index.html's own rules give `node` for `prop`: the last matching
+// declaration in source order (the rules below come after the ones they
+// override and are at least as specific, so source order decides here).
+function declared(node, prop) {
+  let value = '';
+  const walk = (rules) => {
+    for (const rule of rules) {
+      if (rule.cssRules && !rule.selectorText) { walk(rule.cssRules); continue; }
+      if (!rule.selectorText) continue;
+      let hit = false;
+      try { hit = node.matches(rule.selectorText); } catch { hit = false; }
+      const set = hit ? rule.style.getPropertyValue(prop) : '';
+      if (set) value = set;
+    }
+  };
+  for (const sheet of document.styleSheets) walk(sheet.cssRules);
+  return value.trim();
+}
+
+async function linkedBot() {
+  settings.resetBotsSettingsForTest();
+  bots = [{ ...baseBot(), chatLinked: true }];
+  await settings.refreshBotsSection();
+}
+
+test('layout: the name line takes no extra height', async () => {
+  await linkedBot();
+  // In the column card a 14em flex basis is a 14em tall gap under the name.
+  assert.equal(declared(card().querySelector('.security-session-info'), 'flex'), '0 0 auto');
+});
+
+test('layout: the add form\'s token field looks like its name field', async () => {
+  await linkedBot();
+  const name = el('bots-add-name');
+  const token = el('bots-add-token');
+  for (const prop of ['background', 'color', 'border', 'border-radius', 'padding', 'width']) {
+    assert.ok(declared(name, prop), `the name field has ${prop}`);
+    assert.equal(declared(token, prop), declared(name, prop), `the add form's token field ${prop}`);
+  }
+  // The replace field keeps its own row's look, not the 260px width.
+  assert.equal(declared(card().querySelector('.bots-replace-token input'), 'width'), '');
+});
+
+test('layout: "Send to Telegram" is no boxed fieldset', async () => {
+  await linkedBot();
+  const flags = card().querySelector('fieldset.bots-flags');
+  assert.match(declared(flags, 'border'), /^(0|0px|none)\b/);
+  assert.equal(declared(flags, 'padding'), '0px');
+  assert.equal(declared(flags, 'width'), '100%');
 });

@@ -1,6 +1,6 @@
 /**
- * The Claude provider's settings: its switch, model, the models and effort
- * levels its discovery found, the attribution mode and the background command
+ * The Claude provider's settings: its switch, the models and effort levels
+ * its discovery found, the attribution mode and the background command
  * limit, all kept in the app_settings table; what a Claude session's commits
  * say; and the model discovery through the Claude Agent SDK.
  *
@@ -28,7 +28,6 @@ import { isSafeClaudeModelId } from '../../shared/model-id.mjs';
 import { DEFAULT_CLAUDE_REASONING_EFFORTS, withClaudeUltracodeTier } from './provider-reasoning-effort.mjs';
 
 const CLAUDE_ENABLED_SETTING_KEY = 'claude_enabled';
-const CLAUDE_MODEL_SETTING_KEY = 'claude_model';
 const CLAUDE_MODELS_SETTING_KEY = 'claude_models';
 // The allowlists before 0.9.24 (Claude, Cursor, Grok): read once to build
 // the model map, then left as they are so an older version still finds them.
@@ -45,7 +44,6 @@ const CLAUDE_BACKGROUND_COMMAND_LIMIT_SETTING_KEY = 'claude_background_command_l
 // relay's derived 'ultracode' sentinel — supportedModels() never reports it
 // and getClaudeProviderSettings derives it from 'xhigh' instead.
 const CLAUDE_EFFORT_LEVELS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
-const DEFAULT_CLAUDE_MODEL = 'claude-sonnet-5';
 const DEFAULT_CLAUDE_MODELS = ['claude-opus-5', 'claude-sonnet-5', 'claude-haiku-4-5'];
 
 const CLAUDE_MODEL_DISCOVERY_TIMEOUT_MS = 20_000;
@@ -94,18 +92,13 @@ export function createClaudeProviderSettings(deps) {
     const { readAppSettingValue, providerModelState } = deps;
     const enabledSetting = readAppSettingValue(CLAUDE_ENABLED_SETTING_KEY);
     const enabled = enabledSetting === 'true';
-    const model = readAppSettingValue(CLAUDE_MODEL_SETTING_KEY) || DEFAULT_CLAUDE_MODEL;
     const discovered = readClaudeModelListSetting(CLAUDE_MODELS_SETTING_KEY);
     const modelsDiscovered = discovered.length > 0;
-    const availableModels = Array.from(new Set([
-      model,
-      ...(discovered.length ? discovered : DEFAULT_CLAUDE_MODELS),
-    ])).filter(Boolean);
+    const availableModels = Array.from(new Set(discovered.length ? discovered : DEFAULT_CLAUDE_MODELS)).filter(Boolean);
     // The models that are on (Select Models and the model map) drive the
-    // catalog and composers; the default model always is.
+    // catalog and composers.
     const enabledModels = providerModelState.resolve('claude', {
       availableModels,
-      defaultModel: model,
       legacyAllowlist: () => readClaudeModelListSetting(CLAUDE_ENABLED_MODELS_SETTING_KEY),
     });
     const models = enabledModels.models;
@@ -128,7 +121,6 @@ export function createClaudeProviderSettings(deps) {
       // credentials (~/.claude); enablement is the only configuration step.
       configured: enabled,
       enabled,
-      model,
       models,
       availableModels,
       enabledModels: models,
@@ -152,17 +144,12 @@ export function createClaudeProviderSettings(deps) {
     const { stmts, providerModelState } = deps;
     const payload = update && typeof update === 'object' ? update : {};
     const enabled = payload.enabled;
-    const model = payload.model;
     const models = payload.models;
     const enabledModels = payload.enabledModels;
     if (typeof stmts?.upsertAppSetting?.run !== 'function') {
       return { ok: false, error: 'Claude settings are unavailable' };
     }
     const existing = getClaudeProviderSettings();
-    const normalizedModel = String(model || existing.model || '').trim() || DEFAULT_CLAUDE_MODEL;
-    if (!isSafeClaudeModelId(normalizedModel)) {
-      return { ok: false, error: 'Invalid Claude model ID' };
-    }
     const attributionMode = payload.attributionMode === undefined
       ? undefined
       : normalizeClaudeAttributionMode(payload.attributionMode);
@@ -178,7 +165,6 @@ export function createClaudeProviderSettings(deps) {
     const nowIso = new Date().toISOString();
     const nextEnabled = typeof enabled === 'boolean' ? enabled : existing.enabled;
     stmts.upsertAppSetting.run(CLAUDE_ENABLED_SETTING_KEY, nextEnabled ? 'true' : 'false', nowIso);
-    stmts.upsertAppSetting.run(CLAUDE_MODEL_SETTING_KEY, normalizedModel, nowIso);
     if (attributionMode) {
       stmts.upsertAppSetting.run(CLAUDE_ATTRIBUTION_SETTING_KEY, attributionMode, nowIso);
     }
@@ -197,7 +183,7 @@ export function createClaudeProviderSettings(deps) {
     }
     if (Array.isArray(enabledModels) || typeof payload.autoEnableNew === 'boolean') {
       // The models Select Models showed are set as ticked; an empty list
-      // leaves the default model alone, never all.
+      // turns them all off, never all on.
       providerModelState.select('claude', {
         enabledModels: Array.isArray(enabledModels)
           ? enabledModels.map((value) => String(value || '').trim()).filter((value) => value && isSafeClaudeModelId(value))
@@ -206,7 +192,6 @@ export function createClaudeProviderSettings(deps) {
         shownModels: Array.isArray(payload.shownModels)
           ? payload.shownModels.map((value) => String(value || '').trim()).filter((value) => value && isSafeClaudeModelId(value))
           : getClaudeProviderSettings().availableModels,
-        defaultModel: normalizedModel,
         autoEnableNew: payload.autoEnableNew,
       });
     }
@@ -215,7 +200,6 @@ export function createClaudeProviderSettings(deps) {
       ok: true,
       configured: current.configured,
       enabled: current.enabled,
-      model: current.model,
       models: current.models,
       availableModels: current.availableModels,
       autoEnableNew: current.autoEnableNew,
@@ -301,7 +285,6 @@ export function createClaudeProviderSettings(deps) {
       // lineup, so replacing would drop a model mid-use the moment a successor
       // ships (Fable 5 -> Fable 5.1). Retained ids still run via `--model`.
       const models = mergeDiscoveredClaudeModels({
-        defaultModel: settings.model,
         discovered,
         previouslyKnown: readClaudeModelListSetting(CLAUDE_MODELS_SETTING_KEY),
       });

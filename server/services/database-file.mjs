@@ -7,7 +7,8 @@
  *
  * Also here, shared with earlier-database-service: reading a database for
  * its latest changes (readDatabase, newerOf) and the rename that waits out
- * Windows' brief file locks (renameWithRetry).
+ * Windows' brief file locks (renameWithRetry), and the boot's open of the
+ * database, which waits out a relay just ended (openRelayDatabase).
  */
 import fs from 'fs';
 import path from 'path';
@@ -92,6 +93,38 @@ export function renameWithRetry(fsImpl, from, to, sleep = sleepSync) {
     } catch (error) {
       if (!RETRY_CODES.has(error?.code) || attempt >= RENAME_RETRY_MS.length) throw error;
       sleep(RENAME_RETRY_MS[attempt]);
+    }
+  }
+}
+
+// What SQLite answers while another process still holds the files.
+const HELD_DATABASE_CODE = /^SQLITE_(?:IOERR|BUSY|LOCKED|CANTOPEN)/;
+
+/**
+ * The relay's database at boot: opened, in WAL mode, read once. On Windows
+ * a relay just ended can hold its files (the -shm mapped) for a moment: an
+ * open they refuse is tried again every 100 ms for `waitMs`, then thrown.
+ */
+export function openRelayDatabase(Database, dbPath, {
+  platform = process.platform,
+  waitMs = platform === 'win32' ? 5000 : 0,
+  clock = Date.now,
+  sleep = sleepSync,
+  logger = console,
+} = {}) {
+  const started = clock();
+  for (let tries = 1; ; tries += 1) {
+    let db;
+    try {
+      db = new Database(dbPath);
+      db.pragma('journal_mode = WAL');
+      db.prepare('SELECT COUNT(*) FROM sqlite_master').get();
+      if (tries > 1) logger?.warn?.(`[data] ${dbPath} opened after ${clock() - started} ms (${tries} tries): another process held it.`);
+      return db;
+    } catch (error) {
+      try { db?.close(); } catch {}
+      if (!HELD_DATABASE_CODE.test(String(error?.code || '')) || clock() - started >= waitMs) throw error;
+      sleep(100);
     }
   }
 }

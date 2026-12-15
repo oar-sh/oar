@@ -17,19 +17,15 @@ test('parseCursorSettingsUpdateRequest requires at least one recognized field', 
   assert.equal(parseCursorSettingsUpdateRequest({ model: 'composer-2.5' }).ok, true);
 });
 
-test('parseCursorSettingsUpdateRequest rejects unsafe model ids', () => {
-  const result = parseCursorSettingsUpdateRequest({ model: 'bad model !!' });
-  assert.equal(result.ok, false);
-  assert.match(result.error, /Invalid Cursor model ID/);
-});
-
-test('parseCursorSettingsUpdateRequest defaults an empty model to composer-2.5', () => {
-  const result = parseCursorSettingsUpdateRequest({ model: '' });
-  assert.equal(result.ok, true);
-  assert.equal(result.remove, false);
-  assert.equal(result.model, 'composer-2.5');
-  assert.equal(result.apiKey, '');
-  assert.equal(result.enabled, undefined);
+test('parseCursorSettingsUpdateRequest takes a model and ignores it: there is no default model', () => {
+  for (const model of ['composer-2.5', 'bad model !!', '']) {
+    const result = parseCursorSettingsUpdateRequest({ model });
+    assert.equal(result.ok, true, model);
+    assert.equal('model' in result, false, model);
+    assert.equal(result.remove, false);
+    assert.equal(result.apiKey, '');
+    assert.equal(result.enabled, undefined);
+  }
 });
 
 test('parseCursorSettingsUpdateRequest enables the provider when a key arrives without an explicit flag', () => {
@@ -40,7 +36,6 @@ test('parseCursorSettingsUpdateRequest enables the provider when a key arrives w
     ok: true,
     remove: false,
     apiKey: 'cur-test-key',
-    model: 'composer-2.5',
     enabled: true,
   });
   // An explicit flag always wins over the implied one.
@@ -67,7 +62,6 @@ test('parseCursorSettingsUpdateRequest normalizes remove requests', () => {
     ok: true,
     remove: true,
     apiKey: '',
-    model: 'composer-2.5',
     enabled: false,
   });
   assert.deepEqual(parseCursorSettingsUpdateRequest({ remove: true }), {

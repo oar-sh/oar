@@ -35,6 +35,9 @@ test('flagRequest: one known flag as a boolean, nothing for an unknown key', () 
 
 test('a new bot: the token\'s form is checked, and no error carries the token', () => {
   assert.deepEqual(newBotRequest({ name: ' Phone ', token: ` ${TOKEN} ` }), { body: { name: 'Phone', token: TOKEN } });
+  // The token is the only field needed: no name, and the relay takes Telegram's.
+  assert.deepEqual(newBotRequest({ token: TOKEN }), { body: { token: TOKEN } });
+  assert.deepEqual(newBotRequest({ name: '   ', token: TOKEN }), { body: { token: TOKEN } });
   for (const bad of ['', '   ', 'abc', '123456:short', `${TOKEN}/x`, 'x123:TEST-not-a-real-token']) {
     const { error, body } = newBotRequest({ token: bad });
     assert.equal(body, undefined, bad);

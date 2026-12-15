@@ -176,11 +176,32 @@ test("readiness: one window by default, as the callers with a fixed deadline exp
 
 // ─── Who waits: the test or spec file, also when another script runs it ───
 
+/** Runs `fn` with OAR_TEST_SDK_DIR set to `value` (undefined: unset), whatever the host has, and puts the host's back. */
+function withTestSdkDirEnv(value, fn) {
+  const had = Object.prototype.hasOwnProperty.call(process.env, "OAR_TEST_SDK_DIR");
+  const before = process.env.OAR_TEST_SDK_DIR;
+  try {
+    if (value === undefined) delete process.env.OAR_TEST_SDK_DIR;
+    else process.env.OAR_TEST_SDK_DIR = value;
+    return fn();
+  } finally {
+    if (had) process.env.OAR_TEST_SDK_DIR = before;
+    else delete process.env.OAR_TEST_SDK_DIR;
+  }
+}
+
 test("a test relay's SDK store is the checkout's test SDK folder, unless a spec sets its own", () => {
   const paths = { stateRoot: "/home/dev/state", dataDir: "/home/dev/state/data", sdkStubDir: "/home/dev/state/sdk", cliBinDir: "/home/dev/state/bin" };
   const host = { PATH: "/usr/bin", OAR_SDK_DIR: "/home/dev/.oar/sdks" };
   assert.equal(buildRelayServerEnv({ ...paths, baseEnv: host, testSdkDir: "/home/dev/src/oar/.oar-test-sdks" }).OAR_SDK_DIR, "/home/dev/src/oar/.oar-test-sdks", "never the host's store");
-  assert.equal(buildRelayServerEnv({ ...paths, baseEnv: {} }).OAR_SDK_DIR, path.join(repoRoot, ".oar-test-sdks"), "by default this checkout's");
+  withTestSdkDirEnv(undefined, () => {
+    assert.equal(buildRelayServerEnv({ ...paths, baseEnv: {} }).OAR_SDK_DIR, path.join(repoRoot, ".oar-test-sdks"), "by default this checkout's");
+  });
+  for (const named of [repoRoot, path.join(repoRoot, "no-such-dir", "sdks")]) {
+    withTestSdkDirEnv(named, () => {
+      assert.equal(buildRelayServerEnv({ ...paths, baseEnv: {} }).OAR_SDK_DIR, path.resolve(named), "OAR_TEST_SDK_DIR names another folder");
+    });
+  }
   assert.equal(buildRelayServerEnv({ ...paths, baseEnv: {}, testSdkDir: null }).OAR_SDK_DIR, undefined, "none: the store under the temp HOME");
   assert.equal(buildRelayServerEnv({ ...paths, baseEnv: host, testSdkDir: "/home/dev/src/oar/.oar-test-sdks", overrides: { OAR_SDK_DIR: "/home/dev/spec-sdks" } }).OAR_SDK_DIR, "/home/dev/spec-sdks", "the spec's own wins");
 });

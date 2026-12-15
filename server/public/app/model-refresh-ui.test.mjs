@@ -19,7 +19,7 @@ import {
   modelRowSdkModelId,
   modelSelectionSignature,
   modelTabAutoEnableNew,
-  modelTabFallbackModel,
+  modelTabFellBack,
   newModelsToastFor,
   newModelsToastTab,
   nextModelRefreshExcluded,
@@ -41,19 +41,17 @@ const fragment = (html) => JSDOM.fragment(html);
 const CATALOG = {
   copilotModelState: normalizeCopilotModelState({ autoEnableNew: false, unseen: ['GPT-9-Nova'] }),
   cursorModels: {
-    defaultModel: 'composer-3',
     availableModels: ['composer-3', 'cursor-fable-2'],
     enabledModels: ['composer-3'],
     ...modelRefreshBlockFields({ autoEnableNew: true, unseen: ['Cursor-Fable-2'], fallback: true }),
   },
   openaiModels: {
-    defaultModel: 'gpt-9-mini',
     availableModels: ['gpt-9-mini', 'gpt-9-pro'],
     enabledModels: ['gpt-9-mini'],
     ...modelRefreshBlockFields({ autoEnableNew: true, unseen: ['gpt-9-pro'], fallback: false }),
   },
   // From a relay before the switch: no fields.
-  grokModels: { defaultModel: 'grok-9', availableModels: ['grok-9'], enabledModels: [], ...modelRefreshBlockFields({}) },
+  grokModels: { availableModels: ['grok-9'], enabledModels: [], ...modelRefreshBlockFields({}) },
 };
 
 test('a provider block\'s new-model fields are read defensively', () => {
@@ -73,9 +71,10 @@ test('each tab reads its own switch and fallback; a block without them has none'
   assert.equal(modelTabAutoEnableNew(CATALOG, 'openai'), true);
   assert.equal(modelTabAutoEnableNew(CATALOG, 'grok'), null);
   assert.equal(modelTabAutoEnableNew(CATALOG, 'deepseek'), null, 'a provider that is off has no block');
-  assert.equal(modelTabFallbackModel(CATALOG, 'cursor'), 'composer-3');
-  assert.equal(modelTabFallbackModel(CATALOG, 'openai'), '');
-  assert.equal(modelTabFallbackModel(CATALOG, 'copilot'), '');
+  assert.equal(modelTabFellBack(CATALOG, 'cursor'), true);
+  assert.equal(modelTabFellBack(CATALOG, 'openai'), false);
+  assert.equal(modelTabFellBack(CATALOG, 'grok'), false);
+  assert.equal(modelTabFellBack(CATALOG, 'copilot'), false);
 });
 
 test('the switch row carries its tab and state, and says what it does', () => {
@@ -92,11 +91,11 @@ test('the switch row carries its tab and state, and says what it does', () => {
   assert.match(off.textContent, /a Claude model/);
 });
 
-test('the fallback line names the default model, escaped; none without one', () => {
-  const html = renderModelFallbackWarningHtml('composer-<3>');
-  assert.match(html, /composer-&lt;3&gt;/);
-  assert.match(fragment(html).textContent, /None of the models you turned on are offered any more; composer-<3> is used until you pick others\./);
-  assert.equal(renderModelFallbackWarningHtml(''), '');
+test('the fallback line asks for other models and names no default model; none while the tab has not fallen back', () => {
+  const html = renderModelFallbackWarningHtml(true);
+  assert.equal(fragment(html).textContent, '⚠️ None of the models you turned on are offered any more. Turn on others.');
+  assert.equal(renderModelFallbackWarningHtml(false), '');
+  assert.equal(renderModelFallbackWarningHtml('composer-3'), '', 'a model id is not a verdict');
 });
 
 test('"New" tags the unseen rows, by base model and case-insensitively', () => {
@@ -196,7 +195,7 @@ function box(attributes = {}, { checked = false, defaultChecked = checked, disab
 
 test('a save reads the ticked and the shown ids of the rendered rows only', () => {
   const inputs = [
-    box({ 'data-cursor-model': 'composer-3' }, { checked: true, disabled: true }), // the locked default model
+    box({ 'data-cursor-model': 'composer-3' }, { checked: true, disabled: true }), // a disabled row counts too
     box({ 'data-cursor-model': 'cursor-fable-2' }, { checked: false }),
     box({ 'data-cursor-model': ' cursor-nova ' }, { checked: true }),
     box({ 'data-cursor-model': '' }, { checked: true }),
@@ -225,6 +224,8 @@ test('the selection signature changes with what the modal shows, and only with t
   const signature = modelSelectionSignature(state);
   assert.equal(modelSelectionSignature({ ...state, refreshedAt: '2026-03-01T10:00:00Z', warning: 'slow' }), signature, 'a later refresh time alone');
   assert.equal(modelSelectionSignature(structuredClone(state)), signature);
+  // A default model a relay of before still sends is no part of what the modal shows.
+  assert.equal(modelSelectionSignature({ ...state, cursorModels: { ...state.cursorModels, defaultModel: 'composer-3' } }), signature);
   const changed = [
     { ...state, enabledVariantIds: ['gpt-9', 'gpt-9--effort-high'] },
     { ...state, variants: [...state.variants, { variantId: 'gpt-10' }] },
@@ -236,7 +237,7 @@ test('the selection signature changes with what the modal shows, and only with t
     { ...state, cursorModels: { ...state.cursorModels, unseen: [] } },
     { ...state, cursorModels: { ...state.cursorModels, fallback: false } },
     { ...state, openaiModels: null },
-    { ...state, deepseekModels: { defaultModel: 'deepseek-9', availableModels: ['deepseek-9'], enabledModels: [] } },
+    { ...state, deepseekModels: { availableModels: ['deepseek-9'], enabledModels: [] } },
   ];
   for (const next of changed) assert.notEqual(modelSelectionSignature(next), signature, JSON.stringify(next).slice(0, 80));
   assert.equal(typeof modelSelectionSignature(null), 'string');
@@ -273,27 +274,28 @@ test('unsaved ticks are carried across a re-render onto the same rows and switch
   assert.equal(locked[0].checked, true);
 });
 
-test('the OpenAI tab lists its models as checkboxes, the default model locked on', () => {
+test('the OpenAI tab lists its models as checkboxes, none locked on', () => {
+  // A relay of before may still name a default model: it is not locked on.
   const rows = buildOpenAIModelRows(
     { defaultModel: 'gpt-9-mini', availableModels: ['gpt-9-mini', 'gpt-9-pro', 'gpt-9-nano'], enabledModels: ['gpt-9-pro'] },
     (id) => id.toUpperCase(),
   );
   assert.deepEqual(rows.map((row) => [row.openaiModelId, row.label, row.selectable, row.enabled, row.provider]), [
-    ['gpt-9-mini', 'GPT-9-MINI', false, true, 'openai-byok'],
+    ['gpt-9-mini', 'GPT-9-MINI', true, false, 'openai-byok'],
     ['gpt-9-pro', 'GPT-9-PRO', true, true, 'openai-byok'],
     ['gpt-9-nano', 'GPT-9-NANO', true, false, 'openai-byok'],
   ]);
   const inputs = [...fragment(rows.map((row) => renderModelVariantCheckboxHtml(row, new Set())).join('')).querySelectorAll('input')];
   assert.deepEqual(inputs.map((input) => [input.getAttribute('data-openai-model'), input.checked, input.disabled]), [
-    ['gpt-9-mini', true, true],
+    ['gpt-9-mini', false, false],
     ['gpt-9-pro', true, false],
     ['gpt-9-nano', false, false],
   ]);
   assert.ok(inputs.every((input) => input.classList.contains('model-variant-checkbox') && input.type === 'checkbox'));
-  assert.deepEqual(inputs.map((input) => input.getAttribute('data-selectable')), ['0', '1', '1']);
-  // And Save reads them back with the default model among the shown.
+  assert.deepEqual(inputs.map((input) => input.getAttribute('data-selectable')), ['1', '1', '1']);
+  // And Save reads them back: the ticked ones, every shown one.
   assert.deepEqual(modelCheckboxSelection(inputs, 'data-openai-model'), {
-    enabled: ['gpt-9-mini', 'gpt-9-pro'],
+    enabled: ['gpt-9-pro'],
     shown: ['gpt-9-mini', 'gpt-9-pro', 'gpt-9-nano'],
   });
   assert.deepEqual(buildOpenAIModelRows(null), []);
@@ -341,6 +343,9 @@ const bootstrapSource = await readFile(fileURLToPath(new URL('./bootstrap.js', i
 test('Select Models builds the OpenAI rows and checkboxes with the tested helpers', () => {
   assert.match(bootstrapSource, /grouped\.set\('openai-byok', buildOpenAIModelRows\(openaiCatalog, humanizeModelLabel\)\);/);
   assert.match(bootstrapSource, /\$\{renderModelVariantCheckboxHtml\(row, selected\)\}/);
+  // No provider row is locked on as a default model; the fallback line names none.
+  assert.doesNotMatch(bootstrapSource, /isDefaultModel|catalog\.defaultModel|Models\.defaultModel/);
+  assert.match(bootstrapSource, /renderModelFallbackWarningHtml\(\s*modelTabFellBack\(modelVariantCatalogState, modelVariantCatalogProviderTab\),\s*\)/);
 });
 
 test('Save leaves the OpenAI rows out of Copilot\'s and sends what each tab showed', () => {
@@ -349,7 +354,7 @@ test('Save leaves the OpenAI rows out of Copilot\'s and sends what each tab show
   assert.match(bootstrapSource, /const inputs = Array\.from\(body\.querySelectorAll\(`\.model-variant-checkbox\[\$\{attribute\}\]`\)\);\n\s*return \{ inputs, \.\.\.modelCheckboxSelection\(inputs, attribute\) \};/);
   assert.match(bootstrapSource, /modelCheckboxSelection\(renderedVariantCheckboxes, 'data-variant-id'\)/);
   assert.match(bootstrapSource, /shownVariantIds: hasVariantRows \? shownVariantIds : undefined,/);
-  // The OpenAI save names no model: the default model stays.
+  // The OpenAI save names no model.
   assert.match(bootstrapSource, /updateOpenAISettings\(\{\s*enabledModels: openaiSelection\.enabled,\s*shownModels: openaiSelection\.shown,\s*autoEnableNew: autoEnableNewFor\('openai'\),\s*\}\)/);
 });
 

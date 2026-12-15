@@ -150,6 +150,19 @@ test('restart-poll: a stopped bot polls again with its chat kept; a token in the
   }
 });
 
+test('POST /api/bots with the token alone: the bot is named as Telegram names it', async () => {
+  const app = await startApp({ getMe: { status: 200, json: { ok: true, result: { id: 123456, is_bot: true, first_name: 'Home Bot', username: 'home_test_bot' } } } });
+  try {
+    const answer = await request(app.port, 'POST', '/api/bots', { token: TOKEN });
+    assert.equal(answer.status, 201);
+    assert.equal(answer.body.bot.name, 'Home Bot');
+    assert.equal(answer.body.bot.username, 'home_test_bot');
+    assert.equal(answer.text.includes(SECRET), false);
+  } finally {
+    await app.close();
+  }
+});
+
 test('a token Telegram refuses: 400 and nothing stored; its text never comes back', async () => {
   const app = await startApp({ getMe: { status: 401, json: { ok: false, error_code: 401, description: 'Unauthorized' } } });
   try {

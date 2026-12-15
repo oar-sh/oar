@@ -3,6 +3,7 @@
 import { originWeightedFor } from './remote-relay-inbound.mjs';
 import { createReadWorkerLog, plainTail, refuseWorkerLogElsewhere } from './remote-relay-worker-log.mjs';
 import { GROUP_CREATE_ALLOWED_FIELD, createRemoteRelayGroupGate } from './remote-relay-group-gate.mjs';
+import { consumeListRows } from './remote-relay-list-page.mjs';
 import {
   buildProviders,
   catalogEffortsFor,
@@ -85,12 +86,10 @@ import {
 import {
   IMAGE_INPUT_REFUSED_CODE,
   OPENAI_IMAGE_MODEL_NEEDS_OPENAI_CODE,
-  OPENAI_IMAGE_NO_MODEL_CODE,
   isOpenAIImageModelId,
   openAIImageModelNeedsOpenAIText,
-  openAIImageNoModelText,
-  pickOpenAIImageDefaultModel,
 } from '../../shared/openai-image-options.mjs';
+import { stripModelTierSuffix } from '../../shared/claude-cloud/repo-url.mjs';
 import {
   OPENAI_IMAGE_DAILY_CAP_REACHED_CODE,
   OPENAI_IMAGE_USAGE_PATH,
@@ -1003,15 +1002,8 @@ export function createRemoteRelayDispatcher({
       });
       const rows = Array.isArray(response?.conversations) ? response.conversations : [];
       const groups = isPlainObject(response?.groups) ? response.groups : null;
-      let consumed = 0;
-      for (const row of rows) {
-        consumed += 1;
-        // A group served again whole (its cursor row vanished) repeats rows.
-        if (seen.has(toText(row?.id))) continue;
-        seen.add(toText(row?.id));
-        if (keep(row)) sessions.push(mapSession(row, workers, ctx, groups));
-        if (sessions.length >= limit) break;
-      }
+      // Scope all ends a page at the end of a session group (remote-relay-list-page.mjs).
+      const consumed = consumeListRows(rows, { limit, scope, seen, sessions, keep, map: (row) => mapSession(row, workers, ctx, groups) });
       scanned += consumed;
       const last = rows[consumed - 1];
       // The row's sort time (its group's newest row, `activityAt`) and its
@@ -1681,7 +1673,6 @@ export function createRemoteRelayDispatcher({
         `${openAIImageModelNeedsOpenAIText(requested)} ${creating ? 'No session was created.' : (updating ? 'Nothing was changed.' : 'Nothing was sent.')}`,
         { provider, model: requested, note: 'Pass provider "openai" with this model (relay_info with provider "openai" lists its models), or a Copilot model that writes text.' });
     }
-    const entry = catalog ? listProviders(catalog).find((candidate) => candidate.provider === provider) : null;
     const offered = catalog ? offeredModelList(catalog, provider) : null;
     const check = checkRequestedProviderModel({
       requestedModel: requested,
@@ -1689,7 +1680,6 @@ export function createRemoteRelayDispatcher({
       // What the message route accepts besides (send): the provider's whole
       // discovered list and the session's own model. Never a list by itself.
       models: offered ? [...offered, ...extraModels.map(toText).filter(Boolean)] : null,
-      defaultModel: entry?.defaultModel || '',
       effortsFor: (base) => catalogEffortsFor(catalog?.models, provider, base),
     });
     const where = `on relay "${ctx.relay.name}"`;
@@ -1702,7 +1692,8 @@ export function createRemoteRelayDispatcher({
           model: requested,
           suggestions: check.suggestions,
           models: check.models.slice(0, UNKNOWN_MODEL_LIST_MAX),
-          note: 'Pass one of these ids (relay_info with provider lists them), or leave model out.',
+          // Left out, a send keeps the session's model; a create mirrors this session's or is refused.
+          note: `Pass one of these ids (relay_info with provider lists them)${creating ? '' : ', or leave model out to keep the session\'s model'}.`,
         });
     }
     if (check.status === 'unchecked') {
@@ -1776,32 +1767,20 @@ export function createRemoteRelayDispatcher({
       variantEffort = normalizeEffort(settled.effort);
     }
     // An OpenAI session started with images or image options is an image
-    // session: it mirrors this session's model only when that makes images,
-    // else it takes the image default of the target's OpenAI list (the pick
-    // its New Chat makes). A list without an image model is refused below.
+    // session: it mirrors this session's model only when that makes images.
     const wantsImages = (Array.isArray(args.images) && args.images.length > 0) || isPlainObject(args.image);
     const imageSession = provider === 'openai' && wantsImages;
-    // A cloud session without a requested model gets the Claude Cloud tab's
-    // default, as New Chat does: the bootstrap picks it, nothing is mirrored.
-    if (!model && cloud) {
-      modelSource = 'remote default';
-    } else if (!model) {
-      const mirrored = matchOfferedModel(ctx.caller.model, entry.models);
-      const imageDefault = imageSession && !isOpenAIImageModelId(mirrored) ? pickOpenAIImageDefaultModel(entry.models) : '';
-      // Never a chat model for an image session: it would make no images.
-      if (imageSession && !imageDefault && !isOpenAIImageModelId(mirrored)) {
+    // Without a model, this session's model when the target offers it (Claude
+    // Cloud and image sessions too), else refused with the models on offer:
+    // no default model stands in.
+    if (!model) {
+      const offered = imageSession ? entry.models.filter(isOpenAIImageModelId) : entry.models;
+      model = matchOfferedModel(cloud ? stripModelTierSuffix(ctx.caller.model) : ctx.caller.model, offered);
+      modelSource = 'same as this session';
+      if (!model) {
         throw new DispatchFailure(400, REMOTE_RELAY_ERROR_CODES.unknownModel,
-          `${openAIImageNoModelText(`relay "${ctx.relay.name}"`)} No session was created.`,
-          { remoteCode: OPENAI_IMAGE_NO_MODEL_CODE });
-      }
-      model = imageDefault || mirrored;
-      modelSource = imageDefault ? 'remote default' : (model ? 'same as this session' : '');
-    }
-    if (!model && !cloud) {
-      model = entry.defaultModel || entry.models[0] || '';
-      modelSource = 'remote default';
-      if (toText(ctx.caller.model)) {
-        note = `${provider} on relay "${ctx.relay.name}" does not offer ${ctx.caller.model}; the session uses its default model ${model || '(none)'}.`;
+          `Name a model: ${offered.join(', ') || `${provider} on relay "${ctx.relay.name}" lists none`}. No session was created.`,
+          { provider, models: offered, remoteCode: 'MODEL_REQUIRED' });
       }
     }
     // Images and image options go to an image session only. Settled here, the
@@ -1811,7 +1790,7 @@ export function createRemoteRelayDispatcher({
     if (wantsImages && (provider !== 'openai' || !isOpenAIImageModelId(model))) {
       throw new DispatchFailure(400, REMOTE_RELAY_ERROR_CODES.invalidInput,
         `images and image go to an OpenAI image session (provider "openai" with a gpt-image or dall-e model); this one would run ${provider}${model ? ` ${model}` : ''}. `
-        + 'Pass provider "openai" and leave model out (the relay\'s image default) or name an image model relay_info with provider "openai" lists. No session was created.',
+        + 'Pass provider "openai" and name an image model relay_info with provider "openai" lists. No session was created.',
         { remoteCode: IMAGE_INPUT_REFUSED_CODE });
     }
     // planOnly starts the session locked in plan mode: with no mode named it

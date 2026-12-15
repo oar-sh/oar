@@ -35,6 +35,19 @@ function copilotImageModelRefusal(model = '') {
   return { ok: false, error: openAIImageModelNeedsOpenAIText(modelId), code: OPENAI_IMAGE_MODEL_NEEDS_OPENAI_CODE };
 }
 
+/** The refusal of a new chat that names no model (400), with the models on offer. */
+function modelRequiredRefusal(models = []) {
+  const offered = [...new Set((Array.isArray(models) ? models : []).map((value) => String(value || '').trim()).filter(Boolean))];
+  return {
+    ok: false,
+    code: 'MODEL_REQUIRED',
+    error: offered.length
+      ? `Name a model: ${offered.join(', ')}. No conversation was created.`
+      : 'Name a model: this provider lists none yet (Refresh models in Settings). No conversation was created.',
+    supportedModels: offered,
+  };
+}
+
 function isPidAlive(pidValue) {
   const pid = Number(pidValue);
   if (!Number.isInteger(pid) || pid <= 0) return false;
@@ -755,6 +768,7 @@ export {
   SESSION_WORKER_ACTIVE_STATUSES,
   copilotImageModelRefusal,
   isPidAlive,
+  modelRequiredRefusal,
   resolveConversationPreferences,
   stopIdleWorkspaceRootSession,
 };

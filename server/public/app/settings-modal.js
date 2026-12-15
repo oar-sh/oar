@@ -111,13 +111,12 @@ let openAISettingsUpdateInFlight = false;
 let openAISettingsState = {
   configured: false,
   enabled: false,
-  model: 'gpt-4o',
   baseUrl: 'https://api.openai.com/v1',
 };
 let openAISettingsInputsDirty = false;
 
 function ensureOpenAISettingsInputTracking() {
-  for (const id of ['openai-api-key-input', 'openai-model-input', 'openai-base-url-input']) {
+  for (const id of ['openai-api-key-input', 'openai-base-url-input']) {
     const input = document.getElementById(id);
     if (!input || input.dataset.openaiDirtyTracking === '1') continue;
     input.dataset.openaiDirtyTracking = '1';
@@ -705,7 +704,6 @@ export function syncDefaultSessionWorkspaceRootInput() {
 function setOpenAISettingsControlsDisabled(disabled) {
   for (const id of [
     'openai-api-key-input',
-    'openai-model-input',
     'openai-base-url-input',
     'openai-enabled-toggle',
     'openai-save-btn',
@@ -723,11 +721,9 @@ export function applyOpenAISettingsState(settings = {}, { resetInputs = false } 
   openAISettingsState = {
     configured: settings?.configured === true,
     enabled: settings?.configured === true && settings?.enabled === true,
-    model: String(settings?.model || openAISettingsState.model || 'gpt-4o').trim() || 'gpt-4o',
     baseUrl: String(settings?.baseUrl || openAISettingsState.baseUrl || 'https://api.openai.com/v1').trim() || 'https://api.openai.com/v1',
   };
   const keyInput = document.getElementById('openai-api-key-input');
-  const modelInput = document.getElementById('openai-model-input');
   const baseUrlInput = document.getElementById('openai-base-url-input');
   const toggle = document.getElementById('openai-enabled-toggle');
   const removeButton = document.getElementById('openai-remove-btn');
@@ -736,7 +732,6 @@ export function applyOpenAISettingsState(settings = {}, { resetInputs = false } 
     keyInput.value = '';
     keyInput.placeholder = openAISettingsState.configured ? 'Saved API key (enter to replace)' : 'sk-...';
   }
-  if (modelInput && (!openAISettingsInputsDirty || resetInputs)) modelInput.value = openAISettingsState.model;
   if (baseUrlInput && (!openAISettingsInputsDirty || resetInputs)) {
     baseUrlInput.value = openAISettingsState.baseUrl === 'https://api.openai.com/v1' ? '' : openAISettingsState.baseUrl;
     baseUrlInput.placeholder = 'https://api.openai.com/v1';
@@ -751,7 +746,7 @@ export function applyOpenAISettingsState(settings = {}, { resetInputs = false } 
   }
   if (status) {
     status.textContent = openAISettingsState.enabled
-      ? `OpenAI API is enabled. Select OpenAI in New Chat to use model ${openAISettingsState.model}.`
+      ? 'OpenAI API is enabled. Select OpenAI in New Chat to use it.'
       : (openAISettingsState.configured
           ? 'API key saved but currently disabled. Enable it to allow OpenAI selection in New Chat.'
           : 'Not configured.');
@@ -773,34 +768,22 @@ let claudeSettingsUpdateInFlight = false;
 let claudeSettingsState = {
   configured: false,
   enabled: false,
-  model: 'claude-sonnet-5',
   models: [],
   backgroundCommandLimitMinutes: DEFAULT_CLAUDE_BACKGROUND_COMMAND_LIMIT_MINUTES,
 };
 let claudeSettingsInputsDirty = false;
 
-function ensureClaudeSettingsInputTracking() {
-  const input = document.getElementById('claude-model-input');
-  if (!input || input.dataset.claudeDirtyTracking === '1') return;
-  input.dataset.claudeDirtyTracking = '1';
-  input.addEventListener('input', () => {
-    claudeSettingsInputsDirty = true;
-  });
-}
-
 function setClaudeSettingsControlsDisabled(disabled) {
-  for (const id of ['claude-model-input', 'claude-enabled-toggle', 'claude-attribution-select', 'claude-background-command-limit-slider', 'claude-save-btn']) {
+  for (const id of ['claude-enabled-toggle', 'claude-attribution-select', 'claude-background-command-limit-slider', 'claude-save-btn']) {
     const element = document.getElementById(id);
     if (element) element.disabled = disabled;
   }
 }
 
 export function applyClaudeSettingsState(settings = {}, { resetInputs = false } = {}) {
-  ensureClaudeSettingsInputTracking();
   claudeSettingsState = {
     configured: settings?.enabled === true,
     enabled: settings?.enabled === true,
-    model: String(settings?.model || claudeSettingsState.model || 'claude-sonnet-5').trim() || 'claude-sonnet-5',
     models: Array.isArray(settings?.models) ? settings.models : claudeSettingsState.models,
     attributionMode: ['oar', 'vanilla', 'off'].includes(settings?.attributionMode) ? settings.attributionMode : (claudeSettingsState.attributionMode || 'oar'),
     attributionExample: String(settings?.attributionExample || claudeSettingsState.attributionExample || '').trim(),
@@ -808,7 +791,6 @@ export function applyClaudeSettingsState(settings = {}, { resetInputs = false } 
       ? Number(settings.backgroundCommandLimitMinutes)
       : (claudeSettingsState.backgroundCommandLimitMinutes || DEFAULT_CLAUDE_BACKGROUND_COMMAND_LIMIT_MINUTES),
   };
-  const modelInput = document.getElementById('claude-model-input');
   const toggle = document.getElementById('claude-enabled-toggle');
   const status = document.getElementById('claude-settings-status');
   const attributionSelect = document.getElementById('claude-attribution-select');
@@ -823,7 +805,6 @@ export function applyClaudeSettingsState(settings = {}, { resetInputs = false } 
     if (!claudeSettingsInputsDirty || resetInputs) limitSlider.value = String(claudeSettingsState.backgroundCommandLimitMinutes);
   }
   renderClaudeBackgroundCommandLimitLabel(limitSlider?.value || claudeSettingsState.backgroundCommandLimitMinutes);
-  if (modelInput && (!claudeSettingsInputsDirty || resetInputs)) modelInput.value = claudeSettingsState.model;
   if (resetInputs) claudeSettingsInputsDirty = false;
   if (toggle) {
     toggle.checked = claudeSettingsState.enabled;
@@ -831,7 +812,7 @@ export function applyClaudeSettingsState(settings = {}, { resetInputs = false } 
   }
   if (status) {
     status.textContent = claudeSettingsState.enabled
-      ? `Claude is enabled. Select Claude in New Chat to use model ${claudeSettingsState.model}. Uses the host machine's logged-in Claude credentials.`
+      ? "Claude is enabled. Select Claude in New Chat to use it. Uses the host machine's logged-in Claude credentials."
       : 'Not enabled. Enable to allow Claude selection in New Chat (requires a logged-in Claude Code CLI on the relay host).';
     status.dataset.state = claudeSettingsState.enabled ? 'active' : 'unconfigured';
   }
@@ -890,8 +871,6 @@ window.previewClaudeAttribution = (mode) => {
 
 export async function saveClaudeSettings() {
   if (claudeSettingsUpdateInFlight) return;
-  const modelInput = document.getElementById('claude-model-input');
-  const model = String(modelInput?.value || '').trim() || 'claude-sonnet-5';
   const attributionSelect = document.getElementById('claude-attribution-select');
   const attributionMode = ['oar', 'vanilla', 'off'].includes(attributionSelect?.value) ? attributionSelect.value : undefined;
   const limitSlider = document.getElementById('claude-background-command-limit-slider');
@@ -899,13 +878,13 @@ export async function saveClaudeSettings() {
   claudeSettingsUpdateInFlight = true;
   setClaudeSettingsControlsDisabled(true);
   try {
-    const result = await updateClaudeSettings({ model, attributionMode, backgroundCommandLimitMinutes });
+    const result = await updateClaudeSettings({ attributionMode, backgroundCommandLimitMinutes });
     if (!result) throw new Error('Failed to save Claude settings.');
     applyClaudeSettingsState(result, { resetInputs: true });
     showTransientRelayNotice(
       result.warning
         ? `Claude settings saved. ${result.warning}`
-        : `Claude settings saved for ${result.model}.`,
+        : 'Claude settings saved.',
       result.warning ? 8000 : 4000,
     );
   } catch (error) {
@@ -944,7 +923,6 @@ let grokSettingsUpdateInFlight = false;
 let grokSettingsState = {
   configured: false,
   enabled: false,
-  model: 'grok-4.5',
   models: [],
   // Whether an xAI API key is saved (never the key), and which credential a
   // Grok worker uses: 'saved', 'env' (XAI_API_KEY on the relay), 'login'
@@ -959,9 +937,8 @@ const GROK_CREDENTIAL_SOURCE_TEXT = {
   // environment or ~/.profile), so the line says that one comes first.
   login: "In use: the host's grok login (under tmux, an XAI_API_KEY in ~/.profile or the tmux server's environment comes first).",
 };
-let grokSettingsInputsDirty = false;
 
-function ensureGrokSettingsInputTracking() {
+function bindGrokApiKeyButtons() {
   // The xAI key's buttons, bound here once rather than through window globals.
   for (const [id, handler] of [['grok-api-key-save-btn', saveGrokApiKey], ['grok-api-key-remove-btn', removeGrokApiKey]]) {
     const button = document.getElementById(id);
@@ -969,27 +946,20 @@ function ensureGrokSettingsInputTracking() {
     button.dataset.grokKeyBound = '1';
     button.addEventListener('click', () => { handler(); });
   }
-  const input = document.getElementById('grok-model-input');
-  if (!input || input.dataset.grokDirtyTracking === '1') return;
-  input.dataset.grokDirtyTracking = '1';
-  input.addEventListener('input', () => {
-    grokSettingsInputsDirty = true;
-  });
 }
 
 function setGrokSettingsControlsDisabled(disabled) {
-  for (const id of ['grok-model-input', 'grok-enabled-toggle', 'grok-save-btn', 'grok-api-key-input', 'grok-api-key-save-btn', 'grok-api-key-remove-btn']) {
+  for (const id of ['grok-enabled-toggle', 'grok-api-key-input', 'grok-api-key-save-btn', 'grok-api-key-remove-btn']) {
     const element = document.getElementById(id);
     if (element) element.disabled = disabled;
   }
 }
 
-export function applyGrokSettingsState(settings = {}, { resetInputs = false } = {}) {
-  ensureGrokSettingsInputTracking();
+export function applyGrokSettingsState(settings = {}) {
+  bindGrokApiKeyButtons();
   grokSettingsState = {
     configured: settings?.enabled === true,
     enabled: settings?.enabled === true,
-    model: String(settings?.model || grokSettingsState.model || 'grok-4.5').trim() || 'grok-4.5',
     models: Array.isArray(settings?.models) ? settings.models : grokSettingsState.models,
     apiKeyConfigured: typeof settings?.apiKeyConfigured === 'boolean'
       ? settings.apiKeyConfigured
@@ -998,7 +968,6 @@ export function applyGrokSettingsState(settings = {}, { resetInputs = false } = 
       ? (GROK_CREDENTIAL_SOURCE_TEXT[settings.credentialSource] ? settings.credentialSource : null)
       : grokSettingsState.credentialSource,
   };
-  const modelInput = document.getElementById('grok-model-input');
   const toggle = document.getElementById('grok-enabled-toggle');
   const status = document.getElementById('grok-settings-status');
   const keyInput = document.getElementById('grok-api-key-input');
@@ -1017,15 +986,13 @@ export function applyGrokSettingsState(settings = {}, { resetInputs = false } = 
     keyStatus.textContent = `${saved} ${inUse}`;
     keyStatus.dataset.state = grokSettingsState.credentialSource ? 'active' : 'unconfigured';
   }
-  if (modelInput && (!grokSettingsInputsDirty || resetInputs)) modelInput.value = grokSettingsState.model;
-  if (resetInputs) grokSettingsInputsDirty = false;
   if (toggle) {
     toggle.checked = grokSettingsState.enabled;
     toggle.disabled = grokSettingsUpdateInFlight;
   }
   if (status) {
     status.textContent = grokSettingsState.enabled
-      ? `Grok is enabled. Select Grok in New Chat to use model ${grokSettingsState.model}.`
+      ? 'Grok is enabled. Select Grok in New Chat to use it.'
       : 'Not enabled. Enable to allow Grok selection in New Chat (requires an xAI API key, XAI_API_KEY on the relay or the host\'s grok login).';
     status.dataset.state = grokSettingsState.enabled ? 'active' : 'unconfigured';
   }
@@ -1046,31 +1013,6 @@ async function syncGrokSettingsInputs() {
   if (!settings) {
     status.textContent = 'Unable to load Grok settings.';
     status.dataset.state = 'error';
-  }
-}
-
-export async function saveGrokSettings() {
-  if (grokSettingsUpdateInFlight) return;
-  const modelInput = document.getElementById('grok-model-input');
-  const model = String(modelInput?.value || '').trim() || 'grok-4.5';
-  grokSettingsUpdateInFlight = true;
-  setGrokSettingsControlsDisabled(true);
-  try {
-    const result = await updateGrokSettings({ model });
-    if (!result) throw new Error('Failed to save Grok settings.');
-    applyGrokSettingsState(result, { resetInputs: true });
-    showTransientRelayNotice(
-      result.warning
-        ? `Grok settings saved. ${result.warning}`
-        : `Grok settings saved for ${result.model}.`,
-      result.warning ? 8000 : 4000,
-    );
-  } catch (error) {
-    alert(error?.message || 'Failed to save Grok settings.');
-  } finally {
-    grokSettingsUpdateInFlight = false;
-    setGrokSettingsControlsDisabled(false);
-    applyGrokSettingsState(grokSettingsState);
   }
 }
 
@@ -1148,25 +1090,21 @@ let cursorSettingsUpdateInFlight = false;
 let cursorSettingsState = {
   configured: false,
   enabled: false,
-  model: 'composer-2.5',
 };
 let cursorSettingsInputsDirty = false;
 
 function ensureCursorSettingsInputTracking() {
-  for (const id of ['cursor-api-key-input', 'cursor-model-input']) {
-    const input = document.getElementById(id);
-    if (!input || input.dataset.cursorDirtyTracking === '1') continue;
-    input.dataset.cursorDirtyTracking = '1';
-    input.addEventListener('input', () => {
-      cursorSettingsInputsDirty = true;
-    });
-  }
+  const input = document.getElementById('cursor-api-key-input');
+  if (!input || input.dataset.cursorDirtyTracking === '1') return;
+  input.dataset.cursorDirtyTracking = '1';
+  input.addEventListener('input', () => {
+    cursorSettingsInputsDirty = true;
+  });
 }
 
 function setCursorSettingsControlsDisabled(disabled) {
   for (const id of [
     'cursor-api-key-input',
-    'cursor-model-input',
     'cursor-enabled-toggle',
     'cursor-save-btn',
     'cursor-remove-btn',
@@ -1181,10 +1119,8 @@ export function applyCursorSettingsState(settings = {}, { resetInputs = false } 
   cursorSettingsState = {
     configured: settings?.configured === true,
     enabled: settings?.configured === true && settings?.enabled === true,
-    model: String(settings?.model || cursorSettingsState.model || 'composer-2.5').trim() || 'composer-2.5',
   };
   const keyInput = document.getElementById('cursor-api-key-input');
-  const modelInput = document.getElementById('cursor-model-input');
   const toggle = document.getElementById('cursor-enabled-toggle');
   const removeButton = document.getElementById('cursor-remove-btn');
   const status = document.getElementById('cursor-settings-status');
@@ -1192,7 +1128,6 @@ export function applyCursorSettingsState(settings = {}, { resetInputs = false } 
     keyInput.value = '';
     keyInput.placeholder = cursorSettingsState.configured ? 'Saved API key (enter to replace)' : 'Cursor API key…';
   }
-  if (modelInput && (!cursorSettingsInputsDirty || resetInputs)) modelInput.value = cursorSettingsState.model;
   if (resetInputs) cursorSettingsInputsDirty = false;
   if (toggle) {
     toggle.checked = cursorSettingsState.enabled;
@@ -1546,9 +1481,8 @@ export async function resetGrokAllowanceAccounting() {
 
 async function syncCursorSettingsInputs() {
   const keyInput = document.getElementById('cursor-api-key-input');
-  const modelInput = document.getElementById('cursor-model-input');
   const status = document.getElementById('cursor-settings-status');
-  if (!keyInput || !modelInput || !status) return;
+  if (!keyInput || !status) return;
   const settings = await refreshCursorSettingsState();
   if (!settings) {
     status.textContent = 'Unable to load Cursor settings.';
@@ -1560,9 +1494,7 @@ async function syncCursorSettingsInputs() {
 export async function saveCursorSettings() {
   if (cursorSettingsUpdateInFlight) return;
   const keyInput = document.getElementById('cursor-api-key-input');
-  const modelInput = document.getElementById('cursor-model-input');
   const apiKey = String(keyInput?.value || '').trim();
-  const model = String(modelInput?.value || '').trim() || 'composer-2.5';
   if (!apiKey && !cursorSettingsState.configured) {
     alert('Enter a Cursor API key.');
     return;
@@ -1572,7 +1504,6 @@ export async function saveCursorSettings() {
   try {
     const result = await updateCursorSettings({
       apiKey,
-      model,
       enabled: cursorSettingsState.configured ? cursorSettingsState.enabled : true,
     });
     if (!result) throw new Error('Failed to save Cursor settings.');
@@ -1580,7 +1511,7 @@ export async function saveCursorSettings() {
     showTransientRelayNotice(
       result.warning
         ? `Cursor settings saved. ${result.warning}`
-        : `Cursor settings saved for ${result.model}.`,
+        : 'Cursor settings saved.',
       result.warning ? 8000 : 4000,
     );
   } catch (error) {
@@ -1602,10 +1533,7 @@ export async function toggleCursorProvider(enabled) {
   cursorSettingsUpdateInFlight = true;
   setCursorSettingsControlsDisabled(true);
   try {
-    const result = await updateCursorSettings({
-      model: cursorSettingsState.model,
-      enabled: enabled === true,
-    });
+    const result = await updateCursorSettings({ enabled: enabled === true });
     if (!result) throw new Error('Failed to update the Cursor provider.');
     applyCursorSettingsState(result);
     const providerLabel = result.enabled ? 'Cursor API key enabled' : 'Cursor API key disabled';
@@ -1627,12 +1555,10 @@ export async function removeCursorSettings() {
   if (cursorSettingsUpdateInFlight) return;
   if (!cursorSettingsState.configured) return;
   if (!confirm('Remove the saved Cursor API key?')) return;
-  const modelInput = document.getElementById('cursor-model-input');
-  const model = String(modelInput?.value || '').trim() || 'composer-2.5';
   cursorSettingsUpdateInFlight = true;
   setCursorSettingsControlsDisabled(true);
   try {
-    const result = await updateCursorSettings({ model, remove: true });
+    const result = await updateCursorSettings({ remove: true });
     if (!result) throw new Error('Failed to remove Cursor settings.');
     applyCursorSettingsState(result, { resetInputs: true });
     showTransientRelayNotice('Cursor API key removed.');
@@ -1649,9 +1575,8 @@ export async function removeCursorSettings() {
 
 async function syncOpenAISettingsInputs() {
   const keyInput = document.getElementById('openai-api-key-input');
-  const modelInput = document.getElementById('openai-model-input');
   const status = document.getElementById('openai-settings-status');
-  if (!keyInput || !modelInput || !status) return;
+  if (!keyInput || !status) return;
   const settings = await refreshOpenAISettingsState();
   if (!settings) {
     status.textContent = 'Unable to load OpenAI settings.';
@@ -1663,10 +1588,8 @@ async function syncOpenAISettingsInputs() {
 export async function saveOpenAISettings() {
   if (openAISettingsUpdateInFlight) return;
   const keyInput = document.getElementById('openai-api-key-input');
-  const modelInput = document.getElementById('openai-model-input');
   const baseUrlInput = document.getElementById('openai-base-url-input');
   const apiKey = String(keyInput?.value || '').trim();
-  const model = String(modelInput?.value || '').trim() || 'gpt-4o';
   const baseUrl = String(baseUrlInput?.value || '').trim() || 'https://api.openai.com/v1';
   if (!apiKey && !openAISettingsState.configured) {
     alert('Enter an OpenAI API key.');
@@ -1677,7 +1600,6 @@ export async function saveOpenAISettings() {
   try {
     const result = await updateOpenAISettings({
       apiKey,
-      model,
       baseUrl,
       enabled: openAISettingsState.configured ? openAISettingsState.enabled : true,
     });
@@ -1686,7 +1608,7 @@ export async function saveOpenAISettings() {
     showTransientRelayNotice(
       result.warning
         ? `OpenAI settings saved. ${result.warning}`
-        : `OpenAI settings saved for ${result.model}.`,
+        : 'OpenAI settings saved.',
       result.warning ? 8000 : 4000,
     );
   } catch (error) {
@@ -1709,7 +1631,6 @@ export async function toggleOpenAIProvider(enabled) {
   setOpenAISettingsControlsDisabled(true);
   try {
     const result = await updateOpenAISettings({
-      model: openAISettingsState.model,
       baseUrl: openAISettingsState.baseUrl,
       enabled: enabled === true,
     });
@@ -1734,12 +1655,10 @@ export async function removeOpenAISettings() {
   if (openAISettingsUpdateInFlight) return;
   if (!openAISettingsState.configured) return;
   if (!confirm('Remove the saved OpenAI API key?')) return;
-  const modelInput = document.getElementById('openai-model-input');
-  const model = String(modelInput?.value || '').trim() || 'gpt-4o';
   openAISettingsUpdateInFlight = true;
   setOpenAISettingsControlsDisabled(true);
   try {
-    const result = await updateOpenAISettings({ model, remove: true });
+    const result = await updateOpenAISettings({ remove: true });
     if (!result) throw new Error('Failed to remove OpenAI settings.');
     applyOpenAISettingsState(result, { resetInputs: true });
     showTransientRelayNotice('OpenAI API key removed.');
@@ -2062,7 +1981,6 @@ export function openSettingsModal(tab, providerTab) {
   void syncOpenAISettingsInputs();
   void syncOpenAIImageSpendSettings();
   claudeSettingsInputsDirty = false;
-  ensureClaudeSettingsInputTracking();
   void syncClaudeSettingsInputs();
   void refreshClaudeAuthSection();
   void openClaudeCloudSettingsSection();
@@ -2074,8 +1992,7 @@ export function openSettingsModal(tab, providerTab) {
   void refreshCliInstallSections({ force: true });
   // The agent SDK rows: a read of the store's state, nothing spawned.
   void refreshAgentSdkRows();
-  grokSettingsInputsDirty = false;
-  ensureGrokSettingsInputTracking();
+  bindGrokApiKeyButtons();
   void syncGrokSettingsInputs();
   cursorSettingsInputsDirty = false;
   ensureCursorSettingsInputTracking();

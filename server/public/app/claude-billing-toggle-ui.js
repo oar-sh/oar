@@ -40,7 +40,6 @@ function settingsKey(settings) {
   return JSON.stringify([
     settings?.configured === true,
     settings?.enabled === true,
-    String(settings?.model || ''),
     Array.isArray(settings?.availableModels) ? settings.availableModels : [],
     settings?.monthlyCapUsd ?? null,
   ]);

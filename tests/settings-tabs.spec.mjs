@@ -33,20 +33,17 @@ const LEGACY_SETTINGS_IDS = [
   // Providers → OpenAI
   "openai-enabled-toggle",
   "openai-api-key-input",
-  "openai-model-input",
   "openai-base-url-input",
   "openai-settings-status",
   "openai-save-btn",
   "openai-remove-btn",
   // Providers → Claude
   "claude-enabled-toggle",
-  "claude-model-input",
   "claude-settings-status",
   "claude-save-btn",
   // Providers → Claude API (claude-api-settings-ui.js looks these up by ID)
   "claude-api-enabled-toggle",
   "claude-api-key-input",
-  "claude-api-model-select",
   "claude-api-models-status",
   "claude-api-monthly-cap-input",
   "claude-api-monthly-cap-error",
@@ -57,9 +54,7 @@ const LEGACY_SETTINGS_IDS = [
   "claude-api-open-claude-tab-btn",
   // Providers → Grok
   "grok-enabled-toggle",
-  "grok-model-input",
   "grok-settings-status",
-  "grok-save-btn",
   "grok-allowance-monthly-input",
   "grok-allowance-reset-day-input",
   "grok-allowance-status",
@@ -68,7 +63,6 @@ const LEGACY_SETTINGS_IDS = [
   // Providers → Cursor
   "cursor-enabled-toggle",
   "cursor-api-key-input",
-  "cursor-model-input",
   "cursor-settings-status",
   "cursor-save-btn",
   "cursor-remove-btn",
@@ -85,7 +79,6 @@ const LEGACY_SETTINGS_IDS = [
   // Providers → DeepSeek
   "deepseek-enabled-toggle",
   "deepseek-api-key-input",
-  "deepseek-model-select",
   "deepseek-attribution-select",
   "deepseek-base-url-input",
   "deepseek-settings-status",
@@ -264,8 +257,8 @@ test.describe("tabbed settings modal", () => {
     // Sub-panels carry their own provider controls, which are only reachable
     // while their sub-tab is selected.
     await page.locator("#settings-provider-tab-claude").click();
-    await expect(page.locator("#claude-model-input")).toBeVisible();
-    await expect(page.locator("#grok-model-input")).toBeHidden();
+    await expect(page.locator("#claude-enabled-toggle")).toBeVisible();
+    await expect(page.locator("#grok-enabled-toggle")).toBeHidden();
   });
 
   test("the last tab and provider sub-tab are restored on reopen", async ({ page }) => {

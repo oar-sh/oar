@@ -95,6 +95,9 @@ export function dequeuePendingMessage({
   // Copilot rows are not checked.
   copilotClaimCheck = null,
   onCopilotFence = null,
+  // A row with no model, of a chat with no model of its own (modelRequiredFence),
+  // is handed to `onModelFence`, which fails it: no default model runs it.
+  onModelFence = null,
 } = {}) {
   const currentIso = String(nowIso || '').trim() || new Date().toISOString();
   const requesterSid = normalizeSessionWorkerId(requesterSessionId);
@@ -104,6 +107,7 @@ export function dequeuePendingMessage({
   const leaseExpiresAt = addMsToIso(currentIso, ownerLeaseMs);
   let fenced = null;
   let copilotFenced = null;
+  let modelFenced = null;
   const dequeue = db.transaction(() => {
     const next = stmts.findPendingForWorker.get(currentIso, requesterSid);
     if (!next) return null;
@@ -111,6 +115,8 @@ export function dequeuePendingMessage({
     if (fenced) return null;
     copilotFenced = copilotSwitchFence({ stmts, row: next, copilotClaimCheck });
     if (copilotFenced) return null;
+    modelFenced = typeof onModelFence === 'function' ? modelRequiredFence({ stmts, row: next }) : null;
+    if (modelFenced) return null;
     // Across plan mode, a row waits for the live turn instead of steering in.
     // The claim statement leaves such rows out (planBoundaryHoldSql); this is
     // the fail-closed backstop for one that does not.
@@ -138,7 +144,38 @@ export function dequeuePendingMessage({
   if (copilotFenced && typeof onCopilotFence === 'function') {
     try { onCopilotFence({ ...copilotFenced, requesterSessionId: requesterSid }); } catch {}
   }
+  if (modelFenced) {
+    try { onModelFence({ ...modelFenced, requesterSessionId: requesterSid }); } catch {}
+  }
   return claimed;
+}
+
+/** The model a queued row runs on: its own, else its chat's (the runtime session's, the saved preference); '' when none. */
+function rowModel({ stmts, row, runtimeSession = undefined, conversation = undefined } = {}) {
+  const runtime = runtimeSession !== undefined ? runtimeSession : (stmts?.getRuntimeSessionByConversation?.get?.(row?.conversation_id) || null);
+  const conv = conversation !== undefined ? conversation : (stmts?.getConvAnyStatus?.get?.(row?.conversation_id) || null);
+  return [row?.model, runtime?.provider_model, runtime?.model, conv?.preferred_model]
+    .map((value) => String(value || '').trim()).find(Boolean) || '';
+}
+
+/**
+ * Whether `row` must not be claimed because neither it nor its chat names a
+ * model (an old chat from before providers): null when it may, else
+ * `{ conversationId, messageId, reason: 'model-required' }`. No default
+ * model stands in; the row fails with "Choose a model in ⚙".
+ */
+export function modelRequiredFence({ stmts, row } = {}) {
+  if (!row || rowModel({ stmts, row })) return null;
+  return { conversationId: String(row.conversation_id || ''), messageId: String(row.id || ''), reason: 'model-required' };
+}
+
+/** The note and failure record of a row failed at the claim for want of a model. */
+export function modelRequiredFailure(failedAt = new Date().toISOString()) {
+  return {
+    failureText: 'This conversation has no model of its own, so this turn did not run. '
+      + 'Choose a model in ⚙ and send the message again. Error code: relay.model-required.',
+    failureRecord: { kind: 'model-required', error: 'model-required', code: 'CONVERSATION_MODEL_REQUIRED', stableCode: 'relay.model-required', failedAt },
+  };
 }
 
 /**
@@ -247,6 +284,7 @@ export async function dequeuePendingMessageForWorkerLoop({
   claudeApiClaimCheck = null,
   copilotClaimCheck = null,
   onCopilotFence = null,
+  onModelFence = null,
   // () → true while the replacement fence (services/worker-replacement.mjs)
   // is up for the requesting process. The caller asks it before calling; it
   // is asked again before every claim, since ensureWorker and a transient
@@ -340,6 +378,7 @@ export async function dequeuePendingMessageForWorkerLoop({
         },
         copilotClaimCheck,
         onCopilotFence,
+        onModelFence,
       });
       emitWorkerLoopTelemetry(telemetry, {
         event: message ? 'queue.dequeue.success' : 'queue.dequeue.empty',
@@ -407,7 +446,6 @@ export function buildDequeuedRelayMessage({
   configuredConversationSessionMode,
   normalizeRelayMode,
   defaultRelayMode,
-  defaultModel,
   getCursorProviderSettings = () => null,
   getClaudeCloudProviderSettings = () => null,
   projectHint = () => '',
@@ -482,7 +520,8 @@ export function buildDequeuedRelayMessage({
     conversationId: msg.conversation_id,
     runtimeSessionId: runtimeSession?.id || null,
     isNewConversation: msg.is_new_conversation === 1,
-    model: String(msg.model || '').trim() || defaultModel,
+    // Its own model, else its chat's; never a default (the claim fences a row with none).
+    model: rowModel({ stmts, row: msg, runtimeSession, conversation }) || null,
     modelVariantId: String(msg.model_variant_id || '').trim() || String(msg.model || '').trim() || null,
     providerType,
     ...(billing ? { billing } : {}),
@@ -566,7 +605,6 @@ export function registerMessagesWorkerClaimRoutes(app, deps, shared) {
     ts,
     queueCounts,
     runtimeState,
-    DEFAULT_MODEL,
     DEFAULT_RELAY_MODE,
     normalizeRelayMode,
     configuredConversationSessionMode,
@@ -622,6 +660,24 @@ export function registerMessagesWorkerClaimRoutes(app, deps, shared) {
       markWorkerError: false,
     });
     if (failed !== null) console.log(`[${ts()}] COPILOT   ${String(row.id).slice(0, 8)} conv=${String(row.conversation_id || '').slice(0, 8)} failed: Copilot is switched off`);
+  }
+  // A row whose chat has no model: failed at the claim with "Choose a model in ⚙".
+  function failModelFencedRow(fence) {
+    const row = stmts.findQById?.get?.(fence?.messageId) || null;
+    if (!row || String(row.status || '') !== 'pending') return;
+    failQueueMessageForCopilot ||= createFailQueueMessageFromDeps(deps);
+    const { failureText, failureRecord } = modelRequiredFailure();
+    const failed = failQueueMessageForCopilot({
+      queueRow: row,
+      messageId: row.id,
+      conversationId: row.conversation_id,
+      relayMode: normalizeRelayMode(row.relay_mode) || DEFAULT_RELAY_MODE,
+      model: null,
+      responseText: failureText,
+      failureRecord,
+      markWorkerError: false,
+    });
+    if (failed !== null) console.log(`[${ts()}] MODEL     ${String(row.id).slice(0, 8)} conv=${String(row.conversation_id || '').slice(0, 8)} failed: no model`);
   }
 
   // POST /api/queue-consumed — the Claude worker marks rows whose prompt the
@@ -823,6 +879,7 @@ export function registerMessagesWorkerClaimRoutes(app, deps, shared) {
         onBillingFence: onClaudeBillingFence,
         copilotClaimCheck,
         onCopilotFence: failCopilotFencedRow,
+        onModelFence: failModelFencedRow,
         // The fence check above, asked again before every claim.
         isReplacementFenced: () => workerReplacementFence?.isHeld?.(requesterSessionId, requester?.pid) === true,
         telemetry: (payload = {}) => {
@@ -900,7 +957,6 @@ export function registerMessagesWorkerClaimRoutes(app, deps, shared) {
       configuredConversationSessionMode,
       normalizeRelayMode,
       defaultRelayMode: DEFAULT_RELAY_MODE,
-      defaultModel: DEFAULT_MODEL,
       getCursorProviderSettings,
       getClaudeCloudProviderSettings,
       projectHint,

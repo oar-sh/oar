@@ -49,8 +49,13 @@ const CEILINGS = new Map([
   // -3: the Grok model refresh's set-up check moved to grok-provider-settings.mjs (-5); a Grok launch's saved xAI key and a note (+2).
   // -5: the Telegram bots are wired in telegram-bot-wiring.mjs (+4: import,
   // call, start, shutdown entry); the shutdown's dispose calls as one loop (-9).
-  ['server/server-runtime.mjs', 6238],
-  ['server/public/app/bootstrap.js', 6490],
+  // -8: the refresh ledger's provider secrets read the environment's provider
+  // keys (+3); they moved to provider-refresh-secrets.mjs with their five
+  // setting key imports (-11).
+  // -11: no default model at the launch, the claim or resolveRequestedModel.
+  ['server/server-runtime.mjs', 6219],
+  // -36: Select Models keeps no default model on; Grok's model save went.
+  ['server/public/app/bootstrap.js', 6454],
   // -10: the rail's resize observer moved to transcript-rail.mjs.
   ['server/public/app/conversation-view.js', 5262],
   // -9: the BYOK session options and the switch's rebuild decision moved to
@@ -82,7 +87,11 @@ const CEILINGS = new Map([
   // +1: a paired target's "no such project" in its own words, not as an
   // older OAR; linking its session to a project kept here is in
   // session-project-ref.mjs and project-remote.mjs.
-  ['server/services/remote-relay-dispatcher.mjs', 3708],
+  // -6: a list_sessions page with scope all ends at a session group's end
+  // (+6); the page cut moved to remote-relay-list-page.mjs (-12).
+  // -14: create_session without a model mirrors this session's or is refused; no default model.
+  // -1: the model check passes no default model along.
+  ['server/services/remote-relay-dispatcher.mjs', 3687],
   // -9: the quiet-turn watchdog went to claude-quiet-turn.mjs with what it grew
   // by (ending a silent turn, the bound on an interrupt the CLI ignores);
   // what is left here is its wiring.
@@ -94,7 +103,9 @@ const CEILINGS = new Map([
   // -19: the row flash and the list's announcement went to
   // conversation-list-feedback.mjs (-22); the row menu's bot entries come
   // from bot-session-menu.mjs (+3: two imports and the spread).
-  ['server/public/app/journal-view.js', 3730],
+  // -43: New Chat preselects the last used model, else the first listed; no
+  // provider default or image default model.
+  ['server/public/app/journal-view.js', 3687],
   ['server/public/app/attachments-view.js', 3267],
 ]);
 

@@ -258,6 +258,10 @@ const RULE_UNSAFE_CHARS = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u061c\u180e\
 // card drops when it shows the line, so the line the owner confirms is the
 // line they saw.
 const REPO_UNSAFE_CHAR = new RegExp(RULE_UNSAFE_CHARS.source, 'u');
+// A line of an appended note that opens like a signature: _ or * before a
+// digit, after white space and with any of the characters above around it,
+// which do not show and so do not keep it from passing for one.
+const SIGNATURE_LOOK_ALIKE = new RegExp(`^((?:\\s|${RULE_UNSAFE_CHARS.source})*)([_*])(?=(?:${RULE_UNSAFE_CHARS.source})*\\d)`, 'gmu');
 
 /**
  * A proposed rule's text as it is stored and shown: lines as written (any
@@ -1829,8 +1833,9 @@ export function createProjectService({
   function appendSliceNote(actorInput, ref, sliceRef, note, opts = {}) {
     return write(actorInput, ref, opts, (ctx) => {
       const { project } = ctx;
-      // A line that opens like a signature (_ or * before a digit) is escaped, so it cannot pass for one.
-      const paragraph = text(note).replace(/^(\s*)([_*])(?=\d)/gm, '$1\\$2');
+      // A line that opens like a signature (_ or * before a digit) is escaped, so it cannot pass for one,
+      // also behind or with invisible characters (zero-width, word joiner, bidi controls, ...).
+      const paragraph = text(note).replace(SIGNATURE_LOOK_ALIKE, '$1\\$2');
       if (!paragraph) fail(PROJECT_ERRORS.invalid, 'append_note is required: the paragraph to add', { field: 'append_note' });
       const slice = findSlice(project.id, sliceRef);
       checkVersion(opts.version, slice, 'slice', project.id);

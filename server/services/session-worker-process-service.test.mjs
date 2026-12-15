@@ -853,7 +853,7 @@ test('stopWindowsPidsAsync expands descendants before stopping pids, off the thr
   // Descendants are taken by start time too, and never another session's worker.
   assert.match(stopScript, /CreationDate/);
   assert.match(stopScript, /\$proc\.createdAt -lt \$parentCreatedAt/);
-  assert.match(stopScript, /if \(\$proc\.worker\) \{ continue \}/);
+  assert.match(stopScript, /if \(\$proc\.worker -or \$keep -contains \[int\]\$proc\.processId\) \{ continue \}/);
   assert.match(stopScript, /Stop-Process -Id \$id -Force/);
   assert.match(stopScript, /exit 0/);
   assert.ok(calls[0].options.timeout >= 10_000);

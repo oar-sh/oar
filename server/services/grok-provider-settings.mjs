@@ -1,6 +1,6 @@
 /**
- * The Grok provider's settings: its switch, model, the models it offers and
- * their effort tiers, the manual monthly plan allowance and an optional xAI
+ * The Grok provider's settings: its switch, the models it offers and their
+ * effort tiers, the manual monthly plan allowance and an optional xAI
  * API key, all kept in the app_settings table; and the model discovery
  * through a short Grok ACP handshake (or `grok models`).
  *
@@ -32,13 +32,11 @@ export const GROK_PROVIDER_TYPE = 'grok';
 const GROK_ALLOWANCE_MONTHLY_USD_SETTING_KEY = 'grok_allowance_monthly_usd';
 const GROK_ALLOWANCE_RESET_DAY_SETTING_KEY = 'grok_allowance_reset_day';
 const GROK_ENABLED_SETTING_KEY = 'grok_enabled';
-const GROK_MODEL_SETTING_KEY = 'grok_model';
 const GROK_MODELS_SETTING_KEY = 'grok_models';
 const GROK_ENABLED_MODELS_SETTING_KEY = 'grok_enabled_models';
 const GROK_MODEL_EFFORTS_SETTING_KEY = 'grok_model_efforts';
 const GROK_EFFORT_LEVELS = new Set(['none', 'low', 'medium', 'high', 'xhigh', 'max']);
 const GROK_REASONING_EFFORTS = ['none', 'low', 'medium', 'high'];
-const DEFAULT_GROK_MODEL = 'grok-4.5';
 const DEFAULT_GROK_MODELS = ['grok-4.5'];
 
 const GROK_MODEL_DISCOVERY_TIMEOUT_MS = 20_000;
@@ -60,7 +58,6 @@ export function grokSettingsPayload(settings) {
     apiKeyConfigured: settings?.apiKeyConfigured === true,
     credentialSource: ['saved', 'env', 'login'].includes(source) ? source : null,
     enabled: settings?.enabled === true,
-    model: String(settings?.model || DEFAULT_GROK_MODEL).trim() || DEFAULT_GROK_MODEL,
     models: Array.isArray(settings?.models) ? settings.models : [],
     availableModels: Array.isArray(settings?.availableModels) ? settings.availableModels : [],
   };
@@ -245,16 +242,11 @@ export function createGrokProviderSettings(deps) {
     const { readAppSettingValue, providerModelState } = deps;
     const enabledSetting = readAppSettingValue(GROK_ENABLED_SETTING_KEY);
     const enabled = enabledSetting === 'true';
-    const model = readAppSettingValue(GROK_MODEL_SETTING_KEY) || DEFAULT_GROK_MODEL;
     const discovered = readGrokModelListSetting(GROK_MODELS_SETTING_KEY);
     const modelsDiscovered = discovered.length > 0;
-    const availableModels = Array.from(new Set([
-      model,
-      ...(discovered.length ? discovered : DEFAULT_GROK_MODELS),
-    ])).filter(Boolean);
+    const availableModels = Array.from(new Set(discovered.length ? discovered : DEFAULT_GROK_MODELS)).filter(Boolean);
     const enabledModels = providerModelState.resolve('grok', {
       availableModels,
-      defaultModel: model,
       legacyAllowlist: () => readGrokModelListSetting(GROK_ENABLED_MODELS_SETTING_KEY),
     });
     const models = enabledModels.models;
@@ -277,7 +269,6 @@ export function createGrokProviderSettings(deps) {
       apiKeyConfigured: !!readGrokApiKey(),
       credentialSource: resolveGrokCredentialSource(),
       enabled,
-      model,
       models,
       availableModels,
       enabledModels: models,
@@ -294,17 +285,12 @@ export function createGrokProviderSettings(deps) {
     const { stmts, providerModelState } = deps;
     const payload = update && typeof update === 'object' ? update : {};
     const enabled = payload.enabled;
-    const model = payload.model;
     const models = payload.models;
     const enabledModels = payload.enabledModels;
     if (typeof stmts?.upsertAppSetting?.run !== 'function') {
       return { ok: false, error: 'Grok settings are unavailable' };
     }
     const existing = getGrokProviderSettings();
-    const normalizedModel = String(model || existing.model || '').trim() || DEFAULT_GROK_MODEL;
-    if (!isSafeGrokModelId(normalizedModel)) {
-      return { ok: false, error: 'Invalid Grok model ID' };
-    }
     const nowIso = new Date().toISOString();
     // The xAI API key: saved, replaced or removed. `keyChanged` tells the
     // caller to stop the live Grok workers, which hold the old credential.
@@ -328,7 +314,6 @@ export function createGrokProviderSettings(deps) {
     }
     const nextEnabled = typeof enabled === 'boolean' ? enabled : existing.enabled;
     stmts.upsertAppSetting.run(GROK_ENABLED_SETTING_KEY, nextEnabled ? 'true' : 'false', nowIso);
-    stmts.upsertAppSetting.run(GROK_MODEL_SETTING_KEY, normalizedModel, nowIso);
     if (Array.isArray(models)) {
       const normalizedModels = models
         .map((value) => String(value || '').trim())
@@ -341,7 +326,7 @@ export function createGrokProviderSettings(deps) {
     }
     if (Array.isArray(enabledModels) || typeof payload.autoEnableNew === 'boolean') {
       // The models Select Models showed are set as ticked; an empty list
-      // leaves the default model alone, never all.
+      // turns them all off, never all on.
       providerModelState.select('grok', {
         enabledModels: Array.isArray(enabledModels)
           ? enabledModels.map((value) => String(value || '').trim()).filter((value) => value && isSafeGrokModelId(value))
@@ -350,7 +335,6 @@ export function createGrokProviderSettings(deps) {
         shownModels: Array.isArray(payload.shownModels)
           ? payload.shownModels.map((value) => String(value || '').trim()).filter((value) => value && isSafeGrokModelId(value))
           : getGrokProviderSettings().availableModels,
-        defaultModel: normalizedModel,
         autoEnableNew: payload.autoEnableNew,
       });
     }
@@ -362,7 +346,6 @@ export function createGrokProviderSettings(deps) {
       apiKeyConfigured: current.apiKeyConfigured,
       credentialSource: current.credentialSource,
       enabled: current.enabled,
-      model: current.model,
       models: current.models,
       availableModels: current.availableModels,
       autoEnableNew: current.autoEnableNew,
@@ -388,7 +371,6 @@ export function createGrokProviderSettings(deps) {
         command: grokCommand,
         cwd: os.tmpdir(),
         alwaysApprove: true,
-        model: settings.model,
         // The saved xAI API key, as the worker gets it.
         env: grokCliEnvironment(),
         dbg: () => {},
@@ -430,8 +412,9 @@ export function createGrokProviderSettings(deps) {
           /* fall through */
         }
       }
+      // Nothing listed: the stored list stays.
       if (!discovered.length) {
-        discovered = [...DEFAULT_GROK_MODELS];
+        return { ok: false, models: settings.models, error: 'Grok model discovery returned no models' };
       }
       const effortsByModel = {};
       for (const [key, efforts] of Object.entries(discoveredInfo?.effortsByModel || {})) {
@@ -441,7 +424,7 @@ export function createGrokProviderSettings(deps) {
         if (levels.length) effortsByModel[String(key).toLowerCase()] = levels;
       }
       const nowIso = new Date().toISOString();
-      const models = Array.from(new Set([settings.model, ...discovered])).filter(Boolean);
+      const models = Array.from(new Set(discovered));
       stmts.upsertAppSetting.run(GROK_MODELS_SETTING_KEY, JSON.stringify(models), nowIso);
       stmts.upsertAppSetting.run(GROK_MODEL_EFFORTS_SETTING_KEY, JSON.stringify(effortsByModel), nowIso);
       const { added } = providerModelState.reconcile('grok', { availableModels: getGrokProviderSettings().availableModels });

@@ -10,11 +10,9 @@ export const MAX_CLAUDE_CATALOG_MODELS = 32;
 
 /**
  * Freshly discovered models first (they are the current lineup), then models a
- * previous discovery found and this one no longer advertises. The default model
- * always leads so the composer's selection can never fall out of its own list.
+ * previous discovery found and this one no longer advertises.
  */
 export function mergeDiscoveredClaudeModels({
-  defaultModel = '',
   discovered = [],
   previouslyKnown = [],
   max = MAX_CLAUDE_CATALOG_MODELS,
@@ -32,7 +30,6 @@ export function mergeDiscoveredClaudeModels({
     merged.push(id);
   };
 
-  add(defaultModel);
   for (const id of Array.isArray(discovered) ? discovered : []) add(id);
   for (const id of Array.isArray(previouslyKnown) ? previouslyKnown : []) add(id);
 

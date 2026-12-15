@@ -229,8 +229,8 @@ test('GET /api/model-variants carries each tab\'s switch and New flags; GET /api
   const { app } = createRelay();
   const variants = await callRoute(app, 'GET /api/model-variants');
   assert.deepEqual(variants.body.copilotModelState, { autoEnableNew: true, unseen: ['gpt-test-new'] });
+  // No default model: the tab lists what is available and what is on.
   assert.deepEqual(variants.body.cursorModels, {
-    defaultModel: 'composer-2.5',
     availableModels: ['composer-2.5', 'composer-3'],
     enabledModels: ['composer-2.5'],
     autoEnableNew: false,
@@ -292,4 +292,70 @@ test('a switched-on provider that is not set up is listed as not set up', async 
   } });
   const response = await callRoute(app, 'GET /api/model-refresh-settings');
   assert.deepEqual(response.body.providers.map(({ id, setUp }) => [id, setUp]), [['cursor', true], ['grok', false]]);
+});
+
+test('every provider\'s save answers a failed discovery without the key its error quoted', async () => {
+  // Obviously fake keys, one per provider; each discovery error quotes its own.
+  const keys = {
+    openai: 'test-openai-key-FAKE-0001',
+    github: 'test-github-token-FAKE-0002',
+    claude: 'test-anthropic-key-FAKE-0003',
+    grok: 'test-xai-key-FAKE-0004',
+    cursor: 'test-cursor-key-FAKE-0005',
+    deepseek: 'test-deepseek-key-FAKE-0006',
+    'claude-api': 'test-claude-api-key-FAKE-0007',
+  };
+  const store = createSettingsStore();
+  store.values.set('copilot_enabled', 'false');
+  const ledger = createModelRefreshLedger({ ...store, secretsFor: (provider) => [keys[provider]] });
+  const failing = (provider) => async () => ({
+    ok: false,
+    models: [],
+    error: `Model discovery failed (401): Incorrect API key provided: ${keys[provider]}`,
+  });
+  const keyService = (provider) => ({
+    describe: () => ({ configured: true, enabled: true, model: 'demo-model' }),
+    update: () => ({ ok: true, discover: true, keyChanged: false }),
+    refreshModels: failing(provider),
+  });
+  const { app } = createRelay({
+    extraDeps: {
+      stmts: {
+        getAppSetting: { get: (key) => (store.values.has(key) ? { value: store.values.get(key) } : null) },
+        upsertAppSetting: { run: (key, value) => store.values.set(key, String(value)) },
+      },
+      modelRefreshLedger: ledger,
+      copilotModelDiscoveryService: { refresh: failing('github') },
+      setOpenAIProviderSettings: () => ({ ok: true, enabled: true, model: 'gpt-4o' }),
+      refreshOpenAIProviderModels: ledger.track('openai', failing('openai')),
+      setClaudeProviderSettings: () => ({ ok: true, enabled: true, model: 'claude-sonnet-5' }),
+      refreshClaudeProviderModels: ledger.track('claude', failing('claude')),
+      setGrokProviderSettings: () => ({ ok: true, enabled: true, model: 'grok-4.5' }),
+      refreshGrokProviderModels: ledger.track('grok', failing('grok')),
+      setCursorProviderSettings: () => ({ ok: true, enabled: true, model: 'composer-2.5' }),
+      refreshCursorProviderModels: ledger.track('cursor', failing('cursor')),
+      deepseekSettingsService: keyService('deepseek'),
+      claudeApiSettingsService: keyService('claude-api'),
+    },
+  });
+  const saves = [
+    ['openai', 'openai', { apiKey: keys.openai }],
+    ['github', 'copilot', { enabled: true }],
+    ['claude', 'claude', { enabled: true }],
+    ['grok', 'grok', { enabled: true }],
+    ['cursor', 'cursor', { apiKey: keys.cursor }],
+    ['deepseek', 'deepseek', { enabled: true }],
+    ['claude-api', 'claude-api', { enabled: true }],
+  ];
+  for (const [provider, path, body] of saves) {
+    const response = await callRoute(app, `POST /api/settings/${path}`, { body });
+    assert.equal(response.statusCode, 200, `${path}: ${JSON.stringify(response.body)}`);
+    assert.equal(response.body.warning, 'Model discovery failed (401): Incorrect API key provided: [redacted]', path);
+    assert.ok(!JSON.stringify(response.body).includes(keys[provider]), `${path}: the key is nowhere in the answer`);
+    if (provider === 'claude-api') assert.equal(response.body.discoveryError.error, response.body.warning);
+  }
+  // The refresh button's answer too, for the providers the table holds.
+  const refreshed = await callRoute(app, 'POST /api/model-variants/refresh');
+  assert.equal(refreshed.body.cursorModelDiscovery.error, 'Model discovery failed (401): Incorrect API key provided: [redacted]');
+  assert.ok(!JSON.stringify(refreshed.body).includes(keys.cursor));
 });

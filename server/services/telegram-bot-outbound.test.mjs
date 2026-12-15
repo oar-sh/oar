@@ -5,6 +5,7 @@ import Database from 'better-sqlite3';
 import { applySchema } from '../db-schema.mjs';
 import { createBotMessageRepository, BOT_MESSAGE_KEEP_MS } from '../repositories/bot-message-repository.mjs';
 import { createBotRepository } from '../repositories/bot-repository.mjs';
+import { createBotSessionLinkRepository } from '../repositories/bot-session-link-repository.mjs';
 import { TELEGRAM_CALLBACK_DATA_LIMIT, TELEGRAM_MESSAGE_LIMIT } from '../../shared/telegram-api.mjs';
 import {
   BOT_NOTICE_KINDS,
@@ -168,6 +169,20 @@ test('skip while archived: the linked bot sends nothing for the session, the oth
   await settle(ctx);
   assert.deepEqual(ctx.sentTo(), [CHAT_A]);
   assert.equal(ctx.sends()[0].body.text, 'Night build\n\nDone again.');
+  ctx.botService.stop();
+});
+
+test('a compaction: the successor\'s turn reaches the bot, the archived source sends nothing', async () => {
+  const ctx = twoBots();
+  const NEXT = 'conv-fixture-next';
+  // As the compaction does it: the successor made, the source archived into it, its links carried.
+  ctx.db.prepare(`INSERT INTO conversations (id, title, created_at, updated_at) VALUES (?, 'Night build (compacted)', ?, ?)`).run(NEXT, AT, AT);
+  ctx.db.prepare('UPDATE conversations SET archived = 1, compacted_into = ? WHERE id = ?').run(NEXT, LINKED);
+  createBotSessionLinkRepository(ctx.db).carryToCompacted(LINKED, NEXT);
+  ctx.outbound.turnComplete({ conversationId: NEXT, text: 'Carried on.' });
+  await settle(ctx);
+  assert.deepEqual(ctx.sentTo(), [CHAT_A]);
+  assert.equal(ctx.sends()[0].body.text, 'Night build (compacted)\n\nCarried on.');
   ctx.botService.stop();
 });
 

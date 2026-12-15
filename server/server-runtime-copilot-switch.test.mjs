@@ -90,8 +90,9 @@ test('the socket claim and the worker launch: a Copilot row fails with its note 
   assert.match(delivery, /onBillingFence: handleClaudeBillingFence,\n[^\n]*\n[^\n]*\n    copilotClaimCheck,\n    onCopilotFence: handleCopilotFence,/);
   assert.match(sliceFunction('copilotClaimCheck'), /return isCopilotEnabled\(\) \? null : copilotClaimRefusal\(\);/);
   const fence = sliceFunction('handleCopilotFence');
-  assert.match(fence, /if \(!row \|\| String\(row\.status \|\| ''\) !== 'pending'\) return;/);
-  assert.match(fence, /failRecoveredRowTerminally\(row, 'copilot-switched-off', \{/);
+  assert.match(fence, /failFencedRow\(fence, 'copilot-switched-off', \{/);
+  // Only a row still pending fails.
+  assert.match(sliceFunction('failFencedRow'), /if \(row && String\(row\.status \|\| ''\) === 'pending'\) failRecoveredRowTerminally\(row, reason, failure\);/);
   assert.match(fence, /code: 'COPILOT_SWITCHED_OFF',\n\s+stableCode: 'relay\.copilot-switched-off',/);
   assert.match(fence, /failureText: copilotSwitchedOffNoteText\(\),/);
   // Never through the Claude billing fence or its swap.

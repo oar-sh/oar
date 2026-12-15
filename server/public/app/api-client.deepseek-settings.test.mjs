@@ -35,7 +35,6 @@ test('the DeepSeek tab\'s Save sends every field the tab shows', async () => {
   // As saveDeepSeekSettings builds it.
   const tab = {
     apiKey: TEST_KEY,
-    model: 'deepseek-v4-pro',
     attribution: 'off',
     baseUrl: 'https://api.example.test',
     monthlyBudget: 20,
@@ -45,11 +44,13 @@ test('the DeepSeek tab\'s Save sends every field the tab shows', async () => {
     enabled: true,
   };
   assert.deepEqual(await posted(tab), tab);
+  // No default model: a model named by a caller is not sent.
+  assert.deepEqual(await posted({ ...tab, model: 'deepseek-v4-pro' }), tab);
   // Emptied fields go as null: no budget, the balance's currency, no
   // starting balance, DeepSeek's own endpoint.
   assert.deepEqual(
     await posted({ ...tab, apiKey: '', baseUrl: null, monthlyBudget: null, monthlyBudgetCurrency: null, startingBalance: null, startingBalanceEdited: false }),
-    { model: 'deepseek-v4-pro', attribution: 'off', baseUrl: null, monthlyBudget: null, monthlyBudgetCurrency: null, startingBalance: null, startingBalanceEdited: false, enabled: true },
+    { attribution: 'off', baseUrl: null, monthlyBudget: null, monthlyBudgetCurrency: null, startingBalance: null, startingBalanceEdited: false, enabled: true },
   );
   assert.equal((await posted({ monthlyBudgetCurrency: 'CNY' })).monthlyBudgetCurrency, 'CNY');
   assert.equal((await posted({ monthlyBudgetCurrency: '' })).monthlyBudgetCurrency, null);

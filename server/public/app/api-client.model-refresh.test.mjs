@@ -40,13 +40,13 @@ async function sent(call) {
   return requests[0];
 }
 
-test('the OpenAI selection names no model, so the default model stays', async () => {
+test('the OpenAI selection names no model', async () => {
   const request = await sent(() => updateOpenAISettings({ enabledModels: ['gpt-9-mini', 'gpt-9-pro'], autoEnableNew: false }));
   assert.match(request.url, /\/api\/settings\/openai$/);
   assert.deepEqual(request.body, { apiKey: '', remove: false, enabledModels: ['gpt-9-mini', 'gpt-9-pro'], autoEnableNew: false });
-  // The Settings tab still names its model, an empty one as gpt-4o.
-  assert.equal((await sent(() => updateOpenAISettings({ model: 'gpt-9-mini', enabled: true }))).body.model, 'gpt-9-mini');
-  assert.equal((await sent(() => updateOpenAISettings({ model: '', remove: true }))).body.model, 'gpt-4o');
+  // No default model: a model named by a caller is not sent, and none stands in for an empty one.
+  assert.equal('model' in (await sent(() => updateOpenAISettings({ model: 'gpt-9-mini', enabled: true }))).body, false);
+  assert.equal('model' in (await sent(() => updateOpenAISettings({ model: '', remove: true }))).body, false);
 });
 
 test('a provider save carries its switch only when it is named', async () => {

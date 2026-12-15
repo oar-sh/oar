@@ -44,8 +44,8 @@ test('a claude-cloud session gets its own launch branch, ahead of the Copilot fa
   assert.ok(cloudBranch < copilotFallThrough, 'the cloud branch returns before the Copilot path');
   const branch = launchEnvSource.slice(cloudBranch, claudeBranch > cloudBranch ? claudeBranch : copilotFallThrough);
   assert.match(branch, /return applyClaudeCloudProviderEnvironment\(cleared, \{\s*enabled: true,\s*model: cloudModel,\s*\}\);/);
-  // The Claude branch is still the Claude provider's own.
-  assert.match(launchEnvSource, /if \(providerType === 'claude'\) \{\s*const claudeSettings = getClaudeProviderSettings\(\);/);
+  // The Claude branch is still the Claude provider's own, on the chat's model.
+  assert.match(launchEnvSource, /if \(providerType === 'claude'\) \{\s*const claudeModel = String\(runtimeSession\?\.provider_model \|\| runtimeSession\?\.model \|\| ''\)\.trim\(\);\s*return applyClaudeProviderEnvironment\(/);
 });
 
 test('the cloud launch environment is the kind and the model: no login, no key', () => {

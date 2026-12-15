@@ -138,6 +138,9 @@ const EARLIER_BOOT_TEMP_WAIT_LINES = [
   'set "OAR_TEMP_WAIT="',
 ];
 
+// The boot launcher's log, beside it: the wait's lines and each relaunch.
+const BOOT_LAUNCHER_LOG_TARGET = `"%~dp0${BOOT_LAUNCHER_LOG_FILENAME}"`;
+
 // The boot launcher's lines after the padding, with the wait and the Node
 // line's ending given (see launcherNodeLine).
 function bootBodyLines({ resolvedNodePath, serverPath, cwdTarget, configPath, dataDir, logDir, pathImpl, waitLines, nodeLineOptions = {} }) {
@@ -177,16 +180,18 @@ export function buildBootLauncherScript({
       dataDir,
       logDir,
       pathImpl,
-      waitLines: autostartWaitLines({ dataDir, logTarget: `"%~dp0${BOOT_LAUNCHER_LOG_FILENAME}"`, pathImpl }),
+      waitLines: autostartWaitLines({ dataDir, logTarget: BOOT_LAUNCHER_LOG_TARGET, pathImpl }),
+      nodeLineOptions: { logTarget: BOOT_LAUNCHER_LOG_TARGET },
     }),
     coverBytes,
   });
 }
 
 /**
- * The launchers earlier versions generated, newest first: the padded one
- * before 0.9.14 shipped (120 s TEMP wait, `& exit /b`; needs `dataDir` and
- * `logDir`), 0.9.11 to 0.9.13, then 0.9.2 to 0.9.10.
+ * The launchers earlier versions generated, newest first: 0.9.14 to 0.9.42
+ * (no loop, `& exit`), the padded one before 0.9.14 shipped (120 s TEMP
+ * wait, `& exit /b`; both need `dataDir` and `logDir`), 0.9.11 to 0.9.13,
+ * then 0.9.2 to 0.9.10.
  */
 export function buildEarlierBootLauncherScripts({
   packageRoot,
@@ -201,6 +206,19 @@ export function buildEarlierBootLauncherScripts({
   const nodeLine = `"${escapeBatchValue(resolvedNodePath)}" "${escapeBatchValue(serverPath)}"`;
   const cdLine = `cd /d "${escapeBatchValue(cwdTarget)}"`;
   return [
+    buildLauncherFile({
+      headerLines: BOOT_LAUNCHER_HEADER,
+      bodyLines: bootBodyLines({
+        resolvedNodePath,
+        serverPath,
+        cwdTarget,
+        configPath,
+        dataDir,
+        logDir,
+        pathImpl,
+        waitLines: autostartWaitLines({ dataDir, logTarget: BOOT_LAUNCHER_LOG_TARGET, pathImpl }),
+      }),
+    }),
     buildLauncherFile({
       headerLines: BOOT_LAUNCHER_HEADER,
       bodyLines: bootBodyLines({

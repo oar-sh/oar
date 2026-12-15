@@ -44,16 +44,26 @@ import { isChildProcessOf } from '../../shared/worker-runtime/process-tree.mjs';
  * 1-2 s before it takes the lock, and a lock can be gone): then nothing can
  * be told apart (`unclear`), and nothing is stopped.
  *
+ * The launcher: the cmd.exe that runs this install's boot or sign-in
+ * launcher (`launcherPaths`, named whole in its command line), whose loop
+ * starts the supervisor again after any exit but a clean one. Preferably
+ * the supervisor's parent; while the loop waits between two starts there is
+ * no supervisor, and then the one such cmd.exe is it. It is ended first,
+ * else the loop would start again what the sweep ends.
+ *
  * A process created at or after `before` (when the sweep began) is no
- * leftover: Task Scheduler can start the relay again by itself while the
- * sweep runs (the task restarts on failure), and that one is never ended.
+ * leftover: a launcher that still ran can start the relay again while the
+ * sweep runs, and that one is never ended.
  */
 
 const RUNTIME_FLAG = '--relay-runtime';
 const SUPERVISED_FLAG = '--supervised';
 
-/** The kinds in the order they are stopped: the supervisor first, so it starts no new runtime. */
-export const RELAY_PROCESS_KINDS = Object.freeze(['supervisor', 'runtime', 'worker', 'descendant']);
+/**
+ * The kinds in the order they are stopped: the launcher first, so its loop
+ * starts no new supervisor, then the supervisor, so it starts no new runtime.
+ */
+export const RELAY_PROCESS_KINDS = Object.freeze(['launcher', 'supervisor', 'runtime', 'worker', 'descendant']);
 
 function toPid(value) {
   const pid = Number(value);
@@ -78,6 +88,12 @@ function isNodeProcess(proc) {
   const name = proc.name.trim().toLowerCase();
   if (name) return name === 'node.exe' || name === 'node';
   return /^\s*"?(?:[^"]*[\\/])?node(?:\.exe)?"?(\s|$)/i.test(proc.commandLine);
+}
+
+function isCmdProcess(proc) {
+  const name = proc.name.trim().toLowerCase();
+  if (name) return name === 'cmd.exe';
+  return /^\s*"?(?:[^"]*[\\/])?cmd(?:\.exe)?"?(\s|$)/i.test(proc.commandLine);
 }
 
 // A server.js by any path, relative ones included.
@@ -129,7 +145,7 @@ export function isSameProcess(left, right) {
  * the folder but another relay's; `candidates` everything of the folder
  * that may be this relay's, each with its `kind`, for a report by hand.
  */
-export function findRelayProcesses(processes, { serverDir, lockPid = 0, before = Infinity, foreign = [] } = {}) {
+export function findRelayProcesses(processes, { serverDir, lockPid = 0, before = Infinity, foreign = [], launcherPaths = [] } = {}) {
   const { runsServer, runsWorker } = matchersFor(serverDir);
   const list = (Array.isArray(processes) ? processes : [])
     .map(normalizeProcess)
@@ -159,19 +175,24 @@ export function findRelayProcesses(processes, { serverDir, lockPid = 0, before =
   const unclear = (!runtime && unknownRuntimes.length > 0) || lone.length > 1;
   const supervisor = parentOfRuntime || (lone.length === 1 ? lone[0] : null);
   const workers = list.filter((proc) => proc !== runtime && proc !== supervisor && runsWorker(proc.commandLine));
+  const launcherKeys = (Array.isArray(launcherPaths) ? launcherPaths : []).map((value) => windowsKey(value).trim()).filter(Boolean);
+  const launchers = list.filter((proc) => isCmdProcess(proc) && launcherKeys.some((key) => windowsKey(proc.commandLine).includes(key)));
+  const launcher = (supervisor && launchers.find((proc) => proc.processId === supervisor.parentProcessId && isChildProcessOf(supervisor, proc)))
+    || (launchers.length === 1 ? launchers[0] : null);
   const workersSkipped = otherRuntimes.length > 0;
   const ownServers = [...new Set([supervisor, runtime, ...servers].filter(Boolean))];
   const kindOf = (proc) => (isRuntime(proc) ? 'runtime' : 'supervisor');
   const candidates = [
+    ...(launcher ? [{ ...launcher, kind: 'launcher' }] : []),
     ...ownServers.map((proc) => ({ ...proc, kind: kindOf(proc) })),
     ...workers.map((proc) => ({ ...proc, kind: 'worker' })),
   ];
   if (unclear) {
-    return { runtime, supervisor: null, workers, otherRuntimes, foreign: foreignRuntimes, workersSkipped, unclear, ownServers, candidates, targets: [] };
+    return { launcher, runtime, supervisor: null, workers, otherRuntimes, foreign: foreignRuntimes, workersSkipped, unclear, ownServers, candidates, targets: [] };
   }
 
   const roots = [supervisor, runtime, ...(workersSkipped ? [] : workers)].filter(Boolean);
-  const taken = new Set(roots);
+  const taken = new Set([...roots, launcher].filter(Boolean));
   const descendants = [];
   for (let index = 0; index < roots.length + descendants.length; index += 1) {
     const parent = index < roots.length ? roots[index] : descendants[index - roots.length];
@@ -184,12 +205,13 @@ export function findRelayProcesses(processes, { serverDir, lockPid = 0, before =
     }
   }
   const targets = [
+    ...(launcher ? [{ ...launcher, kind: 'launcher' }] : []),
     ...(supervisor ? [{ ...supervisor, kind: 'supervisor' }] : []),
     ...(runtime ? [{ ...runtime, kind: 'runtime' }] : []),
     ...(workersSkipped ? [] : workers.map((proc) => ({ ...proc, kind: 'worker' }))),
     ...descendants.map((proc) => ({ ...proc, kind: 'descendant' })),
   ];
-  return { runtime, supervisor, workers, otherRuntimes, foreign: foreignRuntimes, workersSkipped, unclear, ownServers, candidates, targets };
+  return { launcher, runtime, supervisor, workers, otherRuntimes, foreign: foreignRuntimes, workersSkipped, unclear, ownServers, candidates, targets };
 }
 
 /** The command that ends one process by hand. */

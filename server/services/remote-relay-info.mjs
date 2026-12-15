@@ -17,7 +17,7 @@ import { OPENAI_IMAGE_PRESETS_PATH } from '../../shared/openai-image-spend.mjs';
 // take. The small text helpers here are the dispatcher's too.
 
 // The provider settings routes a relay serves; github (Copilot) has none with
-// models — its catalogue is /api/models plus /api/status defaultModel.
+// models — its catalogue is /api/models.
 const SETTINGS_PROVIDERS = Object.freeze(['claude', 'cursor', 'grok', 'openai', 'claude-cloud', 'deepseek', 'claude-api']);
 const CLOUD_PROVIDER = REMOTE_RELAY_CLOUD_PROVIDER;
 // What relay_info tells an agent about a Claude Cloud session.
@@ -258,7 +258,7 @@ function groupEffortsByModel(models, provider, offered = []) {
 }
 
 /**
- * `[{ provider, configured, defaultModel, models }]` in contract order, with
+ * `[{ provider, configured, models }]` in contract order, with
  * `efforts` where the remote lists the reasoning efforts of those models.
  */
 export function buildProviders(catalog) {
@@ -272,69 +272,61 @@ export function buildProviders(catalog) {
 }
 
 export function listProviders(catalog) {
-  const models = catalog.models || {};
   return REMOTE_RELAY_PROVIDERS.map((provider) => {
     if (provider === 'github') {
       const configured = catalog.copilot?.enabled !== false; // Copilot's switch; an older relay sends none: on
-      const defaultModel = (configured && (toText(catalog.status.defaultModel) || toText(models.defaultModel) || toText(models.currentModel))) || null;
       return {
         provider,
         configured,
-        defaultModel,
-        models: configured ? uniqueTexts([...(defaultModel ? [defaultModel] : []), ...catalogGithubModels(catalog)]) : [],
+        models: configured ? uniqueTexts(catalogGithubModels(catalog)) : [],
         ...(toText(catalog.copilot?.engine) ? { engine: toText(catalog.copilot.engine) } : {}),
       };
     }
     const settings = catalog.settings[provider];
-    if (!settings) return { provider, configured: false, defaultModel: null, models: [] };
+    if (!settings) return { provider, configured: false, models: [] };
+    // No default model: an older relay's settings still name one (model,
+    // defaultModel), which is neither listed nor offered unless its list has it.
     if (provider === CLOUD_PROVIDER) {
-      // Its settings route has its own shape: a switch and a default model.
+      // Its settings route has its own shape: a switch and the model list.
       // A relay that predates the provider answers 404 and lands above.
       const enabled = settings.enabled === true;
-      const cloudDefault = toText(settings.defaultModel) || null;
       return {
         provider,
         configured: enabled,
-        defaultModel: cloudDefault,
-        models: enabled
-          ? uniqueTexts([...(cloudDefault ? [cloudDefault] : []), ...(Array.isArray(settings.models) ? settings.models : [])])
-          : [],
+        models: enabled ? uniqueTexts(Array.isArray(settings.models) ? settings.models : []) : [],
         ...(enabled ? { note: CLOUD_CREATE_NOTE } : {}),
       };
     }
     // What POST /api/conversation/bootstrap requires, plus "not switched off".
     const configured = settings.enabled === true
       && (provider === 'claude' || provider === 'grok' || settings.configured === true);
-    const defaultModel = toText(settings.model) || null;
     const listed = provider === 'openai'
       ? catalogModelsLabelled(catalog, CATALOG_PROVIDER_LABELS.openai)
       : (Array.isArray(settings.models) ? settings.models : []);
     return {
       provider,
       configured,
-      defaultModel,
-      models: configured ? uniqueTexts([...(defaultModel ? [defaultModel] : []), ...listed]) : [],
+      models: configured ? uniqueTexts(listed) : [],
     };
   });
 }
 
 /**
- * A provider entry as relay_info's summary lists it: the counts and the
- * default model's efforts instead of the lists, which `provider` or
+ * A provider entry as relay_info's summary lists it: the model count and the
+ * efforts its models take instead of the lists, which `provider` or
  * `verbose` ask for.
  */
 function summaryProviderEntry(catalog, entry) {
   // Only the small fields that are no lists stay (engine, note).
-  const { provider, configured, defaultModel, models, efforts: _grouped, ...extra } = entry;
-  const efforts = configured && provider !== CLOUD_PROVIDER && defaultModel
-    ? catalogEffortsFor(catalog.models, provider, defaultModel)
-    : null;
+  const { provider, configured, models, efforts: _grouped, ...extra } = entry;
+  const efforts = configured && provider !== CLOUD_PROVIDER && Array.isArray(models)
+    ? effortLevels(models.flatMap((model) => catalogEffortsFor(catalog.models, provider, model) || []))
+    : [];
   return {
     provider,
     configured,
-    defaultModel,
     modelCount: Array.isArray(models) ? models.length : 0,
-    ...(efforts?.length ? { efforts } : {}),
+    ...(efforts.length ? { efforts } : {}),
     ...extra,
   };
 }

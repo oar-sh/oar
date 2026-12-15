@@ -151,3 +151,28 @@ test('a refresh error is stored and logged without the key it echoes', async () 
   assert.equal(modelRefreshErrorSummary('Cursor model discovery failed: socket hang up'), 'Cursor model discovery failed');
   assert.equal(modelRefreshErrorSummary('Grok model discovery failed: timed out after 20000ms'), 'timed out');
 });
+
+test('a failed refresh comes back from track and from refreshProviderModels without the provider\'s key, whole', async () => {
+  // Obviously fake keys.
+  const keys = { grok: 'test-xai-key-FAKE-0000', deepseek: 'test-deepseek-key-FAKE-0000' };
+  const ledger = createModelRefreshLedger({ ...createSettingsStore(), secretsFor: (provider) => (keys[provider] ? [keys[provider]] : []) });
+  const long = `Grok model discovery failed (401): ${'x'.repeat(300)}\n${keys.grok}`;
+  const tracked = await ledger.track('grok', async () => ({ ok: false, models: ['grok-4.5'], error: long }))();
+  assert.deepEqual(tracked, { ok: false, models: ['grok-4.5'], error: long.replace(keys.grok, '[redacted]') }, 'not capped, not on one line: the answer keeps the text');
+  assert.equal(ledger.redact('deepseek', `key ${keys.deepseek}`), 'key [redacted]');
+  assert.equal(ledger.redact('openai', `key ${keys.deepseek}`), `key ${keys.deepseek}`, 'a provider\'s own secrets only');
+  const table = buildProviderRefreshTable({
+    getGrokProviderSettings: () => ({ enabled: true, models: ['grok-4.5'] }),
+    refreshGrokProviderModels: async () => { throw new Error(`Grok model discovery failed: ${keys.grok}`); },
+    deepseekSettingsService: { getSettings: () => ({ enabled: true, models: [] }), refreshModels: async () => ({ ok: false, models: [], error: `DeepSeek model discovery failed: ${keys.deepseek}` }) },
+  });
+  const { results } = await refreshProviderModels({ table, providers: ['grok', 'deepseek'], redact: ledger.redact });
+  assert.equal(results.grok.error, 'Grok model discovery failed: [redacted]');
+  assert.equal(results.deepseek.error, 'DeepSeek model discovery failed: [redacted]');
+  // Without the ledger, a token after "Bearer" still goes.
+  const bare = await refreshProviderModels({
+    table: { grok: { isEnabled: () => true, refresh: async () => ({ ok: false, models: [], error: 'echo Authorization: Bearer unnamed-test-token' }), currentModels: () => [] } },
+    providers: ['grok'],
+  });
+  assert.equal(bare.results.grok.error, 'echo Authorization: [redacted]');
+});

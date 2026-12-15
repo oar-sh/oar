@@ -47,6 +47,7 @@ import {
 } from '../../shared/deepseek-models.mjs';
 import { normalizeClaudeBilling } from '../services/claude-billing-switch-service.mjs';
 import { copilotEnabledFromStmts, copilotOffCreateRefusal } from '../services/copilot-settings-service.mjs';
+import { modelRequiredRefusal } from './sessions-helpers.mjs';
 import { compactRefusalBody } from '../services/conversation-compaction-service.mjs';
 import { PLAN_ONLY_REFUSAL, planOnlyRefusesMode } from '../../shared/plan-only.mjs';
 import { isImportSessionProjectRef } from '../../shared/import-session-guard.mjs';
@@ -84,12 +85,12 @@ export function resolveOpenAIReasoningEffort(explicitReasoningEffort = '', model
 
 // runtimeBoundToOtherProvider covers sessions already pinned to a non-OpenAI
 // provider (Claude, Cursor). Those resolve model ids against their own catalog,
-// and providers reuse each other's ids, so matching the configured OpenAI model
-// id there says nothing about the request targeting OpenAI.
+// and providers reuse each other's ids, so matching an OpenAI model id there
+// says nothing about the request targeting OpenAI.
 export function shouldRequireNewOpenAIConversation({
   shouldCreateConversation = false,
   runtimeUsesOpenAI = false,
-  requestedConfiguredOpenAIModel = false,
+  requestedOpenAIListedModel = false,
   githubModelAvailable = false,
   runtimeBoundToOtherProvider = false,
 } = {}) {
@@ -97,7 +98,7 @@ export function shouldRequireNewOpenAIConversation({
     !shouldCreateConversation
     && !runtimeUsesOpenAI
     && !runtimeBoundToOtherProvider
-    && requestedConfiguredOpenAIModel
+    && requestedOpenAIListedModel
     && !githubModelAvailable
   );
 }
@@ -235,6 +236,7 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
     queueCounts,
     ensureSessionId,
     resolveRequestedModel,
+    getModelCatalogState = null,
     normalizeRelayMode,
     DEFAULT_RELAY_MODE,
     emitToClientsExceptSessionId,
@@ -609,7 +611,6 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
       || runtimeProviderType === 'claude-cloud'
       || runtimeProviderType === 'deepseek'
       || runtimeProviderType === 'claude-api';
-    const configuredOpenAIModel = String(configuredOpenAI?.model || '').trim();
     const availableOpenAIModels = new Set(
       (Array.isArray(configuredOpenAI?.models) ? configuredOpenAI.models : [])
         .map((value) => String(value || '').trim())
@@ -617,7 +618,7 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
     );
     const requestedOpenAIModel = String(model || '').trim();
     const requestedModelLooksOpenAI = !!requestedOpenAIModel && (
-      requestedOpenAIModel === configuredOpenAIModel || availableOpenAIModels.has(requestedOpenAIModel)
+      availableOpenAIModels.has(requestedOpenAIModel)
     );
     const requestedGitHubModelResolution = requestedOpenAIModel
       ? resolveRequestedModel(model)
@@ -671,17 +672,21 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
       const named = requestedProviderType === 'github' || requestedModelAvailableInGitHub;
       return res.status(400).json(copilotOffCreateRefusal({ named }));
     }
-    const requestedConfiguredOpenAIModel = configuredOpenAI?.enabled
-      && String(model || '').trim() === String(configuredOpenAI.model || '').trim();
+    // A first send that creates a chat names its model, as the bootstrap does.
+    if (shouldCreateConversation && !requestedOpenAIModel) {
+      const offered = useOpenAIProvider ? [...availableOpenAIModels] : (getModelCatalogState?.()?.models || []).filter((id) => !isOpenAIImageModelId(id));
+      return res.status(400).json(modelRequiredRefusal(offered));
+    }
+    const requestedOpenAIListedModel = configuredOpenAI?.enabled === true && requestedModelLooksOpenAI;
     if (shouldRequireNewOpenAIConversation({
       shouldCreateConversation,
       runtimeUsesOpenAI,
-      requestedConfiguredOpenAIModel,
-      githubModelAvailable: requestedConfiguredOpenAIModel && requestedModelAvailableInGitHub,
+      requestedOpenAIListedModel,
+      githubModelAvailable: requestedOpenAIListedModel && requestedModelAvailableInGitHub,
       runtimeBoundToOtherProvider: runtimeBoundToExplicitProvider && !runtimeUsesOpenAI,
     })) {
       return res.status(409).json({
-        error: 'The configured OpenAI model is available only when creating a new conversation',
+        error: 'An OpenAI model is available only when creating a new OpenAI conversation',
         code: 'OPENAI_MODEL_REQUIRES_NEW_CONVERSATION',
       });
     }
@@ -707,7 +712,6 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
       ) {
         const cursorSettings = getCursorProviderSettings();
         const cursorOnlyModels = new Set([
-          String(cursorSettings?.model || '').trim(),
           ...(Array.isArray(cursorSettings?.models) ? cursorSettings.models : [])
             .map((value) => String(value || '').trim()),
         ].filter(Boolean));
@@ -732,7 +736,6 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
       ) {
         const grokSettings = getGrokProviderSettings();
         const grokOnlyModels = new Set([
-          String(grokSettings?.model || '').trim(),
           ...(Array.isArray(grokSettings?.models) ? grokSettings.models : [])
             .map((value) => String(value || '').trim()),
         ].filter(Boolean));
@@ -758,7 +761,6 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
       ) {
         const deepseekSettings = getDeepSeekProviderSettings();
         const deepseekOnlyModels = new Set([
-          String(deepseekSettings?.model || '').trim(),
           ...(Array.isArray(deepseekSettings?.models) ? deepseekSettings.models : [])
             .map((value) => String(value || '').trim()),
         ].filter(Boolean));
@@ -796,7 +798,6 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
       useOpenAIProvider
       && requestedOpenAIModel
       && requestedOpenAIModel !== String(existingRuntimeSession?.provider_model || '').trim()
-      && requestedOpenAIModel !== configuredOpenAIModel
       && !availableOpenAIModels.has(requestedOpenAIModel)
     ) {
       return res.status(400).json({
@@ -831,11 +832,7 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
     }
     const openAIModel = runtimeUsesOpenAI
       ? String(existingRuntimeSession?.provider_model || existingRuntimeSession?.model || '').trim()
-      : (
-          requestedOpenAIModel === configuredOpenAIModel || availableOpenAIModels.has(requestedOpenAIModel)
-            ? requestedOpenAIModel
-            : configuredOpenAIModel
-        );
+      : (availableOpenAIModels.has(requestedOpenAIModel) ? requestedOpenAIModel : '');
     // Claude conversations resolve models against the Claude provider
     // catalog (the Copilot catalog does not know these ids). Per-turn model
     // switching is allowed: each Claude turn is a fresh query() with resume.
@@ -847,7 +844,6 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
       : null;
     const requestedClaudeModel = runtimeUsesClaude ? String(model || '').trim() : '';
     const availableClaudeModels = new Set([
-      String(configuredClaude?.model || '').trim(),
       String(existingRuntimeSession?.provider_model || '').trim(),
       ...(Array.isArray(configuredClaude?.availableModels) ? configuredClaude.availableModels : []),
       ...(Array.isArray(configuredClaude?.models) ? configuredClaude.models : []),
@@ -872,7 +868,7 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
       ? applyClaudeContextTier(
           availableClaudeModels.has(requestedClaudeModel)
             ? requestedClaudeModel
-            : (String(existingRuntimeSession?.provider_model || '').trim() || String(configuredClaude?.model || '').trim()),
+            : String(existingRuntimeSession?.provider_model || '').trim(),
         )
       : '';
     // Cursor conversations resolve models against the Cursor provider catalog
@@ -881,7 +877,6 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
     const configuredCursor = runtimeUsesCursor ? getCursorProviderSettings() : null;
     const requestedCursorModel = runtimeUsesCursor ? String(model || '').trim() : '';
     const availableCursorModels = [
-      String(configuredCursor?.model || '').trim(),
       String(existingRuntimeSession?.provider_model || '').trim(),
       ...(Array.isArray(configuredCursor?.models) ? configuredCursor.models : []),
     ].map((value) => String(value || '').trim()).filter(Boolean);
@@ -891,8 +886,7 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
     const cursorModelSelection = runtimeUsesCursor
       ? resolveProviderModelSelection({
           requestedModel: requestedCursorModel,
-          configuredModel: String(existingRuntimeSession?.provider_model || '').trim()
-            || String(configuredCursor?.model || '').trim(),
+          configuredModel: String(existingRuntimeSession?.provider_model || '').trim(),
           availableModels: availableCursorModels,
         })
       : null;
@@ -926,7 +920,7 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
       });
     }
     const grokModel = runtimeUsesGrok
-      ? (pinnedGrokModel || String(configuredGrok?.model || '').trim())
+      ? pinnedGrokModel
       : '';
     // Claude Cloud conversations resolve models against the cloud provider's
     // own list (plain ids, no "[1m]" tier). The first message creates the
@@ -939,7 +933,7 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
     const claudeCloudModelSelection = runtimeUsesClaudeCloud
       ? resolveProviderModelSelection({
           requestedModel: stripModelTierSuffix(model),
-          configuredModel: pinnedClaudeCloudModel || String(configuredClaudeCloud?.defaultModel || '').trim(),
+          configuredModel: pinnedClaudeCloudModel,
           availableModels: Array.isArray(configuredClaudeCloud?.models) ? configuredClaudeCloud.models : [],
         })
       : null;
@@ -962,9 +956,8 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
     const deepseekModelSelection = runtimeUsesDeepSeek
       ? resolveProviderModelSelection({
           requestedModel: String(model || '').trim(),
-          configuredModel: pinnedDeepSeekModel || String(configuredDeepSeek?.model || '').trim(),
+          configuredModel: pinnedDeepSeekModel,
           availableModels: [
-            String(configuredDeepSeek?.model || '').trim(),
             pinnedDeepSeekModel,
             ...(Array.isArray(configuredDeepSeek?.models) ? configuredDeepSeek.models : []),
           ].map((value) => String(value || '').trim()).filter(Boolean),
@@ -998,9 +991,10 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
     const explicitModelGiven = !!requestedOpenAIModel;
     const conversationReasoningEffort = String(existingConversation?.preferred_reasoning_effort || '').trim().toLowerCase();
     // A Copilot conversation sent no model keeps its own: the saved
-    // preference, the runtime session's model, the latest user message's,
-    // and the catalog default only when it has none of these. A model the
-    // catalog no longer lists is refused rather than swapped for another.
+    // preference, the runtime session's model, the latest user message's.
+    // One with none of these (an old chat) is refused, never given the
+    // catalogue's; a model the catalog no longer lists is refused rather than
+    // swapped for another.
     const usesGitHubCatalog = !useOpenAIProvider && !runtimeBoundToExplicitProvider;
     const inheritedModel = usesGitHubCatalog && !shouldCreateConversation && !explicitModelGiven
       ? inheritedConversationModel({
@@ -1009,6 +1003,16 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
           latestUserMessageModel: stmts.getLatestUserMessageModel?.get?.(conversationId)?.model || '',
         })
       : null;
+    const ownModelText = [existingConversation?.preferred_model, existingRuntimeSession?.provider_model, existingRuntimeSession?.model]
+      .map((value) => String(value || '').trim()).find(Boolean) || '';
+    if (usesGitHubCatalog && !shouldCreateConversation && !explicitModelGiven && !inheritedModel && !ownModelText) {
+      return res.status(409).json({
+        error: 'This conversation has no model of its own. Choose a model in ⚙ and send again. Nothing was sent.',
+        code: 'CONVERSATION_MODEL_REQUIRED',
+        conversationId,
+        supportedModels: (getModelCatalogState?.()?.models || []).filter((id) => !isOpenAIImageModelId(id)),
+      });
+    }
     // Copilot lists image ids its runtime cannot serve: a Copilot chat on one
     // is refused with a pointer to an OpenAI Image chat, whoever sends.
     const copilotModelId = usesGitHubCatalog ? String(inheritedModel ? inheritedModel.model : (model || '')).trim() : '';

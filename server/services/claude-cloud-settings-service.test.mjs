@@ -4,10 +4,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  CLAUDE_CLOUD_DEFAULT_MODEL_SETTING_KEY,
   CLAUDE_CLOUD_ENABLED_SETTING_KEY,
   CLAUDE_CLOUD_ENVIRONMENT_SETTING_KEY,
-  DEFAULT_CLAUDE_CLOUD_MODEL,
   buildClaudeCloudModelList,
   createClaudeCloudSettingsService,
   parseClaudeCloudSettingsUpdateRequest,
@@ -16,6 +14,8 @@ import {
 const ENVIRONMENT_A = 'env_01EXAMPLEaaaaaaaaaaaaaaaa';
 const ENVIRONMENT_B = 'env_01EXAMPLEbbbbbbbbbbbbbbbb';
 const TOKEN = 'test-token-value';
+// The key an older version stored the default model in: left in place, unread.
+const OLD_DEFAULT_MODEL_KEY = 'claude_cloud_default_model';
 
 function createHarness({
   stored = {},
@@ -66,46 +66,46 @@ function createHarness({
   return { service, settings, events, calls, state, advance: (ms) => { clock += ms; } };
 }
 
-test('the cloud model list is the Claude catalog without tiers, the default first', () => {
+test('the cloud model list is the Claude catalog without tiers, and nothing else', () => {
   assert.deepEqual(
-    buildClaudeCloudModelList('claude-sonnet-5-5', ['claude-opus-5[1m]', 'claude-opus-5', 'Claude-Opus-5', 'claude-sonnet-5-5[1m]', '', 'bad id!']),
-    ['claude-sonnet-5-5', 'claude-opus-5'],
+    buildClaudeCloudModelList(['claude-opus-5[1m]', 'claude-opus-5', 'Claude-Opus-5', 'claude-sonnet-5-5[1m]', '', 'bad id!']),
+    ['claude-opus-5', 'claude-sonnet-5-5'],
   );
-  assert.deepEqual(buildClaudeCloudModelList('claude-sonnet-5-5', undefined), ['claude-sonnet-5-5']);
+  assert.deepEqual(buildClaudeCloudModelList(undefined), []);
 });
 
 test('update requests are parsed strictly', () => {
   assert.deepEqual(parseClaudeCloudSettingsUpdateRequest({ enabled: true }), { ok: true, enabled: true });
-  assert.deepEqual(parseClaudeCloudSettingsUpdateRequest({ defaultModel: ' claude-opus-5[1m] ' }), { ok: true, defaultModel: 'claude-opus-5' });
+  // A default model is taken and ignored, whatever it holds.
+  for (const defaultModel of [' claude-opus-5[1m] ', '', 'no spaces allowed']) {
+    assert.deepEqual(parseClaudeCloudSettingsUpdateRequest({ defaultModel }), { ok: true }, defaultModel);
+  }
+  assert.deepEqual(parseClaudeCloudSettingsUpdateRequest({ enabled: false, defaultModel: 'claude-opus-5' }), { ok: true, enabled: false });
   assert.deepEqual(parseClaudeCloudSettingsUpdateRequest({ environmentId: ` ${ENVIRONMENT_A} ` }), { ok: true, environmentId: ENVIRONMENT_A });
   assert.deepEqual(parseClaudeCloudSettingsUpdateRequest({ environmentId: null }), { ok: true, environmentId: '' });
   assert.equal(parseClaudeCloudSettingsUpdateRequest({}).ok, false);
   assert.equal(parseClaudeCloudSettingsUpdateRequest(null).ok, false);
   assert.equal(parseClaudeCloudSettingsUpdateRequest({ enabled: 'true' }).ok, false);
-  assert.equal(parseClaudeCloudSettingsUpdateRequest({ defaultModel: '' }).ok, false);
-  assert.equal(parseClaudeCloudSettingsUpdateRequest({ defaultModel: 'no spaces allowed' }).ok, false);
   assert.equal(parseClaudeCloudSettingsUpdateRequest({ environmentId: '../other' }).ok, false);
   assert.equal(parseClaudeCloudSettingsUpdateRequest({ environmentId: 7 }).ok, false);
 });
 
-test('off by default: the stored defaults, and nothing asked of the cloud', async () => {
+test('off by default, no default model, and nothing asked of the cloud', async () => {
   const harness = createHarness();
   assert.deepEqual(harness.service.getSettings(), {
     enabled: false,
-    defaultModel: DEFAULT_CLAUDE_CLOUD_MODEL,
     environmentId: '',
-    models: ['claude-sonnet-5-5', 'claude-sonnet-5', 'claude-opus-5', 'claude-haiku-5'],
+    models: ['claude-sonnet-5', 'claude-opus-5', 'claude-haiku-5'],
     providerType: 'claude-cloud',
   });
   assert.deepEqual(await harness.service.describe(), {
     enabled: false,
-    defaultModel: 'claude-sonnet-5-5',
     environmentId: null,
     environments: null,
     environmentsError: null,
     account: { loggedIn: true, email: 'dev@example.com', orgName: 'Example Org', subscriptionType: 'max' },
     token: { source: 'file', hasToken: true, expiresAt: '2026-10-02T18:00:00.000Z' },
-    models: ['claude-sonnet-5-5', 'claude-sonnet-5', 'claude-opus-5', 'claude-haiku-5'],
+    models: ['claude-sonnet-5', 'claude-opus-5', 'claude-haiku-5'],
   });
   assert.equal(harness.calls.listEnvironments, 0);
   assert.equal(harness.settings.size, 0, 'reading stores nothing while off');
@@ -115,7 +115,17 @@ test('the catalog falls back to every available Claude model when none is select
   const harness = createHarness({
     claudeSettings: { model: 'claude-sonnet-5', models: [], availableModels: ['claude-opus-5[1m]', 'claude-opus-5'] },
   });
-  assert.deepEqual(harness.service.getSettings().models, ['claude-sonnet-5-5', 'claude-opus-5']);
+  assert.deepEqual(harness.service.getSettings().models, ['claude-opus-5']);
+});
+
+test('a default model an older version stored is neither read, listed nor overwritten', async () => {
+  const harness = createHarness({ stored: { [OLD_DEFAULT_MODEL_KEY]: 'claude-legacy-4' } });
+  assert.equal('defaultModel' in harness.service.getSettings(), false);
+  assert.equal(harness.service.getSettings().models.includes('claude-legacy-4'), false);
+  const result = await harness.service.update({ defaultModel: 'claude-opus-5' });
+  assert.equal(result.ok, true);
+  assert.equal('defaultModel' in result.settings, false);
+  assert.equal(harness.settings.get(OLD_DEFAULT_MODEL_KEY), 'claude-legacy-4');
 });
 
 test('switching on lists the environments and stores the first active one', async () => {
@@ -170,13 +180,11 @@ test('enabling without a login is refused with its code, and nothing is stored',
   assert.deepEqual(harness.events, []);
   assert.equal(harness.calls.listEnvironments, 0);
 
-  // The model and the environment can still be set while it is off.
-  const model = await harness.service.update({ defaultModel: 'claude-opus-5[1m]', environmentId: ENVIRONMENT_B });
-  assert.equal(model.ok, true);
-  assert.equal(harness.settings.get(CLAUDE_CLOUD_DEFAULT_MODEL_SETTING_KEY), 'claude-opus-5');
-  assert.equal(model.settings.defaultModel, 'claude-opus-5');
-  assert.equal(model.settings.environmentId, ENVIRONMENT_B);
-  assert.deepEqual(model.settings.token, { source: 'none', hasToken: false, expiresAt: null });
+  // The environment can still be set while it is off.
+  const environment = await harness.service.update({ environmentId: ENVIRONMENT_B });
+  assert.equal(environment.ok, true);
+  assert.equal(environment.settings.environmentId, ENVIRONMENT_B);
+  assert.deepEqual(environment.settings.token, { source: 'none', hasToken: false, expiresAt: null });
 });
 
 test('switching off needs no login, and stops the calls to the cloud', async () => {

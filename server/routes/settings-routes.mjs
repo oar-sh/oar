@@ -24,15 +24,6 @@ import {
 import { readRemoteRelayRequest } from '../services/remote-relay-inbound.mjs';
 import { notPerson } from '../services/relay-principal.mjs';
 import {
-  isSafeClaudeModelId,
-  isSafeCursorModelId,
-  isSafeGrokModelId,
-  isSafeProviderModelId,
-} from '../../shared/model-id.mjs';
-import {
-  pickOpenAIImageDefaultModel,
-} from '../../shared/openai-image-options.mjs';
-import {
   OPENAI_IMAGE_DAILY_CAP_DEFAULT_USD,
   OPENAI_IMAGE_PRESETS_PATH,
   OPENAI_IMAGE_SETTINGS_FIELDS,
@@ -85,6 +76,7 @@ import { parseRestartResumeUpdate } from '../services/restart-resume-service.mjs
 import { deepseekStartingBalanceNote } from '../services/plan-usage-deepseek.mjs';
 import { stopIdleWorkspaceRootSession } from './sessions-helpers.mjs';
 import { grokSettingsPayload } from '../services/grok-provider-settings.mjs';
+import { redactProviderSecrets } from '../services/provider-model-refresh.mjs';
 
 export function parseDefaultSessionWorkspaceRootUpdateRequest(body = {}) {
   const payload = body && typeof body === 'object' ? body : {};
@@ -114,11 +106,12 @@ export function parseDefaultSessionWorkspaceRootUpdateRequest(body = {}) {
   };
 }
 
+// A `model` an older client or a paired relay sends is taken and ignored: no
+// provider has a default model.
 export function parseOpenAISettingsUpdateRequest(body = {}) {
   const payload = body && typeof body === 'object' ? body : {};
   const remove = payload.remove === true;
   const hasModel = Object.prototype.hasOwnProperty.call(payload, 'model');
-  const model = hasModel ? (String(payload.model || '').trim() || 'gpt-4o') : undefined;
   const apiKey = String(payload.apiKey || '').trim();
   const hasEnabled = typeof payload.enabled === 'boolean';
   const hasBaseUrl = Object.prototype.hasOwnProperty.call(payload, 'baseUrl');
@@ -129,15 +122,11 @@ export function parseOpenAISettingsUpdateRequest(body = {}) {
     // `empty`: the body may still carry the image cap fields alone.
     return { ok: false, empty: true, error: 'No OpenAI settings update provided' };
   }
-  if (hasModel && !isSafeProviderModelId(model)) {
-    return { ok: false, error: 'Invalid OpenAI model ID' };
-  }
   if (remove) {
     return {
       ok: true,
       remove: true,
       apiKey: '',
-      ...(hasModel ? { model } : {}),
       enabled: false,
     };
   }
@@ -145,7 +134,6 @@ export function parseOpenAISettingsUpdateRequest(body = {}) {
     ok: true,
     remove: false,
     apiKey,
-    ...(hasModel ? { model } : {}),
     ...(hasBaseUrl ? { baseUrl } : {}),
     ...(hasEnabledModels ? { enabledModels: payload.enabledModels } : {}),
     ...(hasAutoEnableNew ? { autoEnableNew: payload.autoEnableNew } : {}),
@@ -191,7 +179,6 @@ export function parseClaudeSettingsUpdateRequest(body = {}) {
   const payload = body && typeof body === 'object' ? body : {};
   const hasEnabled = typeof payload.enabled === 'boolean';
   const hasModel = Object.prototype.hasOwnProperty.call(payload, 'model');
-  const model = hasModel ? (String(payload.model || '').trim() || 'claude-sonnet-5') : undefined;
   const hasModels = Array.isArray(payload.models);
   const hasEnabledModels = Array.isArray(payload.enabledModels);
   const hasAutoEnableNew = typeof payload.autoEnableNew === 'boolean';
@@ -207,16 +194,12 @@ export function parseClaudeSettingsUpdateRequest(body = {}) {
   if (backgroundCommandLimit && !backgroundCommandLimit.ok) {
     return { ok: false, error: backgroundCommandLimit.error };
   }
-  if (hasModel && !isSafeClaudeModelId(model)) {
-    return { ok: false, error: 'Invalid Claude model ID' };
-  }
   if (hasAttributionMode && !attributionMode) {
     return { ok: false, error: `Invalid Claude attribution mode (one of ${CLAUDE_ATTRIBUTION_MODES.join(', ')})` };
   }
   return {
     ok: true,
     ...(hasEnabled ? { enabled: payload.enabled } : {}),
-    ...(hasModel ? { model } : {}),
     ...(hasModels ? { models: payload.models } : {}),
     ...(hasEnabledModels ? { enabledModels: payload.enabledModels } : {}),
     ...(hasAutoEnableNew ? { autoEnableNew: payload.autoEnableNew } : {}),
@@ -227,10 +210,10 @@ export function parseClaudeSettingsUpdateRequest(body = {}) {
   };
 }
 
-/** The attribution fields every Claude settings payload carries, with the trailer the default model would get. */
+/** The attribution fields every Claude settings payload carries, with the trailer the first model that is on would get. */
 export function claudeAttributionSettingsFields(settings = {}) {
   const attributionMode = normalizeClaudeAttributionMode(settings?.attributionMode) || DEFAULT_CLAUDE_ATTRIBUTION_MODE;
-  const model = String(settings?.model || 'claude-sonnet-5').trim() || 'claude-sonnet-5';
+  const model = Array.isArray(settings?.models) ? String(settings.models[0] || '').trim() : '';
   return {
     attributionMode,
     attributionModes: [...CLAUDE_ATTRIBUTION_MODES],
@@ -242,7 +225,6 @@ export function parseCursorSettingsUpdateRequest(body = {}) {
   const payload = body && typeof body === 'object' ? body : {};
   const remove = payload.remove === true;
   const hasModel = Object.prototype.hasOwnProperty.call(payload, 'model');
-  const model = hasModel ? (String(payload.model || '').trim() || 'composer-2.5') : undefined;
   const apiKey = String(payload.apiKey || '').trim();
   const hasEnabled = typeof payload.enabled === 'boolean';
   const hasEnabledModels = Array.isArray(payload.enabledModels);
@@ -250,15 +232,11 @@ export function parseCursorSettingsUpdateRequest(body = {}) {
   if (!remove && !hasModel && !apiKey && !hasEnabled && !hasEnabledModels && !hasAutoEnableNew) {
     return { ok: false, error: 'No Cursor settings update provided' };
   }
-  if (hasModel && !isSafeCursorModelId(model)) {
-    return { ok: false, error: 'Invalid Cursor model ID' };
-  }
   if (remove) {
     return {
       ok: true,
       remove: true,
       apiKey: '',
-      ...(hasModel ? { model } : {}),
       enabled: false,
     };
   }
@@ -266,7 +244,6 @@ export function parseCursorSettingsUpdateRequest(body = {}) {
     ok: true,
     remove: false,
     apiKey,
-    ...(hasModel ? { model } : {}),
     ...(hasEnabledModels ? { enabledModels: payload.enabledModels } : {}),
     ...(hasAutoEnableNew ? { autoEnableNew: payload.autoEnableNew } : {}),
     ...(Array.isArray(payload.shownModels) ? { shownModels: payload.shownModels } : {}),
@@ -278,7 +255,6 @@ export function parseGrokSettingsUpdateRequest(body = {}) {
   const payload = body && typeof body === 'object' ? body : {};
   const hasEnabled = typeof payload.enabled === 'boolean';
   const hasModel = Object.prototype.hasOwnProperty.call(payload, 'model');
-  const model = hasModel ? (String(payload.model || '').trim() || 'grok-4.5') : undefined;
   const hasModels = Array.isArray(payload.models);
   const hasEnabledModels = Array.isArray(payload.enabledModels);
   const hasAutoEnableNew = typeof payload.autoEnableNew === 'boolean';
@@ -294,15 +270,11 @@ export function parseGrokSettingsUpdateRequest(body = {}) {
   if (!hasEnabled && !hasModel && !hasModels && !hasEnabledModels && !hasAutoEnableNew && !apiKey && !remove) {
     return { ok: false, error: 'No Grok settings update provided' };
   }
-  if (hasModel && !isSafeGrokModelId(model)) {
-    return { ok: false, error: 'Invalid Grok model ID' };
-  }
   return {
     ok: true,
     ...(remove ? { remove: true } : {}),
     ...(apiKey ? { apiKey } : {}),
     ...(hasEnabled ? { enabled: payload.enabled } : {}),
-    ...(hasModel ? { model } : {}),
     ...(hasModels ? { models: payload.models } : {}),
     ...(hasEnabledModels ? { enabledModels: payload.enabledModels } : {}),
     ...(hasAutoEnableNew ? { autoEnableNew: payload.autoEnableNew } : {}),
@@ -353,6 +325,8 @@ export function registerSettingsRoutes(app, deps, shared) {
     setRestartResumeEnabled = () => ({ ok: false, error: 'Restart settings are unavailable' }),
     windowsAutostartService,
     windowsBootAutostartService,
+    // Cuts a provider's keys out of a text (provider-model-refresh.mjs).
+    modelRefreshLedger = null,
   } = deps;
   const {
     getModelCatalogState,
@@ -379,6 +353,14 @@ export function registerSettingsRoutes(app, deps, shared) {
     remoteRelayInbound,
     isCopilotEnabled = () => true,
   } = shared;
+
+  // A failed model discovery as an answer's warning, without the provider's
+  // keys: a provider's error may quote the key it was sent.
+  const discoveryWarning = (provider, discovery, fallback) => {
+    if (discovery?.ok) return null;
+    const text = discovery?.error || fallback;
+    return typeof modelRefreshLedger?.redact === 'function' ? modelRefreshLedger.redact(provider, text) : redactProviderSecrets(text);
+  };
 
   app.get('/api/settings/shares', auth, (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -508,12 +490,7 @@ export function registerSettingsRoutes(app, deps, shared) {
     return res.json({
       configured: settings?.configured === true,
       enabled: settings?.enabled === true,
-      model: String(settings?.model || 'gpt-4o').trim() || 'gpt-4o',
       baseUrl: String(settings?.baseUrl || 'https://api.openai.com/v1').trim() || 'https://api.openai.com/v1',
-      // What New Chat preselects for an OpenAI Image chat (null: no image model on).
-      imageDefaultModel: settings?.enabled === true
-        ? (pickOpenAIImageDefaultModel([settings.model, ...(Array.isArray(settings.models) ? settings.models : [])]) || null)
-        : null,
       ...openAIImageSpendSettingsPayload(),
     });
   });
@@ -540,7 +517,6 @@ export function registerSettingsRoutes(app, deps, shared) {
       const payload = {
         configured: current?.configured === true,
         enabled: current?.enabled === true,
-        model: String(current?.model || 'gpt-4o').trim() || 'gpt-4o',
         baseUrl: String(current?.baseUrl || 'https://api.openai.com/v1').trim() || 'https://api.openai.com/v1',
         ...openAIImageSpendSettingsPayload(),
       };
@@ -570,7 +546,6 @@ export function registerSettingsRoutes(app, deps, shared) {
     const shouldDiscover = result.enabled === true && (
       !!parsed.apiKey
       || previous?.enabled !== true
-      || previous?.model !== result.model
       || (
         Object.prototype.hasOwnProperty.call(parsed, 'baseUrl')
         && String(previous?.baseUrl || '').trim() !== String(result?.baseUrl || '').trim()
@@ -584,7 +559,6 @@ export function registerSettingsRoutes(app, deps, shared) {
     const settingsPayload = {
       configured: currentSettings?.configured === true,
       enabled: currentSettings?.enabled === true,
-      model: String(currentSettings?.model || result.model || 'gpt-4o').trim() || 'gpt-4o',
       baseUrl: String(currentSettings?.baseUrl || 'https://api.openai.com/v1').trim() || 'https://api.openai.com/v1',
       ...openAIImageSpendSettingsPayload(),
     };
@@ -597,7 +571,7 @@ export function registerSettingsRoutes(app, deps, shared) {
       ok: true,
       ...settingsPayload,
       models: Array.isArray(discovery?.models) ? discovery.models : [],
-      warning: imageSpendError || (discovery?.ok ? null : (discovery?.error || 'OpenAI model discovery failed')),
+      warning: imageSpendError || discoveryWarning('openai', discovery, 'OpenAI model discovery failed'),
     });
   });
 
@@ -694,7 +668,7 @@ export function registerSettingsRoutes(app, deps, shared) {
     return res.json({
       ok: true,
       ...settingsPayload,
-      warning: discovery?.ok ? null : (discovery?.error || 'Copilot model discovery failed'),
+      warning: discoveryWarning('github', discovery, 'Copilot model discovery failed'),
     });
   });
 
@@ -703,7 +677,6 @@ export function registerSettingsRoutes(app, deps, shared) {
     return res.json({
       configured: settings?.configured === true,
       enabled: settings?.enabled === true,
-      model: String(settings?.model || 'claude-sonnet-5').trim() || 'claude-sonnet-5',
       models: Array.isArray(settings?.models) ? settings.models : [],
       availableModels: Array.isArray(settings?.availableModels) ? settings.availableModels : [],
       ...claudeAttributionSettingsFields(settings),
@@ -721,7 +694,6 @@ export function registerSettingsRoutes(app, deps, shared) {
     }
     const shouldDiscover = result.enabled === true && (
       previous?.enabled !== true
-      || previous?.model !== result.model
       || previous?.modelsDiscovered !== true
     );
     const discovery = !shouldDiscover
@@ -733,7 +705,6 @@ export function registerSettingsRoutes(app, deps, shared) {
     const settingsPayload = {
       configured: currentSettings?.configured === true,
       enabled: currentSettings?.enabled === true,
-      model: String(currentSettings?.model || result.model || 'claude-sonnet-5').trim() || 'claude-sonnet-5',
       models: Array.isArray(currentSettings?.models) ? currentSettings.models : [],
       availableModels: Array.isArray(currentSettings?.availableModels) ? currentSettings.availableModels : [],
       ...claudeAttributionSettingsFields(currentSettings),
@@ -745,7 +716,7 @@ export function registerSettingsRoutes(app, deps, shared) {
       ok: true,
       ...settingsPayload,
       models: Array.isArray(currentSettings?.models) ? currentSettings.models : [],
-      warning: discovery?.ok ? null : (discovery?.error || 'Claude model discovery failed'),
+      warning: discoveryWarning('claude', discovery, 'Claude model discovery failed'),
     });
   });
 
@@ -770,7 +741,6 @@ export function registerSettingsRoutes(app, deps, shared) {
     const shouldDiscover = result.enabled === true && (
       result.keyChanged === true
       || previous?.enabled !== true
-      || previous?.model !== result.model
       || previous?.modelsDiscovered !== true
     );
     const discovery = !shouldDiscover
@@ -778,14 +748,14 @@ export function registerSettingsRoutes(app, deps, shared) {
       : await refreshGrokProviderModels();
     // Switching Grok on or off moves no chat, in either direction.
     const currentSettings = getGrokProviderSettings();
-    const settingsPayload = grokSettingsPayload({ ...currentSettings, model: currentSettings?.model || result.model });
+    const settingsPayload = grokSettingsPayload(currentSettings);
     io.emit('models_updated', modelsUpdatedPayload(getModelCatalogState()));
     io.emit('grok_settings_updated', settingsPayload);
     return res.json({
       ok: true,
       ...settingsPayload,
       models: Array.isArray(currentSettings?.models) ? currentSettings.models : [],
-      warning: discovery?.ok ? null : (discovery?.error || 'Grok model discovery failed'),
+      warning: discoveryWarning('grok', discovery, 'Grok model discovery failed'),
     });
   });
 
@@ -841,7 +811,6 @@ export function registerSettingsRoutes(app, deps, shared) {
     return res.json({
       configured: settings?.configured === true,
       enabled: settings?.enabled === true,
-      model: String(settings?.model || 'composer-2.5').trim() || 'composer-2.5',
       models: Array.isArray(settings?.models) ? settings.models : [],
       availableModels: Array.isArray(settings?.availableModels) ? settings.availableModels : [],
     });
@@ -872,7 +841,6 @@ export function registerSettingsRoutes(app, deps, shared) {
     const shouldDiscover = result.enabled === true && (
       !!parsed.apiKey
       || previous?.enabled !== true
-      || previous?.model !== result.model
       || previous?.effortsDiscovered !== true
       || previous?.reasoningOffDiscovered !== true
     );
@@ -884,7 +852,6 @@ export function registerSettingsRoutes(app, deps, shared) {
     const settingsPayload = {
       configured: currentSettings?.configured === true,
       enabled: currentSettings?.enabled === true,
-      model: String(currentSettings?.model || result.model || 'composer-2.5').trim() || 'composer-2.5',
       models: Array.isArray(currentSettings?.models) ? currentSettings.models : [],
       availableModels: Array.isArray(currentSettings?.availableModels) ? currentSettings.availableModels : [],
     };
@@ -894,7 +861,7 @@ export function registerSettingsRoutes(app, deps, shared) {
       ok: true,
       ...settingsPayload,
       models: Array.isArray(currentSettings?.models) ? currentSettings.models : [],
-      warning: discovery?.ok ? null : (discovery?.error || 'Cursor model discovery failed'),
+      warning: discoveryWarning('cursor', discovery, 'Cursor model discovery failed'),
     });
   });
 
@@ -969,7 +936,7 @@ export function registerSettingsRoutes(app, deps, shared) {
     return res.json({
       ok: true,
       ...settingsPayload,
-      warning: discovery?.ok ? null : (discovery?.error || 'DeepSeek model discovery failed'),
+      warning: discoveryWarning('deepseek', discovery, 'DeepSeek model discovery failed'),
     });
   });
 
@@ -1011,19 +978,14 @@ export function registerSettingsRoutes(app, deps, shared) {
     // The key is saved whatever discovery said; Anthropic's refusal (a 401,
     // a key that needs a workspace) is the tab's status until a discovery
     // succeeds. A list dropped because the key changed meanwhile is no verdict.
-    // A default the fallback list could not keep is named with the refusal.
-    const previousModel = String(result.previousModel || '').trim();
-    const defaultModelChanged = previousModel && settingsPayload.model && previousModel !== settingsPayload.model
-      ? { from: previousModel, to: settingsPayload.model }
-      : null;
     const discoveryError = result.discover && discovery?.ok === false && discovery?.stale !== true
-      ? { error: discovery.error || 'Claude API model discovery failed', code: discovery.code || null, defaultModelChanged }
+      ? { error: discoveryWarning('claude-api', discovery, 'Claude API model discovery failed'), code: discovery.code || null }
       : null;
     return res.json({
       ok: true,
       ...settingsPayload,
       discoveryError,
-      warning: discovery?.ok ? null : (discovery?.error || 'Claude API model discovery failed'),
+      warning: discoveryWarning('claude-api', discovery, 'Claude API model discovery failed'),
     });
   });
 

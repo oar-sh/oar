@@ -1,7 +1,9 @@
 import { spawn, spawnSync } from 'child_process';
+import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { RELAY_RESTART_EXIT_CODE, RELAY_STOP_EXIT_CODE } from './relay-exit-codes.mjs';
-import { relayRuntimeNodeFlags, relayRuntimeNodeFlagsOrNone } from './relay-heap-guard.mjs';
+import { relayDataDirOf, relayRuntimeNodeFlags, relayRuntimeNodeFlagsOrNone } from './relay-heap-guard.mjs';
 import { detectRelayHosting } from './services/relay-restart-picture.mjs';
 
 // Role selection travels on argv, never in the environment. The runtime's env is
@@ -10,6 +12,16 @@ import { detectRelayHosting } from './services/relay-restart-picture.mjs';
 // env-based role flag silently decided the role of unrelated future servers.
 export const RELAY_RUNTIME_FLAG = '--relay-runtime';
 export const RELAY_SUPERVISED_FLAG = '--supervised';
+// The Windows launcher's loop starts the supervisor with it: the supervisor
+// then backs off before a start that follows an unclean end soon after the
+// one before (the loop itself cannot keep time). Never passed to the runtime.
+export const RELAY_LAUNCHER_LOOP_FLAG = '--launcher-loop';
+export const RELAY_SUPERVISOR_STATE_FILE = 'relay-supervisor-state.json';
+// The waits before the 1st, 2nd, ... start in a row that follows an unclean
+// end; the last one repeats. It never gives up, as the Linux unit does not.
+export const LAUNCHER_BACKOFF_STEPS_MS = Object.freeze([10_000, 30_000, 60_000, 120_000, 300_000]);
+// A start this long after the one before (or in another boot) waits for nothing.
+const LAUNCHER_STREAK_WINDOW_MS = 10 * 60 * 1000;
 
 /**
  * The arguments without `--token <value>` (or `--token=<value>`). The runtime
@@ -36,6 +48,49 @@ function hasFlag(argv, flag) {
 /** True for the child this supervisor spawned: run the runtime in-process. */
 export function isRelayRuntimeInvocation(argv = process.argv.slice(2)) {
   return hasFlag(argv, RELAY_RUNTIME_FLAG);
+}
+
+/** The arguments without RELAY_LAUNCHER_LOOP_FLAG: the runtime never sees it. */
+export function withoutLauncherLoopArg(args = []) {
+  return (Array.isArray(args) ? args : []).filter((arg) => String(arg) !== RELAY_LAUNCHER_LOOP_FLAG);
+}
+
+/**
+ * The launcher loop's backoff, kept in `<data dir>/relay-supervisor-state.json`
+ * as `{ startedAt, streak, clean }`. `begin()` reads the last start and
+ * writes this one: `{ streak, waitMs }`, the streak grown when the last start
+ * was in this boot, less than 10 minutes ago, and did not end cleanly, else
+ * 0 with no wait. `end(clean)` marks how this start ended; a clean end (0,
+ * 78, a stop) resets the streak. A file that cannot be read or written
+ * counts as no earlier start: never a reason not to start.
+ */
+export function createLauncherBackoff({ statePath, fsImpl = fs, now = Date.now, bootTime = () => Date.now() - os.uptime() * 1000 } = {}) {
+  let current = null;
+  const write = (state) => {
+    try {
+      fsImpl.mkdirSync(path.dirname(statePath), { recursive: true });
+      fsImpl.writeFileSync(statePath, `${JSON.stringify(state)}\n`);
+    } catch {}
+  };
+  return {
+    begin() {
+      let last = null;
+      try { last = JSON.parse(fsImpl.readFileSync(statePath, 'utf8')); } catch {}
+      const at = now();
+      const lastAt = Number(last?.startedAt);
+      const soon = Number.isFinite(lastAt) && lastAt >= bootTime() && at - lastAt >= 0 && at - lastAt < LAUNCHER_STREAK_WINDOW_MS;
+      const streak = soon && last?.clean !== true ? Math.max(0, Number(last?.streak) || 0) + 1 : 0;
+      current = { startedAt: at, streak, clean: false };
+      write(current);
+      const waitMs = streak > 0 ? LAUNCHER_BACKOFF_STEPS_MS[Math.min(streak, LAUNCHER_BACKOFF_STEPS_MS.length) - 1] : 0;
+      return { streak, waitMs };
+    },
+    end(clean) {
+      if (!current || !clean) return;
+      current = { ...current, streak: 0, clean: true };
+      write(current);
+    },
+  };
 }
 
 /** True when an outer supervisor owns restarts and wants the runtime here. */
@@ -65,7 +120,7 @@ export function spawnRelayRuntime({
     stdio,
     windowsHide,
   });
-  logger?.log?.(`[relay] launched runtime pid=${child.pid || 'none'} script=${path.basename(String(scriptPath || ''))}`);
+  logger?.log?.(`[supervisor] launched runtime pid=${child.pid || 'none'} script=${path.basename(String(scriptPath || ''))}`);
   return child;
 }
 
@@ -93,6 +148,18 @@ function waitForChildExit(child) {
     child.once?.('error', (error) => finish({ code: null, signal: null, error }));
     child.once?.('exit', (code, signal) => finish({ code, signal, error: null }));
   });
+}
+
+// How long a runtime ran, for the exit line: `42.0s`, `12m05s`, `3h07m`, `2d04h`.
+export function formatUptime(ms) {
+  const total = Math.max(0, Number(ms) || 0);
+  if (total < 60_000) return `${(total / 1000).toFixed(1)}s`;
+  const minutes = Math.floor(total / 60_000);
+  const two = (value) => String(value).padStart(2, '0');
+  if (minutes < 60) return `${minutes}m${two(Math.floor((total % 60_000) / 1000))}s`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h${two(minutes % 60)}m`;
+  return `${Math.floor(hours / 24)}d${two(hours % 24)}h`;
 }
 
 // A systemctl --user call of the handover: its result, never a throw.
@@ -180,10 +247,25 @@ export async function runDirectRelaySupervisor({
   pid = process.pid,
   // How long a restart handed to systemd waits for its SIGTERM.
   handoverWaitMs = 30_000,
+  // The streams the runtime's output is relayed to.
+  stdout = process.stdout,
+  stderr = process.stderr,
+  // The supervisor's file log (installRelayConsoleLog), for what must not go
+  // to a stream that failed.
+  fileLog = null,
+  // Under the Windows launcher's loop (RELAY_LAUNCHER_LOOP_FLAG in `args`):
+  // its backoff (createLauncherBackoff), by default in the data folder.
+  launcherBackoff = null,
 } = {}) {
+  const launcherLoop = Array.isArray(args) && args.some((arg) => String(arg) === RELAY_LAUNCHER_LOOP_FLAG);
+  args = withoutLauncherLoopArg(args);
+  const backoff = launcherLoop
+    ? launcherBackoff || createLauncherBackoff({ statePath: path.join(relayDataDirOf({ env, serverDir: path.dirname(String(scriptPath || '')) }), RELAY_SUPERVISOR_STATE_FILE) })
+    : null;
   let runtimeProc = null;
   let shuttingDown = false;
   let shutdownExitCode = 0;
+  let shutdownSignal = null;
   let shutdownArrived;
   const shutdownRequested = new Promise((resolve) => { shutdownArrived = resolve; });
 
@@ -191,6 +273,7 @@ export async function runDirectRelaySupervisor({
     if (shuttingDown) return;
     shuttingDown = true;
     shutdownExitCode = exitCode;
+    shutdownSignal = signal;
     stopChildProcess(runtimeProc, { signal });
     shutdownArrived();
   };
@@ -198,9 +281,48 @@ export async function runDirectRelaySupervisor({
   const handleSigInt = () => requestShutdown('SIGINT', 0);
   const handleSigTerm = () => requestShutdown('SIGTERM', 0);
 
+  // Every way out says why before it goes; the 'exit' line catches any other.
+  let exitSaid = false;
+  const exitWith = (code, reason) => {
+    exitSaid = true;
+    logger?.log?.(`[supervisor] supervisor exiting code=${code} reason=${reason}`);
+    // A stop, a stop on purpose and a signal end cleanly: the next start does not wait.
+    backoff?.end(code === 0 || code === RELAY_STOP_EXIT_CODE);
+    return exitImpl(code);
+  };
+  const exitBySignal = () => exitWith(shutdownExitCode, `signal signal=${shutdownSignal || 'SIGTERM'}`);
+  const handleExit = (code) => {
+    if (!exitSaid) logger?.error?.(`[supervisor] supervisor exiting code=${code} reason=unexpected`);
+  };
+
+  // A stream that fails (EPIPE: whoever read it went away) would end this
+  // process as an unhandled 'error'. It is said once, in the file, and the
+  // runtime's output is no longer relayed to it; the supervisor goes on.
+  const broken = new Set();
+  const streamErrorHandlers = [];
+  for (const [name, stream] of [['stdout', stdout], ['stderr', stderr]]) {
+    if (typeof stream?.on !== 'function') continue;
+    const onError = (error) => {
+      if (broken.has(name)) return;
+      broken.add(name);
+      const line = `[supervisor] ${name} failed (${error?.code || error?.message || error}); the runtime's output is no longer relayed to it.`;
+      // Without the file, the other stream says it.
+      if (fileLog?.write) fileLog.write('error', line);
+      else if (name === 'stdout') logger?.error?.(line);
+      else logger?.log?.(line);
+    };
+    stream.on('error', onError);
+    streamErrorHandlers.push([stream, onError]);
+  }
+  const relay = (name, stream) => (chunk) => {
+    if (broken.has(name)) return;
+    try { stream.write(chunk); } catch {}
+  };
+
   if (installSignalHandlers) {
     signals.on('SIGINT', handleSigInt);
     signals.on('SIGTERM', handleSigTerm);
+    signals.on('exit', handleExit);
   }
 
   // `--token` goes to the first runtime only (see withoutTokenArg).
@@ -208,13 +330,20 @@ export async function runDirectRelaySupervisor({
   let launches = 0;
 
   try {
+    if (backoff) {
+      const { streak, waitMs } = backoff.begin();
+      if (waitMs > 0) {
+        logger?.log?.(`[supervisor] the relay ended uncleanly ${streak} time${streak === 1 ? '' : 's'} in a row within 10 min; waiting ${Math.round(waitMs / 1000)} s before it starts again`);
+        await Promise.race([shutdownRequested, Promise.resolve(delay(waitMs))]);
+      }
+    }
     let crashCount = 0;
     while (true) {
       // A Ctrl-C reaches the runtime (same process group) before this
       // supervisor's handler can run: the runtime's signal exit looks like a
       // crash, and the shutdown arrives during the delay. Never relaunch then.
       if (shuttingDown) {
-        return await exitImpl(shutdownExitCode);
+        return await exitBySignal();
       }
       const startedAt = now();
       runtimeProc = spawnRelayRuntime({
@@ -230,23 +359,28 @@ export async function runDirectRelaySupervisor({
         nodeFlags,
       });
       launches += 1;
+      // Read on after a stream failed: a pipe nobody empties stops the runtime.
       if (runtimeProc.stdout?.on) {
-        runtimeProc.stdout.on('data', (chunk) => process.stdout.write(chunk));
+        runtimeProc.stdout.on('data', relay('stdout', stdout));
       }
       if (runtimeProc.stderr?.on) {
-        runtimeProc.stderr.on('data', (chunk) => process.stderr.write(chunk));
+        runtimeProc.stderr.on('data', relay('stderr', stderr));
       }
 
       const result = await waitForChildExit(runtimeProc);
       runtimeProc = null;
 
-      if (shuttingDown) {
-        return await exitImpl(shutdownExitCode);
-      }
-
       if (result.error) {
-        logger?.error?.(`[relay] runtime launch failed: ${result.error?.message || result.error}`);
-        return await exitImpl(1);
+        logger?.error?.(`[supervisor] runtime launch failed: ${result.error?.message || result.error}`);
+        if (shuttingDown) return await exitBySignal();
+        return await exitWith(1, 'launch-failed');
+      }
+      // Every exit, a clean one too: with the runtime's own exit line (or its
+      // absence) this tells a stop from a kill.
+      logger?.log?.(`[supervisor] runtime exited code=${result.code ?? 'none'} signal=${result.signal ?? 'none'} after=${formatUptime(now() - startedAt)}`);
+
+      if (shuttingDown) {
+        return await exitBySignal();
       }
 
       // A runtime killed by a signal (an out-of-memory abort is SIGABRT, the
@@ -269,19 +403,19 @@ export async function runDirectRelaySupervisor({
           logger,
         });
         // systemd's stop: this supervisor ends, systemd starts the next one.
-        if (handedOver || shuttingDown) return await exitImpl(shutdownExitCode);
+        if (handedOver || shuttingDown) return await exitBySignal();
         logger?.log?.(`[relay] runtime requested restart; relaunching ${path.basename(String(scriptPath || ''))}...`);
         await delay(restartDelayMs);
         continue;
       }
 
       if (exitCode === 0) {
-        return await exitImpl(0);
+        return await exitWith(0, 'stop');
       }
 
       // Stopped on purpose, with its reason already said: not a crash.
       if (exitCode === RELAY_STOP_EXIT_CODE) {
-        return await exitImpl(RELAY_STOP_EXIT_CODE);
+        return await exitWith(RELAY_STOP_EXIT_CODE, 'stopped-on-purpose');
       }
 
       if (now() - startedAt >= crashCountResetMs) crashCount = 0;
@@ -290,7 +424,7 @@ export async function runDirectRelaySupervisor({
       logger?.error?.(`[relay] runtime crashed with ${how} (crash ${attempt}/${maxCrashRestarts}).`);
       if (attempt >= maxCrashRestarts) {
         logger?.error?.('[relay] crash limit reached; supervisor stopping.');
-        return await exitImpl(1);
+        return await exitWith(1, 'crash-limit');
       }
       crashCount = attempt;
       await delay(restartDelayMs);
@@ -300,6 +434,8 @@ export async function runDirectRelaySupervisor({
     if (installSignalHandlers) {
       signals.off('SIGINT', handleSigInt);
       signals.off('SIGTERM', handleSigTerm);
+      signals.off('exit', handleExit);
     }
+    for (const [stream, onError] of streamErrorHandlers) stream.off?.('error', onError);
   }
 }

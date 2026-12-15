@@ -474,6 +474,9 @@ export function createTelegramBotService({
   async function addChecked({ name, value }) {
     const me = await checkToken(value, 'a new bot');
     const username = toText(me.username);
+    // The name typed in wins; without one the bot is called what Telegram
+    // calls it (getMe's first_name is the name set in BotFather).
+    const named = toText(name).slice(0, BOT_NAME_MAX) || toText(me.first_name).slice(0, BOT_NAME_MAX);
     const id = `bot_${randomBytes(6).toString('hex')}`;
     try {
       secrets.setBotToken(id, value);
@@ -482,7 +485,7 @@ export function createTelegramBotService({
       throw new BotServiceError('The bot token could not be stored on this relay.', { status: 500, code: 'BOT_TOKEN_NOT_STORED' });
     }
     try {
-      repository.insert({ id, name: toText(name).slice(0, BOT_NAME_MAX) || username || 'Telegram bot', username });
+      repository.insert({ id, name: named || username || 'Telegram bot', username });
     } catch (error) {
       try { secrets.deleteBotToken(id); } catch {}
       log('warn', `bot ${id} could not be stored: ${error?.message || error}`, [value]);

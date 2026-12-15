@@ -271,6 +271,7 @@ test('saving a key discovers the models, announces the change and never answers 
   assert.equal(saved.body.enabled, true);
   assert.equal(saved.body.warning, null);
   assert.deepEqual(saved.body.availableModels, ['deepseek-flash', 'deepseek-v4-pro']);
+  assert.equal('model' in saved.body, false, 'no default model');
   assert.equal(deepseek.fetchCalls.length, 1);
   assert.equal(deepseek.fetchCalls[0].url, 'https://api.deepseek.com/models');
   assert.equal(JSON.stringify(saved.body).includes(TEST_KEY), false);
@@ -283,17 +284,24 @@ test('saving a key discovers the models, announces the change and never answers 
 
   const read = await callRoute(route(app, 'GET', '/api/settings/deepseek'), {});
   assert.equal(read.body.configured, true);
+  assert.equal('model' in read.body, false, 'no default model');
   assert.equal(JSON.stringify(read.body).includes(TEST_KEY), false);
 });
 
-test('a refused base URL or model is a 400 and stores nothing', async () => {
+test('a refused base URL is a 400 and stores nothing; a model is taken and not stored', async () => {
   const deepseek = createDeepSeekService();
   const { app } = createBootstrapHarness({ deepseekSettingsService: deepseek.service });
-  for (const body of [{ baseUrl: 'http://api.example.com' }, { model: 'gpt-5.5' }, { attribution: 'vanilla' }, {}]) {
+  for (const body of [{ baseUrl: 'http://api.example.com' }, { attribution: 'vanilla' }, {}]) {
     const response = await callRoute(route(app, 'POST', '/api/settings/deepseek'), { body });
     assert.equal(response.statusCode, 400, JSON.stringify(body));
   }
   assert.equal(deepseek.values.size, 0);
+  for (const model of ['gpt-5.5', 'deepseek-v4-pro']) {
+    const response = await callRoute(route(app, 'POST', '/api/settings/deepseek'), { body: { model } });
+    assert.equal(response.statusCode, 200, model);
+    assert.equal('model' in response.body, false);
+  }
+  assert.equal(deepseek.values.has('deepseek_model'), false);
 });
 
 test('removing the key is refused with 409 while DeepSeek conversations exist', async () => {
@@ -312,24 +320,24 @@ test('removing the key is refused with 409 while DeepSeek conversations exist', 
 test('bootstrap refuses DeepSeek without a key or while it is switched off', async () => {
   const none = createDeepSeekService();
   const { app, bindingCalls } = createBootstrapHarness({ deepseekSettingsService: none.service });
-  const response = await callBootstrap(app, { providerType: 'deepseek' });
+  const response = await callBootstrap(app, { providerType: 'deepseek', model: 'deepseek-flash' });
   assert.equal(response.statusCode, 400);
   assert.equal(response.body.code, 'DEEPSEEK_NOT_CONFIGURED');
   assert.equal(response.body.error, 'DeepSeek API key is not configured');
 
   const off = createDeepSeekService({ initial: { deepseek_api_key: TEST_KEY, deepseek_enabled: 'false' } });
   const offHarness = createBootstrapHarness({ deepseekSettingsService: off.service });
-  const offResponse = await callBootstrap(offHarness.app, { providerType: 'deepseek' });
+  const offResponse = await callBootstrap(offHarness.app, { providerType: 'deepseek', model: 'deepseek-flash' });
   assert.equal(offResponse.statusCode, 400);
   assert.equal(offResponse.body.code, 'DEEPSEEK_NOT_CONFIGURED');
   assert.match(offResponse.body.error, /switched off/);
   assert.equal(bindingCalls.length + offHarness.bindingCalls.length, 0);
 });
 
-test('bootstrap binds a DeepSeek conversation on the default model at high effort', async () => {
+test('bootstrap binds a DeepSeek conversation on the model it names at high effort', async () => {
   const deepseek = createDeepSeekService({ initial: { deepseek_api_key: TEST_KEY } });
   const { app, bindingCalls } = createBootstrapHarness({ deepseekSettingsService: deepseek.service });
-  const response = await callBootstrap(app, { providerType: 'deepseek' });
+  const response = await callBootstrap(app, { providerType: 'deepseek', model: 'deepseek-flash' });
   assert.equal(response.statusCode, 200);
   assert.equal(bindingCalls.length, 1);
   assert.equal(bindingCalls[0].model, 'deepseek-flash');
@@ -362,7 +370,6 @@ test('model variants list the DeepSeek models while the provider is on', async (
   const { app } = createBootstrapHarness({ deepseekSettingsService: deepseek.service });
   const response = await callRoute(route(app, 'GET', '/api/model-variants'), { headers: {} });
   assert.deepEqual(response.body.deepseekModels, {
-    defaultModel: 'deepseek-flash',
     availableModels: ['deepseek-flash', 'deepseek-v4-pro'],
     enabledModels: ['deepseek-flash', 'deepseek-v4-pro'],
     autoEnableNew: true,

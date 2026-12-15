@@ -89,7 +89,8 @@ test.describe("DeepSeek provider", () => {
     await expect(page.locator("#deepseek-enabled-toggle")).toBeChecked();
     await expect(page.locator("#deepseek-api-key-input")).toHaveValue("");
     await expect(page.locator("#deepseek-api-key-input")).toHaveAttribute("placeholder", /Saved API key/);
-    await expect(page.locator("#deepseek-model-select option")).toHaveText(DISCOVERED);
+    // No default-model field: the list lives in Select Models and New Chat.
+    await expect(page.locator("#deepseek-model-select")).toHaveCount(0);
     await expect(page.locator("#deepseek-base-url-input")).toHaveValue(fake.baseUrl);
     expect(await page.content()).not.toContain(TEST_KEY);
   });

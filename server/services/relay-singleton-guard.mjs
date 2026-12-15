@@ -84,6 +84,21 @@ export function currentBootId({ platform = process.platform, readFile = fs.readF
 }
 
 /**
+ * Who held a stale lock, for the recovery line: its pid, its start and how
+ * long before this start that was. With the runtime's exit line (or its
+ * absence) this tells a stop from a kill or a native abort.
+ */
+export function staleHolderText(lock, nowMs = Date.now()) {
+  if (!lock) return "holder unknown: the lock could not be read";
+  const pid = Number.isInteger(lock.pid) ? lock.pid : "unknown";
+  const started = typeof lock.startedAt === "string" && lock.startedAt ? lock.startedAt : "";
+  const startedMs = Date.parse(started);
+  const minutes = Number.isFinite(startedMs) ? Math.max(0, Math.round((nowMs - startedMs) / 60_000)) : null;
+  const age = minutes === null ? "" : `, ${minutes} min ago`;
+  return `holder pid=${pid}, started ${started || "unknown"}${age}, ended uncleanly`;
+}
+
+/**
  * A process's start as the system keeps it, which no later clock step moves:
  * Windows' creation time (exact), Linux's start in ticks since boot with the
  * boot id, elsewhere `ps` (to the second). Null when it cannot be told.
@@ -183,6 +198,35 @@ export function lockHolderMayRun({
   return true;
 }
 
+/**
+ * Whether the process a record names is known to be the one recorded: the
+ * record carries a holder identity, the pid's identity can be told now and
+ * its start (and on Linux its boot) is the recorded one. The reverse of
+ * lockHolderMayRun's reading of an unknown start: what a kill needs, where
+ * a guess must mean "leave it" (no koffi, tasklist failed, a pid reused by
+ * another node.exe). Liveness is the caller's.
+ */
+export function holderIdentityKnown({ record, identityOf = processIdentity, bootIdOf = currentBootId }) {
+  const pid = Number.parseInt(String(record?.pid ?? ""), 10);
+  const holder = record?.holder;
+  if (!Number.isInteger(pid) || pid <= 1 || !holder || holder.start === undefined || holder.start === null) return false;
+  let current = null;
+  try { current = identityOf(pid); } catch { return false; }
+  if (!current || current.start === undefined || current.start === null) return false;
+  let runningBoot = current.bootId || "";
+  if (!runningBoot) try { runningBoot = bootIdOf(); } catch {}
+  const recordedBoot = holder.bootId || record.bootId;
+  if (recordedBoot && runningBoot && recordedBoot !== runningBoot) return false;
+  return sameStart(holder.start, current.start);
+}
+
+// How long a relay's boot waits for the lock's holder to end: on Windows a
+// relay just ended (its supervisor killed) can answer kill(0) for a while.
+// Elsewhere, and for the other locks, nothing waits.
+export function bootHolderExitWaitMs(platform = process.platform) {
+  return platform === "win32" ? 5000 : 0;
+}
+
 function hashToken(value) {
   const token = String(value || "").trim();
   if (!token) return "";
@@ -229,6 +273,9 @@ export function createRelaySingletonGuard({
   platform = process.platform,
   imageNameOf = processImageName,
   relayImages = relayImageNames(),
+  // How long a holder that may still run is watched before the lock counts
+  // as held (the relay's boot: bootHolderExitWaitMs); 0, not at all.
+  holderExitWaitMs = 0,
   // An unreadable lock is read again for `readRetryMs`; still unreadable,
   // it is stale only when its time is more than `unreadableStaleMs` off.
   readRetryMs = 2000,
@@ -305,6 +352,23 @@ export function createRelaySingletonGuard({
 
   const held = (message) => Object.assign(new Error(message), { code: "ERELAYLOCKED" });
   const RENAME_RETRY_MS = [50, 100, 200, 400, 800];
+
+  // Whether the lock's holder may run still, asked again every 100 ms for
+  // `holderExitWaitMs`: one that ends meanwhile leaves a stale lock. Answers
+  // how long it waited, for the refusal.
+  function holderRunsOn(lock) {
+    const mayRun = () => lockHolderMayRun({ lock, isProcessAlive: processAlive, identityOf, bootIdOf, startedAtOf, bootTime, platform, imageNameOf, relayImages });
+    if (!mayRun()) return { runs: false };
+    const started = clock();
+    while (clock() - started < holderExitWaitMs) {
+      sleep(100);
+      if (!mayRun()) {
+        logger?.warn?.(`[server] The relay lock's holder (pid=${lock.pid}) ended after this start waited ${clock() - started} ms.`);
+        return { runs: false };
+      }
+    }
+    return { runs: true, waitedMs: holderExitWaitMs };
+  }
 
   // The lock as judged: its fields, or for one that cannot be read its size
   // and time, which a moved-aside file must still have to be the same lock.
@@ -386,14 +450,16 @@ export function createRelaySingletonGuard({
 
       // A lock from before the last boot, or whose pid now belongs to a
       // process started after it, is stale (a crash, a power loss, a forced
-      // reboot): recovered below.
-      if (existingPid && lockHolderMayRun({ lock: existingLock, isProcessAlive: processAlive, identityOf, bootIdOf, startedAtOf, bootTime, platform, imageNameOf, relayImages })) {
+      // reboot), or whose holder ends while this start waits: recovered below.
+      const holder = existingPid ? holderRunsOn(existingLock) : { runs: false };
+      if (holder.runs) {
         const owner = existingTokenHash && existingTokenHash === currentTokenHash
           ? "Relay already running"
           : "Relay appears to be owned by another live process";
+        const waited = holder.waitedMs ? `, still running after this start waited ${holder.waitedMs / 1000} s` : "";
         // Delete the lock only when its holder cannot be told to be a relay.
         const known = existingLock.holder && identityOf(existingPid);
-        throw held(`${owner} (pid=${existingPid}, startedAt=${existingStartedAt}; lock ${lockFilePath}). ${known
+        throw held(`${owner} (pid=${existingPid}, startedAt=${existingStartedAt}${waited}; lock ${lockFilePath}). ${known
           ? `It is held by relay process ${existingPid}: oar stop, or end process ${existingPid}.`
           : `If no relay is running, end process ${existingPid} or delete the lock.`}`);
       }
@@ -422,7 +488,7 @@ export function createRelaySingletonGuard({
         throw held(`Another relay took the lock ${lockFilePath} while this one recovered it.`);
       }
       try { fs.unlinkSync(moved); } catch {}
-      logger?.warn?.(`[server] Recovered stale singleton lock: ${lockFilePath}`);
+      logger?.warn?.(`[server] Recovered stale singleton lock: ${lockFilePath} (${staleHolderText(judged.lock, clock())})`);
       try {
         return writeLock();
       } catch (error) {

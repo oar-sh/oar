@@ -34,7 +34,8 @@ import {
 } from './cli-process-runner.mjs';
 import { resolveNpmInvocation } from './oar-cli-helpers.mjs';
 import { windowsSystemToolPath } from '../../shared/windows-system-tools.mjs';
-import { createRelaySingletonGuard, currentBootId, lockHolderMayRun, processIdentity } from './relay-singleton-guard.mjs';
+import { checkKillTarget } from '../../shared/process-kill-guard.mjs';
+import { createRelaySingletonGuard, currentBootId, holderIdentityKnown, lockHolderMayRun, processIdentity } from './relay-singleton-guard.mjs';
 
 /**
  * Installs the agent SDKs (and koffi on Windows) on demand, from the pins
@@ -205,6 +206,11 @@ export function createAgentSdkStore({
   holderMayRun = (record) => lockHolderMayRun({ lock: record, platform }),
   identityOf = processIdentity,
   bootIdOf = currentBootId,
+  // Whether an install's owner is known to be the npm it recorded: only
+  // then is it killed (an unknown start means "leave it", unlike a lease).
+  orphanIsKnown = (record) => holderIdentityKnown({ record, identityOf, bootIdOf }),
+  // The relay's parent (its supervisor), never killed with `pid`.
+  parentPid = process.ppid,
   lockFactory = (lockPath) => createRelaySingletonGuard({
     lockPath, pid, token: crypto.randomBytes(16).toString('hex'), logger: { warn: () => {} }, platform,
   }),
@@ -573,7 +579,10 @@ export function createAgentSdkStore({
       if (/\.partial-[0-9a-f]+$/.test(name)) {
         try {
           const owner = JSON.parse(fsImpl.readFileSync(path.join(full, '.owner.json'), 'utf8'));
-          if (owner?.pid && holderMayRun(owner)) killOrphan(owner.pid);
+          // Killed only when it is known to be that npm: a guess could hit the
+          // pid of another process, the relay's own included. An npm left
+          // running only delays the folder's removal (moveAside, next start).
+          if (owner?.pid && holderMayRun(owner) && orphanIsKnown(owner)) killOrphan(owner.pid);
         } catch {}
         removals.push(removeTreeAsync(full));
       } else if (/^\.trash-[0-9a-f]+$/.test(name)) {
@@ -650,7 +659,8 @@ export function createAgentSdkStore({
 
   // An npm a dead install left running (POSIX runs it detached, as a group).
   function killOrphan(orphanPid) {
-    if (platform === 'win32') return killWindowsTree(orphanPid);
+    if (platform === 'win32') return killWindowsTree(orphanPid, 'agent-sdk-store orphan');
+    if (!mayKill(orphanPid, 'agent-sdk-store orphan')) return;
     try {
       processKillImpl(-orphanPid, 'SIGKILL');
     } catch {
@@ -658,8 +668,13 @@ export function createAgentSdkStore({
     }
   }
 
+  function mayKill(target, by) {
+    return checkKillTarget(target, { tree: true, by, selfPid: pid, parentPid, logger });
+  }
+
   // A Windows process and everything it started (taskkill, no PowerShell).
-  function killWindowsTree(treePid) {
+  function killWindowsTree(treePid, by) {
+    if (!mayKill(treePid, by)) return;
     try {
       // System32's own, not whatever PATH holds under that name.
       const killer = spawnImpl(windowsSystemToolPath('taskkill', { env }), ['/PID', String(Number(treePid)), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
@@ -747,11 +762,12 @@ export function createAgentSdkStore({
     // Windows: npm runs under cmd.exe (npm.cmd needs a shell), and killing
     // the shell would leave npm's node running; the whole tree goes.
     if (platform === 'win32') {
-      if (child?.exitCode === null && Number(child?.pid) > 0) killWindowsTree(child.pid);
+      if (child?.exitCode === null && Number(child?.pid) > 0) killWindowsTree(child.pid, 'agent-sdk-store npm');
       return;
     }
-    killProcessTree(child, 'SIGTERM', { platform, processKillImpl });
-    const escalation = setTimeoutImpl(() => killProcessTree(child, 'SIGKILL', { platform, processKillImpl }), KILL_ESCALATION_MS);
+    const guard = { by: 'agent-sdk-store npm', selfPid: pid, parentPid, logger };
+    killProcessTree(child, 'SIGTERM', { platform, processKillImpl, guard });
+    const escalation = setTimeoutImpl(() => killProcessTree(child, 'SIGKILL', { platform, processKillImpl, guard }), KILL_ESCALATION_MS);
     escalation?.unref?.();
   }
 

@@ -227,14 +227,37 @@ test('Copilot off and only Claude on: a Claude create goes through, bound to Cla
   assert.equal(bindingCalls[0].options.providerType, 'claude');
 });
 
-test('Copilot on or unset: a create naming nothing is still a Copilot chat', async () => {
+test('Copilot on or unset: a create naming nothing is refused with MODEL_REQUIRED and the offered list, nothing created', async () => {
   for (const copilotEnabled of ['true', null]) {
-    const { app, bindingCalls } = createBootstrapHarness({ copilotEnabled });
+    const { app, bindingCalls, insertedConversations } = createBootstrapHarness({ copilotEnabled });
     const response = await callBootstrap(app, {});
-    assert.equal(response.statusCode, 200, JSON.stringify(response.body));
-    assert.equal(bindingCalls.length, 1);
-    assert.equal(bindingCalls[0].options.providerType, 'github');
+    assert.equal(response.statusCode, 400, JSON.stringify(response.body));
+    assert.equal(response.body.code, 'MODEL_REQUIRED');
+    assert.equal(response.body.error, 'Name a model: auto, gpt-5.4-mini. No conversation was created.');
+    assert.deepEqual(response.body.supportedModels, ['auto', 'gpt-5.4-mini']);
+    assert.equal(bindingCalls.length, 0);
+    assert.equal(insertedConversations.length, 0);
   }
+});
+
+test('a create naming a provider but no model is refused with that provider\'s models, never its settings model', async () => {
+  const { app, bindingCalls, insertedConversations } = createBootstrapHarness({ copilotEnabled: 'true', claudeSettings: CLAUDE_ONLY });
+  for (const body of [{ providerType: 'claude' }, { providerType: 'claude', model: '' }]) {
+    const response = await callBootstrap(app, body);
+    assert.equal(response.statusCode, 400, JSON.stringify(body));
+    assert.equal(response.body.code, 'MODEL_REQUIRED');
+    assert.equal(response.body.error, 'Name a model: claude-sonnet-5. No conversation was created.');
+    assert.deepEqual(response.body.supportedModels, ['claude-sonnet-5']);
+  }
+  const copilot = await callBootstrap(app, { providerType: 'github' });
+  assert.equal(copilot.body.code, 'MODEL_REQUIRED');
+  assert.deepEqual(copilot.body.supportedModels, ['auto', 'gpt-5.4-mini']);
+  assert.equal(bindingCalls.length, 0);
+  assert.equal(insertedConversations.length, 0);
+  // With the model named, the same create goes through on that model.
+  const named = await callBootstrap(app, { providerType: 'claude', model: 'claude-sonnet-5' });
+  assert.equal(named.statusCode, 200, JSON.stringify(named.body));
+  assert.equal(bindingCalls[0].options.providerType, 'claude');
 });
 
 test('Copilot off: a Copilot model with its effort, or provider "copilot", names Copilot as the first send does', async () => {

@@ -34,13 +34,15 @@ async function posted(input) {
 
 test('the Claude API tab\'s Save sends every field the tab shows', async () => {
   // As saveClaudeApiSettings builds it.
-  const tab = { apiKey: TEST_KEY, model: 'claude-sonnet-5-5', monthlyCapUsd: 25.5, enabled: true };
+  const tab = { apiKey: TEST_KEY, monthlyCapUsd: 25.5, enabled: true };
   assert.deepEqual(await posted(tab), tab);
+  // No default model: a model named by a caller is not sent.
+  assert.deepEqual(await posted({ ...tab, model: 'claude-sonnet-5-5' }), tab);
   // No key typed (one is saved) and an emptied cap: the key is left out,
   // the cap goes as null (no cap).
   assert.deepEqual(
     await posted({ ...tab, apiKey: '', monthlyCapUsd: null }),
-    { model: 'claude-sonnet-5-5', monthlyCapUsd: null, enabled: true },
+    { monthlyCapUsd: null, enabled: true },
   );
 });
 

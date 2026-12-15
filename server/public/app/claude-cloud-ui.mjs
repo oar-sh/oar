@@ -405,18 +405,9 @@ function uniqueModelIds(values = []) {
   return out;
 }
 
-/** The models a cloud chat may start with: the tab's list plus its default. */
+/** The models a cloud chat may start with: the tab's list. */
 export function claudeCloudModelIds(settings = null) {
-  return uniqueModelIds([
-    ...(Array.isArray(settings?.models) ? settings.models : []),
-    settings?.defaultModel,
-  ]);
-}
-
-export function claudeCloudDefaultModel(settings = null, models = claudeCloudModelIds(settings)) {
-  const preferred = String(settings?.defaultModel || '').trim();
-  if (preferred && models.includes(preferred)) return preferred;
-  return models[0] || '';
+  return uniqueModelIds(Array.isArray(settings?.models) ? settings.models : []);
 }
 
 function plainModelId(modelId) {

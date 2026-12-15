@@ -438,6 +438,16 @@ test('Move: posts the target with the slice\'s and the milestone\'s versions as 
   const row = host.querySelector('[data-slice-id="slc_s1"]');
   assert.equal(row.querySelector('button.project-slice-head').getAttribute('aria-expanded'), 'true');
   assert.equal(document.activeElement, row, 'the slice\'s row has the focus');
+  // The relay's word of the move reloads the page once more: the row drawn anew keeps the focus.
+  ui.noteProjectPageChanged({ projectId: 'prj_walnut' });
+  await wait(DEBOUNCE);
+  const redrawn = host.querySelector('[data-slice-id="slc_s1"]');
+  assert.notEqual(redrawn, row, 'the reload drew the row anew');
+  assert.equal(document.activeElement, redrawn, 'the row drawn anew has the focus');
+  // So does the slice's "…" through a repaint.
+  redrawn.querySelector('[data-page-action="slice-menu"]').focus();
+  repaint();
+  assert.equal(document.activeElement, host.querySelector('[data-slice-id="slc_s1"] [data-page-action="slice-menu"]'));
   // At the end, into the parked one: after is null.
   const again = await openMove();
   pick(again, 'milestone', 'mil_p');
@@ -1424,6 +1434,34 @@ test('milestone funnel: only on a milestone with slices; its popover opens besid
     assert.equal(milestonePopover(), null, 'closing the page closes it');
   } finally {
     ui.closeProjectPage();
+    moreMilestones = [];
+    window.localStorage.clear();
+  }
+});
+
+test('milestone funnel: its popover sits under the funnel, right edges level, but never runs off the left of a narrow or zoomed screen', async () => {
+  window.localStorage.clear();
+  moreMilestones = [MIL_MIXED];
+  const innerWidth = Object.getOwnPropertyDescriptor(window, 'innerWidth');
+  try {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 412 });
+    host.replaceChildren();
+    await ui.openProjectPage('prj_walnut', { repaint });
+    milestoneFunnel('mil_mix').getBoundingClientRect = () => ({ left: 300, top: 200, right: 352, bottom: 230, width: 52, height: 30 });
+    openMilestoneFunnel('mil_mix');
+    const place = (width) => {
+      milestonePopover().getBoundingClientRect = () => ({ left: 0, top: 0, right: width, bottom: 300, width, height: 300 });
+      window.dispatchEvent(new window.Event('resize'));
+      return milestonePopover().style.right;
+    };
+    assert.equal(milestonePopover().style.top, '234px');
+    assert.equal(place(280), '60px', 'room enough: its right edge at the funnel\'s');
+    assert.equal(place(380), '24px', 'wider: moved right so its left edge stays 8 px in');
+    assert.equal(place(396), '8px', 'as wide as the screen allows: 8 px from either side');
+  } finally {
+    ui.closeProjectPage();
+    if (innerWidth) Object.defineProperty(window, 'innerWidth', innerWidth);
+    else delete window.innerWidth;
     moreMilestones = [];
     window.localStorage.clear();
   }

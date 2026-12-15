@@ -55,13 +55,13 @@ test('overlapping GitHub models do not require a new OpenAI conversation', () =>
   assert.equal(shouldRequireNewOpenAIConversation({
     shouldCreateConversation: false,
     runtimeUsesOpenAI: false,
-    requestedConfiguredOpenAIModel: true,
+    requestedOpenAIListedModel: true,
     githubModelAvailable: true,
   }), false);
   assert.equal(shouldRequireNewOpenAIConversation({
     shouldCreateConversation: false,
     runtimeUsesOpenAI: false,
-    requestedConfiguredOpenAIModel: true,
+    requestedOpenAIListedModel: true,
     githubModelAvailable: false,
   }), true);
 });

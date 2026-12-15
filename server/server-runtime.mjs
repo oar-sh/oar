@@ -38,7 +38,7 @@ import { mapRelayActivityRow, mapRelayThoughtRow, sanitizeActivityText } from '.
 import { createImageConversationRepository } from './repositories/image-conversation-repository.mjs';
 import { registerSessionsRoutes } from './routes/sessions-routes.mjs';
 import { registerMessagesRoutes } from './routes/messages-routes.mjs';
-import { buildDequeuedRelayMessage, dequeuePendingMessageForWorkerLoop } from './routes/messages-worker-claim-routes.mjs';
+import { buildDequeuedRelayMessage, dequeuePendingMessageForWorkerLoop, modelRequiredFailure } from './routes/messages-worker-claim-routes.mjs';
 import { claudeApiRemedyText } from './routes/messages-worker-output-routes.mjs';
 import { registerAskUserRoutes } from './routes/ask-user-routes.mjs';
 import { registerRelayBoardRoutes } from './routes/relay-board-routes.mjs';
@@ -70,16 +70,16 @@ import { createProjectParts } from './services/project-tool.mjs';
 import { createDeleteArchiveService } from './services/delete-archive-service.mjs';
 import { createStatusEventService } from './services/status-event-service.mjs';
 import { createClaudeAuthService } from './services/claude-auth-service.mjs';
-import { DEEPSEEK_API_KEY_SETTING_KEY } from './services/deepseek-settings-service.mjs';
-import { createWorkerPostRedaction } from './services/worker-secret-redaction.mjs';
+import { createProviderRefreshSecrets } from './services/provider-refresh-secrets.mjs';
+import { createWorkerPostRedaction, readEnvProviderKeys } from './services/worker-secret-redaction.mjs';
 import { deepseekCardCurrency } from './services/plan-usage-deepseek.mjs';
-import { CLAUDE_API_KEY_SETTING_KEY, createClaudeApiSettingsService } from './services/claude-api-settings-service.mjs';
+import { createClaudeApiSettingsService } from './services/claude-api-settings-service.mjs';
 import { createProviderModelStateStore } from './services/provider-model-state.mjs';
-import { OPENAI_API_KEY_SETTING_KEY, createOpenAIProviderSettings } from './services/openai-provider-settings.mjs';
+import { createOpenAIProviderSettings } from './services/openai-provider-settings.mjs';
 import { createClaudeProviderSettings } from './services/claude-provider-settings.mjs';
 import { createClaudeCloudProvider } from './services/claude-cloud-provider.mjs';
-import { CURSOR_API_KEY_SETTING_KEY, createCursorProviderSettings } from './services/cursor-provider-settings.mjs';
-import { GROK_API_KEY_SETTING_KEY, createGrokProviderSettings } from './services/grok-provider-settings.mjs';
+import { createCursorProviderSettings } from './services/cursor-provider-settings.mjs';
+import { createGrokProviderSettings } from './services/grok-provider-settings.mjs';
 import { createDeepSeekProvider } from './services/deepseek-provider.mjs';
 import { createAppSettings } from './services/app-settings.mjs';
 import { buildProviderRefreshTable, createModelRefreshLedger, createModelRefreshSettings, refreshProviderModels } from './services/provider-model-refresh.mjs';
@@ -203,10 +203,10 @@ import { createContextSnapshotService } from './services/context-snapshot-servic
 import { createClaudeSessionRootResolver } from './services/claude-session-root-service.mjs';
 import { createCursorSessionRootResolver } from './services/cursor-session-root-service.mjs';
 import { createGitChangesService } from './services/git-changes-service.mjs';
-import { createRelaySingletonGuard } from './services/relay-singleton-guard.mjs';
+import { bootHolderExitWaitMs, createRelaySingletonGuard } from './services/relay-singleton-guard.mjs';
 import { startRelayMemoryLog } from './relay-heap-guard.mjs';
 import { TAKEOVER_PROGRESS_FILE, adoptEarlierDatabase, earlierDatabaseFolders, lostPackageDatabaseWarning, packageDatabaseEvidence } from './services/earlier-database-service.mjs';
-import { checkDatabaseFile, resolveDatabaseFile, settleDatabaseFile } from './services/database-file.mjs';
+import { checkDatabaseFile, openRelayDatabase, resolveDatabaseFile, settleDatabaseFile } from './services/database-file.mjs';
 import { describeBackups, describeNextBackup, maybeBackupBeforeStart, resolveBackupDir, writeDbLastRun } from './services/db-backup-service.mjs';
 import { createFileCapabilities } from './services/file-capability.mjs';
 import { createMediaTags } from './services/media-tag.mjs';
@@ -409,16 +409,8 @@ const providerModelState = createProviderModelStateStore({
 const modelRefreshLedger = createModelRefreshLedger({
   readSetting: readAppSettingValue,
   writeSetting: (key, value, stamp) => stmts.upsertAppSetting.run(key, value, stamp),
-  // What a provider's refresh error may echo: its key or token, cut out
-  // before the error is stored, shown in Settings or logged.
-  secretsFor: (provider) => ({
-    openai: () => [readAppSettingValue(OPENAI_API_KEY_SETTING_KEY)],
-    cursor: () => [readAppSettingValue(CURSOR_API_KEY_SETTING_KEY), readCursorDashboardSessionToken()],
-    deepseek: () => [readAppSettingValue(DEEPSEEK_API_KEY_SETTING_KEY)],
-    'claude-api': () => [readAppSettingValue(CLAUDE_API_KEY_SETTING_KEY)],
-    grok: () => [readAppSettingValue(GROK_API_KEY_SETTING_KEY), process.env.XAI_API_KEY, readGrokCliAuthKey()?.key],
-    claude: () => [process.env.ANTHROPIC_API_KEY],
-  }[provider]?.() || []),
+  // A provider's saved and environment keys (provider-refresh-secrets.mjs).
+  secretsFor: createProviderRefreshSecrets({ readSetting: readAppSettingValue, readCursorToken: () => readCursorDashboardSessionToken(), readGrokCliKey: () => readGrokCliAuthKey()?.key, env: process.env }),
 });
 
 /** The folder override of a workspace root, or null (inherit); tolerant of a missing table. */
@@ -550,6 +542,7 @@ const relaySingletonGuard = createRelaySingletonGuard({
   pid: process.pid,
   // The SHA-256 of the owner token, as the lock always stored it.
   tokenHash: ownerSecretStore.ownerTokenHash(),
+  holderExitWaitMs: bootHolderExitWaitMs(),
   logger: console,
 });
 try {
@@ -1188,20 +1181,8 @@ function resolveRequestedModel(model) {
   const requested = String(model || '').trim();
   const state = getModelCatalogState();
   const availableModels = Array.isArray(state.models) ? state.models : [];
-  const fallbackModel = String(state.currentModel || state.defaultModel || DEFAULT_MODEL).trim() || DEFAULT_MODEL;
-  const fallbackVariant = fallbackModel.toLowerCase() === AUTO_MODEL_SENTINEL
-    ? AUTO_MODEL_SENTINEL
-    : fallbackModel;
-
-  if (!requested) {
-    return {
-      ok: true,
-      model: fallbackModel,
-      modelVariantId: fallbackVariant,
-      reasoningEffort: null,
-      warning: null,
-    };
-  }
+  // No model named: refused, never the catalogue's current or default one.
+  if (!requested) return { ok: false, error: 'Name a model', available: availableModels };
 
   if (requested.toLowerCase() === AUTO_MODEL_SENTINEL) {
     return {
@@ -1291,11 +1272,10 @@ updateModelCatalog({ models: [DEFAULT_MODEL], currentModel: DEFAULT_MODEL, defau
 
 // ─── SQLite Setup ─────────────────────────────────────────────────────────────
 const databaseCreatedAtStart = databaseFile.created;
-const db = new Database(DB_PATH);
+const db = openRelayDatabase(Database, DB_PATH, { logger: console });
 if (process.platform !== 'win32') {
   fs.chmodSync(DB_PATH, 0o600);
 }
-db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
 if (process.platform !== 'win32') {
   for (const sqlitePath of [`${DB_PATH}-wal`, `${DB_PATH}-shm`]) {
@@ -1417,7 +1397,7 @@ const { claudeCloudCredentials, claudeCloudClient, claudeCloudSettingsService, g
 // saved keys now, and the DeepSeek and Claude API saves below note each key
 // they write: one
 // changed before any worker has posted is still redacted.
-const workerPostRedaction = createWorkerPostRedaction({ readSetting: readAppSettingValue });
+const workerPostRedaction = createWorkerPostRedaction({ readSetting: readAppSettingValue, readOtherKeys: () => readEnvProviderKeys(process.env) });
 // Claude API: Claude chats on a Console API key, one key per relay. The key
 // stays in the settings table; GET routes answer `configured`, never the key.
 // Before its own discovery the Claude provider's models stand in.
@@ -1634,18 +1614,18 @@ function buildSessionWorkerLaunchEnvForSession(targetSessionId) {
   const cleared = applyClaudeApiProviderEnvironment(applyDeepSeekProviderEnvironment(applyClaudeCloudProviderEnvironment(applyCopilotSdkProviderEnvironment(applyGrokProviderEnvironment(applyCursorProviderEnvironment(applyClaudeProviderEnvironment(applyOpenAIProviderEnvironment(sessionWorkerLaunchEnv))))))));
   // A Claude Cloud conversation gets its own worker and nothing else: it must
   // never reach the Copilot fall-through at the end of this function. The
-  // environment names the worker and the model, no credential.
+  // environment names the worker and the model, no credential. Every
+  // provider's model is the chat's own: no settings model stands in (a turn
+  // without one fails at the claim, modelRequiredFence).
   if (providerType === 'claude-cloud') {
-    const cloudSettings = getClaudeCloudProviderSettings();
-    const cloudModel = String(runtimeSession?.provider_model || runtimeSession?.model || cloudSettings.defaultModel).trim();
+    const cloudModel = String(runtimeSession?.provider_model || runtimeSession?.model || '').trim();
     return applyClaudeCloudProviderEnvironment(cleared, {
       enabled: true,
       model: cloudModel,
     });
   }
   if (providerType === 'claude') {
-    const claudeSettings = getClaudeProviderSettings();
-    const claudeModel = String(runtimeSession?.provider_model || runtimeSession?.model || claudeSettings.model).trim();
+    const claudeModel = String(runtimeSession?.provider_model || runtimeSession?.model || '').trim();
     return applyClaudeProviderEnvironment(cleared, {
       enabled: true,
       model: claudeModel,
@@ -1653,7 +1633,7 @@ function buildSessionWorkerLaunchEnvForSession(targetSessionId) {
   }
   if (providerType === 'cursor') {
     const cursorSettings = getCursorProviderSettings();
-    const cursorModel = String(runtimeSession?.provider_model || runtimeSession?.model || cursorSettings.model).trim();
+    const cursorModel = String(runtimeSession?.provider_model || runtimeSession?.model || '').trim();
     return applyCursorProviderEnvironment(cleared, {
       enabled: true,
       model: cursorModel,
@@ -1668,7 +1648,7 @@ function buildSessionWorkerLaunchEnvForSession(targetSessionId) {
     const deepseekSettings = getDeepSeekProviderSettings();
     return applyDeepSeekProviderEnvironment(cleared, {
       enabled: true,
-      model: String(runtimeSession?.provider_model || runtimeSession?.model || deepseekSettings.model).trim(),
+      model: String(runtimeSession?.provider_model || runtimeSession?.model || '').trim(),
       apiKey: deepseekSettings.apiKey,
       baseUrl: deepseekSettings.baseUrl,
       configDir: DEEPSEEK_CLAUDE_CONFIG_DIR,
@@ -1683,13 +1663,12 @@ function buildSessionWorkerLaunchEnvForSession(targetSessionId) {
     const claudeApiSettings = getClaudeApiProviderSettings();
     return applyClaudeApiProviderEnvironment(cleared, {
       enabled: true,
-      model: String(runtimeSession?.provider_model || runtimeSession?.model || claudeApiSettings.model).trim(),
+      model: String(runtimeSession?.provider_model || runtimeSession?.model || '').trim(),
       apiKey: claudeApiSettings.apiKey,
     });
   }
   if (providerType === 'grok') {
-    const grokSettings = getGrokProviderSettings();
-    const grokModel = String(runtimeSession?.provider_model || runtimeSession?.model || grokSettings.model).trim();
+    const grokModel = String(runtimeSession?.provider_model || runtimeSession?.model || '').trim();
     return applyGrokProviderEnvironment(cleared, {
       enabled: true,
       model: grokModel,
@@ -1715,7 +1694,7 @@ function buildSessionWorkerLaunchEnvForSession(targetSessionId) {
     });
   }
   const settings = getOpenAIProviderSettings();
-  const model = String(runtimeSession?.provider_model || runtimeSession?.model || settings.model).trim();
+  const model = String(runtimeSession?.provider_model || runtimeSession?.model || '').trim();
   // BYOK first, worker kind second: the OpenAI applier owns the
   // COPILOT_PROVIDER_* family (the SDK worker re-expresses it as the session's
   // inference.providers because the runtime ignores it for SDK-created
@@ -3472,6 +3451,7 @@ async function requestSessionWorkerSocketDelivery({ sessionId, pid, reason = 'wo
     // through the billing fence (messages-worker-claim-routes.mjs).
     copilotClaimCheck,
     onCopilotFence: handleCopilotFence,
+    onModelFence: (fence) => failFencedRow(fence, 'model-required', modelRequiredFailure()),
     // The fence check above, asked again before every claim: ensureWorker
     // and a transient error's backoff both wait.
     isReplacementFenced: () => workerReplacementFence.isHeld(requesterSessionId, pid),
@@ -3497,7 +3477,6 @@ async function requestSessionWorkerSocketDelivery({ sessionId, pid, reason = 'wo
     configuredConversationSessionMode,
     normalizeRelayMode,
     defaultRelayMode: DEFAULT_RELAY_MODE,
-    defaultModel: DEFAULT_MODEL,
     getCursorProviderSettings,
     getClaudeCloudProviderSettings,
     projectHint: (conversationId, messageId) => projectParts.sessionHint(conversationId, messageId),
@@ -4096,9 +4075,7 @@ function copilotClaimCheck() {
 }
 
 function handleCopilotFence(fence) {
-  const row = stmts.findQById.get(fence?.messageId);
-  if (!row || String(row.status || '') !== 'pending') return;
-  failRecoveredRowTerminally(row, 'copilot-switched-off', {
+  failFencedRow(fence, 'copilot-switched-off', {
     failureRecord: {
       kind: 'copilot-switched-off',
       error: 'copilot-switched-off',
@@ -4108,6 +4085,11 @@ function handleCopilotFence(fence) {
     },
     failureText: copilotSwitchedOffNoteText(),
   });
+}
+// A row the claim fenced (Copilot off, no model) fails with its note while still pending.
+function failFencedRow(fence, reason, failure) {
+  const row = stmts.findQById.get(fence?.messageId);
+  if (row && String(row.status || '') === 'pending') failRecoveredRowTerminally(row, reason, failure);
 }
 
 // A Copilot chat's worker is not launched while Copilot is switched off: its
@@ -4767,7 +4749,7 @@ agentSdkStore.onReady(({ id } = {}) => {
   agentSdkLaunchGate.onReady(id);
   const providers = { claude: ['claude'], cursor: ['cursor'] }[id];
   if (!providers) return;
-  void refreshProviderModels({ table: modelRefreshTable, providers, reason: 'agent-sdk-installed', gate: 'isSetUp' }).catch((error) => {
+  void refreshProviderModels({ table: modelRefreshTable, providers, reason: 'agent-sdk-installed', gate: 'isSetUp', redact: modelRefreshLedger.redact }).catch((error) => {
     console.warn(`[agent-sdk] model refresh after the ${id} install failed: ${error?.message || error}`);
   });
 });
@@ -4775,7 +4757,7 @@ const modelRefreshScheduler = createModelRefreshScheduler({
   getSettings: () => modelRefreshSettings.get(),
   getLast: () => modelRefreshLedger.readLast(),
   getTable: () => modelRefreshTable,
-  refreshProviders: ({ providers, reason }) => refreshProviderModels({ table: modelRefreshTable, providers, reason, gate: 'isSetUp' }),
+  refreshProviders: ({ providers, reason }) => refreshProviderModels({ table: modelRefreshTable, providers, reason, gate: 'isSetUp', redact: modelRefreshLedger.redact }),
   logger: console,
 });
 
@@ -4963,7 +4945,6 @@ const sharedRouteDeps = {
   resolveRequestedReasoningEffort,
   normalizeRelayMode,
   DEFAULT_RELAY_MODE,
-  DEFAULT_MODEL,
   configuredConversationSessionMode,
   parseAttachments,
   hydrateAttachment,
@@ -6159,9 +6140,9 @@ function buildRelayReadyBannerData() {
 }
 
 // Graceful shutdown: stop timers/tunnel and release listener deterministically.
-process.on('SIGTERM', () => { void shutdownRuntime('SIGTERM'); });
-process.on('SIGINT',  () => { void shutdownRuntime('SIGINT'); });
-process.on('exit', () => {
+for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => { void shutdownRuntime(signal); });
+process.on('exit', (code) => {
+  try { console.log(`[relay] runtime exit code=${code}`); } catch {}
   try { relaySingletonGuard.release(); } catch {}
 });
 

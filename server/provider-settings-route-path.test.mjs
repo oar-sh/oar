@@ -187,7 +187,8 @@ describe('provider settings through the real runtime routes', () => {
     assert.equal(seen.openaiInitial.status, 200);
     assert.equal(seen.openaiInitial.body.configured, false);
     assert.equal(seen.openaiInitial.body.enabled, false);
-    assert.equal(seen.openaiInitial.body.model, 'gpt-4o');
+    assert.equal('model' in seen.openaiInitial.body, false, 'no default model');
+    assert.equal('imageDefaultModel' in seen.openaiInitial.body, false, 'no image default model');
     assert.equal(seen.openaiInitial.body.baseUrl, 'https://api.openai.com/v1');
 
     assert.equal(seen.openaiNoKey.status, 400);
@@ -197,7 +198,7 @@ describe('provider settings through the real runtime routes', () => {
     assert.equal(seen.openaiSave.body.ok, true);
     assert.equal(seen.openaiSave.body.configured, true);
     assert.equal(seen.openaiSave.body.enabled, true);
-    assert.equal(seen.openaiSave.body.model, 'gpt-test-route-a');
+    assert.equal('model' in seen.openaiSave.body, false, 'a posted model is ignored');
     assert.equal(seen.openaiSave.body.baseUrl, fake.baseUrl);
     assert.deepEqual(seen.openaiSave.body.models, FAKE_MODELS);
     assert.equal(seen.openaiSave.body.warning, null);
@@ -229,25 +230,25 @@ describe('provider settings through the real runtime routes', () => {
     assert.equal(seen.openaiAfterRemove.body.enabled, false);
   });
 
-  it('Claude: model, models, attribution and the background limit are saved while it stays off', () => {
+  it('Claude: models, attribution and the background limit are saved while it stays off; a model is ignored', () => {
     assert.equal(seen.claudeInitial.status, 200);
     assert.equal(seen.claudeInitial.body.enabled, false);
-    assert.equal(seen.claudeInitial.body.model, 'claude-sonnet-5');
-    assert.deepEqual(seen.claudeInitial.body.availableModels, ['claude-sonnet-5', 'claude-opus-5', 'claude-haiku-4-5']);
+    assert.equal('model' in seen.claudeInitial.body, false, 'no default model');
+    assert.deepEqual(seen.claudeInitial.body.availableModels, ['claude-opus-5', 'claude-sonnet-5', 'claude-haiku-4-5']);
 
     assert.equal(seen.claudeSave.status, 200, seen.claudeSave.text);
     assert.equal(seen.claudeSave.body.enabled, false);
-    assert.equal(seen.claudeSave.body.model, 'claude-opus-5');
+    assert.equal('model' in seen.claudeSave.body, false, 'a posted model is ignored');
     assert.equal(seen.claudeSave.body.attributionMode, 'off');
     assert.equal(seen.claudeSave.body.warning, null, 'no discovery while Claude is off');
     assert.deepEqual(seen.claudeSave.body.availableModels, ['claude-opus-5', 'claude-sonnet-5', 'claude-test-route-x']);
 
     assert.equal(seen.claudePick.status, 200, seen.claudePick.text);
-    assert.equal(seen.claudeAfter.body.model, 'claude-opus-5');
+    assert.equal('model' in seen.claudeAfter.body, false);
     assert.equal(seen.claudeAfter.body.attributionMode, 'off');
     assert.equal(seen.claudeAfter.body.backgroundCommandLimitMinutes, 240);
-    // The default model is always on; the pick adds the one ticked.
-    assert.deepEqual([...seen.claudeAfter.body.models].sort(), ['claude-opus-5', 'claude-test-route-x']);
+    // Only the model ticked is on: no default model is kept on beside it.
+    assert.deepEqual(seen.claudeAfter.body.models, ['claude-test-route-x']);
 
     assert.equal(seen.claudeBadMode.status, 400);
   });
@@ -257,9 +258,10 @@ describe('provider settings through the real runtime routes', () => {
     assert.equal(seen.cloud.body.enabled, false);
     assert.equal(seen.cloud.body.token.hasToken, false);
     assert.equal(seen.cloud.body.environments, null);
-    // The cloud default first, then the Claude models that are on after the
-    // Claude save and pick above; the one not picked is not offered.
-    assert.deepEqual(seen.cloud.body.models, ['claude-sonnet-5-5', ...seen.claudeAfter.body.models]);
+    // The Claude models that are on after the Claude save and pick above, and
+    // no cloud default; the one not picked is not offered.
+    assert.equal('defaultModel' in seen.cloud.body, false);
+    assert.deepEqual(seen.cloud.body.models, seen.claudeAfter.body.models);
     assert.ok(seen.cloud.body.models.includes('claude-test-route-x'));
     assert.ok(!seen.cloud.body.models.includes('claude-sonnet-5'));
   });
@@ -268,7 +270,7 @@ describe('provider settings through the real runtime routes', () => {
     assert.equal(seen.cursorInitial.status, 200);
     assert.equal(seen.cursorInitial.body.configured, false);
     assert.equal(seen.cursorInitial.body.enabled, false);
-    assert.equal(seen.cursorInitial.body.model, 'composer-2.5');
+    assert.equal('model' in seen.cursorInitial.body, false, 'no default model');
     assert.deepEqual(seen.cursorInitial.body.availableModels, ['composer-2.5']);
 
     assert.equal(seen.cursorNoKey.status, 400);
@@ -277,17 +279,17 @@ describe('provider settings through the real runtime routes', () => {
     assert.equal(seen.cursorSave.status, 200, seen.cursorSave.text);
     assert.equal(seen.cursorSave.body.configured, true);
     assert.equal(seen.cursorSave.body.enabled, false);
-    assert.equal(seen.cursorSave.body.model, 'composer-test-route');
+    assert.equal('model' in seen.cursorSave.body, false, 'a posted model is ignored');
     assert.equal(seen.cursorSave.body.warning, null, 'no discovery while Cursor is off');
     assert.equal(seen.cursorAfterSave.body.configured, true);
     assert.equal(seen.cursorAfterSave.body.enabled, false);
-    assert.deepEqual(seen.cursorAfterSave.body.availableModels, ['composer-test-route', 'composer-2.5']);
+    assert.deepEqual(seen.cursorAfterSave.body.availableModels, ['composer-2.5'], 'the posted model is not listed');
 
     assert.equal(seen.cursorRemove.status, 200, seen.cursorRemove.text);
     assert.equal(seen.cursorRemove.body.configured, false);
     assert.equal(seen.cursorAfterRemove.body.configured, false);
     assert.equal(seen.cursorAfterRemove.body.enabled, false);
-    assert.equal(seen.cursorAfterRemove.body.model, 'composer-test-route');
+    assert.equal('model' in seen.cursorAfterRemove.body, false);
   });
 
   it('Cursor: the plan allowances are saved together or not at all', () => {
@@ -318,22 +320,22 @@ describe('provider settings through the real runtime routes', () => {
     assert.equal(seen.cursorTokenAfterRemove.body.source, null);
   });
 
-  it('Grok: model, models and the pick are saved while it stays off', () => {
+  it('Grok: models and the pick are saved while it stays off; a model is ignored', () => {
     assert.equal(seen.grokInitial.status, 200);
     assert.equal(seen.grokInitial.body.enabled, false);
     assert.equal(seen.grokInitial.body.configured, false);
-    assert.equal(seen.grokInitial.body.model, 'grok-4.5');
+    assert.equal('model' in seen.grokInitial.body, false, 'no default model');
     assert.deepEqual(seen.grokInitial.body.availableModels, ['grok-4.5']);
 
     assert.equal(seen.grokSave.status, 200, seen.grokSave.text);
     assert.equal(seen.grokSave.body.enabled, false);
-    assert.equal(seen.grokSave.body.model, 'grok-test-route');
+    assert.equal('model' in seen.grokSave.body, false, 'a posted model is ignored');
     assert.equal(seen.grokSave.body.warning, null, 'no discovery while Grok is off');
     assert.deepEqual(seen.grokSave.body.availableModels, ['grok-test-route', 'grok-test-route-b', 'grok-test-route-c']);
 
     assert.equal(seen.grokPick.status, 200, seen.grokPick.text);
-    // The default model is always on; the pick adds the one ticked.
-    assert.deepEqual([...seen.grokAfter.body.models].sort(), ['grok-test-route', 'grok-test-route-c']);
+    // Only the model ticked is on: no default model is kept on beside it.
+    assert.deepEqual(seen.grokAfter.body.models, ['grok-test-route-c']);
     assert.equal(seen.grokAfter.body.enabled, false);
   });
 
@@ -348,7 +350,7 @@ describe('provider settings through the real runtime routes', () => {
     assert.equal(seen.grokKeySave.body.warning, null, 'no discovery while Grok is off');
     assert.equal(seen.grokAfterKeySave.body.apiKeyConfigured, true);
     assert.equal(seen.grokAfterKeySave.body.credentialSource, 'saved');
-    assert.equal(seen.grokAfterKeySave.body.model, 'grok-test-route', 'the model stays');
+    assert.deepEqual(seen.grokAfterKeySave.body.models, ['grok-test-route-c'], 'the models that are on stay');
     for (const answer of [seen.grokKeySave, seen.grokAfterKeySave]) {
       assert.equal(answer.text.includes(FAKE_XAI_KEY), false);
     }

@@ -18,9 +18,11 @@ import {
   MAX_REMEMBERED_SECRETS,
   MIN_REDACTED_KEY_PREFIX_LENGTH,
   MIN_REDACTED_SECRET_LENGTH,
+  PROVIDER_KEY_ENV_VARS,
   SAVED_PROVIDER_KEY_SETTINGS,
   createWorkerPostRedaction,
   isWorkerPostRequest,
+  readEnvProviderKeys,
   readSavedProviderKeys,
   redactSecretsDeep,
   redactSecretsInText,
@@ -274,6 +276,38 @@ test('a saved xAI API key (Grok) is taken out of what a worker posts', () => {
   assert.deepEqual(
     runMiddleware(middleware, { method: 'POST', path: '/api/settings/grok', headers: WORKER_HEADERS, body: { apiKey: xaiKey } }),
     { apiKey: xaiKey },
+  );
+});
+
+test('a provider key only in the relay\'s environment is taken out of what a worker posts, for every provider', () => {
+  // Obviously fake keys, one per variable.
+  const env = Object.fromEntries(Object.values(PROVIDER_KEY_ENV_VARS).flat().map((name, index) => [name, `test-env-key-FAKE-${name}-${index}`]));
+  env.PATH = '/usr/bin';
+  assert.deepEqual(Object.keys(PROVIDER_KEY_ENV_VARS), ['github', 'openai', 'claude', 'claude-api', 'cursor', 'grok', 'deepseek']);
+  assert.deepEqual(readEnvProviderKeys(env, 'grok'), [env.XAI_API_KEY]);
+  assert.deepEqual(readEnvProviderKeys(env, 'nobody'), []);
+  assert.equal(readEnvProviderKeys(env).length, Object.values(PROVIDER_KEY_ENV_VARS).flat().length);
+  assert.deepEqual(readEnvProviderKeys({ XAI_API_KEY: '  ', DEEPSEEK_API_KEY: undefined }), []);
+  const middleware = createWorkerPostRedaction({ readSetting: () => '', readOtherKeys: () => readEnvProviderKeys(env) });
+  for (const [name, value] of Object.entries(env)) {
+    if (name === 'PATH') continue;
+    assert.deepEqual(
+      runMiddleware(middleware, { method: 'POST', path: '/api/activity', headers: WORKER_HEADERS, body: { text: `env ${name}=${value}` } }),
+      { text: `env ${name}=[redacted]` },
+      name,
+    );
+  }
+  assert.deepEqual(
+    runMiddleware(middleware, { method: 'POST', path: '/api/activity', headers: WORKER_HEADERS, body: { text: 'PATH=/usr/bin' } }),
+    { text: 'PATH=/usr/bin' },
+  );
+  // An environment key set after the start applies to the next post.
+  const later = {};
+  const reading = createWorkerPostRedaction({ readOtherKeys: () => readEnvProviderKeys(later) });
+  later.XAI_API_KEY = 'test-xai-key-FAKE-later-0000';
+  assert.deepEqual(
+    runMiddleware(reading, { method: 'POST', path: '/api/activity', headers: WORKER_HEADERS, body: { text: later.XAI_API_KEY } }),
+    { text: '[redacted]' },
   );
 });
 
@@ -558,7 +592,7 @@ test('behind express.json, a route sees the redacted body; a key saved later app
 test('the relay builds the redaction at its start, notes each DeepSeek and Claude API save, and mounts it after the JSON body parser and before every route', () => {
   const runtimePath = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'server-runtime.mjs');
   const source = fs.readFileSync(runtimePath, 'utf8').replace(/\r\n/g, '\n');
-  const built = source.indexOf('const workerPostRedaction = createWorkerPostRedaction({ readSetting: readAppSettingValue });');
+  const built = source.indexOf('const workerPostRedaction = createWorkerPostRedaction({ readSetting: readAppSettingValue, readOtherKeys: () => readEnvProviderKeys(process.env) });');
   assert.notEqual(built, -1);
   assert.ok(source.indexOf('\nconst stmts = {') < built);
   // The Claude API settings service is built in the runtime after the

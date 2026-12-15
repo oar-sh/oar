@@ -336,6 +336,29 @@ test('add checks the token with getMe, stores it in the secret store only, and r
   ctx.service.stop();
 });
 
+test('add: the token is enough; the name is Telegram\'s unless one is typed', async () => {
+  const me = (fields) => ok({ id: 123456, is_bot: true, username: 'home_test_bot', ...fields });
+  const named = setup({ answers: { getMe: [me({ first_name: 'Home Bot' })] } });
+  assert.equal((await named.service.add({ token: TOKEN })).name, 'Home Bot');
+  named.service.stop();
+
+  const typed = setup({ answers: { getMe: [me({ first_name: 'Home Bot' })] } });
+  assert.equal((await typed.service.add({ name: ' Phone ', token: TOKEN })).name, 'Phone');
+  typed.service.stop();
+
+  const blank = setup({ answers: { getMe: [me({ first_name: 'Home Bot' })] } });
+  assert.equal((await blank.service.add({ name: '   ', token: TOKEN })).name, 'Home Bot');
+  blank.service.stop();
+
+  const long = setup({ answers: { getMe: [me({ first_name: 'x'.repeat(80) })] } });
+  assert.equal((await long.service.add({ token: TOKEN })).name, 'x'.repeat(60));
+  long.service.stop();
+
+  const nameless = setup({ answers: { getMe: [me({})] } });
+  assert.equal((await nameless.service.add({ token: TOKEN })).name, 'home_test_bot');
+  nameless.service.stop();
+});
+
 test('add: a refused token and an unreachable Telegram are told apart, nothing is stored', async () => {
   const refused = setup({ answers: { getMe: [{ status: 401, json: { ok: false, error_code: 401, description: 'Unauthorized' } }] } });
   await assert.rejects(refused.service.add({ token: TOKEN }), { status: 400, code: 'BOT_TOKEN_REJECTED' });

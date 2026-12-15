@@ -147,7 +147,6 @@ export function registerProviderAuthRoutes(app, deps, shared) {
     io.emit('claude_settings_updated', {
       configured: settings?.configured === true,
       enabled: settings?.enabled === true,
-      model: String(settings?.model || 'claude-sonnet-5').trim() || 'claude-sonnet-5',
       models: Array.isArray(settings?.models) ? settings.models : [],
       availableModels: Array.isArray(settings?.availableModels) ? settings.availableModels : [],
     });
@@ -250,7 +249,6 @@ export function registerProviderAuthRoutes(app, deps, shared) {
       io.emit('claude_settings_updated', {
         configured: settings?.configured === true,
         enabled: settings?.enabled === true,
-        model: String(settings?.model || 'claude-sonnet-5').trim() || 'claude-sonnet-5',
         models: Array.isArray(settings?.models) ? settings.models : [],
         availableModels: Array.isArray(settings?.availableModels) ? settings.availableModels : [],
       });

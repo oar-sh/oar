@@ -53,8 +53,8 @@ function catalog() {
     reasoningMetadataValid: true,
   };
 }
-const CLAUDE_ON = { configured: true, enabled: true, model: 'claude-sonnet-5', models: ['claude-sonnet-5'], availableModels: ['claude-sonnet-5'] };
-const OFF = { configured: false, enabled: false, model: '', models: [] };
+const CLAUDE_ON = { configured: true, enabled: true, models: ['claude-sonnet-5'], availableModels: ['claude-sonnet-5'] };
+const OFF = { configured: false, enabled: false, models: [] };
 
 const requests = [];
 const settings = { copilot: { engine: 'sdk', engines: ['sdk'], enabled: false, cliFound: true }, claude: CLAUDE_ON };
@@ -123,4 +123,66 @@ test('nothing on: the modal opens in its setup state with nothing to start', asy
   assert.equal(el('new-conversation-setup-note').hidden, false);
   journal.closeNewConversationModelModal();
   settings.claude = CLAUDE_ON;
+});
+
+test('a provider with no models says "No models — Refresh models" and offers nothing to start', async () => {
+  settings.copilot = { engine: 'sdk', engines: ['sdk'], enabled: true, cliFound: true };
+  const listed = routes['/api/models'];
+  // Claude is on, but its discovery has listed nothing yet.
+  routes['/api/models'] = () => {
+    const full = catalog();
+    return { ...full, models: full.models.filter((id) => id !== 'claude-sonnet-5') };
+  };
+  localStorage.setItem('oar_new_chat_provider', 'github');
+  await journal.newConversation();
+  assert.equal(el('new-conversation-provider-select').value, 'github');
+  el('new-conversation-provider-select').value = 'claude';
+  el('new-conversation-provider-select').dispatchEvent(new window.Event('change'));
+  for (let i = 0; i < 4; i += 1) await new Promise((resolve) => setTimeout(resolve, 0));
+  const modelSelect = el('new-conversation-model-select');
+  assert.deepEqual(optionValues('new-conversation-model-select'), ['']);
+  assert.equal(modelSelect.options[0].textContent, 'No models — Refresh models');
+  assert.equal(modelSelect.options[0].disabled, true);
+  requests.length = 0;
+  await journal.confirmNewConversationModel();
+  assert.equal(requests.filter((request) => request.path === '/api/conversation/bootstrap').length, 0, 'no chat without a model');
+  journal.closeNewConversationModelModal();
+  routes['/api/models'] = listed;
+  settings.copilot = { engine: 'sdk', engines: ['sdk'], enabled: false, cliFound: true };
+});
+
+test('OpenAI and OpenAI Image start on the last model used, else the first listed: never a settings default', async () => {
+  const listed = routes['/api/models'];
+  const openaiModels = ['gpt-9-alpha', 'gpt-9-beta', 'gpt-image-1', 'gpt-image-2'];
+  routes['/api/models'] = () => {
+    const full = catalog();
+    return {
+      ...full,
+      models: [...full.models, ...openaiModels],
+      providersByModel: { ...full.providersByModel, ...Object.fromEntries(openaiModels.map((id) => [id, ['openai-byok']])) },
+    };
+  };
+  // A relay of before still names a default model and an image default.
+  routes['/api/settings/openai'] = () => ({ configured: true, enabled: true, model: 'gpt-9-beta', imageDefaultModel: 'gpt-image-2', models: ['gpt-9-beta'] });
+  localStorage.setItem('oar_new_chat_provider', 'openai-image');
+  localStorage.removeItem('oar_new_chat_model_openai-image');
+  localStorage.removeItem('oar_new_chat_model_openai');
+  await journal.newConversation();
+  assert.equal(el('new-conversation-provider-select').value, 'openai-image');
+  assert.deepEqual(optionValues('new-conversation-model-select'), ['gpt-image-1', 'gpt-image-2']);
+  assert.equal(el('new-conversation-model-select').value, 'gpt-image-1');
+  el('new-conversation-provider-select').value = 'openai';
+  el('new-conversation-provider-select').dispatchEvent(new window.Event('change'));
+  for (let i = 0; i < 4; i += 1) await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(el('new-conversation-model-select').value, 'gpt-9-alpha');
+  journal.closeNewConversationModelModal();
+  // The image model this browser last started a chat on.
+  localStorage.setItem('oar_new_chat_model_openai-image', 'gpt-image-2');
+  localStorage.setItem('oar_new_chat_provider', 'openai-image');
+  await journal.newConversation();
+  assert.equal(el('new-conversation-model-select').value, 'gpt-image-2');
+  journal.closeNewConversationModelModal();
+  routes['/api/models'] = listed;
+  routes['/api/settings/openai'] = () => OFF;
+  localStorage.removeItem('oar_new_chat_model_openai-image');
 });

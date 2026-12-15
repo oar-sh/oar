@@ -7,7 +7,8 @@
 // each: a bot's first link becomes its default, and when the default is
 // unlinked the oldest link left takes its place (a live one before an
 // archived one). An archived conversation keeps its links: the bot skips it
-// while it is archived and takes it up again on unarchive. Every reader
+// while it is archived and takes it up again on unarchive; a compaction moves
+// them, a default too, to the successor (carryToCompacted). Every reader
 // tolerates a schema without the migration: it sees no links, and a write
 // says so.
 
@@ -99,6 +100,33 @@ export function createBotSessionLinkRepository(db, { now = () => new Date() } = 
         changed = true;
       })();
       return changed;
+    },
+
+    /**
+     * A compaction: every link of the source goes to its successor, in its
+     * place (the source's created_at), a default with it; none is left on the
+     * archived source and none is doubled. Nothing without the tables.
+     */
+    carryToCompacted(sourceConversationId, targetConversationId) {
+      if (!available()) return 0;
+      const source = toText(sourceConversationId);
+      const target = toText(targetConversationId);
+      if (!source || !target || source === target) return 0;
+      let moved = 0;
+      db.transaction(() => {
+        const rows = db.prepare(`SELECT bot_id, is_default, created_at FROM ${BOT_SESSION_LINKS_TABLE} WHERE conversation_id = ?`).all(source);
+        for (const row of rows) {
+          db.prepare(`INSERT OR IGNORE INTO ${BOT_SESSION_LINKS_TABLE} (bot_id, conversation_id, is_default, created_at) VALUES (?, ?, 0, ?)`)
+            .run(row.bot_id, target, row.created_at);
+          if (row.is_default === 1) {
+            db.prepare(`UPDATE ${BOT_SESSION_LINKS_TABLE} SET is_default = 0 WHERE bot_id = ? AND is_default = 1`).run(row.bot_id);
+            db.prepare(`UPDATE ${BOT_SESSION_LINKS_TABLE} SET is_default = 1 WHERE bot_id = ? AND conversation_id = ?`).run(row.bot_id, target);
+          }
+          moved += 1;
+        }
+        db.prepare(`DELETE FROM ${BOT_SESSION_LINKS_TABLE} WHERE conversation_id = ?`).run(source);
+      })();
+      return moved;
     },
   };
 }

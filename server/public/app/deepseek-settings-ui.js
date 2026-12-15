@@ -1,14 +1,13 @@
 // Settings → Providers → DeepSeek: the key (written, never read back), the
-// switch, the default model, the commit attribution, the monthly budget for
-// the usage card with its currency, the starting balance its balance bar
-// measures from and, under Advanced, the base URL. The
-// relay discovers the models when a key is saved. Below them, the import of
-// DeepSeek's usage export (two CSV files) for the usage card.
+// switch, the commit attribution, the monthly budget for the usage card with
+// its currency, the starting balance its balance bar measures from and, under
+// Advanced, the base URL. The relay discovers the models when a key is saved.
+// Below them, the import of DeepSeek's usage export (two CSV files) for the
+// usage card.
 
 import { importDeepSeekUsageExport as postDeepSeekUsageExport, loadDeepSeekSettings, updateDeepSeekSettings } from './api-client.js';
 import { showTransientRelayNotice } from './store.js';
 
-const DEFAULT_MODEL = 'deepseek-flash';
 const DEFAULT_BASE_URL = 'https://api.deepseek.com';
 
 let updateInFlight = false;
@@ -18,8 +17,6 @@ let startingBalanceEdited = false;
 let state = {
   configured: false,
   enabled: false,
-  model: DEFAULT_MODEL,
-  availableModels: [DEFAULT_MODEL, 'deepseek-v4-pro'],
   baseUrl: DEFAULT_BASE_URL,
   attribution: 'oar',
   monthlyBudget: null,
@@ -36,7 +33,6 @@ const BUDGET_CURRENCIES = ['USD', 'CNY'];
 
 const CONTROL_IDS = [
   'deepseek-api-key-input',
-  'deepseek-model-select',
   'deepseek-attribution-select',
   'deepseek-monthly-budget-input',
   'deepseek-monthly-budget-currency-select',
@@ -52,7 +48,7 @@ function element(id) {
 }
 
 function ensureInputTracking() {
-  for (const id of ['deepseek-api-key-input', 'deepseek-model-select', 'deepseek-attribution-select', 'deepseek-monthly-budget-input', 'deepseek-monthly-budget-currency-select', 'deepseek-starting-balance-input', 'deepseek-base-url-input']) {
+  for (const id of ['deepseek-api-key-input', 'deepseek-attribution-select', 'deepseek-monthly-budget-input', 'deepseek-monthly-budget-currency-select', 'deepseek-starting-balance-input', 'deepseek-base-url-input']) {
     const input = element(id);
     if (!input || input.dataset.deepseekDirtyTracking === '1') continue;
     input.dataset.deepseekDirtyTracking = '1';
@@ -70,28 +66,11 @@ function setControlsDisabled(disabled) {
   }
 }
 
-function fillModelSelect(select) {
-  const models = Array.from(new Set([state.model, ...state.availableModels].filter(Boolean)));
-  select.innerHTML = '';
-  for (const model of models) {
-    const option = document.createElement('option');
-    option.value = model;
-    option.textContent = model;
-    select.appendChild(option);
-  }
-  select.value = state.model;
-}
-
 export function applyDeepSeekSettingsState(settings = {}, { resetInputs = false } = {}) {
   ensureInputTracking();
-  const available = Array.isArray(settings?.availableModels)
-    ? settings.availableModels.map((value) => String(value || '').trim()).filter(Boolean)
-    : state.availableModels;
   state = {
     configured: settings?.configured === true,
     enabled: settings?.configured === true && settings?.enabled === true,
-    model: String(settings?.model || state.model || DEFAULT_MODEL).trim() || DEFAULT_MODEL,
-    availableModels: available.length ? available : state.availableModels,
     baseUrl: String(settings?.baseUrl || DEFAULT_BASE_URL).trim() || DEFAULT_BASE_URL,
     attribution: settings?.attribution === 'off' ? 'off' : 'oar',
     monthlyBudget: Number.isFinite(Number(settings?.monthlyBudget)) && Number(settings.monthlyBudget) > 0 ? Number(settings.monthlyBudget) : null,
@@ -107,8 +86,6 @@ export function applyDeepSeekSettingsState(settings = {}, { resetInputs = false 
     keyInput.value = '';
     keyInput.placeholder = state.configured ? 'Saved API key (enter to replace)' : 'DeepSeek API key…';
   }
-  const modelSelect = element('deepseek-model-select');
-  if (modelSelect && !keepInputs) fillModelSelect(modelSelect);
   const attributionSelect = element('deepseek-attribution-select');
   if (attributionSelect && !keepInputs) attributionSelect.value = state.attribution;
   const budgetInput = element('deepseek-monthly-budget-input');
@@ -212,7 +189,6 @@ export async function saveDeepSeekSettings() {
   }
   await runUpdate({
     apiKey,
-    model: String(element('deepseek-model-select')?.value || state.model || DEFAULT_MODEL),
     attribution: String(element('deepseek-attribution-select')?.value || state.attribution),
     // Empty is DeepSeek's own endpoint.
     baseUrl: baseUrlText || null,
@@ -230,7 +206,7 @@ export async function saveDeepSeekSettings() {
     startingBalanceEdited,
     enabled: state.configured ? state.enabled : true,
   }, {
-    successText: (result) => `DeepSeek settings saved for ${result.model}.`,
+    successText: 'DeepSeek settings saved.',
     failureText: 'Failed to save DeepSeek settings.',
     resetInputs: true,
   });

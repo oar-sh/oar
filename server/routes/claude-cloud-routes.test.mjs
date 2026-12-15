@@ -109,7 +109,7 @@ function createHarness({
   return { app, stmts, events, touched, authCalls };
 }
 
-const SETTINGS_KEYS = ['account', 'defaultModel', 'enabled', 'environmentId', 'environments', 'environmentsError', 'models', 'token'];
+const SETTINGS_KEYS = ['account', 'enabled', 'environmentId', 'environments', 'environmentsError', 'models', 'token'];
 
 test('GET /api/settings/claude-cloud answers in the documented shape, off by default', async () => {
   const { app, authCalls } = createHarness();
@@ -118,27 +118,27 @@ test('GET /api/settings/claude-cloud answers in the documented shape, off by def
   assert.deepEqual(Object.keys(res.body).sort(), SETTINGS_KEYS);
   assert.deepEqual(res.body, {
     enabled: false,
-    defaultModel: 'claude-sonnet-5-5',
     environmentId: null,
     environments: null,
     environmentsError: null,
     account: { loggedIn: true, email: 'dev@example.com', orgName: 'Example Org', subscriptionType: 'max' },
     token: { source: 'file', hasToken: true, expiresAt: '2026-10-02T18:00:00.000Z' },
-    models: ['claude-sonnet-5-5', 'claude-sonnet-5', 'claude-opus-5'],
+    models: ['claude-sonnet-5', 'claude-opus-5'],
   });
   assert.equal(JSON.stringify(res.body).includes(TOKEN), false);
   assert.equal(authCalls.length, 1, 'behind the relay auth');
 });
 
 test('POST /api/settings/claude-cloud switches it on, answers the same shape and tells the clients', async () => {
-  const { app, events } = createHarness();
+  const { app, events, stmts } = createHarness();
   const res = await callRoute(app, 'POST /api/settings/claude-cloud', { enabled: true, defaultModel: 'claude-opus-5' });
   assert.equal(res.statusCode, 200);
   assert.deepEqual(Object.keys(res.body).sort(), [...SETTINGS_KEYS, 'ok'].sort());
   assert.equal(res.body.ok, true);
   assert.equal(res.body.enabled, true);
-  assert.equal(res.body.defaultModel, 'claude-opus-5');
   assert.equal(res.body.environmentId, ENVIRONMENT_ID);
+  // A default model an older client sends is taken and not stored.
+  assert.equal(stmts.getAppSetting.get('claude_cloud_default_model'), undefined);
   assert.deepEqual(res.body.environments, [{ id: ENVIRONMENT_ID, name: 'Default' }]);
   assert.equal(events.length, 1);
   assert.equal(events[0].event, 'claude_cloud_settings_updated');

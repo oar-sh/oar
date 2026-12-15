@@ -61,6 +61,7 @@ import { migrateSliceMerged } from './migrations/0052-project-slice-merged.mjs';
 import { migratePlanStubs } from './migrations/0053-project-plan-stubs.mjs';
 import { migrateBots } from './migrations/0054-bots.mjs';
 import { migrateBotMessages } from './migrations/0055-bot-messages.mjs';
+import { migrateOldChatModels, oldChatModelsLogLine } from './migrations/0056-old-chat-models.mjs';
 import { noteCopilotSwitchMigrationFailed } from './services/copilot-settings-service.mjs';
 import { migrateImageConversationSchema } from './repositories/image-conversation-repository.mjs';
 
@@ -1492,5 +1493,15 @@ if (modelVariantColumns.length && !modelVariantColumns.includes('pricing_json'))
 // restart serves it before the next worker/discovery snapshot arrives.
 if (modelVariantColumns.length && !modelVariantColumns.includes('metadata_json')) {
   db.exec(`ALTER TABLE model_variants ADD COLUMN metadata_json TEXT`);
+}
+
+// Old live chats with no model keep their provider's former default, once.
+// After the conversation columns it reads. Until it runs such a chat's turns
+// fail with "Choose a model in ⚙", so a failure is logged and retried next boot.
+try {
+  const oldChatModels = migrateOldChatModels(db);
+  if (oldChatModels.applied) console.log(oldChatModelsLogLine(oldChatModels));
+} catch (error) {
+  console.warn(`[models] migration 0056 failed; retrying on next boot: ${error?.message || error}`);
 }
 }

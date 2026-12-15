@@ -15,6 +15,7 @@ import {
   buildEarlierWindowsAutostartScripts,
   buildWindowsAutostartScript,
   createWindowsAutostartService,
+  launcherNodeLine,
   launcherScriptsMatch,
   readLauncherNodePath,
   resolveWindowsStartupDirectory,
@@ -246,7 +247,7 @@ test('buildWindowsAutostartScript pins the data and log folders before Node star
   }).split('\r\n');
   const dataLine = lines.indexOf('set "COPILOT_WEB_RELAY_DATA_DIR=C:\\Users\\dev\\AppData\\Roaming\\oar\\data"');
   const logLine = lines.indexOf('set "COPILOT_WEB_RELAY_LOG_DIR=C:\\Users\\dev\\100%% logs"');
-  const nodeLine = lines.findIndex((line) => line.startsWith('"C:\\Users\\dev\\node\\node.exe"'));
+  const nodeLine = lines.findIndex((line) => line.includes('"C:\\Users\\dev\\node\\node.exe" "'));
   assert.ok(dataLine > 0 && logLine > 0, 'both folders pinned');
   assert.ok(dataLine < nodeLine && logLine < nodeLine);
   // Without them (a checkout pins none) the script stays as it was.
@@ -474,7 +475,7 @@ test('the automatic repair pins only the install\'s own folders', () => {
 function assertResumeIsHarmless(oldScript, newScript) {
   const oldBytes = Buffer.from(oldScript, 'utf8');
   const newBytes = Buffer.from(newScript, 'utf8');
-  assert.match(oldScript, /server\.js"( & exit \/b)?\r\n$/, 'the Node line ends the earlier file');
+  assert.match(oldScript, /server\.js"( & exit( \/b)?)?\r\n$/, 'the Node line ends the earlier file');
   // Just after the Node line, and after its line break.
   for (const offset of [oldBytes.length - 2, oldBytes.length]) {
     const [line, next] = newBytes.subarray(offset).toString('utf8').split('\r\n');
@@ -520,18 +521,29 @@ test('a new entry jumps over its padding, switches cmd to UTF-8 and ends with it
   assert.ok(Buffer.byteLength(lines.slice(0, exitAt).join('\r\n')) >= 5000, 'reaches past the file replaced');
   assert.deepEqual(lines.slice(exitAt + 1, exitAt + 3), [':oar_begin', LAUNCHER_CODE_PAGE_LINE]);
   assert.equal(LAUNCHER_CODE_PAGE_LINE, '"%SystemRoot%\\System32\\chcp.com" 65001 >nul');
-  // cmd has read the whole Node line before Node runs: a later rewrite is never read on in.
-  assert.equal(lines.at(-2), '"C:\\Users\\dev\\node\\node.exe" "C:\\Users\\dev\\oar\\server\\server.js" & exit');
+  // cmd has read the whole loop line before Node runs: a later rewrite is never read on in.
+  assert.equal(lines.at(-2), launcherNodeLine('C:\\Users\\dev\\node\\node.exe', 'C:\\Users\\dev\\oar\\server\\server.js', {
+    logTarget: '"C:\\Users\\dev\\AppData\\Roaming\\oar\\oar-web-relay.log"',
+  }));
   assert.equal(lines.at(-1), '');
 });
 
 // Real cmd.exe, the way the Startup folder runs the entry, on a dummy
 // server.js in a scratch folder that only exits with the given code.
-test('cmd /d /c returns the exit code Node ended the generated entry with', { skip: process.platform !== 'win32' }, () => {
+test('the generated entry relaunches after exit 3 and logs it; 0 and 78 end it with their code', { skip: process.platform !== 'win32' }, () => {
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'oar-entry-exit-'));
   try {
     fs.mkdirSync(path.join(scratch, 'pkg', 'server'), { recursive: true });
-    fs.writeFileSync(path.join(scratch, 'pkg', 'server', 'server.js'), 'process.exit(Number(process.env.OAR_TEST_EXIT));\n');
+    // The first run exits with OAR_TEST_EXIT, any run after it with 0 (a relaunch that ends cleanly).
+    const runs = path.join(scratch, 'pkg', 'server', 'runs');
+    fs.writeFileSync(path.join(scratch, 'pkg', 'server', 'server.js'), [
+      "const fs = require('fs');",
+      `const runs = ${JSON.stringify(runs)};`,
+      "const before = fs.existsSync(runs) ? fs.readFileSync(runs, 'utf8').length : 0;",
+      "fs.appendFileSync(runs, 'x');",
+      'process.exit(before ? 0 : Number(process.env.OAR_TEST_EXIT));',
+      '',
+    ].join('\n'));
     const inputs = {
       packageRoot: path.join(scratch, 'pkg'),
       nodePath: process.execPath,
@@ -542,6 +554,7 @@ test('cmd /d /c returns the exit code Node ended the generated entry with', { sk
     const run = (script, code) => {
       const entry = path.join(scratch, WINDOWS_AUTOSTART_FILENAME);
       fs.writeFileSync(entry, script);
+      fs.rmSync(runs, { force: true });
       const cmd = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe');
       return spawnSync(cmd, ['/d', '/c', `"${entry}"`], {
         env: scratchEnv(scratch, { OAR_TEST_EXIT: String(code) }),
@@ -550,10 +563,16 @@ test('cmd /d /c returns the exit code Node ended the generated entry with', { sk
         timeout: 60_000,
       }).status;
     };
-    assert.equal(run(buildWindowsAutostartScript(inputs), 3), 3);
+    // The loop: 3 is started again (and logged), the relaunch's 0 ends it; 78 ends it at once.
+    assert.equal(run(buildWindowsAutostartScript(inputs), 3), 0);
+    assert.equal(fs.readFileSync(runs, 'utf8').length, 2);
+    assert.match(fs.readFileSync(path.join(scratch, WINDOWS_AUTOSTART_LOG_FILENAME), 'utf8'), /relay exited with code 3; starting it again/);
+    assert.equal(run(buildWindowsAutostartScript(inputs), 78), 78);
     assert.equal(run(buildWindowsAutostartScript(inputs), 0), 0);
+    // 0.9.14 to 0.9.42: `& exit` handed the code on.
+    assert.equal(run(buildEarlierWindowsAutostartScripts(inputs)[0], 3), 3);
     // The form before: `& exit /b` reported 0 whatever Node returned.
-    assert.equal(run(buildEarlierWindowsAutostartScripts(inputs)[0], 3), 0);
+    assert.equal(run(buildEarlierWindowsAutostartScripts(inputs)[1], 3), 0);
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true });
   }
@@ -618,7 +637,7 @@ test('the sign-in entry waits for %TEMP% and the data drive like the boot launch
   assert.ok(lines.indexOf('set "COPILOT_WEB_RELAY_DATA_DIR=R:\\oar\\data"') < start);
   const cdAt = lines.indexOf(`cd /d "${stateRoot}"`);
   assert.equal(cdAt, start + block.length);
-  assert.ok(lines[cdAt + 1].startsWith('"C:\\Users\\dev\\node\\node.exe" '));
+  assert.ok(lines[cdAt + 1].includes('"C:\\Users\\dev\\node\\node.exe" "'));
 });
 
 test('every entry an earlier version generated gets the wait; the new one then stays as it is', () => {
@@ -633,16 +652,17 @@ test('every entry an earlier version generated gets the wait; the new one then s
   });
   try {
     fs.mkdirSync(context.startupDirectory, { recursive: true });
-    assert.equal(earlier.length, 3);
-    assert.ok(earlier[0].includes('goto oar_begin') && earlier[0].includes('COPILOT_WEB_RELAY_DATA_DIR'), 'the padded form without the wait');
-    assert.match(earlier[0], /server\.js" & exit \/b\r\n$/, 'and the Node line that dropped its exit code');
-    for (const script of earlier) {
+    assert.equal(earlier.length, 4);
+    assert.match(earlier[0], /server\.js" & exit\r\n$/, '0.9.14 to 0.9.42: the wait, no loop');
+    assert.ok(earlier[1].includes('goto oar_begin') && earlier[1].includes('COPILOT_WEB_RELAY_DATA_DIR'), 'the padded form without the wait');
+    assert.match(earlier[1], /server\.js" & exit \/b\r\n$/, 'and the Node line that dropped its exit code');
+    for (const script of earlier.slice(1)) {
       assert.ok(!script.includes('OAR_WAIT'));
       fs.writeFileSync(context.entryPath, script, 'utf8');
       assert.equal(context.service.refreshInstalledEntry(), true);
       const refreshed = fs.readFileSync(context.entryPath, 'utf8');
       assert.ok(refreshed.includes(`if %OAR_WAIT% geq ${AUTOSTART_WAIT_SECONDS} goto oar_wait_over`));
-      assert.match(refreshed, /server\.js" & exit\r\n$/);
+      assert.match(refreshed, /--launcher-loop & [^\r\n]*\)\r\n$/);
       assert.equal(context.service.setEnabled(true).changed, false, 'the same entry an enable writes');
       // The next start leaves it byte for byte.
       assert.equal(context.service.refreshInstalledEntry(), false);
@@ -697,7 +717,7 @@ test('the refresh says whether the entry it found ran the relay on the package d
   });
   try {
     fs.mkdirSync(context.startupDirectory, { recursive: true });
-    for (const [index, pinnedData] of [[0, true], [1, false], [2, false]]) {
+    for (const [index, pinnedData] of [[0, true], [1, true], [2, false], [3, false]]) {
       fs.writeFileSync(context.entryPath, earlier[index], 'utf8');
       const found = [];
       assert.equal(context.service.refreshInstalledEntry({ onEarlierForm: (form) => found.push(form) }), true);
@@ -727,4 +747,77 @@ test('with a dataDir in config.json, the sign-in entry still pins the state root
   } finally {
     context.cleanup();
   }
+});
+
+// ─── The launcher's loop ─────────────────────────────────────────────────────
+
+const LOOP_NODE = 'C:\\Users\\dev\\node\\node.exe';
+const LOOP_SERVER = 'C:\\Users\\dev\\oar\\server\\server.js';
+const LOOP_LOG = '"C:\\Users\\dev\\oar\\oar-web-relay.log"';
+
+// What cmd does with one pass of the loop line after Node exited with
+// `code`: `if errorlevel N` is "the code is N or more", `if not` its
+// opposite. The `(if ...)` groups run in order, then the log line and the
+// pause. Returns the code the loop exits with, or 'relaunch'.
+function loopPass(line, code) {
+  const body = line.slice(line.indexOf(' do (') + 5, -1);
+  const steps = body.split(' & ');
+  for (const step of steps.slice(2)) {
+    const group = /^\((.*)\)$/.exec(step);
+    if (!group) continue;
+    let rest = group[1];
+    let holds = true;
+    for (;;) {
+      const test = /^if (not )?errorlevel (\d+) /.exec(rest);
+      if (!test) break;
+      const atLeast = code >= Number(test[2]);
+      holds = holds && (test[1] ? !atLeast : atLeast);
+      rest = rest.slice(test[0].length);
+    }
+    const exit = /^exit (\d+)$/.exec(rest);
+    assert.ok(exit, `a group ends in exit N: ${step}`);
+    if (holds) return Number(exit[1]);
+  }
+  return 'relaunch';
+}
+
+test('the Node line is one loop line that ends on exactly 0, 78 and 9009 and relaunches on any other code', () => {
+  const line = launcherNodeLine(LOOP_NODE, LOOP_SERVER, { logTarget: LOOP_LOG });
+  assert.ok(!/[\r\n]/.test(line), 'one line');
+  assert.ok(line.startsWith('for /l %%n in (0,0,1) do ('), line);
+  assert.ok(line.endsWith(')'));
+  assert.ok(line.includes(`(if not exist "${LOOP_NODE}" exit 9009) & "${LOOP_NODE}" "${LOOP_SERVER}" --launcher-loop & `), 'a Node that is gone ends it too');
+  assert.ok(line.includes(`call echo [%%DATE%% %%TIME%%] relay exited with code %%ERRORLEVEL%%; starting it again>>${LOOP_LOG}`), 'the time of the exit, not of the parse');
+  assert.ok(line.includes('"%SystemRoot%\\System32\\ping.exe" -n 3 127.0.0.1 >nul'), 'about 2 s between two starts');
+  for (const code of [0, 78, 9009]) assert.equal(loopPass(line, code), code, String(code));
+  for (const code of [1, 3, 75, 77, 79, 9008, 9010, 255, 1073807364]) assert.equal(loopPass(line, code), 'relaunch', String(code));
+  // The earlier form without a log target.
+  assert.equal(launcherNodeLine(LOOP_NODE, LOOP_SERVER), `"${LOOP_NODE}" "${LOOP_SERVER}" & exit`);
+  // The sign-in entry runs the loop, logging next to its wait.
+  const entry = buildWindowsAutostartScript({
+    packageRoot: 'C:\\Users\\dev\\oar', nodePath: LOOP_NODE, workingDirectory: 'C:\\Users\\dev\\oar-state', pathImpl: path.win32,
+  });
+  assert.ok(entry.split('\r\n').at(-2).startsWith('for /l %%n in (0,0,1) do ('));
+  assert.ok(entry.includes(`>>"C:\\Users\\dev\\oar-state\\${WINDOWS_AUTOSTART_LOG_FILENAME}" & `));
+});
+
+test('a negative exit code (native crash) relaunches', () => {
+  const line = launcherNodeLine(LOOP_NODE, LOOP_SERVER, { logTarget: LOOP_LOG });
+  // 0xC0000005 (access violation) and 0xC0000409 (stack buffer overrun) as cmd shows them.
+  for (const code of [-1073741819, -1073740791, -1]) assert.equal(loopPass(line, code), 'relaunch', String(code));
+  assert.ok(line.includes('(if not errorlevel 1 if errorlevel 0 exit 0)'), 'exactly 0: at least 0 and below 1');
+});
+
+test('readLauncherNodePath reads the loop line and every earlier format', () => {
+  const other = 'C:\\nvm4w\\nodejs 100%\\node.exe';
+  const escaped = other.replaceAll('%', '%%');
+  for (const line of [
+    launcherNodeLine(other, LOOP_SERVER, { logTarget: LOOP_LOG }),
+    `"${escaped}" "${LOOP_SERVER}" & exit`,
+    `"${escaped}" "${LOOP_SERVER}" & exit /b`,
+    `"${escaped}" "${LOOP_SERVER}"`,
+  ]) {
+    assert.equal(readLauncherNodePath(`@echo off\r\n${line}\r\n`, LOOP_SERVER), other, line);
+  }
+  assert.equal(readLauncherNodePath(launcherNodeLine(other, 'D:\\elsewhere\\server\\server.js', { logTarget: LOOP_LOG }), LOOP_SERVER), null);
 });

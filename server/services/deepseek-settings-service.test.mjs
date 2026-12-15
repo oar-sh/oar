@@ -52,9 +52,11 @@ test('the parser takes each field on its own and refuses bad values', () => {
     parseDeepSeekSettingsUpdateRequest({ apiKey: TEST_KEY, enabled: false }),
     { ok: true, remove: false, apiKey: TEST_KEY, enabled: false },
   );
-  assert.equal(parseDeepSeekSettingsUpdateRequest({ model: '' }).model, 'deepseek-flash');
-  assert.equal(parseDeepSeekSettingsUpdateRequest({ model: 'gpt-5.5' }).ok, false);
-  assert.equal(parseDeepSeekSettingsUpdateRequest({ model: 'deepseek-flash; rm -rf' }).ok, false);
+  // A model is taken and ignored: there is no default model.
+  for (const model of ['', 'deepseek-v4-pro', 'gpt-5.5', 'deepseek-flash; rm -rf']) {
+    assert.deepEqual(parseDeepSeekSettingsUpdateRequest({ model }), { ok: true, remove: false }, model);
+  }
+  assert.deepEqual(parseDeepSeekSettingsUpdateRequest({ model: 'deepseek-v4-pro', enabled: false }), { ok: true, remove: false, enabled: false });
   assert.deepEqual(
     parseDeepSeekSettingsUpdateRequest({ enabledModels: ['deepseek-v4-pro', 'gpt-5.5', 'deepseek-v4-pro'] }).enabledModels,
     ['deepseek-v4-pro'],
@@ -71,11 +73,11 @@ test('the parser takes each field on its own and refuses bad values', () => {
   assert.equal(badKey.error.includes('sk short'), false);
 });
 
-test('an empty relay: off, flash by default, the built-in models, the default endpoint', () => {
+test('an empty relay: off, no default model, the built-in models, the default endpoint', () => {
   const settings = service(createStore()).getSettings();
   assert.equal(settings.configured, false);
   assert.equal(settings.enabled, false);
-  assert.equal(settings.model, 'deepseek-flash');
+  assert.equal('model' in settings, false);
   assert.deepEqual(settings.availableModels, ['deepseek-flash', 'deepseek-v4-pro']);
   assert.deepEqual(settings.models, ['deepseek-flash', 'deepseek-v4-pro']);
   assert.equal(settings.baseUrl, 'https://api.deepseek.com');
@@ -133,21 +135,26 @@ test('the base URL is stored only when it is not the default', () => {
   assert.equal(service(store).getSettings().baseUrl, 'https://api.deepseek.com');
 });
 
-test('the composer list keeps the default model and only models that are offered', () => {
+test('the composer list holds only the models that are on and offered, no default model', () => {
   const store = createStore({
     [DEEPSEEK_API_KEY_SETTING_KEY]: TEST_KEY,
     [DEEPSEEK_MODELS_SETTING_KEY]: JSON.stringify(['deepseek-flash', 'deepseek-v4-pro', 'deepseek-v5-preview']),
+    // What an older version stored: left in place, unread.
+    deepseek_model: 'deepseek-v4-pro',
   });
   const settings = service(store);
-  settings.update(parseDeepSeekSettingsUpdateRequest({ model: 'deepseek-v4-pro', enabledModels: ['deepseek-v5-preview', 'deepseek-retired'] }));
+  const saved = settings.update(parseDeepSeekSettingsUpdateRequest({ model: 'deepseek-flash', enabledModels: ['deepseek-v5-preview', 'deepseek-retired'] }));
+  assert.equal(saved.ok, true);
+  assert.equal('model' in saved.settings, false);
+  assert.equal(store.values.get('deepseek_model'), 'deepseek-v4-pro', 'a posted model is not stored');
   // The old allowlist is no longer written; the model map holds the choice.
   assert.equal(store.values.has(DEEPSEEK_ENABLED_MODELS_SETTING_KEY), false);
   const current = settings.getSettings();
-  assert.equal(current.model, 'deepseek-v4-pro');
-  assert.deepEqual(current.models, ['deepseek-v4-pro', 'deepseek-v5-preview']);
-  // An empty choice leaves the default model alone, never every model.
+  assert.equal('model' in current, false);
+  assert.deepEqual(current.models, ['deepseek-v5-preview']);
+  // An empty choice turns every model off, never every model on.
   settings.update(parseDeepSeekSettingsUpdateRequest({ enabledModels: [] }));
-  assert.deepEqual(settings.getSettings().models, ['deepseek-v4-pro']);
+  assert.deepEqual(settings.getSettings().models, []);
   assert.equal(settings.getSettings().fallback, false);
 });
 
@@ -158,7 +165,7 @@ test('an allowlist saved before the model map shows the same models', () => {
     [DEEPSEEK_ENABLED_MODELS_SETTING_KEY]: JSON.stringify(['deepseek-v5-preview']),
   });
   const current = service(store).getSettings();
-  assert.deepEqual(current.models, ['deepseek-flash', 'deepseek-v5-preview']);
+  assert.deepEqual(current.models, ['deepseek-v5-preview']);
   assert.equal(current.autoEnableNew, true);
   assert.deepEqual(current.unseenModels, []);
   assert.equal(store.values.get(DEEPSEEK_ENABLED_MODELS_SETTING_KEY), JSON.stringify(['deepseek-v5-preview']));
@@ -219,12 +226,12 @@ test('removing the key keeps which models are on for when it comes back', async 
   const store = createStore({ [DEEPSEEK_API_KEY_SETTING_KEY]: TEST_KEY });
   const settings = service(store, { fetchImpl: modelsFetch(['deepseek-flash', 'deepseek-v4-pro', 'deepseek-v5-preview']) });
   await settings.refreshModels();
-  settings.update(parseDeepSeekSettingsUpdateRequest({ model: 'deepseek-flash', enabledModels: ['deepseek-v5-preview'] }));
+  settings.update(parseDeepSeekSettingsUpdateRequest({ enabledModels: ['deepseek-v5-preview'] }));
   assert.equal(settings.update({ remove: true }).ok, true);
   assert.ok(store.values.has('deepseek_model_state'));
   settings.update(parseDeepSeekSettingsUpdateRequest({ apiKey: OTHER_KEY }));
   await settings.refreshModels();
-  assert.deepEqual(settings.getSettings().models, ['deepseek-flash', 'deepseek-v5-preview']);
+  assert.deepEqual(settings.getSettings().models, ['deepseek-v5-preview']);
 });
 
 test('discovery stores the DeepSeek ids it is given and keeps the old list on failure', async () => {
@@ -232,6 +239,8 @@ test('discovery stores the DeepSeek ids it is given and keeps the old list on fa
   const store = createStore({
     [DEEPSEEK_API_KEY_SETTING_KEY]: TEST_KEY,
     [DEEPSEEK_BASE_URL_SETTING_KEY]: 'http://127.0.0.1:4011',
+    // A default model an older version stored is not added to the list.
+    deepseek_model: 'deepseek-v4-flash',
   });
   const ok = await service(store, { fetchImpl: modelsFetch(['deepseek-flash', 'deepseek-v4-pro', 'other-vendor-model'], calls) }).refreshModels();
   assert.equal(ok.ok, true);

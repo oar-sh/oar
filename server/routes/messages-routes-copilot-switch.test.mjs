@@ -76,6 +76,28 @@ test('Copilot on or unset: the first send passes the switch', async () => {
   }
 });
 
+test('a first send that creates a chat without a model is refused with MODEL_REQUIRED and the offered list, nothing created', async () => {
+  for (const copilotEnabled of ['true', null]) {
+    const { status, body } = await invokePost('/api/message', switchDeps(makeDb(), {
+      copilotEnabled,
+      getModelCatalogState: () => ({ models: ['gpt-5.4-mini', 'auto'] }),
+      getOrCreateConversation: reachedCreate,
+    }), firstSend());
+    assert.equal(status, 400, String(copilotEnabled));
+    assert.equal(body.code, 'MODEL_REQUIRED');
+    assert.equal(body.error, 'Name a model: gpt-5.4-mini, auto. No conversation was created.');
+    assert.deepEqual(body.supportedModels, ['gpt-5.4-mini', 'auto']);
+  }
+  const { status, body } = await invokePost('/api/message', switchDeps(makeDb(), {
+    copilotEnabled: 'true',
+    getOpenAIProviderSettings: () => ({ configured: true, enabled: true, model: 'gpt-4o', models: ['gpt-4o', 'gpt-5'] }),
+    getOrCreateConversation: reachedCreate,
+  }), firstSend({ providerType: 'openai' }));
+  assert.equal(status, 400);
+  assert.equal(body.code, 'MODEL_REQUIRED');
+  assert.deepEqual(body.supportedModels, ['gpt-4o', 'gpt-5'], 'the OpenAI list, never its settings model alone');
+});
+
 test('Copilot off: a first send on OpenAI is not the switch\'s to refuse', async () => {
   await assert.rejects(invokePost('/api/message', switchDeps(makeDb(), {
     copilotEnabled: 'false',

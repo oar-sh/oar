@@ -47,7 +47,9 @@ test('a Claude API conversation launches the Claude API worker with the saved ke
   assert.match(branchSource, /const claudeApiSettings = getClaudeApiProviderSettings\(\);/);
   assert.match(branchSource, /return applyClaudeApiProviderEnvironment\(cleared, \{/);
   assert.match(branchSource, /enabled: true,/);
-  assert.match(branchSource, /runtimeSession\?\.provider_model \|\| runtimeSession\?\.model \|\| claudeApiSettings\.model/);
+  // The chat's model; no settings model stands in.
+  assert.match(branchSource, /runtimeSession\?\.provider_model \|\| runtimeSession\?\.model \|\| ''/);
+  assert.doesNotMatch(branchSource, /claudeApiSettings\.model/);
   assert.match(branchSource, /apiKey: claudeApiSettings\.apiKey,/);
   // The host's Claude Code state: no config dir of its own.
   assert.doesNotMatch(branchSource, /configDir|CLAUDE_CONFIG_DIR/);

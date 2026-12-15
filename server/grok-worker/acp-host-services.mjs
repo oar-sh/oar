@@ -14,6 +14,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs/promises';
 import { windowsSystemToolPath } from '../../shared/windows-system-tools.mjs';
+import { checkKillTarget } from '../../shared/process-kill-guard.mjs';
 
 const DEFAULT_OUTPUT_BYTE_LIMIT = 1024 * 1024;
 const MAX_OUTPUT_BYTE_LIMIT = 8 * 1024 * 1024;
@@ -207,6 +208,7 @@ export function createAcpHostServices({
 
   function killEntryProcess(entry) {
     if (!entry.proc || entry.exitStatus) return;
+    if (entry.proc.pid && !checkKillTarget(entry.proc.pid, { tree: platform === 'win32', by: 'grok terminal' })) return;
     try {
       entry.proc.kill();
     } catch { /* ignore */ }

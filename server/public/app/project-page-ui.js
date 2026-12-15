@@ -108,11 +108,36 @@ const relayIdOf = (answer) => String(answer?.relay?.id || '');
 // id once the page has loaded: a link may have opened it by its key.
 const storeIdOf = (answer) => String(answer?.project?.id || '') || projectId;
 
+// A slice's row or a button of the page that has the focus: a repaint draws
+// them anew, and the focus goes to the one drawn in its place.
+function pageFocusOf(host) {
+  const active = document.activeElement;
+  if (!(active instanceof Element) || !host.contains(active) || !active.closest('.project-page')) return null;
+  if (active.matches('li.project-slice[data-slice-id]')) return { row: active.dataset.sliceId };
+  if (!active.dataset.pageAction) return null;
+  return { action: active.dataset.pageAction, sliceId: active.dataset.sliceId || '', milestoneId: active.dataset.milestoneId || '' };
+}
+
+function focusOnPageAgain(host, was) {
+  if (!was || host.contains(document.activeElement)) return;
+  if (was.row) {
+    const row = [...host.querySelectorAll('.project-page li.project-slice[data-slice-id]')].find((node) => node.dataset.sliceId === was.row);
+    if (!row) return;
+    row.tabIndex = -1;
+    row.focus({ preventScroll: true });
+    return;
+  }
+  const same = [...host.querySelectorAll('.project-page [data-page-action]')].find((node) => node.dataset.pageAction === was.action
+    && (node.dataset.sliceId || '') === was.sliceId && (node.dataset.milestoneId || '') === was.milestoneId);
+  same?.focus({ preventScroll: true });
+}
+
 /**
  * Draws the page into `host` (the transcript); a reload keeps a note typed
  * into a Verify card. The milestones opened or closed and the slices unfolded
  * by hand are kept in this browser, and those on screen stay as they are even
- * where the browser keeps nothing.
+ * where the browser keeps nothing. A slice's row or a button with the focus
+ * keeps it.
  */
 export function renderProjectPageInto(host) {
   if (dragHeld) {
@@ -120,6 +145,7 @@ export function renderProjectPageInto(host) {
     return;
   }
   const focused = captureDrafts(host);
+  const focusedOnPage = pageFocusOf(host);
   const folds = readMilestoneFolds(storage(), relayIdOf(page), storeIdOf(page));
   for (const [id, open] of searchFolds ? searchFolds.before : shownFolds(host)) folds.set(id, open);
   const searching = !!searchText.trim();
@@ -151,6 +177,7 @@ export function renderProjectPageInto(host) {
     else if (folds.has(id)) fold.open = folds.get(id);
   }
   restoreDrafts(host, focused);
+  focusOnPageAgain(host, focusedOnPage);
   markScrolled(host);
   // A page that loads again or is refused has no funnel: its popover goes.
   if (filterPopover && !page) closePageFilter();
@@ -597,8 +624,9 @@ function filterOptions() {
   return finishedFilter(page?.milestones, { mode: filterModeNow() }).options;
 }
 
-// Under the funnel, its right edge at the funnel's, no taller than the screen
-// below it (a phone's keyboard takes its share of the visual viewport).
+// Under the funnel, its right edge at the funnel's but never past the screen's
+// left edge, no taller than the screen below it (a phone's keyboard takes its
+// share of the visual viewport).
 function placePageFilter() {
   placeUnder(filterPopover, filterPopover ? pageFunnel() : null);
 }
@@ -609,7 +637,11 @@ function placeUnder(popover, funnel) {
   const width = document.documentElement.clientWidth || window.innerWidth || 0;
   const height = window.visualViewport?.height || window.innerHeight || 0;
   popover.style.top = `${Math.round(rect.bottom + 4)}px`;
-  popover.style.right = `${Math.max(8, Math.round(width - rect.right))}px`;
+  // Its right edge at the funnel's, unless that would push its left edge off
+  // the screen (a wide popover under a zoomed page): then 8 px from the left.
+  const own = popover.getBoundingClientRect().width || 0;
+  const right = Math.round(width - rect.right);
+  popover.style.right = `${Math.max(8, own ? Math.min(right, Math.floor(width - own - 8)) : right)}px`;
   if (height) popover.style.maxHeight = `${Math.max(120, Math.round(height - rect.bottom - 12))}px`;
 }
 

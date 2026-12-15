@@ -117,7 +117,6 @@ export function registerMessagesRoutes(app, deps) {
     rebindUnstartedOpenAIConversationModel = null,
     normalizeRelayMode,
     DEFAULT_RELAY_MODE,
-    DEFAULT_MODEL,
     // Resolves the live turn among a conversation's processing rows (mid-turn
     // steering can leave more than one). Falls back to the newest-processing
     // query for older wiring/tests that do not supply it.
@@ -732,7 +731,7 @@ export function registerMessagesRoutes(app, deps) {
           messageId: queueRow.id,
           conversationId: queueRow.conversation_id,
           relayMode: queueRow.relay_mode || DEFAULT_RELAY_MODE,
-          model: queueRow.model || DEFAULT_MODEL,
+          model: queueRow.model || null,
           responseText: failureText,
           failureRecord,
           markWorkerError: false,

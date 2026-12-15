@@ -26,11 +26,13 @@ test('lock, then both names settled, then the earlier database, then the file re
     'settled = settleDatabaseFile({',
     'earlierDatabase = adoptEarlierDatabase({',
     'const databaseFile = resolveDatabaseFile(DATA_DIR);',
-    'const db = new Database(DB_PATH);',
+    'const db = openRelayDatabase(Database, DB_PATH, { logger: console });',
   ].map(at);
   assert.deepEqual([...order].sort((a, b) => a - b), order);
   assert.match(runtimeSource, /const DB_PATH = databaseFile\.path;/);
   assert.match(runtimeSource, /const databaseCreatedAtStart = databaseFile\.created;/);
+  assert.doesNotMatch(runtimeSource, /new Database\(DB_PATH\)/, 'the one open waits out a relay just ended (openRelayDatabase)');
+  assert.match(runtimeSource, /createRelaySingletonGuard\(\{[^}]*holderExitWaitMs: bootHolderExitWaitMs\(\),/, 'the boot waits for a lock holder just ended (Windows)');
 });
 
 test('a refused settle stops like a refused adoption: the lock released, exit 78', () => {
@@ -48,7 +50,7 @@ test('checkDatabaseFile decides (database-file.test.mjs): its refusal stops the 
 
 test('the backup step runs after the database opens, before applySchema and before reconcileUpdateAttempt reads the update record away', () => {
   const order = [
-    'const db = new Database(DB_PATH);',
+    'const db = openRelayDatabase(Database, DB_PATH, { logger: console });',
     'dbBackupAtStart = await maybeBackupBeforeStart({',
     'applySchema(db);',
     'if (dbBackupAtStart?.deferredLastRun) writeDbLastRun(db, dbBackupAtStart.deferredLastRun);',

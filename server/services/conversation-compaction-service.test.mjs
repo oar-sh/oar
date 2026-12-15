@@ -398,3 +398,30 @@ test('the summary seed is unchanged for a chat that pushed no branches', () => {
   ].join('\n'));
   assert.equal(buildCompactSummary({ title: '' }, []).split('\n').at(-1), '- No prior text messages were available.');
 });
+
+test('a bot linked to the source talks to the successor: its link and its default move, none is left on the archived source', () => {
+  const ctx = setup();
+  seedSource(ctx);
+  ctx.db.prepare(`INSERT INTO conversations (id, title, created_at, updated_at) VALUES ('conv-fixture-other', 'Other', ?, ?)`).run(NOW, NOW);
+  ctx.db.prepare(`INSERT INTO bots (id, name, username, created_at, updated_at) VALUES ('bot_fixture', 'Fixture', 'fixture_test_bot', ?, ?)`).run(NOW, NOW);
+  const link = ctx.db.prepare(`INSERT INTO bot_session_links (bot_id, conversation_id, is_default, created_at) VALUES ('bot_fixture', ?, ?, ?)`);
+  link.run(SOURCE, 1, NOW);
+  link.run('conv-fixture-other', 0, '2026-11-17T09:05:00.000Z');
+
+  ctx.service.createCompactedConversation(SOURCE);
+  assert.equal(conversation(ctx, SOURCE).archived, 1);
+  const rows = ctx.db.prepare(`SELECT conversation_id, is_default FROM bot_session_links WHERE bot_id = 'bot_fixture' ORDER BY created_at`).all();
+  assert.deepEqual(rows.map((row) => [row.conversation_id, row.is_default]), [[TARGET, 1], ['conv-fixture-other', 0]]);
+  assert.equal(ctx.db.prepare('SELECT COUNT(*) AS n FROM bot_session_links WHERE conversation_id = ?').get(SOURCE).n, 0, 'no link left on the archived source');
+});
+
+test('a refused compaction leaves the bot links where they were', () => {
+  const settings = readySettings();
+  settings.copilot = false;
+  const ctx = setup({ settings });
+  seedSource(ctx);
+  ctx.db.prepare(`INSERT INTO bots (id, name, username, created_at, updated_at) VALUES ('bot_fixture', 'Fixture', 'fixture_test_bot', ?, ?)`).run(NOW, NOW);
+  ctx.db.prepare(`INSERT INTO bot_session_links (bot_id, conversation_id, is_default, created_at) VALUES ('bot_fixture', ?, 1, ?)`).run(SOURCE, NOW);
+  assert.equal(ctx.service.createCompactedConversation(SOURCE).ok, false);
+  assert.deepEqual(ctx.db.prepare('SELECT conversation_id, is_default FROM bot_session_links').all(), [{ conversation_id: SOURCE, is_default: 1 }]);
+});

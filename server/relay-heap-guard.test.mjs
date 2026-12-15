@@ -12,6 +12,7 @@ import {
   formatMemoryLine,
   nodeDefaultOldSpaceMb,
   operatorHeapLimit,
+  readCommitCharge,
   relayRuntimeNodeFlags,
   relayRuntimeNodeFlagsOrNone,
   splitNodeOptions,
@@ -243,6 +244,105 @@ test('the 80 % line fires once per crossing, and again only after a drop below',
   assert.equal(logs.length, 3);
 });
 
+// What the machine has and the loop's delay, all unknown.
+const NO_MACHINE = { freeMem: () => null, totalMem: () => null, commitCharge: () => null, loopDelayMax: () => null };
+
+// koffi as far as readCommitCharge uses it: GlobalMemoryStatusEx fills the
+// page file figures (or fails).
+function fakeKoffi({ totalPageFile = 16 * GB, availPageFile = 6 * GB, ok = true } = {}) {
+  const defined = [];
+  return {
+    defined,
+    struct: (name, fields) => { defined.push([name, Object.keys(fields)]); return { name }; },
+    sizeof: () => 64,
+    load: (library) => ({
+      func: (prototype) => {
+        assert.equal(library, 'kernel32.dll');
+        assert.match(prototype, /GlobalMemoryStatusEx\(_Inout_ OAR_MEMORYSTATUSEX \*status\)/);
+        return (status) => {
+          assert.equal(status.dwLength, 64);
+          Object.assign(status, { ullTotalPageFile: totalPageFile, ullAvailPageFile: availPageFile });
+          return ok;
+        };
+      },
+    }),
+  };
+}
+
+test('the memory line carries free, total, external and commit when known', () => {
+  assert.equal(
+    formatMemoryLine({
+      rss: 812 * MB, heapUsed: 640 * MB, heapLimit: 2416 * MB, external: 31 * MB, arrayBuffers: 12 * MB,
+      free: 900 * MB, total: 16384 * MB, commit: { used: 15000 * MB, limit: 18000 * MB }, loopDelayMaxMs: 1234.4,
+    }),
+    '[relay] memory rss=812 heapUsed=640 heapLimit=2416 external=31 arrayBuffers=12 free=900 total=16384 commit=15000/18000 loopDelayMax=1234',
+  );
+  const koffi = fakeKoffi();
+  const loadKoffi = () => koffi;
+  assert.deepEqual(readCommitCharge({ platform: 'win32', loadKoffi }), { used: 10 * GB, limit: 16 * GB });
+  assert.deepEqual(readCommitCharge({ platform: 'win32', loadKoffi }), { used: 10 * GB, limit: 16 * GB });
+  assert.equal(koffi.defined.length, 1, 'the struct is defined once');
+  assert.deepEqual(koffi.defined[0][1].slice(0, 6), ['dwLength', 'dwMemoryLoad', 'ullTotalPhys', 'ullAvailPhys', 'ullTotalPageFile', 'ullAvailPageFile']);
+  assert.equal(koffi.defined[0][1].length, 9);
+  assert.equal(readCommitCharge({ platform: 'win32', loadKoffi: () => fakeKoffi({ ok: false }) }), null, 'a failed call');
+
+  const logs = [];
+  const timers = startRelayMemoryLog({
+    logger: { log: (line) => logs.push(line) },
+    memoryUsage: () => ({ rss: 100 * MB, heapUsed: 50 * MB, external: 3 * MB, arrayBuffers: 1 * MB }),
+    heapLimit: () => 1000 * MB,
+    freeMem: () => 700 * MB,
+    totalMem: () => 8192 * MB,
+    commitCharge: () => ({ used: 4096 * MB, limit: 12288 * MB }),
+    loopDelayMax: () => 42,
+  });
+  clearInterval(timers.log);
+  clearInterval(timers.check);
+  assert.deepEqual(logs, ['[relay] memory rss=100 heapUsed=50 heapLimit=1000 external=3 arrayBuffers=1 free=700 total=8192 commit=4096/12288 loopDelayMax=42']);
+});
+
+test('commit is left out when koffi cannot be loaded', () => {
+  const missing = () => { throw Object.assign(new Error('koffi is not installed yet'), { code: 'ERR_MODULE_NOT_FOUND' }); };
+  assert.equal(readCommitCharge({ platform: 'win32', loadKoffi: missing }), null);
+  assert.equal(readCommitCharge({ platform: 'linux', loadKoffi: () => { throw new Error('not asked'); } }), null, 'only Windows asks');
+  const broken = { struct() { throw new Error('bad type'); }, sizeof: () => 64, load() { throw new Error('not reached'); } };
+  let loads = 0;
+  const loadBroken = () => { loads += 1; return broken; };
+  assert.equal(readCommitCharge({ platform: 'win32', loadKoffi: loadBroken }), null);
+  assert.equal(readCommitCharge({ platform: 'win32', loadKoffi: loadBroken }), null);
+  assert.equal(loads, 1, 'a binding that failed is not tried again');
+  assert.equal(
+    formatMemoryLine({ rss: 100 * MB, heapUsed: 50 * MB, heapLimit: 1000 * MB, free: 700 * MB, total: 8192 * MB, commit: null }),
+    '[relay] memory rss=100 heapUsed=50 heapLimit=1000 free=700 total=8192',
+  );
+});
+
+test('the line comes every minute while commit is over 90 %', (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const logs = [];
+  let commit = { used: 95, limit: 100 };
+  const timers = startRelayMemoryLog({
+    logger: { log: (line) => logs.push(line) },
+    memoryUsage: () => ({ rss: 100 * MB, heapUsed: 50 * MB }),
+    heapLimit: () => 1000 * MB,
+    ...NO_MACHINE,
+    commitCharge: () => commit,
+  });
+  try {
+    assert.equal(logs.length, 1, 'the line at start');
+    for (let minute = 1; minute <= 4; minute += 1) t.mock.timers.tick(60_000);
+    assert.equal(logs.length, 5, 'a line at each minute while high');
+    commit = { used: 90, limit: 100 };
+    for (let minute = 5; minute <= 9; minute += 1) t.mock.timers.tick(60_000);
+    assert.equal(logs.length, 5, 'none at 90 % or below until the 10-minute line');
+    t.mock.timers.tick(60_000);
+    assert.equal(logs.length, 6, 'the 10-minute line');
+  } finally {
+    clearInterval(timers.log);
+    clearInterval(timers.check);
+  }
+});
+
 test('the memory log logs at once, runs on unref\'d timers and stops when they are cleared', async () => {
   const logs = [];
   let samples = 0;
@@ -250,6 +350,7 @@ test('the memory log logs at once, runs on unref\'d timers and stops when they a
     logger: { log: (line) => logs.push(line) },
     memoryUsage: () => { samples += 1; return { rss: 100 * MB, heapUsed: 50 * MB }; },
     heapLimit: () => 1000 * MB,
+    ...NO_MACHINE,
     logIntervalMs: 5,
     watchIntervalMs: 5,
   });
