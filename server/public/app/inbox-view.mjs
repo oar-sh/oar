@@ -25,10 +25,21 @@ import {
   inboxGroupChoices,
   inboxGroupOf,
   inboxGroupSelection,
+  inboxItemArchived,
   inboxRelayKey,
   inboxSections,
 } from './inbox-sections.mjs';
 import { inboxItemKey, normalizeInboxView } from './inbox-view-state.mjs';
+import {
+  buildHeldLine,
+  buildHeldList,
+  buildOpenThereLink,
+  buildRefusalLine,
+  buildRelayState,
+  heldAnswerOf,
+  inboxSessionUrl,
+  pairedAnswerable,
+} from './inbox-paired.mjs';
 import {
   PROJECT_IMPORT_KIND,
   PROJECT_IMPORT_TEXT,
@@ -38,7 +49,7 @@ import {
   projectImportStateNote,
 } from './project-import-view.mjs';
 
-export { answerThereUrl };
+export { answerThereUrl, inboxSessionUrl, pairedAnswerable };
 export {
   INBOX_ANSWERED_KEEP_MS,
   INBOX_FILTERS,
@@ -61,6 +72,10 @@ export const INBOX_MOVE_KIND = 'project_move';
 // A Refuse's reason, at most (the server clips it the same).
 export const MOVE_NOTE_CHARS = 500;
 const MOVE_FIELD_CHARS = 120;
+// Projects with the same key or name on paired relays (server/services/project-same-name-scan.mjs).
+export const INBOX_SAME_NAME_KIND = 'project_same_name';
+// The pairs the card lists, at most (the server sends no more).
+export const SAME_NAME_PAIRS_SHOWN = 20;
 // A standing rule an agent proposed (server/services/project-rule-card.mjs).
 export const INBOX_RULE_KIND = 'rule_proposal';
 // A repository line an agent proposed (server/services/project-repo-card.mjs).
@@ -117,14 +132,6 @@ export function formatInboxAge(createdAt, now = Date.now()) {
   const hours = Math.floor(minutes / 60);
   if (hours < 48) return `${hours} h`;
   return `${Math.floor(hours / 24)} d`;
-}
-
-/** A link that opens one session in a relay's web UI (remoteConversationUrl's copy). */
-export function inboxSessionUrl(relayUrl, sessionId) {
-  const base = toText(relayUrl).replace(/\/+$/, '');
-  const id = toText(sessionId);
-  if (!base || !/^https?:\/\//i.test(base)) return '';
-  return id ? `${base}/?conv=${encodeURIComponent(id)}` : `${base}/`;
 }
 
 /**
@@ -201,7 +208,8 @@ export function restoreInboxFolds(openFolds, root) {
 export function pruneInboxFolds(openFolds, relays, { now = Date.now() } = {}) {
   const listed = new Set();
   const kept = new Set();
-  for (const section of inboxSections(relays, { now })) {
+  // Every item the load brought, an archived session's included.
+  for (const section of inboxSections(relays, { now, filter: { archived: true } })) {
     if (!section.relay.reachable) kept.add(section.relay.id || 'self');
     for (const item of [...section.pending, ...section.closed]) listed.add(`${section.relay.id || 'self'}\n${toText(item.id)}`);
   }
@@ -211,10 +219,20 @@ export function pruneInboxFolds(openFolds, relays, { now = Date.now() } = {}) {
   }
 }
 
-/** Pending items across every relay (the sidebar's badge), whatever the filter. */
+// Pending and waiting on the person: not an archived session's card, nor
+// one whose answer from here is held for its relay.
+function waitsOnPerson(item) {
+  return toText(item?.status) === 'pending' && !inboxItemArchived(item) && !toText(item?.heldAnswerId);
+}
+
+/**
+ * Pending items across every relay (the sidebar's badge), whatever the
+ * filter; an archived session's card and one answered from here (held for
+ * its relay) never count.
+ */
 export function inboxPendingCount(relays) {
   return (Array.isArray(relays) ? relays : [])
-    .reduce((sum, relay) => sum + (Array.isArray(relay?.items) ? relay.items : []).filter((item) => toText(item?.status) === 'pending').length, 0);
+    .reduce((sum, relay) => sum + (Array.isArray(relay?.items) ? relay.items : []).filter(waitsOnPerson).length, 0);
 }
 
 /**
@@ -227,7 +245,7 @@ export function inboxBadge(relays) {
   let urgent = 0;
   for (const relay of Array.isArray(relays) ? relays : []) {
     for (const item of Array.isArray(relay?.items) ? relay.items : []) {
-      if (toText(item?.status) !== 'pending') continue;
+      if (!waitsOnPerson(item)) continue;
       pending += 1;
       if (toText(item.kind) === 'ask' && item.urgency === 'now') urgent += 1;
     }
@@ -240,9 +258,10 @@ function headLine(doc, item, { relay, now, label }) {
   const head = el(doc, 'div', 'inbox-item-head');
   head.append(el(doc, 'span', 'inbox-item-kind', label));
   if (item.urgency === 'now') head.append(el(doc, 'span', 'inbox-item-urgent', 'urgent'));
+  if (inboxItemArchived(item)) head.append(el(doc, 'span', 'inbox-item-relay inbox-item-archived', 'archived session'));
   const age = formatInboxAge(item.createdAt, now);
   if (age) head.append(el(doc, 'span', 'inbox-item-age', age));
-  if (relay && !relay.self) head.append(el(doc, 'span', 'inbox-item-relay', relay.name));
+  if (relay && !relay.self) head.append(el(doc, 'span', 'inbox-item-relay', relay.name), buildRelayState(doc, relay, 'inbox-item-relay-state'));
   return head;
 }
 
@@ -275,6 +294,11 @@ function sessionLine(doc, item, relay, { withLink = true } = {}) {
 
 function outcomeLine(doc, item, mode = 'inbox') {
   if (item.status === 'dismissed') return el(doc, 'div', 'inbox-item-outcome', 'Dismissed');
+  // Closed by its session's archive (the person withdrew it, or a relay
+  // before the archive kept cards): shown, never answered.
+  if (mode === 'inbox' && item.status === 'cancelled' && inboxItemArchived(item)) {
+    return el(doc, 'div', 'inbox-item-outcome', 'Withdrawn when its session was archived');
+  }
   // The 📓 panel lists every close of the last day; the Inbox only these two.
   if (mode === 'panel' && item.status === 'withdrawn') return el(doc, 'div', 'inbox-item-outcome', 'Withdrawn');
   if (mode === 'panel' && item.status === 'cancelled') return el(doc, 'div', 'inbox-item-outcome', 'Cancelled');
@@ -322,7 +346,7 @@ export function canAnswerThere(item, relay) {
   if (toText(item?.status) !== 'pending') return false;
   if (!ANSWER_THERE_QID_PATTERN.test(toText(item?.id))) return false;
   const kind = toText(item?.kind);
-  if (kind === 'plan' || kind === 'relay_notice' || kind === INBOX_VERIFY_KIND || kind === INBOX_COMMIT_PENDING_KIND || kind === INBOX_IMPORT_KIND || kind === INBOX_MOVE_KIND || kind === INBOX_RULE_KIND || kind === INBOX_REPO_KIND || item?.structured || item?.multiSelect) return false;
+  if (kind === 'plan' || kind === 'relay_notice' || kind === INBOX_VERIFY_KIND || kind === INBOX_COMMIT_PENDING_KIND || kind === INBOX_IMPORT_KIND || kind === INBOX_MOVE_KIND || kind === INBOX_RULE_KIND || kind === INBOX_REPO_KIND || kind === INBOX_SAME_NAME_KIND || item?.structured || item?.multiSelect) return false;
   // A paired relay's approval comes without its choices: one button, the
   // choice is made there.
   if (kind === 'approval') return true;
@@ -363,9 +387,20 @@ function answerThereActions(doc, item, relay) {
   return wrap;
 }
 
-/** "Open there", or the popup buttons and "Open there" when the item can be answered in one. */
+/**
+ * "Open there", or the popup buttons and "Open there" when the item can be
+ * answered in one; "Open there" alone while an answer from here is held for it.
+ */
 function remoteActions(doc, item, relay) {
+  if (toText(item?.heldAnswerId)) return openThereActions(doc, item, relay);
   return (canAnswerThere(item, relay) && answerThereActions(doc, item, relay)) || openThereActions(doc, item, relay);
+}
+
+/** The actions row of a paired relay's card answered here, with "Open there" as a secondary link. */
+function pairedActions(doc, actions, item, relay) {
+  const link = buildOpenThereLink(doc, item, relay);
+  if (link) actions.append(link);
+  return actions;
 }
 
 /**
@@ -407,6 +442,11 @@ export function buildAskCard(doc, item, { relay = null, mode = 'inbox', now = Da
   }
   if (item.status === 'pending' && answerable) {
     const data = { relayId: relay?.id || 'self', itemId: item.id };
+    // Nothing wakes the archived session: the answer stays on the card, and
+    // the session that asked is told when it is live.
+    if (mode === 'inbox' && inboxItemArchived(item)) {
+      card.append(el(doc, 'p', 'inbox-item-note', 'Its session is archived: the answer stays on this card, and the session that asked is told if it is still live.'));
+    }
     if (options.length) {
       const row = el(doc, 'div', 'inbox-item-options');
       for (const option of options) {
@@ -429,7 +469,7 @@ export function buildAskCard(doc, item, { relay = null, mode = 'inbox', now = Da
     const actions = el(doc, 'div', 'inbox-item-actions');
     actions.append(button(doc, 'inbox-answer', 'Answer', { ...data, inboxAction: 'answer' }));
     actions.append(button(doc, 'inbox-dismiss', 'Dismiss', { ...data, inboxAction: 'dismiss' }));
-    reply.append(actions);
+    reply.append(relay && !relay.self ? pairedActions(doc, actions, item, relay) : actions);
     card.append(reply);
   }
   return card;
@@ -438,10 +478,11 @@ export function buildAskCard(doc, item, { relay = null, mode = 'inbox', now = Da
 /**
  * A card a turn waits on (ask_user) or an approval card, in the Inbox. Here:
  * a plain one is answered like in its session (choices, or typed text); one
- * with fields or several picks opens its session. A paired relay's is never
- * answered from here: "Open there".
+ * with fields or several picks opens its session. A paired relay's is
+ * answered the same way from here when `paired` (pairedAnswerable), with
+ * "Open there" beside; else "Open there".
  */
-export function buildCardItem(doc, item, { relay = null, now = Date.now() } = {}) {
+export function buildCardItem(doc, item, { relay = null, now = Date.now(), paired = false } = {}) {
   const approval = item.kind === 'approval';
   const card = el(doc, 'article', `inbox-item inbox-card${approval ? ' inbox-approval' : ''}`);
   card.dataset.itemId = toText(item.id);
@@ -458,17 +499,21 @@ export function buildCardItem(doc, item, { relay = null, now = Date.now() } = {}
   card.append(sessionLine(doc, item, relay));
   if (toText(item.header)) card.append(el(doc, 'div', 'inbox-item-header', item.header));
   if (summary) card.append(el(doc, 'p', 'inbox-item-question inbox-item-summary', `${toText(relay?.name) || 'that relay'} · ${summary}`));
-  else if (toText(item.question)) card.append(el(doc, 'p', 'inbox-item-question', item.question));
-  else if (approval) card.append(el(doc, 'p', 'inbox-item-question', 'An Allow / Deny card on that relay.'));
+  // Answered from here, an approval shows its card's text under the summary.
+  if ((!summary || paired) && toText(item.question)) card.append(el(doc, 'p', 'inbox-item-question', item.question));
+  else if (!summary && approval) card.append(el(doc, 'p', 'inbox-item-question', 'An Allow / Deny card on that relay.'));
   const outcome = outcomeLine(doc, item);
   if (outcome) card.append(outcome);
   if (item.status !== 'pending') return card;
-  if (!relay?.self) {
+  const own = relay?.self === true;
+  if (!own && !paired) {
     card.append(remoteActions(doc, item, relay));
     return card;
   }
   const options = Array.isArray(item.options) ? item.options.map(toText).filter(Boolean) : [];
-  const data = { relayId: 'self', itemId: item.id, sessionId: item?.session?.id, sdkSessionId: item.sdkSessionId || '' };
+  const data = own
+    ? { relayId: 'self', itemId: item.id, sessionId: item?.session?.id, sdkSessionId: item.sdkSessionId || '' }
+    : { relayId: relay.id, itemId: item.id };
   if (item.structured || item.multiSelect) {
     const actions = el(doc, 'div', 'inbox-item-actions');
     actions.append(button(doc, 'inbox-open-session-button', 'Open the session to answer', { inboxAction: 'open', sessionId: item?.session?.id }));
@@ -490,8 +535,10 @@ export function buildCardItem(doc, item, { relay = null, now = Date.now() } = {}
     reply.append(field);
     const actions = el(doc, 'div', 'inbox-item-actions');
     actions.append(button(doc, 'inbox-answer', 'Answer', { ...data, inboxAction: 'card-answer' }));
-    reply.append(actions);
+    reply.append(own ? actions : pairedActions(doc, actions, item, relay));
     card.append(reply);
+  } else if (!own) {
+    card.append(pairedActions(doc, el(doc, 'div', 'inbox-item-actions'), item, relay));
   }
   return card;
 }
@@ -500,9 +547,10 @@ export function buildCardItem(doc, item, { relay = null, now = Date.now() } = {}
  * A plan card in the Inbox: the plan folded, and the card's own
  * buttons, which act as the card in its session does (a plan-only session
  * asks first). Settled, it says what was chosen. A paired relay's shows its
- * title alone: "Open there".
+ * title alone, "Open there"; when `paired` (pairedAnswerable), the plan and
+ * its buttons too, with "Open there" beside.
  */
-export function buildPlanItem(doc, item, { relay = null, now = Date.now() } = {}) {
+export function buildPlanItem(doc, item, { relay = null, now = Date.now(), paired = false } = {}) {
   const card = el(doc, 'article', 'inbox-item inbox-card inbox-plan');
   card.dataset.itemId = toText(item.id);
   card.dataset.kind = 'plan';
@@ -511,7 +559,8 @@ export function buildPlanItem(doc, item, { relay = null, now = Date.now() } = {}
   card.append(headLine(doc, item, { relay, now, label: 'Plan · ready for review' }));
   card.append(sessionLine(doc, item, relay));
   card.append(el(doc, 'div', 'inbox-item-header', toText(item.title) || 'Plan ready for review'));
-  if (relay?.self && toText(item.body)) {
+  const own = relay?.self === true;
+  if ((own || paired) && toText(item.body)) {
     const details = el(doc, 'details', 'inbox-plan-body');
     details.append(el(doc, 'summary', '', 'The plan'));
     details.append(el(doc, 'div', 'inbox-plan-text', item.body));
@@ -522,21 +571,23 @@ export function buildPlanItem(doc, item, { relay = null, now = Date.now() } = {}
     if (outcome) card.append(el(doc, 'div', 'inbox-item-outcome', outcome));
     return card;
   }
-  if (!relay?.self) {
+  if (!own && !paired) {
     card.append(openThereActions(doc, item, relay));
     return card;
   }
   const recommended = toText(item.recommendedAction).toLowerCase();
   const row = el(doc, 'div', 'inbox-item-options inbox-plan-actions');
+  const data = own ? { relayId: 'self', sessionId: item?.session?.id } : { relayId: relay.id, itemId: item.id };
   for (const action of Array.isArray(item.actions) ? item.actions : []) {
     const actionId = toText(action?.id).toLowerCase();
     if (!actionId) continue;
     const node = button(doc, `inbox-choice inbox-plan-action${actionId === recommended ? ' inbox-plan-action-recommended' : ''}`, toText(action?.label) || actionId, {
-      relayId: 'self', inboxAction: 'plan-action', boardId: item.id, actionId, sessionId: item?.session?.id,
+      ...data, inboxAction: 'plan-action', boardId: item.id, actionId,
     });
     row.append(node);
   }
   card.append(row);
+  if (!own) card.append(pairedActions(doc, el(doc, 'div', 'inbox-item-actions'), item, relay));
   return card;
 }
 
@@ -701,9 +752,11 @@ export function buildProjectImportItem(doc, item, { relay = null, now = Date.now
 /**
  * A project a paired relay moves here: what it is and where it comes from,
  * Accept, and Refuse with an optional reason that relay shows. The name, key
- * and relay name are another relay's words: text only, clipped.
+ * and relay name are another relay's words: text only, clipped. A paired
+ * relay's offer (to that relay) is answered from here when `paired`
+ * (pairedAnswerable), with "Open there" beside.
  */
-export function buildProjectMoveItem(doc, item, { relay = null, now = Date.now() } = {}) {
+export function buildProjectMoveItem(doc, item, { relay = null, now = Date.now(), paired = false } = {}) {
   const card = el(doc, 'article', 'inbox-item inbox-card inbox-move');
   card.dataset.itemId = toText(item.id);
   card.dataset.kind = INBOX_MOVE_KIND;
@@ -715,8 +768,13 @@ export function buildProjectMoveItem(doc, item, { relay = null, now = Date.now()
   const name = short(item.projectName) || short(item.projectKey) || '?';
   card.append(el(doc, 'div', 'inbox-item-header', `Project ${name}`));
   card.append(el(doc, 'p', 'inbox-item-question', `is moving here from ${from}${short(item.projectKey) ? ` (key ${short(item.projectKey)})` : ''}. It lands here only when you accept.`));
-  if (!relay?.self || item.status !== 'pending') return card;
-  const data = { relayId: 'self', itemId: toText(item.id) };
+  const own = relay?.self === true;
+  if (item.status !== 'pending') return card;
+  if (!own && !paired) {
+    if (relay) card.append(openThereActions(doc, { ...item, session: { id: '' } }, relay));
+    return card;
+  }
+  const data = { relayId: own ? 'self' : relay.id, itemId: toText(item.id) };
   const reply = el(doc, 'div', 'inbox-item-reply');
   const field = el(doc, 'textarea', 'inbox-answer-text');
   field.rows = 2;
@@ -728,7 +786,7 @@ export function buildProjectMoveItem(doc, item, { relay = null, now = Date.now()
   const actions = el(doc, 'div', 'inbox-item-actions');
   actions.append(button(doc, 'inbox-answer inbox-move-accept', 'Accept', { ...data, inboxAction: 'move-accept' }));
   actions.append(button(doc, 'inbox-dismiss inbox-move-refuse', 'Refuse', { ...data, inboxAction: 'move-refuse' }));
-  reply.append(actions);
+  reply.append(own ? actions : pairedActions(doc, actions, item, relay));
   card.append(reply);
   return card;
 }
@@ -985,20 +1043,77 @@ function buildRelayNoticeItem(doc, item, { relay, now }) {
   return card;
 }
 
-function buildItem(doc, item, relay, now, pairedAnswers = false) {
-  if (item.kind === 'relay_notice') return buildRelayNoticeItem(doc, item, { relay, now });
-  if (item.kind === 'ask') {
-    const answerable = relay?.self === true || pairedAnswers === true;
-    return buildAskCard(doc, item, { relay, now, mode: 'inbox', answerable });
+/** One side of a same-name pair as the card shows it: `key "name"`, or the key alone. */
+function sameNameSide(side) {
+  const key = toText(side?.key).slice(0, MOVE_FIELD_CHARS);
+  const name = toText(side?.name).slice(0, MOVE_FIELD_CHARS);
+  if (!name || name === key) return key || '?';
+  return `${key || '?'} "${name}"`;
+}
+
+/**
+ * This relay's own card of projects with the same key or name on paired
+ * relays: up to SAME_NAME_PAIRS_SHOWN pairs (each side's key and name, the
+ * other relay's name), the count of the rest, and Dismiss. Nothing on it
+ * merges, renames or moves. Names and keys are text only.
+ */
+export function buildSameNameItem(doc, item, { relay = null, now = Date.now() } = {}) {
+  const card = el(doc, 'article', 'inbox-item inbox-card inbox-same-name');
+  card.dataset.itemId = toText(item.id);
+  card.dataset.kind = INBOX_SAME_NAME_KIND;
+  if (relay?.id) card.dataset.relayId = relay.id;
+  card.dataset.status = toText(item.status) || 'pending';
+  card.append(headLine(doc, item, { relay, now, label: 'Same name' }));
+  card.append(el(doc, 'p', 'inbox-item-question', toText(item.question)));
+  const pairs = (Array.isArray(item.pairs) ? item.pairs : []).slice(0, SAME_NAME_PAIRS_SHOWN);
+  if (pairs.length) {
+    const list = el(doc, 'ul', 'inbox-same-name-pairs');
+    for (const pair of pairs) {
+      const other = toText(pair?.relayName).slice(0, MOVE_FIELD_CHARS) || 'a paired relay';
+      list.append(el(doc, 'li', 'inbox-same-name-pair', `${sameNameSide(pair?.here)} here, ${sameNameSide(pair?.there)} on ${other}`));
+    }
+    card.append(list);
   }
-  if (item.kind === 'plan') return buildPlanItem(doc, item, { relay, now });
+  const more = Number.isSafeInteger(item.more) && item.more > 0 ? item.more : 0;
+  if (more) card.append(el(doc, 'p', 'inbox-item-note inbox-same-name-more', `and ${more} more`));
+  if (toText(item.detail)) card.append(el(doc, 'p', 'inbox-item-detail', toText(item.detail)));
+  if (!relay?.self || item.status !== 'pending') return card;
+  const row = el(doc, 'div', 'inbox-item-actions');
+  row.append(button(doc, 'inbox-dismiss inbox-same-name-dismiss', 'Dismiss', { relayId: 'self', itemId: toText(item.id), inboxAction: 'same-name-dismiss' }));
+  card.append(row);
+  return card;
+}
+
+function buildKind(doc, item, relay, now, paired) {
+  if (item.kind === 'relay_notice') return buildRelayNoticeItem(doc, item, { relay, now });
+  if (item.kind === INBOX_SAME_NAME_KIND) return buildSameNameItem(doc, item, { relay, now });
+  if (item.kind === 'ask') return buildAskCard(doc, item, { relay, now, mode: 'inbox', answerable: relay?.self === true || paired });
+  if (item.kind === 'plan') return buildPlanItem(doc, item, { relay, now, paired });
   if (item.kind === INBOX_VERIFY_KIND) return buildVerificationItem(doc, item, { relay, now });
   if (item.kind === INBOX_COMMIT_PENDING_KIND) return buildCommitPendingItem(doc, item, { relay, now });
   if (item.kind === INBOX_IMPORT_KIND) return buildProjectImportItem(doc, item, { relay, now });
-  if (item.kind === INBOX_MOVE_KIND) return buildProjectMoveItem(doc, item, { relay, now });
+  if (item.kind === INBOX_MOVE_KIND) return buildProjectMoveItem(doc, item, { relay, now, paired });
   if (item.kind === INBOX_RULE_KIND) return buildRuleProposalItem(doc, item, { relay, now });
   if (item.kind === INBOX_REPO_KIND) return buildRepoProposalItem(doc, item, { relay, now });
-  return buildCardItem(doc, item, { relay, now });
+  return buildCardItem(doc, item, { relay, now, paired });
+}
+
+/**
+ * A card of the Inbox. A paired relay's is answered here when that relay
+ * said so (pairedAnswerable); the answer from here held for it, lost or
+ * withdrawn shows on it, above its actions, as does why that relay does not
+ * take an answer from here (buildRefusalLine).
+ */
+function buildItem(doc, item, relay, now, pairedAnswers = false) {
+  const card = buildKind(doc, item, relay, now, pairedAnswerable(item, relay, pairedAnswers));
+  const held = relay && !relay.self ? heldAnswerOf(relay, item) : null;
+  const line = held ? buildHeldLine(doc, held, relay, { now }) : (pairedAnswers ? buildRefusalLine(doc, item, relay) : null);
+  if (line) {
+    const actions = card.querySelector(':scope > .inbox-item-reply, :scope > .inbox-item-actions, :scope > .inbox-answer-there');
+    if (actions) actions.before(line);
+    else card.append(line);
+  }
+  return card;
 }
 
 // ─── Folds ────────────────────────────────────────────────────────────────────
@@ -1032,6 +1147,7 @@ function foldedKindLabel(item) {
   if (kind === INBOX_MOVE_KIND) return 'Move';
   if (kind === INBOX_RULE_KIND) return 'Rule';
   if (kind === INBOX_REPO_KIND) return 'Repository';
+  if (kind === INBOX_SAME_NAME_KIND) return 'Same name';
   if (kind !== 'approval') return 'Question';
   const variant = toText(item.variant);
   return (toText(item.summary) && Object.hasOwn(INBOX_APPROVAL_VARIANT_LABELS, variant) && INBOX_APPROVAL_VARIANT_LABELS[variant]) || 'Approval';
@@ -1175,9 +1291,25 @@ function filterBar(doc, view, { relays, now, groupsOpen }) {
   bar.append(who, buildFilterChip(doc, 'Unanswered', 'unanswered', view.unanswered));
   // Only with a paired relay listed is there anything to narrow.
   if (relays.some((relay) => relay?.self !== true)) bar.append(buildFilterChip(doc, 'This relay', 'this-relay', view.thisRelay));
-  const choices = inboxGroupChoices(relays, { now });
-  if (choices.some((choice) => choice.id)) bar.append(groupsPicker(doc, choices, inboxGroupSelection(view.groups, relays, { now }), groupsOpen));
+  const choices = inboxGroupChoices(relays, { now, archived: view.archived });
+  if (choices.some((choice) => choice.id)) bar.append(groupsPicker(doc, choices, inboxGroupSelection(view.groups, relays, { now, archived: view.archived }), groupsOpen));
+  bar.append(buildArchivedToggle(doc, view.archived));
   return bar;
+}
+
+/**
+ * "Show cards from archived sessions": a checkbox (off by default) that
+ * loads the Inbox with the cards of archived sessions too.
+ */
+export function buildArchivedToggle(doc, checked) {
+  const row = el(doc, 'label', `inbox-filter-chip inbox-groups-choice inbox-filter-archived${checked ? ' active' : ''}`);
+  const box = el(doc, 'input', 'inbox-archived-check');
+  box.type = 'checkbox';
+  box.checked = checked === true;
+  box.dataset.inboxArchived = '1';
+  box.dataset.focusKey = 'archived';
+  row.append(box, el(doc, 'span', 'inbox-archived-label', 'Show cards from archived sessions'));
+  return row;
 }
 
 function appendParts(doc, host, pending, closed, card) {
@@ -1218,12 +1350,21 @@ export function renderInbox(doc, { relays = [], filter = 'all', now = Date.now()
     group.dataset.relayId = relay.id;
     const title = relay.self ? `${relay.name} (this relay)` : relay.name;
     const shown = section.pending.length + section.closed.length;
+    // A paired relay's heading says whether it answers now.
+    const heading = (options) => {
+      const node = sectionHeading(doc, 'h2', options);
+      if (!relay.self) node.append(buildRelayState(doc, relay));
+      return node;
+    };
+    // This relay's answers to it whose card is not drawn here.
+    const drawn = new Set([...section.pending, ...section.closed].map((item) => toText(item.id)));
+    const held = relay.self ? null : buildHeldList(doc, relay, drawn, { now });
     if (!relay.reachable || !shown) {
       if (!relay.reachable) {
-        group.append(sectionHeading(doc, 'h2', { label: title, labelClass: 'inbox-relay-name' }));
+        group.append(heading({ label: title, labelClass: 'inbox-relay-name' }));
         group.append(el(doc, 'p', 'inbox-relay-unreachable', `Not reachable${relay.error ? `: ${relay.error}` : ''}`));
       } else if (!relay.self && relay.note) {
-        group.append(sectionHeading(doc, 'h2', { label: title, labelClass: 'inbox-relay-name' }));
+        group.append(heading({ label: title, labelClass: 'inbox-relay-name' }));
         group.append(el(doc, 'p', 'inbox-empty inbox-relay-note', relay.note));
       } else if (relay.self) {
         // Emptied by a filter, or empty.
@@ -1233,21 +1374,25 @@ export function renderInbox(doc, { relays = [], filter = 'all', now = Date.now()
       } else if (section.listedPending) {
         // A paired relay whose waiting items a filter hides says so: it
         // never vanishes while something waits there.
-        group.append(sectionHeading(doc, 'h2', { label: title, labelClass: 'inbox-relay-name' }));
+        group.append(heading({ label: title, labelClass: 'inbox-relay-name' }));
         group.append(el(doc, 'p', 'inbox-empty', 'Nothing matches this filter.'));
+      } else if (held) {
+        group.append(heading({ label: title, labelClass: 'inbox-relay-name' }));
       } else {
         continue;
       }
+      if (held) group.append(held);
       root.append(group);
       continue;
     }
     anything = true;
     const folded = foldedSections.has(relayKey);
-    group.append(sectionHeading(doc, 'h2', {
+    group.append(heading({
       key: relayKey, label: title, labelClass: 'inbox-relay-name', counts: inboxCountsText(section.pending, section.closed), foldable: true, folded,
     }));
     root.append(group);
     if (folded) continue;
+    if (held) group.append(held);
     const card = (item) => {
       const node = buildInboxCard(doc, item, {
         relay, mode: 'inbox', now, pairedAnswers, folded: foldedItems.has(inboxItemKey(relay.id, item.id)),

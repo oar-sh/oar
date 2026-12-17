@@ -244,17 +244,17 @@ export function systemPromptForRelayMode(relayMode, { backgroundCommandLimitMs =
  * payload. `getConversationId` is called per tool call because a process
  * outlives the turn it was spawned for.
  *
- * `relay_tool` is the exception: it rides along only when the worker found
- * at least one paired remote (`remoteRelayTool`), because a tool that can do
- * nothing on a relay without remotes would only cost context on every turn.
+ * `relay_tool` is registered on every session too: the relay refuses what
+ * this relay's pairings and settings do not allow, call by call, so the tool
+ * list never depends on an answer the relay gave when the CLI started.
  */
-export function createRelayMcpServer({ api, getConversationId, dbg, remoteRelayTool = false } = {}) {
+export function createRelayMcpServer({ api, getConversationId, dbg } = {}) {
   return createSdkMcpServer({
     name: RELAY_MCP_SERVER_NAME,
     timeout: RELAY_MCP_TOOL_TIMEOUT_MS,
     tools: [
       createPreviewToolDefinition({ api, getConversationId, dbg }),
-      ...(remoteRelayTool ? [createRemoteRelayToolDefinition({ api, getConversationId, dbg })] : []),
+      createRemoteRelayToolDefinition({ api, getConversationId, dbg }),
     ],
   });
 }
@@ -423,9 +423,6 @@ export function startClaudeSession({
   pathToClaudeCodeExecutable = '',
   api = null,
   getConversationId = () => '',
-  // Whether this process carries `relay_tool` (the worker's registration
-  // decision). Fixed for the process: the tool list is part of the spawn.
-  remoteRelayTool = false,
   // Whether the session is a read-only import right now (the latest delivery
   // says so); read on every tool call by the PreToolUse hook. Null: no hook.
   readOnlyImport = null,
@@ -464,7 +461,7 @@ export function startClaudeSession({
   // Relay tools need the worker's authenticated API helper; a caller that
   // passes none (tests, probes) gets a session without them.
   const relayMcpServer = typeof api === 'function'
-    ? createRelayMcpServer({ api, getConversationId, dbg, remoteRelayTool: remoteRelayTool === true })
+    ? createRelayMcpServer({ api, getConversationId, dbg })
     : null;
   // A backend's CLI always gets an environment of its own: the worker's
   // carries the backend's secret and maybe the host's Anthropic settings.

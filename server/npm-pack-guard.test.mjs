@@ -194,7 +194,21 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 // server/services/remote-relay-list-page.mjs).
 // 847: old live chats keep their provider's former default model (server/migrations/0056-old-chat-models.mjs).
 // 848: the kill guard (shared/process-kill-guard.mjs).
-const MAX_ENTRIES = 848;
+// 849: the session worker's launch environment (server/services/session-worker-launch-env.mjs).
+// 850: the session worker's launch (server/services/session-worker-spawn.mjs).
+// 851: the OpenAI empty-chat model rebind (server/services/provider-rebind.mjs).
+// 852: the bound provider CLI paths in config.json (server/services/cli-binary-config.mjs).
+// 853: the queued relay restart's wiring (server/services/relay-restart-control.mjs).
+// 854: the host activity and suspend (server/services/host-activity.mjs).
+// 855: the share viewers' presence (server/services/shared-viewer-presence.mjs).
+// 885 since 2026-12-17: headroom. The pack had reached the ceiling (855
+// entries), so the next shipped file would have failed this test, and
+// nothing in it can go: every entry is runtime code, a browser library the
+// page loads, its licence, the vendor manifest or a file the relay or its
+// settings page points to. 30 entries is about ten days of new modules at
+// the pace since 2026-11-23 (781 to 855); raise it again, with its reason,
+// when the count comes near.
+const MAX_ENTRIES = 885;
 // 6.25 MiB until 2026-10-07; the pinned messages and the fullscreen file
 // viewer (seven small modules) took the unpacked size to 6.27 MiB. 6.5 MiB
 // until 2026-10-11; the sub-agent records, the event subscriptions and

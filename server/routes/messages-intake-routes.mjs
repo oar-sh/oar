@@ -59,6 +59,7 @@ import {
   findMentionedRemoteRelays,
   findOriginRemoteRelay,
   formatRemoteRelayOriginHint,
+  formatRemoteRelayViaHint,
   remoteOriginAnswerFields,
   formatRemoteRelayMentionHint,
   recordRemoteRelayUnlocks,
@@ -1520,9 +1521,13 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
       : findMentionedRemoteRelays(remoteRelayInbound, trimmedText);
     // A prompt from another relay's agent opens that relay for this
     // conversation (it may be answered): the agent is told where it came from.
-    const remoteRelayHint = remoteRequest.remote
-      ? formatRemoteRelayOriginHint(findOriginRemoteRelay(remoteRelayInbound, remoteRequest.origin), remoteRequest.origin)
-      : formatRemoteRelayMentionHint(mentionedRemoteRelays);
+    // The user's own words passed on from a linked channel (the Telegram bot)
+    // are said to be theirs; no agent origin comes with them.
+    const remoteRelayHint = remoteRequest.via
+      ? formatRemoteRelayViaHint(remoteRequest.via)
+      : remoteRequest.remote
+        ? formatRemoteRelayOriginHint(findOriginRemoteRelay(remoteRelayInbound, remoteRequest.origin), remoteRequest.origin)
+        : formatRemoteRelayMentionHint(mentionedRemoteRelays);
     const queueText = withRemoteRelayMentionHint(promptText, remoteRelayHint);
     // A Resend never came from the composer, and neither did another relay's
     // agent: whatever the user is typing there stays their draft.

@@ -1,6 +1,7 @@
 // What the Inbox and the 📓 panel remember of how they are shown, in one
 // localStorage key (`oar_inbox_view`): the filters (who, Unanswered, This
-// relay, the picked groups) and the folds (folded sections, folded cards).
+// relay, the picked groups, the cards of archived sessions) and the folds
+// (folded sections, folded cards).
 // Pure: the storage is handed in.
 //
 // A fold is kept by item key (`relayId\nitemId`), at most 300, the oldest
@@ -36,6 +37,8 @@ export function normalizeInboxView(raw) {
     who: INBOX_FILTERS.includes(value.who) ? value.who : 'all',
     unanswered: value.unanswered === true,
     thisRelay: value.thisRelay === true,
+    // "Show cards from archived sessions" (off by default).
+    archived: value.archived === true,
     groups: cleanList(value.groups),
     foldedSections: cleanList(value.foldedSections),
     foldedItems: cleanList(value.foldedItems, INBOX_FOLDED_ITEMS_MAX),
@@ -102,7 +105,7 @@ export function mergeInboxViewChange(stored, before, after) {
   const was = normalizeInboxView(before);
   const now = normalizeInboxView(after);
   const merged = { ...base };
-  for (const key of ['who', 'unanswered', 'thisRelay']) {
+  for (const key of ['who', 'unanswered', 'thisRelay', 'archived']) {
     if (now[key] !== was[key]) merged[key] = now[key];
   }
   for (const key of ['groups', 'foldedSections', 'foldedItems']) {
@@ -129,10 +132,11 @@ export function pruneInboxView(view, relays, { now = Date.now() } = {}) {
   const relayIds = new Set(list.map(inboxRelayKey));
   const kept = new Set(list.filter((relay) => relay?.reachable === false).map(inboxRelayKey));
   const listed = new Set();
-  for (const section of inboxSections(list, { now })) {
+  const archived = view.archived === true;
+  for (const section of inboxSections(list, { now, filter: { archived } })) {
     for (const item of [...section.pending, ...section.closed]) listed.add(inboxItemKey(inboxRelayKey(section.relay), item.id));
   }
-  const groups = new Set(inboxGroupChoices(list, { now }).map((choice) => choice.key));
+  const groups = new Set(inboxGroupChoices(list, { now, archived }).map((choice) => choice.key));
   const relayOf = (key) => key.split('\n')[0];
   const keep = (key, known) => known.has(key) || kept.has(relayOf(key));
   const foldedItems = view.foldedItems.filter((key) => keep(key, listed));

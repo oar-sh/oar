@@ -33,10 +33,11 @@ const recent = new Date(NOW - 5 * 60_000).toISOString();
 const item = (id, group = null, extra = {}) => ({ id, kind: 'ask', status: 'pending', createdAt: recent, session: { id: `conv-${id}`, group }, ...extra });
 
 test('a view as stored: defaults for what is missing or wrong', () => {
-  assert.deepEqual(normalizeInboxView(null), { who: 'all', unanswered: false, thisRelay: false, groups: [], foldedSections: [], foldedItems: [] });
-  assert.deepEqual(normalizeInboxView({ who: 'nobody', unanswered: 'yes', thisRelay: true, groups: ['a', 3, 'a', ''], groupsOpen: true }), {
-    who: 'all', unanswered: false, thisRelay: true, groups: ['a'], foldedSections: [], foldedItems: [],
+  assert.deepEqual(normalizeInboxView(null), { who: 'all', unanswered: false, thisRelay: false, archived: false, groups: [], foldedSections: [], foldedItems: [] });
+  assert.deepEqual(normalizeInboxView({ who: 'nobody', unanswered: 'yes', thisRelay: true, archived: 'yes', groups: ['a', 3, 'a', ''], groupsOpen: true }), {
+    who: 'all', unanswered: false, thisRelay: true, archived: false, groups: ['a'], foldedSections: [], foldedItems: [],
   });
+  assert.equal(normalizeInboxView({ archived: true }).archived, true);
 });
 
 test('the old filter key becomes `who` once and goes; the new key wins over it', () => {
@@ -53,7 +54,7 @@ test('the old filter key becomes `who` once and goes; the new key wins over it',
   // What is written is the stored shape only.
   const written = memoryStorage();
   writeInboxView(written, { ...normalizeInboxView(null), groupsOpen: true, thisRelay: true });
-  assert.deepEqual(Object.keys(JSON.parse(written.getItem(INBOX_VIEW_STORAGE_KEY))).sort(), ['foldedItems', 'foldedSections', 'groups', 'thisRelay', 'unanswered', 'who']);
+  assert.deepEqual(Object.keys(JSON.parse(written.getItem(INBOX_VIEW_STORAGE_KEY))).sort(), ['archived', 'foldedItems', 'foldedSections', 'groups', 'thisRelay', 'unanswered', 'who']);
 });
 
 test('folds: newest kept, at most 300; a toggle adds or takes out', () => {
@@ -100,4 +101,16 @@ test('a save applies only what changed here onto what another tab stored meanwhi
   assert.deepEqual(merged.groups, ['self\ngrp-a'], 'an untouched list is the stored one');
   // Nothing changed here: the stored view as it is.
   assert.deepEqual(mergeInboxViewChange(stored, before, before), stored);
+});
+
+test('"Show cards from archived sessions" is kept, merged like the other filters, and keeps the folds of the archived cards it lists', () => {
+  const before = normalizeInboxView(null);
+  const stored = normalizeInboxView({ unanswered: true });
+  const merged = mergeInboxViewChange(stored, before, { ...before, archived: true });
+  assert.deepEqual([merged.archived, merged.unanswered], [true, true]);
+  const archivedItem = item('old', null, { session: { id: 'conv-old', archived: true } });
+  const relays = [{ id: 'self', self: true, items: [item('a1'), archivedItem] }];
+  const view = { ...normalizeInboxView(null), foldedItems: ['self\na1', 'self\nold'] };
+  assert.deepEqual(pruneInboxView({ ...view, archived: true }, relays, { now: NOW }).foldedItems, ['self\na1', 'self\nold']);
+  assert.deepEqual(pruneInboxView(view, relays, { now: NOW }).foldedItems, ['self\na1'], 'not shown: its fold goes');
 });

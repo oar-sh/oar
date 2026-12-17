@@ -13,6 +13,8 @@ const runtimeSource = fs.readFileSync(path.join(__dirname, 'server-runtime.mjs')
 // The settings, balance and usage import services and the attribution are
 // built once in services/deepseek-provider.mjs.
 const deepseekSource = fs.readFileSync(path.join(__dirname, 'services', 'deepseek-provider.mjs'), 'utf8').replace(/\r\n/g, '\n');
+// The launch environment is built in its own module.
+const launchEnvModuleSource = fs.readFileSync(path.join(__dirname, 'services', 'session-worker-launch-env.mjs'), 'utf8').replace(/\r\n/g, '\n');
 
 function sliceBetween(startMarker, endMarker) {
   const start = runtimeSource.indexOf(startMarker);
@@ -35,10 +37,11 @@ test('the DeepSeek settings service is built on the settings table and handed to
 });
 
 test('a DeepSeek conversation gets its own worker and never falls through to a Copilot launch', () => {
-  const launchSource = sliceBetween(
-    'function buildSessionWorkerLaunchEnvForSession(',
-    '\nfunction buildSessionWorkerLaunchEnvWithAgentToken(',
-  );
+  const from = launchEnvModuleSource.indexOf('function buildSessionWorkerLaunchEnvForSession(');
+  assert.notEqual(from, -1);
+  const to = launchEnvModuleSource.indexOf('\nfunction buildSessionWorkerLaunchEnvWithAgentToken(', from);
+  assert.notEqual(to, -1, 'missing function buildSessionWorkerLaunchEnvWithAgentToken(');
+  const launchSource = launchEnvModuleSource.slice(from, to);
   // Cleared for every other launch, whatever its provider.
   assert.match(launchSource, /const cleared = [^;]*applyDeepSeekProviderEnvironment\(/);
   const deepseekBranch = launchSource.indexOf("if (providerType === 'deepseek') {");
@@ -48,8 +51,11 @@ test('a DeepSeek conversation gets its own worker and never falls through to a C
   const branch = launchSource.slice(deepseekBranch, copilotFallThrough);
   assert.match(branch, /return applyDeepSeekProviderEnvironment\(cleared, \{/);
   assert.match(branch, /apiKey: deepseekSettings\.apiKey,/);
-  assert.match(branch, /configDir: DEEPSEEK_CLAUDE_CONFIG_DIR,/);
+  assert.match(branch, /configDir: deepseekClaudeConfigDir,/);
   assert.match(runtimeSource, /const DEEPSEEK_CLAUDE_CONFIG_DIR = path\.join\(DATA_DIR, 'deepseek-claude'\);/);
+  // The runtime hands that folder to the launch environment.
+  const launchEnvCall = sliceBetween('const { buildSessionWorkerLaunchEnvWithAgentToken } = createSessionWorkerLaunchEnv({', '\n});');
+  assert.match(launchEnvCall, /\n  deepseekClaudeConfigDir: DEEPSEEK_CLAUDE_CONFIG_DIR,\n/);
 });
 
 test('a DeepSeek delivery carries DeepSeek attribution, the Claude command limit and a 400K window by default', () => {

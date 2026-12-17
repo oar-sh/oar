@@ -277,6 +277,7 @@ keyset K1 pokeTaskHealth
 keyset K1 previewCardsForResponse
 keyset K1 previewLanguageForWorkspaceFile
 keyset K1 processingTimeoutMs
+keyset K1 projectClaims
 keyset K1 projectHint
 keyset K1 protectedRelayFiles
 keyset K1 pushDispatchService
@@ -405,11 +406,14 @@ keyset K8 auth
 keyset K8 deepseekUsageImportService
 keyset K8 getCardCurrency
 keyset K8 remoteRelayInbound
+keyset K9 actOnBoard
+keyset K9 answerQuestion
 keyset K9 auth
 keyset K9 conversationGroups
 keyset K9 db
 keyset K9 formatQuestionRow
 keyset K9 formatRelayBoardRow
+keyset K9 heldAnswers
 keyset K9 projects
 keyset K9 questionNotice
 keyset K9 relayAskLinkService
@@ -723,6 +727,7 @@ route POST /api/remote-projects/propose-rule
 route POST /api/remote-projects/activity
 route POST /api/remote-projects/session-lineage
 route POST /api/remote-projects/reopened
+route POST /api/remote-projects/release-claims
 route POST /api/remote-projects/commit-check-result
 route POST /api/remote-projects/check-commit
 route POST /api/remote-projects/import
@@ -750,12 +755,14 @@ route DELETE /api/relay-schedules/:id
 route POST /api/deepseek-usage-import
 route GET /api/relay-asks
 route GET /api/inbox
+route POST /api/inbox/held-answers/:id/withdraw
 route POST /api/inbox/relays/:relayId/asks/:id/answer
 route POST /api/inbox/relays/:relayId/asks/:id/dismiss
 route POST /api/projects/:projectId/verifications/:verificationId/answer
 route POST /api/projects/:projectId/rule-proposals/:proposalId/answer
 route POST /api/projects/:projectId/repo-proposals/:proposalId/answer
 route POST /api/inbox/project-moves/:moveId/answer
+route POST /api/inbox/project-same-name/dismiss
 route POST /api/projects/:projectId/import/answer
 route POST /api/relay-asks/remote/ask
 route POST /api/relay-asks/remote/status
@@ -836,10 +843,10 @@ timer after-start setInterval 3000ms ref x1
 timer after-start setInterval 600000ms unref x1
 timer after-start setInterval 60000ms unref x1
 timer after-start setInterval 86400000ms unref x1
-timer after-start setInterval computed unref x7
+timer after-start setInterval computed unref x8
 timer after-start setTimeout 30000ms unref x1
 timer after-start setTimeout 60000ms unref x1
-timer after-start setTimeout computed unref x9
+timer after-start setTimeout computed unref x10
 listener after-start process SIGINT x1
 listener after-start process SIGTERM x1
 listener after-start process exit x1
@@ -855,7 +862,7 @@ listener after-start server request x1
 listener after-start server upgrade x6
 timer at-exit setInterval 60000ms unref x1
 timer at-exit setInterval computed unref x1
-timer at-exit setTimeout computed unref x2
+timer at-exit setTimeout computed unref x3
 listener at-exit process SIGINT x1
 listener at-exit process SIGTERM x1
 listener at-exit process exit x1

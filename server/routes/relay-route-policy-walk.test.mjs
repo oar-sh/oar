@@ -171,6 +171,7 @@ test('person-only routes, group moves and the queued restart have the classifica
     'POST /api/inbox/relays/:relayId/asks/:id/answer',
     'POST /api/inbox/relays/:relayId/asks/:id/dismiss',
     'GET /api/inbox',
+    'POST /api/inbox/held-answers/:id/withdraw',
     'POST /api/relay-asks/remote/answer',
     'POST /api/relay-asks/remote/dismiss',
     'DELETE /api/conversation/:id',
@@ -195,6 +196,14 @@ test('person-only routes, group moves and the queued restart have the classifica
     'POST /api/auth/notices/dismiss-signins',
   ]) {
     assert.equal(RELAY_ROUTE_POLICY.get(key)?.agent, ROUTE_ACCESS.deny, key);
+  }
+  // A paired relay's person answers this relay's cards through the paired
+  // routes only (the route checks its permission); this relay's Inbox routes are the person's.
+  for (const key of ['POST /api/relay-asks/remote/answer', 'POST /api/relay-asks/remote/dismiss']) {
+    assert.equal(RELAY_ROUTE_POLICY.get(key).peer, ROUTE_ACCESS.allow, key);
+  }
+  for (const key of ['POST /api/inbox/held-answers/:id/withdraw', 'POST /api/inbox/relays/:relayId/asks/:id/answer', 'POST /api/relay-question/:id/answer']) {
+    assert.equal(RELAY_ROUTE_POLICY.get(key).peer, ROUTE_ACCESS.deny, key);
   }
   assert.equal(RELAY_ROUTE_POLICY.get('POST /api/relay-question/:id/timeout').agent, ROUTE_ACCESS.row);
   assert.equal(RELAY_ROUTE_POLICY.get('PUT /api/conversation/:id/group').agent, ROUTE_ACCESS.row);

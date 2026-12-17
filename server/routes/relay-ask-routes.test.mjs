@@ -21,8 +21,8 @@ import vm from 'node:vm';
 
 // The routes of questions that don't block: the browser's (the session's
 // cards, the Inbox), the question routes an ask's id goes through, and the
-// paired relays' (ask, status, withdraw, answer from their Inbox). An answer
-// over the pairing is taken for an ask only, never for a card.
+// paired relays' (ask, status, withdraw, answer from their Inbox). Answers
+// over the pairing, card by card: relay-ask-routes.paired-answers.test.mjs.
 
 const SESSION = 'conv-fixture-worker';
 const LEAD = 'conv-fixture-lead';
@@ -204,16 +204,16 @@ function seedBoard(db, { conversationId = SESSION, status = 'pending', boardType
 
 const QUESTION = { question: 'Which database?', options: ['Postgres', 'SQLite'], detail: '<img src=x onerror=alert(1)>' };
 
-test('an approval-kind answer sent with the pairing token is refused, and the card stays open', async () => {
+test('an approval-kind answer sent with the pairing token is refused on the card\'s own route, and the card stays open', async () => {
   const fx = boot();
-  // The route paired relays answered asks through is closed: nothing is
-  // answered over the pairing (agent auth §2.2).
+  // Over the pairing a card is answered on the paired-answer route alone,
+  // with its answer id; a card is never dismissed.
   for (const id of ['card-approval', 'card-ask-user']) {
     const answered = await fx.call('POST', RELAY_ASK_REMOTE_PATHS.answer, { headers: FROM_PAIRED, body: { id, choice: 'Allow', answer: 'Allow' } });
-    assert.equal(answered.status, 403, id);
-    assert.equal(answered.body.code, 'REMOTE_RELAY_PEER_SCOPE');
-    const dismissed = await fx.call('POST', RELAY_ASK_REMOTE_PATHS.dismiss, { headers: FROM_PAIRED, body: { id } });
-    assert.equal(dismissed.status, 403, id);
+    assert.equal(answered.status, 400, id);
+    assert.equal(answered.body.code, CODES.invalidInput);
+    const dismissed = await fx.call('POST', RELAY_ASK_REMOTE_PATHS.dismiss, { headers: FROM_PAIRED, body: { id, answerId: `ans-${id}` } });
+    assert.equal(dismissed.status, 400, id);
   }
   // Through the question route with the pairing's headers, or an origin in the body.
   const direct = await fx.call('POST', '/api/relay-question/:id/answer', { headers: FROM_PAIRED, params: { id: 'card-approval' }, body: { answer: 'Allow' } });
@@ -335,10 +335,13 @@ test('a paired relay\'s agent asks here; that relay reads the outcome of its own
   assert.equal(status.body.asks[0].status, 'pending');
   const other = await fx.call('POST', RELAY_ASK_REMOTE_PATHS.status, { headers: { 'x-oar-remote-origin': 'instance-other' }, body: { ids: [ask.id] } });
   assert.equal(other.body.asks[0].status, 'unknown', 'another relay learns nothing of it');
-  // That relay cannot answer it over the pairing; this relay's user answers it here.
-  const overPairing = await fx.call('POST', RELAY_ASK_REMOTE_PATHS.answer, { headers: FROM_PAIRED, body: { id: ask.id, choice: 'Postgres' } });
+  // That relay's agent cannot answer it over the pairing; this relay's user answers it here.
+  const overPairing = await fx.call('POST', RELAY_ASK_REMOTE_PATHS.answer, {
+    headers: FROM_PAIRED,
+    body: { id: ask.id, choice: 'Postgres', answerId: 'ans-agent', origin: { relayId: PAIRED.relayId, conversationId: 'conv-far', hops: 1 } },
+  });
   assert.equal(overPairing.status, 403, JSON.stringify(overPairing.body));
-  assert.equal(overPairing.body.code, 'REMOTE_RELAY_PEER_SCOPE');
+  assert.equal(overPairing.body.code, 'AUTH_PERSON_REQUIRED');
   assert.equal(fx.asks.get(ask.id).status, 'pending');
   const answered = await fx.call('POST', '/api/relay-question/:id/answer', { params: { id: ask.id }, body: { choice: 'Postgres' } });
   assert.equal(answered.status, 200, JSON.stringify(answered.body));
@@ -383,10 +386,14 @@ test('a relay without a key here (one-way, or an older OAR) is refused with the 
     body: { session: SESSION, question: 'Q2?', asker: { relayName: 'claims-another-name' } },
   });
   assert.equal(paired.body.ask.askedBy.relay, 'lab-relay');
-  // It does not answer it over the pairing (agent auth §2.2).
-  const answered = await fx.call('POST', RELAY_ASK_REMOTE_PATHS.answer, { headers: FROM_PAIRED, body: { id: paired.body.ask.id, answer: 'ok', via: 'far-relay' } });
-  assert.equal(answered.status, 403);
-  assert.equal(fx.asks.get(paired.body.ask.id).status, 'pending');
+  // Its person's answer over the pairing is filed under its relay id from its key, not a name it sends.
+  const answered = await fx.call('POST', RELAY_ASK_REMOTE_PATHS.answer, { headers: FROM_PAIRED, body: { id: paired.body.ask.id, answer: 'ok', via: 'far-relay', answerId: 'ans-1' } });
+  assert.equal(answered.status, 200, JSON.stringify(answered.body));
+  assert.equal(fx.db.prepare(`SELECT answered_via FROM relay_asks WHERE id = ?`).get(paired.body.ask.id).answered_via, PAIRED.relayId);
+  // Without the key it gave, nothing is answered.
+  const unkeyed = await fx.call('POST', RELAY_ASK_REMOTE_PATHS.answer, { headers: FROM_PAIRED, ownerToken: true, body: { id: paired.body.ask.id, answer: 'ok', answerId: 'ans-2' } });
+  assert.equal(unkeyed.status, 403);
+  assert.equal(unkeyed.body.code, CODES.peerKeyRequired);
 });
 
 test('the paired routes take another relay\'s request only, under the inbound switch', async () => {
@@ -429,7 +436,7 @@ test('a relay added one way (it lists no entry for this one) is not asked for it
   assert.deepEqual(fx.calls, [], 'nothing is sent to that relay');
 });
 
-test('the Inbox lists this relay and every paired relay that answers; an ask there is answered on that relay, not through the pairing', async () => {
+test('the Inbox lists this relay and every paired relay that answers; an ask there is answered through the pairing', async () => {
   const remoteItem = { id: 'ask_there01', kind: 'ask', session: { id: 'conv-there', title: 'Far worker' }, question: 'Deploy?', options: ['Yes'], status: 'pending', createdAt: NOW };
   const fx = boot({
     client: (_relay, method, path, { body }) => {
@@ -444,20 +451,53 @@ test('the Inbox lists this relay and every paired relay that answers; an ask the
   assert.deepEqual(inbox.body.relays.map((relay) => [relay.id, relay.reachable, relay.items.length]), [['self', true, 3], ['r-lab', true, 1], ['r-gone', false, 0]]);
   assert.equal(inbox.body.relays[0].name, 'bench-relay');
   assert.equal(inbox.body.pending, 4);
-  // The page learns that a paired relay's asks are read-only here ("Open there").
-  assert.equal(inbox.body.pairedAnswers, false);
+  // The page learns that a paired relay's cards are answered from here.
+  assert.equal(inbox.body.pairedAnswers, true);
   assert.equal(inbox.body.relays[1].url, 'https://relay-b.example.test');
   // A relay whose identity did not say `capabilities.answerLink`: "Open there" only.
   assert.equal(inbox.body.relays[1].answerLink, false);
   assert.deepEqual(fx.calls.map((entry) => entry.relay), ['r-lab'], 'an offline relay is not even asked');
   const callsBefore = fx.calls.length;
-  const answered = await fx.call('POST', '/api/inbox/relays/:relayId/asks/:id/answer', { params: { relayId: 'r-lab', id: 'ask_there01' }, body: { choice: 'Yes' } });
-  assert.equal(answered.status, 409, JSON.stringify(answered.body));
-  assert.equal(answered.body.code, 'ANSWER_ON_THAT_RELAY');
-  assert.equal(answered.body.openUrl, 'https://relay-b.example.test');
-  assert.equal(fx.calls.length, callsBefore, 'nothing is sent to that relay');
+  const answered = await fx.call('POST', '/api/inbox/relays/:relayId/asks/:id/answer', { params: { relayId: 'r-lab', id: 'ask_there01' }, body: { choice: 'Yes', answerId: 'ans-there-1' } });
+  assert.equal(answered.status, 200, JSON.stringify(answered.body));
+  assert.deepEqual(answered.body, { ask: { id: 'ask_there01', status: 'answered' }, ok: true, answerId: 'ans-there-1' });
+  assert.deepEqual(fx.calls.slice(callsBefore).map((entry) => [entry.relay, entry.path, entry.body]), [
+    ['r-lab', RELAY_ASK_REMOTE_PATHS.answer, { answer: '', choice: 'Yes', id: 'ask_there01', kind: 'ask', answerId: 'ans-there-1' }],
+  ]);
   assert.equal((await fx.call('POST', '/api/inbox/relays/:relayId/asks/:id/answer', { params: { relayId: 'r-nope', id: 'x' } })).status, 404);
   assert.equal((await fx.call('GET', '/api/inbox', { headers: FROM_PAIRED })).status, 403, 'another relay\'s agent reads no Inbox');
+});
+
+test('an archived session\'s kept ask: out of the Inbox and its count; with ?archived=1 listed, marked, never counted; asked of paired relays too', async () => {
+  const remoteKept = { id: 'ask_there02', kind: 'ask', session: { id: 'conv-there', title: 'Far worker', archived: true }, question: 'Merge?', status: 'pending', createdAt: NOW };
+  const fx = boot({
+    pairedRelays: [PAIRED],
+    client: (_relay, method, path) => {
+      if (method === 'GET' && path.split('?')[0] === RELAY_ASK_REMOTE_PATHS.inbox) return { items: path.includes('archived=1') ? [remoteKept] : [] };
+      throw new Error('unexpected');
+    },
+  });
+  const ask = fx.asks.create({ conversationId: SESSION, createdBy: LEAD, ...QUESTION });
+  fx.db.prepare(`UPDATE conversations SET archived = 1 WHERE id = ?`).run(SESSION);
+  fx.asks.noteConversationArchived(SESSION);
+  const plain = await fx.call('GET', '/api/inbox');
+  assert.equal(plain.body.relays[0].items.some((item) => item.id === ask.id), false);
+  assert.equal(fx.calls.at(-1).path.includes('archived=1'), false);
+  const shown = await fx.call('GET', '/api/inbox', { query: { archived: '1' } });
+  const mine = shown.body.relays[0].items.find((item) => item.id === ask.id);
+  assert.deepEqual([mine.status, mine.session.archived], ['pending', true]);
+  assert.equal(fx.calls.at(-1).path, `${RELAY_ASK_REMOTE_PATHS.inbox}?kinds=owner_verify,commit_pending&archived=1&answer=1`);
+  assert.deepEqual(shown.body.relays[1].items.map((item) => item.id), ['ask_there02']);
+  assert.equal(shown.body.pending, plain.body.pending, 'an archived session\'s cards are never counted');
+  // What a paired relay's Inbox reads of this one: the same, on request only.
+  const remote = await fx.call('GET', RELAY_ASK_REMOTE_PATHS.inbox, { headers: FROM_PAIRED });
+  assert.equal(remote.body.items.some((item) => item.id === ask.id), false);
+  const remoteArchived = await fx.call('GET', RELAY_ASK_REMOTE_PATHS.inbox, { headers: FROM_PAIRED, query: { archived: '1' } });
+  assert.equal(remoteArchived.body.items.find((item) => item.id === ask.id).session.archived, true);
+  assert.equal(remoteArchived.body.pending, remote.body.pending);
+  // Still answered here as any ask.
+  const answered = await fx.call('POST', '/api/relay-question/:id/answer', { params: { id: ask.id }, body: { choice: 'SQLite' } });
+  assert.equal(answered.status, 200, JSON.stringify(answered.body));
 });
 
 // ─── Groups ─────────────────────────────────────────────────────────
@@ -711,7 +751,7 @@ test('a session\'s card list reads the asks in it (listIn): none it asked elsewh
   assert.deepEqual((await fx.call('GET', '/api/relay-asks', { query: { conversationId: LEAD } })).body.asks.map((ask) => ask.question), ['For the lead?']);
 });
 
-test('a paired relay never gets an ask\'s queueId: ask, withdraw, status and its Inbox (answer and dismiss are closed)', async () => {
+test('a paired relay never gets an ask\'s queueId: ask, answer, dismiss, withdraw, status and its Inbox', async () => {
   const fx = boot();
   fx.asks.create({ conversationId: SESSION, createdBy: SESSION, question: 'Own?', queueId: 'q-turn' });
   const noQueue = (value, what) => assert.equal(JSON.stringify(value).includes('queueId'), false, what);
@@ -719,12 +759,12 @@ test('a paired relay never gets an ask\'s queueId: ask, withdraw, status and its
   assert.equal(asked.status, 200, JSON.stringify(asked.body));
   noQueue(asked.body, 'ask');
   assert.equal(fx.db.prepare(`SELECT queue_id FROM relay_asks WHERE id = ?`).get(asked.body.ask.id).queue_id, null, 'a paired relay\'s ask stores none');
-  const answered = await fx.call('POST', RELAY_ASK_REMOTE_PATHS.answer, { headers: FROM_PAIRED, body: { id: asked.body.ask.id, choice: 'SQLite' } });
-  assert.equal(answered.status, 403, JSON.stringify(answered.body));
+  const answered = await fx.call('POST', RELAY_ASK_REMOTE_PATHS.answer, { headers: FROM_PAIRED, body: { id: asked.body.ask.id, choice: 'SQLite', answerId: 'ans-1' } });
+  assert.equal(answered.status, 200, JSON.stringify(answered.body));
   noQueue(answered.body, 'answer');
   const second = await fx.call('POST', RELAY_ASK_REMOTE_PATHS.ask, { headers: FROM_PAIRED, body: { session: SESSION, question: 'Rename it?' } });
-  const dismissed = await fx.call('POST', RELAY_ASK_REMOTE_PATHS.dismiss, { headers: FROM_PAIRED, body: { id: second.body.ask.id } });
-  assert.equal(dismissed.status, 403, JSON.stringify(dismissed.body));
+  const dismissed = await fx.call('POST', RELAY_ASK_REMOTE_PATHS.dismiss, { headers: FROM_PAIRED, body: { id: second.body.ask.id, answerId: 'ans-2' } });
+  assert.equal(dismissed.status, 200, JSON.stringify(dismissed.body));
   noQueue(dismissed.body, 'dismiss');
   const third = await fx.call('POST', RELAY_ASK_REMOTE_PATHS.ask, { headers: FROM_PAIRED, body: { session: SESSION, question: 'Later?' } });
   const withdrawn = await fx.call('POST', RELAY_ASK_REMOTE_PATHS.withdraw, { headers: FROM_PAIRED, body: { id: third.body.ask.id } });
@@ -1093,7 +1133,7 @@ test('a paired relay\'s verification is listed read-only here and counted; neith
   const fx = boot({
     projects: true,
     client: (_relay, method, path) => {
-      if (method === 'GET' && path === `${RELAY_ASK_REMOTE_PATHS.inbox}?kinds=owner_verify,commit_pending`) return { items: [remoteItem] };
+      if (method === 'GET' && path === `${RELAY_ASK_REMOTE_PATHS.inbox}?kinds=owner_verify,commit_pending&answer=1`) return { items: [remoteItem] };
       throw new Error(`unexpected ${method} ${path}`);
     },
   });
@@ -1103,15 +1143,15 @@ test('a paired relay\'s verification is listed read-only here and counted; neith
   assert.equal(inbox.body.pending, inbox.body.relays.reduce((sum, relay) => sum + relay.items.filter((item) => item.status === 'pending').length, 0));
   assert.ok(inbox.body.pending >= 1);
   const callsBefore = fx.calls.length;
-  const there = await fx.call('POST', '/api/inbox/relays/:relayId/asks/:id/answer', { params: { relayId: PAIRED.id, id: 'vrf_there01' }, body: { choice: 'Verify' } });
+  const there = await fx.call('POST', '/api/inbox/relays/:relayId/asks/:id/answer', { params: { relayId: PAIRED.id, id: 'vrf_there01' }, body: { kind: 'owner_verify', choice: 'Verify' } });
   assert.equal(there.status, 409);
   assert.equal(there.body.code, 'ANSWER_ON_THAT_RELAY');
   assert.equal(fx.calls.length, callsBefore, 'nothing is sent to that relay');
   // And here, a paired relay cannot answer this relay's verification.
   const { verificationId } = seedVerification(fx);
-  const overPairing = await fx.call('POST', RELAY_ASK_REMOTE_PATHS.answer, { headers: FROM_PAIRED, body: { id: verificationId, choice: 'Verify', answer: 'Verify' } });
-  assert.equal(overPairing.status, 403);
-  assert.equal(overPairing.body.code, 'REMOTE_RELAY_PEER_SCOPE');
+  const overPairing = await fx.call('POST', RELAY_ASK_REMOTE_PATHS.answer, { headers: FROM_PAIRED, body: { id: verificationId, kind: 'ask_user', choice: 'Verify', answer: 'Verify', answerId: 'ans-vrf' } });
+  assert.equal(overPairing.status, 404);
+  assert.equal(overPairing.body.code, CODES.notFound);
   assert.equal(parserSlice(fx).state, 'implemented');
 });
 
@@ -1351,4 +1391,41 @@ test('Edit takes the owner\'s line; a line changed since the card was drawn is P
   assert.deepEqual(JSON.parse(cacheRepo(fx).repo_json), { url: 'https://example.com/owner.git', branch: 'release' });
   const bare = boot();
   assert.equal((await bare.call('POST', REPO_ANSWER_ROUTE, { params: { projectId: 'prj_x', proposalId: 'rpo_x' }, body: { decision: 'confirm' } })).status, 503);
+});
+
+const SAME_NAME_DISMISS_ROUTE = '/api/inbox/project-same-name/dismiss';
+
+test('the same-name card is in this relay\'s Inbox only; Dismiss is the person\'s, nobody else\'s; without the scan the route says so', async () => {
+  const fx = boot({ projects: true });
+  assert.equal((await fx.call('POST', SAME_NAME_DISMISS_ROUTE)).status, 503, 'no scan wired yet');
+  let shown = true;
+  let dismissed = 0;
+  const item = { id: 'project-same-name', kind: 'project_same_name', status: 'pending', createdAt: NOW, question: 'A project here has the same key or name as a project on a paired relay.', pairs: [], more: 0 };
+  assert.equal(fx.projectParts.useSameNameScan({ items: () => (shown ? [item] : []), dismiss: () => { dismissed += 1; shown = false; return { ok: true }; } }), true);
+  const before = await fx.call('GET', '/api/inbox');
+  assert.deepEqual(before.body.relays[0].items.filter((entry) => entry.kind === 'project_same_name').map((entry) => entry.id), ['project-same-name']);
+  const paired = await fx.call('GET', RELAY_ASK_REMOTE_PATHS.inbox, { headers: FROM_PAIRED, query: { kinds: 'owner_verify,project_same_name' } });
+  assert.deepEqual((paired.body.items || []).filter((entry) => entry.kind === 'project_same_name'), []);
+  for (const principal of [agentPrincipal(SESSION), CLI_AGENT_PRINCIPAL, peerPrincipal(PAIRED), null]) {
+    const out = await fx.call('POST', SAME_NAME_DISMISS_ROUTE, { principal });
+    assert.equal(out.status, 403);
+  }
+  assert.equal(dismissed, 0);
+  const out = await fx.call('POST', SAME_NAME_DISMISS_ROUTE, { body: { extra: 'x' } });
+  assert.deepEqual([out.status, out.body], [200, { ok: true }]);
+  assert.equal(dismissed, 1);
+  const after = await fx.call('GET', '/api/inbox');
+  assert.deepEqual(after.body.relays[0].items.filter((entry) => entry.kind === 'project_same_name'), []);
+  const policy = routePolicyFor('POST', SAME_NAME_DISMISS_ROUTE);
+  assert.deepEqual([policy.agent, policy.peer, policy.listed], [ROUTE_ACCESS.deny, ROUTE_ACCESS.deny, true]);
+  const bare = boot();
+  assert.equal((await bare.call('POST', SAME_NAME_DISMISS_ROUTE)).status, 503);
+});
+
+test('a Dismiss the scan could not save is a 500 with the internal code', async () => {
+  const fx = boot({ projects: true });
+  fx.projectParts.useSameNameScan({ items: () => [], dismiss: () => ({ ok: false }) });
+  const out = await fx.call('POST', SAME_NAME_DISMISS_ROUTE);
+  assert.equal(out.status, 500);
+  assert.equal(out.body.code, CODES.internal);
 });

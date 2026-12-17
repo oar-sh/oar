@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
 import { PROJECT_LIMITS } from '../../services/project-service.mjs';
-import { FORM_LIMITS, ITEM_KEY_PATTERN, closeBlockText, dropDialogNode, formDialogNode, milestoneDialogNode, milestoneMenuItems, pageModel, removeLinkDialogNode, sliceDialogNode } from './project-page-view.mjs';
+import {
+  FORM_LIMITS, ITEM_KEY_PATTERN, RELEASE_NOTE, closeBlockText, dropDialogNode, formDialogNode, milestoneDialogNode, milestoneMenuItems, pageModel, releaseDialogNode, releaseNote, removeLinkDialogNode, sliceDialogNode,
+} from './project-page-view.mjs';
 
 // The owner's controls for milestones, slices and links: what the menus offer
 // and what the dialogs hold, without the page.
@@ -114,6 +116,28 @@ test('removeLinkDialogNode: names the link and the slice as text; Cancel and Rem
   assert.equal(dialog.querySelector('b'), null);
   assert.match(dialog.querySelector('.project-reopen-lead').textContent, /^url: <b>x<\/b>\./);
   assert.deepEqual([...dialog.querySelectorAll('button')].map((node) => node.textContent), ['Cancel', 'Remove']);
+});
+
+test('releaseDialogNode: names the slice and the session that holds it as text, an optional reason, Cancel and Release', () => {
+  const dialog = releaseDialogNode(document, { sliceKey: '<b>s1</b>', holder: '<i>Soil session</i>' });
+  assert.equal(dialog.querySelector('h3').textContent, 'Release the claim on <b>s1</b>');
+  assert.equal(dialog.querySelector('#project-release-title'), dialog.querySelector('h3'));
+  assert.equal(dialog.querySelector('b, i'), null, 'the key and the holder are text');
+  assert.equal(dialog.querySelector('.project-reopen-lead').textContent, 'Held by <i>Soil session</i>. It goes back to ready, for any session to take.');
+  const note = dialog.querySelector('textarea[name="note"]');
+  assert.deepEqual([note.required, note.maxLength], [false, FORM_LIMITS.note - `${RELEASE_NOTE}: `.length]);
+  assert.equal(dialog.querySelector(`label[for="${note.id}"]`).textContent, 'Why (optional)');
+  assert.deepEqual([...dialog.querySelectorAll('button')].map((node) => [node.textContent, node.type]), [['Cancel', 'button'], ['Release', 'submit']]);
+  assert.equal(releaseDialogNode(document, { sliceKey: 's1' }).querySelector('.project-reopen-lead').textContent, 'It goes back to ready, for any session to take.');
+});
+
+test('releaseNote: "claim released by the owner", with the reason trimmed after a colon, never past the relay\'s note limit', () => {
+  assert.equal(RELEASE_NOTE, 'claim released by the owner');
+  for (const empty of ['', '   \n ', undefined, null]) assert.equal(releaseNote(empty), 'claim released by the owner', JSON.stringify(empty));
+  assert.equal(releaseNote('  the session went quiet  '), 'claim released by the owner: the session went quiet');
+  const long = releaseNote('x'.repeat(PROJECT_LIMITS.note + 10));
+  assert.equal(long.length, PROJECT_LIMITS.note);
+  assert.ok(long.startsWith('claim released by the owner: xxx'));
 });
 
 test('on a phone the "…" menus stay low; a slice row does not stretch, a milestone row grows to the ⋮ height', async () => {

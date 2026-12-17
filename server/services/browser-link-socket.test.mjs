@@ -209,6 +209,29 @@ test('revoke drops the socket with 4401; a re-pairing of the extension does too'
   await ext3.close();
 });
 
+// The extension names the cause from these exact texts (src/background/link.js,
+// KNOWN_REASONS there): changing one here needs the extension changed too.
+test('the close reasons the extension matches: "revoked", "replaced by a new pairing", "replaced by a newer socket"', async (t) => {
+  const { relay, key, linkId } = await linked(t);
+  const ext = startFakeExtension({ url: relay.socketUrl, key });
+  await ext.welcome;
+  assert.equal(relay.service.revoke(linkId), true);
+  assert.deepEqual(await closedWithin(ext), { code: BROWSER_LINK_CLOSE_CODES.unauthorized, reason: 'revoked' });
+
+  const again = pairFakeExtension(relay.service);
+  const ext2 = startFakeExtension({ url: relay.socketUrl, key: again.key });
+  await ext2.welcome;
+  const third = pairFakeExtension(relay.service);
+  assert.deepEqual(await closedWithin(ext2), { code: BROWSER_LINK_CLOSE_CODES.unauthorized, reason: 'replaced by a new pairing' });
+
+  const first = startFakeExtension({ url: relay.socketUrl, key: third.key });
+  await first.welcome;
+  const second = startFakeExtension({ url: relay.socketUrl, key: third.key });
+  await second.welcome;
+  assert.deepEqual(await closedWithin(first), { code: BROWSER_LINK_CLOSE_CODES.replaced, reason: 'replaced by a newer socket' });
+  await second.close();
+});
+
 test('call → result: the call frame, ids per link, an error passes its code through', async (t) => {
   const { relay, key, linkId } = await linked(t);
   const ext = startFakeExtension({

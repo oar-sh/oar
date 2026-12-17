@@ -53,7 +53,10 @@ const CEILINGS = new Map([
   // keys (+3); they moved to provider-refresh-secrets.mjs with their five
   // setting key imports (-11).
   // -11: no default model at the launch, the claim or resolveRequestedModel.
-  ['server/server-runtime.mjs', 6219],
+  // -324: the worker launch environment, the launch, the OpenAI model rebind and the bound CLI paths' config accessors moved to their own modules in server/services/.
+  // -298: the queued relay restart's wiring, the host activity and suspend and the share viewers' presence moved to their own modules in server/services/.
+  // +1: the lifecycle routes get the project claims, which end with their session.
+  ['server/server-runtime.mjs', 5598],
   // -36: Select Models keeps no default model on; Grok's model save went.
   ['server/public/app/bootstrap.js', 6454],
   // -10: the rail's resize observer moved to transcript-rail.mjs.
@@ -62,7 +65,8 @@ const CEILINGS = new Map([
   // copilot-byok-provider.mjs (resolveByokSession, byokRebuildReason).
   // -2: the SDK generation went (1.0.113 or later only); the session options
   // are translated to their grouped names at the SDK call.
-  ['server/copilot-worker/copilot-sdk-session-process.mjs', 5193],
+  // -14: relay_tool is on every session; no registration decision to wait for.
+  ['server/copilot-worker/copilot-sdk-session-process.mjs', 5179],
   // +6 for the local-relay branch of mapRemoteError.
   // -346: relay_info and its catalogue shaping moved to remote-relay-info.mjs
   // (after relay_info's summary had taken it to 4697).
@@ -91,11 +95,13 @@ const CEILINGS = new Map([
   // (+6); the page cut moved to remote-relay-list-page.mjs (-12).
   // -14: create_session without a model mirrors this session's or is refused; no default model.
   // -1: the model check passes no default model along.
+  // 0: list_relays' note for a bare relay is bareRelayNote in remote-relay-replies.mjs.
   ['server/services/remote-relay-dispatcher.mjs', 3687],
   // -9: the quiet-turn watchdog went to claude-quiet-turn.mjs with what it grew
   // by (ending a silent turn, the bound on an interrupt the CLI ignores);
   // what is left here is its wiring.
-  ['server/claude-worker/claude-session-process.mjs', 4591],
+  // -20: relay_tool is on every CLI; no registration decision to wait for.
+  ['server/claude-worker/claude-session-process.mjs', 4571],
   // -8: the 🔥 toggle's DOM sync went to active-window-slider.mjs with the
   // window slider; what is left here is its wiring.
   // -28: the Claude API refusal note moved to project-import-ui.js, with New

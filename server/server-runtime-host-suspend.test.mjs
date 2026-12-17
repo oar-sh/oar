@@ -13,6 +13,8 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const runtimeSource = fs.readFileSync(path.join(__dirname, 'server-runtime.mjs'), 'utf8');
+// The activity collector and the suspend service (services/host-activity.mjs).
+const activitySource = fs.readFileSync(path.join(__dirname, 'services', 'host-activity.mjs'), 'utf8');
 const sessionsSource = fs.readFileSync(path.join(__dirname, 'routes', 'sessions-routes.mjs'), 'utf8');
 const hostRoutesSource = fs.readFileSync(path.join(__dirname, 'routes', 'host-routes.mjs'), 'utf8');
 // The sessions routes with the route modules they register.
@@ -32,13 +34,14 @@ function sliceBetween(source, start, end) {
 }
 
 test('runtime builds the host-suspend service on the real activity collector and suspend command', () => {
-  assert.match(runtimeSource, /const hostSuspendService = createHostSuspendService\(\{\s*collectActivity: collectHostActivity,\s*runSuspend: \(\) => runHostSuspendToRam\(/);
-  assert.match(runtimeSource, /io\.emit\('host_suspend_state', state\)/);
-  assert.match(runtimeSource, /pushDispatchService\.notifyHostSuspend\(/);
+  assert.match(runtimeSource, /\} = createHostActivity\(\{[\s\S]*?get io\(\) \{ return io; \},\s*pushDispatchService,\s*\}\);/);
+  assert.match(activitySource, /const hostSuspendService = createHostSuspendService\(\{\s*collectActivity: collectHostActivity,\s*runSuspend: \(\) => runHostSuspendToRam\(/);
+  assert.match(activitySource, /deps\.io\.emit\('host_suspend_state', state\)/);
+  assert.match(activitySource, /deps\.pushDispatchService\.notifyHostSuspend\(/);
 });
 
 test('the activity collector reads turns, live background tasks and CI', () => {
-  const body = sliceBetween(runtimeSource, 'function collectHostActivity(', '\nconst hostSuspendService');
+  const body = sliceBetween(activitySource, 'function collectHostActivity(', '\n  const hostSuspendService');
   assert.match(body, /stmts\.listActiveQueueCountsByConversation/);
   // Background work and the blocker of a runtime that only just started
   // come from the view (services/background-work-view.test.mjs), which
@@ -69,8 +72,11 @@ test('routes, status, socket connect and shutdown are wired', () => {
 test('relay shutdown state is announced on request, drain and cancel', () => {
   // The queue (services/relay-restart-queue.mjs) emits on every change; the
   // runtime sends each one to every client.
-  const wiring = sliceBetween(runtimeSource, 'const relayRestartQueue = createRelayRestartQueue({', '\n});');
-  assert.match(wiring, /onStateChange: \(state\) => \{\s*try \{ io\.emit\('relay_shutdown_state', state\); \} catch \{\}/);
+  // (services/relay-restart-control.mjs, handed the runtime's io).
+  const controlSource = fs.readFileSync(path.join(__dirname, 'services', 'relay-restart-control.mjs'), 'utf8');
+  assert.match(runtimeSource, /createRelayRestartControl\(\{[\s\S]*?get io\(\) \{ return io; \},/);
+  const wiring = sliceBetween(controlSource, 'const relayRestartQueue = createRelayRestartQueue({', '\n  });');
+  assert.match(wiring, /onStateChange: \(state\) => \{\s*try \{ deps\.io\.emit\('relay_shutdown_state', state\); \} catch \{\}/);
   assert.match(wiring, /onMaxWaitReached: \(state\) => \{[\s\S]*pushDispatchService\.notifyRelayRestart\(/);
   const queueSource = fs.readFileSync(path.join(__dirname, 'services', 'relay-restart-queue.mjs'), 'utf8');
   for (const fn of ['function fire(', 'function cancel(', 'function requestShutdown(', 'function keepWaiting(']) {

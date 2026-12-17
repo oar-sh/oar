@@ -15,7 +15,8 @@
 //   accept), and A holds it open for a while (its lease). Only "moving"
 //   lets the import run; anything else withdraws the card. When A cannot be
 //   asked, the card stays and Accept says so; an older A (no move_check
-//   path) cannot cancel a move by force, so the import runs.
+//   path, and its identity shows a tracker from before it) cannot cancel a
+//   move by force, so the import runs. No Accept imports while A is away.
 // - Refuse ends the move with the person's reason (plain text, at most
 //   MOVE_NOTE_CHARS), which A shows. A withdrawal from A (move_status with
 //   withdraw) ends it too, and so does a clash found at Accept.
@@ -82,8 +83,9 @@ function line(value, max) {
  * `deps` from project-move.mjs: `errors` (PROJECT_MOVE_ERRORS), `refused(reason,
  * message, details)` its refusal, `clash(service, rows)` throws for rows
  * this relay holds already, `land(service, moveId, relayId, rows)` imports
- * them (inside a transaction), `checkExport(exported)` and
- * `isRouteMissing(error, path)`.
+ * them (inside a transaction), `checkExport(exported)`,
+ * `isRouteMissing(error, path)` and `offersFrom`, the identity's `projects`
+ * from which a relay has move_check.
  */
 export function createProjectMoveOffers({ db, parts, registry = null, client = null, deps, logger = console, now = () => Date.now(), limits = PROJECT_MOVE_OFFER_LIMITS } = {}) {
   const { errors } = deps;
@@ -233,6 +235,18 @@ export function createProjectMoveOffers({ db, parts, registry = null, client = n
   };
   const decided = () => reply(409, errors.decided, 'This move was answered or withdrawn already.');
 
+  // Whether A's identity shows an OAR from before move_check: false when it
+  // does not answer, or shows that it has the path.
+  async function olderSource(entry) {
+    try {
+      const identity = await client.request(entry, 'GET', '/api/relay/identity', { hops: 1, timeoutMs: limits.checkTimeoutMs });
+      const projects = Number(identity?.remoteRelays?.projects);
+      return Number.isFinite(projects) && projects >= 1 && projects < deps.offersFrom;
+    } catch {
+      return false;
+    }
+  }
+
   // Ends the offer if it is still there: false when it was gone.
   function endNow(moveId, code, note = null) {
     const done = parts.service().transact(() => {
@@ -256,11 +270,16 @@ export function createProjectMoveOffers({ db, parts, registry = null, client = n
     try {
       check = await client.request(entry, 'POST', REMOTE_RELAY_PROJECT_MOVE_PATHS.move_check, { body: { moveId, step: 'accept' }, hops: 1, timeoutMs: limits.checkTimeoutMs });
     } catch (error) {
-      // An older OAR there has no move_check, and cannot cancel a move by force.
       if (!deps.isRouteMissing(error, REMOTE_RELAY_PROJECT_MOVE_PATHS.move_check)) {
         const refused = sourceRefused(error);
         if (refused) return reply(409, errors.unresolved, `${SOURCE_REFUSED_TEXT[refused]} Try again later; the card stays.`, { details: { code: refused } });
         return reply(409, errors.unresolved, 'The relay the project comes from does not answer. Try again when it does; the card stays.');
+      }
+      // An older OAR there has no move_check, and cannot cancel a move by
+      // force; only its own identity says so. A page that only looks like
+      // it (A downgraded since, or something in front of it) moves nothing.
+      if (!(await olderSource(entry))) {
+        return reply(409, errors.unresolved, 'The relay the project comes from did not take the move check and does not show that it runs an older OAR. Try again later; the card stays.');
       }
       check = { moveId, state: 'moving' };
     }

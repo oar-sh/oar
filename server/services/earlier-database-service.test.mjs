@@ -54,20 +54,56 @@ function createInstall() {
   return install;
 }
 
+// A better-sqlite3 connection that skips SQLite's fsync per commit
+// (synchronous OFF): on a Linux disk (ext4 in WSL) each one costs tens to
+// hundreds of ms, and a power cut is not what these tests are about (a kill
+// is played by the fs that throws). Same files, same bytes, same answers.
+function UnsyncedDatabase(file, options = {}) {
+  const db = new Database(file, options);
+  if (!db.readonly) db.pragma('synchronous = OFF');
+  return db;
+}
+
 // A database with the production schema and one conversation, message and
 // setting, all changed at `at`. `filler` puts a table first whose page
 // `corrupt` can break without touching the tables read for the stamps.
+//
+// The schema is applied once per kind (with and without the filler table):
+// every database starts as a copy of that file's bytes, in WAL mode and
+// closed, as `applySchema` on a new file left it.
+const schemaTemplates = new Map();
+function schemaTemplate(filler) {
+  if (!schemaTemplates.has(filler)) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oar-earlier-db-template-'));
+    try {
+      const file = path.join(dir, 'template.db');
+      const db = UnsyncedDatabase(file);
+      try {
+        db.pragma('journal_mode = WAL');
+        if (filler) {
+          db.exec('CREATE TABLE filler (id INTEGER PRIMARY KEY, body TEXT)');
+          const insert = db.prepare('INSERT INTO filler (body) VALUES (?)');
+          for (let i = 0; i < 400; i += 1) insert.run('x'.repeat(200));
+        }
+        applySchema(db);
+      } finally {
+        db.close();
+      }
+      assert.deepEqual(fs.readdirSync(dir), ['template.db'], 'closed: no -wal or -shm beside the template');
+      schemaTemplates.set(filler, fs.readFileSync(file));
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  return schemaTemplates.get(filler);
+}
+
 function writeDatabase(file, { marker, at, filler = false }) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  const db = new Database(file);
+  fs.writeFileSync(file, schemaTemplate(filler), { flag: 'wx' });
+  const db = UnsyncedDatabase(file, { fileMustExist: true });
   try {
-    db.pragma('journal_mode = WAL');
-    if (filler) {
-      db.exec('CREATE TABLE filler (id INTEGER PRIMARY KEY, body TEXT)');
-      const insert = db.prepare('INSERT INTO filler (body) VALUES (?)');
-      for (let i = 0; i < 400; i += 1) insert.run('x'.repeat(200));
-    }
-    applySchema(db);
+    assert.equal(db.pragma('journal_mode', { simple: true }), 'wal');
     db.prepare("INSERT INTO app_settings (key, value, updated_at) VALUES ('relay_name', ?, ?)").run(marker, at);
     db.prepare('INSERT INTO conversations (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)').run(`c-${marker}`, marker, at, at);
     db.prepare("INSERT INTO messages (id, conversation_id, role, text, timestamp) VALUES (?, ?, 'user', ?, ?)").run(`m-${marker}`, `c-${marker}`, marker, at);
@@ -108,7 +144,7 @@ function adopt(install, overrides = {}) {
     serverDir: install.serverDir,
     configPath: path.join(install.stateRoot, 'config.json'),
     packageRoot: install.packageRoot,
-    Database,
+    Database: UnsyncedDatabase,
     env: install.env,
     platform: 'win32',
     isProcessAlive: () => false,
@@ -142,7 +178,8 @@ test('the 0.9.13 layout: the newer database in the package and its uploads come 
     const earlierBefore = bytes(install.earlierDb);
     const filesBefore = fs.readdirSync(install.earlierDir).sort();
 
-    const result = adopt(install);
+    // better-sqlite3 as the relay hands it over, synced commits and all.
+    const result = adopt(install, { Database });
     assert.equal(result.status, 'adopted');
     assert.equal(readMarker(install.pinnedDb), 'stage-marker', 'the relay opens the marker database');
     assert.deepEqual(fs.readdirSync(install.dataDir).filter((name) => name.startsWith('copilot.db')), ['copilot.db'], 'one file, no -wal moved with it');
@@ -1143,8 +1180,17 @@ test('a candidate set aside moves its main file last; a reader that blocks the c
       const reader = new Database(second.earlierDb, { readonly: true });
       reader.prepare('BEGIN').run();
       reader.prepare('SELECT 1 FROM app_settings').get();
+      // The reader never lets go: the checkpoint gives up after 100 ms
+      // rather than better-sqlite3's 5 s, with the same answer.
+      const waits = [];
+      function ImpatientDatabase(file, options = {}) {
+        const db = UnsyncedDatabase(file, { ...options, timeout: 100 });
+        waits.push(db.pragma('busy_timeout', { simple: true }));
+        return db;
+      }
       try {
-        const result = adopt(second);
+        const result = adopt(second, { Database: ImpatientDatabase });
+        assert.ok(waits.length > 0 && waits.every((ms) => ms === 100), 'every connection of the take-over waits 100 ms');
         assert.equal(result.renamedTo, null, 'not renamed while a reader holds its -wal');
         assert.ok(fs.existsSync(second.earlierDb));
       } finally {

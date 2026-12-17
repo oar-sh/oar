@@ -52,6 +52,17 @@ export const INBOX_REMOTE_CHANGED_EVENT = 'inbox_remote_changed';
 // (each tracker write that changes something); the Projects view reloads.
 export const PROJECTS_CHANGED_EVENT = 'projects_changed';
 
+// The routes a relay serves its paired relays for asks and the person's
+// answers (server/routes/relay-ask-routes.mjs).
+export const RELAY_ASK_REMOTE_PATHS = Object.freeze({
+  ask: '/api/relay-asks/remote/ask',
+  status: '/api/relay-asks/remote/status',
+  withdraw: '/api/relay-asks/remote/withdraw',
+  answer: '/api/relay-asks/remote/answer',
+  dismiss: '/api/relay-asks/remote/dismiss',
+  inbox: '/api/relay-asks/remote/inbox',
+});
+
 export const RELAY_ASK_LIMITS = Object.freeze({
   questionMax: 500,
   optionsMax: 8,
@@ -73,6 +84,33 @@ export const RELAY_ASK_LIMITS = Object.freeze({
 
 // Ask ids carry this prefix: the question routes tell them from cards by it.
 export const RELAY_ASK_ID_PREFIX = 'ask_';
+
+// An archive keeps the session's unanswered asks (POST
+// /api/conversation/:id/archive answers `asksKept`; a relay before that
+// answers none): relay_tool `archive` says so.
+function archiveKeptCount(response) {
+  return Math.max(0, Math.trunc(Number(response?.asksKept) || 0));
+}
+
+function archiveKeptText(count) {
+  return `${count} unanswered card${count === 1 ? '' : 's'} kept`;
+}
+
+/** The end of relay_tool archive's summary: ", N unanswered cards kept", or ''. */
+export function relayAskArchiveKeptSuffix(response) {
+  const kept = archiveKeptCount(response);
+  return kept ? `, ${archiveKeptText(kept)}` : '';
+}
+
+/** relay_tool archive's fields for the kept cards: `{ asksKept, note }`, or `{}`. */
+export function relayAskArchiveKeptFields(response) {
+  const kept = archiveKeptCount(response);
+  if (!kept) return {};
+  return {
+    asksKept: kept,
+    note: `${archiveKeptText(kept)}: they stay in the Inbox under "Show cards from archived sessions" and can still be answered there.`,
+  };
+}
 
 export function isRelayAskId(value) {
   return /^ask_[a-z0-9]{6,40}$/.test(String(value ?? '').trim());
@@ -215,4 +253,39 @@ export function relayQuestionKind(question) {
   if (RELAY_QUESTION_KINDS.includes(kind)) return kind;
   const context = question && typeof question.context === 'object' && question.context ? question.context : {};
   return toText(context.source) === REMOTE_RELAY_APPROVAL_SOURCE ? 'approval' : 'ask_user';
+}
+
+// ─── Answering over the pairing ─────────────────────────────────────────────
+
+// What a paired relay's person may answer from that relay's Inbox, by the
+// card's kind, and the pairing permission it needs there (this relay's entry
+// for that relay). A Safety check, and any other card marked person-only, is
+// answered on its own relay alone: never over the pairing.
+export const PAIRED_ANSWER_PERMISSION = Object.freeze({
+  ask: 'prompt',
+  ask_user: 'prompt',
+  plan: 'prompt',
+  project_move: 'prompt',
+  approval: 'full',
+  cloud_permission: 'full',
+  safety_check: null,
+  person_only: null,
+});
+
+/**
+ * The kind a question card counts as for an answer over the pairing (not
+ * relayQuestionKind's label, which calls a Safety check and a Cloud
+ * permission card `ask_user`): `approval` (a relay's Allow / Deny on its own
+ * agent's call, or a tool permission card), `cloud_permission`,
+ * `safety_check`, `person_only` (any other card marked so) or `ask_user`.
+ * Takes a formatted question or a stored row (context in `request`).
+ */
+export function pairedAnswerKindOf(card) {
+  const context = cardContext(card) || {};
+  const source = toText(context.source);
+  if (source === PERSON_ONLY_QUESTION_SOURCE) return 'safety_check';
+  if (source === CLOUD_PERMISSION_QUESTION_SOURCE) return 'cloud_permission';
+  if (source === REMOTE_RELAY_APPROVAL_SOURCE || source === TOOL_PERMISSION_QUESTION_SOURCE) return 'approval';
+  if (context.personOnly === true) return 'person_only';
+  return 'ask_user';
 }

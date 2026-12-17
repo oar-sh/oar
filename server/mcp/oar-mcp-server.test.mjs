@@ -33,7 +33,10 @@ const LOCKED = {
 
 // ─── a fake relay ────────────────────────────────────────────────────────────
 
-async function startFakeRelay({ remoteCount = 1, hangTool = false, token = TOKEN } = {}) {
+const SUMMARY_PATH = '/api/remote-relays/summary';
+
+// `summary`: how the relay's summary route answers (no server start may ask it).
+async function startFakeRelay({ summary = 'fails', hangTool = false, token = TOKEN } = {}) {
   const requests = [];
   const server = http.createServer((req, res) => {
     let raw = '';
@@ -50,7 +53,7 @@ async function startFakeRelay({ remoteCount = 1, hangTool = false, token = TOKEN
         res.end(JSON.stringify(payload));
       };
       if (req.headers.authorization !== `Bearer ${token}`) return answer(401, { error: 'unauthorized' });
-      if (req.method === 'GET' && req.url === '/api/remote-relays/summary') return answer(200, { count: remoteCount });
+      if (req.method === 'GET' && req.url === SUMMARY_PATH) return summary === 'hangs' ? undefined : answer(503, { error: 'busy' });
       if (req.method === 'POST' && req.url === '/api/remote-relays/tool') {
         if (hangTool) return undefined; // a remote turn that never ends
         if (body?.action === 'list_sessions') return answer(403, LOCKED);
@@ -146,7 +149,7 @@ function startMcp({ args, env, replaceEnv = false }) {
 // `env`: the session's OAR_AGENT_TOKEN, as the relay sets it for every
 // session's processes; `derive`: none, the token comes from the relay's
 // secrets file in the data folder instead.
-async function withMcp({ remoteCount = 1, hangTool = false, derive = false } = {}, run) {
+async function withMcp({ summary = 'fails', hangTool = false, derive = false } = {}, run) {
   const config = writeRelayConfig();
   let token = TOKEN;
   const extraEnv = { OAR_AGENT_TOKEN: TOKEN };
@@ -159,7 +162,7 @@ async function withMcp({ remoteCount = 1, hangTool = false, derive = false } = {
     delete extraEnv.OAR_AGENT_TOKEN;
     extraEnv.COPILOT_WEB_RELAY_DATA_DIR = dataDir;
   }
-  const relay = await startFakeRelay({ remoteCount, hangTool, token });
+  const relay = await startFakeRelay({ summary, hangTool, token });
   const env = { ...process.env, COPILOT_WEB_RELAY_CONFIG: config.configPath, COPILOT_WEB_RELAY_SERVER_URL: relay.url, ...extraEnv };
   if (derive) delete env.OAR_AGENT_TOKEN;
   const mcp = startMcp({
@@ -205,7 +208,7 @@ test('initialize echoes a supported protocol version and announces the tools cap
 });
 
 test('tools/list offers relay_tool and preview with the shared schemas', async () => {
-  await withMcp({ remoteCount: 2 }, async ({ mcp, relay }) => {
+  await withMcp({ summary: 'hangs' }, async ({ mcp, relay }) => {
     await mcp.request('initialize', { protocolVersion: '2025-06-18', capabilities: {} });
     const listed = await mcp.request('tools/list', {});
     const byName = Object.fromEntries(listed.result.tools.map((tool) => [tool.name, tool]));
@@ -215,9 +218,9 @@ test('tools/list offers relay_tool and preview with the shared schemas', async (
     assert.equal(byName.preview.description, PREVIEW_TOOL_DESCRIPTION);
     assert.deepEqual(byName.preview.inputSchema, PREVIEW_TOOL_INPUT_SCHEMA);
 
-    // Decided once, at startup.
+    // Listed without asking the relay anything.
     await mcp.request('tools/list', {});
-    assert.equal(relay.requests.filter((request) => request.url === '/api/remote-relays/summary').length, 1);
+    assert.equal(relay.requests.some((request) => request.url === SUMMARY_PATH), false);
   });
 });
 
@@ -314,16 +317,17 @@ test('protocol errors: unknown method, unknown tool, bad JSON, invalid request',
   });
 });
 
-test('without a paired remote only preview is offered and relay_tool is unknown', async () => {
-  await withMcp({ remoteCount: 0 }, async ({ mcp }) => {
+test('a relay whose summary route fails still gets relay_tool listed and called', async () => {
+  await withMcp({ summary: 'fails' }, async ({ mcp, relay }) => {
     await mcp.request('initialize', { protocolVersion: '2025-06-18', capabilities: {} });
     const listed = await mcp.request('tools/list', {});
-    assert.deepEqual(listed.result.tools.map((tool) => tool.name), ['preview']);
-    const refused = await mcp.request('tools/call', { name: 'relay_tool', arguments: { action: 'list_relays' } });
-    assert.equal(refused.error.code, -32602);
-    const legacy = await mcp.request('tools/call', { name: 'remote_relay', arguments: { action: 'list_relays' } });
-    assert.equal(legacy.error.code, -32602);
-    assert.equal(legacy.error.message, 'Unknown tool: remote_relay', 'the name the client called');
+    assert.deepEqual(listed.result.tools.map((tool) => tool.name), ['relay_tool', 'preview']);
+    const called = await mcp.request('tools/call', { name: 'relay_tool', arguments: { action: 'list_relays' } });
+    assert.equal(JSON.parse(called.result.content[0].text).summary, 'list_relays ok');
+    const unknown = await mcp.request('tools/call', { name: 'no_such_tool', arguments: {} });
+    assert.equal(unknown.error.code, -32602);
+    assert.equal(unknown.error.message, 'Unknown tool: no_such_tool', 'the name the client called');
+    assert.equal(relay.requests.some((request) => request.url === SUMMARY_PATH), false);
   });
 });
 
@@ -437,7 +441,6 @@ test('a long call sends progress when asked for it, and stops when it settles', 
   const server = createOarMcpServer({
     api: async () => new Promise((resolve) => { release = () => resolve({ ok: true, status: 'done' }); }),
     conversationId: 'conv-1',
-    remoteRelay: true,
     send: (message) => sent.push(message),
     progressIntervalMs: 10,
   });
@@ -465,7 +468,6 @@ test('a cancelled call is not answered; batches answer their requests only', asy
   const server = createOarMcpServer({
     api: async () => new Promise((resolve) => { release = () => resolve({ ok: true }); }),
     conversationId: 'conv-1',
-    remoteRelay: true,
   });
   const pending = server.handleMessage({
     jsonrpc: '2.0',
@@ -497,7 +499,6 @@ test('a cancel aborts the relay request; cancelAll aborts every running call', a
       }, { once: true });
     }),
     conversationId: 'conv-1',
-    remoteRelay: true,
   });
   const call = (id) => server.handleMessage({
     jsonrpc: '2.0',
@@ -523,19 +524,22 @@ test('a cancel aborts the relay request; cancelAll aborts every running call', a
   assert.deepEqual(await Promise.all([second, third]), [null, null]);
 });
 
-test('the tool list waits for the registration decision, which fails closed', async () => {
-  const undecided = createOarMcpServer({ api: async () => ({}), remoteRelay: Promise.reject(new Error('down')) });
-  assert.deepEqual((await undecided.listTools()).map((tool) => tool.name), ['preview']);
-  const decided = createOarMcpServer({ api: async () => ({}), remoteRelay: Promise.resolve(true) });
-  assert.deepEqual((await decided.listTools()).map((tool) => tool.name), ['relay_tool', 'preview']);
+test('the tool list needs no registration decision', async () => {
+  const calls = [];
+  const server = createOarMcpServer({ api: async (method, routePath) => { calls.push(`${method} ${routePath}`); return {}; } });
+  assert.deepEqual((await server.listTools()).map((tool) => tool.name), ['relay_tool', 'preview']);
+  // The option a decision used to fill is gone: passing it changes nothing.
+  const stale = createOarMcpServer({ api: async () => ({}), remoteRelay: false });
+  assert.deepEqual((await stale.listTools()).map((tool) => tool.name), ['relay_tool', 'preview']);
+  assert.deepEqual(calls, []);
 });
 
 test('without OAR_AGENT_TOKEN the server derives its conversation\'s agent token from the relay\'s secrets file', async () => {
   await withMcp({ derive: true }, async ({ mcp, relay }) => {
     await mcp.request('initialize', { protocolVersion: '2025-06-18', capabilities: {} });
-    const listed = await mcp.request('tools/list', {});
-    assert.ok(listed.result.tools.some((tool) => tool.name === 'relay_tool'), 'the summary call was accepted');
-    const forwarded = relay.requests.find((request) => request.url === '/api/remote-relays/summary');
+    const called = await mcp.request('tools/call', { name: 'relay_tool', arguments: { action: 'list_relays' } });
+    assert.equal(JSON.parse(called.result.content[0].text).summary, 'list_relays ok', 'the tool call was accepted');
+    const forwarded = relay.requests.find((request) => request.url === '/api/remote-relays/tool');
     assert.match(String(forwarded.headers.authorization), /^Bearer oara1_s\./);
   });
 });

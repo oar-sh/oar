@@ -474,7 +474,8 @@ function createFakeRemote() {
         }
         if (method === 'POST' && suffix === '/archive') {
           conv.archived = true;
-          return { ok: true };
+          // A relay that keeps the session's unanswered cards counts them.
+          return { ok: true, ...(conv.asksKept !== undefined ? { asksKept: conv.asksKept } : {}) };
         }
         if (method === 'PATCH' && suffix === '/settings') {
           // A relay that predates update_session: a 404 without the route's code.
@@ -3188,6 +3189,23 @@ test('stop and archive call the remote routes and report what happened', async (
   const archived = await run('archive', { relay: 'linux-test', session: 'conv-1' });
   assert.equal(archived.body.archived, true);
   assert.equal(remote.conversations.get('conv-1').archived, true);
+  assert.equal(archived.body.summary, 'archive → linux-test session conv-1: archived', 'no card kept, none named');
+  assert.equal('asksKept' in archived.body, false);
+});
+
+test('archive says how many unanswered cards the session kept', async () => {
+  const { run, remote } = setup();
+  withSession(remote, {});
+  remote.conversations.get('conv-1').asksKept = 2;
+  const archived = await run('archive', { relay: 'linux-test', session: 'conv-1' });
+  assert.equal(archived.status, 200);
+  assert.equal(archived.body.summary, 'archive → linux-test session conv-1: archived, 2 unanswered cards kept');
+  assert.equal(archived.body.asksKept, 2);
+  assert.equal(archived.body.note, '2 unanswered cards kept: they stay in the Inbox under "Show cards from archived sessions" and can still be answered there.');
+  remote.conversations.get('conv-1').archived = false;
+  remote.conversations.get('conv-1').asksKept = 1;
+  const one = await run('archive', { relay: 'linux-test', session: 'conv-1' });
+  assert.match(one.body.summary, /, 1 unanswered card kept$/);
 });
 
 // ─── Errors and logging ──────────────────────────────────────────────────────
@@ -3368,6 +3386,28 @@ test('while the setting is off this relay is no target: not listed, and refused 
     assert.equal(local.calls.length, 0);
     assert.equal(remote.calls.length, 0);
   }
+});
+
+test('a bare relay (nothing paired, agent sessions off) answers list_relays in words; the other actions keep their codes', async () => {
+  for (const agentSessions of [null, { enabled: false, maxWaitSeconds: 600 }]) {
+    const { run, local, remote } = setup({ relays: [], unlocked: [], agentSessions });
+    const listed = await run('list_relays');
+    assert.equal(listed.status, 200);
+    assert.deepEqual(listed.body.relays, []);
+    assert.match(listed.body.note, /^No relay is paired and this relay's agent sessions are off; the owner sets this in Settings → Relays\./);
+    assert.match(listed.body.note, /do not retry the other actions/);
+    const send = await run('send', { relay: 'relay-b', session: 'conv-1', text: PROMPT });
+    assert.equal(send.status, 404);
+    assert.equal(send.body.code, CODES.unknown);
+    assert.match(send.body.error, /Known relays: none\./);
+    const here = await run('list_sessions', { relay: 'this' });
+    assert.equal(here.status, 403);
+    assert.equal(here.body.code, CODES.localDisabled);
+    assert.equal(local.calls.length + remote.calls.length, 0);
+  }
+  // A paired relay, or the setting on, is no bare relay: no note.
+  assert.equal('note' in (await setup({ agentSessions: null }).run('list_relays')).body, false);
+  assert.equal('note' in (await setupLocal({ relays: [] }).run('list_relays')).body, false);
 });
 
 test('without the loopback client the local target does not exist, whatever the setting says', async () => {

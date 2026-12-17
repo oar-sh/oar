@@ -448,19 +448,22 @@ test('least privilege: a key outside the relay routes gets 403 REMOTE_RELAY_PEER
   assert.equal((await b.call('/api/relay/identity', { token: key })).status, 200);
 });
 
-test('the peer column is REMOTE_RELAY_PEER_ROUTES, and answering, billing and pairing stay out of it', () => {
+test('the peer column is REMOTE_RELAY_PEER_ROUTES: a card\'s own answer routes, billing and pairing stay out of it; the paired-answer routes are in', () => {
   const allowed = [...RELAY_ROUTE_POLICY].filter(([, policy]) => policy.peer !== 'deny').map(([key]) => key).sort();
   assert.deepEqual(allowed, [...REMOTE_RELAY_PEER_ROUTES].sort());
   for (const key of [
     'POST /api/conversation/:id/billing',
     'POST /api/relay-question/:id/answer',
     'POST /api/relay-question/:id/dismiss',
-    'POST /api/relay-asks/remote/answer',
-    'POST /api/relay-asks/remote/dismiss',
     'POST /api/relay-board/:id/action',
+    'POST /api/inbox/held-answers/:id/withdraw',
     'POST /api/remote-relays/pair',
   ]) {
     assert.equal(REMOTE_RELAY_PEER_ROUTES.includes(key), false, key);
+  }
+  // A paired relay's person answers here through these, under the permission checks of the route.
+  for (const key of ['POST /api/relay-asks/remote/answer', 'POST /api/relay-asks/remote/dismiss']) {
+    assert.equal(REMOTE_RELAY_PEER_ROUTES.includes(key), true, key);
   }
 });
 
@@ -1711,7 +1714,7 @@ test('normalised fields and the row state: older OAR, waiting, active', () => {
 // event and Inbox links and the health probe build them. Each must be in the
 // peer routes, or the key would be refused there. Read from the sources, so a
 // new call that is not listed fails here.
-test('every path a relay calls on a paired relay is in REMOTE_RELAY_PEER_ROUTES (billing and answers excepted, on purpose)', async () => {
+test('every path a relay calls on a paired relay is in REMOTE_RELAY_PEER_ROUTES (billing excepted, on purpose)', async () => {
   const fs = await import('node:fs');
   const path = await import('node:path');
   const { fileURLToPath } = await import('node:url');
@@ -1732,6 +1735,8 @@ test('every path a relay calls on a paired relay is in REMOTE_RELAY_PEER_ROUTES 
     ['GET', '/api/settings/claude'], ['GET', '/api/settings/claude-api'], ['GET', '/api/image-usage'], ['GET', '/api/openai-image-presets'],
     ['GET', '/api/conversation-groups'], ['POST', '/api/relay-events/remote/subscribe'], ['POST', '/api/relay-events/remote/pull'],
     ['POST', '/api/relay-asks/remote/ask'], ['POST', '/api/relay-asks/remote/status'], ['POST', '/api/relay-asks/remote/withdraw'], ['GET', '/api/relay-asks/remote/inbox'],
+    // The person's answers from the Inbox, sent now or held (relay-ask-routes.mjs, relay-held-answers.mjs).
+    ['POST', '/api/relay-asks/remote/answer'], ['POST', '/api/relay-asks/remote/dismiss'],
     ['POST', '/api/remote-relays/peer-key'], ['GET', '/api/remote-relays/peer-key/check'], ['POST', '/api/remote-relays/peer-key/request'],
     // The project tracker on a paired relay (project-remote.mjs).
     ...Object.values(REMOTE_RELAY_PROJECT_PEER_PATHS).map((route) => ['POST', route]),

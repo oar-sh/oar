@@ -18,7 +18,6 @@ import {
   REMOTE_RELAY_TOOL_ENDPOINT,
   REMOTE_RELAY_TOOL_INPUT_SCHEMA,
 } from '../../shared/remote-relay-contract.mjs';
-import { createRemoteRelayToolGate } from '../../shared/remote-relay-tool-core.mjs';
 
 test('the definition is the contract tool, approved by the relay rather than the runtime', () => {
   const tool = buildCopilotRemoteRelayTool({ api: async () => ({}) });
@@ -92,8 +91,11 @@ test('the handler forwards the SDK invocation signal; an abort answers REMOTE_RE
 
 // ------------------------------------------------------------ the runner --
 
-function setup({ summary = { count: 1 }, toolReply = undefined, ...overrides } = {}) {
-  const routeResponses = { '/api/remote-relays/summary': summary };
+// The summary route fails unless a test says otherwise: no session may ask it.
+const SUMMARY_PATH = '/api/remote-relays/summary';
+
+function setup({ summary = () => { throw new Error(`HTTP 503 ${SUMMARY_PATH}`); }, toolReply = undefined, ...overrides } = {}) {
+  const routeResponses = { [SUMMARY_PATH]: summary };
   if (toolReply !== undefined) routeResponses[REMOTE_RELAY_TOOL_ENDPOINT] = toolReply;
   const stub = makeApiStub({ routeResponses });
   const client = createFakeCopilotClient({ onSend: () => {} });
@@ -111,29 +113,32 @@ function remoteTool(config) {
   return (config.tools?.definitions || []).find((tool) => tool.name === 'relay_tool') || null;
 }
 
-test('sessions carry relay_tool next to ask_user when the relay reported a paired remote', async () => {
-  const { client, runner, stub } = setup({ summary: { count: 1 } });
-  const { pending } = await openTurn(client, runner);
-  const tools = client.createAttempts[0].tools.definitions;
-  assert.deepEqual(tools.map((tool) => tool.name), ['ask_user', 'relay_tool']);
-  assert.equal(remoteTool(client.createAttempts[0]).skipPermission, true);
-  assert.equal(stub.calls.some((call) => call.routePath === '/api/remote-relays/summary'), true);
-  client.session.emit({ type: 'session.idle', data: {} });
-  await pending;
-});
-
-test('no paired remote, a failing summary, or a pinned-off gate leave the tool out', async () => {
-  for (const options of [
-    { summary: { count: 0 } },
-    { summary: () => { throw new Error('HTTP 404 /api/remote-relays/summary'); } },
-    { summary: { count: 3 }, remoteRelayToolGate: createRemoteRelayToolGate({ fixed: false }) },
-  ]) {
-    const { client, runner } = setup(options);
+test('every session carries relay_tool next to ask_user, and the summary is never asked', async () => {
+  for (const summary of [undefined, () => new Promise(() => {}), { count: 0 }]) {
+    const { client, runner, stub } = setup(summary === undefined ? {} : { summary });
     const { pending } = await openTurn(client, runner);
-    assert.deepEqual(client.createAttempts[0].tools.definitions.map((tool) => tool.name), ['ask_user']);
+    const tools = client.createAttempts[0].tools.definitions;
+    assert.deepEqual(tools.map((tool) => tool.name), ['ask_user', 'relay_tool']);
+    assert.equal(remoteTool(client.createAttempts[0]).skipPermission, true);
+    assert.equal(stub.calls.some((call) => call.routePath === SUMMARY_PATH), false);
     client.session.emit({ type: 'session.idle', data: {} });
     await pending;
   }
+});
+
+test('the session after a runtime stop carries relay_tool again', async () => {
+  const { client, runner, stub } = setup();
+  const { pending } = await openTurn(client, runner);
+  client.session.emit({ type: 'session.idle', data: {} });
+  await pending;
+  await runner.dispose();
+  const again = runner.handlePendingPayload({ message: { ...baseMessage, id: 'q-2' } });
+  await waitFor(() => client.sessions.length === 2 && client.session.sends.length === 1, { label: 'second session' });
+  // The resumed session, built for the new runtime.
+  assert.deepEqual(client.session.config.tools.definitions.map((tool) => tool.name), ['ask_user', 'relay_tool']);
+  assert.equal(stub.calls.some((call) => call.routePath === SUMMARY_PATH), false);
+  client.session.emit({ type: 'session.idle', data: {} });
+  await again;
 });
 
 test('without the ask_user override the session still carries relay_tool alone', async () => {
@@ -237,7 +242,7 @@ test('a running relay_tool call holds the stall watchdog', async () => {
  * signal aborts (or the test answers it), recording each call's signal.
  */
 function setupHeldCalls({ onAbort = null } = {}) {
-  const stub = makeApiStub({ routeResponses: { '/api/remote-relays/summary': { count: 1 } } });
+  const stub = makeApiStub();
   const held = [];
   const api = (method, routePath, body, options = {}) => {
     if (routePath !== REMOTE_RELAY_TOOL_ENDPOINT) return stub(method, routePath, body);

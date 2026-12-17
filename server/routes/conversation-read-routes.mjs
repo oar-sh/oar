@@ -10,6 +10,7 @@ import {
   normalizeConversationTimestampMs,
 } from '../services/conversation-history-page.mjs';
 import { MESSAGE_PIN_LIMIT } from '../services/message-pin-list.mjs';
+import { buildMessageSearchMatchQuery } from '../services/message-search-query.mjs';
 import { readMayCreateSessions, readPlanOnly } from '../services/conversation-preferences-service.mjs';
 import { projectRefAnswer } from '../services/session-project-ref.mjs';
 import { parseAutoCompactWindow } from '../../shared/auto-compact-window.mjs';
@@ -160,18 +161,6 @@ export function normalizeMessageSearchOffset(value) {
   const numeric = Number(value);
   if (!Number.isFinite(numeric)) return 0;
   return Math.max(0, Math.trunc(numeric));
-}
-
-export function buildMessageSearchMatchQuery(rawQuery = '') {
-  const query = String(rawQuery || '').trim();
-  if (!query) return '';
-  const tokens = query
-    .split(/\s+/)
-    .map((part) => part.replace(/"/g, ' ').trim())
-    .filter(Boolean)
-    .slice(0, 12);
-  if (!tokens.length) return '';
-  return tokens.map((part) => `"${part}"*`).join(' AND ');
 }
 
 const DEFAULT_CONVERSATION_LIST_LIMIT = 40;
@@ -689,7 +678,9 @@ export function registerConversationReadRoutes(app, deps, shared) {
     });
   });
 
-  // GET /api/search/messages — search text across all conversation messages
+  // GET /api/search/messages — search text across all conversation messages,
+  // or with conversationId across that conversation's only. The query
+  // language is message-search-query.mjs's.
   app.get('/api/search/messages', auth, (req, res) => {
     const rawQuery = String(req.query.q || '').trim();
     const limit = normalizeMessageSearchLimit(req.query.limit, 30);
@@ -701,8 +692,27 @@ export function registerConversationReadRoutes(app, deps, shared) {
     if (!matchQuery) {
       return res.status(400).json({ error: 'Search query is empty' });
     }
-    const total = Number(stmts.searchMessagesCount.get(matchQuery)?.cnt || 0);
-    const rows = stmts.searchMessagesPage.all(matchQuery, limit, offset);
+    const requestedConversationId = String(req.query.conversationId || '').trim();
+    let conversationId = '';
+    if (requestedConversationId) {
+      const conversation = stmts.getDeletedSdkSession.get(requestedConversationId)
+        ? null
+        : resolveConversationByIdOrSdkSessionId(requestedConversationId);
+      if (!conversation || conversation.status === 'deleted') {
+        return res.status(404).json({ error: 'Conversation not found' });
+      }
+      conversationId = String(conversation.id).trim();
+    }
+    const total = Number((conversationId
+      ? stmts.searchConversationMessagesCount.get(matchQuery, conversationId)
+      : stmts.searchMessagesCount.get(matchQuery))?.cnt || 0);
+    const rows = conversationId
+      ? stmts.searchConversationMessagesPage.all(matchQuery, conversationId, limit, offset)
+      : stmts.searchMessagesPage.all(matchQuery, limit, offset);
+    const snippets = new Map(rows.length
+      ? stmts.searchMessageSnippets.all(matchQuery, JSON.stringify(rows.map((row) => row.rid)))
+        .map((row) => [row.rid, row.snippet])
+      : []);
     const results = rows.map((row) => ({
       conversationId: String(row?.conversation_id || '').trim(),
       conversationTitle: String(row?.conversation_title || '').trim() || 'Conversation',
@@ -710,11 +720,12 @@ export function registerConversationReadRoutes(app, deps, shared) {
       role: String(row?.role || '').trim(),
       timestamp: String(row?.timestamp || '').trim() || null,
       score: Number.isFinite(Number(row?.score)) ? Number(row.score) : null,
-      snippet: String(row?.snippet || '').trim() || String(row?.raw_text || '').trim().slice(0, 240),
+      snippet: String(snippets.get(row?.rid) || '').trim() || String(row?.raw_text || '').trim().slice(0, 240),
     })).filter((item) => item.conversationId && item.messageId);
     const hasMore = (offset + results.length) < total;
     return res.json({
       query: rawQuery,
+      conversationId: conversationId || null,
       results,
       pageInfo: {
         limit,

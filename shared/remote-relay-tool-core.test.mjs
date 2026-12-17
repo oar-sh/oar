@@ -9,14 +9,12 @@ import {
   REMOTE_RELAY_CANCELLED,
   REMOTE_RELAY_INFLIGHT_PATH,
   REMOTE_RELAY_LEGACY_TOOL_NAME,
-  REMOTE_RELAY_SUMMARY_PATH,
   REMOTE_RELAY_TOOL_DESCRIPTION,
   REMOTE_RELAY_TOOL_ENDPOINT,
   REMOTE_RELAY_TOOL_INPUT_SCHEMA,
   REMOTE_RELAY_TOOL_NAME,
   canonicalRemoteRelayToolCallName,
   cloneRemoteRelayToolInputSchema,
-  createRemoteRelayToolGate,
   executeRemoteRelayTool,
   fetchRemoteRelayInflight,
   formatRemoteRelayToolResult,
@@ -24,8 +22,6 @@ import {
   remoteRelayActivitySummary,
   remoteRelayCancelledResult,
   remoteRelayErrorResult,
-  remoteRelayToolOffered,
-  shouldRegisterRemoteRelayTool,
   validateRemoteRelayTool,
 } from './remote-relay-tool-core.mjs';
 import * as contract from './remote-relay-contract.mjs';
@@ -247,81 +243,11 @@ test('error mapping: parsed detail objects, 404 and transport failures', () => {
   assert.deepEqual(transport, { ok: false, code: REMOTE_RELAY_CALL_FAILED, error: 'fetch failed' });
 });
 
-test('registration: a paired relay or the local target registers the tool, nothing else does', async () => {
-  const seen = [];
-  const decide = (reply) => shouldRegisterRemoteRelayTool({
-    api: async (method, path) => {
-      seen.push(`${method} ${path}`);
-      if (reply instanceof Error) throw reply;
-      return reply;
-    },
-  });
-  assert.equal(await decide({ count: 2 }), true);
-  assert.equal(await decide({ count: 0 }), false);
-  assert.equal(await decide({}), false);
-  assert.equal(await decide(null), false);
-  assert.equal(await decide({ count: 'many' }), false);
-  // No relay is paired, but this relay's own sessions are open to its agents.
-  assert.equal(await decide({ count: 0, online: 0, localEnabled: true }), true);
-  assert.equal(await decide({ count: 0, online: 0, localEnabled: false }), false);
-  assert.equal(await decide({ count: 0, localEnabled: 'true' }), false, 'only the boolean counts');
-  // No relay is paired, but the owner lets agents use a browser linked here.
-  assert.equal(await decide({ count: 0, localEnabled: false, browser: true }), true);
-  assert.equal(await decide({ count: 0, localEnabled: false, browser: 'true' }), false, 'only the boolean counts');
-  assert.equal(await decide(new Error('HTTP 404')), false, 'an older relay without the route fails closed');
-  assert.deepEqual([...new Set(seen)], [`GET ${REMOTE_RELAY_SUMMARY_PATH}`]);
-  assert.equal(await shouldRegisterRemoteRelayTool({}), false, 'no api, no tool');
-});
-
-test('registration fails closed when the relay does not answer in time', async () => {
-  const started = Date.now();
-  const result = await shouldRegisterRemoteRelayTool({
-    api: () => new Promise(() => {}),
-    timeoutMs: 30,
-  });
-  assert.equal(result, false);
-  assert.ok(Date.now() - started < 2_000);
-});
-
-test('the offer question tells a definite answer from an unknown one', async () => {
-  const ask = (reply, extra = {}) => remoteRelayToolOffered({
-    api: async () => {
-      if (reply instanceof Error) throw reply;
-      return reply;
-    },
-    ...extra,
-  });
-  assert.equal(await ask({ count: 1 }), true);
-  assert.equal(await ask({ count: 0, localEnabled: true }), true);
-  assert.equal(await ask({ count: 0, localEnabled: false }), false);
-  assert.equal(await ask(null), false, 'an answer without a pairing is a no');
-  assert.equal(await ask(new Error('HTTP 503')), null, 'a failed request is unknown');
-  assert.equal(await remoteRelayToolOffered({}), null, 'no api is unknown');
-  assert.equal(await remoteRelayToolOffered({ api: () => new Promise(() => {}), timeoutMs: 30 }), null, 'no answer in time is unknown');
-  assert.equal(await shouldRegisterRemoteRelayTool({ api: async () => { throw new Error('HTTP 503'); } }), false);
-});
-
-test('the gate asks once, is readable synchronously, and can be pinned', async () => {
-  let asked = 0;
-  const gate = createRemoteRelayToolGate({
-    api: async () => { asked += 1; return { count: 1 }; },
-  });
-  assert.equal(gate.isEnabled(), false, 'closed until the relay answered');
-  const first = gate.refresh();
-  const again = gate.ready();
-  assert.equal(await first, true);
-  assert.equal(await again, true);
-  assert.equal(asked, 1, 'a ready() while the probe runs joins it');
-  assert.equal(gate.isEnabled(), true);
-  assert.equal(await gate.ready(), true);
-  assert.equal(asked, 1, 'a settled gate answers without asking again');
-
-  const failing = createRemoteRelayToolGate({ decide: async () => { throw new Error('boom'); } });
-  assert.equal(await failing.ready(), false);
-
-  const pinned = createRemoteRelayToolGate({ fixed: true, api: async () => { throw new Error('never asked'); } });
-  assert.equal(pinned.isEnabled(), true);
-  assert.equal(await pinned.ready(), true);
+test('the core holds no registration decision: every worker lists the tool', async () => {
+  const core = await import('./remote-relay-tool-core.mjs');
+  for (const gone of ['createRemoteRelayToolGate', 'shouldRegisterRemoteRelayTool', 'remoteRelayToolOffered', 'REMOTE_RELAY_DECISION_TIMEOUT_MS', 'REMOTE_RELAY_SUMMARY_PATH']) {
+    assert.equal(core[gone], undefined, gone);
+  }
 });
 
 test('inflight: the count of running calls, 0 on any failure', async () => {

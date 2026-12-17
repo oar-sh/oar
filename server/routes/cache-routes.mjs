@@ -18,6 +18,7 @@ export function registerCacheRoutes(app, deps) {
     conversationGroups = null,
     relayScheduleService = null,
     relayAskService = null,
+    projectClaims = null,
   } = deps;
 
   const cacheRebuildService = createCacheRebuildService({
@@ -35,6 +36,7 @@ export function registerCacheRoutes(app, deps) {
     onConversationGone: (conversationId, options) => {
       relayScheduleService?.noteConversationGone?.(conversationId, options);
       relayAskService?.noteConversationGone?.(conversationId);
+      projectClaims?.noteConversationGone?.(conversationId, options);
     },
   });
 

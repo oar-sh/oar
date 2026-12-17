@@ -327,3 +327,44 @@ export function socketHandshake(baseUrl, { auth = {}, timeoutMs = 10_000 } = {})
     ws.addEventListener('close', () => finish({ connected: false, error: 'closed' }));
   });
 }
+
+/**
+ * A socket that stays connected and keeps the payloads of one event, in
+ * order, until the runtime closes it or `close()` is called. `connected`
+ * resolves like socketHandshake; `closed` resolves when the socket is gone.
+ */
+export function socketEvents(baseUrl, { auth = {}, event, timeoutMs = 10_000 } = {}) {
+  const url = `${baseUrl.replace(/^http/, 'ws')}/socket.io/?EIO=4&transport=websocket`;
+  const payloads = [];
+  const ws = new WebSocket(url);
+  let settle;
+  const connected = new Promise((resolve) => { settle = resolve; });
+  const timer = setTimeout(() => settle({ connected: false, error: 'timeout' }), timeoutMs);
+  const closed = new Promise((resolve) => {
+    ws.addEventListener('close', () => {
+      clearTimeout(timer);
+      settle({ connected: false, error: 'closed' });
+      resolve();
+    });
+  });
+  ws.addEventListener('message', (message) => {
+    const data = String(message.data);
+    if (data === '2') ws.send('3');
+    else if (data.startsWith('0')) ws.send(`40${JSON.stringify(auth)}`);
+    else if (data.startsWith('40')) { clearTimeout(timer); settle({ connected: true, error: null }); }
+    else if (data.startsWith('44')) { clearTimeout(timer); settle({ connected: false, error: data.slice(2) }); }
+    else if (data.startsWith('42')) {
+      try {
+        const [name, payload] = JSON.parse(data.slice(2));
+        if (name === event) payloads.push(payload);
+      } catch {}
+    }
+  });
+  ws.addEventListener('error', () => { clearTimeout(timer); settle({ connected: false, error: 'websocket error' }); });
+  return {
+    connected,
+    closed,
+    payloads,
+    close: () => { try { ws.close(); } catch {} },
+  };
+}

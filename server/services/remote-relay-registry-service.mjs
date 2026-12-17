@@ -405,10 +405,12 @@ export function createRemoteRelayRegistry({
       // own here (POST …/peer-key/inbound), so it keeps no token of this one.
       // projects: the agents of a paired relay reach this relay's project
       // tracker (POST /api/remote-projects/…); the number is its version (2: a
-      // move to this relay waits for its person's Accept on an Inbox card).
+      // move to this relay waits for its person's Accept on an Inbox card;
+      // 3: a write's version is checked, another session's claim refused,
+      // and a paired relay's archived session releases its claims here).
       // browser: a paired relay's agent may call the browsers linked here
       // (POST /api/remote-browser/call), when the owner lets that relay.
-      remoteRelays: { protocol: REMOTE_RELAY_PROTOCOL, inbound: settings.inboundEnabled, imageInputs: true, peerKeys: true, inboundKeys: true, projects: 2, browser: 1 },
+      remoteRelays: { protocol: REMOTE_RELAY_PROTOCOL, inbound: settings.inboundEnabled, imageInputs: true, peerKeys: true, inboundKeys: true, projects: 3, browser: 1 },
       // answerLink: this relay's page takes `?answer=<id>&option=<n>` (a
       // paired relay's Inbox opens it in a popup; the person confirms here).
       capabilities: { answerLink: true },
@@ -1056,7 +1058,29 @@ export function createRemoteRelayRegistry({
     if (!result) return { changed: false, relay: null };
     const changed = fingerprint(result.before) !== fingerprint(result.after);
     if (changed && emitOnChange) emitChange();
+    if (result.after.lastStatus === 'online' && result.before.lastStatus !== 'online') tellOnline(result.after);
     return { changed, relay: result.after };
+  }
+
+  // Who learns that a paired relay answers again (its online edge): the
+  // answers held for it go out then (relay-held-answers.mjs).
+  const onlineListeners = new Set();
+
+  /** `listener(entry)` on each online edge; returns the unsubscribe. */
+  function onOnline(listener) {
+    if (typeof listener !== 'function') return () => {};
+    onlineListeners.add(listener);
+    return () => onlineListeners.delete(listener);
+  }
+
+  function tellOnline(entry) {
+    for (const listener of onlineListeners) {
+      try {
+        listener(entry);
+      } catch (error) {
+        logger?.warn?.(`[remote-relays] online listener failed: ${toText(error?.message || error).slice(0, 200)}`);
+      }
+    }
   }
 
   /** Public for pairing: the probe it already made counts as a check. */
@@ -1196,6 +1220,7 @@ export function createRemoteRelayRegistry({
     holdToken,
     releaseHeldToken,
     setPeerKeys,
+    onOnline,
     publicOf,
     check,
     checkAll,

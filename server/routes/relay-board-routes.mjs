@@ -14,6 +14,10 @@ import {
   planBoardFollowupText,
 } from '../../shared/plan-board-actions.mjs';
 
+function reply(status, body) {
+  return { status, body };
+}
+
 function normalizeId(value) {
   const text = String(value || '').trim();
   return text || null;
@@ -262,27 +266,28 @@ export function registerRelayBoardRoutes(app, deps) {
     return res.json({ board });
   });
 
-  app.post('/api/relay-board/:id/action', auth, (req, res) => {
-    // Settling a plan card is the person's (agent auth §2.2): never an agent's
-    // token, never another relay's request.
-    if (notPerson(req, readRemoteRelayRequest(req, remoteRelayInbound || {}))) {
-      return res.status(403).json({ error: AUTH_PERSON_REQUIRED_MESSAGE, code: AUTH_ERROR_CODES.personRequired });
-    }
-    const boardId = normalizeId(req.params.id);
-    const actionId = normalizeId(req.body?.actionId || req.body?.action_id);
-    const clientId = normalizeId(req.body?.clientId || req.body?.client_id);
-    if (!boardId || !actionId) return res.status(400).json({ error: 'Missing board/action id' });
+  /**
+   * Settles a pending plan card with one of its actions and queues its
+   * follow-up: the person's press here, or the person's answer from a paired
+   * relay's Inbox (relay-ask-routes.mjs), which checked who may first.
+   * Returns { status, body }.
+   */
+  function actOnBoard({ boardId: rawBoardId, actionId: rawActionId, clientId: rawClientId = null }) {
+    const boardId = normalizeId(rawBoardId);
+    const actionId = normalizeId(rawActionId);
+    const clientId = normalizeId(rawClientId);
+    if (!boardId || !actionId) return reply(400, { error: 'Missing board/action id' });
 
     const row = stmts.getBoard.get(boardId);
-    if (!row) return res.status(404).json({ error: 'Not found' });
+    if (!row) return reply(404, { error: 'Not found' });
     if (String(row.status || '').trim().toLowerCase() !== 'pending') {
-      return res.status(409).json({ error: `Board already ${row.status}` });
+      return reply(409, { error: `Board already ${row.status}` });
     }
 
     const board = formatRelayBoardRow(row);
     const conversationRow = stmts.getConvAnyStatus?.get?.(String(board?.conversationId || '').trim()) || null;
     if (conversationRow && String(conversationRow.status || '').trim() === 'deleted') {
-      return res.status(404).json({ error: 'Conversation not found' });
+      return reply(404, { error: 'Conversation not found' });
     }
     const actions = Array.isArray(board?.actions) ? board.actions : [];
     const chosen = actionId.toLowerCase();
@@ -292,7 +297,7 @@ export function registerRelayBoardRoutes(app, deps) {
       || (chosen === PLAN_BOARD_APPROVE_ONLY && isPendingPlanBoard(board)
         ? { id: PLAN_BOARD_APPROVE_ONLY, label: planBoardActionLabel(PLAN_BOARD_APPROVE_ONLY), mode: planBoardFollowupMode(PLAN_BOARD_APPROVE_ONLY) }
         : null);
-    if (!selected) return res.status(400).json({ error: 'Unknown board action' });
+    if (!selected) return reply(400, { error: 'Unknown board action' });
 
     const now = new Date().toISOString();
     const shouldDismiss = chosen === 'exit_only';
@@ -381,7 +386,7 @@ export function registerRelayBoardRoutes(app, deps) {
     })();
     if (!written.settled) {
       const current = stmts.getBoard.get(boardId);
-      return res.status(409).json({ error: `Board already ${current?.status || 'settled'}`, board: formatRelayBoardRow(current) });
+      return reply(409, { error: `Board already ${current?.status || 'settled'}`, board: formatRelayBoardRow(current) });
     }
 
     let queuedMessageId = null;
@@ -430,10 +435,26 @@ export function registerRelayBoardRoutes(app, deps) {
     } catch {}
     io.emit('relay_board_updated', { board: updated });
     io.emit('relay_board_changed', { conversationId: updated?.conversationId || null, boardId });
-    return res.json({
+    return reply(200, {
       ok: true,
       board: updated,
       queuedMessageId,
     });
+  }
+
+  app.post('/api/relay-board/:id/action', auth, (req, res) => {
+    // Settling a plan card is the person's (agent auth §2.2): never an agent's
+    // token, never another relay's request.
+    if (notPerson(req, readRemoteRelayRequest(req, remoteRelayInbound || {}))) {
+      return res.status(403).json({ error: AUTH_PERSON_REQUIRED_MESSAGE, code: AUTH_ERROR_CODES.personRequired });
+    }
+    const { status, body } = actOnBoard({
+      boardId: req.params.id,
+      actionId: req.body?.actionId || req.body?.action_id,
+      clientId: req.body?.clientId || req.body?.client_id,
+    });
+    return res.status(status).json(body);
   });
+
+  return { actOnBoard };
 }

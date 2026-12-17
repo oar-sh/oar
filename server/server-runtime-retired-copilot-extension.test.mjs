@@ -14,6 +14,8 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const runtimeSource = fs.readFileSync(path.join(__dirname, 'server-runtime.mjs'), 'utf8').replace(/\r\n/g, '\n');
+// The launch environment is built in its own module.
+const launchEnvSource = fs.readFileSync(path.join(__dirname, 'services', 'session-worker-launch-env.mjs'), 'utf8').replace(/\r\n/g, '\n');
 
 const timesIn = (text) => runtimeSource.split(text).length - 1;
 
@@ -37,20 +39,28 @@ test('the runtime reads and writes no engine setting: the engine is the SDK work
 });
 
 test('the SDK is looked up on every Copilot launch, after every other provider has returned', () => {
-  const from = runtimeSource.indexOf('\nfunction buildSessionWorkerLaunchEnvForSession(');
-  const launchSource = runtimeSource.slice(from, runtimeSource.indexOf('\nfunction buildSessionWorkerLaunchEnvWithAgentToken(', from));
+  // The launch environment is its own module's.
+  const from = launchEnvSource.indexOf('\nfunction buildSessionWorkerLaunchEnvForSession(');
+  assert.notEqual(from, -1);
+  const to = launchEnvSource.indexOf('\nfunction buildSessionWorkerLaunchEnvWithAgentToken(', from);
+  assert.notEqual(to, -1, 'missing function buildSessionWorkerLaunchEnvWithAgentToken(');
+  const launchSource = launchEnvSource.slice(from, to);
   const lookup = 'const sdkPath = resolveCopilotSdkLaunchPath({ config, env: sessionWorkerLaunchEnv });';
   assert.equal(launchSource.split(lookup).length, 2);
-  // Nothing resolves it once for the whole run. The only other call in the
-  // file is the body of the CLI install service's `findCopilotSdk` arrow,
+  // Nothing in that module resolves it outside the launch.
+  const launchTo = from + launchSource.length;
+  for (let at = launchEnvSource.indexOf('resolveCopilotSdkLaunchPath('); at !== -1; at = launchEnvSource.indexOf('resolveCopilotSdkLaunchPath(', at + 1)) {
+    assert.ok(at >= from && at < launchTo, `nothing in the launch environment's module resolves it once for the whole run (offset ${at})`);
+  }
+  // Nothing resolves it once for the whole run. The only call in the
+  // runtime is the body of the CLI install service's `findCopilotSdk` arrow,
   // a property of that service's construction, which the service calls per
   // install; an IIFE, a memo(() => …) or any other call fails here.
-  const launchTo = from + launchSource.length;
   const constructionFrom = runtimeSource.indexOf('\nconst cliInstallService = createCliInstallService({');
   const constructionTo = runtimeSource.indexOf('\n});\n', constructionFrom);
   const perInstall = '\n  findCopilotSdk: () => ';
+  assert.equal(runtimeSource.split('resolveCopilotSdkLaunchPath(').length - 1, 1, 'the one call in the runtime');
   for (let at = runtimeSource.indexOf('resolveCopilotSdkLaunchPath('); at !== -1; at = runtimeSource.indexOf('resolveCopilotSdkLaunchPath(', at + 1)) {
-    if (at >= from && at < launchTo) continue;
     assert.ok(at > constructionFrom && at < constructionTo, `nothing resolves it once for the whole run (offset ${at})`);
     assert.equal(runtimeSource.slice(at - perInstall.length, at), perInstall, `nothing resolves it once for the whole run (offset ${at})`);
   }

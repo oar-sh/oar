@@ -153,6 +153,8 @@ test('with the switch set the row stays queued, nothing primes, and a worker tha
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const runtimeSource = fs.readFileSync(path.join(__dirname, '..', 'server-runtime.mjs'), 'utf8').replace(/\r\n/g, '\n');
+// The launch is its own module's (session-worker-spawn.mjs).
+const spawnModuleSource = fs.readFileSync(path.join(__dirname, 'session-worker-spawn.mjs'), 'utf8').replace(/\r\n/g, '\n');
 
 function sliceBetween(start, end) {
   const from = runtimeSource.indexOf(start);
@@ -163,13 +165,19 @@ function sliceBetween(start, end) {
 }
 
 test('the runtime defers the launch under the switch before the SDK gate and the launcher, and primes nothing', () => {
-  const spawn = sliceBetween('async function spawnSessionWorkerCli(', '\n}\n');
+  const spawnFrom = spawnModuleSource.indexOf('async function spawnSessionWorkerCli(');
+  assert.notEqual(spawnFrom, -1);
+  const spawn = spawnModuleSource.slice(spawnFrom, spawnModuleSource.indexOf('\n}\n', spawnFrom));
   const deferAt = spawn.indexOf('if (isCliSpawnDisabled(sessionWorkerLaunchEnv)) return deferLaunchWhileCliSpawnDisabled(normalizedTargetSessionId);');
   assert.notEqual(deferAt, -1);
   assert.ok(deferAt < spawn.indexOf('buildSessionWorkerLaunchEnvWithAgentToken('), 'before the launch environment (and its agent token) is built');
   assert.ok(deferAt < spawn.indexOf('agentSdkLaunchGate.check('), 'before the SDK gate');
   assert.ok(deferAt < spawn.indexOf('await launchSessionCli('), 'before the launcher');
   assert.match(runtimeSource, /\nconst deferLaunchWhileCliSpawnDisabled = createCliSpawnDisabledDeferral\(\{\n  log: \(line\) => console\.log\(`\$\{runtimeLogPrefix\(\)\}\$\{line\}`\),\n\}\);\n/);
+  // That one deferral is the launch's.
+  const spawnCall = sliceBetween('const { spawnSessionWorkerCli } = createSessionWorkerSpawn({', '\n});');
+  assert.match(spawnCall, /\n  deferLaunchWhileCliSpawnDisabled,\n/);
+  assert.match(spawnCall, /\n  sessionWorkerLaunchEnv,\n/);
   const primer = sliceBetween('const pendingWorkerPrimer = createPendingWorkerPrimer({', '\n});');
   assert.match(primer, /&& !isCliSpawnDisabled\(sessionWorkerLaunchEnv\)\n/);
 });

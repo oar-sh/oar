@@ -105,6 +105,22 @@ test('a line had from the creating relay still names the implementer: the sessio
   assert.deepEqual(contextOf(w, 'tin', 'c-old').lineage, [at('tin', 'c-old'), at('oak', 'c-b'), at('tin', 'c-impl')]);
 });
 
+test('a checker on oak books verified on tin\'s project through the pairing, the implementer a tin session', async () => {
+  const w = tinWorld();
+  addConversation(w.tin.db, 'c-impl');
+  implementS2(w, 'c-impl');
+  // oak's c-b has no creator: its own line, nothing to ask.
+  const reply = await w.oak.run('update_slice', { relay: 'tin-test', project: w.quince.id, slice: 's2', state: 'verified', commit: COMMIT, check_note: 'ran it' }, { conversationId: 'c-b' });
+  assert.equal(reply.status, 200, JSON.stringify(reply.body));
+  const row = w.tin.slice(w.quince.id, 's2');
+  assert.equal(row.state, 'verified');
+  assert.equal(row.commit_check, 'ok');
+  const verified = JSON.parse(row.verified_json);
+  assert.deepEqual([verified.by.relayId, verified.by.conversationId], [IDS.oak, 'c-b']);
+  assert.equal(JSON.parse(row.implemented_json).conversationId, 'c-impl');
+  assert.equal(w.sent(LINE).length, 0);
+});
+
 // ─── Answers tin does not take ───────────────────────────────────────────────
 
 test('an answer that is not a line of oak\'s own session is not stored, and the call is refused', async () => {
@@ -333,6 +349,22 @@ test('oak offline or running an older OAR: refused with a note naming it; once o
   const reply = await verifyHere(w, 'c-old');
   assert.equal(reply.status, 200, JSON.stringify(reply.body));
   assert.equal(w.sent(LINE).length, 3);
+});
+
+test('a checker on oak whose creating relay elm is offline: tin refuses its verify with PROJECT_LINEAGE_UNKNOWN, naming elm', async () => {
+  const w = tinWorld();
+  createdBy(w, 'oak', 'c-old', 'elm', 'c-a');
+  w.offline.add('elm');
+  const verifyFromOak = () => w.oak.run('update_slice', { relay: 'tin-test', project: w.quince.id, slice: 's1', state: 'verified', commit: COMMIT, check_note: 'ran it' }, { conversationId: 'c-old' });
+  refused(await verifyFromOak(), E.lineageUnknown, /This relay could not send the session's line: the relay "elm-test" that created it did not answer .*the next call asks again/);
+  assert.equal(w.tin.slice(w.quince.id, 's1').state, 'implemented');
+  assert.deepEqual(w.sent(LINE).map((row) => [row.from, row.to]), [['oak', 'elm']]);
+  assert.equal('lineage' in originOf(w, 'oak', 'c-old'), false);
+  // elm is back: the next call asks again and verifies.
+  w.offline.delete('elm');
+  const reply = await verifyFromOak();
+  assert.equal(reply.status, 200, JSON.stringify(reply.body));
+  assert.equal(w.tin.slice(w.quince.id, 's1').state, 'verified');
 });
 
 test('oak that does not accept the request (inbound off): refused with its own note, not as offline', async () => {

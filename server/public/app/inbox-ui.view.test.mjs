@@ -33,16 +33,31 @@ function ask(id, group = null, extra = {}) {
 }
 let selfItems = [ask('a1', STORAGE), ask('a2'), ask('a3', STORAGE, { status: 'answered', answer: 'Yes', answeredAt: minutesAgo(2) })];
 const labItems = [ask('l1')];
+// What the relay sends of archived sessions, with ?archived=1 only.
+const ARCHIVED_SESSION = { id: 'conv-old', title: 'Archived lane', startedBy: 'agent', group: null, archived: true };
+const archivedItems = [
+  ask('x1', null, { session: ARCHIVED_SESSION, options: ['A', 'B'] }),
+  ask('x2', null, { session: ARCHIVED_SESSION, status: 'cancelled' }),
+];
+// The asks of a session the archive warning reads (GET /api/relay-asks?conversationId=).
+const sessionAsks = new Map();
 let inboxReads = 0;
+const inboxQueries = [];
 globalThis.fetch = async (rawUrl) => {
   const url = new URL(String(rawUrl), 'http://localhost/');
   let body = {};
   if (url.pathname.endsWith('/api/inbox')) {
     inboxReads += 1;
+    inboxQueries.push(url.search);
+    const archived = url.searchParams.get('archived') === '1';
     body = { relays: [
-      { id: 'self', name: 'bench-relay', self: true, reachable: true, items: selfItems },
+      { id: 'self', name: 'bench-relay', self: true, reachable: true, items: [...selfItems, ...(archived ? archivedItems : [])] },
       { id: 'r-lab', name: 'lab-relay', url: 'https://relay-b.example.test', reachable: true, items: labItems },
     ] };
+  }
+  if (url.pathname.endsWith('/api/relay-asks')) {
+    const id = url.searchParams.get('conversationId') || '';
+    body = { available: true, asks: sessionAsks.get(id) || [], pending: 0 };
   }
   return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
 };
@@ -155,4 +170,61 @@ test('a group change on this relay loads the Inbox again', async () => {
   ui.noteInboxGroupsChanged();
   await wait(550);
   assert.equal(inboxReads, before + 1);
+});
+
+test('"Show cards from archived sessions": off at first; ticked, the Inbox loads them, marked and never counted; unticked, they go', async () => {
+  const box = () => messages.querySelector('input[data-inbox-archived]');
+  const badge = () => document.getElementById('inbox-count').textContent;
+  assert.equal(box().checked, false);
+  assert.equal(box().closest('label').textContent, 'Show cards from archived sessions');
+  const countBefore = badge();
+  box().checked = true;
+  box().dispatchEvent(new window.Event('change', { bubbles: true }));
+  await wait();
+  await ui.refreshInbox();
+  assert.equal(stored().archived, true);
+  assert.equal(inboxQueries.at(-1), '?archived=1');
+  assert.equal(box().checked, true);
+  const pendingCard = messages.querySelector('.inbox-item[data-item-id="x1"]');
+  assert.ok(pendingCard, 'the kept card shows');
+  assert.equal(pendingCard.querySelector('.inbox-item-archived').textContent, 'archived session');
+  assert.ok(pendingCard.querySelector('[data-inbox-action="choice"]'), 'and can be answered');
+  assert.match(pendingCard.querySelector('.inbox-item-note').textContent, /session is archived/);
+  const closedCard = messages.querySelector('.inbox-item[data-item-id="x2"]');
+  assert.equal(closedCard.querySelector('.inbox-item-outcome').textContent, 'Withdrawn when its session was archived');
+  assert.equal(closedCard.querySelector('[data-inbox-action="choice"], .inbox-answer'), null, 'read-only');
+  assert.equal(badge(), countBefore, 'the badge counts no archived session\'s card');
+  assert.equal(ui.getInboxWaitingConversationIds().has('conv-old'), false);
+  box().checked = false;
+  box().dispatchEvent(new window.Event('change', { bubbles: true }));
+  await wait();
+  await ui.refreshInbox();
+  assert.equal(stored().archived, false);
+  assert.equal(inboxQueries.at(-1), '');
+  assert.equal(messages.querySelector('.inbox-item[data-item-id="x1"]'), null);
+});
+
+test('the archive warning: no card, the archive\'s own confirmation asks; cards, keep, withdraw or cancel', async () => {
+  // No card and no confirmation: nothing asks.
+  assert.equal(await ui.askAboutOpenCards('conv-none'), '');
+  // No card: the archive's own confirmation decides.
+  assert.equal(await ui.askAboutOpenCards('conv-none', { confirmation: { message: 'm' }, orAsk: async () => false }), null);
+  assert.equal(await ui.askAboutOpenCards('conv-none', { confirmation: { message: 'm' }, orAsk: async () => true }), '');
+  sessionAsks.set('conv-busy', [
+    { id: 'ask_1', status: 'pending', conversationId: 'conv-busy' },
+    { id: 'ask_2', status: 'pending', conversationId: 'conv-busy' },
+    { id: 'ask_3', status: 'answered', conversationId: 'conv-busy' },
+  ]);
+  const choose = async (selector, confirmation = null) => {
+    const asked = ui.askAboutOpenCards('conv-busy', { title: 'Busy lane', confirmation, orAsk: () => { throw new Error('not asked'); } });
+    await wait();
+    const body = document.getElementById('summary-modal-body');
+    assert.match(body.textContent, /This session has 2 unanswered cards in the Inbox\./);
+    if (confirmation) assert.match(body.textContent, /Its process is still active/);
+    body.querySelector(selector).click();
+    return asked;
+  };
+  assert.equal(await choose('[data-archive-cards="keep"]'), 'keep');
+  assert.equal(await choose('[data-archive-cards="withdraw"]', { message: 'Archive this session? Its process is still active.', detail: 'x' }), 'withdraw');
+  assert.equal(await choose('[data-archive-cards-cancel]'), null);
 });

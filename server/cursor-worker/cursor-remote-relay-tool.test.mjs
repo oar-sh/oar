@@ -8,7 +8,6 @@ import {
   REMOTE_RELAY_TOOL_ENDPOINT,
   REMOTE_RELAY_TOOL_INPUT_SCHEMA,
 } from '../../shared/remote-relay-contract.mjs';
-import { createRemoteRelayToolGate } from '../../shared/remote-relay-tool-core.mjs';
 
 function recordingApi(reply = { ok: true }) {
   const calls = [];
@@ -119,11 +118,15 @@ test('the turn\'s signal reaches the relay call; an abort answers REMOTE_RELAY_C
 
 // ─── the turn runner ─────────────────────────────────────────────────────────
 
-function runnerFixture({ summary = { count: 1 }, toolReply = null, gate = null } = {}) {
+const SUMMARY_PATH = '/api/remote-relays/summary';
+
+// The summary route fails unless a test says otherwise: no handle may ask it.
+function runnerFixture({ summary = new Error(`HTTP 503 ${SUMMARY_PATH}`), toolReply = null } = {}) {
   const calls = [];
   const api = async (method, routePath, body) => {
     calls.push({ method, routePath, body });
-    if (routePath === '/api/remote-relays/summary') {
+    if (routePath === SUMMARY_PATH) {
+      if (summary === 'hangs') return new Promise(() => {});
       if (summary instanceof Error) throw summary;
       return summary;
     }
@@ -143,7 +146,6 @@ function runnerFixture({ summary = { count: 1 }, toolReply = null, gate = null }
     defaultModel: 'default-cursor-model',
     readContextWindowImpl: async () => null,
     resolveModelParamsImpl: async () => null,
-    ...(gate ? { remoteRelayToolGate: gate } : {}),
     createAgentHandleImpl: async (options) => {
       createCalls.push(options);
       return { agent: {}, agentId: 'agent-new', close: async () => {} };
@@ -164,26 +166,15 @@ function runnerFixture({ summary = { count: 1 }, toolReply = null, gate = null }
 
 const message = { id: 'q-1', conversationId: 'conv-1', relayMode: 'agent', text: 'hello', model: 'cheetah', attachments: [] };
 
-test('the handle carries relay_tool only when the relay reported a paired remote', async () => {
-  const withRemote = runnerFixture({ summary: { count: 2 } });
-  await withRemote.runner.handlePendingPayload({ message: { ...message } });
-  const tools = withRemote.createCalls[0].customTools;
-  assert.deepEqual(Object.keys(tools).sort(), ['ask_user', 'preview', 'relay_tool']);
-  assert.equal(tools.relay_tool.description, REMOTE_RELAY_TOOL_DESCRIPTION);
-  assert.equal(
-    withRemote.calls.filter((call) => call.routePath === '/api/remote-relays/summary').length >= 1,
-    true,
-  );
-
-  for (const summary of [{ count: 0 }, new Error('HTTP 404 /api/remote-relays/summary')]) {
-    const without = runnerFixture({ summary });
-    await without.runner.handlePendingPayload({ message: { ...message } });
-    assert.deepEqual(Object.keys(without.createCalls[0].customTools).sort(), ['ask_user', 'preview']);
+test('every handle carries relay_tool, and the summary is never asked', async () => {
+  for (const summary of [undefined, 'hangs', { count: 0 }]) {
+    const fixture = runnerFixture(summary === undefined ? {} : { summary });
+    await fixture.runner.handlePendingPayload({ message: { ...message } });
+    const tools = fixture.createCalls[0].customTools;
+    assert.deepEqual(Object.keys(tools).sort(), ['ask_user', 'preview', 'relay_tool']);
+    assert.equal(tools.relay_tool.description, REMOTE_RELAY_TOOL_DESCRIPTION);
+    assert.equal(fixture.calls.some((call) => call.routePath === SUMMARY_PATH), false);
   }
-
-  const pinned = runnerFixture({ summary: { count: 0 }, gate: createRemoteRelayToolGate({ fixed: true }) });
-  await pinned.runner.handlePendingPayload({ message: { ...message } });
-  assert.ok(pinned.createCalls[0].customTools.relay_tool);
 });
 
 test('a running relay_tool call holds the stall watchdog like an open ask_user card', async () => {
@@ -215,7 +206,6 @@ test('a Stop cancels the pending relay_tool call and releases the hold', async (
   let toolSignal = null;
   const toolOptions = [];
   const api = async (method, routePath, body, options) => {
-    if (routePath === '/api/remote-relays/summary') return { count: 1 };
     if (routePath === REMOTE_RELAY_TOOL_ENDPOINT) {
       toolOptions.push(options);
       if (toolOptions.length > 1) return { ok: true, status: 'done' };

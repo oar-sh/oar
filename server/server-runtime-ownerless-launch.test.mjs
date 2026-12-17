@@ -15,6 +15,8 @@ import { fileURLToPath } from 'node:url';
 // these tests read the source as text, like the other runtime suites.
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const runtimeSource = fs.readFileSync(path.join(__dirname, 'server-runtime.mjs'), 'utf8').replace(/\r\n/g, '\n');
+// The launch environment is built in its own module.
+const launchEnvSource = fs.readFileSync(path.join(__dirname, 'services', 'session-worker-launch-env.mjs'), 'utf8').replace(/\r\n/g, '\n');
 
 function sliceBetween(startMarker, endMarker) {
   const start = runtimeSource.indexOf(startMarker);
@@ -25,7 +27,9 @@ function sliceBetween(startMarker, endMarker) {
 }
 
 test('the launch reads the provider of a chat that was never bound by its conversation id', () => {
-  const env = sliceBetween('function buildSessionWorkerLaunchEnvForSession(targetSessionId) {', '\n}\n');
+  const from = launchEnvSource.indexOf('function buildSessionWorkerLaunchEnvForSession(deps, targetSessionId) {');
+  assert.notEqual(from, -1, 'expected session-worker-launch-env.mjs to contain buildSessionWorkerLaunchEnvForSession');
+  const env = launchEnvSource.slice(from, launchEnvSource.indexOf('\n}\n', from));
   assert.match(env, /stmts\.getRuntimeSessionBySdkSessionId\.get\(normalizedTargetSessionId\)\n\s*\|\| stmts\.getRuntimeSessionByConversation\.get\(normalizedTargetSessionId\)/);
 });
 

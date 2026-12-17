@@ -92,7 +92,7 @@ export function createRemoteRelayLoopbackClient({
   clearTimeoutImpl = clearTimeout,
 } = {}) {
   /** Runs one request through the handler. Resolves `{ status, text }`. */
-  function inject({ method, url, headers, body, hasBody, timeoutMs }) {
+  function inject({ method, url, headers, body, hasBody, timeoutMs, via }) {
     return new Promise((resolve, reject) => {
       const socket = createNullSocket();
       const req = new IncomingMessage(socket);
@@ -111,7 +111,7 @@ export function createRemoteRelayLoopbackClient({
       }
       req.complete = true;
       req.push(null);
-      markRemoteRelayLoopbackRequest(req);
+      markRemoteRelayLoopbackRequest(req, { via });
 
       const res = new ServerResponse(req);
       res.assignSocket(socket);
@@ -181,9 +181,12 @@ export function createRemoteRelayLoopbackClient({
    * One call to this relay's own API. `relay` is the dispatcher's local target
    * (only its name is used, for messages). Resolves to the parsed JSON body
    * (null when empty); rejects with a RemoteRelayError, like the outbound
-   * client's request.
+   * client's request. `via` (REMOTE_RELAY_LOOPBACK_VIA, for the bots alone;
+   * relay_tool never passes it) marks the words as the user's own from that
+   * channel: the request keeps the agent token's rights, but carries no agent
+   * origin.
    */
-  async function request(relay, method, path, { body, query, hops = 0, timeoutMs, caller = null } = {}) {
+  async function request(relay, method, path, { body, query, hops = 0, timeoutMs, caller = null, via = '' } = {}) {
     if (typeof handle !== 'function') {
       throw new RemoteRelayError(REMOTE_RELAY_ERROR_CODES.unsupported, 'This relay cannot call its own API', { detail: 'no handler' });
     }
@@ -215,6 +218,7 @@ export function createRemoteRelayLoopbackClient({
         body,
         hasBody,
         timeoutMs: effectiveTimeoutMs,
+        via,
       });
     } catch (error) {
       if (error instanceof RemoteRelayError) throw error;

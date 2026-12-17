@@ -7,7 +7,7 @@ import { applySchema } from '../db-schema.mjs';
 import { PROJECT_MOVE_OFFERS_TABLE } from '../migrations/0049-project-move-offers.mjs';
 import { PROJECT_ERRORS as E } from '../services/project-service.mjs';
 import { PROJECTS_WITH_OFFERS, PROJECT_MOVE_ERRORS as MOVE, PROJECT_MOVE_LIMITS, PROJECT_MOVE_PATHS } from '../services/project-move.mjs';
-import { MOVE_AWAITING_TEXT, MOVE_TARGETS_CONCURRENCY, MOVE_TARGETS_TIMEOUT_MS, MOVE_TARGET_REASONS, MOVE_UNRESOLVED_TEXT } from '../services/project-settings.mjs';
+import { MOVE_AWAITING_TEXT, MOVE_TARGETS_CONCURRENCY, MOVE_TARGETS_TIMEOUT_MS, MOVE_TARGET_REASONS, MOVE_UNPAIRED_TEXT, MOVE_UNRESOLVED_TEXT } from '../services/project-settings.mjs';
 import { createProjectParts } from '../services/project-tool.mjs';
 import { tagPrincipal } from '../services/relay-principal.mjs';
 import { agentPrincipal, peerPrincipal, withPrincipal } from '../services/relay-principal-test-harness.mjs';
@@ -463,27 +463,32 @@ test('before the project tool is ready the move routes answer 503 and the page s
   assert.equal(page.body.move, null);
 });
 
-test('a move that waits for elm\'s owner: the page says so, Resolve now keeps it, Cancel move withdraws the card; with the pairing gone, only a forced cancel ends it', async () => {
+test('a move that waits for elm\'s owner: the page says so, Resolve now keeps it, Cancel move withdraws the card; with the pairing gone, a forced cancel is refused and says why until the relays are paired again', async () => {
   const w = world({ offers: true });
   const started = await w.call('POST', MOVE_PATH, { params: { projectId: 'quince' }, body: { toRelayId: IDS.elm } });
   assert.deepEqual([started.status, started.body.state, started.body.awaiting], [200, 'moving', 'owner']);
   const page = await w.call('GET', PATH, { params: { projectId: 'quince' } });
   assert.equal(page.body.move.awaiting, 'owner');
   const asked = await w.call('POST', RESOLVE, { params: { projectId: 'quince' } });
-  assert.deepEqual([asked.status, asked.body.code, asked.body.error, asked.body.details.forceable], [409, MOVE.unresolved, MOVE_AWAITING_TEXT, false]);
+  assert.deepEqual([asked.status, asked.body.code, asked.body.error, asked.body.details.case], [409, MOVE.unresolved, MOVE_AWAITING_TEXT, 'owner']);
   const withdrawn = await w.call('POST', RESOLVE, { params: { projectId: 'quince' }, body: { withdraw: true } });
   assert.deepEqual([withdrawn.status, withdrawn.body.state, withdrawn.body.code], [200, 'cancelled', MOVE.withdrawn]);
   assert.equal(w.project().moving, false);
 
   const v = world({ offers: true });
   await v.call('POST', MOVE_PATH, { params: { projectId: 'quince' }, body: { toRelayId: IDS.elm } });
+  const entries = v.tin.entries;
   v.tin.entries = [];
-  const unpaired = await v.call('POST', RESOLVE, { params: { projectId: 'quince' }, body: { withdraw: true } });
-  assert.deepEqual([unpaired.status, unpaired.body.code, unpaired.body.details.forceable, unpaired.body.details.case], [409, MOVE.unresolved, true, 'unpaired']);
-  const forced = await v.call('POST', RESOLVE, { params: { projectId: 'quince' }, body: { withdraw: true, force: true } });
-  assert.deepEqual([forced.status, forced.body.state, forced.body.forced], [200, 'cancelled', true]);
+  for (const body of [{ withdraw: true }, { withdraw: true, force: true }]) {
+    const unpaired = await v.call('POST', RESOLVE, { params: { projectId: 'quince' }, body });
+    assert.deepEqual([unpaired.status, unpaired.body.code, unpaired.body.error, unpaired.body.details.case, unpaired.body.details.forceable], [409, MOVE.unresolved, MOVE_UNPAIRED_TEXT, 'unpaired', undefined], JSON.stringify(body));
+    assert.equal(v.project().moving, true);
+  }
+  assert.equal(v.tin.logs.filter((line) => line.startsWith('[projects] move resolve')).at(-1), `[projects] move resolve project=${v.quince.id.slice(0, 8)} → ${MOVE.unresolved}`);
+  v.tin.entries = entries;
+  const ended = await v.call('POST', RESOLVE, { params: { projectId: 'quince' }, body: { withdraw: true } });
+  assert.deepEqual([ended.status, ended.body.state, ended.body.code], [200, 'cancelled', MOVE.withdrawn]);
   assert.equal(v.project().moving, false);
-  assert.equal(v.tin.logs.filter((line) => line.startsWith('[projects] move resolve')).at(-1), `[projects] move resolve project=${v.quince.id.slice(0, 8)} → forced`);
 });
 
 test('a repository an agent proposed: the page shows it, not in use; a Settings save of that line makes it the repository and ends the proposal', async () => {

@@ -41,6 +41,10 @@ function firstKnownValue(source, keyPaths = []) {
   return null;
 }
 
+function reply(status, body) {
+  return { status, body };
+}
+
 function parseRowJson(value) {
   try {
     return JSON.parse(String(value || ''));
@@ -336,25 +340,20 @@ export function registerAskUserRoutes(app, deps) {
     res.json({ question });
   });
 
-  app.post('/api/relay-question/:id/answer', auth, (req, res) => {
-    if (refuseNonPersonAnswer(req, res, 'answer-from-agent')) return;
-    if (!admitRemoteRelayRequest(req, res, remoteRelayInbound)) return;
-    if (isRelayAskId(req.params.id)) return answerAsk(req, res, false);
-    const id = String(req.params.id || '').trim();
-    const { answer, structuredAnswer, sdk_session_id, continuation_id, continuation_question_id } = req.body;
-    const sdkSessionId = normalizeId(sdk_session_id);
-    const continuationId = normalizeId(continuation_id);
-    const continuationQuestionId = normalizeId(continuation_question_id);
-
+  /**
+   * Answers a pending card (not an ask) once its caller is admitted: the
+   * person's answer here, or the person's answer from a paired relay's Inbox
+   * (relay-ask-routes.mjs), which checked who may first and answers for the
+   * card's own session (`ownSession`). Returns { status, body }.
+   */
+  function answerQuestion(rawId, { answer, structuredAnswer, sdk_session_id, continuation_id, continuation_question_id } = {}, { ownSession = false } = {}) {
+    const id = String(rawId || '').trim();
     const row = stmts.getQuestion.get(id);
-    if (!row) return res.status(404).json({ error: 'Not found' });
-    // Belt and braces: a person-only card (approval, Safety check, cloud
-    // permission) is the person's even if the gate above ever changes.
-    if (isUserOnlyRow(row) && notOwner(req)) {
-      console.warn(`[${ts()}] QUESTION  reject id=${id.slice(0, 8)} reason=person-only-from-agent`);
-      return res.status(403).json({ error: AUTH_ANSWER_PERSON_REQUIRED_MESSAGE, code: AUTH_ERROR_CODES.personRequired });
-    }
-    if (row.status !== 'pending') return res.status(409).json({ error: `Question already ${row.status}` });
+    if (!row) return reply(404, { error: 'Not found' });
+    if (row.status !== 'pending') return reply(409, { error: `Question already ${row.status}` });
+    const sdkSessionId = ownSession ? cardSessionOf(row) : normalizeId(sdk_session_id);
+    const continuationId = ownSession ? null : normalizeId(continuation_id);
+    const continuationQuestionId = ownSession ? null : normalizeId(continuation_question_id);
 
     const schema = parseQuestionRequest(row.request_schema);
     const hasSchema = schema && typeof schema === 'object' && schemaFields(schema).length > 0;
@@ -373,16 +372,16 @@ export function registerAskUserRoutes(app, deps) {
         candidate = flatAnswerToStructured(schema, flatText);
       }
       if (!candidate) {
-        return res.status(400).json({ error: 'Structured answer required', schema });
+        return reply(400, { error: 'Structured answer required', schema });
       }
       const validation = validateStructuredAnswer(schema, candidate);
       if (!validation.ok) {
-        return res.status(400).json({ error: 'Invalid structured answer', fields: validation.errors });
+        return reply(400, { error: 'Invalid structured answer', fields: validation.errors });
       }
       structured = validation.value;
       flatText = summarizeStructuredAnswer(schema, structured) || flatText;
     } else if (!flatText) {
-      return res.status(400).json({ error: 'Empty answer' });
+      return reply(400, { error: 'Empty answer' });
     } else {
       // A card that takes no typed text is answered by its choices only.
       // Anything else is refused and the card stays open: it must not pass
@@ -392,7 +391,7 @@ export function registerAskUserRoutes(app, deps) {
         const accepted = closedQuestionAnswer(closed, flatText);
         if (!accepted) {
           console.warn(`[${ts()}] QUESTION  reject id=${id.slice(0, 8)} reason=not-a-choice`);
-          return res.status(400).json({ error: 'This question takes one of its choices, not typed text', choices: closed.choices });
+          return reply(400, { error: 'This question takes one of its choices, not typed text', choices: closed.choices });
         }
         flatText = accepted;
       }
@@ -412,15 +411,38 @@ export function registerAskUserRoutes(app, deps) {
       );
       if (result.error === 'session mismatch' || result.error === 'owner mismatch') {
         const targetSessionId = String(row.sdk_session_id || '').trim() || null;
-        return res.status(403).json({ error: result.error, expectedSessionId: targetSessionId });
+        return reply(403, { error: result.error, expectedSessionId: targetSessionId });
       }
-      return res.status(400).json({ error: result.error });
+      return reply(400, { error: result.error });
     }
 
     const question = formatQuestionRow(stmts.getQuestion.get(id));
     console.log(`[${ts()}] QUESTION  ${id.slice(0,8)} answered ${structured ? `fields=${Object.keys(structured).length}` : `len=${flatText.length}`}`);
     io.emit('relay_question_updated', { question });
-    res.json({ ok: true, question });
+    return reply(200, { ok: true, question });
+  }
+
+  // The session a card waits in, as the Inbox here names it when it answers.
+  function cardSessionOf(row) {
+    return normalizeId(row?.sdk_session_id)
+      || normalizeId(sessionWorkerRegistry?.getWorkerByWorkerId?.(normalizeId(row?.owner_worker_id))?.sdkSessionId);
+  }
+
+  app.post('/api/relay-question/:id/answer', auth, (req, res) => {
+    if (refuseNonPersonAnswer(req, res, 'answer-from-agent')) return;
+    if (!admitRemoteRelayRequest(req, res, remoteRelayInbound)) return;
+    if (isRelayAskId(req.params.id)) return answerAsk(req, res, false);
+    const id = String(req.params.id || '').trim();
+    const row = stmts.getQuestion.get(id);
+    if (!row) return res.status(404).json({ error: 'Not found' });
+    // Belt and braces: a person-only card (approval, Safety check, cloud
+    // permission) is the person's even if the gate above ever changes.
+    if (isUserOnlyRow(row) && notOwner(req)) {
+      console.warn(`[${ts()}] QUESTION  reject id=${id.slice(0, 8)} reason=person-only-from-agent`);
+      return res.status(403).json({ error: AUTH_ANSWER_PERSON_REQUIRED_MESSAGE, code: AUTH_ERROR_CODES.personRequired });
+    }
+    const { status, body } = answerQuestion(id, req.body);
+    return res.status(status).json(body);
   });
 
   app.post('/api/relay-question/:id/timeout', auth, (req, res) => {
@@ -454,4 +476,6 @@ export function registerAskUserRoutes(app, deps) {
 
     return res.json({ ok: true, question: formatQuestionRow(stmts.getQuestion.get(row.id)) });
   });
+
+  return { answerQuestion };
 }

@@ -4,10 +4,13 @@ import assert from 'node:assert/strict';
 import { PROJECT_ERRORS as E, ProjectError } from './project-service.mjs';
 import { MOVE_TO_OLDER_TARGET, PROJECTS_WITH_OFFERS, PROJECT_MOVE_ERRORS as MOVE } from './project-move.mjs';
 import {
+  MOVE_ACCEPTED_TEXT,
   MOVE_AWAITING_TEXT,
   MOVE_LEASED_TEXT,
   MOVE_TARGET_NOTES,
   MOVE_TARGET_REASONS,
+  MOVE_TOO_OLD_TEXT,
+  MOVE_UNPAIRED_TEXT,
   MOVE_UNRESOLVED_TEXT,
   PROJECT_SETTINGS_FIELDS,
   createMoveTargets,
@@ -119,7 +122,14 @@ test('the words for a move that still waits, by why; a refusal by the other rela
   const unresolved = (details) => new ProjectError(MOVE.unresolved, 'x', details);
   assert.equal(unresolvedMoveText(unresolved({ case: 'owner' })), MOVE_AWAITING_TEXT);
   assert.equal(unresolvedMoveText(unresolved({ case: 'unpaired', leaseUntil: '2026-12-01T10:05:00.000Z' })), MOVE_LEASED_TEXT);
+  assert.equal(unresolvedMoveText(unresolved({ case: 'unpaired', leased: true })), MOVE_ACCEPTED_TEXT);
+  assert.equal(unresolvedMoveText(unresolved({ case: 'too_old', leased: true })), MOVE_ACCEPTED_TEXT);
+  assert.equal(unresolvedMoveText(unresolved({ case: 'unpaired' })), MOVE_UNPAIRED_TEXT);
+  assert.equal(unresolvedMoveText(unresolved({ case: 'too_old' })), MOVE_TOO_OLD_TEXT);
   assert.equal(unresolvedMoveText(unresolved({ case: 'no_answer' })), MOVE_UNRESOLVED_TEXT);
+  assert.equal(unresolvedMoveText(unresolved({})), MOVE_UNRESOLVED_TEXT);
+  // Each says what ends the wait; none offers to cancel here.
+  for (const words of [MOVE_ACCEPTED_TEXT, MOVE_UNPAIRED_TEXT, MOVE_TOO_OLD_TEXT, MOVE_UNRESOLVED_TEXT]) assert.match(words, /stays moving until /);
   const refused = new ProjectError(MOVE.refused, 'x', { reason: 'target_refused', projectId: 'p', toRelayId: 'r', code: MOVE.refused, by: 'owner', note: 'Not here' });
   assert.deepEqual(resolvedMove(refused), { ok: true, state: 'cancelled', projectId: 'p', toRelayId: 'r', code: MOVE.refused, by: 'owner', note: 'Not here' });
 });

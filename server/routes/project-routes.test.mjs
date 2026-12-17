@@ -130,7 +130,8 @@ test('this relay comes first with its projects, progress, pending checks and gro
   const listed = fx.service.listProjects().projects;
   assert.deepEqual(self.projects, listed.map((row) => ({ ...row, groups: [], warnings: 0 })));
   assert.deepEqual(self.totals, { verified: 0, total: 2 });
-  assert.deepEqual({ id: lab.id, name: lab.name, url: lab.url, reachable: lab.reachable }, { id: 'r-lab', name: 'lab-relay', url: 'https://relay-b.example.test', reachable: true });
+  assert.deepEqual({ id: lab.id, name: lab.name, url: lab.url, reachable: lab.reachable, status: lab.status }, { id: 'r-lab', name: 'lab-relay', url: 'https://relay-b.example.test', reachable: true, status: 'online' });
+  assert.equal(typeof lab.lastSeenAt, 'string');
   assert.deepEqual(lab.projects, [remoteRow()]);
   assert.deepEqual(lab.totals, { verified: 1, total: 3 });
   assert.deepEqual(fx.calls, [{ relay: 'r-lab', method: 'POST', path: REMOTE_RELAY_PROJECT_PEER_PATHS.list_projects, body: { args: {} }, timeoutMs: PROJECTS_REMOTE_TIMEOUT_MS }]);
@@ -192,6 +193,34 @@ test('an offline relay is not asked; one added one way gets a note; a refused ke
   assert.match(relays[2].note, /^Added one way: shed-relay/);
   assert.equal(relays[3].reachable, false);
   assert.match(relays[3].error, /key/);
+});
+
+test('each paired section carries its relay\'s online state: online and seen now when it answered, else the registry\'s or the failure\'s', async () => {
+  const seen = '2026-12-01T07:00:00.000Z';
+  const fx = boot({
+    paired: [
+      { ...PAIRED, lastStatus: 'error', lastSeenAt: seen },
+      { ...OTHER, lastStatus: 'offline', lastSeenAt: seen, lastError: 'connect ECONNREFUSED' },
+      { id: 'r-key', relayId: 'instance-key', name: 'key-relay', url: 'https://relay-e.example.test', lastStatus: 'online', lastSeenAt: seen },
+      { id: 'r-gone', relayId: 'instance-gone', name: 'gone-relay', url: 'https://relay-f.example.test', lastStatus: 'online', lastSeenAt: seen },
+      { id: 'r-one', relayId: 'instance-one', name: 'one-relay', url: 'https://relay-g.example.test', lastStatus: 'strange', peerTokenState: 'unlisted' },
+    ],
+    client: async (relay) => {
+      if (relay.id === 'r-key') throw Object.assign(new Error('refused'), { status: 403, remoteBody: { code: CODES.peerKeyRequired } });
+      if (relay.id === 'r-gone') throw Object.assign(new Error('gone-relay is not reachable (timed out after 5 s)'), { code: CODES.offline });
+      return { ok: true, projects: [remoteRow()] };
+    },
+  });
+  const before = Date.now();
+  const { relays } = (await fx.call('GET', '/api/projects')).body;
+  const [, lab, shed, key, gone, one] = relays;
+  assert.equal(lab.status, 'online', 'the registry said error; the list call answered now');
+  assert.ok(Date.parse(lab.lastSeenAt) >= before - 1000, 'seen now');
+  assert.deepEqual([shed.status, shed.lastSeenAt, shed.reachable], ['offline', seen, false], 'not asked: the registry\'s state and time');
+  assert.deepEqual([key.status, key.lastSeenAt], ['unauthorized', seen]);
+  assert.deepEqual([gone.status, gone.lastSeenAt], ['offline', seen]);
+  assert.deepEqual([one.status, one.lastSeenAt], ['unknown', null], 'an unknown state reads unknown, no time null');
+  assert.equal('status' in relays[0], false, 'this relay\'s own section carries none');
 });
 
 test('a paired relay\'s rows pass whitelisted, clipped and counted: a huge name, a non-number progress, rows without id or key', async () => {

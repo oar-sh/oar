@@ -22,6 +22,9 @@ import { stripRelayPromptContext } from '../services/relay-prompt-sanitizer.mjs'
 import { questionExpiresAt } from '../../shared/question-timeout.mjs';
 import { formatRemotePromptHeader, withRemotePromptHeader } from '../../shared/remote-relay-contract.mjs';
 import { applySchema } from '../db-schema.mjs';
+import { markRemoteRelayLoopbackRequest, REMOTE_RELAY_LOOPBACK_VIA } from '../services/remote-relay-inbound.mjs';
+import { createBotOutbound, decorateBotNotices } from '../services/telegram-bot-outbound.mjs';
+import { createBotRepository } from '../repositories/bot-repository.mjs';
 import { OWNER_PRINCIPAL, agentPrincipal, peerPrincipal } from '../services/relay-principal-test-harness.mjs';
 
 // The inbound side of remote relays on POST /api/message and the write routes
@@ -180,7 +183,7 @@ function boot({ withRemoteRelays = true } = {}) {
   const routes = captureRoutes(deps);
   for (const [key, handler] of captureRoutes(deps, registerAskUserRoutes)) routes.set(key, handler);
   // `principal`: who `auth` said is calling; the owner unless a test names an agent.
-  const post = (routePath, body, { headers = {}, params = {}, principal } = {}) => invokeRoute(routes, 'POST', routePath, { body, headers, params, principal });
+  const post = (routePath, body, { headers = {}, params = {}, principal, prepare = null } = {}) => invokeRoute(routes, 'POST', routePath, { body, headers, params, principal, prepare });
   const get = (routePath, { headers = {}, params = {}, query = {}, principal } = {}) => invokeRoute(routes, 'GET', routePath, { headers, params, query, principal });
   // A send with an origin or the origin header is the paired relay's (its key)
   // unless the test names another principal.
@@ -864,4 +867,140 @@ test('an agent token opens no new conversation with a send: that is relay_tool c
   assert.equal(fx.db.prepare('SELECT COUNT(*) AS n FROM conversations').get().n, before);
   // Into its own conversation it sends as before.
   assert.equal((await fx.send('carry on', {}, { principal: agentPrincipal(CONV) })).status, 200);
+});
+
+// ─── The user's own words from the linked Telegram chat ─────────────────────
+
+// The bot's prompt as the in-process loopback builds it: the linked session's
+// own agent token, the header with this relay's own instance id, and the
+// in-process mark that the words are the user's from Telegram.
+const SELF_INSTANCE_ID = 'relay-instance-self';
+const loopbackHeaders = { 'x-oar-remote-origin': SELF_INSTANCE_ID, 'x-oar-remote-hops': '0' };
+const fromTelegram = (req) => markRemoteRelayLoopbackRequest(req, { via: REMOTE_RELAY_LOOPBACK_VIA.telegram });
+const telegramSend = (fx, text, extra = {}) => fx.send(text, { relayMode: undefined, ...extra }, {
+  headers: loopbackHeaders,
+  principal: agentPrincipal(CONV),
+  prepare: fromTelegram,
+});
+const TELEGRAM_HINT = '<system_reminder>The user wrote this prompt in the Telegram chat linked to this relay\'s bot, and the bot passed it on: '
+  + 'these are the user\'s own words, not an agent\'s or another relay\'s. '
+  + 'Your final reply is sent back to that chat as plain text while this session stays linked to the bot.</system_reminder>';
+
+test('a plain message from the linked Telegram chat reaches the agent as the user\'s words, not an unverified relay claim', async () => {
+  const fx = boot();
+  const typed = 'how far are the tests?';
+  const { status, body } = await telegramSend(fx, typed);
+  assert.equal(status, 200, JSON.stringify(body));
+  // The queued prompt: the words and the Telegram hint, no claim and no header line.
+  assert.equal(fx.queueRow(body.messageId).text, `${typed}\n\n${TELEGRAM_HINT}`);
+  assert.doesNotMatch(fx.queueRow(body.messageId).text, /could not be checked|Remote prompt from an agent/);
+  assert.equal(deliver(fx).text, `${typed}\n\n${TELEGRAM_HINT}`);
+  // The bubble: exactly what was typed, with no agent origin (no badge).
+  assert.equal(fx.messageRow(body.messageId).text, typed);
+  assert.equal(fx.repository.getMessageOrigin(body.messageId), null);
+  const [userMessage] = fx.eventsNamed('user_message');
+  assert.equal('origin' in userMessage.message, false);
+  assert.equal(buildConversationMessages({ dbMessages: [fx.messageRow(body.messageId)] })[0].origin ?? null, null);
+  // No unverified-origin answer fields.
+  assert.equal('originVerified' in body, false);
+  assert.equal('originNotice' in body, false);
+});
+
+test('a Telegram prompt keeps the agent send\'s rights: no unlock by mention, draft and model untouched, plan-only kept', async () => {
+  const fx = boot();
+  const sent = await telegramSend(fx, 'ask @linux-test for the numbers');
+  assert.equal(sent.status, 200, JSON.stringify(sent.body));
+  assert.deepEqual(fx.repository.listUnlocks(CONV), [], 'a mention unlocks nothing');
+  assert.equal(fx.queueRow(sent.body.messageId).text, `ask @linux-test for the numbers\n\n${TELEGRAM_HINT}`, 'no mention hint either');
+  const conversation = fx.conversationRow();
+  assert.equal(conversation.draft_text, DRAFT);
+  assert.equal(conversation.preferred_model, MODEL);
+  assert.equal(conversation.preferred_relay_mode, 'ask');
+  assert.equal(fx.eventsNamed('conversation_draft_updated').length, 0);
+
+  fx.db.prepare(`UPDATE conversations SET plan_only = 1, preferred_relay_mode = 'plan' WHERE id = ?`).run(CONV);
+  const refused = await telegramSend(fx, 'now implement it', { relayMode: 'agent' });
+  assert.equal(refused.status, 409);
+  assert.equal(refused.body.code, 'plan_only');
+  const planned = await telegramSend(fx, 'what is the plan?');
+  assert.equal(planned.status, 200, JSON.stringify(planned.body));
+  assert.equal(fx.queueRow(planned.body.messageId).relay_mode, 'plan');
+});
+
+test('the Telegram hint cannot be claimed over HTTP: by body via, body origin.via or the header, as peer, owner or agent token', async () => {
+  const claims = [
+    { extra: { via: 'telegram' }, headers: {} },
+    { extra: { origin: { ...ORIGIN, via: 'telegram' } }, headers: {} },
+    { extra: { via: 'telegram' }, headers: { ...loopbackHeaders, 'x-oar-remote-via': 'telegram' } },
+  ];
+  for (const [who, principal] of [['peer', AS_WIN], ['owner token', OWNER_PRINCIPAL], ['agent token', agentPrincipal(CONV)]]) {
+    for (const claim of claims) {
+      const fx = boot();
+      const label = `${who}: ${JSON.stringify(claim)}`;
+      const { status, body } = await fx.send(`claim ${who}`, claim.extra, { headers: claim.headers, principal });
+      assert.equal(status, 200, `${label} ${JSON.stringify(body)}`);
+      const queued = fx.queueRow(body.messageId).text;
+      assert.doesNotMatch(queued, /Telegram/, label);
+      assert.doesNotMatch(deliver(fx).text, /Telegram/, label);
+      assert.notEqual(fx.repository.getMessageOrigin(body.messageId)?.via, 'telegram', label);
+    }
+  }
+  // The paths those claims take instead: the paired relay's normal one, the
+  // owner token's unverified one, the agent token's plain one.
+  const peer = boot();
+  const byPeer = await peer.send('peer', { origin: { ...ORIGIN, via: 'telegram' } }, { headers: agentHeaders });
+  assert.equal(byPeer.status, 200);
+  // The peer's normal path, as in the plain peer send above: its header line, no hint.
+  assert.equal(peer.queueRow(byPeer.body.messageId).text, `${formatRemotePromptHeader(ORIGIN)}\n\npeer`);
+  const owner = boot();
+  const asOwnerToken = await owner.send('owner', { via: 'telegram' }, { headers: loopbackHeaders, principal: OWNER_PRINCIPAL });
+  assert.match(owner.queueRow(asOwnerToken.body.messageId).text, /could not be checked/);
+  const agent = boot();
+  const asAgentToken = await agent.send('agent', { via: 'telegram' }, { headers: loopbackHeaders, principal: agentPrincipal(CONV) });
+  assert.equal(agent.queueRow(asAgentToken.body.messageId).text, 'agent');
+  // relay_tool's own loopback send (no via) keeps its agent path, whatever its body says.
+  const tool = boot();
+  const fromTool = await tool.send('tool', { via: 'telegram', origin: { relayId: SELF_INSTANCE_ID, relayName: 'win-test', conversationId: 'c-lead', hops: 0, local: true } }, {
+    headers: loopbackHeaders,
+    principal: agentPrincipal(CONV),
+    prepare: (req) => markRemoteRelayLoopbackRequest(req),
+  });
+  assert.match(tool.queueRow(fromTool.body.messageId).text, /came from an agent in another session on this relay/);
+});
+
+test('the reply to a Telegram prompt reaches the linked chat, and the web push goes out as for the user\'s own turn', async () => {
+  const fx = boot();
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+  fx.db.prepare(`INSERT INTO bots (id, name, username, chat_id, created_at, updated_at) VALUES ('bot_a', 'bot_a', 'bot_a_test_bot', '4242', ?, ?)`).run(NOW, NOW);
+  fx.db.prepare(`INSERT INTO bot_session_links (bot_id, conversation_id, is_default, created_at) VALUES ('bot_a', ?, 1, ?)`).run(CONV, NOW);
+  const notices = [];
+  const outbound = createBotOutbound({
+    db: fx.db,
+    repository: createBotRepository(fx.db),
+    botService: { sendNotice: async (botId, notice) => { notices.push({ botId, text: notice.text }); return { chatId: '4242', messages: [] }; } },
+    logger: { warn: () => {} },
+  });
+  decorateBotNotices(fx.deps.pushDispatchService, outbound);
+
+  const sent = await telegramSend(fx, 'run the tests');
+  assert.equal(sent.status, 200, JSON.stringify(sent.body));
+  const attemptId = deliver(fx).attemptId;
+  const reply = await fx.post('/api/response', {
+    messageId: sent.body.messageId, conversationId: CONV, text: 'All green.', model: MODEL, mode: 'ask', attemptId,
+  });
+  assert.equal(reply.status, 200, JSON.stringify(reply.body));
+  await flush();
+  await outbound.settled();
+  assert.deepEqual(notices, [{ botId: 'bot_a', text: 'Remote relays\n\nAll green.' }]);
+  // Not suppressed as a remote agent's turn: the user's own devices get it too.
+  assert.equal(fx.pushes.length, 1);
+  assert.equal(fx.pushes[0].data.type, 'turnComplete');
+});
+
+test('without the remote relay deps a Telegram prompt still gets its hint and stays an agent\'s send', async () => {
+  const fx = boot({ withRemoteRelays: false });
+  const { status, body } = await telegramSend(fx, 'still there?');
+  assert.equal(status, 200, JSON.stringify(body));
+  assert.equal(fx.queueRow(body.messageId).text, `still there?\n\n${TELEGRAM_HINT}`);
+  assert.equal(fx.conversationRow().draft_text, DRAFT, 'not the person');
 });

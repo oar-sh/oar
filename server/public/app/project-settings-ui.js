@@ -14,8 +14,8 @@
 // shown; when the project changed meanwhile (409 PROJECT_CONFLICT) the page
 // reloads with the new values and says so. Archive, a new repository target
 // with Verify cards waiting, and a move ask first. "Cancel move" asks the
-// other relay to end the move; when that relay cannot be asked at all, it
-// asks before cancelling the move here by force. Standing rules typed while
+// other relay to end the move; while that relay cannot be asked, the move
+// stays open and the notice says why. Standing rules typed while
 // the project changed stay in the box over the repaint, with a warning.
 // A proposed repository is confirmed or dismissed with the line the page
 // showed (a line changed since is refused, and the page reloads); Edit puts
@@ -25,7 +25,6 @@ import { readableServerError } from './api-client.js';
 import { showTransientRelayNotice } from './store.js';
 import {
   PROJECT_SETTINGS_CSS,
-  forceCancelQuestion,
   keepTypedRules,
   moveOutcomeText,
   readSettingsForm,
@@ -332,11 +331,7 @@ async function resolve(ctx) {
 }
 
 async function cancelMove(ctx) {
-  let result = await ctx.request(urlOf(ctx.projectId, '/move/resolve'), { method: 'POST', body: { withdraw: true } });
-  const question = result.ok ? '' : forceCancelQuestion(result);
-  if (question && ctx.confirm(question)) {
-    result = await ctx.request(urlOf(ctx.projectId, '/move/resolve'), { method: 'POST', body: { withdraw: true, force: true } });
-  }
+  const result = await ctx.request(urlOf(ctx.projectId, '/move/resolve'), { method: 'POST', body: { withdraw: true } });
   showTransientRelayNotice(moveOutcomeText(result), NOTICE_MS);
   await ctx.reload();
   return result;

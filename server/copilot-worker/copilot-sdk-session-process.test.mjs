@@ -2323,7 +2323,7 @@ test('create and resume hand the SDK grouped options only, no flat key', async (
   const created = setup();
   await created.runner.handlePendingPayload({ message: baseMessage });
   assertGroupedSessionOptions(created.client.createAttempts[0], 'create');
-  assert.deepEqual(created.client.createAttempts[0].tools.definitions.map((tool) => tool.name), ['ask_user']);
+  assert.deepEqual(created.client.createAttempts[0].tools.definitions.map((tool) => tool.name), ['ask_user', 'relay_tool']);
   assert.equal(typeof created.client.createAttempts[0].state.infiniteSessions, 'object');
 
   const resumed = setup({ clientOptions: { resumeAvailable: true } });

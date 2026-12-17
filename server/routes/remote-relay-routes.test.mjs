@@ -158,6 +158,7 @@ test('every route is behind auth and static paths come before /:id', () => {
     'POST /api/remote-projects/next-slice',
     'POST /api/remote-projects/propose-rule',
     'POST /api/remote-projects/read',
+    'POST /api/remote-projects/release-claims',
     'POST /api/remote-projects/reopened',
     'POST /api/remote-projects/session-lineage',
     'POST /api/remote-projects/update-project',
@@ -213,6 +214,7 @@ test('the project routes: 503 without the tracker, else the call and its answer 
     move_check: 'POST /api/remote-projects/move-check',
     project_activity: 'POST /api/remote-projects/activity',
     project_reopened: 'POST /api/remote-projects/reopened',
+    release_claims: 'POST /api/remote-projects/release-claims',
   };
   for (const [action, key] of Object.entries(paths)) {
     const req = { body: { args: { project: 'quince' } } };
@@ -241,7 +243,7 @@ test('GET /api/relay/identity describes this relay', async () => {
     version: '0.9.4',
     platform: 'win32',
     publicUrl: null,
-    remoteRelays: { protocol: 2, inbound: true, imageInputs: true, peerKeys: true, inboundKeys: true, projects: 2, browser: 1 },
+    remoteRelays: { protocol: 2, inbound: true, imageInputs: true, peerKeys: true, inboundKeys: true, projects: 3, browser: 1 },
     capabilities: { answerLink: true },
   });
 });

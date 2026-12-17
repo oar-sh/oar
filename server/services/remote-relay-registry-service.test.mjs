@@ -124,7 +124,7 @@ test('selfIdentity reports the injected platform and version, the protocol and t
     version: '0.9.4',
     platform: 'win32',
     publicUrl: 'https://relay-a.example.test',
-    remoteRelays: { protocol: 2, inbound: true, imageInputs: true, peerKeys: true, inboundKeys: true, projects: 2, browser: 1 },
+    remoteRelays: { protocol: 2, inbound: true, imageInputs: true, peerKeys: true, inboundKeys: true, projects: 3, browser: 1 },
     capabilities: { answerLink: true },
   });
 });
@@ -410,6 +410,31 @@ test('check maps failures to a status and keeps the entry', async () => {
   const back = await registry.check(entry.id);
   assert.equal(back.lastStatus, 'online');
   assert.equal(back.lastError, null);
+});
+
+test('onOnline hears each online edge once: not a second online probe, again after the relay was down; a listener that throws is logged', async () => {
+  const answers = {};
+  const { registry, logs } = setup({ answers });
+  const entry = registry.add({ name: 'linux-test', url: 'https://relay-b.example.test' });
+  const heard = [];
+  const unsubscribe = registry.onOnline((relay) => heard.push([relay.id, relay.lastStatus]));
+  registry.onOnline(() => { throw new Error('listener broke'); });
+  answers['https://relay-b.example.test'] = identity();
+  await registry.check(entry.id);
+  await registry.check(entry.id);
+  assert.deepEqual(heard, [[entry.id, 'online']], 'unknown → online is an edge; online → online is not');
+  answers['https://relay-b.example.test'] = new RemoteRelayError(REMOTE_RELAY_ERROR_CODES.offline, 'not reachable (ECONNREFUSED)');
+  await registry.check(entry.id);
+  answers['https://relay-b.example.test'] = identity();
+  await registry.check(entry.id);
+  assert.deepEqual(heard, [[entry.id, 'online'], [entry.id, 'online']], 'offline → online is an edge again');
+  assert.equal(logs.filter((line) => line.includes('online listener failed: listener broke')).length, 2);
+  unsubscribe();
+  answers['https://relay-b.example.test'] = new RemoteRelayError(REMOTE_RELAY_ERROR_CODES.offline, 'not reachable (ECONNREFUSED)');
+  await registry.check(entry.id);
+  answers['https://relay-b.example.test'] = identity();
+  await registry.check(entry.id);
+  assert.equal(heard.length, 2, 'an unsubscribed listener hears nothing');
 });
 
 test('an address that answers with our own relayId is flagged, not trusted', async () => {

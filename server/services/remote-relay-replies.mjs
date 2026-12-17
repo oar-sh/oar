@@ -223,6 +223,19 @@ export function invalidInput(error) {
   return new DispatchFailure(400, REMOTE_RELAY_ERROR_CODES.invalidInput, error);
 }
 
+/**
+ * list_relays' note for a relay with nothing paired and its agent sessions
+ * off: every session carries the tool, so the agent reads why the other
+ * actions are refused instead of retrying them. `{}` otherwise.
+ */
+export function bareRelayNote(pairedCount, agentSessionsOn) {
+  if (pairedCount || agentSessionsOn) return {};
+  return {
+    note: 'No relay is paired and this relay\'s agent sessions are off; the owner sets this in Settings → Relays. '
+      + 'Until then only ask, read_worker_log, browser and the projects work here; do not retry the other actions.',
+  };
+}
+
 export function relayTarget(relay) {
   return { id: relay.id, name: relay.name, url: relay.url, ...(relay.local ? { local: true } : {}) };
 }

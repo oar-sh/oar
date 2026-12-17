@@ -92,9 +92,12 @@ export function resolvedMove(error) {
 }
 
 /** The words for a move the other relay has not answered for yet. */
-export const MOVE_UNRESOLVED_TEXT = 'The other relay can\'t be asked yet; the project stays moving.';
+export const MOVE_UNRESOLVED_TEXT = 'The other relay has not answered what became of the move. The project stays moving until it answers; this relay keeps asking.';
 export const MOVE_AWAITING_TEXT = 'The other relay\'s owner has not answered the move yet; the project stays moving.';
 export const MOVE_LEASED_TEXT = 'The other relay\'s owner is accepting the move right now. Ask again in a few minutes.';
+export const MOVE_ACCEPTED_TEXT = 'The other relay\'s owner accepted the move, so that relay may hold the project already; it is not cancelled here. The project stays moving until the relays are paired again and that relay answers.';
+export const MOVE_UNPAIRED_TEXT = 'The other relay is not paired with this one now, so it can\'t be asked. The project stays moving until the relays are paired again and that relay answers.';
+export const MOVE_TOO_OLD_TEXT = 'The other relay runs an older OAR that can\'t say what became of the move. The project stays moving until it is updated and answers.';
 
 /** Is `error` the cancelMove refusal while the other relay does not answer? */
 export function isUnresolvedMove(error) {
@@ -106,6 +109,9 @@ export function unresolvedMoveText(error) {
   const details = error?.details || {};
   if (details.case === MOVE_WAIT_CASES.owner) return MOVE_AWAITING_TEXT;
   if (text(details.leaseUntil)) return MOVE_LEASED_TEXT;
+  if (details.leased === true) return MOVE_ACCEPTED_TEXT;
+  if (details.case === MOVE_WAIT_CASES.unpaired) return MOVE_UNPAIRED_TEXT;
+  if (details.case === MOVE_WAIT_CASES.tooOld) return MOVE_TOO_OLD_TEXT;
   return MOVE_UNRESOLVED_TEXT;
 }
 

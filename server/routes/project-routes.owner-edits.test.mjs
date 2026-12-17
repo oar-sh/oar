@@ -4,6 +4,7 @@ import Database from 'better-sqlite3';
 
 import { REMOTE_RELAY_ERROR_CODES as CODES } from '../../shared/remote-relay-contract.mjs';
 import { applySchema } from '../db-schema.mjs';
+import { pageHistoryRow } from '../services/project-page.mjs';
 import { PROJECT_ERRORS as E } from '../services/project-service.mjs';
 import { createProjectParts } from '../services/project-tool.mjs';
 import { CLI_AGENT_PRINCIPAL, agentPrincipal, peerPrincipal, withPrincipal } from '../services/relay-principal-test-harness.mjs';
@@ -248,6 +249,42 @@ test('change a slice: title, notes, spec and the state in one write; a drop need
   same(fx, before);
 });
 
+test('release a claim: an agent\'s in_progress goes back to ready with the owner\'s note, the claim cleared; the page\'s history row keeps the note; stale or noteless changes nothing', async () => {
+  const fx = boot();
+  const agent = { kind: 'agent', relayId: SELF, conversationId: 'c-one', calledAs: 'c-one', rights: [], lineage: [] };
+  fx.service.setSliceState(agent, 'walnut', 's2', { state: 'in_progress' });
+  const held = fx.slice('s2');
+  assert.deepEqual([held.state, held.claimed?.conversationId], ['in_progress', 'c-one']);
+
+  let before = fx.rows();
+  for (const [name, body, status, code] of [
+    ['stale', { state: 'ready', note: 'claim released by the owner', version: held.version - 1 }, 409, E.conflict],
+    ['no note', { state: 'ready', version: held.version }, 400, E.noteRequired],
+  ]) {
+    const answer = await fx.call('PATCH', S, { params: { sliceId: 's2' }, body });
+    assert.equal(answer.status, status, `${name}: ${JSON.stringify(answer.body)}`);
+    assert.equal(answer.body.code, code, name);
+  }
+  same(fx, before);
+
+  const NOTE = 'claim released by the owner: the session went quiet';
+  const released = await fx.call('PATCH', S, { params: { sliceId: 's2' }, body: { state: 'ready', note: NOTE, version: held.version } });
+  assert.equal(released.status, 200, JSON.stringify(released.body));
+  const after = fx.slice('s2');
+  assert.deepEqual([after.state, after.claimed, after.version], ['ready', null, held.version + 1]);
+  const row = fx.lastHistory();
+  assert.deepEqual([row.action, row.actor.kind, row.before.state, row.after.state, row.after.note], ['slice.state', 'person', 'in_progress', 'ready', NOTE]);
+  const shown = pageHistoryRow(row, SELF);
+  assert.deepEqual([shown.who, shown.before.state, shown.after.state, shown.after.note], ['owner', 'in_progress', 'ready', NOTE]);
+
+  // Released already: the same release again is refused (stale), nothing changes.
+  before = fx.rows();
+  const again = await fx.call('PATCH', S, { params: { sliceId: 's2' }, body: { state: 'ready', note: NOTE, version: held.version } });
+  assert.equal(again.status, 409);
+  assert.equal(again.body.code, E.conflict);
+  same(fx, before);
+});
+
 test('remove a link: gone with one history row; removed again or not a number, nothing changes', async () => {
   const fx = boot();
   const removed = await fx.call('DELETE', `${P}/links/:linkId`, { params: { linkId: String(fx.link) } });
@@ -260,6 +297,24 @@ test('remove a link: gone with one history row; removed again or not a number, n
   assert.equal(again.body.code, E.linkNotFound);
   const bad = await fx.call('DELETE', `${P}/links/:linkId`, { params: { linkId: 'x' } });
   assert.equal(bad.status, 400);
+  same(fx, before);
+});
+
+test('a paired relay\'s agent never closes or renames on the home, but the owner does on the home\'s page: the person\'s close and settings change go through', async () => {
+  const fx = boot();
+  const closed = await fx.call('POST', `${M}/close`, { params: { milestoneId: 'm2' }, body: { version: fx.milestone('m2').version } });
+  assert.equal(closed.status, 200, JSON.stringify(closed.body));
+  assert.equal(fx.milestone('m2').state, 'closed');
+  assert.deepEqual([fx.lastHistory().action, fx.lastHistory().actor.kind], ['milestone.close', 'person']);
+  const renamed = await fx.call('PATCH', P, { body: { version: fx.read().project.version, name: 'Walnut Walk', goal: 'Nuts by the gate' } });
+  assert.equal(renamed.status, 200, JSON.stringify(renamed.body));
+  assert.deepEqual([fx.read().project.name, fx.read().project.goal], ['Walnut Walk', 'Nuts by the gate']);
+  // The owner routes are the home's own page: a paired relay's request is not
+  // the owner, so the owner writes there (Open there), not through relay B.
+  const before = fx.rows();
+  const relayed = await fx.call('PATCH', P, { body: { version: fx.read().project.version, name: 'X' }, principal: peerPrincipal(PAIRED) });
+  assert.equal(relayed.status, 403);
+  assert.equal(relayed.body.code, CODES.forbidden);
   same(fx, before);
 });
 

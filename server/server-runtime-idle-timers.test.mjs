@@ -34,10 +34,23 @@ test('the CLI status has no polling interval: presence touches and a deadline de
 });
 
 test('the share-viewer prune is armed by a viewer and disarms once none is left', () => {
-  const timer = sliceBetween('const sharedViewerPruneTimer = createArmableInterval({', '\n});');
+  // The presence and its timer live in services/shared-viewer-presence.mjs;
+  // the runtime stops the timer it hands back.
+  const presenceSource = fs.readFileSync(path.join(__dirname, 'services', 'shared-viewer-presence.mjs'), 'utf8');
+  const presenceSlice = (start, end) => {
+    const from = presenceSource.indexOf(start);
+    assert.notEqual(from, -1, `missing ${start}`);
+    const to = presenceSource.indexOf(end, from);
+    assert.notEqual(to, -1, `missing ${end}`);
+    return presenceSource.slice(from, to);
+  };
+  assert.match(runtimeSource, /\bsharedViewerPruneTimer,\n\} = createSharedViewerPresence\(\{/);
+  const timer = presenceSlice('const sharedViewerPruneTimer = createArmableInterval({', '\n  });');
   assert.match(timer, /intervalMs: 5_000/);
-  assert.match(timer, /pruneSharedViewerPresence\(\);\n {4}return sharedViewersByConversation\.size > 0;/);
-  assert.match(sliceBetween('function markSharedViewerPresence(', '\n}\n'), /viewers\.set\(key, \{ lastSeenAt: now \}\);\n {2}sharedViewerPruneTimer\.arm\(\);/);
+  assert.match(timer, /pruneSharedViewerPresence\(\);\n {6}return sharedViewersByConversation\.size > 0;/);
+  assert.match(presenceSlice('function markSharedViewerPresence(', '\n  }\n'), /viewers\.set\(key, \{ lastSeenAt: now \}\);\n {4}sharedViewerPruneTimer\.arm\(\);/);
+  assert.match(presenceSource, /function pruneSharedViewerPresence\(\) \{/);
+  assert.doesNotMatch(presenceSource, /setInterval\(pruneSharedViewerPresence/);
   assert.doesNotMatch(runtimeSource, /setInterval\(pruneSharedViewerPresence/);
 });
 
@@ -110,7 +123,12 @@ test('a retry come due wakes the queue with a prime', () => {
 
 test('every gate that lifts without a queue write wakes the queue', () => {
   assert.match(sliceBetween('set relayPaused(value) {', '\n  },'), /if \(wasPaused && !relayPaused\) wakeSessionWorkerQueue\('relay-resumed'\);/);
-  assert.match(sliceBetween('function cancelRelayShutdown(', '\n}\n'), /wakeSessionWorkerQueue\('restart-cancelled'\);/);
+  // A cancelled restart (services/relay-restart-control.mjs, handed the waker).
+  assert.match(sliceBetween('const relayRestartControl = createRelayRestartControl({', '\n});'), /\n  wakeSessionWorkerQueue,\n/);
+  const controlSource = fs.readFileSync(path.join(__dirname, 'services', 'relay-restart-control.mjs'), 'utf8');
+  const cancelFrom = controlSource.indexOf('function cancelRelayShutdown(');
+  assert.notEqual(cancelFrom, -1, 'missing function cancelRelayShutdown(');
+  assert.match(controlSource.slice(cancelFrom, controlSource.indexOf('\n  }\n', cancelFrom)), /wakeSessionWorkerQueue\('restart-cancelled'\);/);
   assert.match(sliceBetween('const sshTunnelManager = createSshTunnelManager({', '\n});'), /onBlockingLifted: \(\) => \{ wakeSessionWorkerQueue\('ssh-tunnel-connected'\); \},/);
   assert.match(sliceBetween('const cloudflaredTunnelManager = createCloudflaredTunnelManager({', '\n});'), /onBlockingLifted: \(\) => \{ wakeSessionWorkerQueue\('cloudflared-tunnel-connected'\); \},/);
   assert.match(sliceBetween('const sessionWorkerSupervisor = createSessionWorkerSupervisor({', '\n});'), /onKillBlockLifted: \(\) => \{ wakeSessionWorkerQueue\('kill-block-lifted'\); \},/);

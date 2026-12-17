@@ -6,7 +6,8 @@
 // relay's) in the transcript's place, like the Inbox. The sidebar reads this
 // relay's projects only (`?scope=self`, no paired relay is asked): once at
 // boot, and again on every `projects_changed` of the socket. A paired relay's
-// projects are read-only here, with "Open there". A tap on a project's row,
+// projects are read-only here, with their home and whether it is online, and
+// "Open there": the owner edits them on their home's page. A tap on a project's row,
 // or a group's project line, opens the project's page (project-page-ui.js) in
 // the list's place; while it is open, the list's reloads read this relay only.
 // Back goes from the page to the list, then to where the view was opened from.
@@ -58,6 +59,7 @@ import {
   renderProjectPageInto,
 } from './project-page-ui.js';
 import { buildProjectImportButton, openProjectImport } from './project-import-ui.js';
+import { formatRelativeTime } from './remote-relays-settings.js';
 
 export { noteProjectPageCards, noteProjectPageTurn };
 
@@ -135,7 +137,8 @@ function renderNow() {
     host.scrollTop = top;
     return;
   }
-  const view = renderProjects(document, { relays, loading: !loaded && !failed, failed, showArchived, focusProjectId });
+  // A paired relay not online: "last seen 5 min ago", as Settings → Relays says it.
+  const view = renderProjects(document, { relays, loading: !loaded && !failed, failed, showArchived, focusProjectId, formatSeen: formatRelativeTime });
   view.querySelector('.projects-toolbar')?.prepend(buildProjectImportButton(document));
   host.replaceChildren(view);
   const title = document.getElementById('chat-title');

@@ -5,10 +5,13 @@ import { REMOTE_RELAY_ERROR_CODES as CODES, REMOTE_RELAY_PROJECT_MOVE_PATHS } fr
 import { PROJECT_ERRORS as E } from './project-service.mjs';
 import { MOVE_WAIT_CASES, PROJECTS_WITH_OFFERS, PROJECT_MOVE_ERRORS as MOVE, PROJECT_MOVE_LIMITS, exportOf, moveBytes, newMoveId } from './project-move.mjs';
 import { MOVE_NOTE_CHARS, PROJECT_MOVE_KIND, moveNote } from './project-move-offer.mjs';
+import {
+  MOVE_ACCEPTED_TEXT, MOVE_AWAITING_TEXT, MOVE_LEASED_TEXT, MOVE_TOO_OLD_TEXT, MOVE_UNPAIRED_TEXT, MOVE_UNRESOLVED_TEXT, unresolvedMoveText,
+} from './project-settings.mjs';
 import { remoteRelayHttpError } from './remote-relay-client.mjs';
 import {
   IDS, IMPORT, MINUTE, STATUS,
-  assertMoved, assertStayed, expressMissing, owner, refusal, timedOut, world,
+  assertMoved, assertStayed, expressMissing, owner, refusal, refusedConnection, timedOut, world,
 } from './project-move-test-harness.mjs';
 
 const CHECK = REMOTE_RELAY_PROJECT_MOVE_PATHS.move_check;
@@ -33,6 +36,17 @@ const unpairOnTin = (w) => {
   return () => { w.tin.entries.push(entry); };
 };
 const sentSteps = (w) => w.sent(CHECK).map((row) => row.body.step);
+// A cancel with force (as an older page sends it) is refused like any other:
+// the words the person sees say why, and tin stays moving.
+async function refusedForced(w, { text, ...details }) {
+  const error = await cancel(w, { withdraw: true, force: true }).then(() => assert.fail('cancelled here'), (caught) => caught);
+  refusal(MOVE.unresolved, details)(error);
+  assert.equal(unresolvedMoveText(error), text);
+  assert.equal(error.details.forceable, undefined);
+  assert.equal(w.tin.service().readProject('quince').project.moving, true);
+  assert.equal(w.tin.moves().find((row) => row.direction === 'out').state, 'moving');
+  return error;
+}
 
 // ─── Accept and Refuse ──────────────────────────────────────────────────────
 
@@ -57,7 +71,7 @@ test('a move to a relay with the card waits for its person: one Inbox card, noth
   // The page on tin says it waits for that person, not that it is stuck.
   assert.equal(w.tin.parts.move().moveState(w.quince.id).awaiting, 'owner');
   // Resolve now only asks: the card stays.
-  await assert.rejects(cancel(w), refusal(MOVE.unresolved, { case: MOVE_WAIT_CASES.owner, forceable: false }));
+  await assert.rejects(cancel(w), (error) => refusal(MOVE.unresolved, { case: MOVE_WAIT_CASES.owner })(error) && unresolvedMoveText(error) === MOVE_AWAITING_TEXT);
   assert.equal(w.offers('elm').length, 1);
   // The export is in no log line.
   assert.ok(w.elm.logs.every((line) => !line.includes('Quince') && !line.includes('export')), w.elm.logs.join('\n'));
@@ -160,7 +174,7 @@ test('Accept finds a key elm took meanwhile: the move is refused with that code,
   assertStayed(w);
 });
 
-// ─── Withdraw and forced cancel ─────────────────────────────────────────────
+// ─── Withdraw; nothing cancels here alone ────────────────────────────────────────
 
 test('Cancel move withdraws the card: elm ends the offer and refuses the move id for good; tin takes writes again', async () => {
   const w = world({ offers: true });
@@ -191,66 +205,67 @@ test('withdraw racing Accept: the withdrawal lands between elm\'s check and its 
   assertStayed(w);
 });
 
-test('forced cancel when the pairing is gone: refused without force, done with it; elm\'s later Accept withdraws the card, no late import', async () => {
+test('pairing gone: a forced cancel is refused and says why, tin stays moving; paired again, Cancel move withdraws the card', async () => {
   const w = world({ offers: true });
   const moveId = await offered(w);
   const repair = unpairOnTin(w);
-  await assert.rejects(cancel(w, { withdraw: true }), refusal(MOVE.unresolved, { case: MOVE_WAIT_CASES.unpaired, forceable: true }));
-  assert.equal(w.tin.service().readProject('quince').project.moving, true);
-  const forced = await cancel(w, { withdraw: true, force: true });
-  assert.deepEqual([forced.state, forced.forced, forced.case], ['cancelled', true, MOVE_WAIT_CASES.unpaired]);
-  assertStayed(w);
-  const end = w.tin.db.prepare(`SELECT after_json FROM project_history WHERE action = 'project.move_end'`).get();
-  assert.deepEqual(JSON.parse(end.after_json), { moveId, toRelayId: IDS.elm, code: MOVE.withdrawn, forced: true, case: MOVE_WAIT_CASES.unpaired });
+  await refusedForced(w, { text: MOVE_UNPAIRED_TEXT, case: MOVE_WAIT_CASES.unpaired, leased: undefined });
+  await assert.rejects(cancel(w, { withdraw: true }), refusal(MOVE.unresolved, { case: MOVE_WAIT_CASES.unpaired }));
+  assert.deepEqual(w.tin.db.prepare(`SELECT action FROM project_history WHERE action = 'project.move_end'`).all(), []);
   // tin's peer gate refuses elm while unpaired there: the card stays.
   const early = await w.answer('elm', moveId, 'accept');
   assert.deepEqual([early.status, early.body.code], [409, MOVE.unresolved]);
+  assert.equal(w.offers('elm').length, 1);
   repair();
-  const late = await w.answer('elm', moveId, 'accept');
-  assert.deepEqual([late.status, late.body.code], [409, MOVE.withdrawn]);
-  assert.equal(w.elm.count('projects', w.quince.id), 0);
+  await assert.rejects(cancel(w, { withdraw: true }), refusal(MOVE.refused, { reason: 'target_refused', code: MOVE.withdrawn }));
+  assertStayed(w);
   assert.deepEqual(w.offers('elm'), []);
+  const end = w.tin.db.prepare(`SELECT after_json FROM project_history WHERE action = 'project.move_end'`).get();
+  assert.deepEqual(JSON.parse(end.after_json), { moveId, toRelayId: IDS.elm, code: MOVE.withdrawn });
 });
 
-test('forced cancel is refused while elm\'s Accept holds the lease, also with the pairing gone; it is taken once the lease is over', async () => {
+test('lease: once elm\'s Accept held the move, a forced cancel is refused, also with the pairing gone and the lease over; elm\'s answer ends it', async () => {
   const w = world({ offers: true });
   const moveId = await offered(w);
   const held = await w.tin.peerFrom('elm', 'move_check', { moveId, step: 'accept' });
   assert.deepEqual([held.status, held.body.state], [200, 'moving']);
-  unpairOnTin(w);
-  await assert.rejects(cancel(w, { withdraw: true, force: true }), (error) => {
-    assert.equal(error.code, MOVE.unresolved);
-    assert.equal(error.details.forceable, false);
-    assert.ok(error.details.leaseUntil);
-    assert.equal(error.details.leased, true);
-    return true;
-  });
-  assert.equal(w.tin.service().readProject('quince').project.moving, true);
+  const repair = unpairOnTin(w);
+  const leasing = await refusedForced(w, { text: MOVE_LEASED_TEXT, case: MOVE_WAIT_CASES.unpaired, leased: true });
+  assert.ok(leasing.details.leaseUntil);
   w.clock.now += PROJECT_MOVE_LIMITS.leaseMs + MINUTE;
-  // Over, the lease still says elm may have imported: the question before a force warns of it.
-  await assert.rejects(cancel(w, { withdraw: true }), refusal(MOVE.unresolved, { forceable: true, leased: true }));
-  assert.equal((await cancel(w, { withdraw: true, force: true })).forced, true);
+  // Over, the lease still says elm may have imported: the project stays moving on tin.
+  await refusedForced(w, { text: MOVE_ACCEPTED_TEXT, case: MOVE_WAIT_CASES.unpaired, leaseUntil: undefined, leased: true });
+  await assert.rejects(cancel(w, { withdraw: true }), refusal(MOVE.unresolved, { leased: true }));
+  repair();
+  assert.equal((await w.answer('elm', moveId, 'accept')).status, 200);
+  assertMoved(w);
+});
+
+test('too old (no move-status path on elm): a forced cancel is refused and says why; once elm answers, it never took it and the move is cancelled', async () => {
+  const w = world();
+  // The import never reaches elm; tin cannot tell, so it asks move-status.
+  w.fault(IMPORT, timedOut());
+  w.fault(STATUS, expressMissing(STATUS), { times: 2 });
+  assert.equal((await w.move()).state, 'moving');
+  await refusedForced(w, { text: MOVE_TOO_OLD_TEXT, case: MOVE_WAIT_CASES.tooOld, leased: undefined });
+  w.fault(STATUS, expressMissing(STATUS));
+  await assert.rejects(cancel(w, { withdraw: true }), refusal(MOVE.unresolved, { case: MOVE_WAIT_CASES.tooOld }));
+  assert.equal(w.tin.service().readProject('quince').project.moving, true);
+  // elm, updated, answers: it never got the move.
+  await assert.rejects(cancel(w, { withdraw: true }), refusal(MOVE.refused, { reason: 'target_refused' }));
   assertStayed(w);
 });
 
-test('forced cancel when the other relay has no move-status path; never while it only does not answer', async () => {
+test('elm took the import, its answer lost and then no answer: a forced cancel is refused and says why; elm\'s answer then moves it', async () => {
   const w = world();
-  // The import's answer is lost before elm sees it: unsure, so tin asks move-status.
-  w.fault(IMPORT, timedOut());
-  w.fault(STATUS, expressMissing(STATUS), { times: 2 });
-  const started = await w.move();
-  assert.equal(started.state, 'moving');
-  await assert.rejects(cancel(w, { withdraw: true }), refusal(MOVE.unresolved, { case: MOVE_WAIT_CASES.tooOld, forceable: true, leased: undefined }));
-  w.fault(STATUS, expressMissing(STATUS));
-  assert.equal((await cancel(w, { withdraw: true, force: true })).case, MOVE_WAIT_CASES.tooOld);
-  assertStayed(w);
-
-  const v = world();
-  v.fault(IMPORT, timedOut());
-  v.fault(STATUS, timedOut(), { times: 2 });
-  assert.equal((await v.move()).state, 'moving');
-  await assert.rejects(cancel(v, { withdraw: true, force: true }), refusal(MOVE.unresolved, { case: MOVE_WAIT_CASES.noAnswer, forceable: false }));
-  assert.equal(v.tin.service().readProject('quince').project.moving, true);
+  w.fault(IMPORT, timedOut(), { after: true });
+  w.fault(STATUS, timedOut(), { times: 2 });
+  assert.equal((await w.move()).state, 'moving');
+  assert.equal(w.elm.count('projects', w.quince.id), 1);
+  await refusedForced(w, { text: MOVE_UNRESOLVED_TEXT, case: MOVE_WAIT_CASES.noAnswer, leased: undefined });
+  const answer = await cancel(w, { withdraw: true });
+  assert.deepEqual([answer.state, answer.homeRelayId], ['moved', IDS.elm]);
+  assertMoved(w);
 });
 
 // ─── Older relays, and delivery twice ───────────────────────────────────────
@@ -281,12 +296,45 @@ test('an older source (no move-check path, polling move-status): elm keeps the c
   assert.deepEqual([first.status, first.body.offered, first.body.imported], [200, true, undefined]);
   const asked = await w.elm.peerFrom('tin', 'move_status', { moveId: body.moveId });
   assert.deepEqual([asked.body.state, asked.body.code], ['offered', undefined]);
+  w.tin.identity.remoteRelays.projects = PROJECTS_WITH_OFFERS - 1;
   w.fault(CHECK, expressMissing(CHECK), { times: 2 });
   const answer = await w.answer('elm', body.moveId, 'accept');
   assert.equal(answer.status, 200, JSON.stringify(answer.body));
   assert.equal(w.elm.count('projects', w.quince.id), 1);
   const after = await w.elm.peerFrom('tin', 'move_status', { moveId: body.moveId });
   assert.equal(after.body.state, 'imported');
+});
+
+test('a missing move-check page alone moves nothing: tin\'s identity must show an older OAR; while it shows move-check, or does not answer, the card stays', async () => {
+  const w = world({ offers: true });
+  const moveId = await offered(w);
+  const kept = () => {
+    assert.equal(w.offers('elm').length, 1);
+    assert.equal(w.elm.count('projects', w.quince.id), 0);
+    assert.equal(w.tin.service().readProject('quince').project.moving, true);
+  };
+  // tin shows move-check in its identity: that page is not tin's.
+  w.fault(CHECK, expressMissing(CHECK));
+  const shown = await w.answer('elm', moveId, 'accept');
+  assert.deepEqual([shown.status, shown.body.code], [409, MOVE.unresolved]);
+  kept();
+  // tin's identity does not answer: no import on a guess.
+  w.fault(CHECK, expressMissing(CHECK));
+  w.fault('/api/relay/identity', refusedConnection());
+  const away = await w.answer('elm', moveId, 'accept');
+  assert.deepEqual([away.status, away.body.code], [409, MOVE.unresolved]);
+  // Nor when its identity is missing or names no tracker.
+  w.fault(CHECK, expressMissing(CHECK));
+  w.fault('/api/relay/identity', expressMissing('/api/relay/identity'));
+  assert.equal((await w.answer('elm', moveId, 'accept')).status, 409);
+  w.fault(CHECK, expressMissing(CHECK));
+  w.tin.identity = { ...w.tin.identity, remoteRelays: { protocol: 1, inbound: true } };
+  assert.equal((await w.answer('elm', moveId, 'accept')).status, 409);
+  kept();
+  // tin back as it is: Accept asks move-check and goes through.
+  w.tin.identity = { ...w.tin.identity, remoteRelays: { protocol: 1, inbound: true, projects: PROJECTS_WITH_OFFERS } };
+  assert.equal((await w.answer('elm', moveId, 'accept')).status, 200);
+  assertMoved(w);
 });
 
 test('delivery twice: the same move id is answered offered again, with one card; a newer move of the project ends the older offer', async () => {

@@ -57,7 +57,9 @@ const MATRIX = {
 
   'in_progress>planned': all(E.transition),
   'in_progress>ready': [E.notClaimer, E.notClaimer, OK, E.notClaimer],
-  'in_progress>in_progress': all(SAME),
+  // conv-impl holds the claim: another session's claim is refused; the person's is unchanged.
+  'in_progress>in_progress': [E.claimed, E.claimed, SAME, E.claimed],
+  // Anyone sets implemented, whoever holds the claim.
   'in_progress>implemented': all(OK),
   'in_progress>verified': all(E.transition),
   'in_progress>dropped': [E.rightRequired, OK, OK, E.rightRequired],
@@ -179,6 +181,109 @@ test('the claimer gives its slice back; claim and implementers clear on ready', 
   slice = service.readProject('alpha').milestones[0].slices[0];
   assert.equal(slice.claimed, null);
   assert.deepEqual(slice.implementers, []);
+});
+
+const historyRows = (db) => db.prepare(`SELECT COUNT(*) AS n FROM project_history`).get().n;
+const sliceOf = (service) => service.readProject('alpha').milestones[0].slices[0];
+
+// The refusal of a claim another session holds: 409 with the holder, nothing written.
+function claimedBy(holder) {
+  return (error) => {
+    assert.ok(error instanceof ProjectError, String(error));
+    assert.equal(error.code, E.claimed);
+    assert.equal(error.status, 409);
+    assert.equal(error.details.state, 'in_progress');
+    assert.deepEqual(error.details.holder, holder);
+    return true;
+  };
+}
+
+test('ready → in_progress raced: the second session gets PROJECT_CLAIMED naming the holder; the holder claiming again is unchanged', () => {
+  const { service, db } = sliceIn('ready');
+  // Both read the slice ready; conv-impl's claim lands first.
+  service.setSliceState(implementer, 'alpha', 's1', { state: 'in_progress' });
+  const since = sliceOf(service).claimed.at;
+  assert.ok(since);
+  const rows = historyRows(db);
+  const version = sliceOf(service).version;
+  for (const late of [ACTORS.agent, ACTORS.agentSlices, ACTORS.peer]) {
+    assert.throws(() => service.setSliceState(late, 'alpha', 's1', { state: 'in_progress' }),
+      claimedBy({ relayId: SELF, conversationId: 'conv-impl', since }), late.kind);
+  }
+  assert.equal(historyRows(db), rows, 'nothing written');
+  assert.equal(sliceOf(service).version, version);
+  assert.equal(sliceOf(service).claimed.conversationId, 'conv-impl');
+
+  const again = service.setSliceState(implementer, 'alpha', 's1', { state: 'in_progress' });
+  assert.equal(again.unchanged, true);
+  assert.equal(again.state, 'in_progress');
+  assert.equal(historyRows(db), rows);
+  assert.equal(sliceOf(service).claimed.at, since, 'the claim keeps its time');
+});
+
+test('a holder on another relay is named by relay and session only (its title is not known); the same session id here is another session', () => {
+  const { service } = sliceIn('ready');
+  service.setSliceState(ACTORS.peer, 'alpha', 's1', { state: 'in_progress' });
+  const since = sliceOf(service).claimed.at;
+  // ACTORS.agent has the peer's conversation id, on this relay.
+  assert.throws(() => service.setSliceState(ACTORS.agent, 'alpha', 's1', { state: 'in_progress' }), (error) => {
+    claimedBy({ relayId: OTHER_RELAY, conversationId: 'conv-other', since })(error);
+    assert.equal('title' in error.details.holder, false);
+    return true;
+  });
+  assert.equal(service.setSliceState(ACTORS.peer, 'alpha', 's1', { state: 'in_progress' }).unchanged, true);
+});
+
+test('a holder on this relay is named by its title too, when its session has one', () => {
+  const { service, db } = sliceIn('ready');
+  db.exec(`CREATE TABLE conversations (id TEXT PRIMARY KEY, title TEXT)`);
+  db.prepare(`INSERT INTO conversations (id, title) VALUES (?, ?)`).run('conv-impl', 'Build the parser');
+  service.setSliceState(implementer, 'alpha', 's1', { state: 'in_progress' });
+  const since = sliceOf(service).claimed.at;
+  assert.throws(() => service.setSliceState(ACTORS.agent, 'alpha', 's1', { state: 'in_progress' }),
+    claimedBy({ relayId: SELF, conversationId: 'conv-impl', since, title: 'Build the parser' }));
+});
+
+test('implemented → in_progress by a second session after another reopened it: refused while that one holds the claim', () => {
+  const { service, db } = sliceIn('implemented');
+  // The implementer's claim record stays on an implemented slice but holds nothing.
+  assert.equal(sliceOf(service).claimed.conversationId, 'conv-impl');
+  const read = sliceOf(service).version;
+  const reopened = service.setSliceState(ACTORS.agent, 'alpha', 's1', { state: 'in_progress', note: 'tests fail' });
+  assert.equal(reopened.state, 'in_progress');
+  const since = sliceOf(service).claimed.at;
+  const rows = historyRows(db);
+  const third = { ...implementer, conversationId: 'conv-third' };
+  // It read the slice implemented: without a version the claim is refused,
+  // with the version it read the write is a conflict first.
+  assert.throws(() => service.setSliceState(third, 'alpha', 's1', { state: 'in_progress', note: 'tests fail too' }),
+    claimedBy({ relayId: SELF, conversationId: 'conv-other', since }));
+  assert.throws(() => service.setSliceState(third, 'alpha', 's1', { state: 'in_progress', note: 'tests fail too' }, { version: read }),
+    (error) => error.code === E.conflict);
+  assert.throws(() => service.setSliceState(implementer, 'alpha', 's1', { state: 'in_progress', note: 'mine again' }),
+    claimedBy({ relayId: SELF, conversationId: 'conv-other', since }), 'the earlier claimer too');
+  assert.equal(historyRows(db), rows);
+  assert.equal(sliceOf(service).claimed.conversationId, 'conv-other');
+});
+
+test('in_progress → implemented stays open to anyone while another session holds the claim', () => {
+  const { service } = sliceIn('in_progress');
+  const third = { ...implementer, conversationId: 'conv-third' };
+  const answer = service.setSliceState(third, 'alpha', 's1', { state: 'implemented' });
+  assert.equal(answer.state, 'implemented');
+  assert.equal(sliceOf(service).implemented.conversationId, 'conv-third');
+  assert.equal(sliceOf(service).claimed.conversationId, 'conv-impl', 'the claim record is left as it was');
+});
+
+test('the claimer or the person gives the slice back: the claim clears, and another session may claim it then', () => {
+  for (const [label, by] of [['the claimer', implementer], ['the person', owner]]) {
+    const { service } = sliceIn('in_progress');
+    assert.throws(() => service.setSliceState(ACTORS.agent, 'alpha', 's1', { state: 'ready', note: 'not mine' }), (error) => error.code === E.notClaimer, label);
+    assert.equal(service.setSliceState(by, 'alpha', 's1', { state: 'ready', note: 'giving it back' }).state, 'ready', label);
+    assert.equal(sliceOf(service).claimed, null, label);
+    assert.equal(service.setSliceState(ACTORS.agent, 'alpha', 's1', { state: 'in_progress' }).state, 'in_progress', label);
+    assert.equal(sliceOf(service).claimed.conversationId, 'conv-other', label);
+  }
 });
 
 test('the implementer updates its own evidence with a new history row; without new evidence it is unchanged', () => {

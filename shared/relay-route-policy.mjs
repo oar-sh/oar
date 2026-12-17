@@ -219,6 +219,7 @@ const TABLE = [
   ['GET', '/api/relay-asks', D, D],
   ['POST', '/api/inbox/relays/:relayId/asks/:id/answer', D, D],
   ['POST', '/api/inbox/relays/:relayId/asks/:id/dismiss', D, D],
+  ['POST', '/api/inbox/held-answers/:id/withdraw', D, D],
   ['POST', '/api/projects/:projectId/verifications/:verificationId/answer', D, D],
   ['POST', '/api/projects/:projectId/rule-proposals/:proposalId/answer', D, D],
   ['POST', '/api/projects/:projectId/repo-proposals/:proposalId/answer', D, D],
@@ -230,9 +231,10 @@ const TABLE = [
   ['GET', '/api/relay-asks/remote/inbox', D, A],
   ['POST', '/api/relay-events/remote/subscribe', D, A],
   ['POST', '/api/relay-events/remote/pull', D, A],
-  // Answering over the pairing ends (the asks show read-only there).
-  ['POST', '/api/relay-asks/remote/answer', D, D],
-  ['POST', '/api/relay-asks/remote/dismiss', D, D],
+  // The person's answer from a paired relay's Inbox: the route checks the
+  // pairing's permission for the card's kind (relay-ask-routes.mjs).
+  ['POST', '/api/relay-asks/remote/answer', D, A],
+  ['POST', '/api/relay-asks/remote/dismiss', D, A],
   // Peer keys: delivery, check, request. The owner may call them too (a
   // holder without a key asks on the token it holds).
   ['POST', '/api/remote-relays/peer-key', D, A],
@@ -248,6 +250,7 @@ const TABLE = [
   ['POST', '/api/remote-projects/propose-rule', D, A],
   ['POST', '/api/remote-projects/commit-check-result', D, A],
   ['POST', '/api/remote-projects/check-commit', D, A],
+  ['POST', '/api/remote-projects/release-claims', D, A],
   ['POST', '/api/remote-projects/import', D, A],
   ['POST', '/api/remote-projects/move-status', D, A],
   ['POST', '/api/remote-projects/move-check', D, A],
@@ -283,6 +286,7 @@ const TABLE = [
   ['POST', '/api/projects/:projectId/move/resolve', D, D],
   ['POST', '/api/projects/:projectId/import/answer', D, D],
   ['POST', '/api/inbox/project-moves/:moveId/answer', D, D],
+  ['POST', '/api/inbox/project-same-name/dismiss', D, D],
 
   // ── Drives, files, repo, git, uploads (nothing beyond the agent's own shell)
   ['POST', '/api/upload', A, D],

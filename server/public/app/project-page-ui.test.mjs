@@ -24,6 +24,8 @@ const SELF = 'instance-bench';
 const NOW = new Date().toISOString();
 // Milestones after the first, for the tests of their folds.
 let moreMilestones = [];
+// Slices after the first one's, for the tests of Fold all.
+let moreSlices = [];
 // A key the relay resolves to its project's id (a link may name the key).
 let keyIds = { walnut: 'prj_walnut' };
 // The relay that answers the page.
@@ -44,6 +46,7 @@ function pageBody(id) {
     currentMilestoneId: 'mil_1',
     milestones: [{ id: 'mil_1', key: 'm1', title: 'Beds', state: 'open', progress: { verified: 0, total: 1, dropped: 0, label: '0 of 1 verified' }, slices: [
       { id: 'slc_s1', key: 's1', title: 'Dig', state: 'verified', version: 3, commitCheck: 'pending', claimed: null, awaitingOwner: false, verified: { commit: 'abc1234', note: '', check: { result: 'pending' } } },
+      ...moreSlices,
     ] }, ...moreMilestones],
     links: [],
     groups: [],
@@ -647,6 +650,81 @@ test('a browser that keeps nothing (storage refused, or every call throws): the 
     else delete window.localStorage;
   }
   assert.equal(typeof window.localStorage.getItem, 'function');
+});
+
+// ─── Fold all in a milestone's head ─────────────────────────────────────────
+
+const FOLD_ALL = '[data-page-action="milestone-fold-all"][data-milestone-id="mil_1"]';
+const foldAll = () => host.querySelector(FOLD_ALL);
+const slicesShown = () => [...host.querySelectorAll('button.project-slice-head[data-slice-fold]')]
+  .map((head) => [head.dataset.sliceFold, head.getAttribute('aria-expanded'), head.closest('.project-slice').querySelector(':scope > .project-slice-body').hidden]);
+const foldAllSays = () => [foldAll().getAttribute('aria-expanded'), foldAll().title];
+
+test('Fold all: unfolds every slice of its milestone while all are folded, folds them all while one is unfolded, one write per click and no request; a slice\'s own click turns its words; a re-render and a later visit keep it', async () => {
+  window.localStorage.clear();
+  moreSlices = [{ id: 'slc_s2', key: 's2', title: 'Rake', state: 'verified', version: 1, commitCheck: 'ok', claimed: null, awaitingOwner: false, verified: { commit: 'def5678', note: '', check: { result: 'ok' } } }];
+  const proto = Object.getPrototypeOf(window.localStorage);
+  const saved = { setItem: proto.setItem, removeItem: proto.removeItem };
+  const writes = [];
+  try {
+    await ui.openProjectPage('prj_walnut', { repaint });
+    assert.deepEqual(slicesShown(), [['slc_s1', 'false', true], ['slc_s2', 'false', true]]);
+    assert.deepEqual(foldAllSays(), ['false', 'Unfold all']);
+    proto.setItem = function setItem(key, value) { writes.push(key); return saved.setItem.call(this, key, value); };
+    proto.removeItem = function removeItem(key) { writes.push(key); return saved.removeItem.call(this, key); };
+    clear();
+
+    click(FOLD_ALL);
+    assert.deepEqual(slicesShown(), [['slc_s1', 'true', false], ['slc_s2', 'true', false]]);
+    assert.deepEqual(foldAllSays(), ['true', 'Fold all']);
+    assert.deepEqual(writes, [foldKey('prj_walnut')], 'one write for both');
+    assert.deepEqual(JSON.parse(window.localStorage.getItem(foldKey('prj_walnut'))).open, ['slc_s1', 'slc_s2']);
+    assert.deepEqual(requests, [], 'nothing sent to the relay');
+
+    click('button.project-slice-head[data-slice-fold="slc_s1"]');
+    assert.deepEqual(foldAllSays(), ['true', 'Fold all'], 'one still unfolded');
+    click('button.project-slice-head[data-slice-fold="slc_s2"]');
+    assert.deepEqual(foldAllSays(), ['false', 'Unfold all'], 'all folded by hand');
+    click('button.project-slice-head[data-slice-fold="slc_s1"]');
+    assert.deepEqual(foldAllSays(), ['true', 'Fold all']);
+
+    writes.length = 0;
+    click(FOLD_ALL);
+    assert.deepEqual(slicesShown(), [['slc_s1', 'false', true], ['slc_s2', 'false', true]], 'one unfolded: all fold');
+    assert.deepEqual(writes, [foldKey('prj_walnut')]);
+    assert.equal(window.localStorage.getItem(foldKey('prj_walnut')), null, 'all folded: nothing kept');
+
+    click(FOLD_ALL);
+    repaint();
+    assert.deepEqual(slicesShown(), [['slc_s1', 'true', false], ['slc_s2', 'true', false]], 'a re-render keeps it');
+    assert.deepEqual(foldAllSays(), ['true', 'Fold all']);
+    ui.closeProjectPage();
+    await ui.openProjectPage('prj_walnut', { repaint });
+    assert.deepEqual(slicesShown(), [['slc_s1', 'true', false], ['slc_s2', 'true', false]], 'a later visit keeps it');
+    assert.deepEqual(foldAllSays(), ['true', 'Fold all']);
+    assert.deepEqual(requests.filter((request) => request.method !== 'GET'), [], 'still nothing posted');
+    ui.closeProjectPage();
+  } finally {
+    Object.assign(proto, saved);
+    moreSlices = [];
+    window.localStorage.clear();
+  }
+});
+
+test('Fold all: a button in the tab order, named for its milestone, that keeps the focus through a repaint', async () => {
+  window.localStorage.clear();
+  await ui.openProjectPage('prj_walnut', { repaint });
+  assert.equal(foldAll().tagName, 'BUTTON');
+  assert.equal(foldAll().getAttribute('tabindex'), null);
+  assert.equal(foldAll().getAttribute('aria-label'), 'Milestone Beds: unfold all slices');
+  assert.equal(foldAll().getAttribute('aria-controls'), sliceBody().id);
+  foldAll().focus();
+  click(FOLD_ALL);
+  assert.equal(foldAll().getAttribute('aria-label'), 'Milestone Beds: fold all slices');
+  repaint();
+  assert.equal(document.activeElement, foldAll(), 'the focus stays on it');
+  ui.closeProjectPage();
+  window.localStorage.clear();
 });
 
 // ─── A milestone opened or closed by hand ───────────────────────────────────

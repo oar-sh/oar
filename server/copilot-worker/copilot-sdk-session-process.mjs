@@ -88,7 +88,7 @@ import {
   parseAskUserToolArguments,
 } from './copilot-ask-user-tool.mjs';
 import { buildCopilotRemoteRelayTool } from './copilot-remote-relay-tool.mjs';
-import { createRemoteRelayToolGate, isRemoteRelayToolName } from '../../shared/remote-relay-tool-core.mjs';
+import { isRemoteRelayToolName } from '../../shared/remote-relay-tool-core.mjs';
 import { IMPORT_SESSION_REASON } from '../../shared/import-session-guard.mjs';
 import {
   EXIT_PLAN_BOARD_POSTED_FEEDBACK,
@@ -454,9 +454,6 @@ export function createCopilotSdkSessionRunner({
   // runtime's built-in one. A runtime that refuses the override falls back
   // to the built-in for the rest of this worker's life.
   relayAskUserTool = true,
-  // Whether sessions carry the relay's `relay_tool` tool
-  // (shared/remote-relay-tool-core.mjs). Default: ask the relay.
-  remoteRelayToolGate = null,
   taskRefreshMs = DEFAULT_TASK_REFRESH_MS,
   taskPublishThrottleMs = DEFAULT_TASK_PUBLISH_THROTTLE_MS,
   // Called with `true`/`false` whenever the runner flips between accepting
@@ -713,12 +710,6 @@ export function createCopilotSdkSessionRunner({
   // own afterwards: in that gap no turn exists, and the worker must still
   // not read as replaceable (`releaseHold`).
   let admittingDeliveries = 0;
-  // `relay_tool` is registered only while this relay has paired remotes.
-  // Asked once when the worker starts; a session build waits for that first
-  // answer (it is async anyway), and every runtime stop asks again so the
-  // next session picks up a remote paired in the meantime.
-  const remoteRelayGate = remoteRelayToolGate || createRemoteRelayToolGate({ api });
-  void remoteRelayGate.refresh();
   // The BYOK provider block and model this session was BUILT with (null and ''
   // for a hosted session), set by `buildSessionConfig` so "is this BYOK?" and
   // "what did the runtime get?" never disagree. See `resolveByokSession`.
@@ -2413,14 +2404,14 @@ export function createCopilotSdkSessionRunner({
     }
   }
 
-  /** The relay's own session tools; each is added only when it applies. */
+  /** The relay's own session tools: `relay_tool` always, `ask_user` while it applies. */
   function relaySessionTools() {
     return [
       // The relay's `ask_user` (see copilot-ask-user-tool.mjs): the built-in's
       // fields plus `multi_select`, so a model can declare a multi-select
       // question instead of the relay guessing from its wording.
       ...(relayAskUserTool && !askUserOverrideRejected ? [buildRelayAskUserTool()] : []),
-      ...(remoteRelayGate.isEnabled() ? [buildRemoteRelayTool()] : []),
+      buildRemoteRelayTool(),
     ];
   }
 
@@ -2797,9 +2788,6 @@ export function createCopilotSdkSessionRunner({
     await ensureClient();
     liveTurnTraffic('client-ready');
     if (!session) {
-      // The tool list is part of the session: wait for the worker's first
-      // registration answer (bounded, and it fails closed).
-      await remoteRelayGate.ready();
       const config = buildSessionConfig(model, effort);
       // Resume first, always. On a brand-new conversation this costs one
       // failed RPC; on every other path (worker restart, idle shutdown,
@@ -2876,8 +2864,6 @@ export function createCopilotSdkSessionRunner({
   async function stopRuntime(reason) {
     runtimeGeneration += 1;
     stopLifecycleTimer();
-    // The next session is built from a fresh registration answer.
-    void remoteRelayGate.refresh();
     try { detachRuntimeExit(); } catch { /* the observer is best-effort */ }
     detachRuntimeExit = () => {};
     const closingSession = session;

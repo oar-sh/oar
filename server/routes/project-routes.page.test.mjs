@@ -8,6 +8,7 @@ import { PROJECT_REF_COLUMN } from '../migrations/0045-session-project-ref.mjs';
 import { createRelayAskService } from '../services/relay-ask-service.mjs';
 import { createTokenUsageService } from '../services/token-usage-service.mjs';
 import { normalizeTurnTokenUsageReport } from '../../shared/turn-token-usage.mjs';
+import { pageHistoryRow } from '../services/project-page.mjs';
 import { HISTORY_PAGE, PROJECT_ERRORS as E, ProjectError } from '../services/project-service.mjs';
 import { createProjectParts, createProjectTool } from '../services/project-tool.mjs';
 import { agentPrincipal, peerPrincipal, withPrincipal } from '../services/relay-principal-test-harness.mjs';
@@ -200,6 +201,35 @@ test('older changes: a page before a change number, with more while rows are lef
   assert.ok(older.body.entries.every((row) => row.seq < body.history.before));
   assert.equal(older.body.more, false);
   assert.equal((await fx.call('GET', HISTORY, { params: { projectId: 'walnut' }, query: { before: 'x' } })).status, 400);
+});
+
+test('a released claim keeps the owner\'s note on the page, at most 500 characters, and the relay\'s note when a session ended; an agent\'s own words and other moves to ready stay named only', () => {
+  const entry = (actor, extra = {}) => ({
+    seq: 9, at: AT, action: 'slice.state', actor, milestoneId: 'mil_x', sliceId: 'slc_x',
+    before: { state: 'in_progress', claimed: { conversationId: 'c-one' } }, after: { state: 'ready', claimed: null, note: 'claim released by the owner: quiet' }, ...extra,
+  });
+  assert.equal(pageHistoryRow(entry({ kind: 'person' }), SELF).after.note, 'claim released by the owner: quiet');
+  const agents = [{ kind: 'agent', relayId: SELF, conversationId: 'c-one' }, { kind: 'agent', relayId: PAIRED.relayId, conversationId: 'c-far' }, { kind: 'peer', relayId: PAIRED.relayId }];
+  for (const actor of agents) {
+    assert.equal(pageHistoryRow(entry(actor, { after: { state: 'ready', note: 'done here, over to you' } }), SELF).after.note, true, JSON.stringify(actor));
+    assert.equal(pageHistoryRow(entry(actor, { after: { state: 'ready', note: 'claim released: session deleted' } }), SELF).after.note, 'claim released: session deleted', JSON.stringify(actor));
+  }
+  const row = pageHistoryRow(entry({ kind: 'agent', relayId: SELF, conversationId: 'c-one' }, { after: { state: 'ready', note: 'claim released: session archived' } }), SELF);
+  assert.deepEqual([row.who, row.before.state, row.before.claimed, row.after.state, row.after.note], ['home_agent', 'in_progress', true, 'ready', 'claim released: session archived']);
+  assert.equal(pageHistoryRow(entry({ kind: 'person' }, { after: { state: 'ready', note: `${'x'.repeat(500)}TAIL` } }), SELF).after.note, 'x'.repeat(500));
+  assert.equal(pageHistoryRow(entry({ kind: 'person' }, { before: { state: 'planned' } }), SELF).after.note, true, 'planned → ready');
+  assert.equal(pageHistoryRow(entry({ kind: 'person' }, { after: { state: 'dropped', note: 'not needed' } }), SELF).after.note, true, 'in_progress → dropped');
+  assert.equal(pageHistoryRow(entry({ kind: 'person' }, { action: 'slice.update' }), SELF).after.note, true, 'another action');
+});
+
+test('the page\'s history shows an automatic release\'s note: a session archived gives its slice back', async () => {
+  const fx = boot();
+  const agent = { kind: 'agent', relayId: SELF, conversationId: 'c-one', calledAs: 'c-one', rights: [], lineage: [] };
+  fx.service.setSliceState(agent, 'walnut', 's2', { state: 'in_progress' });
+  fx.service.setSliceState(agent, 'walnut', 's2', { state: 'ready', note: 'claim released: session archived' });
+  const { body } = await fx.call('GET', PAGE, { params: { projectId: 'walnut' } });
+  const line = body.history.entries.at(-1);
+  assert.deepEqual([line.action, line.who, line.before.state, line.after.state, line.after.note], ['slice.state', 'home_agent', 'in_progress', 'ready', 'claim released: session archived']);
 });
 
 test('Check again: one check per slice at a time, a retry after a failure, another project\'s slice 404, 503 before the tool is ready', async () => {

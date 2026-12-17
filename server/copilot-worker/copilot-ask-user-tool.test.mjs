@@ -79,8 +79,7 @@ test('the session registers the relay ask_user as an override of the built-in', 
   const { client, runner } = setup();
   const { pending } = await openTurn(client, runner);
   const tools = client.createAttempts[0].tools.definitions;
-  assert.equal(tools.length, 1);
-  assert.equal(tools[0].name, 'ask_user');
+  assert.deepEqual(tools.map((tool) => tool.name), ['ask_user', 'relay_tool']);
   assert.equal(tools[0].overridesBuiltInTool, true);
   assert.equal(tools[0].skipPermission, true);
   assert.equal(typeof tools[0].handler, 'function');
@@ -135,13 +134,14 @@ test('a runtime that refuses the override gets a session without it; the next ru
   const createSession = client.createSession.bind(client);
   const resumeSession = client.resumeSession.bind(client);
   let refusals = 0;
+  const hasOverride = (config) => (config.tools?.definitions || []).some((tool) => tool.name === 'ask_user');
   const refuseTools = (config) => {
-    if (!config.tools?.definitions?.length) return;
+    if (!hasOverride(config)) return;
     refusals += 1;
     throw new Error('Tool "ask_user" clashes with a built-in tool');
   };
   client.createSession = async (config) => {
-    if (config.tools?.definitions?.length) client.createAttempts.push(config);
+    if (hasOverride(config)) client.createAttempts.push(config);
     refuseTools(config);
     return createSession(config);
   };
@@ -151,7 +151,7 @@ test('a runtime that refuses the override gets a session without it; the next ru
   };
   const { pending } = await openTurn(client, runner);
   assert.equal(refusals, 1);
-  assert.equal('tools' in client.session.config, false, 'the fallback session has no custom tools');
+  assert.deepEqual(client.session.config.tools.definitions.map((tool) => tool.name), ['relay_tool'], 'the fallback session keeps only relay_tool');
   assert.equal(typeof client.session.config.interaction.onUserInputRequest, 'function', 'the built-in path answers instead');
   client.session.emit({ type: 'assistant.idle', data: {} });
   await pending;
@@ -167,7 +167,7 @@ test('a runtime that refuses the override gets a session without it; the next ru
 test('the override can be switched off', async () => {
   const { client, runner } = setup({ relayAskUserTool: false });
   const { pending } = await openTurn(client, runner);
-  assert.equal('tools' in client.createAttempts[0], false);
+  assert.deepEqual(client.createAttempts[0].tools.definitions.map((tool) => tool.name), ['relay_tool']);
   client.session.emit({ type: 'assistant.idle', data: {} });
   await pending;
 });

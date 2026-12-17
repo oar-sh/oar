@@ -28,7 +28,9 @@
 // POST /api/message) with the target session's own agent token, so it is
 // held to what an agent's send may do there (no relay unlocks by mention,
 // the composer draft and saved model untouched, plan-only kept) and steers
-// a running turn as any send does. Its message id comes from the update, so
+// a running turn as any send does. It is marked in-process as the user's own
+// words from Telegram (via 'telegram'), so it stores no agent origin and the
+// session is told who wrote it. Its message id comes from the update, so
 // an update Telegram delivers twice is one message. Nothing is echoed when
 // it went in; a failure is told in the chat. The token never comes here:
 // the poll hands in a client that holds it.
@@ -38,6 +40,7 @@ import crypto from 'node:crypto';
 import { isRelayAskId } from '../../shared/relay-asks.mjs';
 import { TELEGRAM_CALLBACK_ANSWER_LIMIT } from '../../shared/telegram-api.mjs';
 import { BOT_SESSION_LINKS_TABLE } from '../migrations/0054-bots.mjs';
+import { REMOTE_RELAY_LOOPBACK_VIA } from './remote-relay-inbound.mjs';
 import { isPlainAskCard } from './telegram-bot-outbound.mjs';
 
 export const ANSWER_IN_OAR_TEXT = 'Answer this one in OAR.';
@@ -268,6 +271,9 @@ export function createBotInbound({ db, messages = null, relayAsks = null, loopba
       await loopback.request(null, 'POST', '/api/message', {
         body: { conversationId, text, messageId: promptMessageId(ctx.bot.id, ctx.chatId, ctx.updateId) },
         caller: { conversationId },
+        // The user's own words from the linked chat, not an agent's: set here
+        // in-process, never by anything the request carries.
+        via: REMOTE_RELAY_LOOPBACK_VIA.telegram,
       });
     } catch (error) {
       // The same update again (Telegram redelivers after a lost offset): taken already.

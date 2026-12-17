@@ -8,6 +8,11 @@
 // sends none), ordered by name so they never reorder while read, "No group"
 // last. Each part lists its pending items newest first, then what was closed
 // in the last day.
+//
+// The cards of archived sessions (`session.archived`, sent only when the
+// Inbox asks for them) show only with the view's `archived`; they never
+// count as waiting (the badge, the sidebar's 🔥). Those the archive closed
+// (`cancelled`) are listed as closed, for as long as the relay sends them.
 
 export const INBOX_ANSWERED_KEEP_MS = 24 * 60 * 60_000;
 export const INBOX_FILTERS = Object.freeze(['all', 'mine', 'agents']);
@@ -34,7 +39,7 @@ export function inboxFilterMatches(item, filter = 'all') {
 
 /**
  * The filters of a view (inbox-view-state.mjs) or a plain "all" / "mine" /
- * "agents": `{ who, unanswered, thisRelay, groups }`.
+ * "agents": `{ who, unanswered, thisRelay, archived, groups }`.
  */
 export function normalizeInboxFilter(filter) {
   const raw = typeof filter === 'string' ? { who: filter } : (filter && typeof filter === 'object' ? filter : {});
@@ -42,6 +47,7 @@ export function normalizeInboxFilter(filter) {
     who: INBOX_FILTERS.includes(raw.who) ? raw.who : 'all',
     unanswered: raw.unanswered === true,
     thisRelay: raw.thisRelay === true,
+    archived: raw.archived === true,
     groups: Array.isArray(raw.groups) ? raw.groups.map(String).filter(Boolean) : [],
   };
 }
@@ -64,8 +70,14 @@ export function inboxGroupOf(item) {
   return { id, name: toText(group.name).replace(/\s+/g, ' ').slice(0, GROUP_NAME_MAX) || 'Group' };
 }
 
+/** Whether an item's session is archived (its card shows only on request). */
+export function inboxItemArchived(item) {
+  return item?.session?.archived === true;
+}
+
 function isClosed(item) {
-  return CLOSED_STATUSES.has(toText(item?.status));
+  const status = toText(item?.status);
+  return CLOSED_STATUSES.has(status) || (status === 'cancelled' && inboxItemArchived(item));
 }
 
 // When an item was closed: answered, a plan card acted on, else made.
@@ -77,13 +89,22 @@ function newestFirst(a, b) {
   return toText(b?.createdAt).localeCompare(toText(a?.createdAt));
 }
 
-// What a relay lists: pending, and closed in the last day.
-function listedItems(relay, now) {
+// What a relay lists: pending, and closed in the last day (an archived
+// session's, as long as the relay sends it). `archived`: the cards of
+// archived sessions too.
+function listedItems(relay, now, { archived = false } = {}) {
   return (Array.isArray(relay?.items) ? relay.items : []).filter((item) => {
     if (!item || !toText(item.id)) return false;
+    if (inboxItemArchived(item) && !archived) return false;
     if (toText(item.status) === 'pending') return true;
+    if (inboxItemArchived(item)) return isClosed(item);
     return isClosed(item) && now - (Date.parse(toText(closedAt(item))) || 0) <= INBOX_ANSWERED_KEEP_MS;
   });
+}
+
+// Waiting for the person: pending, in a session that is not archived.
+function isWaiting(item) {
+  return toText(item?.status) === 'pending' && !inboxItemArchived(item);
 }
 
 function byName(a, b) {
@@ -96,14 +117,14 @@ function byName(a, b) {
  * (this one first), by name, "No group" last. `label` names a paired
  * relay's groups with that relay.
  */
-export function inboxGroupChoices(relays, { now = Date.now() } = {}) {
+export function inboxGroupChoices(relays, { now = Date.now(), archived = false } = {}) {
   const choices = [];
   for (const relay of Array.isArray(relays) ? relays : []) {
     if (relay?.reachable === false) continue;
     const relayId = inboxRelayKey(relay);
     const relayName = toText(relay?.name) || relayId;
     const found = new Map();
-    for (const item of listedItems(relay, now)) {
+    for (const item of listedItems(relay, now, { archived })) {
       const group = inboxGroupOf(item);
       const id = group?.id || '';
       if (!found.has(id)) found.set(id, { id, name: group?.name || INBOX_NO_GROUP_LABEL });
@@ -127,10 +148,10 @@ export function inboxGroupChoices(relays, { now = Date.now() } = {}) {
  * real group listed the picker is not drawn, so nothing it holds filters:
  * a "No group" tick alone would hide items with no way to undo it.
  */
-export function inboxGroupSelection(groups, relays, { now = Date.now() } = {}) {
+export function inboxGroupSelection(groups, relays, { now = Date.now(), archived = false } = {}) {
   const wanted = new Set(Array.isArray(groups) ? groups.map(String) : []);
   if (!wanted.size) return new Set();
-  const choices = inboxGroupChoices(relays, { now });
+  const choices = inboxGroupChoices(relays, { now, archived });
   if (!choices.some((choice) => choice.id)) return new Set();
   return new Set(choices.map((choice) => choice.key).filter((key) => wanted.has(key)));
 }
@@ -158,10 +179,10 @@ function byClosedAt(a, b) {
 export function inboxSections(relays, { filter = 'all', now = Date.now() } = {}) {
   const view = normalizeInboxFilter(filter);
   const list = Array.isArray(relays) ? relays : [];
-  const picked = inboxGroupSelection(view.groups, list, { now });
+  const picked = inboxGroupSelection(view.groups, list, { now, archived: view.archived });
   return list.filter((relay) => !view.thisRelay || relay?.self === true).map((relay) => {
     const relayId = inboxRelayKey(relay);
-    const listed = listedItems(relay, now);
+    const listed = listedItems(relay, now, { archived: view.archived });
     const items = listed.filter((item) => inboxFilterMatches(item, view.who)
       && (!picked.size || picked.has(inboxGroupKey(relayId, inboxGroupOf(item)?.id))));
     const pending = items.filter((item) => toText(item.status) === 'pending').sort(newestFirst);
@@ -188,13 +209,16 @@ export function inboxSections(relays, { filter = 'all', now = Date.now() } = {})
         // A relay that shares no Inbox with this one by design (added one
         // way): one quiet line, no "Not reachable".
         note: toText(relay?.note),
+        // This relay's answers to it that wait, or were lost or withdrawn
+        // in the last day (inbox-paired.mjs).
+        held: Array.isArray(relay?.held) ? relay.held : [],
       },
       pending,
       closed,
       groups: [...buckets.values()].sort(byName),
       listed: listed.length,
-      // Pending before any filter: a section that hides one says so.
-      listedPending: listed.filter((item) => toText(item.status) === 'pending').length,
+      // Waiting before any filter: a section that hides one says so.
+      listedPending: listed.filter(isWaiting).length,
     };
   });
 }
@@ -205,5 +229,5 @@ export function inboxFilterActive(filter, relays, { now = Date.now() } = {}) {
   const list = Array.isArray(relays) ? relays : [];
   return view.who !== 'all' || view.unanswered
     || (view.thisRelay && list.some((relay) => relay?.self !== true))
-    || inboxGroupSelection(view.groups, list, { now }).size > 0;
+    || inboxGroupSelection(view.groups, list, { now, archived: view.archived }).size > 0;
 }

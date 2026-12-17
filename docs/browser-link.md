@@ -20,6 +20,16 @@ the card, what agents can do, and the protocol both sides speak.
 3. The extension trades the code for a key of its own (`oarb1_…`) and connects.
    **Linked browsers** lists it: its label, *Connected* or *Not connected*,
    when it was linked and last seen, its extension id and the tabs it shares.
+   An entry that is not connected, with a later pairing of the same browser
+   name, shows *replaced* with the time of that pairing until it is revoked or
+   connects again. Two connected browsers with the same name (the extension's
+   default is "Chrome") are both working, and neither is marked. Every entry
+   that is not replaced has the hint *Share from the copy with this ID. Another
+   copy of the extension cannot reach agents.* The extension's manifest has a
+   fixed key, so its id is the same in every folder. A copy with another id
+   (one loaded before the key was added, or with an edited manifest) is another
+   browser to this relay, and its shares never reach it. All of this is
+   read off the list; nothing extra is stored.
    **Revoke** removes the link and closes its connection.
 
 Pairing and the connection work over loopback only: the extension must run on
@@ -44,9 +54,8 @@ Two things must say yes before an agent reaches a browser:
   that needs debug mode says on the card that it can run code in the page and
   change it.
 
-`relay_tool` is offered to the agents of a relay with the setting on and a
-browser linked, even when no relay is paired and agent sessions are off.
-`list_relays` shows the relay then, with `browser: { linked, connected, tabs }`
+`relay_tool` reaches a linked browser with the setting on, even when no relay
+is paired and agent sessions are off. `list_relays` shows the relay then, with `browser: { linked, connected, tabs }`
 (counts only); `relay_info` shows the same.
 
 ## Tabs and modes

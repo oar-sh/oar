@@ -5,6 +5,107 @@ All notable changes to OAR are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.9.44] — 2026-12-17
+
+Highlights: a project shared between paired relays has one home, and
+every write goes there or nowhere. A write to a paired relay's project
+that does not answer fails at once instead of waiting in a queue, a write
+can carry the version it read, a slice another session holds cannot be
+claimed, and a session's claims end when it is archived or deleted (with
+a few exceptions). The owner can release a claim, and a move is never
+cancelled on one side alone. The 🔍 search covers this conversation or
+the whole relay, finds "exact phrases", and is faster. The Inbox
+keeps an archived session's cards, and Archive asks first. A paired
+relay's cards are answered in this Inbox when that relay allows it, and
+an answer to a relay that is away is held until it is back. The app
+starts when its service worker stalls. `relay_tool` is in every session
+on every provider but Claude Cloud.
+Two database migrations, 0059 and 0060, run at the first start.
+
+### Added
+
+- **The owner can release a slice's claim.** A slice in progress that a session holds has **Release claim…** in its **⋮** for the relay's owner: it names the session and asks why (optional), the slice goes back to ready, and its history reads "claim released by the owner", with the reason when one is given.
+- **A paired relay's projects show their home and whether it is online.** On the Projects page each paired relay's section shows its state (Online, or Offline with when it was last seen), and each of its projects names its home relay and opens there to be edited.
+- **Projects with the same key or name on two relays raise one card.** This relay compares its projects with each paired relay's, once per relay, and puts one **Same name** card in its Inbox for all the pairs found, with **Dismiss**. Nothing is moved or merged.
+- **Search in one conversation or the whole relay, with "exact phrases".** The 🔍 search has two tabs above its field, **This conversation** and **Whole relay**; the tab used last is kept per browser, and with no conversation open it covers the whole relay. Text in double quotes is an exact phrase. Several words still find the messages that hold every one of them, a word matches the start of a word, and case, umlauts and accents do not matter, as before. `OR`, `NOT` and `NEAR` are plain words. A new search no longer waits for one still running. See [Using the web UI](docs/web-ui.md).
+- **Fold all / Unfold all on a project's page.** A button in each milestone's head folds every slice of that milestone, or unfolds them all when all are folded. This browser remembers it, as it does a slice's own fold.
+- **The Inbox keeps the cards of an archived session.** Archiving a session no longer cancels its unanswered asks: they leave the Inbox and its count, and **Show cards from archived sessions** (off by default) lists them again, marked as an archived session's, with the cards an archive withdrew (read-only, for about a week). A kept card can still be answered; the archived session is not woken. **Archive** on a session with unanswered cards asks first: keep them, withdraw them, or cancel. An agent that archives a session with `relay_tool` keeps them and is told how many.
+- **Cards from a paired relay are answered in this Inbox.** When that relay runs 0.9.44 and lets this one answer them, a paired relay's asks, questions, plan cards and project moves have their buttons here, with **Open there** beside them. Its entry for this relay in Settings → Relays needs **prompt** for those, and **full** for approval cards and Claude Cloud permissions. Approvals and Claude Cloud permissions need **full** set by that relay's owner: where this relay added that one one way, its level there is the default, so they are still answered there, and the card says why. **read** takes no answer. Safety checks, cards with several fields or picks, and cards of an older relay are answered there, as before. An agent cannot answer over the pairing. That relay keeps the single-answer check: a card answered there meanwhile says so, and a repeated answer gets the first result. Each paired relay's heading and cards say whether it is online. See [Agents working together](docs/agents-together.md#the-inbox).
+- **An answer to a paired relay that is away is held.** When that relay does not take it within 15 seconds, the card says **Waiting for <relay>, held since …** with **Withdraw**, and the answer goes out in order once that relay is back. One already on its way says **Sending to <relay> now** and can no longer be withdrawn (409 `HELD_ANSWER_SENDING`). A held answer that relay then refuses, because the card was answered there meanwhile for example, is **Lost**: its card says why for a day, and each browser is told once. The session that asked waits until the answer arrives.
+- **Settings → Browser link marks a replaced entry and names the copy to share from.** An entry that is not connected, with a later pairing of the same browser name, shows *replaced* with the time of that pairing. Every entry that is not replaced says to share from the copy of the extension with that id. Two connected browsers with the same name are both working, and neither is marked.
+
+### Changed
+
+- **A write to a paired relay's project fails at once when that relay does not answer.** It no longer waits in a queue on this relay: it answers 503 `PROJECT_HOME_OFFLINE` with when that relay was last seen, and nothing is sent or kept. A write that may have gone out answers with outcome unknown and its write id; read the project before you write again. A write during a move answers `PROJECT_MOVING`. Updates an older version queued are still delivered, once each.
+- **A project write can carry the version it read.** `update_slice` and the steps of `update_project` take an optional `version`; when the slice, milestone or project changed since, nothing is written and 409 `PROJECT_CONFLICT` says who changed it when, with the current slice for a slice write. A relay on an older OAR cannot check it, so such a write to it is refused here with 409 `PROJECT_HOME_OUTDATED` and nothing is sent.
+- **A slice another session holds cannot be claimed, and a session's claims end with it.** A claim of a slice in progress under another session is refused with 409 `PROJECT_CLAIMED`, naming the holder. When a session is archived or deleted, its claims end: on this relay at once, and on a paired relay as soon as that relay answers, however long that takes. Claims on a project that is moving, done or archived stay, and on a paired relay only claims made from 0.9.44 on end.
+- **Closing a milestone and changing a project's name or goal stay the owner's on the project's own relay.** An agent of a paired relay is refused with 403 `PROJECT_OWNER_ONLY`, whatever rights its relay granted, before any card is shown or anything is sent.
+- **A move from an older relay goes through only when that relay shows it is older.** When the relay a project comes from does not take the move check, **Accept** now imports the project only when that relay's identity shows an OAR from before the check; when it does not answer, the card stays and nothing moves.
+- **Cancel move never cancels a move on this relay alone.** Only the other relay's answer ends a move. While that relay cannot be asked (not paired now, or an OAR without the move check), or once its owner pressed **Accept**, the project stays moving; after an hour stuck its page says why it waits and what ends it: pair the relays again, update that relay, or wait for its answer, then **Resolve now** or **Cancel move**. Before, Cancel move could cancel here by force, which left the project on both relays when the other one had taken it.
+- **`relay_tool` is in every session, on every provider but Claude Cloud (its sandbox has none, as before).** A session's CLI no longer asks the relay at its start whether to list the tool; the relay judges every call. On a relay with nothing paired and agent sessions off, `list_relays` says so.
+- **Message search is faster on a large relay.** A common word no longer makes it read every message it hits: the count and the ranking run inside the search index, and only the page shown is read and marked. Search in one conversation runs the word match once. Equal scores list the newest message first.
+- **Apps under a preview's path: the docs and the preview tool say what the proxy does.** The proxy takes the preview's path off before it forwards a request, so a dev server set to expect that path on every request never matches. [Preview servers](docs/preview-servers.md) now gives a build published as a folder (Vite with `base`, a Next.js static export), the Vite and Next.js dev servers behind a small proxy that puts the path back (given in full), and Express with routes at `/`.
+- **The relay's runtime file is split into smaller modules** (the session worker's launch and its environment, the queued relay restart and shutdown, the host activity and suspend, the share viewers' presence, the CLI paths' settings and the OpenAI model rebind). No change in behaviour.
+- **Developers:** the npm pack guard's entry ceiling is 885 (it was 848 in 0.9.43, and 855 when it was reached).
+
+### Fixed
+
+- **The app starts when its service worker stalls.** A first visit waits at most 15 s for the worker's registration, and the worker installs in the background. A page under an older worker waits at most 15 s in all for the update and the take-over; when that runs out it starts under the older worker with no reload (a newer worker that does not take over within 5 s, or a failed update, still reloads once, as before). Before, one stalled fetch during the worker's install or update kept the start screen up for ever.
+- **A plain message to a Telegram bot reaches its session as your own words.** It no longer arrives as an agent's prompt that "could not be checked", with an agent badge on its bubble; the session is told these are the user's words from the linked chat. The reply still reaches the chat.
+- **A session whose CLI started while the relay restarted or was busy has `relay_tool`.** Before, the start-time check gave up after 5 s and the session had no `relay_tool` until its CLI was restarted.
+- **The 🔍 search stays open when the page reconnects.** A reconnect closed it and dropped what you had typed; now an open search keeps its field and searches again. An emptied field shows the hint instead of the last results.
+
+### Upgrade notes
+
+- **Two database migrations, 0059 and 0060, run at the first start.** 0059 adds `project_claim_releases` (the claims this relay's sessions hold on paired relays' projects, and their release). 0060 adds `relay_held_answers` (answers you gave to a paired relay's cards while it was away) and `relay_answer_receipts` (the answers paired relays delivered here). Neither changes data.
+- **Paired relays on different versions.** A write with a `version` to a relay that runs 0.9.43 or older is refused with `PROJECT_HOME_OUTDATED`; leave the version out or update that relay. A claim release for such a relay waits until it runs 0.9.44. Cards of archived sessions show only from paired relays that run 0.9.44.
+- **Both relays of a pair need 0.9.44 before cards are answered across them.** Until then each card is answered on its own relay, as before.
+- **Answering a paired relay's cards here follows its permission for this relay.** To answer its asks, questions, plan cards and moves from this Inbox, that relay's entry for this relay needs **prompt** or **full**; for approvals and Claude Cloud permissions, **full** set by its owner. With **read**, or where this relay added that one one way, they stay answered there.
+- **Telegram prompts stored before this change keep the old badge** (an agent's prompt that could not be checked). Only messages sent after the upgrade show as your own words.
+- **Scripts and agents that wrote to a paired relay's project while it was away** got `"status": "queued"` for some writes before; they now get `PROJECT_HOME_OFFLINE` and should try again once that relay answers. Updates 0.9.43 queued before the upgrade are delivered once each, in order, unless they waited 14 days and expired.
+- **Cards that an earlier archive cancelled stay cancelled.** Only archives from 0.9.44 on keep a session's cards.
+- **No new packages.** The root `package.json` and `package-lock.json` change only their version, and the agent SDK pins are unchanged. 0.9.43's **Update** button and `oar update` install 0.9.44 as before.
+- **Coming from 0.9.42 or older,** the 0.9.43 upgrade notes apply as well: migration 0056, Copilot chats without a model, naming a model in scripts, and the Windows launchers rewritten at the first start.
+
+### Downgrade notes
+
+Going back to 0.9.43 is possible: `oar update --to 0.9.43` or `npm install
+-g @oar-sh/oar@0.9.43` (in a git checkout: `git checkout v0.9.43`, `npm ci`,
+then a relay restart). Migrations 0059 and 0060 only added tables, which
+0.9.43 does not read: 0.9.43 starts on the database as it is, without a
+warning. What changes:
+
+- **Cards 0.9.44 kept for archived sessions show in the Inbox again** and
+  count in its badge, since 0.9.43 lists every unanswered card; answer or
+  dismiss them there.
+- **Claim releases not yet delivered stay unsent.** The paired relay that
+  keeps the project holds those claims; its owner releases them there with
+  **Release claim…** once it runs 0.9.44.
+- **Cancel move can cancel here by force again** when the other relay
+  cannot be asked. Do not use it for a move that relay may have accepted:
+  the project would then be on both relays.
+- **Some writes to a paired relay's project wait in a queue again** (for
+  up to 14 days) while that relay is away, and the paired relays that run 0.9.44 refuse a write with a
+  `version` to this relay (`PROJECT_HOME_OUTDATED`).
+- **`relay_tool` is decided again when a session's CLI starts**, so a CLI
+  that starts while the relay restarts can be without it until it restarts.
+- **Answers held for a paired relay are not sent,** and that relay's
+  cards are answered there again. Withdraw held answers before going
+  back, or answer those cards on their own relay.
+- **The start screen waits on the service worker again,** with no time
+  limit, as in 0.9.43.
+- **The 🔍 search loses its tabs** and searches every conversation.
+- **Going back to 0.9.42 or older,** the 0.9.43 downgrade notes apply as
+  well: the provider tabs' Default model fields come back, on Windows
+  with autostart on, turn autostart off (`oar autostart off`) before you
+  go back, and for 0.9.41 or older keep your bot tokens at hand.
+
+### Known issues
+
+- On a phone, the ⋮ menu buttons and a milestone's funnel on a project's page are smaller (24 × 38 px) than the page's other 44 px touch targets.
+- In a desktop browser, a message sent right after you reopen a chat can, rarely, neither show in the chat nor reach the relay. If your message does not show, send it again.
+- **Import a project** on a relay with no paired relay asks you to switch on Settings → Relays → Agent sessions before it starts, though its session now has `relay_tool` without it. Switch it on to start the import.
+
 ## [0.9.43] — 2026-12-15
 
 Highlights: every chat names its model. There is no runtime default model

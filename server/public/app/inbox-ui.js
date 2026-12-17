@@ -7,11 +7,15 @@
 // The list comes from GET /api/inbox (this relay and every paired relay that
 // answers), again on every change of a question here (socket), of a session
 // group here (its names and members), and every minute for the paired relays. Answering here is answering the card in its
-// session, through the question routes. A paired relay's asks and cards are
-// answered on that relay, by its person: they show read-only with "Open
-// there". Only while the relay says its pairing carries answers
-// (`pairedAnswers`, PAIRED_ASKS_ANSWER_OVER_PAIRING) is a paired relay's ask
-// answered through this relay (POST /api/inbox/relays/:id/asks/:ask/answer).
+// session, through the question routes. A paired relay's card that relay
+// lets this one answer (an ask, a question, an approval, a plan card, a move
+// offer: inbox-paired.mjs) is answered here through this relay (POST
+// /api/inbox/relays/:id/asks/:card/answer), with an answer id, so that a
+// resend is the same answer; while that relay does not answer, the answer
+// is held here and goes when it does, and the card says so, with Withdraw
+// (POST /api/inbox/held-answers/:id/withdraw). An answer that was lost is
+// told once in this browser. Every other card of a paired relay shows
+// read-only with "Open there".
 //
 // A paired relay whose page takes `?answer=` (answerLink) gets option buttons
 // on its asks, plain cards and approvals: a click opens that relay's page in
@@ -38,7 +42,19 @@
 // An Edit being typed stays open over a re-render, as a rule's does.
 
 import { apiFetch, answerRelayQuestion, archiveConversation, dismissRemoteRelayRefusalNotice } from './api-client.js';
-import { currentConvId, IS_SHARED_VIEW, setCurrentConv, showTransientRelayNotice } from './store.js';
+import {
+  closeSummaryModal,
+  currentConvId,
+  escHtml,
+  IS_SHARED_VIEW,
+  openSummaryModal,
+  setCurrentConv,
+  setSummaryModalLeaveHandler,
+  showTransientRelayNotice,
+} from './store.js';
+import { ARCHIVE_CARDS_KEEP, ARCHIVE_CARDS_WITHDRAW, archiveCardsWarning, openCardCount } from './archive-confirm.mjs';
+
+export { archiveCardsBody } from './archive-confirm.mjs';
 import { isStatusViewActive, leaveStatusView } from './status-view.mjs';
 import { actOnRelayBoard } from './relay-board-view.js';
 import {
@@ -58,7 +74,18 @@ import {
   setRepoEditing,
   setRuleEditing,
 } from './inbox-view.mjs';
+import {
+  LOST_TOLD_KEY,
+  PAIRED_ANSWER_STALE_CODES,
+  PAIRED_ANSWER_TIMEOUT_MS,
+  lostAnswersToTell,
+  lostAnswerText,
+  pairedAnswerRequest,
+  pairedHeldText,
+} from './inbox-paired.mjs';
+import { planBoardConfirmText } from './plan-board-shared.mjs';
 import { captureListAnchor, inboxItemSection, INBOX_ITEM_SELECTOR, restoreListAnchor } from './inbox-scroll-anchor.mjs';
+import { inboxItemArchived } from './inbox-sections.mjs';
 import {
   inboxItemKey,
   mergeInboxViewChange,
@@ -102,6 +129,9 @@ let clickBound = false;
 let started = false;
 // Typed answers, kept across re-renders: `${relayId}:${itemId}` → text.
 const drafts = new Map();
+// The answer ids of answers to paired relays' cards not through yet
+// (pairedAnswerRequest): a resend of the same answer keeps its id.
+const pairedAnswerIds = new Map();
 // The open folds (a card's Details, a plan card's plan), kept across
 // re-renders the same way: every socket change and the minute's poll draw
 // the cards anew, closed. Forgotten when the item leaves the list.
@@ -193,6 +223,16 @@ function nextView(target) {
     return setItemsFolded(filter, cards.map(cardKey), !unfold);
   }
   return null;
+}
+
+/**
+ * "Show cards from archived sessions" ticked or unticked: the view keeps it,
+ * and the Inbox loads again with (or without) those cards.
+ */
+function pickArchived(box) {
+  saveView({ ...filter, archived: box.checked === true });
+  viewChanged(box);
+  void refreshInbox();
 }
 
 /** A Groups checkbox ticked or unticked: the list narrows to the ticked groups. */
@@ -320,7 +360,7 @@ export function getInboxWaitingConversationIds() {
   for (const relay of relays) {
     if (relay?.self !== true) continue;
     for (const item of Array.isArray(relay.items) ? relay.items : []) {
-      if (item?.status !== 'pending') continue;
+      if (item?.status !== 'pending' || inboxItemArchived(item)) continue;
       const id = String(item?.session?.id || '').trim();
       if (id) ids.add(id);
     }
@@ -332,8 +372,13 @@ function waitingKey() {
   return [...getInboxWaitingConversationIds()].sort().join('|');
 }
 
+/** GET /api/inbox, with the cards of archived sessions while the view shows them. */
+export function inboxRequestPath(view) {
+  return view?.archived === true ? '/api/inbox?archived=1' : '/api/inbox';
+}
+
 async function loadInbox() {
-  const response = await apiFetch('/api/inbox', { onErrorResponse: () => { answered = true; } });
+  const response = await apiFetch(inboxRequestPath(filter), { onErrorResponse: () => { answered = true; } });
   const waitingBefore = waitingKey();
   if (response && Array.isArray(response.relays)) {
     relays = response.relays;
@@ -342,12 +387,27 @@ async function loadInbox() {
     pruneInboxFolds(openFolds, relays);
     const pruned = pruneInboxView(filter, relays);
     if (pruned !== filter) saveView(pruned);
+    tellLostAnswers();
   }
   syncInboxBadge();
   renderInboxNow();
   // The 🔥 filter of the sidebar reads the waiting sessions.
   if (waitingKey() !== waitingBefore) window.renderConvList?.();
   return response;
+}
+
+// An answer to a paired relay's card that relay refused for good (lost):
+// told once in this browser; the card says it for a day.
+function tellLostAnswers() {
+  let told = [];
+  try {
+    told = JSON.parse(localStorage.getItem(LOST_TOLD_KEY) || '[]');
+  } catch {}
+  const { fresh, keep } = lostAnswersToTell(relays, told);
+  if (fresh.length) showTransientRelayNotice(fresh.map(({ held, relay }) => lostAnswerText(held, relay)).join(' '), 10_000);
+  try {
+    if (fresh.length || keep.length !== (Array.isArray(told) ? told.length : 0)) localStorage.setItem(LOST_TOLD_KEY, JSON.stringify(keep));
+  } catch {}
 }
 
 // One load at a time; a change while one runs brings one more after it.
@@ -395,6 +455,65 @@ export function noteImportTurnEnded(conversationId) {
     .some((item) => item?.kind === PROJECT_IMPORT_KIND && String(item?.conversationId || '').trim() === id));
   if (shown) scheduleRefresh();
   return shown;
+}
+
+const ARCHIVE_CARDS_KIND = 'archive-cards';
+
+/**
+ * Before a session is archived: when it has unanswered cards, asks whether
+ * to keep or withdraw them (with the archive's own `confirmation`, if it has
+ * one). Resolves 'keep' or 'withdraw', '' when it has none (or they cannot be
+ * read: the relay keeps them), null when the person cancels. With no card,
+ * the archive's own confirmation asks (`orAsk`, resolving true to go on).
+ */
+export async function askAboutOpenCards(conversationId, { title = '', confirmation = null, orAsk = null } = {}) {
+  const id = String(conversationId || '').trim();
+  let payload = null;
+  if (id && !IS_SHARED_VIEW) {
+    try {
+      payload = await apiFetch(`/api/relay-asks?conversationId=${encodeURIComponent(id)}`);
+    } catch {}
+  }
+  const warning = archiveCardsWarning({ count: openCardCount(payload, id), confirmation });
+  if (!warning) return !confirmation || typeof orAsk !== 'function' || (await orAsk()) ? '' : null;
+  return new Promise((resolve) => {
+    let settled = false;
+    const settle = (value) => {
+      if (settled) return;
+      settled = true;
+      resolve(value);
+    };
+    openSummaryModal({
+      title: 'Archive session',
+      subtitle: String(title || '').trim(),
+      kind: ARCHIVE_CARDS_KIND,
+      bodyHtml: `
+        <p>${escHtml(warning.message)}</p>
+        ${warning.details.map((line) => `<p>${escHtml(line)}</p>`).join('')}
+        <div class="summary-modal-actions">
+          <button class="chat-title-action-btn" type="button" data-archive-cards="${ARCHIVE_CARDS_KEEP}">🗄️ ${escHtml(warning.keepLabel)}</button>
+          <button class="chat-title-action-btn" type="button" data-archive-cards="${ARCHIVE_CARDS_WITHDRAW}">${escHtml(warning.withdrawLabel)}</button>
+          <button class="chat-title-action-btn" type="button" data-archive-cards-cancel="1">Cancel</button>
+        </div>
+      `,
+    });
+    // Every way out of the modal but a choice keeps the session.
+    setSummaryModalLeaveHandler(ARCHIVE_CARDS_KIND, () => settle(null));
+    const body = document.getElementById('summary-modal-body');
+    for (const choice of body?.querySelectorAll('[data-archive-cards]') || []) {
+      choice.addEventListener('click', (event) => {
+        event.preventDefault();
+        settle(choice.dataset.archiveCards === ARCHIVE_CARDS_WITHDRAW ? ARCHIVE_CARDS_WITHDRAW : ARCHIVE_CARDS_KEEP);
+        closeSummaryModal();
+      }, { once: true });
+    }
+    const cancel = body?.querySelector('[data-archive-cards-cancel]');
+    cancel?.addEventListener('click', (event) => {
+      event.preventDefault();
+      closeSummaryModal();
+    }, { once: true });
+    cancel?.focus?.();
+  });
 }
 
 export function leaveInboxView() {
@@ -460,12 +579,13 @@ export async function toggleInboxView({ returnTo = '' } = {}) {
 
 // ─── Answering ────────────────────────────────────────────────────────────────
 
-async function postJson(url, body) {
+async function postJson(url, body, { timeoutMs = 0 } = {}) {
   let refusal = '';
   let code = '';
   const response = await apiFetch(url, {
     method: 'POST',
     body: JSON.stringify(body || {}),
+    ...(timeoutMs > 0 && AbortSignal.timeout ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
     onErrorResponse: async (res) => {
       try {
         const answer = await res.json();
@@ -524,6 +644,51 @@ function fieldText(card) {
   return String(card?.querySelector('.inbox-answer-text')?.value || '').trim();
 }
 
+function pairedItemOf(relayId, itemId) {
+  const relay = relays.find((entry) => entry?.id === relayId && entry?.self !== true) || null;
+  const item = (Array.isArray(relay?.items) ? relay.items : []).find((entry) => entry?.id === itemId) || null;
+  return { relay, item };
+}
+
+/**
+ * An answer (`fields`, as its kind takes them) or a dismissal to a paired
+ * relay's card, through this relay: sent now, or held while that relay does
+ * not answer. True when it went through or was held.
+ */
+async function answerPaired(data, fields, { dismiss = false } = {}) {
+  const relayId = String(data.relayId || '');
+  const itemId = String(data.itemId || '');
+  const { relay, item } = pairedItemOf(relayId, itemId);
+  const request = pairedAnswerRequest({ relayId, item: item || { id: itemId }, fields, dismiss, ids: pairedAnswerIds });
+  const result = await postJson(request.url, request.body, { timeoutMs: PAIRED_ANSWER_TIMEOUT_MS });
+  if (!result.ok) {
+    showTransientRelayNotice(result.refusal || 'The answer did not go through. Try again.', 6000);
+    // Answered or closed there meanwhile, or answered there only: show it as it is now.
+    if (PAIRED_ANSWER_STALE_CODES.includes(result.code)) {
+      pairedAnswerIds.delete(request.key);
+      void refreshInbox();
+    }
+    return false;
+  }
+  pairedAnswerIds.delete(request.key);
+  drafts.delete(`${relayId}:${itemId}`);
+  if (result.response?.held === true) showTransientRelayNotice(pairedHeldText(relay), 8000);
+  return true;
+}
+
+// Withdraw on an answer held for a paired relay.
+async function withdrawHeldAnswer(data) {
+  const result = await postJson(`/api/inbox/held-answers/${encodeURIComponent(data.heldId || '')}/withdraw`, {});
+  if (!result.ok) {
+    showTransientRelayNotice(result.refusal || 'The answer could not be withdrawn. Try again.', 6000);
+    // Sent or settled meanwhile: show it as it is now.
+    if (result.code === 'HELD_ANSWER_SETTLED' || result.code === 'HELD_ANSWER_SENDING') void refreshInbox();
+    return false;
+  }
+  showTransientRelayNotice('Withdrawn: that answer will not be sent.');
+  return true;
+}
+
 async function answerAsk(card, data, { choice = '', dismiss = false } = {}) {
   const relayId = data.relayId || 'self';
   const id = data.itemId;
@@ -533,10 +698,8 @@ async function answerAsk(card, data, { choice = '', dismiss = false } = {}) {
     return false;
   }
   const body = dismiss ? {} : { choice, answer: typed };
-  const url = relayId === 'self'
-    ? `/api/relay-question/${encodeURIComponent(id)}/${dismiss ? 'dismiss' : 'answer'}`
-    : `/api/inbox/relays/${encodeURIComponent(relayId)}/asks/${encodeURIComponent(id)}/${dismiss ? 'dismiss' : 'answer'}`;
-  const result = await postJson(url, body);
+  if (relayId !== 'self') return answerPaired(data, body, { dismiss });
+  const result = await postJson(`/api/relay-question/${encodeURIComponent(id)}/${dismiss ? 'dismiss' : 'answer'}`, body);
   if (!result.ok) {
     showTransientRelayNotice(result.refusal || 'The answer did not go through. Try again.');
     return false;
@@ -554,6 +717,7 @@ async function answerCard(card, data, { choice = '' } = {}) {
     showTransientRelayNotice('Type an answer first.');
     return false;
   }
+  if (data.relayId && data.relayId !== 'self') return answerPaired(data, { answer });
   let refusal = '';
   const response = await answerRelayQuestion(data.itemId, answer, data.sdkSessionId || null, {
     onErrorResponse: async (res) => {
@@ -577,6 +741,7 @@ const MOVE_STALE_CODES = new Set(['PROJECT_MOVE_DECIDED', 'PROJECT_MOVE_WITHDRAW
 async function answerProjectMove(card, data, decision) {
   const note = fieldText(card).slice(0, MOVE_NOTE_CHARS);
   if (decision === 'refuse' && !window.confirm('Refuse this project? It stays on the relay it comes from.')) return false;
+  if (data.relayId && data.relayId !== 'self') return answerPaired(data, { decision, note: decision === 'refuse' ? note : '' });
   const result = await postJson(`/api/inbox/project-moves/${encodeURIComponent(data.itemId || '')}/answer`, { decision, note: decision === 'refuse' ? note : '' });
   if (!result.ok) {
     showTransientRelayNotice(result.refusal || 'The answer did not go through. Try again.', 6000);
@@ -586,6 +751,13 @@ async function answerProjectMove(card, data, decision) {
   drafts.delete(`self:${data.itemId}`);
   showTransientRelayNotice(decision === 'accept' ? 'Accepted: the project lives on this relay now.' : 'Refused: the project stays where it was.');
   return true;
+}
+
+// Dismiss the card of same-name projects on paired relays (it comes back only with new pairs).
+async function dismissSameName() {
+  const result = await postJson('/api/inbox/project-same-name/dismiss', {});
+  if (!result.ok) showTransientRelayNotice(result.refusal || 'The card was not dismissed. Try again.', 6000);
+  return result.ok;
 }
 
 function findImportItem(itemId) {
@@ -640,6 +812,14 @@ async function archiveImportSession(data) {
 // A plan card's button in the Inbox: the card's own action, with
 // the plan-only question first; a card settled meanwhile just shows so.
 async function actOnPlanItem(data) {
+  if (data.relayId && data.relayId !== 'self') {
+    // A paired relay's plan card: the plan-only question here, as there.
+    const { item } = pairedItemOf(data.relayId, data.itemId);
+    const action = (Array.isArray(item?.actions) ? item.actions : []).find((entry) => String(entry?.id || '').trim().toLowerCase() === data.actionId);
+    const question = planBoardConfirmText({ planOnly: item?.planOnly === true, actionId: data.actionId, label: action?.label });
+    if (question && !window.confirm(question)) return false;
+    return answerPaired(data, { actionId: data.actionId });
+  }
   const own = relays.find((relay) => relay?.self === true);
   const item = (Array.isArray(own?.items) ? own.items : []).find((entry) => entry?.kind === 'plan' && entry.id === data.boardId) || null;
   const board = item ? { ...item, conversationId: item.session?.id } : null;
@@ -765,12 +945,14 @@ async function handleAction(target) {
   let done = false;
   try {
     if (data.inboxAction === 'relay-notice-dismiss') done = !!(await dismissRemoteRelayRefusalNotice(data.relayEntryId))?.ok;
+    else if (data.inboxAction === 'same-name-dismiss') done = await dismissSameName();
     else if (data.inboxAction === 'choice') done = await answerAsk(card, data, { choice: data.choice });
     else if (data.inboxAction === 'answer') done = await answerAsk(card, data);
     else if (data.inboxAction === 'dismiss') done = await answerAsk(card, data, { dismiss: true });
     else if (data.inboxAction === 'card-choice') done = await answerCard(card, data, { choice: data.choice });
     else if (data.inboxAction === 'card-answer') done = await answerCard(card, data);
     else if (data.inboxAction === 'plan-action') done = await actOnPlanItem(data);
+    else if (data.inboxAction === 'held-withdraw') done = await withdrawHeldAnswer(data);
     else if (data.inboxAction === 'verify' || data.inboxAction === 'reject') done = await answerVerification(card, data, data.inboxAction);
     else if (data.inboxAction === 'import-confirm') done = await answerProjectImport(data, 'confirm');
     else if (data.inboxAction === 'import-discard') done = await answerProjectImport(data, 'discard');
@@ -929,6 +1111,8 @@ export function bindInboxActionHost(host, { scope = '.inbox-view' } = {}) {
   host.addEventListener('change', (event) => {
     const box = event.target instanceof Element && event.target.matches('input[data-inbox-group-key]') ? event.target : null;
     if (box && box.closest(scope)) pickGroup(box);
+    const archivedBox = event.target instanceof Element && event.target.matches('input[data-inbox-archived]') ? event.target : null;
+    if (archivedBox && archivedBox.closest(scope)) pickArchived(archivedBox);
   });
   // Escape in the open Groups picker closes it, back on its toggle.
   host.addEventListener('keydown', (event) => {

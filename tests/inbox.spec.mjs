@@ -25,13 +25,16 @@ test.afterAll(() => settleFakeWorkers());
  * - In its session an ask is a 📓 stub that opens 📓 at it, where it is
  *   answered in place; the session is not blocked.
  * - On a phone the Inbox is one column with full-width buttons.
- * - An ask about a session on B, from A's agent: listed in A's Inbox under B,
- *   read-only with "Open there" (B's person answers it on B); B's session and
- *   A's asker are told.
- * - An approval card on B: A's Inbox row says what it is about,
- *   "Open there" only; A's badge follows within its ~20 s watch of B, not
- *   the Inbox's minute; with push on A only, A pushes it once (web-push
- *   stubbed: tests/web-push-capture-preload.mjs records the payload).
+ * - An ask about a session on B, from A's agent: listed in A's Inbox under B.
+ *   With B's entry for A at 'read' (a PATCH on B), read-only with popup
+ *   buttons and "Open there" (B's person answers it on B); B's session and
+ *   A's asker are told. With B's entry for A at 'full' (the default), it is
+ *   answered in A's Inbox, over the pairing, with "Open there" beside.
+ * - An approval card on B: A's Inbox row says what it is about. With B's
+ *   entry for A at 'prompt' (a PATCH on B; an approval needs 'full'), one
+ *   "Answer there" and "Open there"; A's badge follows within its ~20 s watch
+ *   of B, not the Inbox's minute; with push on A only, A pushes it once
+ *   (web-push stubbed: tests/web-push-capture-preload.mjs records the payload).
  *
  * No worker runs: the sessions are conversations a message created, and a
  * "turn" for the one card a turn waits on is a message the spec took off the
@@ -69,6 +72,19 @@ test.describe.serial("the Inbox", () => {
   apiA.relay = { baseUrl: () => relayA.baseUrl, token: () => relayA.token };
   apiB.relay = { baseUrl: () => relayB.baseUrl, token: () => relayB.token };
   const toolA = (conversationId, action, args = {}) => apiA("/api/remote-relays/tool", { method: "POST", body: { conversationId, action, args } });
+
+  /**
+   * B's permission for A (PATCH /api/remote-relays/:id on B): what A's Inbox
+   * answers of B's cards over the pairing ('read': none, 'prompt': asks and
+   * questions, 'full': approvals too). The default after pairing is 'full'.
+   */
+  async function permissionOnBForA(permission) {
+    const listed = await apiB("/api/remote-relays");
+    const entry = (listed.payload?.relays || []).find((relay) => relay.url === relayA.baseUrl);
+    expect(entry, JSON.stringify(listed.payload)).toBeTruthy();
+    const patched = await apiB(`/api/remote-relays/${encodeURIComponent(entry.id)}`, { method: "PATCH", body: { permission } });
+    expect(patched.status, JSON.stringify(patched.payload)).toBe(200);
+  }
 
   // A session no turn runs in, made by a bare first message (the lead's names linux-test).
   async function conversation(api, text, relayMode = "agent") {
@@ -345,7 +361,7 @@ test.describe.serial("the Inbox", () => {
     await expect(item.locator(".inbox-item-outcome")).toHaveText("Answered: No");
   });
 
-  test("an ask about a session on a paired relay: listed under it, answered there (popup buttons, \"Open there\"), both sides told", async ({ page }) => {
+  test("an ask about a session on a paired relay that A may not answer: listed under it, answered there (popup buttons, \"Open there\"), both sides told", async ({ page }) => {
     const asked = await toolA(sessions.lead, "ask", { relay: "linux-test", session: sessions.far, question: "Run the migration tonight?", options: ["Tonight", "Tomorrow"] });
     expect(asked.status, JSON.stringify(asked.payload)).toBe(200);
     const id = asked.payload.question_id;
@@ -353,6 +369,8 @@ test.describe.serial("the Inbox", () => {
     const onB = await apiB(`/api/relay-question/${encodeURIComponent(id)}`);
     expect(onB.payload.question.kind).toBe("ask");
     expect(onB.payload.question.askedBy.relay).toBe("win-test");
+    // B lets A read only (PATCH on B, after the ask exists): A's Inbox answers nothing of B's.
+    await permissionOnBForA("read");
 
     await openApp(page, DESKTOP);
     await openInbox(page);
@@ -377,6 +395,7 @@ test.describe.serial("the Inbox", () => {
     await expect(open).toHaveText("Open there");
     await expect(open).toHaveAttribute("href", `${relayB.baseUrl}/?conv=${sessions.far}`);
     await expect(open).toHaveAttribute("target", "_blank");
+    await permissionOnBForA("full");
 
     // Answered on B by its person; A's Inbox follows.
     const answered = await apiB(`/api/relay-question/${encodeURIComponent(id)}/answer`, { method: "POST", body: { choice: "Tomorrow", answer: "" } });
@@ -394,6 +413,36 @@ test.describe.serial("the Inbox", () => {
     // No agent answers it: not A's with answer_question.
     const byTool = await toolA(sessions.lead, "answer_question", { relay: "linux-test", question_id: id, choices: ["Tonight"] });
     expect(byTool.status).toBe(403);
+  });
+
+  test("an ask about a session on a paired relay that lets A answer: answered in A's Inbox over the pairing, \"Open there\" beside, both sides told", async ({ page }) => {
+    // B's entry for A is at 'full' (the default after pairing; the test before sets it back).
+    const asked = await toolA(sessions.lead, "ask", { relay: "linux-test", session: sessions.far, question: "Rotate the logs now?", options: ["Now", "Later"] });
+    expect(asked.status, JSON.stringify(asked.payload)).toBe(200);
+    const id = asked.payload.question_id;
+
+    await openApp(page, DESKTOP);
+    await openInbox(page);
+    const there = page.locator('.inbox-relay:has(.inbox-relay-name:text-is("linux-test"))');
+    await expect(there.locator(".inbox-relay-state")).toHaveText("online");
+    const item = there.locator(`.inbox-item[data-item-id="${id}"]`);
+    await expect(item).toBeVisible();
+    await expect(item.locator(".inbox-item-relay-state")).toHaveText("online");
+    // Answered here: its own buttons and field, no popup buttons; "Open there" as a link beside.
+    await expect(item.locator('button[data-inbox-action="answer-there"]')).toHaveCount(0);
+    await expect(item.locator(".inbox-answer-text")).toHaveCount(1);
+    await expect(item.locator(".inbox-open-there-link")).toHaveAttribute("href", `${relayB.baseUrl}/?conv=${sessions.far}`);
+    const choice = item.locator('button.inbox-choice[data-choice="Now"]');
+    await expect(choice).toHaveAttribute("data-relay-id", /.+/);
+    await choice.click();
+    await expect(item.locator(".inbox-item-outcome")).toHaveText(/^Answered: Now/, { timeout: 20_000 });
+
+    // B holds the card and took the answer, as from A.
+    const after = await apiB(`/api/relay-question/${encodeURIComponent(id)}`);
+    expect(after.payload.question.status).toBe("answered");
+    expect(after.payload.question.answeredVia).toBe("win-test");
+    await expectEvent(apiB, sessions.far, /"Rotate the logs now\?" → the user answered "Now"/);
+    await expectEvent(apiA, sessions.lead, /linux-test · session .*question_answered \(question_id ask_[0-9a-f]+\) "Rotate the logs now\?" → the user answered "Now"/);
   });
 
   // Every change of a question (socket) and the minute's poll draw the Inbox
@@ -617,6 +666,8 @@ test.describe.serial("the Inbox", () => {
     const loadedAt = Date.now();
 
     const card = await approvalCardOnB("docs lead");
+    // B lets A answer asks but not approvals (PATCH on B, after the card exists): "Answer there".
+    await permissionOnBForA("prompt");
     // A's watch of B (every ~20 s) tells the page; the Inbox's own poll is a minute.
     await expect.poll(countNow, { timeout: 40_000 }).toBe(before + 1);
     expect(Date.now() - loadedAt).toBeLessThan(60_000);
@@ -637,6 +688,7 @@ test.describe.serial("the Inbox", () => {
     await expect(answerThere).toHaveAttribute("aria-label", "Answer on linux-test, in a new window");
     await expect(item.locator(".inbox-answer-there-hint")).toHaveText("answers on linux-test");
     await expect(page.locator(".inbox-view")).not.toContainText("Draft the release notes");
+    await permissionOnBForA("full");
 
     await denyOnB(card);
     await expect.poll(countNow, { timeout: 40_000 }).toBe(before);

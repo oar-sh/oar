@@ -10,6 +10,10 @@ import { apiOf, dropSessionProof, localhostOrigin, openInbox, signInByCode, wait
  * two relays of their own: A, where the browser is, reached as `localhost`,
  * and B, reached as `127.0.0.1`, so the two have separate cookie jars and
  * are different sites. A knows B; an ask about a session on B waits on B.
+ * Each ask is made while B's entry for A is at 'full' (the default after
+ * pairing), then that entry is set to 'read' (a PATCH on B): B takes no
+ * answer from A's Inbox, so A shows the popup buttons. (At 'prompt' or
+ * 'full', A's Inbox answers the ask in place: tests/inbox.spec.mjs.)
  *
  * - A's Inbox shows the ask with option buttons ("answers on linux-test")
  *   and "Open there"; a button opens B's page in a popup;
@@ -48,13 +52,28 @@ test.describe.serial("answer in a popup", () => {
     return queued.payload.conversationId;
   }
 
-  /** An ask from A's lead about B's session: stored on B, pending. */
+  /** B's permission for A (PATCH /api/remote-relays/:id on B): what A's Inbox answers of B's cards. */
+  async function permissionOnBForA(permission) {
+    const listed = await apiB("/api/remote-relays");
+    const entry = (listed.payload?.relays || []).find((relay) => relay.url === relayA.baseUrl);
+    expect(entry, JSON.stringify(listed.payload)).toBeTruthy();
+    const patched = await apiB(`/api/remote-relays/${encodeURIComponent(entry.id)}`, { method: "PATCH", body: { permission } });
+    expect(patched.status, JSON.stringify(patched.payload)).toBe(200);
+  }
+
+  /**
+   * An ask from A's lead about B's session: stored on B, pending. Asked at
+   * 'full', then B's entry for A is set to 'read', so A's Inbox answers it
+   * only in the popup.
+   */
   async function askOnB(question, options) {
+    await permissionOnBForA("full");
     const asked = await toolA(sessions.lead, "ask", { relay: "linux-test", session: sessions.far, question, options });
     expect(asked.status, JSON.stringify(asked.payload)).toBe(200);
     const id = asked.payload.question_id;
     const onB = await apiB(`/api/relay-question/${encodeURIComponent(id)}`);
     expect(onB.payload?.question?.status).toBe("pending");
+    await permissionOnBForA("read");
     return id;
   }
 

@@ -146,7 +146,7 @@ test('list_questions shows the asks in a conversation and those it asked, pendin
   assert.deepEqual(service.listOf(WORKER).map((ask) => ask.question), ['For the worker?']);
 });
 
-test('archiving the session cancels its pending asks; a compaction moves them', () => {
+test('a deleted session\'s pending asks are cancelled; a compaction moves them', () => {
   const { db, service } = setup();
   const ask = service.create({ conversationId: WORKER, createdBy: LEAD, question: 'Q?' });
   seed(db, 'conv-fixture-next', 'Lead (compacted)');
@@ -413,4 +413,71 @@ test('a paired relay\'s creator is never read as the system marker', () => {
   service.answer(ask.id, { choice: 'Yes' });
   assert.deepEqual(seen, []);
   assert.equal(service.withdraw(service.create({ conversationId: LEAD, creator: { relayId: 'instance-lab' }, question: 'Again?' }).id, { byRelayId: 'instance-lab' }).status, 'withdrawn');
+});
+
+test('an archive keeps the session\'s asks and the mirrors it asked; only the loop guard\'s card goes', () => {
+  const { db, service } = setup();
+  const ask = service.create({ conversationId: WORKER, createdBy: LEAD, question: 'Kept?' });
+  const guard = service.createLoopGuardCard({ conversationId: WORKER, scheduleId: 'sch_fixture', question: 'Run it?', options: ['Run', 'Drop'] });
+  const mirror = service.addMirror({ relayId: 'instance-lab', createdBy: WORKER, remote: { id: 'ask_remote01', question: 'There?', session: { id: 'conv-far' } } });
+  db.prepare(`UPDATE conversations SET archived = 1 WHERE id = ?`).run(WORKER);
+  assert.deepEqual(service.noteConversationArchived(WORKER), { kept: 1, withdrawn: 1 });
+  assert.equal(service.get(ask.id).status, 'pending');
+  assert.equal(service.get(ask.id).session.archived, true);
+  assert.equal(service.get(guard.id).status, 'withdrawn');
+  assert.equal(service.getMirror('instance-lab', mirror.id).status, 'pending');
+  assert.equal(service.pendingCountIn(WORKER), 1);
+  assert.equal(service.pendingCount(), 0, 'the badge leaves the archived session out');
+});
+
+test('an archive that withdraws the cards ends them as a delete does, mirrors included', () => {
+  const { db, service } = setup();
+  const ask = service.create({ conversationId: WORKER, createdBy: LEAD, question: 'Gone?' });
+  const mirror = service.addMirror({ relayId: 'instance-lab', createdBy: WORKER, remote: { id: 'ask_remote02', question: 'There?', session: { id: 'conv-far' } } });
+  db.prepare(`UPDATE conversations SET archived = 1 WHERE id = ?`).run(WORKER);
+  assert.deepEqual(service.noteConversationArchived(WORKER, { withdraw: true }), { kept: 0, withdrawn: 1 });
+  assert.equal(service.get(ask.id).status, 'cancelled');
+  assert.equal(service.getMirror('instance-lab', mirror.id).status, 'cancelled');
+});
+
+test('the Inbox leaves archived sessions\' asks out unless asked; then pending, cancelled and lately closed ones, marked archived', () => {
+  const { db, service } = setup();
+  seed(db, 'conv-fixture-gone', 'Deleted one');
+  const live = service.create({ conversationId: LEAD, createdBy: LEAD, question: 'Live?' });
+  const kept = service.create({ conversationId: WORKER, createdBy: LEAD, question: 'Kept?' });
+  const cancelled = service.create({ conversationId: WORKER, createdBy: LEAD, question: 'Cancelled?' });
+  const deleted = service.create({ conversationId: 'conv-fixture-gone', createdBy: LEAD, question: 'Deleted?' });
+  db.prepare(`UPDATE relay_asks SET status = 'cancelled' WHERE id IN (?, ?)`).run(cancelled.id, deleted.id);
+  db.prepare(`UPDATE conversations SET archived = 1 WHERE id = ?`).run(WORKER);
+  db.prepare(`UPDATE conversations SET archived = 1, status = 'deleted' WHERE id = ?`).run('conv-fixture-gone');
+  assert.deepEqual(service.listHere().map((ask) => ask.id), [live.id]);
+  assert.equal(service.listHere()[0].session.archived, undefined);
+  const all = service.listHere({ archived: true });
+  assert.deepEqual(all.map((ask) => ask.id).sort(), [live.id, kept.id, cancelled.id].sort(), 'never a deleted session\'s');
+  assert.deepEqual(all.filter((ask) => ask.session.archived).map((ask) => ask.status).sort(), ['cancelled', 'pending']);
+});
+
+test('the weekly prune never removes a pending ask of an archived session, only closed rows older than a week', () => {
+  const { db, service, advance } = setup();
+  const kept = service.create({ conversationId: WORKER, createdBy: LEAD, question: 'Still open?' });
+  const closed = service.create({ conversationId: WORKER, createdBy: LEAD, question: 'Closed long ago?' });
+  service.dismiss(closed.id);
+  db.prepare(`UPDATE conversations SET archived = 1 WHERE id = ?`).run(WORKER);
+  service.noteConversationArchived(WORKER);
+  advance(RELAY_ASK_LIMITS.closedKeepMs + 2 * 60 * 60_000);
+  // A new ask runs the prune (at most hourly).
+  service.create({ conversationId: LEAD, createdBy: LEAD, question: 'Prune now?' });
+  assert.equal(db.prepare(`SELECT status FROM relay_asks WHERE id = ?`).get(kept.id)?.status, 'pending');
+  assert.equal(db.prepare(`SELECT id FROM relay_asks WHERE id = ?`).get(closed.id), undefined, 'the closed one went');
+  assert.deepEqual(service.listHere({ archived: true }).filter((ask) => ask.session.archived).map((ask) => ask.id), [kept.id]);
+});
+
+test('an archived session\'s kept ask is answered as any: closed, the session and the asker named to the event service', () => {
+  const { db, service, answered } = setup();
+  const ask = service.create({ conversationId: WORKER, createdBy: LEAD, question: 'Ship?', options: ['Yes', 'No'] });
+  db.prepare(`UPDATE conversations SET archived = 1 WHERE id = ?`).run(WORKER);
+  service.noteConversationArchived(WORKER);
+  assert.equal(service.answer(ask.id, { choice: 'Yes' }).status, 'answered');
+  // The event service tells only the live ones among them (relay-event-service noteQuestionAnswered).
+  assert.deepEqual(answered.at(-1).notify, [WORKER, LEAD]);
 });

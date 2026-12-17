@@ -11,9 +11,11 @@
 // A history row says what changed, by whom (the owner, an agent here, an
 // agent of a paired relay) and when: of its before and after values only
 // states, keys, kinds and which fields changed pass, never a note or a text
-// (but for a refused move's reason and the owner's reason for a reopen).
+// (but for a refused move's reason, the owner's reason for a reopen and a
+// released claim's note: the owner's, or the relay's when a session ended).
 
 import { actorClass } from './project-changed-events.mjs';
+import { CLAIM_RELEASE_NOTES } from './project-claim-release.mjs';
 import { HISTORY_PAGE } from './project-service.mjs';
 import { cleanActivity } from './project-activity.mjs';
 import { proposedByText } from './project-repo-card.mjs';
@@ -58,9 +60,24 @@ function reopenValues(value, who) {
   return out;
 }
 
+// A claim released (in_progress → ready): the owner's note ("claim
+// released by the owner[: reason]", at most 500 characters), or the
+// relay's own when a session ended ("claim released: session archived").
+// An agent's own words stay named only, as for a reopen.
+const RELEASE_NOTES = new Set(Object.values(CLAIM_RELEASE_NOTES));
+
+function releaseValues(value, who) {
+  const out = historyValues(value);
+  if (!out || typeof value.note !== 'string') return out;
+  if (who === 'owner') out.note = value.note.slice(0, 500);
+  else if (RELEASE_NOTES.has(value.note)) out.note = value.note;
+  return out;
+}
+
 function afterValues(entry, who) {
   if (entry.action === 'project.move_end') return moveEndValues(entry.after);
   if (entry.action === 'slice.state' && entry.before?.state === 'verified') return reopenValues(entry.after, who);
+  if (entry.action === 'slice.state' && entry.before?.state === 'in_progress' && entry.after?.state === 'ready') return releaseValues(entry.after, who);
   return historyValues(entry.after);
 }
 

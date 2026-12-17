@@ -44,6 +44,7 @@ import {
   commitCheckEvidence,
   normalizeRepoUrl,
 } from './project-commit-check.mjs';
+import { SLICE_TRANSITIONS, claimTakenBy, sameLineage, sliceTransitionRule } from './project-slice-rules.mjs';
 import { openDependencies, verifiedBeforeDependencyNote } from './project-warnings.mjs';
 import { notPerson, principalOf } from './relay-principal.mjs';
 
@@ -118,6 +119,7 @@ export const PROJECT_ERRORS = Object.freeze({
   noteRequired: 'PROJECT_NOTE_REQUIRED',
   evidenceRequired: 'PROJECT_EVIDENCE_REQUIRED',
   notClaimer: 'PROJECT_NOT_CLAIMER',
+  claimed: 'PROJECT_CLAIMED',
   notImplementer: 'PROJECT_NOT_IMPLEMENTER',
   sameSession: 'PROJECT_SAME_SESSION',
   lineageUnknown: 'PROJECT_LINEAGE_UNKNOWN',
@@ -160,6 +162,7 @@ const STATUS = Object.freeze({
   PROJECT_NOTE_REQUIRED: 400,
   PROJECT_EVIDENCE_REQUIRED: 400,
   PROJECT_NOT_CLAIMER: 403,
+  PROJECT_CLAIMED: 409,
   PROJECT_NOT_IMPLEMENTER: 403,
   PROJECT_SAME_SESSION: 403,
   PROJECT_LINEAGE_UNKNOWN: 403,
@@ -201,40 +204,7 @@ function fail(code, message, details) {
   throw new ProjectError(code, message, details);
 }
 
-/**
- * The slice states, row by row. `who`:
- * - any: any agent with a session, or the person;
- * - claimer: the lineage that claimed the slice, or the person;
- * - same_implementer: only the lineage recorded in `implemented_json`;
- * - slices: an agent with the `slices` right, or the person;
- * - person: the person on this relay only;
- * - verify: the verification rules (different lineage than every
- *   implementer; the person may verify directly).
- * `note`: the write needs a note. `claims`: the caller claims the slice.
- * `evidence`: 'repo' needs a commit or branch when the project has a repo;
- * 'update' is a new commit or branch. `reopen`: an owner reopen of verified.
- * A pair not listed is refused (PROJECT_TRANSITION); verified → dropped is
- * refused with PROJECT_REOPEN_FIRST; X → X is unchanged (no history row),
- * except implemented → implemented with new evidence.
- */
-export const SLICE_TRANSITIONS = Object.freeze([
-  { from: ['planned'], to: 'ready', who: 'any' },
-  { from: ['ready'], to: 'planned', who: 'any' },
-  { from: ['planned', 'ready'], to: 'in_progress', who: 'any', claims: true },
-  { from: ['in_progress'], to: 'ready', who: 'claimer', note: true },
-  { from: ['in_progress'], to: 'implemented', who: 'any', evidence: 'repo' },
-  { from: ['implemented'], to: 'implemented', who: 'same_implementer', evidence: 'update' },
-  { from: ['implemented'], to: 'in_progress', who: 'any', note: true, claims: true },
-  { from: ['implemented'], to: 'verified', who: 'verify' },
-  { from: ['planned', 'ready', 'in_progress', 'implemented'], to: 'dropped', who: 'slices', note: true },
-  { from: ['dropped'], to: 'planned', who: 'slices' },
-  { from: ['verified'], to: 'in_progress', who: 'person', note: true, claims: true, reopen: true },
-  { from: ['verified'], to: 'implemented', who: 'person', note: true, reopen: true },
-].map((row) => Object.freeze({ ...row, from: Object.freeze(row.from) })));
-
-export function sliceTransitionRule(from, to) {
-  return SLICE_TRANSITIONS.find((row) => row.to === to && row.from.includes(from)) || null;
-}
+export { SLICE_TRANSITIONS, sliceTransitionRule };
 
 // The rule proposals that may wait for the owner at once: per project, and
 // per proposing session.
@@ -525,11 +495,6 @@ export function actorKindOf(req, remoteFacts = null) {
   return null;
 }
 
-function sameLineage(a, b) {
-  return !!(a && b && a.relayId && a.conversationId
-    && a.relayId === b.relayId && a.conversationId === b.conversationId);
-}
-
 // Every session that corrected a slice's implemented evidence, once each
 // (a record from before correctors were kept has correctedBy alone).
 function correctorsOf(implemented) {
@@ -746,6 +711,14 @@ export function createProjectService({
     // A re-check's result in a pending verification's evidence: an open card shows it.
     updateVerificationEvidence: (...args) => moved(repository.updateVerificationEvidence(...args)),
   };
+  // A session's title on this relay, '' when it has none or is gone.
+  function conversationTitle(conversationId) {
+    try {
+      return text(db.prepare('SELECT title FROM conversations WHERE id = ?').get(conversationId)?.title);
+    } catch {
+      return '';
+    }
+  }
   function fire({ changes, verifications }) {
     for (const change of changes) {
       if (typeof onChange !== 'function') break;
@@ -925,11 +898,15 @@ export function createProjectService({
       : kind === 'milestone'
         ? repo.lastHistoryOfMilestone(projectId, row.id)
         : repo.lastHistoryOfProject(projectId);
-    fail(PROJECT_ERRORS.conflict, `the ${kind} changed since version ${wanted}`, {
+    const won = lastBy(last);
+    const who = !won.by ? 'someone' : won.by.kind === 'person' ? 'the owner'
+      : `session ${won.by.conversationId || '?'}${won.by.relayName ? ` on relay "${won.by.relayName}"` : ''}`;
+    fail(PROJECT_ERRORS.conflict, `the ${kind} changed since version ${wanted} (now ${row.version}): changed by ${who}${won.at ? ` at ${won.at}` : ''}; re-read and retry if still valid`, {
       [`${kind}Id`]: row.id,
       state: row.state,
       version: row.version,
-      ...lastBy(last),
+      ...won,
+      ...(kind === 'slice' ? { slice: sliceView(row) } : {}),
     });
   }
 
@@ -1461,15 +1438,13 @@ export function createProjectService({
     },
     /**
      * The move did not happen: the project takes writes here again. `note`:
-     * the reason the other relay's person gave for a Refuse; `forced` and
-     * `case`: the person here cancelled it while the other relay could not
-     * be asked.
+     * the reason the other relay's person gave for a Refuse.
      */
-    end(projectId, { moveId, toRelayId, code = null, note = null, forced = false, case: cause = null }) {
+    end(projectId, { moveId, toRelayId, code = null, note = null }) {
       const project = repo.projectById(projectId);
       if (!project?.moving_at) return false;
       repo.updateProject(projectId, { moving_at: null });
-      const after = { moveId, toRelayId, code, ...(typeof note === 'string' ? { note } : {}), ...(forced ? { forced: true, case: cause } : {}) };
+      const after = { moveId, toRelayId, code, ...(typeof note === 'string' ? { note } : {}) };
       noteChange({ projectId, historySeq: moveHistory(projectId, iso(), 'project.move_end', after, self) });
       return true;
     },
@@ -2220,6 +2195,15 @@ export function createProjectService({
       if (from === 'verified' && to === 'verified' && !isPersonActor(actor)) {
         const rechecked = recheckVerified(ctx, slice, { commit, implementedBefore, commitCheck: opts.commitCheck, recheckOf: opts.recheckOf });
         if (rechecked) return rechecked;
+      }
+      // in_progress is one session's: another agent's claim is refused, the
+      // holder's own is unchanged. The owner releases a claim by hand.
+      const holder = to === 'in_progress' && !isPersonActor(actor) ? claimTakenBy(actor, slice) : null;
+      if (holder) {
+        // A session of this relay is named by its title too; another relay's title is not known here.
+        const title = holder.relayId === self ? conversationTitle(holder.conversationId) : '';
+        if (title) holder.title = title;
+        fail(PROJECT_ERRORS.claimed, 'another session holds the slice', { sliceId: slice.id, state: from, version: slice.version, holder });
       }
       if (from === to && !evidenceUpdate) return answerOf(slice, { unchanged: true });
       const rule = sliceTransitionRule(from, to);

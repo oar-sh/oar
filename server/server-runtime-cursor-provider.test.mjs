@@ -17,6 +17,9 @@ const source = fs.readFileSync(sourcePath, 'utf8').replace(/\r\n/g, '\n');
 // own module (services/cursor-provider-settings.mjs).
 const cursorPath = fileURLToPath(new URL('./services/cursor-provider-settings.mjs', import.meta.url));
 const cursorSource = fs.readFileSync(cursorPath, 'utf8').replace(/\r\n/g, '\n');
+// The launch environment is built in its own module.
+const launchEnvPath = fileURLToPath(new URL('./services/session-worker-launch-env.mjs', import.meta.url));
+const launchEnvModuleSource = fs.readFileSync(launchEnvPath, 'utf8').replace(/\r\n/g, '\n');
 
 function sliceBetween(startMarker, endMarker) {
   const start = source.indexOf(startMarker);
@@ -75,10 +78,11 @@ test('runtime_sessions migration adds the cursor_agent_id column', () => {
 });
 
 test('worker launch env binds cursor sessions with the stored API key', () => {
-  const launchSource = sliceBetween(
-    'function buildSessionWorkerLaunchEnvForSession(',
-    '\nfunction buildSessionWorkerLaunchEnvWithAgentToken(',
-  );
+  const from = launchEnvModuleSource.indexOf('function buildSessionWorkerLaunchEnvForSession(');
+  assert.notEqual(from, -1);
+  const to = launchEnvModuleSource.indexOf('\nfunction buildSessionWorkerLaunchEnvWithAgentToken(', from);
+  assert.notEqual(to, -1, 'missing function buildSessionWorkerLaunchEnvWithAgentToken(');
+  const launchSource = launchEnvModuleSource.slice(from, to);
   assert.match(launchSource, /if \(providerType === 'cursor'\) \{/);
   assert.match(launchSource, /applyCursorProviderEnvironment\(cleared, \{/);
   assert.match(launchSource, /apiKey: cursorSettings\.apiKey,/);

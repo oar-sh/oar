@@ -141,8 +141,9 @@ an unschedule it stays until you answer or dismiss it.
 and Copilot directly; Grok through OAR's MCP server). Before 0.9.18
 it was called `remote_relay`; OAR's MCP server still runs a call to the old name but lists only the
 new one, and Claude's tool is `mcp__relay__relay_tool` (Grok's `oar__relay_tool`). Its results are compact
-JSON (no indentation). Sessions get it
-while at least one relay is paired or [agent sessions](#agent-sessions) are switched on. Per paired
+JSON (no indentation). Every session has it, on every provider but Claude Cloud (its sandbox has none,
+as before), whatever is paired or set: the relay judges each call, and with no relay paired and
+[agent sessions](#agent-sessions) off, `list_relays` says so. Per paired
 relay, **Agents may** limits it to *read only*, *read and prompt* (existing sessions) or *full*
 (also create sessions, change their settings, stop turns, archive). No setting lets an agent answer a
 question card, a Safety check or a plan card: those are yours alone (an agent token gets 403
@@ -672,8 +673,11 @@ approves nothing else, but its answer is your own reply to that question. It nev
 message for the limit on how many prompts agents may send each other before you write: answering
 an ask does not let agents go on longer without you. No agent answers any question, an ask or a
 card: `answer_question` is refused (`AUTH_PERSON_REQUIRED`), and an agent token gets 403 on the
-answer routes. Only you answer, in its session or this relay's Inbox; a paired relay's questions
-are answered on that relay.
+answer routes. Only you answer, in its session or this relay's Inbox. A paired relay's cards are
+answered on that relay, or in this relay's Inbox when that relay runs 0.9.44 and lets this one
+answer them: **prompt** for asks, questions, plan cards and project moves, **full** set by that
+relay's owner for approval cards and Claude Cloud permissions, and a Safety check only on that
+relay (see [The Inbox](#the-inbox)).
 
 ### The Inbox
 
@@ -686,19 +690,47 @@ day under a divider; **Unanswered** hides it, and **This relay** hides the paire
 relay the items are split by their session's group, by name with **No group** last, and
 **Groups ▾** narrows the list to the groups you tick. A paired relay's groups show when it runs OAR
 0.9.32 or later; an older one lists its items without groups. **➖** folds every card to one line
-and **➕** opens them again; a relay or a group folds to its heading and counts. Plan cards are listed too (see [the web UI](web-ui.md#relay-modes)); a paired
-relay's plan card shows only its title and status, with **Open there**, and is never answered
-over the pairing.
+and **➕** opens them again; a relay or a group folds to its heading and counts. Plan cards are listed too (see [the web UI](web-ui.md#relay-modes)).
+Each paired relay's heading and cards say whether it is **online** or **offline** (it answered
+the Inbox's last read, or not).
 
 You answer an ask of this relay here as in its session: an option, typed text, or **Dismiss**. A
 card a session on this relay waits on is answered here as well (a card with several fields or
-several picks opens its session instead). A paired relay's asks and cards, its approval cards and
-Safety checks above all, are answered only on that relay, by you signed in there: the Inbox shows
-them with the question and its details, and **Open there**, which opens that relay's web UI on the
-session (`?conv=…`). When that relay runs OAR 0.9.27 or later, an ask, a plain card or an approval
-also gets option buttons that open the question on that relay in a small window, where you
-confirm the answer (see [the web UI](web-ui.md#notifications-and-the-app)). The pairing carries no
-answers, so a relay you paired with can never approve anything here, nor this one there.
+several picks opens its session instead).
+
+A paired relay's cards are answered here too, without leaving the page, when that relay runs this
+version and lets this relay answer them: in its Settings → Relays, its entry for this relay needs
+**prompt** for asks, questions, plan cards and project moves, and **full** for approval cards. A
+relay with **read** takes no answer from here. Approvals and Claude Cloud permissions need **full**
+set by that relay's owner: where this relay added that one one way, its level there is the default,
+so those cards are answered there, and here they say why and keep **Open there**. The answer goes
+over the pairing; that relay keeps the single-answer check, so a card answered there meanwhile says
+so, and the Inbox shows it as it is now. **Open there** stays beside the buttons. A Safety check is
+answered only on its own relay, by you signed in there, and so are a card with several fields or
+several picks and every card of a relay that does not let this one answer or runs an older OAR: the
+Inbox shows them with the question and its details, and **Open there**, which opens that relay's
+web UI on the session (`?conv=…`). When that relay runs OAR 0.9.27 or later, an ask, a plain card
+or an approval it does not let this relay answer gets option buttons that open the question on that
+relay in a small window, where you confirm the answer (see [the web
+UI](web-ui.md#notifications-and-the-app)).
+
+**Held answers.** An answer to a relay that does not take it within 15 seconds (offline, say) is
+kept here: the card says **Waiting for <relay>, held since …** with **Withdraw**, and no longer
+counts as waiting. This relay sends held answers in order once that relay is back; until then
+**Withdraw** takes one back, and it is never sent; one already on its way says **Sending to <relay>
+now**. A held answer that relay then refuses (answered there meanwhile, say) is **Lost**: its card
+says why for a day, and the Inbox tells you once in each browser. An answer whose card is not
+listed (its relay is offline) shows under that relay's heading. The session that asked stays
+waiting until the answer arrives.
+
+**Cards of archived sessions.** Archiving a session keeps its unanswered asks. When the session
+has any, **Archive** in its menu asks first: keep them, withdraw them (they close and nobody is
+told), or cancel. An agent that archives a session with `relay_tool` keeps them and reads how many
+("2 unanswered cards kept"). A kept card leaves the Inbox and its count;
+**Show cards from archived sessions** lists it again, marked **archived session**, with the cards
+the archive withdrew (read-only, for about a week) and those of paired relays that run this
+version. A kept ask is answered as any: the archived session is not woken, and the session that
+asked is told when it is live. Unarchiving the session brings its kept cards back to the Inbox.
 
 A paired relay's approval card says what it is about, never what the agent would send: its kind
 ("New session · the session waits", Loop guard, Write, Session settings, Watch, Start sessions)
@@ -787,7 +819,15 @@ project; a relay that does not answer shows its last list.
 
 The pairing's permission on the calling relay applies first: **read** for the reads, **prompt** for
 `update_slice`, **full** for `update_project`. The rights a write needs (see below) are asked on the
-calling relay, before anything is sent. The relay that keeps the project takes such calls only with
+calling relay, before anything is sent. Two steps stay the owner's whatever rights the calling
+relay grants: an agent of a paired relay never closes a milestone or changes the project's name or
+goal on the relay that keeps it. Such a call is refused with 403 `PROJECT_OWNER_ONLY` on the calling
+relay, before any card is shown or anything is sent, and by the project's relay too; nothing is
+changed. It may still propose a repository (the owner confirms it), create a project (with the
+right to create), and park, unpark and move a slice into a parked milestone (with the right to
+close, park and unpark). The agents on the project's own relay keep both steps with their rights,
+and the owner closes and renames on that relay's project page (**Open there**). The relay that
+keeps the project takes such calls only with
 a current pairing key and while it takes calls from paired relays at all. It records the calling
 relay and session as the actor, and a write it already took is not taken twice (a call that got no
 answer is sent once more and answered as a duplicate). A project that moved to another relay is
@@ -807,35 +847,36 @@ from this version on: earlier turns are not counted, and one turn can count unde
 when a later run of it first reported after its session moved. With calls from paired relays off,
 it is told nothing.
 
-**Updates for a paired relay that does not answer.** A slice update that needs none of your leave
-(no notes, no drop, not back to planned) waits on this relay and is delivered there, in order, once
-that relay answers again. Until then it is not counted as done: the agent is told
-`{"ok": true, "status": "queued", "applied": false, "writeId", "note"}`, with a note that the update
-has not been applied yet, and `read_project` from this relay lists it under `pendingWrites` and marks
-its slice `updatePending`. An update the agent names by key waits only when this relay has read that
-project since it last started, and so does a `verified` (it needs the project's repo); after a
-restart, the agent gives ids until it reads the project again. A write that was sent and got no
-answer may already be applied there: whatever it is, it waits under the same write id, the agent is
-told `{"ok": true, "status": "queued", "applied": null, "outcome": "unknown", "writeId", "note"}`, and
-the delivery confirms it. Everything else answers `REMOTE_RELAY_OFFLINE` and nothing is kept. A new
-update never overtakes the waiting ones of its project, also when the project moved to another relay
-meanwhile, and the projects of other relays do not wait for it; it is checked against the project as
-it is once they were delivered. Before each delivery this relay checks its side again: a pairing
-set to **read** in the meantime refuses the update here, an update whose session was deleted is
-dropped with nothing sent, and the updates for a relay that is no longer paired are held until it
-is paired again. A delivery asks no card and does not count toward the agent's limits. A server
-error there, or a request to slow down, leaves the update waiting for the next try. An update
-refused there, or still waiting after 14 days, is told once to the session that made it, if it is
-still open (a `project_outbox` relay event naming ids, keys, states and codes); the outcome stays
-on this relay either way.
+**Updates for a paired relay that does not answer.** A project lives on one relay, and a write from
+another relay goes there or nowhere. When that relay does not answer, the call fails at once with
+503 `PROJECT_HOME_OFFLINE`, naming the relay and when it was last seen (`details.lastSeenAt`); the
+body keeps `relayCode: "REMOTE_RELAY_OFFLINE"`, the code such an answer had before. Nothing is
+sent, changed or kept on this relay, and reads fail the same way: no copy is served as current. A
+write that was sent and got no answer may already be applied there: it answers the same with
+`details.outcome: "unknown"` and its `writeId`, and the agent reads the project before writing
+again (a retry with the same write id is answered as a duplicate there).
+
+An agent passes the `version` it read with a state change, a notes replace, a move or a rename.
+When the slice, milestone or project changed since, nothing is written: 409 `PROJECT_CONFLICT`
+carries the current slice, who changed it and when. A relay on an older OAR would not check it, so
+a write with a version to it is refused here with 409 `PROJECT_HOME_OUTDATED` and nothing is sent.
+
+Updates an older OAR queued on this relay before this version are still delivered, once each and
+in order; `read_project` from this relay lists them under `pendingWrites` and marks their slice
+`updatePending`, and a new write to that project is refused until they are out. A queued update
+whose version no longer matches is refused there, never applied. Before each delivery this relay
+checks its side again: a pairing set to **read** in the meantime refuses the update here, an update
+whose session was deleted is dropped with nothing sent, and the updates for a relay that is no
+longer paired are held until it is paired again. An update refused there, or still waiting after
+14 days, is told once to the session that made it, if it is still open (a `project_outbox` relay
+event naming ids, keys, states and codes); the outcome stays on this relay either way.
 
 **A project that moves to another relay.** A project can move, at your request alone, from the relay
 that keeps it to a paired relay. The project goes over whole, in one step: milestones, slices, links, history,
 verifications, and the write ids it took, so a write that is sent again is still answered as a
 duplicate there. While it moves, reads answer as before and carry `"moving": true`; after an hour
 without an answer from the other relay they also carry `moveStuck` (since when, and to which
-relay). Writes then answer 503 `PROJECT_MOVING`, except an `update_slice` that needs none of your
-leave: it waits as described above and lands once, in order, wherever the project ends up. When
+relay). Writes then answer 503 `PROJECT_MOVING`, and nothing waits. When
 the other relay takes the project, the old relay keeps only a pointer to it: calls there by the
 project's id answer `PROJECT_MOVED` with the new relay's id and are followed once. The sessions on
 both relays that work on the project then name the new relay. Sessions on other relays follow the
@@ -854,7 +895,9 @@ comes from, with **Accept** and **Refuse**. Nothing lands before **Accept**; unt
 stays moving on its old relay, whose page says it waits for the other relay's owner. **Accept**
 first asks the old relay whether the move is still open, and goes through only when it is; when the
 old relay cannot be asked, or does not take requests from paired relays right now, **Accept** says
-which and the card stays. **Refuse** takes an optional
+which and the card stays. An old relay without that question goes through only when its identity
+shows an OAR from before it; one that does not answer moves nothing, so a project never moves away
+from a home that is away. Only the home starts a move, by its owner. **Refuse** takes an optional
 reason (plain text, at most 500 characters): the move ends on both relays, and the old relay shows
 the reason in the project's history. The same move sent twice makes one card; a newer move of the
 same project from the same relay replaces the older card. A relay holds at most 10 such cards per
@@ -865,13 +908,22 @@ the list of relays to move to says so.
 project, the move ends as moved; when its owner refused it, or it never got the move, it is cancelled
 and the project takes writes here again; while the owner has not answered, or the relay cannot be
 asked, the project stays moving. **Cancel move** asks the other relay to withdraw its card: the move
-is cancelled, unless that relay took the project already. When the other relay cannot be asked at
-all (it is no longer paired with this one, it refuses this relay's key, or it runs an OAR without
-moves), **Cancel move** asks you and then cancels the move here alone; the history says so. It is
-never done while the other relay only does not answer, nor for five minutes after its owner pressed
-**Accept**; once its owner pressed **Accept**, the question warns that the project may already be
-there. If that relay took the project before, the project is then on both relays; an **Accept**
-pressed there after the cancel finds the move cancelled, and its card is withdrawn.
+is cancelled, unless that relay took the project already. Only the other relay's answer ends a
+move, never this relay alone: while it cannot be asked (it is no longer paired with this one, it
+refuses this relay's key, or it runs an OAR without moves), while it does not answer, and also once
+its owner pressed **Accept**, the project stays moving, since that relay may hold the project and a
+project has one home. The page says why it waits and what ends it: pair the relays again, update
+that relay, or wait for its answer; then **Resolve now** or **Cancel move**.
+
+**Projects with the same name on two relays.** Each relay's projects stay its own: nothing moves,
+each project keeps its own id, and nothing is merged. Once per paired relay, this relay compares its
+projects with that relay's list: the same key or the same name (case and outer spaces aside) makes a
+pair; drafts, archived and moving projects are left out on both sides. The pairs it finds show as one
+**Same name** card in this relay's Inbox, never on a paired relay: up to 20 pairs, each with the
+other relay's name and the key and name on each side, then how many more. The card only tells you;
+its one button is **Dismiss**, and a dismissed card comes back only when a relay paired later brings
+pairs not found before. A relay that cannot be asked yet (offline, added one way, its identity held,
+or on an older OAR) is tried again about every ten minutes until it answers, then not again.
 
 **What an agent may do by itself.** Move a slice through planned, ready, in progress and
 implemented, verify a slice another session implemented, and add a link to a slice. A session that
@@ -1017,6 +1069,9 @@ there.
   slice's notes.
 - **Close, park and unpark milestones**: close a milestone, park and unpark one, and move a slice
   from an open milestone into a parked one (with the right to plan).
+
+An agent of a paired relay never closes a milestone or changes the name or goal here, whatever
+rights its relay granted (`PROJECT_OWNER_ONLY`, see above).
 
 Each works like **Create session groups**: **Ask** (the default) shows a card on the agent's turn
 (**Allow once**, **Allow for this session**, **Always allow**, **No**), and **Always allow** lets

@@ -45,6 +45,11 @@ function collectTestFiles(dir, out = []) {
 // never sees. Binary blobs are skipped — a regex cannot read a screenshot,
 // which is a real blind spot worth naming rather than papering over: images
 // have to be reviewed by eye before they are committed.
+// Plans (docs/plans/) live on private plan branches only and are cleaned by
+// hand before anything is landed publicly, so the working-tree sweep skips
+// them even when force-added. Commits pushed to the public remote are still
+// scanned in full by scripts/pre-push.mjs.
+const PLANS_DIR = 'docs/plans/';
 const TEXT_FILE_RE = /\.(mjs|js|cjs|ts|json|md|html|css|svg|yml|yaml|sh|ps1|webmanifest)$/i;
 
 // Returns null — not an empty list — when git cannot answer (no git on PATH,
@@ -67,7 +72,7 @@ function collectTrackedTextFiles() {
     return null;
   }
   return listed.split('\0')
-    .filter((rel) => rel && TEXT_FILE_RE.test(rel) && rel !== 'package-lock.json')
+    .filter((rel) => rel && TEXT_FILE_RE.test(rel) && rel !== 'package-lock.json' && !rel.startsWith(PLANS_DIR))
     .map((rel) => path.join(repoRoot, rel))
     .filter((full) => path.resolve(full) !== SELF && fs.existsSync(full));
 }

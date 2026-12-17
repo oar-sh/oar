@@ -24,8 +24,13 @@
  *   brings up to date until it is closed, then the conversation that asked
  *   is told (applyRemoteStatus).
  *
- * A pending ask ends when its session is archived or deleted (cancelled,
- * nobody told) and moves with a compaction. Closed asks are kept a week.
+ * A pending ask ends when its session is deleted (cancelled, nobody told)
+ * and moves with a compaction. An archive keeps it pending unless the person
+ * chose to withdraw the session's cards (noteConversationArchived): the Inbox
+ * leaves it out and the badge does not count it, until the Inbox is asked for
+ * archived sessions' cards (listHere `archived`); it can still be answered,
+ * and the answer reaches whoever asked if that one is live. Closed asks are
+ * kept a week; a pending one is never pruned.
  *
  * The relay asks too: the loop guard's card for a held schedule firing
  * (createLoopGuardCard). It has no asker (`created_by` NULL, so no agent may
@@ -116,6 +121,9 @@ export function createRelayAskService({
   // An agent's card here, once the person answered or dismissed it (a plan
   // stub's slice takes the answer, project-service.mjs answerStub).
   onAnswered = () => {},
+  // A paired relay's name by its relay id: an answer from a paired relay's
+  // Inbox stores that relay's id (its key's), and is shown by its name.
+  relayNameOf = () => null,
   // An agent's card about to be answered: `{ code, message, ... }` refuses
   // the answer and the card stays open (a plan stub on an archived or moving
   // project, project-service.mjs stubAnswerBlock), null lets it through. Not
@@ -160,11 +168,21 @@ export function createRelayAskService({
     `) : null,
     get: db.prepare(`SELECT * FROM relay_asks WHERE id = ?`),
     getMirror: db.prepare(`SELECT * FROM relay_asks WHERE relay_id = ? AND remote_id = ?`),
-    // The Inbox: this relay's asks, pending and closed since.
+    // The Inbox: this relay's asks, pending and closed since, in sessions
+    // that are not archived.
     listHere: db.prepare(`
-      SELECT * FROM relay_asks
-      WHERE relay_id = 'self' AND (status = 'pending' OR (status IN ('answered', 'dismissed') AND answered_at >= ?))
-      ORDER BY created_at DESC, rowid DESC LIMIT ?
+      SELECT a.* FROM relay_asks a LEFT JOIN conversations c ON c.id = a.conversation_id
+      WHERE a.relay_id = 'self' AND COALESCE(c.archived, 0) <> 1
+        AND (a.status = 'pending' OR (a.status IN ('answered', 'dismissed') AND a.answered_at >= ?))
+      ORDER BY a.created_at DESC, a.rowid DESC LIMIT ?
+    `),
+    // The Inbox asked for archived sessions' cards: theirs, pending, closed
+    // since, and those the archive cancelled (kept until the prune).
+    listArchivedHere: db.prepare(`
+      SELECT a.* FROM relay_asks a JOIN conversations c ON c.id = a.conversation_id
+      WHERE a.relay_id = 'self' AND c.archived = 1 AND COALESCE(c.status, '') <> 'deleted'
+        AND (a.status IN ('pending', 'cancelled') OR (a.status IN ('answered', 'dismissed') AND a.answered_at >= ?))
+      ORDER BY a.created_at DESC, a.rowid DESC LIMIT ?
     `),
     // list_questions: the asks in a session or asked by it, mirrors included.
     listOf: db.prepare(`
@@ -184,7 +202,11 @@ export function createRelayAskService({
     // What carryIn and carryBy are about to move.
     listCarryIn: db.prepare(`SELECT id FROM relay_asks WHERE relay_id = 'self' AND conversation_id = ? AND status = 'pending'`),
     listCarryBy: db.prepare(`SELECT id FROM relay_asks WHERE created_by = ? AND status = 'pending'`),
-    countPendingHere: db.prepare(`SELECT COUNT(*) AS n FROM relay_asks WHERE relay_id = 'self' AND status = 'pending'`),
+    // The badge: an archived session's cards do not count.
+    countPendingHere: db.prepare(`
+      SELECT COUNT(*) AS n FROM relay_asks a LEFT JOIN conversations c ON c.id = a.conversation_id
+      WHERE a.relay_id = 'self' AND a.status = 'pending' AND COALESCE(c.archived, 0) <> 1
+    `),
     countPendingIn: db.prepare(`SELECT COUNT(*) AS n FROM relay_asks WHERE relay_id = 'self' AND conversation_id = ? AND status = 'pending'`),
     countPendingBy: db.prepare(`SELECT COUNT(*) AS n FROM relay_asks WHERE created_by = ? AND status = 'pending'`),
     // The relay's own cards in a conversation (filtered again on the parsed marker).
@@ -249,6 +271,17 @@ export function createRelayAskService({
     return !!row && Number(row.archived || 0) !== 1 && toText(row.status) !== 'deleted';
   }
 
+  // `answered_via` as shown: a paired relay's name for its relay id, else as
+  // stored (a name, before answers carried the key's relay id).
+  function viaName(value) {
+    const via = toText(value);
+    let name = '';
+    try {
+      name = toText(relayNameOf(via));
+    } catch {}
+    return clip(name || via, 60);
+  }
+
   /** An ask as agents, the session's card and the Inbox see it. */
   function shape(row) {
     if (!row) return null;
@@ -270,6 +303,8 @@ export function createRelayAskService({
         title: (mirror ? toText(row.conversation_title) : toText(session?.title)) || null,
         // Who started the session: the owner, or an agent (the Inbox's filter).
         ...(mirror ? {} : { startedBy: toText(session?.origin_json) ? 'agent' : 'owner' }),
+        // Its session is archived: the Inbox shows it only when asked to.
+        ...(!mirror && Number(session?.archived || 0) === 1 ? { archived: true } : {}),
       },
       // The card views of relay questions read these names.
       conversationId: row.conversation_id,
@@ -283,7 +318,7 @@ export function createRelayAskService({
       status: row.status,
       ...(row.status === 'answered' ? { answer: row.answer || '', choice: toText(row.choice) || null } : {}),
       ...(closed && row.answered_at ? { answeredAt: row.answered_at } : {}),
-      ...(closed && toText(row.answered_via) ? { answeredVia: toText(row.answered_via) } : {}),
+      ...(closed && toText(row.answered_via) ? { answeredVia: viaName(row.answered_via) } : {}),
       // Who asked: a conversation here, or a paired relay's agent.
       askedBy: creator
         ? { relay: creator.relayName || null, conversationId: creator.conversationId || null, title: creator.conversationTitle || null }
@@ -441,11 +476,20 @@ export function createRelayAskService({
     return row && row.relay_id === SELF ? shape(row) : null;
   }
 
-  /** The Inbox's asks of this relay: pending, and those closed in the last answeredKeepMs. */
-  function listHere() {
+  /**
+   * The Inbox's asks of this relay: pending, and those closed in the last
+   * answeredKeepMs, of sessions that are not archived. `archived`: those of
+   * archived sessions too (session.archived), with the ones their archive
+   * cancelled.
+   */
+  function listHere({ archived = false } = {}) {
     if (!available) return [];
     const since = new Date(now() - RELAY_ASK_LIMITS.answeredKeepMs).toISOString();
-    return sql.listHere.all(since, RELAY_ASK_LIMITS.listMax).map(shape);
+    const rows = sql.listHere.all(since, RELAY_ASK_LIMITS.listMax);
+    if (archived !== true) return rows.map(shape);
+    const more = sql.listArchivedHere.all(since, RELAY_ASK_LIMITS.listMax);
+    const byNewest = (a, b) => String(b.created_at).localeCompare(String(a.created_at));
+    return [...rows, ...more].sort(byNewest).map(shape);
   }
 
   /**
@@ -480,7 +524,7 @@ export function createRelayAskService({
     const ask = shape(row);
     // `via`: the paired relay whose Inbox it came from; none for this relay's
     // own UI (the event service names this relay then).
-    const via = toText(row.answered_via) ? { via: toText(row.answered_via) } : {};
+    const via = toText(row.answered_via) ? { via: viaName(row.answered_via) } : {};
     const detail = row.status === 'answered'
       ? { questionId: row.id, prompt: row.question, answer: row.answer || '', choice: toText(row.choice), ...via }
       : { questionId: row.id, prompt: row.question, dismissed: true, ...via };
@@ -579,6 +623,40 @@ export function createRelayAskService({
     return cancelled;
   }
 
+  /**
+   * Its session was archived. `withdraw`: the person chose to withdraw its
+   * cards, which end as on a delete (noteConversationGone). Else they stay
+   * pending, and so do the mirrors it asked; only the relay's own cards (the
+   * loop guard's, whose schedules end with the archive) are withdrawn.
+   * Returns `{ kept, withdrawn }`, the session's cards here.
+   */
+  function noteConversationArchived(conversationId, { withdraw: withdrawAll = false } = {}) {
+    if (!available) return { kept: 0, withdrawn: 0 };
+    const id = toText(conversationId);
+    if (!id) return { kept: 0, withdrawn: 0 };
+    if (withdrawAll) {
+      const withdrawn = sql.listPendingIn.all(id).length;
+      noteConversationGone(id);
+      return { kept: 0, withdrawn };
+    }
+    const withdrawn = withdrawLoopGuardCards(id);
+    const kept = Number(sql.countPendingIn.get(id)?.n || 0);
+    if (kept) log(`conv=${shortId(id)} archived: ${kept} pending question${kept === 1 ? '' : 's'} kept`);
+    return { kept, withdrawn };
+  }
+
+  /** The pending cards in a session here (the archive's warning). */
+  function pendingCountIn(conversationId) {
+    if (!available) return 0;
+    const id = toText(conversationId);
+    if (!id) return 0;
+    try {
+      return Number(sql.countPendingIn.get(id)?.n || 0);
+    } catch {
+      return 0;
+    }
+  }
+
   /** A compaction: the successor takes over the asks in and by the conversation. */
   function carryToCompacted(sourceId, targetId) {
     if (!available) return 0;
@@ -623,7 +701,7 @@ export function createRelayAskService({
         ...(row.status === 'answered' ? { answer: row.answer || '', choice: toText(row.choice) || null } : {}),
         ...(row.answered_at ? { answeredAt: row.answered_at } : {}),
         // A paired relay's Inbox it was answered from (none: this relay's UI).
-        ...(toText(row.answered_via) ? { answeredVia: toText(row.answered_via) } : {}),
+        ...(toText(row.answered_via) ? { answeredVia: viaName(row.answered_via) } : {}),
         session: { id: row.conversation_id, title: toText(conversation(row.conversation_id)?.title) || null },
       };
     });
@@ -763,6 +841,8 @@ export function createRelayAskService({
     dismiss,
     withdraw,
     noteConversationGone,
+    noteConversationArchived,
+    pendingCountIn,
     carryToCompacted,
     statusForRelay,
     addMirror,

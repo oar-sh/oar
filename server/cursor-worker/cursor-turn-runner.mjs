@@ -14,7 +14,6 @@ import {
 import { createAskUserTool } from './cursor-ask-user-tool.mjs';
 import { createPreviewTool } from './cursor-preview-tool.mjs';
 import { createRemoteRelayTool } from './cursor-remote-relay-tool.mjs';
-import { createRemoteRelayToolGate } from '../../shared/remote-relay-tool-core.mjs';
 import {
   buildCursorSubagentAgents,
   cursorSubagentRosterFingerprint,
@@ -123,9 +122,6 @@ export function createCursorTurnRunner({
   // The error an agent started in `cwd` fails with up front, or null
   // (shared/worker-runtime/working-directory.mjs).
   checkWorkingDirectoryImpl = missingWorkingDirectoryError,
-  // Whether agent handles carry the relay's `relay_tool` tool
-  // (shared/remote-relay-tool-core.mjs). Default: ask the relay.
-  remoteRelayToolGate = null,
   dbg = () => {},
 } = {}) {
   // Unlike the Claude worker, the agent handle (and the custom tools bound
@@ -180,6 +176,19 @@ export function createCursorTurnRunner({
     getConversationId: () => activeMessage?.conversationId || sdkSessionId || '',
     dbg,
   });
+  const remoteRelayTool = createRemoteRelayTool({
+    api,
+    getConversationId: () => activeMessage?.conversationId || sdkSessionId || '',
+    onCallStart: () => { pendingRemoteRelayCalls += 1; },
+    onCallEnd: () => { pendingRemoteRelayCalls -= 1; },
+    // The running turn's signal, read when the call starts: a Stop (or the
+    // auth retry burning a dead attempt) cancels the pending relay request.
+    // Between turns there is none — the last turn's may be aborted already.
+    getAbortSignal: () => (waitingForTurn ? currentAbortController?.signal || null : null),
+    dbg,
+  });
+  // Every handle carries the same set, `relay_tool` included: the relay
+  // refuses per call what this relay's pairings and settings do not allow.
   const customTools = {
     ask_user: {
       description: askUserTool.description,
@@ -198,36 +207,12 @@ export function createCursorTurnRunner({
       inputSchema: previewTool.inputSchema,
       execute: previewTool.execute,
     },
+    [remoteRelayTool.name]: {
+      description: remoteRelayTool.description,
+      inputSchema: remoteRelayTool.inputSchema,
+      execute: remoteRelayTool.execute,
+    },
   };
-  // `relay_tool` joins the set only while this relay has paired remotes.
-  // Asked once when the worker starts; the first handle waits for the answer
-  // (it is created asynchronously anyway), and every handle creation refreshes
-  // it so a later rebuild picks up a remote paired in the meantime.
-  const remoteRelayGate = remoteRelayToolGate || createRemoteRelayToolGate({ api });
-  void remoteRelayGate.refresh();
-  const remoteRelayTool = createRemoteRelayTool({
-    api,
-    getConversationId: () => activeMessage?.conversationId || sdkSessionId || '',
-    onCallStart: () => { pendingRemoteRelayCalls += 1; },
-    onCallEnd: () => { pendingRemoteRelayCalls -= 1; },
-    // The running turn's signal, read when the call starts: a Stop (or the
-    // auth retry burning a dead attempt) cancels the pending relay request.
-    // Between turns there is none — the last turn's may be aborted already.
-    getAbortSignal: () => (waitingForTurn ? currentAbortController?.signal || null : null),
-    dbg,
-  });
-
-  function customToolsForHandle() {
-    if (!remoteRelayGate.isEnabled()) return customTools;
-    return {
-      ...customTools,
-      [remoteRelayTool.name]: {
-        description: remoteRelayTool.description,
-        inputSchema: remoteRelayTool.inputSchema,
-        execute: remoteRelayTool.execute,
-      },
-    };
-  }
 
   function hasPendingClientWork() {
     return pendingAskUserCalls > 0 || pendingRemoteRelayCalls > 0;
@@ -310,9 +295,7 @@ export function createCursorTurnRunner({
       if (missingFolder) throw missingFolder;
       const durableId = String(message.cursorAgentId || '').trim() || cursorAgentId;
       const agents = buildCursorSubagentAgents(rosterModels);
-      await remoteRelayGate.ready();
-      const options = { apiKey, model, cwd, storeDir, sdkSessionId, customTools: customToolsForHandle(), agents, dbg };
-      void remoteRelayGate.refresh();
+      const options = { apiKey, model, cwd, storeDir, sdkSessionId, customTools, agents, dbg };
       try {
         agentHandle = await createAgentHandleImpl({ ...options, agentId: durableId });
       } catch (error) {

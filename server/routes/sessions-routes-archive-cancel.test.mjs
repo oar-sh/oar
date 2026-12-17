@@ -12,6 +12,7 @@ import { createConversationGroupRepository } from '../repositories/conversation-
 import { unarchivedConversationEvent } from '../repositories/queue-insert.mjs';
 import { createSessionWorkerRegistry } from '../services/session-worker-registry-service.mjs';
 import { createUsageLimitPauseService } from '../services/usage-limit-pause-service.mjs';
+import { createRelayAskService } from '../services/relay-ask-service.mjs';
 import { markRemoteRelayLoopbackRequest } from '../services/remote-relay-inbound.mjs';
 import { asAgent, asOwner } from '../services/relay-principal-test-harness.mjs';
 import { USAGE_LIMIT_KIND } from '../../shared/claude-usage-limit.mjs';
@@ -1005,4 +1006,115 @@ test('a process list that never answers holds the archive no longer than the pro
   assert.deepEqual(fx.queueRowsOf(conv), [{ id: 'msg-first', status: 'processing' }, { id: 'msg-second', status: 'processing' }]);
   assert.deepEqual(asked.sort(), ['sdk-first', 'sdk-second'], 'each session asked once, together');
   assert.ok(captured.warnings.includes('[archive] The process list did not answer within 50 ms: the turns of 2 sessions are left to the sweep.'), captured.warnings.join('\n'));
+});
+
+// The asks (relay_tool `ask`) of an archived session, with the real ask
+// service on the same database.
+function askSetup() {
+  // The routes take the service when they register, before the database is
+  // made: they get one that reaches it once it is.
+  const held = { asks: null };
+  const relayAskService = new Proxy({}, { get: (_target, name) => held.asks?.[name] });
+  const fx = setup({ overrides: { relayAskService } });
+  held.asks = createRelayAskService({ db: fx.db, logger: { log() {}, warn() {} } });
+  return { ...fx, asks: held.asks };
+}
+
+test('archiving a session keeps its pending asks: out of the Inbox and its count, listed on request, still answerable', async () => {
+  const fx = askSetup();
+  const conv = await fx.bootstrap();
+  const ask = fx.asks.create({ conversationId: conv, createdBy: conv, question: 'Ship it?', options: ['Yes', 'No'] });
+  assert.deepEqual(fx.asks.listHere().map((entry) => entry.id), [ask.id]);
+  const archived = await fx.archive(conv);
+  assert.equal(archived.status, 200, JSON.stringify(archived.body));
+  assert.equal(archived.body.asksKept, 1);
+  assert.equal(archived.body.asksWithdrawn, 0);
+  assert.equal(fx.db.prepare(`SELECT status FROM relay_asks WHERE id = ?`).get(ask.id).status, 'pending');
+  assert.deepEqual(fx.asks.listHere(), [], 'the Inbox leaves it out');
+  assert.equal(fx.asks.pendingCount(), 0, 'and the badge does not count it');
+  const shown = fx.asks.listHere({ archived: true });
+  assert.deepEqual(shown.map((entry) => [entry.id, entry.status, entry.session.archived]), [[ask.id, 'pending', true]]);
+  assert.equal(fx.asks.answer(ask.id, { choice: 'Yes' }).status, 'answered');
+});
+
+test('archiving with asks: withdraw cancels them as before; the Inbox shows them closed on request', async () => {
+  const fx = askSetup();
+  const conv = await fx.bootstrap();
+  const ask = fx.asks.create({ conversationId: conv, createdBy: conv, question: 'Ship it?' });
+  const archived = await fx.archive(conv, { body: { asks: 'withdraw' } });
+  assert.equal(archived.status, 200, JSON.stringify(archived.body));
+  assert.deepEqual([archived.body.asksKept, archived.body.asksWithdrawn], [0, 1]);
+  assert.equal(fx.db.prepare(`SELECT status FROM relay_asks WHERE id = ?`).get(ask.id).status, 'cancelled', 'kept in the table, closed');
+  assert.deepEqual(fx.asks.listHere(), []);
+  assert.deepEqual(fx.asks.listHere({ archived: true }).map((entry) => [entry.id, entry.status]), [[ask.id, 'cancelled']]);
+  assert.throws(() => fx.asks.answer(ask.id, { answer: 'yes' }), (error) => error.code === 'closed', 'read-only');
+});
+
+test('an agent archiving through a paired relay keeps the cards and learns how many', async () => {
+  const fx = askSetup();
+  const conv = await fx.bootstrap();
+  fx.asks.create({ conversationId: conv, createdBy: conv, question: 'One?' });
+  fx.asks.create({ conversationId: conv, createdBy: conv, question: 'Two?' });
+  const archived = await fx.archive(conv, { headers: agentHeaders });
+  assert.equal(archived.status, 200, JSON.stringify(archived.body));
+  assert.equal(archived.body.asksKept, 2);
+  assert.equal(fx.asks.listHere({ archived: true }).filter((entry) => entry.status === 'pending').length, 2);
+});
+
+test('the relay\'s own loop guard card is withdrawn with the archive; an unarchive brings the kept asks back to the Inbox', async () => {
+  const fx = askSetup();
+  const conv = await fx.bootstrap();
+  const ask = fx.asks.create({ conversationId: conv, createdBy: conv, question: 'Keep me?' });
+  const guard = fx.asks.createLoopGuardCard({ conversationId: conv, scheduleId: 'sch_fixture', question: 'Let the held firing run?', options: ['Run it', 'Drop it'] });
+  const archived = await fx.archive(conv);
+  assert.equal(archived.status, 200, JSON.stringify(archived.body));
+  assert.deepEqual([archived.body.asksKept, archived.body.asksWithdrawn], [1, 1]);
+  assert.equal(fx.db.prepare(`SELECT status FROM relay_asks WHERE id = ?`).get(guard.id).status, 'withdrawn');
+  const back = await fx.call('POST /api/conversation/:id/unarchive', { params: { id: conv } });
+  assert.equal(back.status, 200, JSON.stringify(back.body));
+  assert.deepEqual(fx.asks.listHere().map((entry) => entry.id), [ask.id]);
+  assert.equal(fx.asks.pendingCount(), 1);
+});
+
+// A session's project claims end with it (project-claim-release.mjs): the
+// archive and the delete tell projectClaims, the delete while the rows (and
+// so the compaction chain) are still there. A throw there ends neither.
+test('archive and delete tell projectClaims the session is gone; a throw there leaves both standing', async () => {
+  const told = [];
+  let fx = null;
+  const projectClaims = {
+    noteConversationGone: (...args) => {
+      told.push({ args, rowThere: !!fx.db.prepare(`SELECT 1 FROM conversations WHERE id = ?`).get(args[0]) });
+      return { here: [], held: 0 };
+    },
+  };
+  fx = setup({ overrides: { projectClaims } });
+  const archivedConv = await fx.bootstrap();
+  const archived = await fx.archive(archivedConv);
+  assert.equal(archived.status, 200, JSON.stringify(archived.body));
+  const deletedConv = await fx.bootstrap({ title: 'Scratch' });
+  const deleted = await fx.call('DELETE /api/conversation/:id', { params: { id: deletedConv } });
+  assert.equal(deleted.status, 200, JSON.stringify(deleted.body));
+  assert.deepEqual(told, [
+    { args: [archivedConv], rowThere: true },
+    { args: [deletedConv, { deleted: true }], rowThere: true },
+  ]);
+
+  const after = [];
+  const throwing = setup({
+    overrides: {
+      projectClaims: { noteConversationGone: () => { throw new Error('claims unreadable'); } },
+      relayScheduleService: { noteConversationGone: (id, options) => { after.push([id, options]); return 0; } },
+    },
+  });
+  const conv = await throwing.bootstrap();
+  const archivedAnyway = await throwing.archive(conv);
+  assert.equal(archivedAnyway.status, 200, JSON.stringify(archivedAnyway.body));
+  assert.equal(archivedAnyway.body.ok, true);
+  assert.equal(throwing.db.prepare(`SELECT archived FROM conversations WHERE id = ?`).get(conv).archived, 1);
+  const gone = await throwing.bootstrap({ title: 'Scratch' });
+  const deletedAnyway = await throwing.call('DELETE /api/conversation/:id', { params: { id: gone } });
+  assert.equal(deletedAnyway.status, 200, JSON.stringify(deletedAnyway.body));
+  assert.equal(deletedAnyway.body.ok, true);
+  assert.deepEqual(after, [[conv, undefined], [gone, { deleted: true }]], 'the schedules still end with both (after the claims on delete)');
 });

@@ -12,7 +12,7 @@ import { startRelayServer } from "./relay-server-harness.mjs";
  *
  * - The sidebar's Projects button opens the view in the transcript's place:
  *   A's projects first, then B's, read-only, each with "Open there" to its
- *   page on B.
+ *   page on B; B's section shows it online, its rows name B as their home.
  * - A project's text is plain text: HTML in its name shows as written.
  * - Attaching a group of A from its menu draws the line under the group's
  *   head; the line opens that project's page, whose Back shows the list at
@@ -105,7 +105,7 @@ test.describe.serial("the Projects view", () => {
     relayB = null;
   });
 
-  test("desktop: both relays, text stays text, the paired one read-only with Open there", async ({ page }) => {
+  test("desktop: both relays, text stays text, the paired one online, read-only, homed there with Open there", async ({ page }) => {
     await openApp(page, DESKTOP);
     const view = await openProjects(page);
     await expect(page.locator("#projects-btn")).toHaveAttribute("aria-pressed", "true");
@@ -121,9 +121,19 @@ test.describe.serial("the Projects view", () => {
     expect(await page.evaluate(() => window.__projectsXss)).toBeUndefined();
     const there = view.locator(".projects-section.is-paired");
     await expect(there.locator(".projects-section-name")).toHaveText("lab-relay");
+    // B answered the list call: its head says online, with the relays' dot.
+    const state = there.locator(".projects-section-head .projects-section-status");
+    await expect(state).toHaveText("Online");
+    await expect(state).toHaveAttribute("data-status", "online");
+    await expect(state.locator('.remote-relay-dot[data-status="online"]')).toHaveCount(1);
+    await expect(there.locator(".projects-problem")).toHaveCount(0);
     await expect(there.locator(".project-row.is-read-only .project-name")).toHaveText("Hedge");
-    // The row's own "Open there": that project's page on B.
+    // The row's own "Open there": that project's page on B, its home, where it is edited.
     const hedge = there.locator(".project-row", { hasText: "Hedge" });
+    await expect(hedge.locator(".project-home")).toHaveText("Home: lab-relay");
+    await expect(hedge).toHaveAttribute("title", "Hedge is homed on lab-relay; edits open there.");
+    await expect(hedge.locator("button, input, select, textarea, [draggable=\"true\"]")).toHaveCount(0);
+    await expect(hedge.locator(".projects-open-there")).toHaveAttribute("aria-label", "Open Hedge on lab-relay, its home, to edit it");
     const href = new URL(await hedge.locator(".projects-open-there").getAttribute("href"));
     expect(href.host).toBe(new URL(relayB.baseUrl).host);
     expect(href.searchParams.get("project")).toBe(await hedge.getAttribute("data-project-id"));

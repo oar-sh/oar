@@ -203,6 +203,16 @@ export function writeSliceUnfolded(storage, relayId, projectId, sliceId, unfolde
   keepFolds(storage, key, open, now);
 }
 
+/** Keeps several slices unfolded (`unfolded` true) or folded at once, in one write. */
+export function writeSlicesUnfolded(storage, relayId, projectId, sliceIds, unfolded, now = Date.now()) {
+  const ids = new Set([...sliceIds].map(toText).filter(Boolean));
+  if (!storage || !toText(projectId) || !ids.size) return;
+  const key = sliceFoldsKey(relayId, projectId);
+  const open = (readFoldsEntry(storage, key)?.open || []).filter((kept) => !ids.has(kept));
+  if (unfolded) open.push(...ids);
+  keepFolds(storage, key, open, now);
+}
+
 /** Drops the kept slices that are no longer in `sliceIds` (all of the project's slices). */
 export function pruneUnfoldedSlices(storage, relayId, projectId, sliceIds) {
   if (!storage || !toText(projectId)) return;
@@ -480,6 +490,11 @@ function ownerModel(claimed) {
   return { text: `${toText(owner.relayName) || 'another relay'} · ${shortId(id)}`, sessionId: '' };
 }
 
+/** The session that holds a slice's claim, as its owner line names it ('' when none does). */
+export function claimHolderText(claimed) {
+  return ownerModel(claimed)?.text || '';
+}
+
 // Being verified: implemented, not waiting on the owner's Verify, and a
 // working session carries it that neither implemented nor claimed it (a
 // checker). Conversation ids are unique across relays. A session's ref names
@@ -519,7 +534,7 @@ function sliceModel(slice, { links, readOnly, working, workingSessions = [] }) {
     reopen: !readOnly && isVerified,
     // Move to milestone…: set by pageModel, which sees the other milestones.
     move: false,
-    // The owner's ⋮ menu (sliceMenuItems): Edit, Reopen, Move, Drop, Restore.
+    // The owner's ⋮ menu (sliceMenuItems): Edit, Reopen, Move, Release claim, Drop, Restore.
     menu: !readOnly && !!toText(slice?.id),
     // Left out of the view by the page's search, or by its milestone's funnel (set by pageModel).
     hidden: false,
@@ -810,11 +825,13 @@ function historyText(entry, keys) {
       const from = stateOf(before.state);
       const to = stateOf(after.state);
       const line = from && to ? `${slice}: ${from} → ${to}` : `Slice ${slice} changed`;
+      const note = typeof after.note === 'string' ? after.note.trim().slice(0, 500) : '';
+      // A claim released: the owner's note, or the relay's when its session ended.
+      if (before.state === 'in_progress' && after.state === 'ready') return `${line}${note ? `: ${note}` : ''}`;
       if (before.state !== 'verified') return line;
       // A reopen: the check it set aside, and the owner's reason.
       const check = toText(before.commitCheck);
       const was = check && check !== 'none' ? ` (its commit was ${CHECK_TEXT[check] || check})` : '';
-      const note = typeof after.note === 'string' ? after.note.trim().slice(0, 500) : '';
       return `${line}${was}${note ? `: ${note}` : ''}`;
     }
     case 'slice.import': {
@@ -1288,13 +1305,15 @@ const DROPPABLE = new Set(['planned', 'ready', 'in_progress', 'implemented']);
 /**
  * The entries of a slice's ⋮ menu, in order (`{ id, label }`): Edit
  * always; Reopen for a verified slice; Move to milestone when another open
- * or parked milestone takes it (`move`); Drop while it is not verified or
+ * or parked milestone takes it (`move`); Release claim for one in progress
+ * that a session holds (`claimed`); Drop while it is not verified or
  * dropped; Restore for a dropped one (back to planned).
  */
-export function sliceMenuItems({ state = '', move = false } = {}) {
+export function sliceMenuItems({ state = '', move = false, claimed = false } = {}) {
   const items = [{ id: 'edit', label: 'Edit…' }];
   if (state === 'verified') items.push({ id: 'reopen', label: 'Reopen…' });
   if (move) items.push({ id: 'move', label: 'Move to milestone…' });
+  if (state === 'in_progress' && claimed) items.push({ id: 'release', label: 'Release claim…' });
   if (DROPPABLE.has(state)) items.push({ id: 'drop', label: 'Drop…' });
   if (state === 'dropped') items.push({ id: 'restore', label: 'Restore to planned' });
   return items;
@@ -1697,6 +1716,33 @@ export function dropDialogNode(doc, { sliceKey = '' } = {}) {
   });
 }
 
+// The note of a claim the owner releases, which the history shows; a reason
+// follows it after a colon.
+export const RELEASE_NOTE = 'claim released by the owner';
+const RELEASE_REASON_MAX = FORM_LIMITS.note - `${RELEASE_NOTE}: `.length;
+
+/** The note a release sends: RELEASE_NOTE, with the owner's reason (trimmed, within the server's note limit). */
+export function releaseNote(reason = '') {
+  const text = String(reason ?? '').trim().slice(0, RELEASE_REASON_MAX).trim();
+  return text ? `${RELEASE_NOTE}: ${text}` : RELEASE_NOTE;
+}
+
+/**
+ * Release a claim: the session that holds the slice (`holder`, as its owner
+ * line names it) and an optional reason, which its history keeps. The slice
+ * goes back to ready.
+ */
+export function releaseDialogNode(doc, { sliceKey = '', holder = '' } = {}) {
+  const who = toText(holder);
+  return formDialogNode(doc, {
+    id: 'release',
+    title: `Release the claim on ${toText(sliceKey) || 'the slice'}`,
+    lead: `${who ? `Held by ${who}. ` : ''}It goes back to ready, for any session to take.`,
+    submitLabel: 'Release',
+    fields: [{ name: 'note', label: 'Why (optional)', kind: 'textarea', rows: 3, maxLength: RELEASE_REASON_MAX, placeholder: 'The history keeps it' }],
+  });
+}
+
 // A milestone's ⋮ button: outside its summary (no button inside a button),
 // pinned to the head's right edge.
 function milestoneMenuButton(doc, milestone) {
@@ -1708,6 +1754,39 @@ function milestoneMenuButton(doc, milestone) {
 }
 
 export const MILESTONE_FILTER_POPOVER_ID = 'project-milestone-filter-popover';
+
+// Two chevrons: pointing at each other to fold, away from each other to unfold.
+function foldAllIcon(doc, fold) {
+  const svg = doc.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('class', 'project-fold-all-icon');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('focusable', 'false');
+  const path = doc.createElementNS(SVG_NS, 'path');
+  path.setAttribute('d', fold ? 'M4 2.5l4 4 4-4M4 13.5l4-4 4 4' : 'M4 6.5l4-4 4 4M4 9.5l4 4 4-4');
+  svg.append(path);
+  return svg;
+}
+
+/**
+ * Sets a milestone's Fold all to what a click does: fold every slice it shows
+ * while any of them is unfolded (`anyOpen`), unfold them all when all are folded.
+ */
+export function setFoldAllButton(button, anyOpen) {
+  const title = button.dataset.milestoneTitle || '';
+  button.setAttribute('aria-expanded', String(anyOpen));
+  button.setAttribute('aria-label', `Milestone ${title}: ${anyOpen ? 'fold' : 'unfold'} all slices`);
+  button.title = anyOpen ? 'Fold all' : 'Unfold all';
+  button.replaceChildren(foldAllIcon(button.ownerDocument, anyOpen));
+}
+
+// A milestone's Fold all, for the slices it shows that fold (`slices`).
+function foldAllButton(doc, milestone, { projectId, slices, unfolded }) {
+  const button = actionButton(doc, 'project-milestone-fold-all', undefined, { pageAction: 'milestone-fold-all', milestoneId: milestone.id, milestoneTitle: milestone.title });
+  button.setAttribute('aria-controls', slices.map((slice) => sliceBodyId(projectId, slice.id)).join(' '));
+  setFoldAllButton(button, slices.some((slice) => unfolded.has(slice.id)));
+  return button;
+}
 
 // A head's right part: its buttons in a strip of their own, outside the
 // summary and the slice's head, so a tap there that misses a button does nothing.
@@ -1750,6 +1829,8 @@ function milestonesNode(doc, model, { unfolded, milestoneFilterOpen = '' }) {
       fold.append(el(doc, 'p', 'project-page-empty', 'No slices yet.'));
     }
     const buttons = [];
+    const folding = milestone.slices.filter((slice) => !slice.hidden && !slice.filtered && hasFold(slice) && !!slice.id);
+    if (folding.length) buttons.push(foldAllButton(doc, milestone, { projectId: model.id, slices: folding, unfolded }));
     if (milestone.funnel) {
       buttons.push(funnelButton(doc, {
         className: 'project-milestone-filter',
@@ -1765,7 +1846,8 @@ function milestonesNode(doc, model, { unfolded, milestoneFilterOpen = '' }) {
       node.append(fold);
       continue;
     }
-    const wrap = el(doc, 'div', `project-milestone has-tools${buttons.length > 1 ? ' has-two-tools' : ''}${milestone.menu ? ' has-menu' : ''}`);
+    const count = ['', '', ' has-two-tools', ' has-three-tools'][buttons.length];
+    const wrap = el(doc, 'div', `project-milestone has-tools${count}${milestone.menu ? ' has-menu' : ''}`);
     wrap.append(fold, toolsStrip(doc, 'project-milestone-tools', buttons));
     node.append(wrap);
   }
@@ -2152,23 +2234,25 @@ export const PROJECT_PAGE_CSS = `
   }
   .project-milestone { position: relative; --milestone-tools: calc(40px * var(--ui-scale)); }
   .project-milestone.has-two-tools { --milestone-tools: calc(74px * var(--ui-scale)); }
+  .project-milestone.has-three-tools { --milestone-tools: calc(108px * var(--ui-scale)); }
   .project-milestone.has-tools > .project-milestone-fold > .project-milestone-head { margin-right: var(--milestone-tools); }
   .project-milestone-tools {
     width: calc(var(--milestone-tools) + 9px * var(--ui-scale)); min-height: calc(34px * var(--ui-scale));
     padding: calc(5px * var(--ui-scale)) calc(6px * var(--ui-scale)) 0 0;
   }
   /* The milestone's and the slice's ⋮: one size. */
-  .project-milestone-menu, .project-milestone-filter, .project-slice-menu {
+  .project-milestone-menu, .project-milestone-filter, .project-milestone-fold-all, .project-slice-menu {
     position: relative; display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box;
     min-width: calc(28px * var(--ui-scale)); height: calc(24px * var(--ui-scale)); line-height: 1; text-align: center !important;
   }
-  .project-milestone-menu, .project-milestone-filter, .project-slice-menu, .project-page-add-milestone {
+  .project-milestone-menu, .project-milestone-filter, .project-milestone-fold-all, .project-slice-menu, .project-page-add-milestone {
     background: var(--bg3); color: var(--text); border: 1px solid var(--border); border-radius: calc(6px * var(--ui-scale));
     padding: calc(3px * var(--ui-scale)) calc(8px * var(--ui-scale)); font-size: var(--fs-meta-sm); cursor: pointer;
   }
-  .project-milestone-filter { padding: 0 calc(6px * var(--ui-scale)); }
-  .project-milestone-menu:hover, .project-milestone-filter:hover, .project-slice-menu:hover, .project-page-add-milestone:hover { border-color: var(--accent); color: var(--accent); }
-  .project-milestone-menu:focus-visible, .project-milestone-filter:focus-visible, .project-slice-menu:focus-visible, .project-page-add-milestone:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .project-milestone-filter, .project-milestone-fold-all { padding: 0 calc(6px * var(--ui-scale)); }
+  .project-fold-all-icon { width: calc(15px * var(--ui-scale)); height: calc(15px * var(--ui-scale)); fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+  .project-milestone-menu:hover, .project-milestone-filter:hover, .project-milestone-fold-all:hover, .project-slice-menu:hover, .project-page-add-milestone:hover { border-color: var(--accent); color: var(--accent); }
+  .project-milestone-menu:focus-visible, .project-milestone-filter:focus-visible, .project-milestone-fold-all:focus-visible, .project-slice-menu:focus-visible, .project-page-add-milestone:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   .project-milestone-no-match { margin-top: calc(6px * var(--ui-scale)); }
   .project-reopen-note[readonly] { color: var(--muted); }
   /* A slice's ⋮: in a strip down the row's right edge, in the room the row leaves it. */
@@ -2321,9 +2405,10 @@ export const PROJECT_PAGE_CSS = `
     .project-link-remove { min-height: 44px; min-width: 44px; }
     .project-milestone { --milestone-tools: 46px; }
     .project-milestone.has-two-tools { --milestone-tools: 88px; }
+    .project-milestone.has-three-tools { --milestone-tools: 130px; }
     .project-milestone-tools { padding: 3px 4px 0 0; }
     .project-milestone-menu { min-height: 24px; min-width: 38px; }
-    .project-milestone-filter { min-height: 24px; min-width: 38px; }
+    .project-milestone-filter, .project-milestone-fold-all { min-height: 24px; min-width: 38px; }
     .project-milestone.has-tools > .project-milestone-fold > .project-milestone-head { align-items: center; min-height: calc(26px - 6px * var(--ui-scale)); }
   }
   /* Drag and drop (project-page-drag.mjs): a line where the row lands. */

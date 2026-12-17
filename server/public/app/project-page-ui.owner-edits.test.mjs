@@ -7,7 +7,7 @@ import { JSDOM } from 'jsdom';
 // The owner's controls on a project's page, against the real index.html,
 // with the project routes faked: a milestone's "…" menu (Rename, Close,
 // Reopen, Park, Unpark, Add slice) and Add milestone; a slice's "…" menu
-// (Edit, Drop, Restore) and a link's Remove; what they send, the focus after.
+// (Edit, Release claim, Drop, Restore) and a link's Remove; what they send, the focus after.
 const indexHtml = await readFile(fileURLToPath(new URL('../index.html', import.meta.url)), 'utf8');
 const dom = new JSDOM(indexHtml, { url: 'http://localhost/' });
 globalThis.window = dom.window;
@@ -352,6 +352,75 @@ test('Restore of a dropped slice: planned again, with its version, no dialog; Re
   assert.match(toast(), /t1 is planned again/);
   assert.equal(reads(), 1);
   assert.equal(document.activeElement, sliceMenu('slc_t1'));
+});
+
+const HERE = { relayId: 'instance-bench', conversationId: 'c-soil', at: '2026-12-01T08:00:00.000Z', local: true, title: 'Soil session', relayName: '' };
+const FAR = { relayId: 'instance-lab', conversationId: 'c-far-away-0001', at: '2026-12-01T08:00:00.000Z', local: false, title: null, relayName: 'lab-relay' };
+
+test('Release claim… only on a slice in progress that a session holds; the dialog names the holder; Cancel sends nothing and focuses its "…" again', async () => {
+  await load([{ ...BEDS(), slices: [slice('slc_t1', 't1', 'in_progress', { claimed: HERE, version: 3 }), slice('slc_t3', 't3', 'in_progress'), slice('slc_t4', 't4', 'ready', { claimed: FAR })] }]);
+  await openSliceMenu('slc_t3');
+  assert.deepEqual(entries(), ['Edit…', 'Drop…'], 'in progress with no holder');
+  document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  await openSliceMenu('slc_t4');
+  assert.deepEqual(entries(), ['Edit…', 'Drop…'], 'not in progress');
+  document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  await openSliceMenu('slc_t1');
+  assert.deepEqual(entries(), ['Edit…', 'Release claim…', 'Drop…']);
+  await choose('Release claim…');
+  const dialog = formDialog('release');
+  assert.ok(dialog);
+  assert.equal(dialog.querySelector('#project-release-title').textContent, 'Release the claim on t1');
+  assert.match(dialog.querySelector('.project-reopen-lead').textContent, /^Held by Soil session\. It goes back to ready/);
+  dialog.querySelector('.project-reopen-cancel').click();
+  await wait(10);
+  assert.equal(formDialog('release'), null);
+  assert.deepEqual(requests, []);
+  assert.equal(document.activeElement, sliceMenu('slc_t1'));
+});
+
+test('Release claim sends ready with "claim released by the owner: <reason>" and the version shown, says so, reloads and focuses its "…"', async () => {
+  await load([{ ...BEDS(), slices: [slice('slc_t1', 't1', 'in_progress', { claimed: HERE, version: 3 })] }]);
+  await openSliceMenu('slc_t1');
+  await choose('Release claim…');
+  const dialog = formDialog('release');
+  field(dialog, 'note').value = '  the session went quiet  ';
+  answer = { body: { ok: true, sliceId: 'slc_t1', state: 'ready', version: 4 } };
+  milestones = [{ ...BEDS(), slices: [slice('slc_t1', 't1', 'ready', { version: 4 })] }];
+  submit(dialog);
+  await wait(30);
+  assert.deepEqual(writes(), [['PATCH', '/api/projects/prj_walnut/slices/slc_t1', { state: 'ready', note: 'claim released by the owner: the session went quiet', version: 3 }]]);
+  assert.equal(formDialog('release'), null);
+  assert.equal(reads(), 1);
+  assert.match(toast(), /t1 is ready again; its claim is released/);
+  assert.equal(host.querySelector('[data-slice-id="slc_t1"] .project-slice-chip').textContent, 'Ready');
+  assert.equal(document.activeElement, sliceMenu('slc_t1'));
+  answer = null;
+});
+
+test('Release claim without a reason sends the bare note; a claim that changed since the page was drawn (409) closes the dialog, says so and reloads', async () => {
+  await load([{ ...BEDS(), slices: [slice('slc_t4', 't4', 'in_progress', { claimed: FAR, version: 8 })] }]);
+  await openSliceMenu('slc_t4');
+  await choose('Release claim…');
+  const dialog = formDialog('release');
+  assert.match(dialog.querySelector('.project-reopen-lead').textContent, /^Held by lab-relay · c-far-aw\./);
+  answer = { status: 409, body: { ok: false, error: 'the slice changed meanwhile', code: 'PROJECT_CONFLICT' } };
+  submit(dialog);
+  await wait(30);
+  assert.deepEqual(writes(), [['PATCH', '/api/projects/prj_walnut/slices/slc_t4', { state: 'ready', note: 'claim released by the owner', version: 8 }]]);
+  assert.equal(formDialog('release'), null);
+  assert.equal(reads(), 1);
+  assert.match(toast(), /changed meanwhile/);
+  assert.equal(document.activeElement, sliceMenu('slc_t4'));
+  answer = null;
+});
+
+test('a read-only page offers no Release claim: a claimed slice in progress has no "…"', async () => {
+  readOnly = true;
+  await load([{ ...BEDS(), slices: [slice('slc_t1', 't1', 'in_progress', { claimed: HERE })] }]);
+  assert.ok(host.querySelector('[data-slice-id="slc_t1"]'));
+  assert.equal(sliceMenu('slc_t1'), null);
+  readOnly = false;
 });
 
 test('a click on a "…" while its menu is open closes it: a pointer\'s press and click, or a key\'s click; the next click opens it again', async () => {

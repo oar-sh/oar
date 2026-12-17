@@ -172,6 +172,35 @@ test('a version from before a write gets 409 with the winner', () => {
   assert.equal(service.setSliceState(agent('conv-b'), 'alpha', 's1', { state: 'in_progress' }, { version: 2 }).version, 3);
 });
 
+test('a slice conflict carries the whole slice as it is now and says who changed it, when, and to re-read', () => {
+  const { service, clock, db } = seeded();
+  clock.now += 60 * 1000;
+  service.setSliceState(agent('conv-a'), 'alpha', 's1', { state: 'ready' }, { version: 1 });
+  const rows = historyCount(db);
+  assert.throws(() => service.setSliceState(agent('conv-b'), 'alpha', 's1', { state: 'in_progress' }, { version: 1 }), (error) => {
+    assert.equal(error.code, E.conflict);
+    assert.equal(error.status, 409);
+    assert.equal(error.details.at, '2026-12-01T10:01:00.000Z');
+    assert.equal(error.message, 'the slice changed since version 1 (now 2): changed by session conv-a on relay "relay A" at 2026-12-01T10:01:00.000Z; re-read and retry if still valid');
+    const { slice } = error.details;
+    assert.equal(slice.id, sliceRow(db, 's1').id);
+    assert.deepEqual({ key: slice.key, title: slice.title, state: slice.state, version: slice.version, claimed: slice.claimed },
+      { key: 's1', title: 'One', state: 'ready', version: 2, claimed: null });
+    return true;
+  });
+  assert.equal(historyCount(db), rows);
+
+  // The owner's change is named as the owner's.
+  clock.now += 60 * 1000;
+  service.editSlice(owner, 'alpha', 's1', { notes: 'dig deeper' });
+  assert.throws(() => service.setSliceState(agent('conv-b'), 'alpha', 's1', { state: 'in_progress' }, { version: 2 }), (error) => {
+    assert.equal(error.code, E.conflict);
+    assert.equal(error.message, 'the slice changed since version 2 (now 3): changed by the owner at 2026-12-01T10:02:00.000Z; re-read and retry if still valid');
+    assert.equal(error.details.slice.notes, 'dig deeper');
+    return true;
+  });
+});
+
 test('a repeated write id answers the first outcome once, also when its version is stale now', () => {
   const { service, db } = seeded();
   const first = service.setSliceState(agent('conv-a'), 'alpha', 's1', { state: 'ready' }, { version: 1, writeId: 'w-1' });

@@ -14,7 +14,10 @@ import { startRelayServer } from "./relay-server-harness.mjs";
  *   focus back; nothing is wider than the screen;
  * - at 1280: Close is off with its reason while a slice is open; Rename,
  *   Close, Add milestone, Add slice, Edit, Drop, Restore and Remove link
- *   change the project, and the page shows the change.
+ *   change the project, and the page shows the change;
+ * - Release claim… on a slice a session holds in progress: its dialog names
+ *   the session and fits a phone; at 1280 it gives the slice back to ready,
+ *   and the changes show the owner's reason.
  *
  * Each step leaves a screenshot in the test's output folder. The project is
  * made in the relay's database while it is stopped (project-seed-helpers.mjs).
@@ -81,6 +84,10 @@ test.describe.serial("the owner's controls on a project's page", () => {
         service.setSliceState(agent(by), "orchard", key, { state: "implemented" });
         service.setSliceState(agent(checker), "orchard", key, { state: "verified", checkNote: `${key} done` });
       }
+      // Beehives: a slice the picker holds in progress, for Release claim….
+      service.addMilestone(owner, "orchard", { key: "bees", title: "Beehives" });
+      service.addSlice(owner, "orchard", { milestone: "bees", key: "hive", title: "Set up the hive", state: "ready" });
+      service.setSliceState(agent(picker), "orchard", "hive", { state: "in_progress" });
       service.addLink(owner, "orchard", { kind: "url", ref: "https://example.com/pear", title: "Planting guide", slice: "pear" });
       service.addLink(owner, "orchard", { kind: "url", ref: "https://example.com/soil", title: "Soil test", slice: "pear" });
       service.parkMilestone(owner, "orchard", "shed");
@@ -241,5 +248,71 @@ test.describe.serial("the owner's controls on a project's page", () => {
     } finally {
       await context.close();
     }
+  });
+
+  test("Release claim…: the dialog names the session that holds the slice; with a reason, the slice is ready and the changes say why", async ({ browser }) => {
+    // Beehives is not the current milestone: it opens by its head.
+    async function hiveOf(root) {
+      const bees = milestone(root, "Beehives");
+      if (!(await bees.locator("details.project-milestone-fold").evaluate((node) => node.open))) await bees.locator("summary.project-milestone-head").click();
+      const hive = slice(root, "hive");
+      await expect(hive.locator('[data-page-action="slice-menu"]')).toBeVisible();
+      return hive;
+    }
+    const lead = (holder) => `Held by ${holder}. It goes back to ready, for any session to take.`;
+
+    await test.step("phone: the slice menu offers Release claim…, its dialog fits the screen, Cancel gives the \"…\" the focus back", async () => {
+      const context = await browser.newContext(PHONE);
+      const page = await context.newPage();
+      const shot = (name) => test.info().outputPath(`owner-phone-${name}.png`);
+      try {
+        const hive = await hiveOf(await openPage(page));
+        await expect(hive.locator(".project-slice-chip")).toHaveText("In progress");
+        const holder = (await hive.locator(".project-slice-owner").textContent()).replace(/^Owner session: /, "");
+        expect(holder).toBeTruthy();
+        await hive.locator('[data-page-action="slice-menu"]').click();
+        expect(await entries(page)).toEqual(["Edit…", "Move to milestone…", "Release claim…", "Drop…"]);
+        await menu(page).locator("button", { hasText: "Release claim…" }).click();
+        await expect(dialog(page).locator(".project-reopen-title")).toHaveText("Release the claim on hive");
+        await expect(dialog(page).locator(".project-reopen-lead")).toHaveText(lead(holder));
+        expect(await noOverflow(page)).toEqual([]);
+        await page.screenshot({ path: shot("release-dialog") });
+        await dialog(page).locator(".project-reopen-cancel").click();
+        await expect(dialog(page)).toHaveCount(0);
+        await expect(hive.locator('[data-page-action="slice-menu"]')).toBeFocused();
+        await expect(hive.locator(".project-slice-chip")).toHaveText("In progress");
+      } finally {
+        await context.close();
+      }
+    });
+
+    await test.step("desktop: Release with a reason puts the slice in Ready, drops its owner session and writes the reason into the changes", async () => {
+      const context = await browser.newContext(DESKTOP);
+      const page = await context.newPage();
+      const shot = (name) => test.info().outputPath(`owner-desktop-${name}.png`);
+      try {
+        const root = await openPage(page);
+        const hive = await hiveOf(root);
+        await hive.locator('[data-page-action="slice-menu"]').click();
+        await menu(page).locator("button", { hasText: "Release claim…" }).click();
+        await dialog(page).locator('[name="note"]').fill("  The picker moved on to the pears  ");
+        await page.screenshot({ path: shot("release-dialog") });
+        await dialog(page).locator(".project-reopen-submit").click();
+        await expect(dialog(page)).toHaveCount(0);
+        await expect(hive.locator(".project-slice-chip")).toHaveText("Ready");
+        await expect(hive.locator(".project-slice-owner")).toHaveCount(0);
+        await expect(hive.locator('[data-page-action="slice-menu"]')).toBeFocused();
+        await expect(root.locator('[data-block="changes"] .project-page-change-text', { hasText: "hive: In progress → Ready" }))
+          .toHaveText(["hive: In progress → Ready: claim released by the owner: The picker moved on to the pears"]);
+        await page.screenshot({ path: shot("released") });
+
+        // Ready now: no claim to release.
+        await hive.locator('[data-page-action="slice-menu"]').click();
+        expect(await entries(page)).toEqual(["Edit…", "Move to milestone…", "Drop…"]);
+        await page.keyboard.press("Escape");
+      } finally {
+        await context.close();
+      }
+    });
   });
 });

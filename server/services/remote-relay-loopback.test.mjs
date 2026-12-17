@@ -93,6 +93,23 @@ test('a body arrives as the wire would deliver it, and a local origin keeps its 
   assert.equal(seen[0].headers['content-type'], 'application/json');
 });
 
+test('via telegram marks the request in-process: no origin, no claim; without it the same request is an agent\'s', async () => {
+  const { app, seen } = createApp();
+  const client = createClient(app);
+  const body = { conversationId: 'c-2', text: 'how far are the tests?', messageId: 'm-1' };
+  const marked = await client.request(null, 'POST', '/api/message', { body, caller: { conversationId: 'c-2' }, via: 'telegram' });
+  assert.deepEqual(marked.request, { remote: true, origin: null, local: true, via: 'telegram' });
+  // Nothing on the wire says so: the same headers and body as any loopback send.
+  assert.deepEqual(seen[0].body, body);
+  assert.equal(Object.keys(seen[0].headers).some((name) => /via/i.test(name)), false);
+  const plain = await client.request(null, 'POST', '/api/message', { body, caller: { conversationId: 'c-2' } });
+  assert.equal('via' in plain.request, false);
+  assert.equal(plain.request.local, true);
+  // An unknown channel marks nothing.
+  const unknown = await client.request(null, 'POST', '/api/message', { body, caller: { conversationId: 'c-2' }, via: 'email' });
+  assert.equal('via' in unknown.request, false);
+});
+
 test('the inbound switch does not apply to this relay\'s own agents', async () => {
   const { app } = createApp({ inboundEnabled: false });
   const answer = await createClient(app).request(SELF, 'POST', '/api/message', { body: { text: 'x' } });

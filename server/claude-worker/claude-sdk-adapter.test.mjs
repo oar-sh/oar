@@ -121,35 +121,31 @@ test('an injected api registers the relay MCP server carrying the preview tool',
   // The server owns the only reference to the tool, so the round-trip is
   // exercised through its registration.
   const registered = server.instance._registeredTools;
-  assert.deepEqual(Object.keys(registered), ['preview']);
+  assert.deepEqual(Object.keys(registered), ['preview', 'relay_tool']);
   const result = await registered.preview.handler({ action: 'list' }, {});
   assert.deepEqual(calls, [{ method: 'GET', routePath: '/api/previews?conversationId=conv-7', body: undefined }]);
   assert.deepEqual(JSON.parse(result.content[0].text), { ok: true, enabled: true, previews: [] });
 });
 
-test('the relay MCP server carries relay_tool only when the worker registered it', async () => {
+test('the relay MCP server always carries relay_tool, and the spawn asks the relay nothing', async () => {
   const calls = [];
-  const capture = (remoteRelayTool) => {
-    let captured = null;
-    startClaudeSession({
-      content: null,
-      cwd: '/workspace',
-      api: async (method, routePath, body) => {
-        calls.push({ method, routePath, body });
-        return { ok: true, relays: [] };
-      },
-      getConversationId: () => 'conv-9',
-      ...(remoteRelayTool === undefined ? {} : { remoteRelayTool }),
-      queryImpl: (params) => { captured = params; return {}; },
-    });
-    return captured.options.mcpServers[RELAY_MCP_SERVER_NAME];
-  };
-
-  assert.deepEqual(Object.keys(capture(undefined).instance._registeredTools), ['preview'], 'off by default');
-  assert.deepEqual(Object.keys(capture(false).instance._registeredTools), ['preview']);
-  const server = capture(true);
+  let captured = null;
+  startClaudeSession({
+    content: null,
+    cwd: '/workspace',
+    api: async (method, routePath, body) => {
+      calls.push({ method, routePath, body });
+      return { ok: true, relays: [] };
+    },
+    getConversationId: () => 'conv-9',
+    // The option the decision used to set is gone: passing it changes nothing.
+    remoteRelayTool: false,
+    queryImpl: (params) => { captured = params; return {}; },
+  });
+  const server = captured.options.mcpServers[RELAY_MCP_SERVER_NAME];
   const registered = server.instance._registeredTools;
   assert.deepEqual(Object.keys(registered), ['preview', 'relay_tool']);
+  assert.deepEqual(calls, [], 'no summary call at spawn');
 
   const result = await registered.relay_tool.handler({ action: 'list_relays' }, {});
   assert.deepEqual(calls, [{
@@ -166,7 +162,6 @@ test('the relay MCP server pins its own tool-call timeout above any relay_tool w
     content: null,
     cwd: '/workspace',
     api: async () => ({}),
-    remoteRelayTool: true,
     queryImpl: (params) => { captured = params; return {}; },
   });
   const server = captured.options.mcpServers[RELAY_MCP_SERVER_NAME];

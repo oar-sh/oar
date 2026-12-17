@@ -164,28 +164,28 @@ test('a subscription turn on the login (or a source the relay does not know) goe
   }
 });
 
-test('not releasable while a delivered message waits for its cold spawn (no CLI yet)', async () => {
+test('not releasable while a delivered message waits for a model switch on the idle CLI', async () => {
   const stub = makeApiStub();
   const { spawns, startImpl } = spawningStart();
-  let openGate = null;
-  const gateReady = new Promise((resolve) => { openGate = resolve; });
-  // The tool gate holds the cold spawn, as a slow first answer does.
-  const remoteRelayToolGate = {
-    refresh: async () => {},
-    isSettled: () => false,
-    ready: () => gateReady,
-    isEnabled: () => false,
-  };
-  const runner = makeRunner({ stub, startImpl, remoteRelayToolGate });
-  assert.equal(runner.steeringState().releasable, true);
-  const done = runner.handlePendingPayload({ message: { ...baseMessage } });
-  await waitFor(() => runner.steeringState().releasable === false, { label: 'held during the spawn' });
-  assert.equal(spawns.length, 0, 'no CLI yet');
-  assert.equal(runner.steeringState().releaseHold, 'turn');
-  openGate();
-  await waitFor(() => spawns.length > 0 && spawns[0].turn.pushed.length > 0, { label: 'pushed' });
+  const runner = makeRunner({ stub, startImpl });
+  const first = runner.handlePendingPayload({ message: { ...baseMessage } });
+  await waitFor(() => spawns.length > 0 && spawns[0].turn.pushed.length > 0, { label: 'first pushed' });
   const { turn } = spawns[0];
   turn.emit(pushedReplay(turn.pushed[0]));
+  turn.emit(resultMessage('ok', 'native-1'));
+  assert.equal(await first, true);
+  await waitFor(() => runner.steeringState().releasable === true, { label: 'idle' });
+  // The switch holds the delivery, as a slow CLI answer does.
+  let openSwitch = null;
+  turn.setModel = () => new Promise((resolve) => { openSwitch = resolve; });
+  const done = runner.handlePendingPayload({ message: { ...baseMessage, id: 'q-2', model: 'claude-opus-5' } });
+  await waitFor(() => runner.steeringState().releasable === false, { label: 'held during the switch' });
+  assert.equal(runner.steeringState().releaseHold, 'turn');
+  assert.equal(turn.pushed.length, 1, 'not pushed yet');
+  openSwitch();
+  await waitFor(() => turn.pushed.length === 2, { label: 'pushed' });
+  assert.equal(spawns.length, 1, 'the live CLI took it');
+  turn.emit(pushedReplay(turn.pushed[1]));
   turn.emit(assistantText('ok'));
   turn.emit(resultMessage('ok', 'native-1'));
   assert.equal(await done, true);

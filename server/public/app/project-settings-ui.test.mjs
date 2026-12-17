@@ -308,6 +308,24 @@ test('a refused move says why, and the project stays', async () => {
   assert.equal(fold().dataset.mode, 'edit');
 });
 
+test('Cancel move while the other relay cannot be asked: one withdraw, no question, the reason shows and the project stays moving', async () => {
+  await openFresh();
+  project = { ...project, moving: true, version: 5 };
+  move = { toRelayId: 'relay-elm', toRelayName: 'elm', since: new Date().toISOString(), stuck: { since: new Date().toISOString(), case: 'unpaired' } };
+  await ui.openProjectPage('prj_walnut', { repaint });
+  await settle();
+  assert.match(host.querySelector('.project-move-status').textContent, /It stays moving until the relays are paired again and that relay answers\./);
+  requests.length = 0;
+  const words = 'The other relay is not paired with this one now, so it can\'t be asked. The project stays moving until the relays are paired again and that relay answers.';
+  answers.set('POST /api/projects/prj_walnut/move/resolve', [409, { ok: false, error: words, code: 'PROJECT_MOVE_UNRESOLVED', details: { case: 'unpaired' } }]);
+  click('[data-page-action="settings-cancel-move"]');
+  await settle();
+  assert.deepEqual(writes(), [{ method: 'POST', path: '/api/projects/prj_walnut/move/resolve', body: { withdraw: true } }]);
+  assert.deepEqual(confirms, []);
+  assert.ok(notice().includes(words), notice());
+  assert.ok(host.querySelector('.project-move-status'), 'still moving');
+});
+
 const PROPOSAL = { proposalId: 'rpo_walnut01', url: 'https://example.com/fork.git', branch: 'release', proposedByText: 'Setup pass', status: 'pending' };
 async function openWithProposal() {
   await openFresh();

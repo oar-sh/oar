@@ -101,8 +101,8 @@ test('a paired relay\'s rows each open their project there; the relay\'s own lin
   const root = view.renderProjects(document, { relays });
   const links = [...root.querySelectorAll('a.projects-open-there')].map((link) => [link.closest('.project-row')?.dataset.projectId || 'section', link.getAttribute('href'), link.getAttribute('aria-label'), link.target]);
   assert.deepEqual(links, [
-    ['p-pond', 'https://relay-b.example.com/?project=p-pond', 'Open pond there', '_blank'],
-    ['p-weir', 'https://relay-b.example.com/?project=p-weir', 'Open weir there', '_blank'],
+    ['p-pond', 'https://relay-b.example.com/?project=p-pond', 'Open pond on relay B, its home, to edit it', '_blank'],
+    ['p-weir', 'https://relay-b.example.com/?project=p-weir', 'Open weir on relay B, its home, to edit it', '_blank'],
     ['section', 'https://relay-c.example.com/', 'Open relay C', '_blank'],
   ]);
   assert.ok(root.querySelector('.project-row[data-project-id="p-pond"]').classList.contains('is-read-only'));

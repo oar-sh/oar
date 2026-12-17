@@ -159,7 +159,8 @@ export const REMOTE_RELAY_PROJECT_MOVE_PATHS = Object.freeze({
 // session_lineage asks the relay that created a session for its creating
 // session's line (server/services/project-lineage.mjs); project_reopened
 // tells a session there that the owner reopened a slice it worked on
-// (server/services/project-reopen-notice.mjs).
+// (server/services/project-reopen-notice.mjs); release_claims gives back the
+// claims of a session there that ended (server/services/project-claim-release.mjs).
 export const REMOTE_RELAY_PROJECT_PEER_PATHS = Object.freeze({
   list_projects: '/api/remote-projects/list',
   read_project: '/api/remote-projects/read',
@@ -170,6 +171,7 @@ export const REMOTE_RELAY_PROJECT_PEER_PATHS = Object.freeze({
   project_activity: '/api/remote-projects/activity',
   session_lineage: '/api/remote-projects/session-lineage',
   project_reopened: '/api/remote-projects/reopened',
+  release_claims: '/api/remote-projects/release-claims',
   ...REMOTE_RELAY_PROJECT_RECHECK_PATHS,
   ...REMOTE_RELAY_PROJECT_MOVE_PATHS,
 });
@@ -310,6 +312,8 @@ export const REMOTE_RELAY_PROJECT_ERROR_CODES = Object.freeze([
   'PROJECT_PROPOSALS_FULL',
   // The owner's Reopen of a slice that is not verified (the project page).
   'PROJECT_NOT_VERIFIED',
+  // A claim of an in_progress slice another session holds (details.holder).
+  'PROJECT_CLAIMED',
 ]);
 // How a queued project update (server/services/project-outbox.mjs) ended when
 // this relay settled it itself: its calling session was deleted before it
@@ -473,6 +477,11 @@ export const REMOTE_RELAY_ERROR_CODES = Object.freeze({
   alreadyListed: 'REMOTE_RELAY_ALREADY_LISTED',
   // A project's relay (or the relay it moved to) is not paired with this one.
   projectHomeUnpaired: 'PROJECT_HOME_UNPAIRED',
+  // A project's relay did not answer (503: its name and when it was last
+  // seen; a write that may have reached it: outcome unknown, its write id),
+  // or runs an OAR that cannot check the version a write carries (409).
+  projectHomeOffline: 'PROJECT_HOME_OFFLINE',
+  projectHomeOutdated: 'PROJECT_HOME_OUTDATED',
   // The action `browser` (shared/browser-link-protocol.mjs): no linked browser
   // is connected, the owner's setting is off, the user said No on the card,
   // several browsers could take the call, or the browser did not answer.
@@ -487,10 +496,11 @@ export const REMOTE_RELAY_ERROR_CODES = Object.freeze({
 
 // The routes a paired relay's key opens (least privilege): every call the
 // dispatcher, the ask, event and Inbox links and the health probe make, plus
-// the peer-key delivery, check and request. `METHOD pattern`, Express
-// patterns. Not here, on purpose: switching a session's billing, answering or
-// dismissing any card or ask (the person's), pairing (an owner act) and
-// everything else. shared/relay-route-policy.mjs's peer column follows this
+// the peer-key delivery, check and request, and the person's answers from a
+// paired relay's Inbox (the route checks the pairing's permission per card
+// kind). `METHOD pattern`, Express patterns. Not here, on purpose: switching
+// a session's billing, answering any card through its own route (the
+// person's), pairing (an owner act) and everything else. shared/relay-route-policy.mjs's peer column follows this
 // list; tests hold the two together and check that every path the client
 // calls is in it.
 export const REMOTE_RELAY_PEER_ROUTES = Object.freeze([
@@ -526,6 +536,8 @@ export const REMOTE_RELAY_PEER_ROUTES = Object.freeze([
   'POST /api/relay-asks/remote/status',
   'POST /api/relay-asks/remote/withdraw',
   'GET /api/relay-asks/remote/inbox',
+  'POST /api/relay-asks/remote/answer',
+  'POST /api/relay-asks/remote/dismiss',
   'POST /api/remote-relays/peer-key',
   'GET /api/remote-relays/peer-key/check',
   'POST /api/remote-relays/peer-key/request',
@@ -543,6 +555,7 @@ export const REMOTE_RELAY_PEER_ROUTES = Object.freeze([
   'POST /api/remote-projects/activity',
   'POST /api/remote-projects/session-lineage',
   'POST /api/remote-projects/reopened',
+  'POST /api/remote-projects/release-claims',
   'POST /api/remote-browser/call',
 ]);
 
@@ -686,7 +699,9 @@ export const REMOTE_RELAY_IMAGE_PROVIDER = 'openai';
 
 export const REMOTE_RELAY_TOOL_DESCRIPTION =
   'Work with sessions on OAR relays: the other relays this relay is paired with ("remote relays") '
-  + 'and, when its owner allows it, this relay itself. List the relays, list or read their '
+  + 'and, when its owner allows it, this relay itself. With no relay paired and this relay\'s agent '
+  + 'sessions off (Settings → Relays), list_relays says so and only ask, read_worker_log, browser and '
+  + 'the projects work; do not retry the rest. List the relays, list or read their '
   + 'sessions, prompt a session, start a new one, wait for its reply, and answer or stop it. '
   + 'Start with {action:"list_relays"}. relay_info answers a summary; pass provider for that provider\'s '
   + 'model ids and efforts, verbose:true for every list in full. A paired relay stays locked until '
@@ -850,11 +865,16 @@ export const REMOTE_RELAY_TOOL_DESCRIPTION =
   + 'needs the right to close, park and unpark milestones too) and puts a milestone\'s slices in order (after a move in the same call, '
   + 'order lists that milestone\'s slices as they are after the move); close_milestone closes a milestone whose slices are all verified or dropped. Each '
   + 'of those is its own change, in that order; a refusal stops the rest, and its details list the '
-  + 'changes already made (done). update_slice {project, slice, ...} works on a slice: state moves it (in_progress claims it; '
+  + 'changes already made (done). Over the pairing, close_milestone and a name or goal change are the owner\'s only: a paired relay\'s '
+  + 'agent is refused with PROJECT_OWNER_ONLY whatever rights its relay granted, and the owner does them on the home relay. '
+  + 'update_slice {project, slice, ...} works on a slice: state moves it (in_progress claims it; '
   + 'implemented takes commit and branch (again on an implemented slice, by another session than the one that implemented it, it corrects the commit and branch: '
   + 'it needs a note and the right to plan, the work stays its implementer\'s, and the corrector may not verify it); verified takes check_note, and commit on a project with a repo, and is for another session, '
   + 'never yours or one of your line; note is the reason some moves need), notes replaces its notes, append_note adds a dated, signed paragraph at their end (no right needed), link {kind, ref, title?} adds a link, '
   + 'merged {commit} marks the slice merged into the target branch (right to plan; checked as for verified, else pending). '
+  + 'Pass version (the slice\'s, project\'s or milestone\'s as read_project showed it) with a state change, a notes replace, a move or a '
+  + 'rename: if it changed since, nothing is written (PROJECT_CONFLICT with the current slice, who changed it and when); re-read and retry if still valid. '
+  + 'Another session\'s in_progress slice cannot be claimed (PROJECT_CLAIMED names the holder); a claim ends when its session is archived or deleted. '
   + 'An import session runs in agent mode and writes to its own draft only, with no card. Of relay_tool it gets list_relays, '
   + 'list_projects, read_project, next_slice, update_project and update_slice on this relay; anything else answers 403 '
   + 'PROJECT_IMPORT_ONLY. Its states come in as claimed, verified only when this relay\'s commit check answers ok (else as '
@@ -1228,6 +1248,7 @@ export const REMOTE_RELAY_TOOL_INPUT_SCHEMA = Object.freeze({
               key: { type: 'string', description: 'Its new key: letters, digits, ., - and _ (a closed milestone keeps its key).' },
               title: { type: 'string', description: 'Its new title.' },
               goal: { type: 'string', description: 'Its new goal ("" clears it).' },
+              version: { type: 'integer', description: 'The milestone\'s version as you read it: refused if it changed since.' },
             },
             required: ['milestone'],
           },
@@ -1287,6 +1308,7 @@ export const REMOTE_RELAY_TOOL_INPUT_SCHEMA = Object.freeze({
               slice: { type: 'string', description: 'The slice to move, by key or id.' },
               milestone: { type: 'string', description: 'The milestone of the same project it moves to, by key or id.' },
               after: { type: 'string', description: 'The slice of that milestone it goes after (default: last).' },
+              version: { type: 'integer', description: 'The slice\'s version as you read it: refused if it changed since.' },
             },
             required: ['slice', 'milestone'],
           },
@@ -1346,6 +1368,12 @@ export const REMOTE_RELAY_TOOL_INPUT_SCHEMA = Object.freeze({
         + `For verified, this relay checks it: ${REMOTE_RELAY_COMMIT_CHECK_LIMIT}`,
     },
     check_note: { type: 'string', description: 'update_slice with state verified: how you checked the slice.' },
+    version: {
+      type: 'integer',
+      description: 'update_slice: the slice\'s version as read_project showed it; update_project: the project\'s (for name or goal). '
+        + 'Pass it with a state, notes or name change: if someone changed it since, the write is refused (PROJECT_CONFLICT with the '
+        + 'current slice, who changed it and when); re-read and retry if your change still holds. append_note and link need none.',
+    },
   },
   required: ['action'],
 });
@@ -1404,8 +1432,8 @@ export const REMOTE_RELAY_ACTION_ARGUMENTS = Object.freeze({
   withdraw: Object.freeze(['question_id']),
   list_projects: Object.freeze([]),
   read_project: Object.freeze(['project', 'milestone', 'view', 'states']),
-  update_project: Object.freeze(['project', 'create', 'name', 'goal', 'repo', 'branch', 'milestones', 'slices', 'close_milestone', 'propose']),
-  update_slice: Object.freeze(['project', 'slice', 'state', 'note', 'notes', 'append_note', 'link', 'merged', 'commit', 'branch', 'check_note']),
+  update_project: Object.freeze(['project', 'create', 'name', 'goal', 'repo', 'branch', 'milestones', 'slices', 'close_milestone', 'propose', 'version']),
+  update_slice: Object.freeze(['project', 'slice', 'state', 'note', 'notes', 'append_note', 'link', 'merged', 'commit', 'branch', 'check_note', 'version']),
   next_slice: Object.freeze(['project']),
   propose_rule: Object.freeze(['project', 'text']),
   browser: Object.freeze(['op', 'tab', 'args', 'timeout_ms', 'browser_link']),
@@ -2125,10 +2153,10 @@ function validateBrowserAction(input, args) {
 const PROJECT_ITEM_FIELDS = Object.freeze({
   milestones: Object.freeze(['add', 'update', 'order', 'park', 'unpark']),
   milestone: Object.freeze(['key', 'title', 'goal', 'after']),
-  milestoneUpdate: Object.freeze(['milestone', 'key', 'title', 'goal']),
+  milestoneUpdate: Object.freeze(['milestone', 'key', 'title', 'goal', 'version']),
   slices: Object.freeze(['add', 'move', 'milestone', 'order']),
   slice: Object.freeze(['milestone', 'key', 'title', 'notes', 'spec_ref', 'depends_on', 'after', 'state']),
-  move: Object.freeze(['slice', 'milestone', 'after']),
+  move: Object.freeze(['slice', 'milestone', 'after', 'version']),
   link: Object.freeze(['kind', 'ref', 'title']),
   merged: Object.freeze(['commit']),
 });
@@ -2153,6 +2181,12 @@ function projectField(input, key, kind, label = key) {
     if (!Array.isArray(value) || value.some((item) => typeof item !== 'string')) return { ok: false, error: `${label} must be a list of text` };
     const items = value.map((item) => item.trim()).filter(Boolean);
     return { ok: true, value: items.length ? items : undefined };
+  }
+  if (kind === 'version') {
+    if (value === undefined || value === null || value === '') return { ok: true };
+    const number = typeof value === 'string' ? Number(value.trim()) : value;
+    if (!Number.isInteger(number) || number < 1) return { ok: false, error: `${label} must be a whole number of at least 1 (the version read_project showed)` };
+    return { ok: true, value: number };
   }
   if (value === undefined || value === null) return { ok: true };
   if (typeof value !== 'string') return { ok: false, error: `${label} must be text` };
@@ -2227,7 +2261,7 @@ function validateProjectAction(action, input, args) {
     return done();
   }
   if (action === 'update_project') {
-    error = own([['create', 'flag'], ['name', 'text'], ['goal', 'text'], ['repo', 'text'], ['branch', 'text'], ['close_milestone', 'text'], ['propose', 'flag']]);
+    error = own([['create', 'flag'], ['name', 'text'], ['goal', 'text'], ['repo', 'text'], ['branch', 'text'], ['close_milestone', 'text'], ['propose', 'flag'], ['version', 'version']]);
     if (error) return invalid(error);
     if (args.create && !args.name) return invalid('update_project with create needs name');
     if ((args.repo === undefined) !== (args.branch === undefined)) {
@@ -2254,7 +2288,7 @@ function validateProjectAction(action, input, args) {
       if (key === 'milestones') {
         const updated = projectItems(value, 'update', {
           itemFields: PROJECT_ITEM_FIELDS.milestoneUpdate,
-          kinds: [['milestone', 'text'], ['key', 'text'], ['title', 'text'], ['goal', 'text']],
+          kinds: [['milestone', 'text'], ['key', 'text'], ['title', 'text'], ['goal', 'text'], ['version', 'version']],
           required: ['milestone'],
           max: REMOTE_RELAY_PROJECT_LIMITS.addMax,
           ignored: ignoredInside,
@@ -2273,7 +2307,7 @@ function validateProjectAction(action, input, args) {
       if (key === 'slices') {
         const moved = projectItems(value, 'move', {
           itemFields: PROJECT_ITEM_FIELDS.move,
-          kinds: [['slice', 'text'], ['milestone', 'text'], ['after', 'text']],
+          kinds: [['slice', 'text'], ['milestone', 'text'], ['after', 'text'], ['version', 'version']],
           required: ['slice', 'milestone'],
           max: REMOTE_RELAY_PROJECT_LIMITS.addMax,
           ignored: ignoredInside,
@@ -2295,7 +2329,7 @@ function validateProjectAction(action, input, args) {
     return done();
   }
   // update_slice
-  error = own([['slice', 'text'], ['state', 'text'], ['note', 'text'], ['notes', 'text'], ['append_note', 'text'], ['commit', 'text'], ['branch', 'text'], ['check_note', 'text']]);
+  error = own([['slice', 'text'], ['state', 'text'], ['note', 'text'], ['notes', 'text'], ['append_note', 'text'], ['commit', 'text'], ['branch', 'text'], ['check_note', 'text'], ['version', 'version']]);
   if (error) return invalid(error);
   if (!args.slice) return invalid('update_slice needs slice (its key or id)');
   if (args.state) {

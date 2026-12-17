@@ -43,9 +43,6 @@ export function cloneRemoteRelayToolInputSchema() {
   return JSON.parse(JSON.stringify(REMOTE_RELAY_TOOL_INPUT_SCHEMA));
 }
 
-// How many remotes this relay knows and whether its own sessions are open to
-// agents (`{ count, localEnabled }`): the registration decision.
-export const REMOTE_RELAY_SUMMARY_PATH = '/api/remote-relays/summary';
 // Calls of one conversation the relay is still working on (`{ inflight }`):
 // the Grok inactivity hold, which cannot see the tool call itself.
 export const REMOTE_RELAY_INFLIGHT_PATH = '/api/remote-relays/inflight';
@@ -60,9 +57,6 @@ export const REMOTE_RELAY_CALL_FAILED = 'REMOTE_RELAY_CALL_FAILED';
 // close and stops too: it withdraws an open approval card and stops waiting
 // on the remote. A prompt already handed over is NOT taken back.
 export const REMOTE_RELAY_CANCELLED = 'REMOTE_RELAY_CANCELLED';
-
-// How long the registration probe may take before the tool is left out.
-export const REMOTE_RELAY_DECISION_TIMEOUT_MS = 5_000;
 
 // A hard ceiling for one tool call on the providers that impose their own
 // (MCP clients). The relay already bounds the wait (wait_seconds up to its
@@ -188,83 +182,6 @@ export function withIgnoredArguments(result, ignored) {
   if (!extra.length || !result || typeof result !== 'object' || Array.isArray(result)) return result;
   const known = Array.isArray(result.ignored) ? result.ignored.map(toText).filter(Boolean) : [];
   return { ...result, ignored: [...new Set([...known, ...extra])].sort() };
-}
-
-/**
- * Whether this relay offers the tool: at least one remote is paired, this
- * relay lets agents start and use sessions on it (the local target), or it
- * lets them use a browser linked to it (the action browser). Answers
- * true or false when the relay answered, null when that is unknown: no `api`,
- * a failed request or a relay that did not answer in time.
- */
-export async function remoteRelayToolOffered({ api, timeoutMs = REMOTE_RELAY_DECISION_TIMEOUT_MS } = {}) {
-  if (typeof api !== 'function') return null;
-  try {
-    const response = await withTimeout(
-      Promise.resolve().then(() => api('GET', REMOTE_RELAY_SUMMARY_PATH)),
-      timeoutMs,
-      'remote relay summary',
-    );
-    return Number(response?.count) > 0 || response?.localEnabled === true || response?.browser === true;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Whether a worker should register the tool. Fails closed — any error, a
- * malformed answer or a slow relay leaves the tool out, and the next worker
- * start asks again.
- */
-export async function shouldRegisterRemoteRelayTool(options = {}) {
-  return (await remoteRelayToolOffered(options)) === true;
-}
-
-/**
- * The registration decision as a worker holds it: asked once when the worker
- * starts (`refresh()`), read synchronously where a tool set is fixed
- * (`isEnabled()`), and awaitable where the first build may wait for it
- * (`ready()`, which never rejects). `fixed` pins the answer (tests, kill
- * switches) without asking the relay.
- */
-export function createRemoteRelayToolGate({
-  api,
-  fixed = undefined,
-  decide = shouldRegisterRemoteRelayTool,
-  timeoutMs = REMOTE_RELAY_DECISION_TIMEOUT_MS,
-} = {}) {
-  if (typeof fixed === 'boolean') {
-    return {
-      isEnabled: () => fixed,
-      isSettled: () => true,
-      refresh: () => Promise.resolve(fixed),
-      ready: () => Promise.resolve(fixed),
-    };
-  }
-  let enabled = false;
-  let settledOnce = false;
-  let pending = null;
-  function refresh() {
-    if (!pending) {
-      pending = Promise.resolve()
-        .then(() => decide({ api, timeoutMs }))
-        .then((value) => { enabled = value === true; }, () => { enabled = false; })
-        .then(() => {
-          settledOnce = true;
-          pending = null;
-          return enabled;
-        });
-    }
-    return pending;
-  }
-  return {
-    isEnabled: () => enabled,
-    // True once an answer is in and no refresh is running: a caller can then
-    // read isEnabled() without awaiting ready().
-    isSettled: () => settledOnce && !pending,
-    refresh,
-    ready: () => (settledOnce && !pending ? Promise.resolve(enabled) : (pending || refresh())),
-  };
 }
 
 /**

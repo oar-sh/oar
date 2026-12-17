@@ -20,6 +20,20 @@ test('activates the versioned service worker before importing the app module', (
   assert.match(indexSource, /return import\(`\$\{__APP_BASE\}\/app\/bootstrap\.js\?\$\{__PWA_BUST\}\$\{recoverySuffix\}`\);/);
 });
 
+test('waits on the service worker for a bounded time, and never for a first install', () => {
+  assert.match(indexSource, /const __PWA_INSTALL_WAIT_MS = 15000;/);
+  assert.match(indexSource, /if \(!hadController\) \{\s*await __withinPwaInstallWait\(registering, waitLeft\(\)\);\s*return;\s*\}/);
+  assert.match(indexSource, /const updated = await __withinPwaInstallWait\(registering\.then\(\(registration\) => registration\.update\(\)\), waitLeft\(\)\);\s*if \(!updated\) return;/);
+});
+
+test('the update and the take-over after it share one deadline', () => {
+  assert.match(indexSource, /const waitEndsAt = Date\.now\(\) \+ __PWA_INSTALL_WAIT_MS;/);
+  assert.match(indexSource, /const takeoverWait = Math\.min\(__PWA_TAKEOVER_WAIT_MS, waitLeft\(\)\);/);
+  assert.match(indexSource, /timeoutTimer = setTimeout\(finish, takeoverWait\);/);
+  // Only the take-over's own limit running out recovers (one reload); the shared deadline does not.
+  assert.match(indexSource, /if \(takeoverWait < __PWA_TAKEOVER_WAIT_MS\) return;\s*await __recoverStalePwaShell\(scopeRoot\);/);
+});
+
 test('serves application modules network-first to prevent mixed release graphs', () => {
   assert.match(workerSource, /function isApplicationModuleRequest\(url\)/);
   assert.match(workerSource, /if \(isApplicationModuleRequest\(url\)\) \{\s*event\.respondWith\(networkFirst\(request, request\.url\)\);/);

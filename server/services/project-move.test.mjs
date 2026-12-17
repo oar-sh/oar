@@ -174,6 +174,23 @@ test('nothing starts without a current pairing, with this relay itself, or with 
   assertStayed(w);
 });
 
+test('only the home moves its project: with tin away, oak\'s person cannot move tin\'s project anywhere, and tin is never asked', async () => {
+  const w = world();
+  w.offline.add('tin');
+  const tool = w.oak.tool();
+  for (const toRelayId of [IDS.elm, IDS.oak]) {
+    await assert.rejects(tool.moveProject(owner, 'quince', { toRelayId }), (error) => error?.code === E.notFound || error?.code === MOVE.refused);
+  }
+  assert.deepEqual(w.log.filter((record) => record.to === 'tin'), []);
+  assert.equal(w.sent(IMPORT).length, 0);
+  assert.equal(w.elm.count('projects', w.quince.id), 0);
+  assert.equal(w.oak.count('projects', w.quince.id), 0);
+  assert.deepEqual([...w.oak.moves(), ...w.elm.moves()], []);
+  // Back, tin still holds it, and only tin's person moves it.
+  w.offline.delete('tin');
+  assertStayed(w);
+});
+
 test('elm refuses a key it holds: tin clears, the project takes writes again, and that move id is refused on elm for good', async () => {
   const w = world();
   w.elm.service().createProject(owner, { key: 'quince', name: 'Another quince' });
@@ -519,19 +536,33 @@ test('the person asks again: not held clears, held finishes, no answer keeps it 
 
 // ─── Writes on tin while it moves ───────────────────────────────────────────
 
-test('an update of a tin session while the project moves waits on tin and lands on elm once, under tin\'s prefix; other writes get 503 PROJECT_MOVING', async () => {
+// A row an older OAR queued on tin while the project moved: c-a's claim of s2.
+function legacyClaim(w, writeId = 'tin-legacy-1') {
+  const s2 = w.tin.slice(w.quince.id, 's2');
+  w.tin.outbox.enqueue({
+    home: IDS.tin,
+    projectId: w.quince.id,
+    writeId,
+    action: 'update_slice',
+    body: { args: { project: w.quince.id, slice: s2.id, state: 'in_progress' }, rights: [], sliceId: s2.id, sliceKey: s2.key },
+    conversationId: 'c-a',
+  });
+  return writeId;
+}
+
+test('a write of a tin session while the project moves gets 503 PROJECT_MOVING and waits nowhere; a row an older OAR queued lands on elm once, under tin\'s prefix', async () => {
   const w = world();
   w.fault(IMPORT, timedOut(), { after: true });
   w.fault(STATUS, timedOut());
   const tool = w.tin.tool();
   await w.move(tool);
-  const queued = await w.tin.run('update_slice', { relay: 'this', project: 'quince', slice: 's2', state: 'in_progress' });
-  assert.equal(queued.status, 200, JSON.stringify(queued.body));
-  assert.deepEqual([queued.body.status, queued.body.applied], ['queued', false]);
-  assert.match(queued.body.note, /NOT been applied/);
-  const notes = await w.tin.run('update_slice', { relay: 'this', project: 'quince', slice: 's2', notes: 'needs a right' });
-  assert.equal(notes.status, 503);
-  assert.equal(notes.body.code, E.moving);
+  for (const args of [{ state: 'in_progress' }, { notes: 'needs a right' }]) {
+    const refused = await w.tin.run('update_slice', { relay: 'this', project: 'quince', slice: 's2', ...args });
+    assert.equal(refused.status, 503, JSON.stringify(refused.body));
+    assert.equal(refused.body.code, E.moving);
+  }
+  assert.equal(w.tin.outbox.waiting(IDS.tin, w.quince.id), 0, 'nothing queued');
+  const writeId = legacyClaim(w);
   assert.equal(w.tin.outbox.waiting(IDS.tin, w.quince.id), 1);
   // A pass while it still moves leaves the row waiting on tin.
   await w.tin.outbox.pass();
@@ -544,14 +575,14 @@ test('an update of a tin session while the project moves waits on tin and lands 
   assert.equal(w.tin.outbox.waiting(IDS.elm, w.quince.id), 1);
   await w.tin.outbox.pass();
   assert.equal(w.elm.slice(w.quince.id, 's2').state, 'in_progress');
-  const landed = w.elm.db.prepare(`SELECT write_id FROM project_history WHERE write_id LIKE ?`).all(`${IDS.tin}:${queued.body.writeId}.%`);
+  const landed = w.elm.db.prepare(`SELECT write_id FROM project_history WHERE write_id LIKE ?`).all(`${IDS.tin}:${writeId}.%`);
   assert.equal(landed.length, 1);
   await w.tin.outbox.pass();
-  assert.equal(w.elm.db.prepare(`SELECT COUNT(*) AS n FROM project_history WHERE write_id LIKE ?`).get(`${IDS.tin}:${queued.body.writeId}.%`).n, 1, 'once');
+  assert.equal(w.elm.db.prepare(`SELECT COUNT(*) AS n FROM project_history WHERE write_id LIKE ?`).get(`${IDS.tin}:${writeId}.%`).n, 1, 'once');
   assert.equal(w.tin.outbox.waiting(IDS.elm, w.quince.id), 0);
 });
 
-test('a commit id padded with zeros on tin while the project moves is refused at once, never queued', async () => {
+test('a write on tin while the project moves, with a commit padded with zeros or without a commit, is refused with PROJECT_MOVING, never queued', async () => {
   const w = world();
   w.fault(IMPORT, timedOut(), { after: true });
   w.fault(STATUS, timedOut());
@@ -560,23 +591,27 @@ test('a commit id padded with zeros on tin while the project moves is refused at
   const padded = `bbbf8c85${'0'.repeat(32)}`;
   for (const state of ['implemented', 'verified']) {
     const refused = await w.tin.run('update_slice', { relay: 'this', project: 'quince', slice: 's2', state, commit: padded, check_note: 'ran it' });
-    assert.equal(refused.status, 400, JSON.stringify(refused.body));
-    assert.equal(refused.body.code, E.invalid);
-    assert.match(refused.body.error, /Looks padded with zeros: pass the real full id \(git rev-parse <hex>\)/);
+    assert.equal(refused.status, 503, JSON.stringify(refused.body));
+    assert.equal(refused.body.code, E.moving);
   }
-  assert.equal(w.tin.outbox.waiting(IDS.tin, w.quince.id), 0);
   const claimed = await w.tin.run('update_slice', { relay: 'this', project: 'quince', slice: 's2', state: 'in_progress' });
-  assert.equal(claimed.body.status, 'queued', 'a write without a commit still waits');
+  assert.equal(claimed.status, 503, JSON.stringify(claimed.body));
+  assert.equal(claimed.body.code, E.moving, 'a write without a commit does not wait either');
+  assert.equal(w.tin.outbox.waiting(IDS.tin, w.quince.id), 0);
+  assert.equal(w.tin.slice(w.quince.id, 's2').state, 'ready');
 });
 
-test('a move that did not happen runs the waiting update on tin', async () => {
+test('a move that did not happen: a write meanwhile was refused; a row an older OAR queued runs on tin', async () => {
   const w = world();
   w.fault(IMPORT, timedOut());
   w.fault(STATUS, timedOut());
   const tool = w.tin.tool();
   await w.move(tool);
-  const queued = await w.tin.run('update_slice', { relay: 'this', project: 'quince', slice: 's2', state: 'in_progress' });
-  assert.equal(queued.body.status, 'queued');
+  const refused = await w.tin.run('update_slice', { relay: 'this', project: 'quince', slice: 's2', state: 'in_progress' });
+  assert.equal(refused.status, 503, JSON.stringify(refused.body));
+  assert.equal(refused.body.code, E.moving);
+  assert.equal(w.tin.outbox.waiting(IDS.tin, w.quince.id), 0);
+  legacyClaim(w);
   w.clear();
   await assert.rejects(tool.cancelMove(owner, 'quince'), refusal(MOVE.refused));
   await w.tin.outbox.pass();

@@ -36,3 +36,25 @@ test('only a real true counts as running', () => {
   assert.equal(archiveConfirmationFor({ running: 'yes' }), null);
   assert.equal(archiveConfirmationFor({ running: 1 }), null);
 });
+
+test('unanswered cards: counted from the session\'s asks, worded for one or many, and the archive\'s body for the choice', async () => {
+  const { archiveCardsBody, archiveCardsWarning, openCardCount } = await import('./archive-confirm.mjs');
+  const payload = { asks: [
+    { status: 'pending', conversationId: 'conv-a' },
+    { status: 'pending', conversationId: 'conv-other' },
+    { status: 'answered', conversationId: 'conv-a' },
+  ] };
+  assert.equal(openCardCount(payload, 'conv-a'), 1);
+  assert.equal(openCardCount(null, 'conv-a'), 0);
+  assert.equal(archiveCardsWarning({ count: 0 }), null);
+  const one = archiveCardsWarning({ count: 1 });
+  assert.equal(one.message, 'This session has 1 unanswered card in the Inbox.');
+  assert.deepEqual([one.keepLabel, one.withdrawLabel], ['Archive, keep the card', 'Archive, withdraw the card']);
+  const many = archiveCardsWarning({ count: 3, confirmation: archiveConfirmationFor({ visualState: 'ready' }) });
+  assert.equal(many.message, 'This session has 3 unanswered cards in the Inbox.');
+  assert.equal(many.details[0], 'Archive this session? Its process is still active.');
+  assert.match(many.details.at(-1), /^Keep them: they stay answerable in the Inbox under "Show cards from archived sessions"\. Withdraw them: they close and nobody is told\.$/);
+  assert.deepEqual(archiveCardsBody('withdraw'), { asks: 'withdraw' });
+  assert.deepEqual(archiveCardsBody('keep'), { asks: 'keep' });
+  assert.deepEqual(archiveCardsBody(''), {});
+});

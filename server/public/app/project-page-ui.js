@@ -14,9 +14,10 @@ import { createCoalescedRefresh } from './inbox-view.mjs';
 import { captureDrafts, restoreDrafts } from './inbox-ui.js';
 import { closeContextMenu, openContextMenu } from './context-menu.mjs';
 import {
-  closeBlockText, dropDialogNode, fillMovePositions, filterPopoverNode, finishedFilter, ITEM_KEY_PATTERN, milestoneDialogNode, modeHides, removeLinkDialogNode, sliceDialogNode, sliceMenuItems, milestoneMenuItems, milestoneOfSlice, moveDialogNode, moveProjectEntries, moveTargets,
+  claimHolderText, closeBlockText, dropDialogNode, fillMovePositions, filterPopoverNode, finishedFilter, ITEM_KEY_PATTERN, milestoneDialogNode, modeHides, removeLinkDialogNode, sliceDialogNode, sliceMenuItems, milestoneMenuItems, milestoneOfSlice, moveDialogNode, moveProjectEntries, moveTargets,
   MILESTONE_FILTER_POPOVER_ID, milestoneSliceFilter, PAGE_FILTER_POPOVER_ID, PROJECT_PAGE_CSS, pruneMilestoneFolds, pruneSliceStateFilters, pruneUnfoldedSlices, readFilterMode, readLastSeen, readMilestoneFolds, readSliceStateFilters, readUnfoldedSlices, renderProjectPage,
-  reopenDialogNode, searchHidesSlice, SINCE_VISIT_PAGES_MAX, SLICE_STATES, updateFilterPopover, writeFilterMode, writeLastSeen, writeMilestoneFold, writeSliceStateFilter, writeSliceUnfolded,
+  releaseDialogNode, releaseNote, reopenDialogNode, searchHidesSlice, setFoldAllButton, SINCE_VISIT_PAGES_MAX, SLICE_STATES, updateFilterPopover, writeFilterMode, writeLastSeen, writeMilestoneFold, writeSliceStateFilter, writeSlicesUnfolded,
+  writeSliceUnfolded,
 } from './project-page-view.mjs';
 import { projectThereUrl } from './projects-view.mjs';
 import { bindProjectPageDrag, milestoneDropOrder, sliceDropOrder } from './project-page-drag.mjs';
@@ -866,7 +867,9 @@ function showMoved(sliceId, milestoneId) {
     if (fold.dataset.milestoneId === milestoneId) fold.open = true;
   }
   for (const head of document.querySelectorAll('.project-page button.project-slice-head[data-slice-fold]')) {
-    if (head.dataset.sliceFold === sliceId) head.setAttribute('aria-expanded', 'true');
+    if (head.dataset.sliceFold !== sliceId) continue;
+    head.setAttribute('aria-expanded', 'true');
+    syncFoldAll(head.closest('.project-milestone'));
   }
 }
 
@@ -1062,18 +1065,19 @@ function rawSlice(sliceId) {
   return null;
 }
 
-// A slice's ⋮ menu: Edit, Reopen, Move, Drop, Restore (sliceMenuItems).
+// A slice's ⋮ menu: Edit, Reopen, Move, Release claim, Drop, Restore (sliceMenuItems).
 function openSliceMenu(opener) {
   const sliceId = opener.dataset.sliceId || '';
   const slice = rawSlice(sliceId);
   if (!slice) return;
-  const entries = sliceMenuItems({ state: slice.state, move: moveTargets(page, sliceId).length > 0 });
+  const entries = sliceMenuItems({ state: slice.state, move: moveTargets(page, sliceId).length > 0, claimed: !!claimHolderText(slice.claimed) });
   const run = (id) => {
     // Reopen and Move open from the ⋮ (it carries what they read) as drawn now.
     const from = sliceMenuOf(sliceId) || opener;
     if (id === 'reopen') return openReopen(from);
     if (id === 'move') return openMove(from);
     if (id === 'edit') return openSliceDialog(from, { sliceId });
+    if (id === 'release') return openReleaseDialog(from, sliceId);
     if (id === 'drop') return openDropDialog(from, sliceId);
     if (id === 'restore') return restoreSlice(sliceId, from);
     return null;
@@ -1172,6 +1176,19 @@ function openDropDialog(opener, sliceId) {
       if (!note) return void say('Say why you drop it.', 'note');
       return request(sliceUrl(sliceId), { method: 'PATCH', body: { state: 'dropped', note, version: versionOf(slice.version) } });
     },
+    focus: () => focusBack(() => sliceMenuOf(sliceId), opener),
+  });
+}
+
+// Release claim: names the session that holds it and asks why (optional;
+// the history keeps it), then in_progress → ready. A claim that changed
+// since the page was drawn answers PROJECT_CONFLICT: said, and the page reloads.
+function openReleaseDialog(opener, sliceId) {
+  const slice = rawSlice(sliceId);
+  if (!slice) return;
+  openForm(releaseDialogNode(document, { sliceKey: slice.key, holder: claimHolderText(slice.claimed) }), {
+    send: (values) => request(sliceUrl(sliceId), { method: 'PATCH', body: { state: 'ready', note: releaseNote(values.note), version: versionOf(slice.version) } }),
+    done: () => showTransientRelayNotice(`${slice.key || 'The slice'} is ready again; its claim is released.`, 6000),
     focus: () => focusBack(() => sliceMenuOf(sliceId), opener),
   });
 }
@@ -1353,6 +1370,34 @@ function toggleSlice(head) {
   const body = head.closest('.project-slice')?.querySelector(':scope > .project-slice-body');
   if (body) body.hidden = !open;
   writeSliceUnfolded(storage(), relayIdOf(page), storeIdOf(page), head.dataset.sliceFold, open);
+  syncFoldAll(head.closest('.project-milestone'));
+}
+
+// The slice heads that fold in a milestone's wrap, as shown.
+function foldHeadsOf(wrap) {
+  return wrap ? [...wrap.querySelectorAll(':scope > .project-milestone-fold > .project-slices > .project-slice > button.project-slice-head[data-slice-fold]')] : [];
+}
+
+// A milestone's Fold all says what its next click does.
+function syncFoldAll(wrap) {
+  const button = wrap?.querySelector(':scope > .project-milestone-tools > button[data-page-action="milestone-fold-all"]');
+  if (button) setFoldAllButton(button, foldHeadsOf(wrap).some((head) => head.getAttribute('aria-expanded') === 'true'));
+}
+
+// A milestone's Fold all folds every slice it shows while any is unfolded,
+// and unfolds them all when all are folded; this browser keeps that in one write.
+function foldAllSlices(button) {
+  const wrap = button.closest('.project-milestone');
+  const heads = foldHeadsOf(wrap);
+  if (!heads.length) return;
+  const open = !heads.some((head) => head.getAttribute('aria-expanded') === 'true');
+  for (const head of heads) {
+    head.setAttribute('aria-expanded', String(open));
+    const body = head.closest('.project-slice')?.querySelector(':scope > .project-slice-body');
+    if (body) body.hidden = !open;
+  }
+  writeSlicesUnfolded(storage(), relayIdOf(page), storeIdOf(page), heads.map((head) => head.dataset.sliceFold), open);
+  syncFoldAll(wrap);
 }
 
 // A milestone's head opens or closes it (the browser does), and this browser keeps the choice.
@@ -1427,6 +1472,11 @@ export function bindProjectPageHost(host, { back = () => {} } = {}) {
     const fold = event.target instanceof Element ? event.target.closest('button.project-slice-head[data-slice-fold]') : null;
     if (fold && fold.closest('.project-page')) {
       toggleSlice(fold);
+      return;
+    }
+    const foldAll = event.target instanceof Element ? event.target.closest('button[data-page-action="milestone-fold-all"]') : null;
+    if (foldAll && foldAll.closest('.project-page')) {
+      foldAllSlices(foldAll);
       return;
     }
     const milestone = event.target instanceof Element ? event.target.closest('summary.project-milestone-head') : null;

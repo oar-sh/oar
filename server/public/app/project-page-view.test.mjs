@@ -22,6 +22,7 @@ import {
   SLICE_STATES_PREFIX,
   USAGE_GROK_NOTE,
   VERIFYING_MARK,
+  claimHolderText,
   fillMovePositions,
   filterPopoverNode,
   finishedFilter,
@@ -44,6 +45,7 @@ import {
   renderProjectPage,
   reopenDialogNode,
   searchHidesSlice,
+  setFoldAllButton,
   sliceMenuItems,
   sliceBodyId,
   usageCostText,
@@ -54,6 +56,7 @@ import {
   writeLastSeen,
   writeMilestoneFold,
   writeSliceStateFilter,
+  writeSlicesUnfolded,
   writeSliceUnfolded,
 } from './project-page-view.mjs';
 
@@ -458,6 +461,56 @@ test('sliceMenuItems: Edit always; Reopen for verified; Drop while planned, read
   assert.deepEqual(ids('implemented'), ['edit', 'drop']);
   assert.deepEqual(ids('verified'), ['edit', 'reopen']);
   assert.deepEqual(ids('dropped'), ['edit', 'restore']);
+});
+
+test('sliceMenuItems: Release claim… for a slice in progress that a session holds, before Drop; none without a holder or in another state', () => {
+  const labels = (options) => sliceMenuItems(options).map((item) => item.label);
+  assert.deepEqual(labels({ state: 'in_progress', claimed: true }), ['Edit…', 'Release claim…', 'Drop…']);
+  assert.deepEqual(labels({ state: 'in_progress', claimed: true, move: true }), ['Edit…', 'Move to milestone…', 'Release claim…', 'Drop…']);
+  assert.deepEqual(labels({ state: 'in_progress', claimed: false }), ['Edit…', 'Drop…']);
+  for (const state of ['planned', 'ready', 'implemented', 'verified', 'dropped']) {
+    assert.equal(sliceMenuItems({ state, claimed: true }).some((item) => item.id === 'release'), false, state);
+  }
+});
+
+test('claimHolderText names the holder as the owner line does: this relay\'s session by title, another relay\'s by relay and short id; none without a claim', () => {
+  const [, beds] = page().milestones;
+  assert.equal(claimHolderText(beds.slices[0].claimed), HOSTILE);
+  assert.equal(claimHolderText(beds.slices[1].claimed), 'lab-relay · c-far-aw');
+  assert.equal(claimHolderText({ relayId: SELF, conversationId: 'c-old', local: true, title: null }), 'Untitled session');
+  for (const none of [null, undefined, {}, { conversationId: '' }]) assert.equal(claimHolderText(none), '', JSON.stringify(none));
+});
+
+test('a read-only page has no "…" on a claimed slice in progress, so no Release claim', () => {
+  for (const reason of ['archived', 'moving', 'draft']) {
+    const data = page({ readOnly: true, readOnlyReason: reason });
+    const s2 = pageModel(data, { now: NOW }).blocks.milestones.milestones.flatMap((m) => m.slices).find((s) => s.id === 'slc_s2');
+    assert.deepEqual([s2.state, s2.menu, !!s2.owner], ['in_progress', false, true], reason);
+    assert.equal(render(data).querySelector('[data-slice-id="slc_s2"] [data-page-action="slice-menu"]'), null, reason);
+  }
+  assert.ok(render().querySelector('[data-slice-id="slc_s2"] [data-page-action="slice-menu"]'), 'the owner\'s page has it');
+});
+
+test('a released claim reads in the changes with its note, as text: the owner\'s, with or without a reason, and a session\'s end', () => {
+  const REASON = '<img src=x onerror="window.hit=1">stuck on a dead branch';
+  const rows = [
+    { seq: 50, at: NOW, action: 'slice.state', who: 'owner', sliceId: 'slc_s2', before: { state: 'in_progress' }, after: { state: 'ready', note: `claim released by the owner: ${REASON}` } },
+    { seq: 51, at: NOW, action: 'slice.state', who: 'owner', sliceId: 'slc_s3', before: { state: 'in_progress' }, after: { state: 'ready', note: 'claim released by the owner' } },
+    { seq: 52, at: NOW, action: 'slice.state', who: 'home_agent', sliceId: 'slc_s1', before: { state: 'in_progress' }, after: { state: 'ready', note: 'claim released: session archived' } },
+    { seq: 53, at: NOW, action: 'slice.state', who: 'home_agent', sliceId: 'slc_s2', before: { state: 'in_progress' }, after: { state: 'ready', note: true } },
+    { seq: 54, at: NOW, action: 'slice.state', who: 'owner', sliceId: 'slc_s3', before: { state: 'ready' }, after: { state: 'planned', note: 'not the release' } },
+  ];
+  const data = page({ history: { entries: rows, before: 50, more: false } });
+  assert.deepEqual(pageModel(data, { now: NOW }).blocks.changes.rows.map((row) => row.text), [
+    's3: Ready → Planned',
+    's2: In progress → Ready',
+    's1: In progress → Ready: claim released: session archived',
+    's3: In progress → Ready: claim released by the owner',
+    `s2: In progress → Ready: claim released by the owner: ${REASON}`,
+  ]);
+  const root = render(data);
+  assert.equal(root.querySelector('img'), null, 'the reason makes no element');
+  assert.ok([...root.querySelectorAll('.project-page-change-text')].some((node) => node.textContent.endsWith(REASON)));
 });
 
 test('moveTargets: the other open and parked milestones in order, with the version shown and their slice keys; none from a closed milestone', () => {
@@ -1073,6 +1126,88 @@ test('the slices unfolded by hand: storage that throws keeps nothing and throws 
   assert.deepEqual([...readUnfoldedSlices(null, SELF, 'prj_walnut')], []);
 });
 
+// ─── Fold all in a milestone's head ─────────────────────────────────────────
+
+const foldAllOf = (root, milestoneId) => root.querySelector(`[data-page-action="milestone-fold-all"][data-milestone-id="${milestoneId}"]`);
+const foldAllState = (button) => [button.getAttribute('aria-expanded'), button.getAttribute('aria-label'), button.title];
+
+test('Fold all: in the head\'s strip before the funnel, while the milestone shows a slice that folds; it names every body it folds, and says Unfold all while all are folded, Fold all while one is unfolded', () => {
+  const root = render(foldPage());
+  const button = foldAllOf(root, 'mil_f');
+  assert.equal(button.type, 'button');
+  assert.equal(button.closest('summary, details'), null, 'outside the summary');
+  assert.deepEqual([...button.parentElement.children].map((node) => node.dataset.pageAction), ['milestone-fold-all', 'milestone-filter', 'milestone-menu']);
+  assert.ok(button.closest('.project-milestone').classList.contains('has-three-tools'));
+  assert.deepEqual(button.getAttribute('aria-controls').split(' '), FOLDING.map((key) => rowOf(root, key).querySelector('.project-slice-body').id), 'not the slice with nothing to fold');
+  assert.deepEqual(foldAllState(button), ['false', 'Milestone Folds: unfold all slices', 'Unfold all']);
+  const unfoldFace = button.querySelector('svg path').getAttribute('d');
+
+  const one = foldAllOf(render(foldPage(), { unfolded: new Set(['slc_s-ok']) }), 'mil_f');
+  assert.deepEqual(foldAllState(one), ['true', 'Milestone Folds: fold all slices', 'Fold all']);
+  assert.notEqual(one.querySelector('svg path').getAttribute('d'), unfoldFace, 'its face follows too');
+  assert.equal(one.querySelector('svg').getAttribute('aria-hidden'), 'true');
+
+  // The view's own setter, used after a click: the same words and face.
+  setFoldAllButton(one, false);
+  assert.deepEqual(foldAllState(one), foldAllState(button));
+  assert.equal(one.querySelectorAll('svg').length, 1);
+  assert.equal(one.querySelector('svg path').getAttribute('d'), unfoldFace);
+
+  const plain = foldPage();
+  plain.milestones[0].slices = plain.milestones[0].slices.filter((item) => item.key === 's-plain');
+  assert.equal(foldAllOf(render(plain), 'mil_f'), null, 'nothing that folds, no Fold all');
+  assert.ok(render(plain).querySelector('.project-milestone.has-two-tools'), 'the funnel and ⋮ as before');
+  const empty = foldPage();
+  empty.milestones[0].slices = [];
+  assert.equal(foldAllOf(render(empty), 'mil_f'), null, 'no slices, no Fold all');
+});
+
+test('Fold all: on a read-only page too, folding being this browser\'s; on a phone a finger\'s size; three tools leave the head room for three', () => {
+  const readOnly = render({ ...foldPage(), readOnly: true, readOnlyReason: 'archived' });
+  assert.ok(foldAllOf(readOnly, 'mil_f'));
+  assert.match(PROJECT_PAGE_CSS, /\.project-milestone\.has-three-tools \{ --milestone-tools: calc\(108px \* var\(--ui-scale\)\); \}/);
+  const phone = PROJECT_PAGE_CSS.slice(PROJECT_PAGE_CSS.indexOf('@media (max-width: 680px)'), PROJECT_PAGE_CSS.indexOf('@media (max-width: 640px)'));
+  assert.match(phone, /\.project-milestone\.has-three-tools \{ --milestone-tools: 130px; \}/);
+  assert.match(PROJECT_PAGE_CSS, /\.project-milestone-fold-all:focus-visible/);
+});
+
+test('the slices unfolded or folded by Fold all: one write for them all, the others kept as they are; all folded leaves no entry', () => {
+  const store = memoryStorage();
+  const writes = [];
+  const counted = {
+    get length() { return store.length; },
+    key: (i) => store.key(i),
+    getItem: (key) => store.getItem(key),
+    setItem: (key, value) => { writes.push(key); store.setItem(key, value); },
+    removeItem: (key) => { writes.push(key); store.removeItem(key); },
+  };
+  const key = `${SLICE_FOLDS_PREFIX}${SELF}.prj_walnut`;
+  writeSliceUnfolded(store, SELF, 'prj_walnut', 'slc_other', true, 1000);
+  writeSlicesUnfolded(counted, SELF, 'prj_walnut', ['slc_a', 'slc_b', 'slc_c'], true, 2000);
+  assert.deepEqual(writes, [key], 'one write');
+  assert.deepEqual(JSON.parse(store.getItem(key)), { open: ['slc_other', 'slc_a', 'slc_b', 'slc_c'], at: 2000 });
+  writes.length = 0;
+  writeSlicesUnfolded(counted, SELF, 'prj_walnut', ['slc_a', 'slc_b', 'slc_c', 'slc_a'], true, 2001);
+  assert.deepEqual([...readUnfoldedSlices(store, SELF, 'prj_walnut')], ['slc_other', 'slc_a', 'slc_b', 'slc_c'], 'no doubles');
+  writes.length = 0;
+  writeSlicesUnfolded(counted, SELF, 'prj_walnut', ['slc_a', 'slc_b', 'slc_c'], false, 3000);
+  assert.deepEqual(writes, [key]);
+  assert.deepEqual([...readUnfoldedSlices(store, SELF, 'prj_walnut')], ['slc_other'], 'another milestone\'s slice stays unfolded');
+  writes.length = 0;
+  writeSlicesUnfolded(counted, SELF, 'prj_walnut', ['slc_other'], false, 4000);
+  assert.deepEqual(writes, [key]);
+  assert.equal(store.getItem(key), null, 'all folded: no entry');
+  writes.length = 0;
+  writeSlicesUnfolded(counted, SELF, 'prj_walnut', [], true);
+  writeSlicesUnfolded(counted, SELF, '', ['slc_a'], true);
+  assert.deepEqual(writes, [], 'nothing to keep, nothing written');
+
+  const refuse = () => { throw new Error('quota'); };
+  const broken = { get length() { return refuse(); }, key: refuse, getItem: refuse, setItem: refuse, removeItem: refuse };
+  assert.doesNotThrow(() => writeSlicesUnfolded(broken, SELF, 'prj_walnut', ['slc_a'], true));
+  assert.doesNotThrow(() => writeSlicesUnfolded(null, SELF, 'prj_walnut', ['slc_a'], true));
+});
+
 test('the milestones opened or closed by hand: kept per relay and project, the last choice wins, gone milestones pruned, the least recent projects dropped past the limit', () => {
   const store = memoryStorage();
   const key = (projectId, relayId = SELF) => `${MILESTONE_FOLDS_PREFIX}${relayId}.${projectId}`;
@@ -1581,8 +1716,8 @@ test('both menus show ⋮, at the same size; their names stay', () => {
   assert.deepEqual([slice.getAttribute('aria-label'), milestone.getAttribute('aria-label')], ['Slice s1: actions', 'Milestone Roots: actions']);
   // One rule sizes both ⋮, one draws them; the slice's has no size of its own
   // (the phone's larger targets apart).
-  assert.match(PROJECT_PAGE_CSS, /\.project-milestone-menu, \.project-milestone-filter, \.project-slice-menu \{[^}]*min-width: calc\(28px \* var\(--ui-scale\)\);[^}]*height: calc\(24px \* var\(--ui-scale\)\);/);
-  assert.match(PROJECT_PAGE_CSS, /\.project-milestone-menu, \.project-milestone-filter, \.project-slice-menu, \.project-page-add-milestone \{[^}]*padding: calc\(3px \* var\(--ui-scale\)\) calc\(8px \* var\(--ui-scale\)\);[^}]*font-size: var\(--fs-meta-sm\);/);
+  assert.match(PROJECT_PAGE_CSS, /\.project-milestone-menu, \.project-milestone-filter, \.project-milestone-fold-all, \.project-slice-menu \{[^}]*min-width: calc\(28px \* var\(--ui-scale\)\);[^}]*height: calc\(24px \* var\(--ui-scale\)\);/);
+  assert.match(PROJECT_PAGE_CSS, /\.project-milestone-menu, \.project-milestone-filter, \.project-milestone-fold-all, \.project-slice-menu, \.project-page-add-milestone \{[^}]*padding: calc\(3px \* var\(--ui-scale\)\) calc\(8px \* var\(--ui-scale\)\);[^}]*font-size: var\(--fs-meta-sm\);/);
   const desktop = PROJECT_PAGE_CSS.split('@media')[0];
   assert.doesNotMatch(desktop, /(^|\})\s*\.project-slice-menu \{/);
 });
@@ -1592,11 +1727,13 @@ test('a milestone\'s funnel: only while it has slices, left of its ⋮, both in 
   for (const [id, title] of [['mil_1', 'Roots'], ['mil_2', 'Beds'], ['mil_3', 'Paths']]) {
     const funnel = milestoneFunnelOf(root, id);
     const strip = funnel.parentElement;
+    // Fold all comes first where the milestone shows a slice that folds.
+    const folds = !!root.querySelector(`.project-milestone-fold[data-milestone-id="${id}"] button.project-slice-head`);
     assert.deepEqual([...strip.classList], ['project-head-tools', 'project-milestone-tools'], id);
-    assert.deepEqual([...strip.children].map((button) => button.dataset.pageAction), ['milestone-filter', 'milestone-menu'], id);
+    assert.deepEqual([...strip.children].map((button) => button.dataset.pageAction), [...(folds ? ['milestone-fold-all'] : []), 'milestone-filter', 'milestone-menu'], id);
     assert.equal(funnel.closest('summary, details, .project-slice-head'), null, `${id}: not in the summary`);
     assert.equal(strip.previousElementSibling.dataset.milestoneId, id, `${id}: beside its fold`);
-    assert.ok(strip.parentElement.classList.contains('has-two-tools'), id);
+    assert.ok(strip.parentElement.classList.contains(folds ? 'has-three-tools' : 'has-two-tools'), id);
     assert.deepEqual([funnel.getAttribute('aria-haspopup'), funnel.getAttribute('aria-expanded'), funnel.getAttribute('aria-controls')], ['dialog', 'false', MILESTONE_FILTER_POPOVER_ID], id);
     assert.equal(funnel.getAttribute('aria-label'), `Milestone ${title}: filter slices`);
     assert.equal(funnel.title, 'Filter slices: every state');
@@ -1617,8 +1754,10 @@ test('a milestone\'s funnel: only while it has slices, left of its ⋮, both in 
   assert.equal(milestoneFunnelOf(open, 'mil_1').getAttribute('aria-expanded'), 'false');
 
   const readOnly = renderProjectPage(doc, { ...finishedPage(), readOnly: true, readOnlyReason: 'archived' }, { now: NOW });
-  assert.deepEqual([...milestoneFunnelOf(readOnly, 'mil_2').parentElement.children].map((button) => button.dataset.pageAction), ['milestone-filter']);
-  assert.equal(readOnly.querySelector('.project-milestone.has-two-tools'), null);
+  // Folding is this browser's own business, so Fold all stays; the ⋮ goes.
+  for (const strip of readOnly.querySelectorAll('.project-milestone-tools')) {
+    assert.deepEqual([...strip.children].map((button) => button.dataset.pageAction).filter((action) => action !== 'milestone-fold-all'), ['milestone-filter']);
+  }
 });
 
 test('the head\'s strip: the summary ends where it starts (a margin, no padding under it), one head line high; on a phone a finger\'s size', () => {
@@ -1626,7 +1765,7 @@ test('the head\'s strip: the summary ends where it starts (a margin, no padding 
   assert.match(PROJECT_PAGE_CSS, /\.project-milestone\.has-tools > \.project-milestone-fold > \.project-milestone-head \{ margin-right: var\(--milestone-tools\); \}/);
   assert.match(PROJECT_PAGE_CSS, /\.project-slice-tools \{ bottom: 0;/);
   const phone = PROJECT_PAGE_CSS.slice(PROJECT_PAGE_CSS.indexOf('@media (max-width: 680px)'), PROJECT_PAGE_CSS.indexOf('@media (max-width: 640px)'));
-  assert.match(phone, /\.project-milestone-filter \{ min-height: 24px; min-width: 38px; \}/);
+  assert.match(phone, /\.project-milestone-filter, \.project-milestone-fold-all \{ min-height: 24px; min-width: 38px; \}/);
 });
 
 test('a milestone\'s filter: by state, by search over key, title and owner in any case, both together, nothing left, and a slice asked for stays', () => {

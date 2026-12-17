@@ -20,47 +20,45 @@ start marker a helper asserts. "other" is an assertion on the text that is neith
 a count, a value read out of it). Sections are the runtime's own `// ─── … ───` markers, each
 running to the next one, so they are coarse ("Web Push" also holds the worker launch code).
 
-Readers: 36 files, 514 assertions: 394 presence, 36 absence (6 without an anchor), 84 other.
+Readers: 36 files, 451 assertions: 352 presence, 31 absence (4 without an anchor), 68 other.
 
 ## Absence assertions without a positive anchor
 
 | File | Line | Pattern | Section |
 | --- | ---: | --- | --- |
-| server/server-runtime-claude-cloud-provider.test.mjs | 56 | `token\|apiKey\|credential\|getAccessToken` | Web Push |
-| server/server-runtime-claude-cloud-provider.test.mjs | 59 | `getAccessToken` | (whole file) |
-| server/server-runtime-claude-cloud-provider.test.mjs | 60 | `CLAUDE_CODE_OAUTH_TOKEN` | (whole file) |
+| server/server-runtime-claude-cloud-provider.test.mjs | 61 | `getAccessToken` | (whole file) |
+| server/server-runtime-claude-cloud-provider.test.mjs | 62 | `CLAUDE_CODE_OAUTH_TOKEN` | (whole file) |
 | server/server-runtime-copilot-switch.test.mjs | 81 | `'Copilot session ID'` | (whole file) |
-| server/server-runtime-idle-timers.test.mjs | 41 | `setInterval\(pruneSharedViewerPresence` | (whole file) |
-| server/server-runtime-ownerless-launch.test.mjs | 45 | `listPendingClaudeApiRowsForOwner` | (whole file) |
+| server/server-runtime-ownerless-launch.test.mjs | 49 | `listPendingClaudeApiRowsForOwner` | (whole file) |
 
 ## Assertions by section
 
 | Section | Files | Presence | Absence | Other |
 | --- | ---: | ---: | ---: | ---: |
-| (imports and paths) | 7 | 8 | 0 | 2 |
-| Config | 14 | 33 | 1 | 2 |
+| (imports and paths) | 6 | 7 | 0 | 2 |
+| Config | 14 | 31 | 1 | 2 |
 | SQLite Setup | 2 | 3 | 0 | 3 |
 | Prepared Statements | 6 | 7 | 0 | 4 |
 | Claude Cloud (provider 'claude-cloud') | 5 | 10 | 0 | 4 |
-| Provider CLI install / binary binding | 3 | 1 | 0 | 3 |
-| Web Push | 15 | 50 | 7 | 20 |
-| Queued relay restart / shutdown | 8 | 15 | 0 | 1 |
-| Deferred host suspend | 4 | 17 | 0 | 1 |
+| Provider CLI install / binary binding | 3 | 1 | 0 | 4 |
+| Web Push | 14 | 22 | 1 | 4 |
+| Queued relay restart / shutdown | 7 | 10 | 0 | 0 |
+| Deferred host suspend | 4 | 12 | 0 | 0 |
 | Relay events | 1 | 1 | 0 | 0 |
 | Questions that don't block | 7 | 7 | 0 | 6 |
-| Express + Socket.io Setup | 9 | 33 | 1 | 2 |
-| Dead-worker detection | 12 | 114 | 3 | 6 |
+| Express + Socket.io Setup | 9 | 29 | 1 | 2 |
+| Dead-worker detection | 12 | 115 | 3 | 6 |
 | CLI Status Tracking | 4 | 5 | 0 | 0 |
-| Remote Relays | 21 | 45 | 1 | 5 |
+| Remote Relays | 22 | 46 | 1 | 6 |
 | Auth Middleware | 2 | 4 | 0 | 0 |
 | Helpers | 5 | 10 | 0 | 0 |
 | CLI Routes | 2 | 2 | 0 | 4 |
 | Socket.io Auth | 2 | 4 | 0 | 0 |
 | SSH Reverse Tunnel | 1 | 1 | 0 | 0 |
 | Cloudflare Tunnel | 1 | 1 | 0 | 0 |
-| Preview Lane | 5 | 9 | 0 | 1 |
+| Preview Lane | 5 | 10 | 0 | 2 |
 | Start | 3 | 5 | 0 | 2 |
-| (whole file) | 20 | 9 | 23 | 18 |
+| (whole file) | 20 | 9 | 24 | 17 |
 
 ## Every assertion, by file
 
@@ -106,10 +104,7 @@ Readers: 36 files, 514 assertions: 394 presence, 36 absence (6 without an anchor
 | 13 | presence | source (file) | `cookieName: AUTH_COOKIE,\s*cookiePath: COOKIE_PATH,` | Auth Middleware |  |
 | 25 | presence | source (file) | `import \{ parseCookies \} from '\.\/services\/cookie-header\.mjs';` | (imports and paths) |  |
 | 26 | absence | source (file) | `function parseCookies\(` | (whole file) | same test (line 25) |
-| 30 | presence | source (file) | `const SHARED_VIEWER_MAX_PER_CONVERSATION = Number\.isFinite\(Number\(…` | Express + Socket.io Setup |  |
-| 31 | presence | source (file) | `const SHARED_VIEWER_MAX_GLOBAL = Number\.isFinite\(Number\(config\.sh…` | Express + Socket.io Setup |  |
-| 32 | presence | source (file) | `while \(viewers\.size >= SHARED_VIEWER_MAX_PER_CONVERSATION\)` | Express + Socket.io Setup |  |
-| 33 | presence | source (file) | `while \(countSharedViewerEntries\(\) >= SHARED_VIEWER_MAX_GLOBAL\)` | Express + Socket.io Setup |  |
+| 32 | presence | source (file) | `createSharedViewerPresence\(\{ get config\(\) \{ return config; \}, i…` | Express + Socket.io Setup |  |
 
 ### server/server-runtime-auth-hardening.test.mjs
 
@@ -151,128 +146,103 @@ Readers: 36 files, 514 assertions: 394 presence, 36 absence (6 without an anchor
 
 | Line | Kind | Reads | Pattern | Section | Anchor |
 | ---: | --- | --- | --- | --- | --- |
-| 24 | presence | serviceSource (slice) | `readSetting: readAppSettingValue,` | Config |  |
-| 25 | presence | serviceSource (slice) | `listProviderCandidates: \(\) => stmts\.listRuntimeSessionProviderCand…` | Claude Cloud (provider 'claude-cloud') |  |
-| 26 | presence | serviceSource (slice) | `getClaudeProviderSettings: \(\) => getClaudeProviderSettings\(\),` | Claude Cloud (provider 'claude-cloud') |  |
-| 28 | presence | depsSource (slice) | `\n  getClaudeApiProviderSettings,\n` | Queued relay restart / shutdown |  |
-| 30 | presence | depsSource (slice) | `\n  claudeApiSettingsService: withAgentSdkUpdate\(claudeApiSettingsSe…` | Remote Relays |  |
-| 40 | presence | launchSource (slice) | `const cleared = applyClaudeApiProviderEnvironment\(` | Web Push |  |
-| 43 | presence | branch (slice) |  | Web Push |  |
-| 44 | other | branch (slice) | `the claude-api branch must come before the Copilot fall-through` | Web Push |  |
-| 46 | absence | branchSource (slice) | `claude-api-worker-not-available` | Web Push | same test (line 40) |
-| 47 | presence | branchSource (slice) | `const claudeApiSettings = getClaudeApiProviderSettings\(\);` | Web Push |  |
-| 48 | presence | branchSource (slice) | `return applyClaudeApiProviderEnvironment\(cleared, \{` | Web Push |  |
-| 49 | presence | branchSource (slice) | `enabled: true,` | Config |  |
-| 51 | presence | branchSource (slice) | `runtimeSession\?\.provider_model \\|\\| runtimeSession\?\.model \\|\\| ''` | Web Push |  |
-| 52 | absence | branchSource (slice) | `claudeApiSettings\.model` | Web Push | same test (line 40) |
-| 53 | presence | branchSource (slice) | `apiKey: claudeApiSettings\.apiKey,` | Web Push |  |
-| 55 | absence | branchSource (slice) | `configDir\|CLAUDE_CONFIG_DIR` | Web Push | same test (line 40) |
-| 63 | presence | deliverySource (slice) | `const localClaude = deliveredProvider === 'claude' \\|\\| deliveredProv…` | Express + Socket.io Setup |  |
-| 64 | presence | deliverySource (slice) | `if \(!localClaude && deliveredProvider !== 'claude-cloud'\) return \{…` | Express + Socket.io Setup |  |
-| 65 | presence | deliverySource (slice) | `relayFolderFallback: localClaude,` | Express + Socket.io Setup |  |
-| 66 | presence | deliverySource (slice) | `\.\.\.\(localClaude\s*\?\s*\{ claudeBackgroundCommandLimitMs:` | Express + Socket.io Setup |  |
-| 69 | presence | deliverySource (slice) | `autoCompactWindow: parseAutoCompactWindow\(conv\?\.auto_compact_windo…` | Express + Socket.io Setup |  |
-| 74 | presence | bindingSource (slice) | `normalizedRequestedProviderType === 'claude-api'\s*\?\s*'claude-api'` | Helpers |  |
-| 75 | presence | bindingSource (slice) | `\\|\\| resolvedProviderType === 'claude-api'\n` | Helpers |  |
-| 80 | presence | delivery (slice) | `workerKind: workerKind \\|\\| sessionWorkerRegistry\?\.getWorker\?\.\(r…` | Express + Socket.io Setup |  |
-| 81 | presence | delivery (slice) | `claudeApiClaimCheck,` | Express + Socket.io Setup |  |
-| 82 | presence | delivery (slice) | `onBillingFence: handleClaudeBillingFence,` | Express + Socket.io Setup |  |
-| 84 | presence | delivery (slice) | `const statedKind = normalizeWorkerKind\(workerKind\);` | Express + Socket.io Setup |  |
-| 85 | presence | delivery (slice) | `\.\.\.\(statedKind \? \{ kind: statedKind \} : \{\}\),` | Express + Socket.io Setup |  |
-| 86 | presence | delivery (slice) | `else if \(statedKind && existingWorker\.kind !== statedKind\)` | Express + Socket.io Setup |  |
-| 88 | presence | delivery (slice) | `claudeBillingSwapService\.takeSwapNote\(out\.ownerSessionId\)` | Express + Socket.io Setup |  |
-| 90 | presence | check (slice) | `settings\?\.configured !== true` | Dead-worker detection |  |
-| 91 | presence | check (slice) | `settings\?\.enabled !== true` | Dead-worker detection |  |
-| 93 | presence | check (slice) | `error: 'Claude API is switched off, so this turn did not run\.', swit…` | Dead-worker detection |  |
-| 95 | presence | check (slice) | `cap = getClaudeApiCapState\(\) \\|\\| null; \} catch \{ cap = \{ reache…` | Dead-worker detection |  |
-| 96 | presence | check (slice) | `code: 'CLAUDE_API_CAP_REACHED'` | Dead-worker detection |  |
-| 99 | presence | sliceBetween (slice) | `return claudeApiPlanUsage\.getCapState\(\);` | Dead-worker detection |  |
-| 100 | presence | runtimeSource (file) | `const claudeApiPlanUsage = createClaudeApiPlanUsage\(\{\n  usageServi…` | Deferred host suspend |  |
-| 101 | presence | runtimeSource (file) | `\n  claudeApiPlanUsage,\n  getClaudeApiCapState,\n` | Remote Relays |  |
-| 104 | presence | watch (slice) | `getCapState: \(\) => getClaudeApiCapState\(\),` | Deferred host suspend |  |
-| 105 | presence | watch (slice) | `io\.emit\('conversation_billing', \{ conversationId: id, billing \}\)` | Deferred host suspend |  |
-| 107 | presence | runtimeSource (file) | `claudeApiCapWatch\.check\('boot'\);\nruntimeTimers\.claudeApiCapClock…` | Deferred host suspend |  |
-| 108 | presence | sliceBetween (slice) | `claudeApiCapClock: null,` | Config |  |
-| 110 | presence | sliceBetween (slice) | `COALESCE\(c\.status, ''\) != 'deleted'` | Deferred host suspend |  |
-| 111 | presence | runtimeSource (file) | `\n  checkClaudeApiCap: \(reason\) => claudeApiCapWatch\.check\(reason…` | Remote Relays |  |
-| 113 | presence | runtimeSource (file) | `const claudeApiStopLedger = createClaudeApiStopNoteLedger\(\);` | Deferred host suspend |  |
-| 114 | presence | watch (slice) | `if \(!reached\) claudeApiStopLedger\.clearAll\(\);` | Deferred host suspend |  |
-| 116 | presence | switchService (slice) | `getClaudeApiCapState: \(\) => getClaudeApiCapState\(\),` | Queued relay restart / shutdown |  |
-| 118 | presence | fence (slice) | `fence\?\.reason === 'claude-api-unavailable'` | Dead-worker detection |  |
-| 119 | presence | fence (slice) | `failRecoveredRowTerminally\(row, 'claude-api-unavailable'` | Dead-worker detection |  |
-| 120 | presence | fence (slice) | `claudeApiRemedyText\(\{ code, switchedOff: fence\.refusal\?\.switched…` | Dead-worker detection |  |
-| 121 | presence | fence (slice) | `claudeBillingSwapService\.request\(fence\)` | Dead-worker detection |  |
-| 130 | presence | swap (slice) | `stopWorker: billingSwapWorkerReplacement\.stopWorker,` | Dead-worker detection |  |
-| 131 | presence | swap (slice) | `launchWorker: billingSwapWorkerReplacement\.launchWorker,` | Dead-worker detection |  |
-| 132 | presence | runtimeSource (file) | `const billingSwapWorkerReplacement = createRuntimeWorkerReplacement\(…` | Dead-worker detection |  |
-| 134 | presence | factory (slice) | `registry: sessionWorkerRegistry,` | Web Push |  |
-| 135 | presence | factory (slice) | `supervisor: sessionWorkerSupervisor,` | Dead-worker detection |  |
-| 136 | presence | factory (slice) | `processInspector: sessionWorkerProcessInspector,` | Web Push |  |
-| 137 | presence | factory (slice) | `stopSessionWorkerProcesses,` | Dead-worker detection |  |
-| 138 | presence | factory (slice) | `killTmuxSession,` | (imports and paths) |  |
-| 139 | presence | factory (slice) | `logPrefix: \(\) => '\$\{runtimeLogPrefix\(\)\}\$\{tag\} ',` | Dead-worker detection |  |
-| 141 | presence | swap (slice) | `hasRunningTurn: \(sid\) => \(stmts\.listProcessingRowsForOwner\?\.all…` | Dead-worker detection |  |
-| 147 | presence | settings (slice) | `countLiveKeyWorkers: \(\) => \(sessionWorkerRegistry\?\.listWorkers\?…` | Claude Cloud (provider 'claude-cloud') |  |
-| 149 | presence | sockets (slice) | `onWorkerKind: \(sessionId, kind\) => \{` | Dead-worker detection |  |
-| 157 | presence | wiring (slice) | `failRowsWithoutLaunch: \(sid\) => failClaudeApiRowsWithoutLaunch\(sid…` | Dead-worker detection |  |
-| 163 | presence | skip (slice) | `normalizeClaudeBilling\(runtime\?\.provider_type\) !== 'claude-api'` | Dead-worker detection |  |
-| 165 | presence | skip (slice) | `try \{\n    refusal = claudeApiClaimCheck\(\);\n  \} catch \(error\) …` | Dead-worker detection |  |
-| 166 | presence | skip (slice) | `code: 'CLAUDE_API_NOT_CONFIGURED',` | Dead-worker detection |  |
-| 167 | presence | skip (slice) | `handleClaudeBillingFence\(\{ reason: 'claude-api-unavailable', messag…` | Dead-worker detection |  |
-| 170 | presence | sliceBetween (slice) | `\n  failClaudeApiRowsWithoutLaunch,\n` | Remote Relays |  |
+| 26 | presence | serviceSource (slice) | `readSetting: readAppSettingValue,` | Config |  |
+| 27 | presence | serviceSource (slice) | `listProviderCandidates: \(\) => stmts\.listRuntimeSessionProviderCand…` | Claude Cloud (provider 'claude-cloud') |  |
+| 28 | presence | serviceSource (slice) | `getClaudeProviderSettings: \(\) => getClaudeProviderSettings\(\),` | Claude Cloud (provider 'claude-cloud') |  |
+| 30 | presence | depsSource (slice) | `\n  getClaudeApiProviderSettings,\n` | Web Push |  |
+| 32 | presence | depsSource (slice) | `\n  claudeApiSettingsService: withAgentSdkUpdate\(claudeApiSettingsSe…` | Remote Relays |  |
+| 66 | presence | deliverySource (slice) | `const localClaude = deliveredProvider === 'claude' \\|\\| deliveredProv…` | Express + Socket.io Setup |  |
+| 67 | presence | deliverySource (slice) | `if \(!localClaude && deliveredProvider !== 'claude-cloud'\) return \{…` | Express + Socket.io Setup |  |
+| 68 | presence | deliverySource (slice) | `relayFolderFallback: localClaude,` | Express + Socket.io Setup |  |
+| 69 | presence | deliverySource (slice) | `\.\.\.\(localClaude\s*\?\s*\{ claudeBackgroundCommandLimitMs:` | Express + Socket.io Setup |  |
+| 72 | presence | deliverySource (slice) | `autoCompactWindow: parseAutoCompactWindow\(conv\?\.auto_compact_windo…` | Express + Socket.io Setup |  |
+| 77 | presence | bindingSource (slice) | `normalizedRequestedProviderType === 'claude-api'\s*\?\s*'claude-api'` | Helpers |  |
+| 78 | presence | bindingSource (slice) | `\\|\\| resolvedProviderType === 'claude-api'\n` | Helpers |  |
+| 83 | presence | delivery (slice) | `workerKind: workerKind \\|\\| sessionWorkerRegistry\?\.getWorker\?\.\(r…` | Express + Socket.io Setup |  |
+| 84 | presence | delivery (slice) | `claudeApiClaimCheck,` | Express + Socket.io Setup |  |
+| 85 | presence | delivery (slice) | `onBillingFence: handleClaudeBillingFence,` | Express + Socket.io Setup |  |
+| 87 | presence | delivery (slice) | `const statedKind = normalizeWorkerKind\(workerKind\);` | Express + Socket.io Setup |  |
+| 88 | presence | delivery (slice) | `\.\.\.\(statedKind \? \{ kind: statedKind \} : \{\}\),` | Express + Socket.io Setup |  |
+| 89 | presence | delivery (slice) | `else if \(statedKind && existingWorker\.kind !== statedKind\)` | Express + Socket.io Setup |  |
+| 91 | presence | delivery (slice) | `claudeBillingSwapService\.takeSwapNote\(out\.ownerSessionId\)` | Express + Socket.io Setup |  |
+| 93 | presence | check (slice) | `settings\?\.configured !== true` | Dead-worker detection |  |
+| 94 | presence | check (slice) | `settings\?\.enabled !== true` | Dead-worker detection |  |
+| 96 | presence | check (slice) | `error: 'Claude API is switched off, so this turn did not run\.', swit…` | Dead-worker detection |  |
+| 98 | presence | check (slice) | `cap = getClaudeApiCapState\(\) \\|\\| null; \} catch \{ cap = \{ reache…` | Dead-worker detection |  |
+| 99 | presence | check (slice) | `code: 'CLAUDE_API_CAP_REACHED'` | Dead-worker detection |  |
+| 102 | presence | sliceBetween (slice) | `return claudeApiPlanUsage\.getCapState\(\);` | Dead-worker detection |  |
+| 103 | presence | runtimeSource (file) | `const claudeApiPlanUsage = createClaudeApiPlanUsage\(\{\n  usageServi…` | Deferred host suspend |  |
+| 104 | presence | runtimeSource (file) | `\n  claudeApiPlanUsage,\n  getClaudeApiCapState,\n` | Remote Relays |  |
+| 107 | presence | watch (slice) | `getCapState: \(\) => getClaudeApiCapState\(\),` | Deferred host suspend |  |
+| 108 | presence | watch (slice) | `io\.emit\('conversation_billing', \{ conversationId: id, billing \}\)` | Deferred host suspend |  |
+| 110 | presence | runtimeSource (file) | `claudeApiCapWatch\.check\('boot'\);\nruntimeTimers\.claudeApiCapClock…` | Deferred host suspend |  |
+| 111 | presence | sliceBetween (slice) | `claudeApiCapClock: null,` | Config |  |
+| 113 | presence | sliceBetween (slice) | `COALESCE\(c\.status, ''\) != 'deleted'` | Deferred host suspend |  |
+| 114 | presence | runtimeSource (file) | `\n  checkClaudeApiCap: \(reason\) => claudeApiCapWatch\.check\(reason…` | Remote Relays |  |
+| 116 | presence | runtimeSource (file) | `const claudeApiStopLedger = createClaudeApiStopNoteLedger\(\);` | Deferred host suspend |  |
+| 117 | presence | watch (slice) | `if \(!reached\) claudeApiStopLedger\.clearAll\(\);` | Deferred host suspend |  |
+| 119 | presence | switchService (slice) | `getClaudeApiCapState: \(\) => getClaudeApiCapState\(\),` | Queued relay restart / shutdown |  |
+| 121 | presence | fence (slice) | `fence\?\.reason === 'claude-api-unavailable'` | Dead-worker detection |  |
+| 122 | presence | fence (slice) | `failRecoveredRowTerminally\(row, 'claude-api-unavailable'` | Dead-worker detection |  |
+| 123 | presence | fence (slice) | `claudeApiRemedyText\(\{ code, switchedOff: fence\.refusal\?\.switched…` | Dead-worker detection |  |
+| 124 | presence | fence (slice) | `claudeBillingSwapService\.request\(fence\)` | Dead-worker detection |  |
+| 133 | presence | swap (slice) | `stopWorker: billingSwapWorkerReplacement\.stopWorker,` | Dead-worker detection |  |
+| 134 | presence | swap (slice) | `launchWorker: billingSwapWorkerReplacement\.launchWorker,` | Dead-worker detection |  |
+| 135 | presence | runtimeSource (file) | `const billingSwapWorkerReplacement = createRuntimeWorkerReplacement\(…` | Dead-worker detection |  |
+| 137 | presence | factory (slice) | `registry: sessionWorkerRegistry,` | Web Push |  |
+| 138 | presence | factory (slice) | `supervisor: sessionWorkerSupervisor,` | Dead-worker detection |  |
+| 139 | presence | factory (slice) | `processInspector: sessionWorkerProcessInspector,` | Dead-worker detection |  |
+| 140 | presence | factory (slice) | `stopSessionWorkerProcesses,` | Dead-worker detection |  |
+| 141 | presence | factory (slice) | `killTmuxSession,` | Dead-worker detection |  |
+| 142 | presence | factory (slice) | `logPrefix: \(\) => '\$\{runtimeLogPrefix\(\)\}\$\{tag\} ',` | Dead-worker detection |  |
+| 144 | presence | swap (slice) | `hasRunningTurn: \(sid\) => \(stmts\.listProcessingRowsForOwner\?\.all…` | Dead-worker detection |  |
+| 150 | presence | settings (slice) | `countLiveKeyWorkers: \(\) => \(sessionWorkerRegistry\?\.listWorkers\?…` | Claude Cloud (provider 'claude-cloud') |  |
+| 152 | presence | sockets (slice) | `onWorkerKind: \(sessionId, kind\) => \{` | Dead-worker detection |  |
+| 160 | presence | wiring (slice) | `failRowsWithoutLaunch: \(sid\) => failClaudeApiRowsWithoutLaunch\(sid…` | Dead-worker detection |  |
+| 166 | presence | skip (slice) | `normalizeClaudeBilling\(runtime\?\.provider_type\) !== 'claude-api'` | Dead-worker detection |  |
+| 168 | presence | skip (slice) | `try \{\n    refusal = claudeApiClaimCheck\(\);\n  \} catch \(error\) …` | Dead-worker detection |  |
+| 169 | presence | skip (slice) | `code: 'CLAUDE_API_NOT_CONFIGURED',` | Dead-worker detection |  |
+| 170 | presence | skip (slice) | `handleClaudeBillingFence\(\{ reason: 'claude-api-unavailable', messag…` | Dead-worker detection |  |
+| 173 | presence | sliceBetween (slice) | `\n  failClaudeApiRowsWithoutLaunch,\n` | Remote Relays |  |
 
 ### server/server-runtime-claude-cloud-provider.test.mjs
 
 | Line | Kind | Reads | Pattern | Section | Anchor |
 | ---: | --- | --- | --- | --- | --- |
-| 41 | presence | cloudBranch (slice) |  | Web Push |  |
-| 42 | presence | claudeBranch (slice) |  | Web Push |  |
-| 43 | presence | copilotFallThrough (slice) |  | Web Push |  |
-| 44 | other | cloudBranch (slice) | `the cloud branch returns before the Copilot path` | Web Push |  |
-| 46 | presence | branch (slice) | `return applyClaudeCloudProviderEnvironment\(cleared, \{\s*enabled: tr…` | Web Push |  |
-| 48 | presence | launchEnvSource (slice) | `if \(providerType === 'claude'\) \{\s*const claudeModel = String\(run…` | Web Push |  |
-| 56 | absence | cloudBranch (slice) | `token\|apiKey\|credential\|getAccessToken` | Web Push | none |
-| 59 | absence | source (file) | `getAccessToken` | (whole file) | none |
-| 60 | absence | source (file) | `CLAUDE_CODE_OAUTH_TOKEN` | (whole file) | none |
-| 68 | presence | launchEnvSource (slice) | `const cleared = applyClaudeApiProviderEnvironment\(applyDeepSeekProvi…` | Web Push |  |
-| 89 | presence | bindingSource (slice) | `normalizedRequestedProviderType === 'claude-cloud'\s*\?\s*'claude-clo…` | Helpers |  |
-| 90 | presence | bindingSource (slice) | `resolvedProviderType === 'claude-cloud'` | Helpers |  |
-| 107 | presence | source (file) | `async function rebindUnstartedOpenAIConversationModel\(` | Web Push |  |
-| 108 | absence | source (file) | `reconcileUnstartedConversationProviders\|managedProvider = \[` | (whole file) | same test (line 107) |
-| 113 | other | source (file) |  | (whole file) |  |
-| 114 | absence | source (file) |  | (whole file) | same test (line 136) |
-| 122 | absence | source (file) | `process\.env\.OAR_CLAUDE_CLOUD_API_BASE_URL\|env\??\.OAR_CLAUDE_CLOUD_…` | (whole file) | same test (line 136) |
-| 130 | presence | depsSource (slice) | `\n  getClaudeCloudProviderSettings,\n  claudeCloudSettingsService,\n …` | Remote Relays |  |
-| 131 | presence | depsSource (slice) | `\n  gitRemoteService,\n` | Remote Relays |  |
-| 134 | absence | depsSource (slice) | `claudeCloudClient\|claudeCloudCredentials` | Remote Relays | slice |
-| 135 | presence | depsSource (slice) | `claudeCloudLoginStatus: \{ describe: \(\) => claudeCloudCredentials\.…` | Remote Relays |  |
-| 136 | presence | source (file) | `\nregisterClaudeCloudRoutes\(app, sharedRouteDeps\);\n` | Remote Relays |  |
-| 141 | presence | dequeueSource (slice) | `getClaudeCloudProviderSettings,` | Claude Cloud (provider 'claude-cloud') |  |
+| 61 | absence | source (file) | `getAccessToken` | (whole file) | none |
+| 62 | absence | source (file) | `CLAUDE_CODE_OAUTH_TOKEN` | (whole file) | none |
+| 95 | presence | bindingSource (slice) | `normalizedRequestedProviderType === 'claude-cloud'\s*\?\s*'claude-clo…` | Helpers |  |
+| 96 | presence | bindingSource (slice) | `resolvedProviderType === 'claude-cloud'` | Helpers |  |
+| 115 | presence | source (file) | `= createProviderRebind\(\{` | Web Push |  |
+| 116 | absence | source (file) | `reconcileUnstartedConversationProviders\|managedProvider = \[` | (whole file) | same test (line 115) |
+| 122 | other | source (file) |  | (whole file) |  |
+| 123 | absence | source (file) |  | (whole file) | same test (line 145) |
+| 131 | absence | source (file) | `process\.env\.OAR_CLAUDE_CLOUD_API_BASE_URL\|env\??\.OAR_CLAUDE_CLOUD_…` | (whole file) | same test (line 145) |
+| 139 | presence | depsSource (slice) | `\n  getClaudeCloudProviderSettings,\n  claudeCloudSettingsService,\n …` | Remote Relays |  |
+| 140 | presence | depsSource (slice) | `\n  gitRemoteService,\n` | Remote Relays |  |
+| 143 | absence | depsSource (slice) | `claudeCloudClient\|claudeCloudCredentials` | Remote Relays | slice |
+| 144 | presence | depsSource (slice) | `claudeCloudLoginStatus: \{ describe: \(\) => claudeCloudCredentials\.…` | Remote Relays |  |
+| 145 | presence | source (file) | `\nregisterClaudeCloudRoutes\(app, sharedRouteDeps\);\n` | Remote Relays |  |
+| 150 | presence | dequeueSource (slice) | `getClaudeCloudProviderSettings,` | Claude Cloud (provider 'claude-cloud') |  |
 
 ### server/server-runtime-copilot-cli-install.test.mjs
 
 | Line | Kind | Reads | Pattern | Section | Anchor |
 | ---: | --- | --- | --- | --- | --- |
-| 19 | other | from (slice) |  | Provider CLI install / binary binding |  |
-| 21 | presence | construction (slice) | `\n {2}findCopilotSdk: \(\) => resolveCopilotSdkLaunchPath\(\{ config,…` | Provider CLI install / binary binding |  |
-| 23 | presence | runtimeSource (file) | `\n {2}const sdkPath = resolveCopilotSdkLaunchPath\(\{ config, env: se…` | Web Push |  |
+| 21 | other | from (slice) |  | Provider CLI install / binary binding |  |
+| 23 | presence | construction (slice) | `\n {2}findCopilotSdk: \(\) => resolveCopilotSdkLaunchPath\(\{ config,…` | Provider CLI install / binary binding |  |
+| 28 | presence | call (slice) | `\n {2}get config\(\) \{ return config; \},\n {2}sessionWorkerLaunchEn…` | Web Push |  |
 
 ### server/server-runtime-copilot-off-launch.test.mjs
 
 | Line | Kind | Reads | Pattern | Section | Anchor |
 | ---: | --- | --- | --- | --- | --- |
-| 28 | other | check (slice) | `the launch checks the switch` | Web Push |  |
-| 30 | other | check (slice) | `if (listed === 'worker') {` | Web Push |  |
-| 31 | other | check (slice) | `return deferLaunchWhileCliSpawnDisabled(normalizedTargetSessionId);` | Web Push |  |
-| 33 | other | check (slice) | `agentSdkLaunchGate.check(` | Web Push |  |
-| 34 | other | check (slice) | `await launchSessionCli({` | Web Push |  |
-| 38 | other | source (file) |  | (whole file) |  |
-| 39 | presence | sliceFunction (slice) | `spawnSessionWorkerCli` | Web Push |  |
-| 41 | other | callers (slice) |  | (whole file) |  |
-| 42 | presence | source (file) | `spawnWorker: async \(sdkSessionId, options = \{\}\) => spawnSessionWo…` | Web Push |  |
-| 47 | presence | replacement (slice) | `refuseLaunch: \(sid\) => \(failCopilotRowsWithoutLaunch\(sid\) \? 'CO…` | Dead-worker detection |  |
-| 49 | presence | source (file) | `const billingSwapWorkerReplacement = createRuntimeWorkerReplacement\(…` | Dead-worker detection |  |
-| 50 | presence | source (file) | `const recycleWorkerReplacement = createRuntimeWorkerReplacement\('WOR…` | Dead-worker detection |  |
+| 42 | absence | source (file) | `launchSessionCli\(` | (whole file) | same test (line 49) |
+| 48 | other | callers (slice) |  | (whole file) |  |
+| 49 | presence | source (file) | `\nconst \{ spawnSessionWorkerCli \} = createSessionWorkerSpawn\(\{\n` | Web Push |  |
+| 50 | presence | source (file) | `spawnWorker: async \(sdkSessionId, options = \{\}\) => spawnSessionWo…` | Web Push |  |
+| 57 | presence | source (file) | `const billingSwapWorkerReplacement = createRuntimeWorkerReplacement\(…` | Dead-worker detection |  |
+| 58 | presence | source (file) | `const recycleWorkerReplacement = createRuntimeWorkerReplacement\('WOR…` | Dead-worker detection |  |
 
 ### server/server-runtime-copilot-switch.test.mjs
 
@@ -317,14 +287,11 @@ Readers: 36 files, 514 assertions: 394 presence, 36 absence (6 without an anchor
 
 | Line | Kind | Reads | Pattern | Section | Anchor |
 | ---: | --- | --- | --- | --- | --- |
-| 82 | presence | launchSource (slice) | `if \(providerType === 'cursor'\) \{` | Web Push |  |
-| 83 | presence | launchSource (slice) | `applyCursorProviderEnvironment\(cleared, \{` | Web Push |  |
-| 84 | presence | launchSource (slice) | `apiKey: cursorSettings\.apiKey,` | Web Push |  |
-| 92 | presence | bindingSource (slice) | `normalizedRequestedProviderType === 'cursor'\s*\?\s*'cursor'` | Helpers |  |
-| 93 | presence | bindingSource (slice) | `resolvedProviderType === 'cursor'` | Helpers |  |
-| 103 | presence | depsSource (slice) | `\n  getCursorProviderSettings,\n  setCursorProviderSettings: withAgen…` | Remote Relays |  |
-| 104 | presence | source (file) | `refreshCursorProviderModels: modelRefreshLedger\.track\('cursor', ref…` | Remote Relays |  |
-| 196 | presence | depsSource (slice) | `resolveCursorSessionRoot: cursorSessionRootResolver\.resolveCursorSes…` | Remote Relays |  |
+| 96 | presence | bindingSource (slice) | `normalizedRequestedProviderType === 'cursor'\s*\?\s*'cursor'` | Helpers |  |
+| 97 | presence | bindingSource (slice) | `resolvedProviderType === 'cursor'` | Helpers |  |
+| 107 | presence | depsSource (slice) | `\n  getCursorProviderSettings,\n  setCursorProviderSettings: withAgen…` | Remote Relays |  |
+| 108 | presence | source (file) | `refreshCursorProviderModels: modelRefreshLedger\.track\('cursor', ref…` | Remote Relays |  |
+| 200 | presence | depsSource (slice) | `resolveCursorSessionRoot: cursorSessionRootResolver\.resolveCursorSes…` | Remote Relays |  |
 
 ### server/server-runtime-database-file.test.mjs
 
@@ -366,23 +333,18 @@ Readers: 36 files, 514 assertions: 394 presence, 36 absence (6 without an anchor
 
 | Line | Kind | Reads | Pattern | Section | Anchor |
 | ---: | --- | --- | --- | --- | --- |
-| 29 | other | runtimeSource (file) | `createDeepSeekProvider(` | Claude Cloud (provider 'claude-cloud') |  |
-| 30 | presence | runtimeSource (file) | `\nconst \{ deepseekSettingsService, getDeepSeekProviderSettings, deep…` | Claude Cloud (provider 'claude-cloud') |  |
-| 32 | presence | depsSource (slice) | `\n  getDeepSeekProviderSettings,\n` | Queued relay restart / shutdown |  |
-| 34 | presence | depsSource (slice) | `\n  deepseekSettingsService: withAgentSdkUpdate\(deepseekSettingsServ…` | Remote Relays |  |
-| 43 | presence | launchSource (slice) | `const cleared = [^;]*applyDeepSeekProviderEnvironment\(` | Web Push |  |
-| 46 | presence | deepseekBranch (slice) |  | Web Push |  |
-| 47 | other | deepseekBranch (slice) | `the deepseek branch must come before the Copilot fall-through` | Web Push |  |
-| 49 | presence | branch (slice) | `return applyDeepSeekProviderEnvironment\(cleared, \{` | Web Push |  |
-| 50 | presence | branch (slice) | `apiKey: deepseekSettings\.apiKey,` | Web Push |  |
-| 51 | presence | branch (slice) | `configDir: DEEPSEEK_CLAUDE_CONFIG_DIR,` | Web Push |  |
-| 52 | presence | runtimeSource (file) | `const DEEPSEEK_CLAUDE_CONFIG_DIR = path\.join\(DATA_DIR, 'deepseek-cl…` | Claude Cloud (provider 'claude-cloud') |  |
-| 57 | presence | deliverySource (slice) | `\?\? \(deliveredProvider === 'deepseek' \? DEEPSEEK_DEFAULT_AUTO_COMP…` | Express + Socket.io Setup |  |
-| 58 | presence | deliverySource (slice) | `attribution: deepseekAttributionForConversation\(conv, out\.providerM…` | Express + Socket.io Setup |  |
-| 69 | presence | bindingSource (slice) | `normalizedRequestedProviderType === 'deepseek'\s*\?\s*'deepseek'` | Helpers |  |
-| 70 | presence | bindingSource (slice) | `resolvedProviderType === 'deepseek'\s*(?:\)\|\\|\\|)` | Helpers |  |
-| 74 | presence | runtimeSource (file) | `const deepseekSessionRootResolver = createClaudeSessionRootResolver\(…` | Questions that don't block |  |
-| 79 | presence | depsSource (slice) | `resolveDeepSeekSessionRoot: deepseekSessionRootResolver\.resolveClaud…` | Remote Relays |  |
+| 31 | other | runtimeSource (file) | `createDeepSeekProvider(` | Claude Cloud (provider 'claude-cloud') |  |
+| 32 | presence | runtimeSource (file) | `\nconst \{ deepseekSettingsService, getDeepSeekProviderSettings, deep…` | Claude Cloud (provider 'claude-cloud') |  |
+| 34 | presence | depsSource (slice) | `\n  getDeepSeekProviderSettings,\n` | Web Push |  |
+| 36 | presence | depsSource (slice) | `\n  deepseekSettingsService: withAgentSdkUpdate\(deepseekSettingsServ…` | Remote Relays |  |
+| 55 | presence | runtimeSource (file) | `const DEEPSEEK_CLAUDE_CONFIG_DIR = path\.join\(DATA_DIR, 'deepseek-cl…` | Claude Cloud (provider 'claude-cloud') |  |
+| 58 | presence | launchEnvCall (slice) | `\n  deepseekClaudeConfigDir: DEEPSEEK_CLAUDE_CONFIG_DIR,\n` | Web Push |  |
+| 63 | presence | deliverySource (slice) | `\?\? \(deliveredProvider === 'deepseek' \? DEEPSEEK_DEFAULT_AUTO_COMP…` | Express + Socket.io Setup |  |
+| 64 | presence | deliverySource (slice) | `attribution: deepseekAttributionForConversation\(conv, out\.providerM…` | Express + Socket.io Setup |  |
+| 75 | presence | bindingSource (slice) | `normalizedRequestedProviderType === 'deepseek'\s*\?\s*'deepseek'` | Helpers |  |
+| 76 | presence | bindingSource (slice) | `resolvedProviderType === 'deepseek'\s*(?:\)\|\\|\\|)` | Helpers |  |
+| 80 | presence | runtimeSource (file) | `const deepseekSessionRootResolver = createClaudeSessionRootResolver\(…` | Questions that don't block |  |
+| 85 | presence | depsSource (slice) | `resolveDeepSeekSessionRoot: deepseekSessionRootResolver\.resolveClaud…` | Remote Relays |  |
 
 ### server/server-runtime-failed-row.test.mjs
 
@@ -399,34 +361,25 @@ Readers: 36 files, 514 assertions: 394 presence, 36 absence (6 without an anchor
 
 | Line | Kind | Reads | Pattern | Section | Anchor |
 | ---: | --- | --- | --- | --- | --- |
-| 44 | presence | runtimeSource (file) | `\nconst \{ [^\n]*getGrokProviderSettings, setGrokProviderSettings, re…` | Prepared Statements |  |
-| 47 | presence | runtimeSource (file) | `return applyGrokProviderEnvironment\(cleared, \{[\s\S]*?\n      apiKe…` | Web Push |  |
-| 48 | presence | runtimeSource (file) | `secretsFor: createProviderRefreshSecrets\(\{ readSetting: readAppSett…` | Config |  |
-| 57 | presence | runtimeSource (file) | `providerType === 'grok'` | Web Push |  |
-| 58 | presence | runtimeSource (file) | `getGrokProviderSettings,` | Prepared Statements |  |
-| 63 | absence | runtimeSource (file) | `managedProvider = \[\|reconcileUnstartedConversationProviders` | (whole file) | same test (line 44) |
+| 46 | presence | runtimeSource (file) | `\nconst \{ [^\n]*getGrokProviderSettings, setGrokProviderSettings, re…` | Prepared Statements |  |
+| 50 | presence | runtimeSource (file) | `\nconst \{ buildSessionWorkerLaunchEnvWithAgentToken \} = createSessi…` | Web Push |  |
+| 51 | presence | runtimeSource (file) | `secretsFor: createProviderRefreshSecrets\(\{ readSetting: readAppSett…` | Config |  |
+| 61 | presence | runtimeSource (file) | `getGrokProviderSettings,` | Prepared Statements |  |
+| 66 | absence | runtimeSource (file) | `managedProvider = \[\|reconcileUnstartedConversationProviders` | (whole file) | same test (line 46) |
 
 ### server/server-runtime-host-suspend.test.mjs
 
 | Line | Kind | Reads | Pattern | Section | Anchor |
 | ---: | --- | --- | --- | --- | --- |
-| 35 | presence | runtimeSource (file) | `const hostSuspendService = createHostSuspendService\(\{\s*collectActi…` | Deferred host suspend |  |
-| 36 | presence | runtimeSource (file) | `io\.emit\('host_suspend_state', state\)` | Deferred host suspend |  |
-| 37 | presence | runtimeSource (file) | `pushDispatchService\.notifyHostSuspend\(` | Deferred host suspend |  |
-| 42 | presence | body (slice) | `stmts\.listActiveQueueCountsByConversation` | Deferred host suspend |  |
-| 48 | presence | body (slice) | `backgroundWorkView\.blockers\(\)` | Deferred host suspend |  |
-| 49 | presence | runtimeSource (file) | `createBackgroundWorkView\(\{[\s\S]*?isWorkerAlive: hostActivityWorker…` | Deferred host suspend |  |
-| 50 | presence | runtimeSource (file) | `bootReportingWindowMs: resolveBootReportingWindowMs\(process\.env, ` | Relay events |  |
-| 51 | presence | body (slice) | `stmts\.countRunningSubagentRuns` | Deferred host suspend |  |
-| 52 | presence | body (slice) | `githubCiActivityService\.describeRuns\(roots\)` | Deferred host suspend |  |
-| 53 | presence | body (slice) | `githubCiActivityService\.snapshot\(roots\)` | Deferred host suspend |  |
-| 59 | presence | deps (slice) |  | Remote Relays |  |
-| 61 | presence | runtimeSource (file) | `get hostSuspend\(\) \{ return hostSuspendService\.getState\(\); \}` | CLI Status Tracking |  |
-| 63 | presence | connect (slice) | `socket\.emit\('host_suspend_state'` | Socket.io Auth |  |
-| 64 | presence | connect (slice) | `socket\.emit\('relay_shutdown_state'` | Socket.io Auth |  |
-| 66 | presence | shutdown (slice) | `hostSuspendService\.dispose\(\{ reason \}\)` | Preview Lane |  |
-| 73 | presence | wiring (slice) | `onStateChange: \(state\) => \{\s*try \{ io\.emit\('relay_shutdown_sta…` | Queued relay restart / shutdown |  |
-| 74 | presence | wiring (slice) | `onMaxWaitReached: \(state\) => \{[\s\S]*pushDispatchService\.notifyRe…` | Queued relay restart / shutdown |  |
+| 37 | presence | runtimeSource (file) | `\} = createHostActivity\(\{[\s\S]*?get io\(\) \{ return io; \},\s*pus…` | Deferred host suspend |  |
+| 52 | presence | runtimeSource (file) | `createBackgroundWorkView\(\{[\s\S]*?isWorkerAlive: hostActivityWorker…` | Deferred host suspend |  |
+| 53 | presence | runtimeSource (file) | `bootReportingWindowMs: resolveBootReportingWindowMs\(process\.env, ` | Relay events |  |
+| 62 | presence | deps (slice) |  | Remote Relays |  |
+| 64 | presence | runtimeSource (file) | `get hostSuspend\(\) \{ return hostSuspendService\.getState\(\); \}` | CLI Status Tracking |  |
+| 66 | presence | connect (slice) | `socket\.emit\('host_suspend_state'` | Socket.io Auth |  |
+| 67 | presence | connect (slice) | `socket\.emit\('relay_shutdown_state'` | Socket.io Auth |  |
+| 69 | presence | shutdown (slice) | `hostSuspendService\.dispose\(\{ reason \}\)` | Preview Lane |  |
+| 77 | presence | runtimeSource (file) | `createRelayRestartControl\(\{[\s\S]*?get io\(\) \{ return io; \},` | Queued relay restart / shutdown |  |
 
 ### server/server-runtime-idle-timers.test.mjs
 
@@ -439,47 +392,45 @@ Readers: 36 files, 514 assertions: 394 presence, 36 absence (6 without an anchor
 | 31 | presence | sliceBetween (slice) | `cliPresence\.touch\(\);` | CLI Routes |  |
 | 32 | presence | sliceBetween (slice) | `cliPresence\.clear\(\);` | Remote Relays |  |
 | 33 | presence | runtimeSource (file) | `onSocketCountChange: \(count\) => cliPresence\.noteWorkerSocketCount\…` | Dead-worker detection |  |
-| 38 | presence | timer (slice) | `intervalMs: 5_000` | Config |  |
-| 39 | presence | timer (slice) | `pruneSharedViewerPresence\(\);\n {4}return sharedViewersByConversatio…` | Express + Socket.io Setup |  |
-| 40 | presence | sliceBetween (slice) | `viewers\.set\(key, \{ lastSeenAt: now \}\);\n {2}sharedViewerPruneTim…` | Express + Socket.io Setup |  |
-| 41 | absence | runtimeSource (file) | `setInterval\(pruneSharedViewerPresence` | (whole file) | none |
-| 46 | presence | timer (slice) | `intervalMs: 5_000` | Config |  |
-| 47 | presence | timer (slice) | `primePendingSessionWorkers\('maintenance'\)` | Config |  |
-| 48 | presence | timer (slice) | `detachedWorkerWatch\.sweep\(\)` | Config |  |
-| 49 | presence | timer (slice) | `return hasPendingWorkerOwnerRows\(\);` | Config |  |
-| 50 | presence | sliceBetween (slice) | `listPendingWorkerOwnerSessionIds\?\.all\?\.\(1\)` | Dead-worker detection |  |
-| 53 | presence | sliceBetween (slice) | `onRowsWaiting: \(\) => pendingWorkerPrimeTimer\.arm\(\),` | Dead-worker detection |  |
-| 54 | presence | sliceBetween (slice) | `armPrime: \(\) => pendingWorkerPrimeTimer\.arm\(\),` | Dead-worker detection |  |
-| 55 | presence | runtimeSource (file) | `onQueueSnapshot: \(snapshot\) => \{\n {4}if \(snapshot\.pendingCount …` | Dead-worker detection |  |
-| 56 | presence | runtimeSource (file) | `void primePendingSessionWorkers\('startup'\);[\s\S]*?\npendingWorkerP…` | CLI Routes |  |
-| 57 | absence | runtimeSource (file) | `runtimeTimers\.pendingWorkerPrime\b` | (whole file) | same test (line 55) |
-| 62 | presence | clear (slice) | `pendingWorkerPrimeTimer\.stop\(\);` | Preview Lane |  |
-| 63 | presence | clear (slice) | `sharedViewerPruneTimer\.stop\(\);` | Preview Lane |  |
-| 64 | presence | clear (slice) | `cliPresence\.clear\(\);` | Remote Relays |  |
-| 71 | other | guardAt (slice) | `the guard ticks before the skip, so its gaps stay regular` | Remote Relays |  |
-| 72 | other | skipAt (slice) | `recoverProcessingOlderThan(` | Questions that don't block |  |
-| 73 | presence | runtimeSource (file) | `runtimeTimers\.staleRecovery = setInterval\(recoverStaleMessages, STA…` | Remote Relays |  |
-| 78 | other | at (slice) | `applySchema(db);` | SQLite Setup |  |
-| 79 | other | at (slice) | `const stmts = {` | Prepared Statements |  |
-| 82 | other | laterAt (slice) |  | (whole file) |  |
-| 85 | presence | sliceBetween (slice) | `onWake: \(reason\) => \{ queueWaker\?\.wake\(reason, \{ prime: false …` | Prepared Statements |  |
-| 87 | presence | runtimeSource (file) | `pollIntervalMs: queueWakeHook\.installed \? 10_000 : 500,` | Dead-worker detection |  |
-| 91 | absence | runtimeSource (file) | `emitQueueChanged` | (whole file) | same test (line 96) |
-| 94 | other | primeCalls (slice) |  | (whole file) |  |
-| 96 | presence | runtimeSource (file) | `${reason}` | Config |  |
-| 98 | presence | runtimeSource (file) | `wakeSessionWorkerQueue\('worker-died:\$\{reason\}'\);` | Dead-worker detection |  |
-| 99 | presence | runtimeSource (file) | `onQueueChanged: \(reason\) => \{ wakeSessionWorkerQueue\(reason\); \},` | Deferred host suspend |  |
-| 104 | presence | ws (slice) | `onDue: \(reason\) => \{ wakeSessionWorkerQueue\(reason\); \},` | Dead-worker detection |  |
-| 105 | presence | ws (slice) | `stmts\.nextPendingAttemptAt\?\.get\?\.\(new Date\(\)\.toISOString\(\)…` | Dead-worker detection |  |
-| 106 | presence | ws (slice) | `if \(runtimeShutdownStarted\) return null;` | Dead-worker detection |  |
-| 107 | presence | sliceBetween (slice) | `return queueWaker\?\.wake\(reason\) === true;` | Dead-worker detection |  |
-| 108 | presence | sliceBetween (slice) | `isReady: \(\) => queueWakeStarted && !runtimeShutdownStarted,` | Dead-worker detection |  |
-| 112 | presence | sliceBetween (slice) | `if \(wasPaused && !relayPaused\) wakeSessionWorkerQueue\('relay-resum…` | CLI Status Tracking |  |
-| 113 | presence | sliceBetween (slice) | `wakeSessionWorkerQueue\('restart-cancelled'\);` | Queued relay restart / shutdown |  |
-| 114 | presence | sliceBetween (slice) | `onBlockingLifted: \(\) => \{ wakeSessionWorkerQueue\('ssh-tunnel-conn…` | SSH Reverse Tunnel |  |
-| 115 | presence | sliceBetween (slice) | `onBlockingLifted: \(\) => \{ wakeSessionWorkerQueue\('cloudflared-tun…` | Cloudflare Tunnel |  |
-| 116 | presence | sliceBetween (slice) | `onKillBlockLifted: \(\) => \{ wakeSessionWorkerQueue\('kill-block-lif…` | Web Push |  |
-| 117 | presence | sliceBetween (slice) | `if \(released\) wakeSessionWorkerQueue\('replacement-fence-lifted'\);` | Dead-worker detection |  |
+| 47 | presence | runtimeSource (file) | `\bsharedViewerPruneTimer,\n\} = createSharedViewerPresence\(\{` | Express + Socket.io Setup |  |
+| 54 | absence | runtimeSource (file) | `setInterval\(pruneSharedViewerPresence` | (whole file) | same test (line 47) |
+| 59 | presence | timer (slice) | `intervalMs: 5_000` | Config |  |
+| 60 | presence | timer (slice) | `primePendingSessionWorkers\('maintenance'\)` | Config |  |
+| 61 | presence | timer (slice) | `detachedWorkerWatch\.sweep\(\)` | Config |  |
+| 62 | presence | timer (slice) | `return hasPendingWorkerOwnerRows\(\);` | Config |  |
+| 63 | presence | sliceBetween (slice) | `listPendingWorkerOwnerSessionIds\?\.all\?\.\(1\)` | Dead-worker detection |  |
+| 66 | presence | sliceBetween (slice) | `onRowsWaiting: \(\) => pendingWorkerPrimeTimer\.arm\(\),` | Dead-worker detection |  |
+| 67 | presence | sliceBetween (slice) | `armPrime: \(\) => pendingWorkerPrimeTimer\.arm\(\),` | Dead-worker detection |  |
+| 68 | presence | runtimeSource (file) | `onQueueSnapshot: \(snapshot\) => \{\n {4}if \(snapshot\.pendingCount …` | Dead-worker detection |  |
+| 69 | presence | runtimeSource (file) | `void primePendingSessionWorkers\('startup'\);[\s\S]*?\npendingWorkerP…` | CLI Routes |  |
+| 70 | absence | runtimeSource (file) | `runtimeTimers\.pendingWorkerPrime\b` | (whole file) | same test (line 68) |
+| 75 | presence | clear (slice) | `pendingWorkerPrimeTimer\.stop\(\);` | Preview Lane |  |
+| 76 | presence | clear (slice) | `sharedViewerPruneTimer\.stop\(\);` | Preview Lane |  |
+| 77 | presence | clear (slice) | `cliPresence\.clear\(\);` | Remote Relays |  |
+| 84 | other | guardAt (slice) | `the guard ticks before the skip, so its gaps stay regular` | Remote Relays |  |
+| 85 | other | skipAt (slice) | `recoverProcessingOlderThan(` | Questions that don't block |  |
+| 86 | presence | runtimeSource (file) | `runtimeTimers\.staleRecovery = setInterval\(recoverStaleMessages, STA…` | Remote Relays |  |
+| 91 | other | at (slice) | `applySchema(db);` | SQLite Setup |  |
+| 92 | other | at (slice) | `const stmts = {` | Prepared Statements |  |
+| 95 | other | laterAt (slice) |  | (whole file) |  |
+| 98 | presence | sliceBetween (slice) | `onWake: \(reason\) => \{ queueWaker\?\.wake\(reason, \{ prime: false …` | Prepared Statements |  |
+| 100 | presence | runtimeSource (file) | `pollIntervalMs: queueWakeHook\.installed \? 10_000 : 500,` | Dead-worker detection |  |
+| 104 | absence | runtimeSource (file) | `emitQueueChanged` | (whole file) | same test (line 109) |
+| 107 | other | primeCalls (slice) |  | (whole file) |  |
+| 109 | presence | runtimeSource (file) | `${reason}` | Config |  |
+| 111 | presence | runtimeSource (file) | `wakeSessionWorkerQueue\('worker-died:\$\{reason\}'\);` | Dead-worker detection |  |
+| 112 | presence | runtimeSource (file) | `onQueueChanged: \(reason\) => \{ wakeSessionWorkerQueue\(reason\); \},` | Deferred host suspend |  |
+| 117 | presence | ws (slice) | `onDue: \(reason\) => \{ wakeSessionWorkerQueue\(reason\); \},` | Dead-worker detection |  |
+| 118 | presence | ws (slice) | `stmts\.nextPendingAttemptAt\?\.get\?\.\(new Date\(\)\.toISOString\(\)…` | Dead-worker detection |  |
+| 119 | presence | ws (slice) | `if \(runtimeShutdownStarted\) return null;` | Dead-worker detection |  |
+| 120 | presence | sliceBetween (slice) | `return queueWaker\?\.wake\(reason\) === true;` | Dead-worker detection |  |
+| 121 | presence | sliceBetween (slice) | `isReady: \(\) => queueWakeStarted && !runtimeShutdownStarted,` | Dead-worker detection |  |
+| 125 | presence | sliceBetween (slice) | `if \(wasPaused && !relayPaused\) wakeSessionWorkerQueue\('relay-resum…` | CLI Status Tracking |  |
+| 127 | presence | sliceBetween (slice) | `\n  wakeSessionWorkerQueue,\n` | Queued relay restart / shutdown |  |
+| 132 | presence | sliceBetween (slice) | `onBlockingLifted: \(\) => \{ wakeSessionWorkerQueue\('ssh-tunnel-conn…` | SSH Reverse Tunnel |  |
+| 133 | presence | sliceBetween (slice) | `onBlockingLifted: \(\) => \{ wakeSessionWorkerQueue\('cloudflared-tun…` | Cloudflare Tunnel |  |
+| 134 | presence | sliceBetween (slice) | `onKillBlockLifted: \(\) => \{ wakeSessionWorkerQueue\('kill-block-lif…` | Web Push |  |
+| 135 | presence | sliceBetween (slice) | `if \(released\) wakeSessionWorkerQueue\('replacement-fence-lifted'\);` | Dead-worker detection |  |
 
 ### server/server-runtime-keepalive.test.mjs
 
@@ -492,25 +443,24 @@ Readers: 36 files, 514 assertions: 394 presence, 36 absence (6 without an anchor
 
 | Line | Kind | Reads | Pattern | Section | Anchor |
 | ---: | --- | --- | --- | --- | --- |
-| 29 | presence | env (slice) | `stmts\.getRuntimeSessionBySdkSessionId\.get\(normalizedTargetSessionI…` | Web Push |  |
-| 34 | presence | cwd (slice) | `resolveConversationWorkspaceState\(\{ conversationId: sdkSessionId, s…` | Config |  |
-| 37 | other | record (slice) | `stmts.getConvAnyStatus.get(convId)` | Config |  |
-| 42 | presence | skip (slice) | `stmts\.getRuntimeSessionBySdkSessionId\.get\(sdkSessionId\)\n\s*\\|\\| …` | Dead-worker detection |  |
-| 44 | presence | skip (slice) | `stmts\.listPendingClaudeApiRowsForSession\.all\(sdkSessionId, 'claude…` | Dead-worker detection |  |
-| 45 | absence | runtimeSource (file) | `listPendingClaudeApiRowsForOwner` | (whole file) | none |
-| 50 | presence | wiring (slice) | `failGoneRows: \(\) => failRowsOfGoneConversations\(\{ db, stmts, emit…` | Dead-worker detection |  |
-| 56 | presence | sweep (slice) |  | (whole file) |  |
-| 57 | other | runtimeSource (file) |  | (whole file) |  |
-| 58 | other | runtimeSource (file) | `\nrecoverStaleMessages(); // run immediately on startup\n` | Remote Relays |  |
-| 59 | other | sweep (slice) | `void primePendingSessionWorkers('startup');` | CLI Routes |  |
-| 60 | other | sweep (slice) | `queueWakeStarted = true;` | CLI Routes |  |
-| 62 | presence | block (slice) | `emit: \(event, payload\) => io\.emit\(event, payload\)` | Claude Cloud (provider 'claude-cloud') |  |
-| 63 | presence | runtimeSource (file) | `^[^\n]*\n\} catch \(error\) \{\n  console\.warn\('\$\{runtimeLogPrefi…` | (whole file) |  |
-| 68 | presence | guard (slice) |  | Remote Relays |  |
-| 69 | other | guard (slice) | `void primePendingSessionWorkers('startup');` | CLI Routes |  |
-| 70 | other | guard (slice) | `queueWakeStarted = true;` | CLI Routes |  |
-| 72 | presence | call (slice) | `uuid: uuidv4,` | Web Push |  |
-| 73 | presence | call (slice) | `noteError: \(payload\) => relayEventService\?\.noteError\?\.\(payload…` | Remote Relays |  |
+| 38 | presence | cwd (slice) | `resolveConversationWorkspaceState\(\{ conversationId: sdkSessionId, s…` | Config |  |
+| 41 | other | record (slice) | `stmts.getConvAnyStatus.get(convId)` | Config |  |
+| 46 | presence | skip (slice) | `stmts\.getRuntimeSessionBySdkSessionId\.get\(sdkSessionId\)\n\s*\\|\\| …` | Dead-worker detection |  |
+| 48 | presence | skip (slice) | `stmts\.listPendingClaudeApiRowsForSession\.all\(sdkSessionId, 'claude…` | Dead-worker detection |  |
+| 49 | absence | runtimeSource (file) | `listPendingClaudeApiRowsForOwner` | (whole file) | none |
+| 54 | presence | wiring (slice) | `failGoneRows: \(\) => failRowsOfGoneConversations\(\{ db, stmts, emit…` | Dead-worker detection |  |
+| 60 | presence | sweep (slice) |  | (whole file) |  |
+| 61 | other | runtimeSource (file) |  | (whole file) |  |
+| 62 | other | runtimeSource (file) | `\nrecoverStaleMessages(); // run immediately on startup\n` | Remote Relays |  |
+| 63 | other | sweep (slice) | `void primePendingSessionWorkers('startup');` | CLI Routes |  |
+| 64 | other | sweep (slice) | `queueWakeStarted = true;` | CLI Routes |  |
+| 66 | presence | block (slice) | `emit: \(event, payload\) => io\.emit\(event, payload\)` | Claude Cloud (provider 'claude-cloud') |  |
+| 67 | presence | runtimeSource (file) | `^[^\n]*\n\} catch \(error\) \{\n  console\.warn\('\$\{runtimeLogPrefi…` | (whole file) |  |
+| 72 | presence | guard (slice) |  | Remote Relays |  |
+| 73 | other | guard (slice) | `void primePendingSessionWorkers('startup');` | CLI Routes |  |
+| 74 | other | guard (slice) | `queueWakeStarted = true;` | CLI Routes |  |
+| 76 | presence | call (slice) | `uuid: uuidv4,` | Web Push |  |
+| 77 | presence | call (slice) | `noteError: \(payload\) => relayEventService\?\.noteError\?\.\(payload…` | Remote Relays |  |
 
 ### server/server-runtime-parked-queue-report.test.mjs
 
@@ -547,53 +497,48 @@ Readers: 36 files, 514 assertions: 394 presence, 36 absence (6 without an anchor
 
 | Line | Kind | Reads | Pattern | Section | Anchor |
 | ---: | --- | --- | --- | --- | --- |
-| 13 | other | start (slice) | `both anchors are in the runtime` | Web Push |  |
-| 17 | presence | inactiveBranch (slice) | `clearRestartSchedule\?\.\(sessionId,\s*\{\s*resetKilledMarker:\s*true…` | Web Push |  |
-| 25 | absence | source (file) | `reconcileUnstartedConversationProviders\|provider_rebind_failed` | (whole file) | same test (line 45) |
-| 45 | presence | source (file) | `async function rebindUnstartedOpenAIConversationModel\(` | Web Push |  |
+| 28 | absence | source (file) | `reconcileUnstartedConversationProviders\|provider_rebind_failed` | (whole file) | same test (line 52) |
+| 52 | presence | source (file) | `\nconst \{ rebindUnstartedOpenAIConversationModel \} = createProvider…` | Web Push |  |
+| 53 | presence | source (file) | `\n  rebindUnstartedOpenAIConversationModel,\n` | Remote Relays |  |
 
 ### server/server-runtime-retired-copilot-extension.test.mjs
 
 | Line | Kind | Reads | Pattern | Section | Anchor |
 | ---: | --- | --- | --- | --- | --- |
-| 21 | presence | runtimeSource (file) | `\nimport \{ cleanUpCopilotWrapperAtStart, retiredCopilotEngineLine \}…` | (imports and paths) |  |
-| 22 | other | timesIn (slice) | `retiredCopilotEngineLine(` | Web Push |  |
-| 23 | presence | runtimeSource (file) | `\nconst retiredEngineLine = retiredCopilotEngineLine\(\{ readSetting:…` | Web Push |  |
-| 27 | presence | runtimeSource (file) | `\nimport \{ removeGeneratedCopilotWrapper \} from '\.\/services\/oar-…` | (imports and paths) |  |
-| 28 | other | timesIn (slice) | `removeGeneratedCopilotWrapper(` | Web Push |  |
-| 29 | other | timesIn (slice) | `cleanUpCopilotWrapperAtStart(` | Web Push |  |
-| 30 | presence | runtimeSource (file) | `\ncleanUpCopilotWrapperAtStart\(\{ remove: \(\) => removeGeneratedCop…` | Web Push |  |
-| 34 | absence | runtimeSource (file) | `copilot_engine\|getCopilotEngine\|setCopilotProviderSettings\|relayCliLa…` | (whole file) | same test (line 36) |
-| 36 | presence | runtimeSource (file) | `function getCopilotProviderSettings\(\) \{\n  return \{ engine: 'sdk'…` | Config |  |
-| 43 | other | launchSource (slice) |  | Web Push |  |
-| 54 | other | at (slice) |  | Provider CLI install / binary binding |  |
-| 55 | other | runtimeSource (file) |  | (whole file) |  |
-| 59 | presence | branch (slice) |  | Web Push |  |
-| 60 | other | branch (slice) |  | Web Push |  |
-| 62 | other | launchSource (slice) | `sdkPath,` | Web Push |  |
+| 23 | presence | runtimeSource (file) | `\nimport \{ cleanUpCopilotWrapperAtStart, retiredCopilotEngineLine \}…` | (imports and paths) |  |
+| 24 | other | timesIn (slice) | `retiredCopilotEngineLine(` | Web Push |  |
+| 25 | presence | runtimeSource (file) | `\nconst retiredEngineLine = retiredCopilotEngineLine\(\{ readSetting:…` | Web Push |  |
+| 29 | presence | runtimeSource (file) | `\nimport \{ removeGeneratedCopilotWrapper \} from '\.\/services\/oar-…` | (imports and paths) |  |
+| 30 | other | timesIn (slice) | `removeGeneratedCopilotWrapper(` | Web Push |  |
+| 31 | other | timesIn (slice) | `cleanUpCopilotWrapperAtStart(` | Web Push |  |
+| 32 | presence | runtimeSource (file) | `\ncleanUpCopilotWrapperAtStart\(\{ remove: \(\) => removeGeneratedCop…` | Web Push |  |
+| 36 | absence | runtimeSource (file) | `copilot_engine\|getCopilotEngine\|setCopilotProviderSettings\|relayCliLa…` | (whole file) | same test (line 38) |
+| 38 | presence | runtimeSource (file) | `function getCopilotProviderSettings\(\) \{\n  return \{ engine: 'sdk'…` | Config |  |
+| 62 | other | runtimeSource (file) | `resolveCopilotSdkLaunchPath(` | Provider CLI install / binary binding |  |
+| 64 | other | at (slice) |  | Provider CLI install / binary binding |  |
+| 65 | other | runtimeSource (file) |  | (whole file) |  |
 
 ### server/server-runtime-shutdown-gate.test.mjs
 
 | Line | Kind | Reads | Pattern | Section | Anchor |
 | ---: | --- | --- | --- | --- | --- |
-| 31 | presence | runtimeSource (file) | `const relayRestartQueue = createRelayRestartQueue\(\{\s*getCounts: \(…` | Queued relay restart / shutdown |  |
-| 33 | presence | request (slice) | `const result = relayRestartQueue\.request\(options\);[\s\S]*return re…` | Queued relay restart / shutdown |  |
-| 34 | absence | runtimeSource (file) | `countPendingRowsOfStoppedSessions` | (whole file) | same test (line 31) |
-| 40 | presence | guard (slice) |  | Queued relay restart / shutdown |  |
-| 41 | other | guard (slice) | `relayRestartQueue.request(` | Queued relay restart / shutdown |  |
-| 42 | presence | request (slice) | `if \(!relayRestartQueue\.isQueued\(\) && !runtimeShutdownStarted\) re…` | Queued relay restart / shutdown |  |
-| 44 | presence | cancel (slice) | `if \(result\?\.cancelled\) \{\n    relayEventService\?\.noteRestartCa…` | Queued relay restart / shutdown |  |
-| 46 | presence | startShutdown (slice) | `relayEventService\?\.noteRelayExit\(\{ action, reason, requestedBy, r…` | Queued relay restart / shutdown |  |
-| 48 | other | shutdown (slice) | `relayEventService.noteRelayExit(` | Preview Lane |  |
-| 51 | presence | listening (slice) | `relayEventService\.noteRelayStarted\(\);` | Start |  |
-| 52 | other | runtimeSource (file) | `relayEventService.noteRelayStarted();` | Start |  |
-| 59 | presence | gate (slice) |  | Express + Socket.io Setup |  |
-| 60 | other | gate (slice) | `the gate comes before the dequeue` | Express + Socket.io Setup |  |
-| 61 | presence | body (slice) | `return relayShutdownGateReply\(runtimeState\);` | Express + Socket.io Setup |  |
-| 65 | presence | runtimeSource (file) | `get relayShutdownQueued\(\) \{ return relayRestartQueue\.isQueued\(\)…` | CLI Status Tracking |  |
-| 73 | presence | line (slice) |  | Preview Lane |  |
-| 74 | other | line (slice) | `relaySingletonGuard.release()` | Config |  |
-| 75 | presence | runtimeSource (file) | `for \(const signal of \['SIGTERM', 'SIGINT'\]\) process\.on\(signal, …` | Preview Lane |  |
+| 33 | presence | runtimeSource (file) | `const relayRestartControl = createRelayRestartControl\(\{` | Queued relay restart / shutdown |  |
+| 34 | presence | runtimeSource (file) | `\nconst \{\n  queueCounts,\n[\s\S]*?\n\} = relayRestartControl;\n` | Queued relay restart / shutdown |  |
+| 38 | absence | runtimeSource (file) | `countPendingRowsOfStoppedSessions` | (whole file) | same test (line 33) |
+| 45 | presence | runtimeSource (file) | `get runtimeShutdownStarted\(\) \{ return runtimeShutdownStarted; \},` | Queued relay restart / shutdown |  |
+| 46 | presence | runtimeSource (file) | `get relayEventService\(\) \{ return relayEventService; \},` | Queued relay restart / shutdown |  |
+| 59 | presence | shutdown (slice) | `\n  runtimeShutdownStarted = true;\n` | Preview Lane |  |
+| 60 | other | runtimeSource (file) | `runtimeShutdownStarted = true;` | Preview Lane |  |
+| 62 | other | shutdown (slice) | `relayEventService.noteRelayExit(` | Preview Lane |  |
+| 65 | presence | listening (slice) | `relayEventService\.noteRelayStarted\(\);` | Start |  |
+| 66 | other | runtimeSource (file) | `relayEventService.noteRelayStarted();` | Start |  |
+| 73 | presence | gate (slice) |  | Express + Socket.io Setup |  |
+| 74 | other | gate (slice) | `the gate comes before the dequeue` | Express + Socket.io Setup |  |
+| 75 | presence | body (slice) | `return relayShutdownGateReply\(runtimeState\);` | Express + Socket.io Setup |  |
+| 79 | presence | runtimeSource (file) | `get relayShutdownQueued\(\) \{ return relayRestartQueue\.isQueued\(\)…` | CLI Status Tracking |  |
+| 87 | presence | line (slice) |  | Preview Lane |  |
+| 88 | other | line (slice) | `relaySingletonGuard.release()` | Config |  |
+| 89 | presence | runtimeSource (file) | `for \(const signal of \['SIGTERM', 'SIGINT'\]\) process\.on\(signal, …` | Preview Lane |  |
 
 ### server/server-runtime-stale-recovery-guard.test.mjs
 
@@ -613,98 +558,90 @@ Readers: 36 files, 514 assertions: 394 presence, 36 absence (6 without an anchor
 | 20 | presence | body (slice) | `isConversationWorkerAlive: \(conversationId\) => \{[\s\S]*hostActivit…` | Remote Relays |  |
 | 21 | presence | body (slice) | `runtimeTimers\.staleSubagentRunsBoot = setTimeout\([\s\S]*?staleSubag…` | Remote Relays |  |
 | 22 | presence | body (slice) | `runtimeTimers\.staleSubagentRuns = setInterval\([\s\S]*?staleSubagent…` | Remote Relays |  |
-| 23 | other | from (slice) | `function hostActivityWorkerAlive(` | Deferred host suspend |  |
+| 26 | presence | activity (slice) |  | Deferred host suspend |  |
+| 27 | other | from (slice) | `the liveness helper exists before the sweep is built` | Remote Relays |  |
+| 28 | presence | runtimeSource (file) | `\bhostActivityWorkerAlive,` | Deferred host suspend |  |
 
 ### server/server-runtime-worker-recycle.test.mjs
 
 | Line | Kind | Reads | Pattern | Section | Anchor |
 | ---: | --- | --- | --- | --- | --- |
-| 29 | presence | service (slice) | `relayBuildId: BUILD_ID,` | Dead-worker detection |  |
-| 30 | presence | service (slice) | `listWorkers: \(\) => sessionWorkerRegistry\.listWorkers\(\),` | Dead-worker detection |  |
-| 31 | presence | service (slice) | `getWorker: \(sid\) => sessionWorkerRegistry\.getWorker\(sid\),` | Dead-worker detection |  |
-| 32 | presence | service (slice) | `hasRunningTurn: \(sid\) => \(stmts\.listProcessingRowsForOwner\?\.all…` | Dead-worker detection |  |
-| 35 | presence | service (slice) | `hasHeartbeated: sessionWorkerHasHeartbeated,` | Dead-worker detection |  |
-| 37 | presence | heartbeated (slice) | `const lc = sessionWorkerSupervisor\.getLifecycleState\(sid\);\n  retu…` | Dead-worker detection |  |
-| 38 | absence | heartbeated (slice) | `firstObservedHeartbeatAt` | Dead-worker detection | slice |
-| 41 | presence | about (slice) | `hasHeartbeated: sessionWorkerHasHeartbeated,` | Dead-worker detection |  |
-| 42 | presence | service (slice) | `isArchived: \(sid\) => isWorkerSessionArchived\(sid\),` | Dead-worker detection |  |
-| 43 | presence | service (slice) | `stopWorker: recycleWorkerReplacement\.stopWorker,` | Dead-worker detection |  |
-| 44 | presence | service (slice) | `launchWorker: recycleWorkerReplacement\.launchWorker,` | Dead-worker detection |  |
-| 46 | presence | runtimeSource (file) | `const recycleWorkerReplacement = createRuntimeWorkerReplacement\('WOR…` | Dead-worker detection |  |
-| 51 | presence | service (slice) | `onStuck: \(stuck\) => noteWorkerRecycleStuck\(stuck\),` | Dead-worker detection |  |
-| 53 | presence | note (slice) | `if \(stuck\.archived\) return;` | Dead-worker detection |  |
-| 54 | presence | note (slice) | `const conversationId = workerSessionConversationId\(stuck\.sdkSession…` | Dead-worker detection |  |
-| 55 | presence | note (slice) | `const text = workerRecycleStuckNoteText\(stuck\);` | Dead-worker detection |  |
-| 56 | presence | note (slice) | `stmts\.insertMsg\.run\(messageId, conversationId, 'assistant', text,` | Dead-worker detection |  |
-| 57 | presence | note (slice) | `stmts\.setMessageKind\?\.run\?\.\('worker-recycle-stuck', messageId\);` | Dead-worker detection |  |
-| 58 | presence | note (slice) | `io\.emit\('assistant_message', \{` | Questions that don't block |  |
-| 59 | presence | note (slice) | `kind: 'worker-recycle-stuck'` | Dead-worker detection |  |
-| 61 | presence | conversation (slice) | `stmts\.getRuntimeSessionBySdkSessionId\?\.get\?\.\(sid\)` | Dead-worker detection |  |
-| 62 | presence | conversation (slice) | `stmts\.getConvBySdkSessionId\?\.get\?\.\(sid\)\?\.id` | Dead-worker detection |  |
-| 67 | presence | body (slice) | `stmts\.getRuntimeSessionBySdkSessionId\?\.get\?\.\(sid\)` | Dead-worker detection |  |
-| 68 | presence | body (slice) | `stmts\.getConvAnyStatus\?\.get\?\.\(runtime\.conversation_id\)` | Dead-worker detection |  |
-| 69 | presence | body (slice) | `stmts\.getConvBySdkSessionId\?\.get\?\.\(sid\)` | Dead-worker detection |  |
-| 70 | presence | body (slice) | `Number\(conversation\.archived \\|\\| 0\) !== 1` | Dead-worker detection |  |
-| 71 | presence | body (slice) | `!== 'deleted'` | Config |  |
-| 72 | presence | body (slice) | `return !inUse\(viaRuntime\) && !inUse\(viaSessionId\);` | Dead-worker detection |  |
-| 76 | presence | runtimeSource (file) | `\nworkerRecycleService\.start\(\);\n` | Dead-worker detection |  |
-| 77 | other | runtimeSource (file) | `workerRecycleService.start()` | Dead-worker detection |  |
-| 79 | presence | clear (slice) | `try \{ workerRecycleService\.stop\(\); \} catch \{\}` | Preview Lane |  |
-| 80 | presence | clear (slice) | `runtimeTimers\.archivedWorkerSweep = null;` | Preview Lane |  |
-| 82 | presence | shutdown (slice) | `clearRuntimeTimers\(\);` | Preview Lane |  |
-| 87 | presence | state (slice) | `workerRecycle: \(\) => workerRecycleService\.status\(\),` | CLI Status Tracking |  |
-| 92 | presence | listening (slice) | `\n  runtimeTimers\.archivedWorkerSweep = setTimeout\(\(\) => \{` | Start |  |
-| 93 | presence | listening (slice) | `sweepArchivedSessionWorkersAtStart\(\)\.catch\(` | Start |  |
-| 94 | presence | listening (slice) | `\}, 30_000\);\n  runtimeTimers\.archivedWorkerSweep\.unref\?\.\(\);` | Start |  |
-| 96 | presence | sweep (slice) | `if \(runtimeShutdownStarted\) return null;` | Dead-worker detection |  |
-| 97 | presence | sweep (slice) | `stmts\.listArchivedRuntimeSessionIds\?\.all\?\.\(\)` | Dead-worker detection |  |
-| 99 | presence | sweep (slice) | `isProcessAlive\(pid\)` | Config |  |
-| 100 | presence | sweep (slice) | `sessionWorkerProcessInspector\?\.findProcessForSessionAsync\?\.\(sid,…` | Dead-worker detection |  |
-| 101 | presence | sweep (slice) | `isArchived: \(sid\) => isWorkerSessionArchived\(sid\),` | Dead-worker detection |  |
-| 102 | presence | sweep (slice) | `stopWorker: recycleWorkerReplacement\.stopWorker,` | Dead-worker detection |  |
-| 107 | presence | sweep (slice) | `fence: workerReplacementFence,` | Dead-worker detection |  |
-| 108 | presence | sweep (slice) | `runExclusive: \(sid, fn\) => sessionLaunchMutex\.runExclusive\(sid, f…` | Dead-worker detection |  |
-| 110 | presence | sweep (slice) | `workerPid: async \(sid\) => \{` | Dead-worker detection |  |
-| 111 | presence | sweep (slice) | `if \(Number\.isInteger\(pid\) && pid > 0 && isProcessAlive\(pid\)\) r…` | Dead-worker detection |  |
-| 112 | presence | sweep (slice) | `return Number\(found\?\.processId\) \\|\\| null;` | Dead-worker detection |  |
-| 121 | presence | killed (slice) |  | Express + Socket.io Setup |  |
-| 122 | presence | fenced (slice) |  | Express + Socket.io Setup |  |
-| 123 | other | killed (slice) | `after the killed check, before any row is claimed` | Express + Socket.io Setup |  |
-| 124 | presence | delivery (slice) | `blockedReason: 'worker-replacement',` | Express + Socket.io Setup |  |
-| 126 | presence | delivery (slice) | `isReplacementFenced: \(\) => workerReplacementFence\.isHeld\(requeste…` | Express + Socket.io Setup |  |
-| 131 | presence | runtimeSource (file) | `\nconst workerReplacementFence = \(\(\) => \{\n  const fence = create…` | Dead-worker detection |  |
-| 132 | other | runtimeSource (file) |  | (whole file) |  |
-| 134 | presence | factory (slice) | `fence: workerReplacementFence,` | Dead-worker detection |  |
-| 136 | presence | service (slice) | `fence: recycleWorkerReplacement\.fence,` | Dead-worker detection |  |
-| 138 | presence | routeDeps (slice) | `\n  workerReplacementFence,\n` | Remote Relays |  |
-| 142 | presence | runtimeSource (file) | `import \{ sessionLaunchMutex \} from '\.\/services\/session-launch-mu…` | (imports and paths) |  |
-| 144 | presence | service (slice) | `runExclusive: \(sid, fn\) => sessionLaunchMutex\.runExclusive\(sid, f…` | Dead-worker detection |  |
-| 166 | presence | service (slice) | `isAgentSdkWorker: \(worker\) => staleWorkerLosesAgentSdk\(worker\?\.k…` | Dead-worker detection |  |
-| 167 | presence | runtimeSource (file) | `import \{ agentSdkForWorkerKind, [^}]*\} from '\.\/services\/session-…` | (imports and paths) |  |
-| 172 | presence | socket (slice) | `\n  onWorkerHello: noteSessionWorkerHello,\n` | Dead-worker detection |  |
-| 174 | presence | hello (slice) | `if \(runtimeShutdownStarted\) return;` | Dead-worker detection |  |
-| 175 | presence | hello (slice) | `if \(sessionWorkerSupervisor\?\.isKillBlocked\?\.\(sid\) !== true\) \{` | Dead-worker detection |  |
-| 178 | presence | hello (slice) | `if \(!worker \\|\\| worker\.status === 'new' \\|\\| \(!worker\.workerId &…` | Dead-worker detection |  |
-| 182 | other | register (slice) |  | Dead-worker detection |  |
-| 183 | other | register (slice) | `registered, then the kind and build id, then the sweep` | Dead-worker detection |  |
-| 191 | presence | service (slice) | `quietSince: \(sid\) => \{\n    const at = Date\.parse\(stmts\.getOwne…` | Dead-worker detection |  |
-| 196 | presence | spawn (slice) | `findProcessForSessionAsync\(normalizedTargetSessionId, \{ fresh: true…` | Web Push |  |
-| 198 | presence | spawn (slice) | `const liveIdentity = liveWorker\?\.processId\n      \? await identity…` | Web Push |  |
-| 199 | presence | spawn (slice) | `\? judgeListedSessionProcess\(\{\n        row: liveWorker,\n        c…` | Web Push |  |
-| 200 | presence | spawn (slice) | `if \(listed === 'worker'\) \{\n      const workerId = ` | Web Push |  |
-| 201 | absence | spawn (slice) | `liveWorker\?\.processId && isProcessAlive\(` | Web Push | slice |
-| 203 | presence | spawn (slice) | `readProcessIdentity: readWorkerProcessIdentity,` | Web Push |  |
-| 209 | presence | stop (slice) |  | Web Push |  |
-| 210 | other | stop (slice) | `const launched = await launchSessionCli({` | Web Push |  |
-| 211 | presence | spawn (slice) | `await stopLeftoverSessionProcess\(\{\n        sdkSessionId: normalize…` | Web Push |  |
-| 213 | absence | spawn (slice) | `buildSessionWorkerLaunchEnvForSession` | Web Push | slice |
-| 219 | presence | supervisor (slice) |  | Web Push |  |
-| 220 | other | runtimeSource (file) |  | (whole file) |  |
-| 225 | presence | supervisor (slice) | `\n  readProcessIdentity: readWorkerProcessIdentity,\n` | Web Push |  |
-| 226 | other | runtimeSource (file) | `const readWorkerProcessIdentity = createProcessIdentityReader({` | Web Push |  |
-| 234 | presence | runtimeSource (file) | `const readWorkerProcessIdentity = createProcessIdentityReader\(\{\n  …` | Web Push |  |
-| 236 | presence | replacement (slice) | `readProcessIdentity: readWorkerProcessIdentity,` | Web Push |  |
-| 238 | presence | service (slice) | `readProcessIdentity: \(pid\) => readWorkerProcessIdentity\(pid, \{ fr…` | Dead-worker detection |  |
+| 39 | presence | service (slice) | `relayBuildId: BUILD_ID,` | Dead-worker detection |  |
+| 40 | presence | service (slice) | `listWorkers: \(\) => sessionWorkerRegistry\.listWorkers\(\),` | Dead-worker detection |  |
+| 41 | presence | service (slice) | `getWorker: \(sid\) => sessionWorkerRegistry\.getWorker\(sid\),` | Dead-worker detection |  |
+| 42 | presence | service (slice) | `hasRunningTurn: \(sid\) => \(stmts\.listProcessingRowsForOwner\?\.all…` | Dead-worker detection |  |
+| 45 | presence | service (slice) | `hasHeartbeated: sessionWorkerHasHeartbeated,` | Dead-worker detection |  |
+| 47 | presence | heartbeated (slice) | `const lc = sessionWorkerSupervisor\.getLifecycleState\(sid\);\n  retu…` | Dead-worker detection |  |
+| 48 | absence | heartbeated (slice) | `firstObservedHeartbeatAt` | Dead-worker detection | slice |
+| 51 | presence | about (slice) | `hasHeartbeated: sessionWorkerHasHeartbeated,` | Dead-worker detection |  |
+| 52 | presence | service (slice) | `isArchived: \(sid\) => isWorkerSessionArchived\(sid\),` | Dead-worker detection |  |
+| 53 | presence | service (slice) | `stopWorker: recycleWorkerReplacement\.stopWorker,` | Dead-worker detection |  |
+| 54 | presence | service (slice) | `launchWorker: recycleWorkerReplacement\.launchWorker,` | Dead-worker detection |  |
+| 56 | presence | runtimeSource (file) | `const recycleWorkerReplacement = createRuntimeWorkerReplacement\('WOR…` | Dead-worker detection |  |
+| 61 | presence | service (slice) | `onStuck: \(stuck\) => noteWorkerRecycleStuck\(stuck\),` | Dead-worker detection |  |
+| 63 | presence | note (slice) | `if \(stuck\.archived\) return;` | Dead-worker detection |  |
+| 64 | presence | note (slice) | `const conversationId = workerSessionConversationId\(stuck\.sdkSession…` | Dead-worker detection |  |
+| 65 | presence | note (slice) | `const text = workerRecycleStuckNoteText\(stuck\);` | Dead-worker detection |  |
+| 66 | presence | note (slice) | `stmts\.insertMsg\.run\(messageId, conversationId, 'assistant', text,` | Dead-worker detection |  |
+| 67 | presence | note (slice) | `stmts\.setMessageKind\?\.run\?\.\('worker-recycle-stuck', messageId\);` | Dead-worker detection |  |
+| 68 | presence | note (slice) | `io\.emit\('assistant_message', \{` | Questions that don't block |  |
+| 69 | presence | note (slice) | `kind: 'worker-recycle-stuck'` | Dead-worker detection |  |
+| 71 | presence | conversation (slice) | `stmts\.getRuntimeSessionBySdkSessionId\?\.get\?\.\(sid\)` | Dead-worker detection |  |
+| 72 | presence | conversation (slice) | `stmts\.getConvBySdkSessionId\?\.get\?\.\(sid\)\?\.id` | Dead-worker detection |  |
+| 77 | presence | body (slice) | `stmts\.getRuntimeSessionBySdkSessionId\?\.get\?\.\(sid\)` | Dead-worker detection |  |
+| 78 | presence | body (slice) | `stmts\.getConvAnyStatus\?\.get\?\.\(runtime\.conversation_id\)` | Dead-worker detection |  |
+| 79 | presence | body (slice) | `stmts\.getConvBySdkSessionId\?\.get\?\.\(sid\)` | Dead-worker detection |  |
+| 80 | presence | body (slice) | `Number\(conversation\.archived \\|\\| 0\) !== 1` | Dead-worker detection |  |
+| 81 | presence | body (slice) | `!== 'deleted'` | Config |  |
+| 82 | presence | body (slice) | `return !inUse\(viaRuntime\) && !inUse\(viaSessionId\);` | Dead-worker detection |  |
+| 86 | presence | runtimeSource (file) | `\nworkerRecycleService\.start\(\);\n` | Dead-worker detection |  |
+| 87 | other | runtimeSource (file) | `workerRecycleService.start()` | Dead-worker detection |  |
+| 89 | presence | clear (slice) | `try \{ workerRecycleService\.stop\(\); \} catch \{\}` | Preview Lane |  |
+| 90 | presence | clear (slice) | `runtimeTimers\.archivedWorkerSweep = null;` | Preview Lane |  |
+| 92 | presence | shutdown (slice) | `clearRuntimeTimers\(\);` | Preview Lane |  |
+| 97 | presence | state (slice) | `workerRecycle: \(\) => workerRecycleService\.status\(\),` | CLI Status Tracking |  |
+| 102 | presence | listening (slice) | `\n  runtimeTimers\.archivedWorkerSweep = setTimeout\(\(\) => \{` | Start |  |
+| 103 | presence | listening (slice) | `sweepArchivedSessionWorkersAtStart\(\)\.catch\(` | Start |  |
+| 104 | presence | listening (slice) | `\}, 30_000\);\n  runtimeTimers\.archivedWorkerSweep\.unref\?\.\(\);` | Start |  |
+| 106 | presence | sweep (slice) | `if \(runtimeShutdownStarted\) return null;` | Dead-worker detection |  |
+| 107 | presence | sweep (slice) | `stmts\.listArchivedRuntimeSessionIds\?\.all\?\.\(\)` | Dead-worker detection |  |
+| 109 | presence | sweep (slice) | `isProcessAlive\(pid\)` | Config |  |
+| 110 | presence | sweep (slice) | `sessionWorkerProcessInspector\?\.findProcessForSessionAsync\?\.\(sid,…` | Dead-worker detection |  |
+| 111 | presence | sweep (slice) | `isArchived: \(sid\) => isWorkerSessionArchived\(sid\),` | Dead-worker detection |  |
+| 112 | presence | sweep (slice) | `stopWorker: recycleWorkerReplacement\.stopWorker,` | Dead-worker detection |  |
+| 117 | presence | sweep (slice) | `fence: workerReplacementFence,` | Dead-worker detection |  |
+| 118 | presence | sweep (slice) | `runExclusive: \(sid, fn\) => sessionLaunchMutex\.runExclusive\(sid, f…` | Dead-worker detection |  |
+| 120 | presence | sweep (slice) | `workerPid: async \(sid\) => \{` | Dead-worker detection |  |
+| 121 | presence | sweep (slice) | `if \(Number\.isInteger\(pid\) && pid > 0 && isProcessAlive\(pid\)\) r…` | Dead-worker detection |  |
+| 122 | presence | sweep (slice) | `return Number\(found\?\.processId\) \\|\\| null;` | Dead-worker detection |  |
+| 131 | presence | killed (slice) |  | Express + Socket.io Setup |  |
+| 132 | presence | fenced (slice) |  | Express + Socket.io Setup |  |
+| 133 | other | killed (slice) | `after the killed check, before any row is claimed` | Express + Socket.io Setup |  |
+| 134 | presence | delivery (slice) | `blockedReason: 'worker-replacement',` | Express + Socket.io Setup |  |
+| 136 | presence | delivery (slice) | `isReplacementFenced: \(\) => workerReplacementFence\.isHeld\(requeste…` | Express + Socket.io Setup |  |
+| 141 | presence | runtimeSource (file) | `\nconst workerReplacementFence = \(\(\) => \{\n  const fence = create…` | Dead-worker detection |  |
+| 142 | other | runtimeSource (file) |  | (whole file) |  |
+| 144 | presence | factory (slice) | `fence: workerReplacementFence,` | Dead-worker detection |  |
+| 146 | presence | service (slice) | `fence: recycleWorkerReplacement\.fence,` | Dead-worker detection |  |
+| 148 | presence | routeDeps (slice) | `\n  workerReplacementFence,\n` | Remote Relays |  |
+| 152 | presence | runtimeSource (file) | `import \{ sessionLaunchMutex \} from '\.\/services\/session-launch-mu…` | (imports and paths) |  |
+| 154 | presence | service (slice) | `runExclusive: \(sid, fn\) => sessionLaunchMutex\.runExclusive\(sid, f…` | Dead-worker detection |  |
+| 176 | presence | service (slice) | `isAgentSdkWorker: \(worker\) => staleWorkerLosesAgentSdk\(worker\?\.k…` | Dead-worker detection |  |
+| 177 | presence | runtimeSource (file) | `import \{ agentSdkForWorkerKind, [^}]*\} from '\.\/services\/session-…` | (imports and paths) |  |
+| 182 | presence | socket (slice) | `\n  onWorkerHello: noteSessionWorkerHello,\n` | Dead-worker detection |  |
+| 184 | presence | hello (slice) | `if \(runtimeShutdownStarted\) return;` | Dead-worker detection |  |
+| 185 | presence | hello (slice) | `if \(sessionWorkerSupervisor\?\.isKillBlocked\?\.\(sid\) !== true\) \{` | Dead-worker detection |  |
+| 188 | presence | hello (slice) | `if \(!worker \\|\\| worker\.status === 'new' \\|\\| \(!worker\.workerId &…` | Dead-worker detection |  |
+| 192 | other | register (slice) |  | Dead-worker detection |  |
+| 193 | other | register (slice) | `registered, then the kind and build id, then the sweep` | Dead-worker detection |  |
+| 201 | presence | service (slice) | `quietSince: \(sid\) => \{\n    const at = Date\.parse\(stmts\.getOwne…` | Dead-worker detection |  |
+| 229 | presence | supervisor (slice) |  | Web Push |  |
+| 230 | other | runtimeSource (file) |  | (whole file) |  |
+| 235 | presence | supervisor (slice) | `\n  readProcessIdentity: readWorkerProcessIdentity,\n` | Web Push |  |
+| 236 | other | runtimeSource (file) | `const readWorkerProcessIdentity = createProcessIdentityReader({` | Web Push |  |
+| 244 | presence | runtimeSource (file) | `const readWorkerProcessIdentity = createProcessIdentityReader\(\{\n  …` | Web Push |  |
+| 246 | presence | replacement (slice) | `readProcessIdentity: readWorkerProcessIdentity,` | Web Push |  |
+| 248 | presence | service (slice) | `readProcessIdentity: \(pid\) => readWorkerProcessIdentity\(pid, \{ fr…` | Dead-worker detection |  |
 
 ### server/services/app-settings.test.mjs
 
@@ -735,12 +672,10 @@ Readers: 36 files, 514 assertions: 394 presence, 36 absence (6 without an anchor
 
 | Line | Kind | Reads | Pattern | Section | Anchor |
 | ---: | --- | --- | --- | --- | --- |
-| 168 | presence | deferAt (slice) |  | Web Push |  |
-| 169 | other | deferAt (slice) | `buildSessionWorkerLaunchEnvWithAgentToken(` | Web Push |  |
-| 170 | other | deferAt (slice) | `agentSdkLaunchGate.check(` | Web Push |  |
-| 171 | other | deferAt (slice) | `await launchSessionCli(` | Web Push |  |
-| 172 | presence | runtimeSource (file) | `\nconst deferLaunchWhileCliSpawnDisabled = createCliSpawnDisabledDefe…` | Web Push |  |
-| 174 | presence | primer (slice) | `&& !isCliSpawnDisabled\(sessionWorkerLaunchEnv\)\n` | Dead-worker detection |  |
+| 176 | presence | runtimeSource (file) | `\nconst deferLaunchWhileCliSpawnDisabled = createCliSpawnDisabledDefe…` | Web Push |  |
+| 179 | presence | spawnCall (slice) | `\n  deferLaunchWhileCliSpawnDisabled,\n` | Web Push |  |
+| 180 | presence | spawnCall (slice) | `\n  sessionWorkerLaunchEnv,\n` | Web Push |  |
+| 182 | presence | primer (slice) | `&& !isCliSpawnDisabled\(sessionWorkerLaunchEnv\)\n` | Dead-worker detection |  |
 
 ### server/services/worker-secret-redaction.test.mjs
 

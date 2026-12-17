@@ -21,6 +21,9 @@ import {
   buildProjectMoveItem,
   buildRuleProposalItem,
   buildRepoProposalItem,
+  buildSameNameItem,
+  INBOX_SAME_NAME_KIND,
+  SAME_NAME_PAIRS_SHOWN,
   INBOX_REPO_KIND,
   REPO_BRANCH_CHARS,
   REPO_URL_CHARS,
@@ -57,6 +60,7 @@ import { OWNER_VERIFY_KIND } from '../../services/project-owner-card.mjs';
 import { MOVE_NOTE_CHARS as SERVER_MOVE_NOTE_CHARS, PROJECT_MOVE_KIND } from '../../services/project-move-offer.mjs';
 import { RULE_PROPOSAL_KIND } from '../../services/project-rule-card.mjs';
 import { REPO_PROPOSAL_KIND } from '../../services/project-repo-card.mjs';
+import { SAME_NAME_CARD_PAIRS_MAX, SAME_NAME_KIND } from '../../services/project-same-name-scan.mjs';
 import { PROJECT_LIMITS } from '../../services/project-service.mjs';
 
 const NOW = Date.parse('2026-03-02T12:00:00.000Z');
@@ -453,11 +457,26 @@ test('a paired relay\'s ask is read-only here with "Open there"; the switch brin
   assert.deepEqual([...mine.querySelectorAll('.inbox-choice')].map((node) => node.dataset.choice), ['Yes', 'No']);
   assert.equal(mine.querySelector('.inbox-open-there-button'), null);
 
-  // PAIRED_ASKS_ANSWER_OVER_PAIRING on: today's behaviour, answered through the pairing.
-  const answering = renderInbox(doc, { relays, now: NOW, pairedAnswers: true });
+  // The Inbox answers over the pairing, but that relay said nothing of this
+  // item (an OAR before paired answers): still read-only, "Open there".
+  const older = renderInbox(doc, { relays, now: NOW, pairedAnswers: true });
+  const farOld = older.querySelector('[data-item-id="far"]');
+  assert.equal(farOld.querySelectorAll('button[data-inbox-action]').length, 0);
+  assert.equal(farOld.querySelector('.inbox-open-there-button').href, 'https://relay-b.example.test/?conv=conv-far');
+
+  // That relay takes an answer from here: answered in place, "Open there" beside.
+  const answerable = { answerKind: 'ask', answerable: true };
+  const takes = relays.map((relay) => (relay.id === 'r-lab' ? { ...relay, items: relay.items.map((item) => ({ ...item, ...answerable })) } : relay));
+  const answering = renderInbox(doc, { relays: takes, now: NOW, pairedAnswers: true });
   const farAgain = answering.querySelector('[data-item-id="far"]');
   assert.deepEqual({ ...farAgain.querySelector('.inbox-answer').dataset }, { relayId: 'r-lab', itemId: 'far', inboxAction: 'answer' });
   assert.equal(farAgain.querySelector('.inbox-open-there-button'), null);
+  const link = farAgain.querySelector('.inbox-open-there-link');
+  assert.equal(link.textContent, 'Open there');
+  assert.equal(link.href, 'https://relay-b.example.test/?conv=conv-far');
+  assert.equal(link.rel, 'noopener noreferrer');
+  // Without the switch the same items stay read-only.
+  assert.equal(renderInbox(doc, { relays: takes, now: NOW }).querySelector('[data-item-id="far"] .inbox-answer'), null);
 });
 
 test('a paired relay\'s refused claim is one notice in this relay\'s Inbox: what happened, Settings → Relays, Dismiss', () => {
@@ -480,6 +499,58 @@ test('a paired relay\'s refused claim is one notice in this relay\'s Inbox: what
   assert.equal(card.querySelector('.inbox-item-question').textContent, notice.question);
   assert.equal(card.querySelector('[data-inbox-action="relay-settings"]').dataset.relayEntryId, 'rr-1');
   assert.equal(card.querySelector('[data-inbox-action="relay-notice-dismiss"]').textContent, 'Dismiss');
+});
+
+test('projects with the same name on paired relays: one card here, the pairs as text, the count of the rest, Dismiss only', () => {
+  assert.equal(INBOX_SAME_NAME_KIND, SAME_NAME_KIND);
+  assert.equal(SAME_NAME_PAIRS_SHOWN, SAME_NAME_CARD_PAIRS_MAX);
+  const pairs = Array.from({ length: 22 }, (_, index) => ({
+    relayName: 'relay B',
+    here: { key: `p${index}`, name: `Project ${index}` },
+    there: { key: `p${index}`, name: `p${index}` },
+  }));
+  pairs[0] = { relayName: '<b>relay B</b>', here: { key: 'walnut', name: '<img src=x onerror=alert(1)>' }, there: { key: 'WALNUT', name: 'Walnut' } };
+  pairs[1] = { relayName: '', here: { key: 'cedar', name: 'Cedar' }, there: { key: 'cedar-b', name: '' } };
+  const item = {
+    id: 'project-same-name',
+    kind: INBOX_SAME_NAME_KIND,
+    status: 'pending',
+    createdAt: minutesAgo(3),
+    question: '27 projects here have the same key or name as a project on a paired relay.',
+    detail: 'Each stays on its own relay with its own id; nothing was merged or moved.',
+    pairs,
+    more: 7,
+  };
+  const relays = [{ ...SELF, items: [item] }];
+  assert.equal(inboxPendingCount(relays), 1);
+  assert.equal(canAnswerThere(item, { ...LAB, answerLink: true }), false, 'never answered on another relay');
+  const root = renderInbox(doc, { relays, now: NOW });
+  const card = root.querySelector('.inbox-same-name');
+  assert.ok(card);
+  assert.equal(card.dataset.kind, INBOX_SAME_NAME_KIND);
+  assert.equal(card.querySelector('.inbox-item-kind').textContent, 'Same name');
+  assert.equal(card.querySelector('.inbox-item-question').textContent, item.question);
+  const lines = [...card.querySelectorAll('.inbox-same-name-pair')].map((node) => node.textContent);
+  assert.equal(lines.length, 20, 'at most 20 pairs show');
+  assert.equal(lines[0], 'walnut "<img src=x onerror=alert(1)>" here, WALNUT "Walnut" on <b>relay B</b>');
+  assert.equal(lines[1], 'cedar "Cedar" here, cedar-b on a paired relay');
+  assert.equal(lines[2], 'p2 "Project 2" here, p2 on relay B');
+  assert.equal(card.querySelector('img, b, a'), null, 'names stay text');
+  assert.equal(card.querySelector('.inbox-same-name-more').textContent, 'and 7 more');
+  assert.equal(card.querySelector('.inbox-item-detail').textContent, item.detail);
+  const buttons = [...card.querySelectorAll('button[data-inbox-action]')];
+  assert.deepEqual(buttons.map((node) => node.textContent), ['Dismiss'], 'no merge, rename or move button');
+  assert.deepEqual({ ...buttons[0].dataset }, { relayId: 'self', itemId: 'project-same-name', inboxAction: 'same-name-dismiss' });
+
+  // No Dismiss on a card not pending or not this relay's; no "more" line without a rest.
+  assert.equal(buildSameNameItem(doc, { ...item, status: 'answered' }, { relay: SELF, now: NOW }).querySelector('button[data-inbox-action]'), null);
+  const there = buildSameNameItem(doc, { ...item, more: 0 }, { relay: LAB, now: NOW });
+  assert.equal(there.querySelector('button[data-inbox-action]'), null);
+  assert.equal(there.querySelector('.inbox-same-name-more'), null);
+
+  const folded = buildFoldedItem(doc, item, { relay: SELF, now: NOW });
+  assert.equal(folded.querySelector('.inbox-item-kind').textContent, 'Same name');
+  assert.equal(inboxItemLine(item), item.question);
 });
 
 // ─── Answer in a popup (agent auth §13.2, 1a) ────────────────────────────────

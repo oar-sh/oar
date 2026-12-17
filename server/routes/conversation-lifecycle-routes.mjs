@@ -44,6 +44,7 @@ export function registerConversationLifecycleRoutes(app, deps, shared) {
     sessionWorkerProcessInspector,
     resolveSessionStateRoot,
     DEFAULT_RELAY_MODE,
+    projectClaims,
   } = deps;
   const {
     failQueueMessage,
@@ -492,6 +493,9 @@ export function registerConversationLifecycleRoutes(app, deps, shared) {
     // the name, and a group left empty is removed.
     const leftGroupId = conversationGroups?.forgetConversation?.(id, deletedAt) || null;
     const wasShared = !!shares().findActiveShare(id);
+    // Its project claims go back to ready, here and on paired relays; before
+    // the rows go, as its compaction chain is read for them.
+    try { projectClaims?.noteConversationGone?.(id, { deleted: true }); } catch {}
     hardDeleteConversationRows(id);
     remoteRelayInbound?.repository?.forgetConversation?.(id);
     deleteOrphanedUploads(orphanedUploads);
@@ -508,13 +512,16 @@ export function registerConversationLifecycleRoutes(app, deps, shared) {
   // leaves the sidebar's live list (it is kept, and comes back with
   // /unarchive); its idle worker is stopped like a deleted chat's; a Claude
   // Cloud chat's cloud session is archived with it. A chat that is working
-  // is not archived: stop it first.
+  // is not archived: stop it first. Its unanswered cards (relay_tool `ask`)
+  // are kept, unless the body says `{ asks: 'withdraw' }`; the answer counts
+  // them (`asksKept`, `asksWithdrawn`).
   app.post('/api/conversation/:id/archive', auth, async (req, res) => {
     if (!admitRemoteRelayRequest(req, res, remoteRelayInbound)) return;
     const id = String(req.params.id || '').trim();
     if (!id) return res.status(400).json({ error: 'Missing conversation id' });
+    const withdrawAsks = String(req.body?.asks || '').trim() === 'withdraw';
     try {
-      const outcome = await archiveConversationNow(id);
+      const outcome = await archiveConversationNow(id, { withdrawAsks });
       return res.status(outcome.statusCode).json(outcome.body);
     } catch (error) {
       console.warn(`[archive] Archive failed for ${id}: ${error?.message || error}`);
@@ -523,7 +530,7 @@ export function registerConversationLifecycleRoutes(app, deps, shared) {
   });
 
   /** POST /api/conversation/:id/archive under its session's lock; see the route. */
-  async function archiveConversationNow(id) {
+  async function archiveConversationNow(id, { withdrawAsks = false } = {}) {
       const existing = stmts.getConvAnyStatus.get(id);
       if (!existing || String(existing.status || '').trim() === 'deleted') {
         return { statusCode: 200, body: { ok: true, alreadyDeleted: true } };
@@ -621,7 +628,11 @@ export function registerConversationLifecycleRoutes(app, deps, shared) {
         try { relayEventService?.noteConversationGone?.(id); } catch {}
         // So do its schedules.
         try { relayScheduleService?.noteConversationGone?.(id); } catch {}
-        try { relayAskService?.noteConversationGone?.(id); } catch {}
+        // And its project claims, here and on paired relays.
+        try { projectClaims?.noteConversationGone?.(id); } catch {}
+        // Its cards stay for the Inbox unless the person withdrew them.
+        let asks = { kept: 0, withdrawn: 0 };
+        try { asks = relayAskService?.noteConversationArchived?.(id, { withdraw: withdrawAsks }) || asks; } catch {}
         // Its agent rights' session grants end with it; its other approvals stay.
         try { remoteRelayInbound?.repository?.deleteUnlocksByPrefix?.(id, AGENT_RIGHT_GRANT_PREFIX); } catch {}
         // The cloud session of a Claude Cloud conversation is archived with it;
@@ -636,7 +647,17 @@ export function registerConversationLifecycleRoutes(app, deps, shared) {
             console.warn(`[archive] Cloud session archive not started for ${id}: ${error?.message || error}`);
           }
         }
-        return { statusCode: 200, body: { ok: true, workerStopped, cancelledMessageIds: cancelled.messageIds, failedMessageIds } };
+        return {
+          statusCode: 200,
+          body: {
+            ok: true,
+            workerStopped,
+            cancelledMessageIds: cancelled.messageIds,
+            failedMessageIds,
+            asksKept: Number(asks.kept) || 0,
+            asksWithdrawn: Number(asks.withdrawn) || 0,
+          },
+        };
       });
   }
 

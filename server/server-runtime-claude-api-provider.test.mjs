@@ -10,6 +10,8 @@ import { fileURLToPath } from 'node:url';
 // source as text, like the other provider suites.
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const runtimeSource = fs.readFileSync(path.join(__dirname, 'server-runtime.mjs'), 'utf8').replace(/\r\n/g, '\n');
+// The launch environment is built in its own module.
+const launchEnvSource = fs.readFileSync(path.join(__dirname, 'services', 'session-worker-launch-env.mjs'), 'utf8').replace(/\r\n/g, '\n');
 
 function sliceBetween(startMarker, endMarker) {
   const start = runtimeSource.indexOf(startMarker);
@@ -31,10 +33,11 @@ test('the Claude API settings service is built on the settings table over the Cl
 });
 
 test('a Claude API conversation launches the Claude API worker with the saved key, never Claude or Copilot', () => {
-  const launchSource = sliceBetween(
-    'function buildSessionWorkerLaunchEnvForSession(',
-    '\nfunction buildSessionWorkerLaunchEnvWithAgentToken(',
-  );
+  const from = launchEnvSource.indexOf('function buildSessionWorkerLaunchEnvForSession(');
+  assert.notEqual(from, -1);
+  const to = launchEnvSource.indexOf('\nfunction buildSessionWorkerLaunchEnvWithAgentToken(', from);
+  assert.notEqual(to, -1, 'missing function buildSessionWorkerLaunchEnvWithAgentToken(');
+  const launchSource = launchEnvSource.slice(from, to);
   // Every launch clears the Claude API variables first, so no other kind
   // inherits the key.
   assert.match(launchSource, /const cleared = applyClaudeApiProviderEnvironment\(/);

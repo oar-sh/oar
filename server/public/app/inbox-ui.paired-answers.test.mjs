@@ -1,0 +1,163 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import { JSDOM } from 'jsdom';
+
+// A paired relay's card answered in this Inbox against the real index.html:
+// what is sent (kind, answer id, the card's question), an answer held while
+// that relay does not answer, the same answer id when sent again, Withdraw,
+// and a lost answer told once in this browser.
+const indexHtml = await readFile(fileURLToPath(new URL('../index.html', import.meta.url)), 'utf8');
+const dom = new JSDOM(indexHtml, { url: 'http://localhost/' });
+globalThis.window = dom.window;
+globalThis.document = dom.window.document;
+globalThis.Element = dom.window.Element;
+globalThis.HTMLElement = dom.window.HTMLElement;
+globalThis.localStorage = dom.window.localStorage;
+globalThis.sessionStorage = dom.window.sessionStorage;
+Object.defineProperty(globalThis, 'navigator', { value: dom.window.navigator, configurable: true, writable: true });
+window.matchMedia ??= () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+globalThis.requestAnimationFrame ??= (fn) => setTimeout(fn, 0);
+window.openConversation = async () => {};
+window.renderConvList = () => {};
+
+const LAB = { id: 'r-lab', name: 'lab-relay', url: 'https://relay-b.example.test', reachable: true };
+const created = new Date(Date.now() - 3 * 60_000).toISOString();
+const far = {
+  id: 'far', kind: 'ask', status: 'pending', session: { id: 'conv-far', title: 'Far worker', startedBy: 'owner' },
+  question: 'Run the migration tonight?', options: ['Tonight', 'Tomorrow'], createdAt: created, answerKind: 'ask', answerable: true,
+};
+const board = {
+  id: 'board-1', kind: 'plan', status: 'pending', session: { id: 'conv-p', title: 'Planner', startedBy: 'agent' },
+  title: 'Plan ready for review', body: '1. Split the parser', actions: [{ id: 'autopilot', label: 'Implement in autopilot' }],
+  planOnly: true, createdAt: created, answerKind: 'plan', answerable: true,
+};
+let lab = { ...LAB, items: [far], held: [] };
+let answerReply = { status: 200, body: { ok: true, answerId: 'x' } };
+let withdrawReply = { status: 200, body: { ok: true } };
+const posts = [];
+let inboxLoads = 0;
+
+globalThis.fetch = async (rawUrl, opts = {}) => {
+  const url = new URL(String(rawUrl), 'http://localhost/');
+  const method = String(opts.method || 'GET').toUpperCase();
+  let reply = { status: 200, body: {} };
+  if (url.pathname === '/api/inbox') {
+    inboxLoads += 1;
+    reply.body = { relays: [{ id: 'self', name: 'bench-relay', self: true, reachable: true, items: [] }, lab], pending: 0, pairedAnswers: true };
+  } else if (method === 'POST') {
+    posts.push({ path: url.pathname, body: JSON.parse(String(opts.body || '{}')), timed: !!opts.signal });
+    reply = url.pathname.endsWith('/withdraw') ? withdrawReply : answerReply;
+  }
+  return new Response(JSON.stringify(reply.body), { status: reply.status, headers: { 'Content-Type': 'application/json' } });
+};
+
+const { bindInboxActionHost, refreshInbox, toggleInboxView } = await import('./inbox-ui.js');
+bindInboxActionHost(document.getElementById('messages'));
+const settle = async () => { for (let i = 0; i < 12; i += 1) await new Promise((resolve) => setTimeout(resolve, 0)); };
+const notice = () => document.getElementById('relay-toast')?.textContent || document.getElementById('model-banner')?.textContent || '';
+const clearNotice = () => {
+  for (const id of ['relay-toast', 'model-banner']) {
+    const node = document.getElementById(id);
+    if (node) node.textContent = '';
+  }
+};
+const click = async (selector) => {
+  const node = document.querySelector(selector);
+  assert.ok(node, `${selector} is drawn`);
+  node.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+  await settle();
+  return node;
+};
+
+await toggleInboxView();
+await settle();
+
+test('an option on a paired relay\'s ask is sent through this relay with its kind, an answer id and the question', async () => {
+  posts.length = 0;
+  answerReply = { status: 200, body: { ok: true, answerId: 'x' } };
+  await click('[data-item-id="far"] .inbox-choice[data-choice="Tonight"]');
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].path, '/api/inbox/relays/r-lab/asks/far/answer');
+  const { answerId, ...rest } = posts[0].body;
+  assert.match(answerId, /^ans_[0-9a-f]{32}$/);
+  assert.deepEqual(rest, { choice: 'Tonight', answer: '', kind: 'ask', card: { question: 'Run the migration tonight?' } });
+  assert.equal(posts[0].timed, true, 'the page waits a bounded time');
+});
+
+test('a send that failed is sent again with the same answer id; a held answer says so', async () => {
+  posts.length = 0;
+  answerReply = { status: 502, body: { error: 'That relay did not answer.', code: 'REMOTE_RELAY_UNREACHABLE' } };
+  const button = await click('[data-item-id="far"] .inbox-choice[data-choice="Tomorrow"]');
+  assert.match(notice(), /That relay did not answer\./);
+  assert.equal(button.disabled, false, 'the card stays open');
+  answerReply = { status: 202, body: { ok: true, held: true, answerId: posts[0].body.answerId, heldAnswer: { id: 'h1', state: 'held' } } };
+  await click('[data-item-id="far"] .inbox-choice[data-choice="Tomorrow"]');
+  assert.equal(posts.length, 2);
+  assert.equal(posts[1].body.answerId, posts[0].body.answerId, 'the same answer, not a second one');
+  assert.match(notice(), /^Held: lab-relay does not answer now\./);
+});
+
+test('a card answered there meanwhile: the refusal shows and the Inbox reloads', async () => {
+  posts.length = 0;
+  answerReply = { status: 409, body: { error: 'That card was already answered on lab-relay.', code: 'CARD_ALREADY_ANSWERED' } };
+  const before = inboxLoads;
+  await click('[data-item-id="far"] .inbox-choice[data-choice="Tonight"]');
+  assert.match(notice(), /already answered on lab-relay/);
+  assert.ok(inboxLoads > before, 'reloaded');
+});
+
+test('Withdraw on a held answer withdraws it here', async () => {
+  lab = {
+    ...LAB,
+    items: [{ ...far, heldAnswerId: 'h1' }],
+    held: [{ id: 'h1', relayId: 'r-lab', cardKind: 'ask', cardId: 'far', action: 'answer', answer: { choice: 'Tomorrow', answer: '' }, card: { question: far.question }, state: 'held', createdAt: created, tries: 1 }],
+  };
+  await refreshInbox();
+  await settle();
+  assert.equal(document.querySelector('[data-item-id="far"] .inbox-choice'), null, 'no second answer while one is held');
+  assert.match(document.querySelector('[data-item-id="far"] .inbox-held-state').textContent, /^Waiting for lab-relay, held since /);
+  posts.length = 0;
+  withdrawReply = { status: 200, body: { ok: true } };
+  await click('[data-item-id="far"] .inbox-held-withdraw');
+  assert.deepEqual(posts.map((entry) => entry.path), ['/api/inbox/held-answers/h1/withdraw']);
+  assert.match(notice(), /^Withdrawn/);
+});
+
+test('a plan-only plan card asks before an action that leaves plan mode', async () => {
+  lab = { ...LAB, items: [board], held: [] };
+  await refreshInbox();
+  await settle();
+  const asked = [];
+  window.confirm = (text) => { asked.push(text); return false; };
+  posts.length = 0;
+  await click('[data-item-id="board-1"] .inbox-plan-action[data-action-id="autopilot"]');
+  assert.equal(asked.length, 1);
+  assert.match(asked[0], /plan-only/);
+  assert.equal(posts.length, 0, 'nothing sent without a yes');
+  window.confirm = () => true;
+  answerReply = { status: 200, body: { ok: true, answerId: 'x' } };
+  await click('[data-item-id="board-1"] .inbox-plan-action[data-action-id="autopilot"]');
+  assert.equal(posts[0].path, '/api/inbox/relays/r-lab/asks/board-1/answer');
+  assert.equal(posts[0].body.actionId, 'autopilot');
+  assert.equal(posts[0].body.kind, 'plan');
+});
+
+test('a lost answer is told once in this browser', async () => {
+  lab = {
+    ...LAB,
+    items: [far],
+    held: [{ id: 'h9', relayId: 'r-lab', cardKind: 'ask', cardId: 'far', action: 'answer', answer: { choice: 'Tonight' }, card: { question: far.question }, state: 'lost', lastError: 'That card is closed there.', createdAt: created, settledAt: created, tries: 3 }],
+  };
+  clearNotice();
+  await refreshInbox();
+  await settle();
+  assert.equal(notice(), 'Your answer to "Run the migration tonight?" did not reach lab-relay: That card is closed there.');
+  assert.match(document.querySelector('[data-item-id="far"] .inbox-held-lost').textContent, /Lost: That card is closed there\./);
+  clearNotice();
+  await refreshInbox();
+  await settle();
+  assert.equal(notice(), '', 'not told again');
+  assert.deepEqual(JSON.parse(localStorage.getItem('oar_inbox_lost_told')), ['h9']);
+});

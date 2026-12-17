@@ -112,7 +112,7 @@ import {
 } from './conversation-view.js';
 import { followsTranscriptEnd, noteTranscriptNews } from './transcript-jump-bottom-view.mjs';
 import { loadRepoBrowserTree, refreshRepoBrowserIfWorkspaceOpen } from './attachments-view.js';
-import { clearMessageSearchRuntimeState } from './message-search-view.js';
+import { refreshMessageSearchAfterConnect } from './message-search-view.js';
 import { stripRelayPromptContext } from './relay-prompt-sanitizer.mjs';
 import { isLikelyLiveDuplicateMessage } from './live-message-dedupe.mjs';
 import { mergeRelayThoughts } from './relay-thoughts.mjs';
@@ -388,7 +388,7 @@ export async function connectSocket(overrideDeps) {
     // Connect-time heartbeat. Also re-asserts visibility after a recovered
     // session, whose restored socket.data the server deliberately resets.
     emitDeviceVisibility(document.visibilityState === 'visible');
-    clearMessageSearchRuntimeState();
+    refreshMessageSearchAfterConnect();
     // Events missed while the socket was down may have changed any of the
     // conversations kept for a quick switch back.
     conversationPayloadCache.clear();

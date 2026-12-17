@@ -47,13 +47,38 @@ export const REMOTE_INBOUND_DISABLED_RESPONSE = Object.freeze({
 // Requests the loopback built. Membership cannot be claimed over HTTP.
 const loopbackRequests = new WeakSet();
 
-/** Marks a request object as built in-process for an agent of this relay. */
-export function markRemoteRelayLoopbackRequest(req) {
-  if (req && typeof req === 'object') loopbackRequests.add(req);
+// Where a loopback request's words come from, when it is not an agent's: the
+// user's own linked Telegram chat, which the bot passes on. Like the mark
+// above it lives on the request object alone, so no header or body can claim
+// it, and only code in this process that builds the request can set it.
+export const REMOTE_RELAY_LOOPBACK_VIA = Object.freeze({ telegram: 'telegram' });
+const LOOPBACK_VIAS = new Set(Object.values(REMOTE_RELAY_LOOPBACK_VIA));
+const loopbackVias = new WeakMap();
+
+/**
+ * Marks a request object as built in-process for an agent of this relay.
+ * `via` (one of REMOTE_RELAY_LOOPBACK_VIA) says the words are the user's own,
+ * passed on from that channel; any other value is ignored.
+ */
+export function markRemoteRelayLoopbackRequest(req, { via = '' } = {}) {
+  if (req && typeof req === 'object') {
+    loopbackRequests.add(req);
+    if (LOOPBACK_VIAS.has(via)) loopbackVias.set(req, via);
+  }
   return req;
 }
 
 const MAX_PROTOTYPE_DEPTH = 32;
+
+// The first object on the prototype chain the loopback marked, or null.
+function markedLoopbackRequest(req) {
+  let current = req;
+  for (let depth = 0; current && typeof current === 'object' && depth < MAX_PROTOTYPE_DEPTH; depth += 1) {
+    if (loopbackRequests.has(current)) return current;
+    current = Object.getPrototypeOf(current);
+  }
+  return null;
+}
 
 /**
  * True for a request the loopback built, or one derived from it with
@@ -61,12 +86,13 @@ const MAX_PROTOTYPE_DEPTH = 32;
  * lookup walks the prototype chain, as principalOf does.
  */
 export function isRemoteRelayLoopbackRequest(req) {
-  let current = req;
-  for (let depth = 0; current && typeof current === 'object' && depth < MAX_PROTOTYPE_DEPTH; depth += 1) {
-    if (loopbackRequests.has(current)) return true;
-    current = Object.getPrototypeOf(current);
-  }
-  return false;
+  return markedLoopbackRequest(req) !== null;
+}
+
+/** The channel a loopback request passes the user's words on from ('' for an agent's). */
+export function remoteRelayLoopbackVia(req) {
+  const marked = markedLoopbackRequest(req);
+  return (marked && loopbackVias.get(marked)) || '';
 }
 
 /**
@@ -109,6 +135,12 @@ export function readRemoteRelayRequest(req, inbound, { body = req?.body } = {}) 
   // An agent token never speaks for another relay: its claimed origin is
   // ignored, and it stays what it is (not the person).
   if (isDirectAgentRequest(req)) return { remote: false, origin: null };
+  // The user's own words from a linked channel (the Telegram bot): still an
+  // agent token's send with its rights, but no agent and no relay speaks, so
+  // no origin is stored and the header's and body's claims are dropped. Read
+  // before the remote facts, so it holds with or without the paired-relay deps.
+  const via = remoteRelayLoopbackVia(req);
+  if (via) return { remote: true, origin: null, local: true, via };
   const facts = readRemoteRelayRequestFacts(req, inbound, body);
   if (!facts.remote) return facts;
   const local = isRemoteRelayLoopbackRequest(req);
@@ -382,6 +414,18 @@ export function formatRemoteRelayOriginHint(relay, origin) {
     + 'Your reply to it is handed back to that agent by itself. '
     + `For more than the reply (reading its session, a question, a later report) the ${REMOTE_RELAY_TOOL_NAME} tool is open for that relay in this conversation: ${where}. `
     + 'A prompt you send there while its turn is still running is steered into that turn.</system_reminder>';
+}
+
+/**
+ * The reminder the agent gets with a prompt the user sent from a linked
+ * channel (a request remoteRelayLoopbackVia marks; '' for any other). Like the
+ * other hints, it rides in the queued prompt only.
+ */
+export function formatRemoteRelayViaHint(via) {
+  if (via !== REMOTE_RELAY_LOOPBACK_VIA.telegram) return '';
+  return '<system_reminder>The user wrote this prompt in the Telegram chat linked to this relay\'s bot, and the bot passed it on: '
+    + 'these are the user\'s own words, not an agent\'s or another relay\'s. '
+    + 'Your final reply is sent back to that chat as plain text while this session stays linked to the bot.</system_reminder>';
 }
 
 /** The queued prompt with the mention hint after the user's text. */

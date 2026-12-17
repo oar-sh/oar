@@ -9,20 +9,17 @@
  * so a pairing in one direction is enough. A relay that does not answer is
  * asked less often until it does; nothing is lost meanwhile, the asks wait
  * there.
+ *
+ * With a database it also keeps the person's answers to paired relays' cards
+ * that are held while those relays do not answer (relay-held-answers.mjs), and
+ * starts and stops them with itself.
  */
 
 import { REMOTE_RELAY_ERROR_CODES } from '../../shared/remote-relay-contract.mjs';
-import { RELAY_ASK_LIMITS } from '../../shared/relay-asks.mjs';
+import { INBOX_REMOTE_CHANGED_EVENT, RELAY_ASK_LIMITS, RELAY_ASK_REMOTE_PATHS } from '../../shared/relay-asks.mjs';
+import { createRelayHeldAnswers } from './relay-held-answers.mjs';
 
-// The routes a relay serves its paired relays for asks (routes/relay-ask-routes.mjs).
-export const RELAY_ASK_REMOTE_PATHS = Object.freeze({
-  ask: '/api/relay-asks/remote/ask',
-  status: '/api/relay-asks/remote/status',
-  withdraw: '/api/relay-asks/remote/withdraw',
-  answer: '/api/relay-asks/remote/answer',
-  dismiss: '/api/relay-asks/remote/dismiss',
-  inbox: '/api/relay-asks/remote/inbox',
-});
+export { RELAY_ASK_REMOTE_PATHS };
 
 const LOG_PREFIX = '[relay-asks]';
 
@@ -48,6 +45,9 @@ export function createRelayAskLinkService({
   registry,
   // `request(relay, method, path, { body, timeoutMs })`: remote-relay-client.mjs.
   client,
+  // The held answers' table, and `emit(event)` that tells the Inbox they changed.
+  db = null,
+  emit = null,
   setTimer = (fn, ms) => {
     const timer = setTimeout(fn, ms);
     timer.unref?.();
@@ -67,6 +67,17 @@ export function createRelayAskLinkService({
   function warn(line) {
     try { logger?.warn?.(`${LOG_PREFIX} ${line}`); } catch {}
   }
+
+  const heldAnswers = db ? createRelayHeldAnswers({
+    db,
+    registry,
+    client,
+    onChange: () => {
+      try { emit?.(INBOX_REMOTE_CHANGED_EVENT); } catch {}
+    },
+    onLost: (held) => warn(`held answer ${held.id} lost: ${held.lastCode || 'refused'}`),
+    logger,
+  }) : null;
 
   function linkState(relayId) {
     if (!links.has(relayId)) links.set(relayId, { timer: null, running: null, again: false });
@@ -155,6 +166,8 @@ export function createRelayAskLinkService({
   function start() {
     if (started) return;
     started = true;
+    // Answers held for paired relays: out now to those that answer, and on each one's return.
+    heldAnswers?.start();
     let delay = 0;
     for (const relayId of asks.mirrorRelays()) {
       schedule(relayId, delay);
@@ -168,7 +181,8 @@ export function createRelayAskLinkService({
       if (link.timer) clearTimer(link.timer);
       link.timer = null;
     }
+    heldAnswers?.stop();
   }
 
-  return { start, stop, fetchNow, noteAsked, isPolling: (relayId) => links.has(toText(relayId)) };
+  return { start, stop, fetchNow, noteAsked, isPolling: (relayId) => links.has(toText(relayId)), heldAnswers };
 }

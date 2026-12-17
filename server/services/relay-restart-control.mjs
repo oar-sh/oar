@@ -1,0 +1,142 @@
+// The queued relay restart and shutdown, as the runtime wires it: the queue's
+// counts, the maximum wait (a setting, or the environment's pin), the picture
+// a confirmation shows before anything is queued, and the requests, cancels
+// and answers the routes make (services/relay-restart-queue.mjs holds the
+// state machine). The runtime makes one; deps are read at each call, and the
+// queue and the picture collector belong to that one.
+
+import { RELAY_RESTART_EXIT_CODE } from '../relay-exit-codes.mjs';
+import {
+  createRelayRestartQueue,
+  parseRelayRestartMaxWaitUpdate,
+  readRelayRestartMaxWaitSetting,
+  resolveRelayRestartMaxWaitOverrideMs,
+  RELAY_RESTART_MAX_WAIT_SETTING_KEY,
+} from './relay-restart-queue.mjs';
+import { createRestartPictureCollector } from './relay-restart-picture.mjs';
+
+export function createRelayRestartControl(deps) {
+  function queueCounts() {
+    const { stmts } = deps;
+    const rows = stmts.countStatus.all();
+    const map = Object.fromEntries(rows.map(r => [r.status, r.cnt]));
+    return { pendingCount: map.pending || 0, processingCount: map.processing || 0, parkedCount: map.parked || 0 };
+  }
+
+  // Read once, when the runtime makes this, as it was at boot before.
+  const relayRestartMaxWaitOverrideMs = resolveRelayRestartMaxWaitOverrideMs(process.env);
+  if (relayRestartMaxWaitOverrideMs !== null) {
+    console.log(`${deps.runtimeLogPrefix()}Relay restart max wait pinned to ${relayRestartMaxWaitOverrideMs} ms (OAR_RELAY_RESTART_MAX_WAIT_MS)`);
+  }
+  function getRelayRestartMaxWaitMinutes() {
+    const { readAppSettingValue } = deps;
+    return readRelayRestartMaxWaitSetting(readAppSettingValue(RELAY_RESTART_MAX_WAIT_SETTING_KEY));
+  }
+  function setRelayRestartMaxWaitMinutes(value) {
+    const { stmts } = deps;
+    if (!stmts.upsertAppSetting) return { ok: false, error: 'Relay restart settings are unavailable' };
+    const parsed = parseRelayRestartMaxWaitUpdate(value);
+    if (!parsed.ok) return parsed;
+    stmts.upsertAppSetting.run(RELAY_RESTART_MAX_WAIT_SETTING_KEY, String(parsed.minutes), new Date().toISOString());
+    // A queued request measures its current period against the new value.
+    relayRestartQueue.refresh();
+    return { ok: true, maxWaitMinutes: parsed.minutes };
+  }
+  let restartPictureCollector = null;
+  // What a restart would wait for, hold and leave running (the confirmation
+  // asks before anything is queued). Built on first use: the background-work
+  // view is set up further down.
+  function collectRestartPicture({ action = 'restart' } = {}) {
+    const { db, backgroundWorkView, workerScope, backgroundTaskStore, resolveConversationRecord, stmts, hostActivityTitle } = deps;
+    if (!restartPictureCollector) {
+      restartPictureCollector = createRestartPictureCollector({
+        db,
+        backgroundWorkView,
+        workerScopes: () => workerScope.inUse(),
+        listHeldTasks: () => backgroundTaskStore.listRestored().map(({ key, task }) => ({
+          conversationId: resolveConversationRecord({ conversationId: key, sdkSessionId: key })?.id || key,
+          description: task?.description || task?.taskType || '',
+        })),
+        providerOf: (conversationId) => stmts.getRuntimeSessionByConversation?.get?.(conversationId)?.provider_type,
+        titleOf: (conversationId) => hostActivityTitle(conversationId),
+      });
+    }
+    return restartPictureCollector({ action });
+  }
+  const relayRestartQueue = createRelayRestartQueue({
+    getCounts: () => queueCounts(),
+    collectPicture: collectRestartPicture,
+    startShutdown: ({ action, reason, requestedBy, requestedAt }) => {
+      const { relayEventService, sessionWorkerWebSocketService, shutdownRuntime } = deps;
+      const exitCode = action === 'restart' ? RELAY_RESTART_EXIT_CODE : 0;
+      // The next start tells the conversations that asked for relay_restarted
+      // how this one ended (services/relay-event-service.mjs).
+      try { relayEventService?.noteRelayExit({ action, reason, requestedBy, requestedAt }); } catch {}
+      sessionWorkerWebSocketService.emitDraining(`api-${action}:${reason}`);
+      void shutdownRuntime(`api-${action}:${reason}`, { exitCode });
+    },
+    getMaxWaitMs: () => (relayRestartMaxWaitOverrideMs !== null
+      ? relayRestartMaxWaitOverrideMs
+      : getRelayRestartMaxWaitMinutes() * 60_000),
+    isShuttingDown: () => deps.runtimeShutdownStarted,
+    onStateChange: (state) => {
+      try { deps.io.emit('relay_shutdown_state', state); } catch {}
+    },
+    onMaxWaitReached: (state) => {
+      const { pushDispatchService } = deps;
+      const sessions = Array.isArray(state.waitingFor) ? state.waitingFor.length : 0;
+      const minutes = Math.max(1, Math.round(Number(state.maxWaitMs || 0) / 60_000));
+      void pushDispatchService.notifyRelayRestart({
+        body: `The queued relay ${state.action} has waited ${minutes} min for ${sessions} session${sessions === 1 ? '' : 's'}. Restart now, keep waiting or cancel it.`,
+      });
+    },
+    logger: console,
+    logPrefix: () => deps.runtimeLogPrefix(),
+  });
+
+  function relayShutdownStatePayload() {
+    return relayRestartQueue.getState();
+  }
+
+  function cancelRelayShutdown({ requestedBy = 'localhost-api' } = {}) {
+    const { relayEventService, wakeSessionWorkerQueue } = deps;
+    const result = relayRestartQueue.cancel({ requestedBy });
+    if (result?.cancelled) {
+      relayEventService?.noteRestartCancelled();
+      // The queued restart held deliveries back: they go out now.
+      wakeSessionWorkerQueue('restart-cancelled');
+    }
+    return result;
+  }
+
+  function keepWaitingForRelayShutdown({ requestedBy = 'localhost-api' } = {}) {
+    return relayRestartQueue.keepWaiting({ requestedBy });
+  }
+
+  // runtimeShutdownStarted is read where it is used: an immediate request
+  // starts the shutdown inside relayRestartQueue.request(), and the runtime's
+  // shutdownRuntime() sets the flag there.
+  function requestRelayShutdown(options = {}) {
+    const { relayEventService } = deps;
+    // The loop guard of relay_restarted: a conversation whose turn answers the
+    // last restart is not woken by this one. Noted first, since an immediate
+    // request exits from inside the call.
+    if (!deps.runtimeShutdownStarted) relayEventService?.noteRestartRequested();
+    const result = relayRestartQueue.request(options);
+    if (!relayRestartQueue.isQueued() && !deps.runtimeShutdownStarted) relayEventService?.noteRestartCancelled();
+    return result;
+  }
+
+  return {
+    queueCounts,
+    relayRestartMaxWaitOverrideMs,
+    getRelayRestartMaxWaitMinutes,
+    setRelayRestartMaxWaitMinutes,
+    collectRestartPicture,
+    relayRestartQueue,
+    relayShutdownStatePayload,
+    cancelRelayShutdown,
+    keepWaitingForRelayShutdown,
+    requestRelayShutdown,
+  };
+}

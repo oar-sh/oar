@@ -78,11 +78,15 @@ export function makeRes() {
 // Dispatches into a captured handler and returns { status, body }.
 // `principal`: who `auth` would have said is calling (relay-principal.mjs);
 // the owner unless a test names another (an agent) or null (untagged).
-export async function invokeRoute(routes, method, routePath, { body = {}, headers = {}, query = {}, params = {}, socket = {}, principal } = {}) {
+// `prepare(req)` runs on the request object before the handler (a test marks
+// it there as the in-process loopback would).
+export async function invokeRoute(routes, method, routePath, { body = {}, headers = {}, query = {}, params = {}, socket = {}, principal, prepare = null } = {}) {
   const handler = routes.get(`${String(method).toUpperCase()} ${routePath}`);
   assert.ok(handler, `${routePath} should be registered`);
   const { res, captured } = makeRes();
-  await handler(withPrincipal({ body, headers, query, params, socket }, principal), res);
+  const req = withPrincipal({ body, headers, query, params, socket }, principal);
+  if (typeof prepare === 'function') prepare(req);
+  await handler(req, res);
   return captured;
 }
 

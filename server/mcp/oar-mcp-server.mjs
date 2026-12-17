@@ -37,7 +37,6 @@ import {
   cloneRemoteRelayToolInputSchema,
   executeRemoteRelayTool,
   formatRemoteRelayToolResult,
-  shouldRegisterRemoteRelayTool,
 } from '../../shared/remote-relay-tool-core.mjs';
 
 const MODULE_PATH = fileURLToPath(import.meta.url);
@@ -141,13 +140,13 @@ function readPackageVersion() {
   }
 }
 
-function toolDefinitions({ remoteRelay }) {
+function toolDefinitions() {
   return [
-    ...(remoteRelay ? [{
+    {
       name: REMOTE_RELAY_TOOL_NAME,
       description: REMOTE_RELAY_TOOL_DESCRIPTION,
       inputSchema: cloneRemoteRelayToolInputSchema(),
-    }] : []),
+    },
     {
       name: PREVIEW_TOOL_NAME,
       description: PREVIEW_TOOL_DESCRIPTION,
@@ -163,20 +162,18 @@ function requestKey(id) {
 /**
  * The protocol core, transport-free: feed it parsed JSON-RPC messages
  * (`handleMessage`) or raw lines (`handleLine`) and it answers through `send`.
- * `remoteRelay` is the registration decision — a boolean or a promise of one;
- * the tool list waits for it, `initialize` and `ping` do not.
+ * It lists `relay_tool` and `preview` always; the relay refuses per call what
+ * its pairings and settings do not allow.
  */
 export function createOarMcpServer({
   api,
   conversationId = '',
-  remoteRelay = false,
   version = '0.0.0',
   send = () => {},
   log = () => {},
   progressIntervalMs = DEFAULT_PROGRESS_INTERVAL_MS,
 } = {}) {
   const conversation = toText(conversationId);
-  const remoteRelayDecision = Promise.resolve(remoteRelay).then((value) => value === true, () => false);
   const inflight = new Map();
 
   function reply(id, result) {
@@ -188,7 +185,7 @@ export function createOarMcpServer({
   }
 
   async function listTools() {
-    return toolDefinitions({ remoteRelay: await remoteRelayDecision });
+    return toolDefinitions();
   }
 
   async function runTool(name, args, signal) {
@@ -216,8 +213,8 @@ export function createOarMcpServer({
   }
 
   async function callTool(id, params) {
-    // `remote_relay`, the tool's name up to 0.9.17, still dispatches while
-    // the tool is on, but is never listed: a second definition would only
+    // `remote_relay`, the tool's name up to 0.9.17, still dispatches, but is
+    // never listed: a second definition would only
     // cost context. The hosts in use (Grok, the Copilot CLI) call only what
     // tools/list gave them, so for them the old name is gone; a client that
     // kept it still works.
@@ -353,8 +350,7 @@ export function createOarMcpServer({
 
 /**
  * The stdio process: parse the arguments, reach the relay like a worker does,
- * decide whether `relay_tool` is listed (asked once, at startup), then serve
- * until stdin closes. Returns the server, or null after a startup failure.
+ * then serve until stdin closes. Returns the server, or null after a startup failure.
  */
 export async function runOarMcpServer({
   argv = process.argv.slice(2),
@@ -363,7 +359,6 @@ export async function runOarMcpServer({
   stdout = process.stdout,
   stderr = process.stderr,
   createApiClientImpl = createApiClient,
-  shouldRegisterRemoteRelayToolImpl = shouldRegisterRemoteRelayTool,
   exit = (code) => process.exit(code),
 } = {}) {
   const log = (message) => {
@@ -417,17 +412,12 @@ export async function runOarMcpServer({
   const server = createOarMcpServer({
     api,
     conversationId,
-    remoteRelay: Promise.resolve()
-      .then(() => shouldRegisterRemoteRelayToolImpl({ api }))
-      .then((enabled) => {
-        log(`serving conversation ${conversationId.slice(0, 8)}; relay_tool ${enabled ? 'on' : 'off'}`);
-        return enabled;
-      }),
     version: readPackageVersion(),
     send,
     log,
   });
 
+  log(`serving conversation ${conversationId.slice(0, 8)}`);
   const lines = readline.createInterface({ input: stdin, crlfDelay: Infinity });
   // The host ends the session by closing stdin (or by vanishing: EPIPE). The
   // process then leaves through the event loop rather than process.exit():

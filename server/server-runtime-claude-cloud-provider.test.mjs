@@ -20,6 +20,9 @@ const source = fs.readFileSync(sourcePath, 'utf8').replace(/\r\n/g, '\n');
 // The cloud credentials, client and services are built in their own module.
 const cloudProviderPath = fileURLToPath(new URL('./services/claude-cloud-provider.mjs', import.meta.url));
 const cloudProviderSource = fs.readFileSync(cloudProviderPath, 'utf8').replace(/\r\n/g, '\n');
+// The launch environment is built in its own module.
+const launchEnvModulePath = fileURLToPath(new URL('./services/session-worker-launch-env.mjs', import.meta.url));
+const launchEnvModuleSource = fs.readFileSync(launchEnvModulePath, 'utf8').replace(/\r\n/g, '\n');
 
 function sliceBetween(startMarker, endMarker) {
   const start = source.indexOf(startMarker);
@@ -29,10 +32,9 @@ function sliceBetween(startMarker, endMarker) {
   return source.slice(start, end);
 }
 
-const launchEnvSource = sliceBetween(
-  'function buildSessionWorkerLaunchEnvForSession(targetSessionId) {',
-  '\nfunction ',
-);
+const launchEnvStart = launchEnvModuleSource.indexOf('function buildSessionWorkerLaunchEnvForSession(deps, targetSessionId) {');
+assert.notEqual(launchEnvStart, -1, 'expected session-worker-launch-env.mjs to contain buildSessionWorkerLaunchEnvForSession');
+const launchEnvSource = launchEnvModuleSource.slice(launchEnvStart, launchEnvModuleSource.indexOf('\nfunction ', launchEnvStart));
 
 test('a claude-cloud session gets its own launch branch, ahead of the Copilot fall-through', () => {
   const cloudBranch = launchEnvSource.indexOf(`if (providerType === 'claude-cloud') {`);
@@ -58,6 +60,10 @@ test('the cloud launch environment is the kind and the model: no login, no key',
   // only the cloud client does, inside shared/claude-cloud.
   assert.doesNotMatch(source, /getAccessToken/);
   assert.doesNotMatch(source, /CLAUDE_CODE_OAUTH_TOKEN/);
+  // Nor the launch environment's module, which holds the cloud branch.
+  assert.match(launchEnvModuleSource, /return applyClaudeCloudProviderEnvironment\(cleared, \{/);
+  assert.doesNotMatch(launchEnvModuleSource, /getAccessToken/);
+  assert.doesNotMatch(launchEnvModuleSource, /CLAUDE_CODE_OAUTH_TOKEN/);
   // Nor the module that builds the client.
   assert.match(cloudProviderSource, /const claudeCloudClient = createClaudeCloudClient\(/);
   assert.doesNotMatch(cloudProviderSource, /getAccessToken/);
@@ -104,8 +110,11 @@ test('unstarted conversations are never rebound to or from the cloud by a provid
   // A cloud conversation carries a repository: flipping another provider's
   // switch must leave it alone. No provider toggle rebinds any chat (the
   // empty-chat rebind is gone).
-  assert.match(source, /async function rebindUnstartedOpenAIConversationModel\(/, 'the one rebind left changes a model, not a provider');
+  const rebindSource = fs.readFileSync(fileURLToPath(new URL('./services/provider-rebind.mjs', import.meta.url)), 'utf8').replace(/\r\n/g, '\n');
+  assert.match(rebindSource, /async function rebindUnstartedOpenAIConversationModel\(/, 'the one rebind left changes a model, not a provider');
+  assert.match(source, /= createProviderRebind\(\{/);
   assert.doesNotMatch(source, /reconcileUnstartedConversationProviders|managedProvider = \[/);
+  assert.doesNotMatch(rebindSource, /reconcileUnstartedConversationProviders|managedProvider = \[/);
 });
 
 test('the cloud services are built once and handed to the routes', () => {

@@ -41,6 +41,13 @@ export const MOVE_STUCK_TEXT = Object.freeze({
   no_answer: 'the other relay does not answer',
   unknown: 'the other relay has not answered what became of the move',
 });
+// What ends that wait: nothing cancels the move here alone.
+export const MOVE_STUCK_ENDS_TEXT = Object.freeze({
+  unpaired: 'It stays moving until the relays are paired again and that relay answers.',
+  too_old: 'It stays moving until that relay is updated and answers.',
+  no_answer: 'It stays moving until that relay answers; this relay keeps asking.',
+  unknown: 'It stays moving until that relay answers; this relay keeps asking.',
+});
 
 // Why a move did not start: the project stays here.
 const REFUSED_TEXT = Object.freeze({
@@ -95,11 +102,12 @@ export function moveText(move, { formatDate = formatPausedUntil } = {}) {
   const to = toText(data.toRelayName) || shortId(data.toRelayId) || 'another relay';
   const since = toText(data.since) ? ` since ${formatDate(data.since)}` : '';
   const stuck = data.stuck ? obj(data.stuck) : null;
+  const stuckCase = stuck && MOVE_STUCK_TEXT[toText(stuck.case)] ? toText(stuck.case) : 'unknown';
   return {
     text: `Moving to ${to}${since}. It is read-only here until the move settles.`,
     awaitingText: data.awaiting === 'owner' ? `Waiting for the owner of ${to} to accept it.` : '',
     stuckText: stuck
-      ? `Stuck${toText(stuck.since) ? ` since ${formatDate(stuck.since)}` : ''}: ${MOVE_STUCK_TEXT[toText(stuck.case)] || MOVE_STUCK_TEXT.unknown}.`
+      ? `Stuck${toText(stuck.since) ? ` since ${formatDate(stuck.since)}` : ''}: ${MOVE_STUCK_TEXT[stuckCase]}. ${MOVE_STUCK_ENDS_TEXT[stuckCase]}`
       : '',
   };
 }
@@ -255,19 +263,6 @@ export function moveOutcomeText(result) {
   }
   if (REFUSED_CODE_TEXT[code]) return `Not moved: ${REFUSED_CODE_TEXT[code]}. The project stays here.`;
   return toText(result?.refusal) || 'No answer from this relay.';
-}
-
-/**
- * The question before a forced cancel, or '' when the refusal does not
- * allow one: the other relay cannot be asked at all.
- */
-export function forceCancelQuestion(result) {
-  const details = obj(result?.details);
-  if (toText(result?.code) !== 'PROJECT_MOVE_UNRESOLVED' || details.forceable !== true) return '';
-  const risk = details.leased === true
-    ? 'That relay\'s person pressed Accept, so it may have taken the project already; then it will be on both relays.'
-    : 'If that relay took the project already, it will be on both relays.';
-  return `${toText(result?.refusal) || 'The other relay can\'t be asked.'} Cancel the move here anyway? ${risk}`;
 }
 
 /** The relays a project can move to, from GET …/move-targets. */

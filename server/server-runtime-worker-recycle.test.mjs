@@ -15,6 +15,16 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const runtimeSource = fs.readFileSync(path.join(__dirname, 'server-runtime.mjs'), 'utf8').replace(/\r\n/g, '\n');
+// The launch is its own module's (services/session-worker-spawn.mjs).
+const spawnModuleSource = fs.readFileSync(path.join(__dirname, 'services', 'session-worker-spawn.mjs'), 'utf8').replace(/\r\n/g, '\n');
+
+function spawnFunctionSource() {
+  const from = spawnModuleSource.indexOf('async function spawnSessionWorkerCli(');
+  assert.notEqual(from, -1, 'missing spawnSessionWorkerCli in session-worker-spawn.mjs');
+  const to = spawnModuleSource.indexOf('\n}\n', from);
+  assert.notEqual(to, -1);
+  return spawnModuleSource.slice(from, to);
+}
 
 function sliceBetween(start, end) {
   const from = runtimeSource.indexOf(start);
@@ -192,7 +202,7 @@ test('the recycle\'s quiet window reads the session\'s last delivery or turn end
 });
 
 test('a launch reuses a listed worker only by its identity: the listed process can have ended and its pid gone to another', () => {
-  const spawn = sliceBetween('async function spawnSessionWorkerCli(', '\n}\n');
+  const spawn = spawnFunctionSource();
   assert.match(spawn, /findProcessForSessionAsync\(normalizedTargetSessionId, \{ fresh: true \}\)/);
   // On Windows the fresh row is the identity; elsewhere the reader is asked.
   assert.match(spawn, /const liveIdentity = liveWorker\?\.processId\n      \? await identityOfListedWorker\(liveWorker, \{ platform: process\.platform, identityOf: readWorkerProcessIdentity \}\)\n      : null;/);
@@ -204,7 +214,7 @@ test('a launch reuses a listed worker only by its identity: the listed process c
 });
 
 test('a process of the session that is no session worker is stopped as the kill route stops, before the launch', () => {
-  const spawn = sliceBetween('async function spawnSessionWorkerCli(', '\n}\n');
+  const spawn = spawnFunctionSource();
   const stop = spawn.indexOf("if (listed === 'leftover' && !isCliSpawnDisabled(sessionWorkerLaunchEnv)) {");
   assert.notEqual(stop, -1, 'a test relay stops nothing');
   assert.ok(stop < spawn.indexOf('const launched = await launchSessionCli({'));

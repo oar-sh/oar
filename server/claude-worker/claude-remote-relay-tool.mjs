@@ -171,6 +171,7 @@ export const REMOTE_RELAY_TOOL_ZOD_SHAPE = {
       key: z.string().optional().describe(MILESTONE_UPDATE_ITEM.key.description),
       title: z.string().optional().describe(MILESTONE_UPDATE_ITEM.title.description),
       goal: z.string().optional().describe(MILESTONE_UPDATE_ITEM.goal.description),
+      version: z.number().optional().describe(MILESTONE_UPDATE_ITEM.version.description),
     })).optional().describe(FIELDS.milestones.properties.update.description),
     order: z.array(z.string()).optional().describe(FIELDS.milestones.properties.order.description),
     park: z.array(z.string()).optional().describe(FIELDS.milestones.properties.park.description),
@@ -205,6 +206,7 @@ export const REMOTE_RELAY_TOOL_ZOD_SHAPE = {
   }).optional().describe(FIELDS.merged.description),
   commit: text('commit'),
   check_note: text('check_note'),
+  version: number('version'),
 };
 
 // What the tool registers: the shape as a loose object. A raw shape becomes a

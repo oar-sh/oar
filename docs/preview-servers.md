@@ -119,9 +119,10 @@ curl -sX POST http://127.0.0.1:3333/api/previews \
   -H "authorization: Bearer $OAR_AGENT_TOKEN" -H 'content-type: application/json' \
   -d '{"port":5173,"label":"web app"}'
 # → {"url":"https://preview.example.com/test_<token>/","basePath":"/test_<token>/"}
-
-npm run dev -- --base=/test_<token>/
 ```
+
+Then start the app so it fits under that `basePath`: see
+[Making an app work under a subfolder](#making-an-app-work-under-a-subfolder).
 
 A card appears in the conversation's background-task panel with **Open**, **Copy
 link** and **Close**; the settings modal's *Live previews* section lists every
@@ -239,44 +240,136 @@ outputs, mockups, single HTML files, coverage reports.
 - Static previews are always `online` (there is no upstream to die) and refuse
   WebSocket upgrades.
 
-Relative asset paths work as-is. Root-absolute ones (`/assets/app.js`) do not —
-same subfolder-root contract as port previews.
+Relative asset paths work as-is, and so do paths that carry the prefix
+(`/test_<token>/assets/app.js`). Root-absolute ones without it
+(`/assets/app.js`) do not — same subfolder contract as port previews.
 
 All three need a credential of the relay (an agent token only for its own conversation) and are only on the relay port. The preview
 listener itself has no management surface at all.
 
 ## Making an app work under a subfolder
 
-Every preview shares one preview origin and is namespaced by `/test_<token>/`,
-so the app has to know it lives under that prefix. The proxy passes
-`X-Forwarded-Prefix`, `X-Forwarded-Host`, `X-Forwarded-Proto` and
-`X-Forwarded-For`, rewrites `Location` headers on redirects, and scopes
-`Set-Cookie` to the prefix — but it does **not** rewrite HTML, CSS or JS bodies.
-An app that emits root-absolute asset paths (`/assets/app.js`) gets a 502
-diagnostic page rather than a silently broken one.
+Every preview shares one preview origin and is namespaced by `/test_<token>/`.
+The proxy **removes that prefix** before it forwards a request: for
+`/test_<token>/about/` the app receives `/about/`, and the prefix travels in
+`X-Forwarded-Prefix`, without its trailing slash (`/test_<token>`). The proxy
+also passes `X-Forwarded-Host`, `X-Forwarded-Proto` and `X-Forwarded-For`,
+rewrites `Location` headers on redirects (a redirect to `/x` lands on
+`/test_<token>/x`), and scopes `Set-Cookie` to the prefix — but it does **not**
+rewrite HTML, CSS or JS bodies.
 
-**Vite**
+So an app fits when the URLs in its pages are relative or carry the prefix, and
+it answers the paths that arrive without the prefix. Two ways to miss:
+
+- **Root-absolute URLs** (`/assets/app.js`) send the browser to the root of the
+  preview origin, where no preview lives. Those requests get the listener's
+  `No such preview` page (404), and the page shows without its assets.
+- **A setting that makes the server expect the prefix on every request** — a
+  dev server's base path, a router mounted at the prefix — never matches,
+  because the prefix is gone by the time the request arrives.
+
+`PREVIEW_BASE` below stands for the `basePath` the create call returned
+(`/test_<token>/`); set it yourself when you build or start the app.
+
+**A built site** — build with the prefix as its base and publish the output
+folder as a [static preview](#static-previews-dir-instead-of-port). The
+listener serves `/test_<token>/…` from the folder, so prefixed and relative
+URLs both work. Publish the output folder first (empty is fine) to learn the
+prefix, then build into it.
+
+**Vite** — `PREVIEW_BASE=/test_<token>/ vite build` with the config below, and
+publish `dist/` as a folder. The dev server with `base` set to the prefix does
+not fit on its own: it answers `/` with a redirect to `base`, which loops
+through the proxy, and answers nothing else outside `base`. Run it behind the
+[re-prefix proxy](#the-re-prefix-proxy): pages, modules and the hot-reload
+WebSocket all connect through it (a live update in a browser not checked).
 
 ```js
-export default defineConfig({
-  base: process.env.PREVIEW_BASE || '/',
-  server: {
-    hmr: { path: process.env.PREVIEW_BASE, clientPort: 443, protocol: 'wss' },
-    allowedHosts: true,
-  },
-});
+// vite.config.js
+export default defineConfig({ base: process.env.PREVIEW_BASE || '/' });
 ```
 
-**Next.js** — `basePath` and `assetPrefix` in `next.config.js`, both set to the
-prefix without its trailing slash.
+**Next.js** — a static export, published as a folder:
 
-**SvelteKit** — `kit.paths.base`.
+```js
+// next.config.mjs
+const base = (process.env.PREVIEW_BASE || '').replace(/\/$/, '');
+export default { output: 'export', basePath: base, trailingSlash: true };
+```
 
-**Plain Express** — mount the router: `app.use(process.env.PREVIEW_BASE || '/', router)`,
-or trust `X-Forwarded-Prefix` directly.
+Create `out/`, publish it with `{"dir": "out"}`, then
+`PREVIEW_BASE=/test_<token>/ next build`. Pages, links and `/_next/` assets
+all land under the prefix; build again after a change. An export has no
+server-side features (see Next's static export guide). `next dev` with
+`basePath` answers 404 to every request, because none carries the prefix; it
+works behind the [re-prefix proxy](#the-re-prefix-proxy), with `basePath` and
+`assetPrefix` both set to the prefix without its trailing slash (hot reload
+not checked).
 
-**Wrangler / Workers** — `wrangler dev --port 8787`; either tolerate the prefix
-in the router or strip it at the edge of your handler.
+**SvelteKit** — `kit.paths.base`. Not checked against the listener; SvelteKit
+runs on Vite, so expect the same: a static build published as a folder fits,
+the dev server needs the re-prefix proxy.
+
+**Express** — mount the routes at `/`, since the app receives unprefixed
+paths, and build links from `X-Forwarded-Prefix`:
+
+```js
+app.use((req, res, next) => {
+  res.locals.base = `${req.get('x-forwarded-prefix') || ''}/`;
+  next();
+});
+// in a template: <link rel="stylesheet" href="<%= base %>style.css">
+```
+
+Redirects need no prefix: the proxy rewrites `Location`. A router mounted at
+the prefix (`app.use(PREVIEW_BASE, router)`) never matches.
+
+**Wrangler / Workers** — `wrangler dev --port 8787`; the handler receives
+unprefixed paths, so route on those and build links from `X-Forwarded-Prefix`
+or keep them relative.
+
+### The re-prefix proxy
+
+For a dev server that answers only under its base path: a small proxy that puts
+`X-Forwarded-Prefix` back in front of the path, for requests and for WebSocket
+upgrades (hot reload). Publish the proxy's port, not the dev server's:
+publish 5174, start the dev server on 5173 with `PREVIEW_BASE` set to the
+returned `basePath`, then `node preview-prefix.mjs 5174 5173`.
+
+```js
+// preview-prefix.mjs <port> <dev-server-port>
+import http from 'node:http';
+import net from 'node:net';
+
+const [port, target] = process.argv.slice(2).map(Number);
+const prefixed = (req) => {
+  const prefix = req.headers['x-forwarded-prefix'];
+  return prefix && !req.url.startsWith(`${prefix}/`) ? prefix + req.url : req.url;
+};
+
+const server = http.createServer((req, res) => {
+  const upstream = http.request(
+    { host: '127.0.0.1', port: target, method: req.method, path: prefixed(req), headers: req.headers },
+    (answer) => { res.writeHead(answer.statusCode, answer.headers); answer.pipe(res); },
+  );
+  upstream.on('error', () => { res.writeHead(502); res.end(); });
+  req.pipe(upstream);
+});
+
+server.on('upgrade', (req, socket, head) => {
+  const upstream = net.connect(target, '127.0.0.1', () => {
+    const lines = [`${req.method} ${prefixed(req)} HTTP/1.1`];
+    for (let i = 0; i < req.rawHeaders.length; i += 2) lines.push(`${req.rawHeaders[i]}: ${req.rawHeaders[i + 1]}`);
+    upstream.write(`${lines.join('\r\n')}\r\n\r\n`);
+    upstream.write(head);
+    upstream.pipe(socket).pipe(upstream);
+  });
+  upstream.on('error', () => socket.destroy());
+  socket.on('error', () => upstream.destroy());
+});
+
+server.listen(port, '127.0.0.1');
+```
 
 ## What to keep in mind
 

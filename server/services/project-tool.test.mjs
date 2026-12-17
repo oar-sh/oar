@@ -384,6 +384,18 @@ test('each right with each level and card answer: always passes without a card, 
   }
 });
 
+test('a local agent with the milestones and slices rights still closes a milestone and changes the name and goal: the owner-only steps are a paired relay\'s agent\'s', async () => {
+  const ctx = setup({ rightLevels: { milestones: 'always', slices: 'always' } });
+  ctx.service.setSliceState(owner, 'garden', 's1', { state: 'dropped', note: 'later' });
+  ctx.service.setSliceState(owner, 'garden', 's2', { state: 'dropped', note: 'later' });
+  const answer = await ctx.run('update_project', { project: 'garden', name: 'Garden 2', goal: 'Beds by spring', close_milestone: 'm1' });
+  assert.equal(answer.status, 200, JSON.stringify(answer.body));
+  assert.deepEqual(answer.body.done.map((step) => step.step), ['update', 'close_milestone']);
+  assert.deepEqual([ctx.project('garden').name, ctx.project('garden').goal], ['Garden 2', 'Beds by spring']);
+  assert.equal(ctx.service.readProject('garden').milestones[0].state, 'closed');
+  assert.deepEqual(ctx.rightCards, []);
+});
+
 test('update_project parks and unparks milestones with the milestones right; next_slice and read_project follow, close is refused while parked', async () => {
   const ctx = setup({ rightLevels: { milestones: 'always' } });
   ctx.service.addMilestone(owner, 'garden', { key: 'm2', title: 'Paths' });

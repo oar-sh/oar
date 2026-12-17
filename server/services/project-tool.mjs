@@ -28,14 +28,13 @@ import {
   isRemoteRelayTrackerWriteAction,
 } from '../../shared/remote-relay-contract.mjs';
 import { failure, shortId } from './remote-relay-replies.mjs';
-import { PROJECT_ERRORS, PROJECT_RIGHTS, ProjectError, createProjectService, normalizeCommit, normalizeProjectKey } from './project-service.mjs';
+import { PROJECT_ERRORS, PROJECT_RIGHTS, ProjectError, createProjectService, normalizeProjectKey } from './project-service.mjs';
 import { createProjectVerifier } from './project-verifier.mjs';
 import { createCommitChecker } from './project-commit-check.mjs';
 import { principalOf } from './relay-principal.mjs';
 import {
   createProjectPeer,
   executeSteps,
-  findSliceIn,
   logCode,
   neededRights,
   planProjectWrite,
@@ -47,8 +46,9 @@ import {
   writeAnswer,
 } from './project-peer.mjs';
 import { createProjectRemote } from './project-remote.mjs';
-import { createProjectOutbox, mayQueueUnsent } from './project-outbox.mjs';
+import { createProjectOutbox } from './project-outbox.mjs';
 import { createProjectRecheck } from './project-recheck.mjs';
+import { createProjectClaimRelease } from './project-claim-release.mjs';
 import { createProjectDriftWatch } from './project-drift-watch.mjs';
 import { createProjectMove } from './project-move.mjs';
 import { createProjectActivityGather, createProjectActivityHandlers } from './project-activity.mjs';
@@ -66,6 +66,7 @@ import { createProjectRepoCard, repoHintFor } from './project-repo-card.mjs';
 import { createPauseHold } from './project-pause-hold.mjs';
 import { createProjectImportCard, createProjectImportTool } from './project-import.mjs';
 import { createProjectWarnings } from './project-warnings.mjs';
+import { createProjectSameNameScan } from './project-same-name-scan.mjs';
 import { INBOX_REMOTE_CHANGED_EVENT, PROJECTS_CHANGED_EVENT } from '../../shared/relay-asks.mjs';
 
 const LOG_PREFIX = '[remote-relays]';
@@ -141,6 +142,7 @@ export function createProjectParts({
   // The project warnings (project-warnings.mjs), made when first used.
   let warnings = null;
   let driftWatch = null;
+  let sameName = null;
   const stoppers = new Set();
   let gatherer = null;
   const warningsOf = () => {
@@ -293,8 +295,17 @@ export function createProjectParts({
       driftWatch = value;
       return true;
     },
+    // The scan for same-name projects on paired relays and its Inbox card
+    // (project-same-name-scan.mjs): the first tool's, one per relay.
+    sameNameScan: () => sameName,
+    useSameNameScan: (value) => {
+      if (sameName || !value) return false;
+      sameName = value;
+      return true;
+    },
     // Stops the warnings' sweep and what createProjectTool hands in (the
-    // drift watch); tests use it, at shutdown the timers are unref'd.
+    // drift watch, the same-name scan); tests use it, at shutdown the timers
+    // are unref'd.
     onStop: (fn) => { if (typeof fn === 'function') stoppers.add(fn); },
     stop: () => {
       warnings?.stop();
@@ -413,6 +424,8 @@ export function createProjectTool({
   const recheck = createProjectRecheck({ parts, outbox, remote: () => remote, registry, watch: () => driftWatch, randomUUID, logger });
   // The drift watch of the commits verified `ok` here (its own timer).
   driftWatch = outbox ? (parts?.driftWatch?.() || createProjectDriftWatch({ parts, outbox, deliver: (row, check) => recheck.deliver(row, check), now: parts?.now, logger })) : null;
+  // A session's claims end with it, here and on paired relays (held while one does not answer).
+  const claims = createProjectClaimRelease({ parts, registry, client, now: parts?.now, logger });
   remote = createProjectRemote({
     parts,
     registry,
@@ -431,9 +444,14 @@ export function createProjectTool({
     outbox,
     callerGone: (id) => parts.conversationGone?.(id) ?? false,
     noteVerified: (input) => recheck.noteVerified(input),
+    noteClaimed: (input) => claims.noteClaimedThere(input),
     logger,
   });
   outbox?.start();
+  if (registry && client && parts?.database?.()) {
+    claims.start();
+    parts.onStop?.(() => claims.stop());
+  }
   parts?.useRulesRefresh?.((homeRelayId, projectId) => remote.readRules(homeRelayId, projectId));
 
   async function selfName() {
@@ -447,7 +465,7 @@ export function createProjectTool({
   // A move of this relay's project to a paired relay, and the import of one
   // moved here (its peer paths go past the same gates as the tracker's).
   const move = createProjectMove({ parts, db: parts?.database?.() || null, registry, client, outbox, projectRefs, auditWrite, logger, now: parts?.now });
-  const handlers = { ...recheck.handlers, ...move.handlers, ...createProjectActivityHandlers({ parts }), ...createProjectLineageHandlers({ parts }),
+  const handlers = { ...recheck.handlers, ...move.handlers, ...claims.handlers, ...createProjectActivityHandlers({ parts }), ...createProjectLineageHandlers({ parts }),
     ...createProjectReopenHandlers({ parts, now: parts?.now }) };
   const peer = createProjectPeer({ parts, registry, selfName, handlers, logger });
   parts?.useCheckAgain?.((actor, project, slice) => recheck.checkAgain(actor, project, slice));
@@ -460,6 +478,14 @@ export function createProjectTool({
     parts.useGather(createProjectActivityGather({ registry, client, selfRelayId: () => parts.selfRelayId(), usage: () => parts.usage?.() }));
   }
   if (registry && client) parts?.warnings?.()?.start();
+  // Each paired relay scanned once for projects with the same key or name (its own timer).
+  if (registry && client && parts?.database?.() && parts.useSameNameScan && !parts.sameNameScan?.()) {
+    const scan = createProjectSameNameScan({ parts, registry, client, inbox: () => parts.emit?.(INBOX_REMOTE_CHANGED_EVENT), now: parts.now, logger });
+    if (parts.useSameNameScan(scan)) {
+      scan.start();
+      parts.onStop?.(() => scan.stop());
+    }
+  }
   if (driftWatch && parts?.useDriftWatch?.(driftWatch)) {
     driftWatch.start();
     parts.onStop(() => driftWatch.stop());
@@ -481,10 +507,7 @@ export function createProjectTool({
       }
       if (exists) throw refused(PROJECT_ERRORS.keyTaken, `a project with the key "${key}" exists`, { key });
     } else {
-      view = service.readProject(args.project, { historyLimit: 0 });
-      const waited = await behindMove(call, action, args, view);
-      if (waited.queued) return waited.queued;
-      view = waited.view;
+      view = await behindMove(service.readProject(args.project, { historyLimit: 0 }));
     }
     const asCaller = actorOf(call, []);
     const plan = planProjectWrite(action, args, view, { caller: { relayId: asCaller.relayId, conversationId: asCaller.conversationId } });
@@ -510,12 +533,11 @@ export function createProjectTool({
     return answer;
   }
 
-  // This relay's project while it is moving, or while updates made then
-  // still wait: an update that may wait (an update_slice that needs no
-  // right) goes behind them, and lands once where the project ends up;
-  // any other is refused with PROJECT_MOVING (503: try again later).
-  // Answers { view } (go on, with the project as it is now) or { queued }.
-  async function behindMove(call, action, args, view) {
+  // This relay's project while it is moving, or while updates queued then
+  // (by an older OAR) still wait: those run first; while the project moves
+  // a write is refused with PROJECT_MOVING (503: try again later). Agent
+  // writes wait in no queue. Answers the project as it is now.
+  async function behindMove(view) {
     const self = parts.selfRelayId();
     const projectId = view.project.id;
     const waits = () => (outbox?.available() ? outbox.waiting(self, projectId) : 0);
@@ -524,44 +546,10 @@ export function createProjectTool({
       await outbox.drain(self, projectId);
       current = parts.service().readProject(projectId, { historyLimit: 0 });
     }
-    if (!current.project.moving && !waits()) return { view: current };
-    if (!outbox?.available() || !mayQueueUnsent(action, args)) {
-      throw new ProjectError(PROJECT_ERRORS.moving, current.project.moving
-        ? 'the project is moving to another relay; try again later'
-        : 'updates made while the project was moving have not all landed yet; try again later', { projectId });
-    }
-    const slice = findSliceIn(current, args.slice);
-    // Refused now, as the service would refuse it when it lands.
-    normalizeCommit(args.commit);
-    let commitCheck = null;
-    let repo = null;
-    if (args.state === 'verified') {
-      repo = current.project.repo || null;
-      if (repo && text(args.commit)) commitCheck = await parts.verifier().checkForVerify({ conversationId: call.conversationId, repo, commit: args.commit, signal: call.signal });
-    }
-    const writeId = text(randomUUID());
-    const { relay: _relay, ...rest } = args;
-    await ensureLine(call.conversationId);
-    const context = parts.verifier().verifierContext(call.conversationId);
-    outbox.enqueue({
-      home: self,
-      projectId,
-      writeId,
-      action,
-      body: { args: { ...rest, project: projectId, slice: slice.id }, rights: [], ...(commitCheck ? { commitCheck, repo } : {}), sliceId: slice.id, sliceKey: slice.key },
-      conversationId: call.conversationId,
-      lineageRoot: text(context.lineage?.[0]?.conversationId) || null,
-    });
-    return {
-      queued: {
-        ok: true,
-        relay: call.relayName,
-        status: 'queued',
-        applied: false,
-        writeId,
-        note: 'The project is moving to another relay. This update has NOT been applied yet: it waits on this relay and is applied once, in order, where the project ends up. Do not assume the slice changed until read_project shows it.',
-      },
-    };
+    if (!current.project.moving && !waits()) return current;
+    throw new ProjectError(PROJECT_ERRORS.moving, current.project.moving
+      ? 'the project is moving to another relay; try again later'
+      : 'updates queued while the project was moving have not all landed yet; try again later', { projectId });
   }
 
   // An update queued while this relay's project was moving. While it moves
@@ -859,6 +847,8 @@ export function createProjectTool({
     // create_session's bootstrap refused for a paused project: the owner's card, then once more.
     holdPaused: createPauseHold({ requestApproval }),
     peer: (input) => peer.handle(input),
+    // An archived or deleted session gives its claims back (the lifecycle routes call it). Never throws.
+    noteConversationGone: (conversationId, options) => claims.noteConversationGone(conversationId, options),
     // A session's line asked of its creating relay when it has none (create_session's origin). Never throws.
     ensureLine,
     // The owner's "Check again" of a slice's pending commit check (its route reaches it through parts).

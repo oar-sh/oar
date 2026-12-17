@@ -12,6 +12,8 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const runtimeSource = fs.readFileSync(path.join(__dirname, 'server-runtime.mjs'), 'utf8');
+// The queue's wiring and the routes' calls (services/relay-restart-control.mjs).
+const controlSource = fs.readFileSync(path.join(__dirname, 'services', 'relay-restart-control.mjs'), 'utf8');
 
 function sliceBetween(source, start, end) {
   const from = source.indexOf(start);
@@ -28,23 +30,35 @@ test('a queued shutdown fires once nothing is processing, whatever is pending or
   const evaluate = sliceBetween(queueSource, 'function evaluate() {', '\n  function ensurePolling');
   assert.match(evaluate, /if \(queuedShutdownCanProceed\(queue\)\) \{\s*fire\(\);/);
   assert.doesNotMatch(evaluate, /pendingCount[^\n]*processingCount[^\n]*parkedCount[^\n]*<= 0/, 'pending and parked rows no longer hold the restart');
-  assert.match(runtimeSource, /const relayRestartQueue = createRelayRestartQueue\(\{\s*getCounts: \(\) => queueCounts\(\),/);
-  const request = sliceBetween(runtimeSource, 'function requestRelayShutdown(options = {}) {', '\n}\n');
+  assert.match(runtimeSource, /const relayRestartControl = createRelayRestartControl\(\{/);
+  assert.match(runtimeSource, /\nconst \{\n  queueCounts,\n[\s\S]*?\n\} = relayRestartControl;\n/);
+  assert.match(controlSource, /const relayRestartQueue = createRelayRestartQueue\(\{\s*getCounts: \(\) => queueCounts\(\),/);
+  const request = sliceBetween(controlSource, 'function requestRelayShutdown(options = {}) {', '\n  }\n');
   assert.match(request, /const result = relayRestartQueue\.request\(options\);[\s\S]*return result;/);
   assert.doesNotMatch(runtimeSource, /countPendingRowsOfStoppedSessions/);
+  assert.doesNotMatch(controlSource, /countPendingRowsOfStoppedSessions/);
 });
 
 test('relay_restarted is wired: the loop guard before the request, the end on the way out, the start at boot', () => {
-  const request = sliceBetween(runtimeSource, 'function requestRelayShutdown(options = {}) {', '\n}\n');
+  // The runtime hands the control the flag and the service live: both
+  // change after it is made.
+  assert.match(runtimeSource, /get runtimeShutdownStarted\(\) \{ return runtimeShutdownStarted; \},/);
+  assert.match(runtimeSource, /get relayEventService\(\) \{ return relayEventService; \},/);
+  const request = sliceBetween(controlSource, 'function requestRelayShutdown(options = {}) {', '\n  }\n');
   const guard = request.indexOf('relayEventService?.noteRestartRequested()');
   assert.notEqual(guard, -1);
   assert.ok(guard < request.indexOf('relayRestartQueue.request('), 'noted first: an immediate request exits inside the call');
-  assert.match(request, /if \(!relayRestartQueue\.isQueued\(\) && !runtimeShutdownStarted\) relayEventService\?\.noteRestartCancelled\(\);/);
-  const cancel = sliceBetween(runtimeSource, 'function cancelRelayShutdown(', '\n}\n');
-  assert.match(cancel, /if \(result\?\.cancelled\) \{\n    relayEventService\?\.noteRestartCancelled\(\);/);
-  const startShutdown = sliceBetween(runtimeSource, 'startShutdown: ({ action, reason, requestedBy, requestedAt }) => {', 'void shutdownRuntime(');
+  assert.match(request, /if \(!relayRestartQueue\.isQueued\(\) && !deps\.runtimeShutdownStarted\) relayEventService\?\.noteRestartCancelled\(\);/);
+  const cancel = sliceBetween(controlSource, 'function cancelRelayShutdown(', '\n  }\n');
+  assert.match(cancel, /if \(result\?\.cancelled\) \{\n      relayEventService\?\.noteRestartCancelled\(\);/);
+  const startShutdown = sliceBetween(controlSource, 'startShutdown: ({ action, reason, requestedBy, requestedAt }) => {', 'void shutdownRuntime(');
   assert.match(startShutdown, /relayEventService\?\.noteRelayExit\(\{ action, reason, requestedBy, requestedAt \}\)/);
   const shutdown = sliceBetween(runtimeSource, 'function shutdownRuntime(', 'runtimeShutdownPromise = new Promise(');
+  // The control only reads the flag; an immediate request sets it through
+  // shutdownRuntime(), the one write.
+  assert.match(shutdown, /\n  runtimeShutdownStarted = true;\n/);
+  assert.equal(runtimeSource.split('runtimeShutdownStarted = true;').length, 2, 'and only there');
+  assert.doesNotMatch(controlSource, /runtimeShutdownStarted = /);
   assert.ok(shutdown.indexOf('relayEventService.noteRelayExit(') !== -1 && shutdown.indexOf('relayEventService.noteRelayExit(') < shutdown.indexOf('relayEventService.stop()'),
     'the generic end is written before the service stops');
   const listening = sliceBetween(runtimeSource, 'httpServer.listen(config.port, listenHost, () => {', 'buildRelayReadyBannerData();');

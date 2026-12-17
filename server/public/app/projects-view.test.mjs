@@ -19,6 +19,7 @@ import {
   readLastProject,
   readListScroll,
   readPageScroll,
+  relayStatusView,
   renderGroupProjectLine,
   renderProjects,
   writeLastProject,
@@ -132,6 +133,58 @@ test('a row with warnings shows their count as a badge in the slot, here and on 
   assert.deepEqual(badges, { 'p-walnut': '⚠ 2 warnings', 'p-sketch': null, 'p-hedge': '⚠ 1 warning', 'p-fern': null });
 });
 
+test('a paired relay\'s state: online, or its state and when it was seen last; an unknown one reads "Not checked yet"', () => {
+  const formatSeen = (value) => `<${value}>`;
+  const seen = '2026-12-01T07:00:00.000Z';
+  assert.deepEqual(relayStatusView({ status: 'online', lastSeenAt: seen }, { formatSeen }), { status: 'online', text: 'Online', seenText: '' });
+  assert.deepEqual(relayStatusView({ status: 'offline', lastSeenAt: seen }, { formatSeen }), { status: 'offline', text: `Offline · last seen <${seen}>`, seenText: `last seen <${seen}>` });
+  assert.deepEqual(relayStatusView({ status: 'unauthorized', lastSeenAt: seen }, { formatSeen }).text, `Token not accepted · last seen <${seen}>`);
+  assert.deepEqual(relayStatusView({ status: 'error', lastSeenAt: null }, { formatSeen }), { status: 'error', text: 'Error', seenText: '' });
+  assert.deepEqual(relayStatusView({ status: '<b>odd</b>' }), { status: 'unknown', text: 'Not checked yet', seenText: '' });
+  assert.deepEqual(relayStatusView(null), { status: 'unknown', text: 'Not checked yet', seenText: '' });
+  // Without a formatter the time is the locale's date and time, never the raw string.
+  assert.notEqual(relayStatusView({ status: 'offline', lastSeenAt: seen }).seenText, `last seen ${seen}`);
+});
+
+test('a paired section\'s head: the dot and words of its relay\'s state; this relay\'s section has none', () => {
+  const formatSeen = () => '5 min ago';
+  const root = renderProjects(doc, { formatSeen, relays: [
+    { id: 'self', name: 'bench-relay', self: true, reachable: true, projects: [project('walnut')] },
+    { id: 'r-b', name: 'relay B', url: 'https://relay-b.example.com/', reachable: true, status: 'online', lastSeenAt: '2026-12-17T09:00:00.000Z', projects: [project('hedge')] },
+    { id: 'r-c', name: 'relay C', url: 'https://relay-c.example.com/', reachable: false, status: 'offline', lastSeenAt: '2026-12-17T08:55:00.000Z', error: 'timed out', projects: [] },
+  ] });
+  const [self, b, c] = root.querySelectorAll('.projects-section');
+  assert.equal(self.querySelector('.projects-section-status, .remote-relay-dot'), null);
+  const state = (section) => {
+    const node = section.querySelector('.projects-section-head .projects-section-status');
+    return [node.dataset.status, node.querySelector('.remote-relay-dot').dataset.status, node.querySelector('.remote-relay-dot').getAttribute('aria-hidden'), node.textContent];
+  };
+  assert.deepEqual(state(b), ['online', 'online', 'true', 'Online']);
+  assert.deepEqual(state(c), ['offline', 'offline', 'true', 'Offline · last seen 5 min ago']);
+  assert.equal(b.querySelector('.projects-section-name').textContent, 'relay B', 'the name stays the heading\'s only text');
+  assert.equal(c.querySelector('.projects-problem').textContent, 'Not reachable: timed out · last seen 5 min ago');
+});
+
+test('a paired row names its home, says edits open there, and offers no control that writes', () => {
+  const root = renderProjects(doc, { relays: [
+    { id: 'self', name: 'bench-relay', self: true, reachable: true, projects: [project('walnut')] },
+    { id: 'r-b', name: HOSTILE, url: 'https://relay-b.example.com/', reachable: true, status: 'online', projects: [project('hedge', { version: 4 })] },
+  ] });
+  const walnut = root.querySelector('.project-row[data-project-id="p-walnut"]');
+  const hedge = root.querySelector('.project-row[data-project-id="p-hedge"]');
+  assert.equal(walnut.querySelector('.project-home'), null);
+  assert.equal(walnut.title, '');
+  assert.equal(root.querySelector('img'), null);
+  assert.equal(hedge.querySelector('.project-row-head .project-home').textContent, `Home: ${HOSTILE.trim()}`);
+  assert.equal(hedge.title, `Hedge is homed on ${HOSTILE.trim()}; edits open there.`);
+  const open = hedge.querySelector('a.projects-open-there');
+  assert.equal(open.getAttribute('aria-label'), `Open Hedge on ${HOSTILE.trim()}, its home, to edit it`);
+  assert.equal(open.href, 'https://relay-b.example.com/?project=p-hedge');
+  assert.ok(hedge.classList.contains('is-read-only'));
+  // Read-only: the link there is its one control; nothing to move, drag or change here.
+  assert.deepEqual([...hedge.querySelectorAll('a, button, input, select, textarea, [draggable="true"], [contenteditable], [data-action], [data-page-action]')], [open]);
+});
+
 test('"Open there" only for an http(s) address', () => {
   assert.equal(openThereUrl('javascript:alert(1)'), '');
   assert.equal(openThereUrl('not a url'), '');
@@ -141,9 +194,10 @@ test('"Open there" only for an http(s) address', () => {
 test('loading, a failure, an unreachable or older relay, a one-way pairing and no projects say so', () => {
   assert.equal(projectsModel({ loading: true }).message, 'Loading projects…');
   assert.equal(projectsModel({ failed: 'HTTP 500' }).message, 'Projects could not be loaded: HTTP 500');
-  const { sections } = projectsModel({ relays: [
+  const { sections } = projectsModel({ formatSeen: (value) => `[${value}]`, relays: [
     { id: 'self', self: true, reachable: true, projects: [] },
     { id: 'r-a', name: 'relay A', reachable: false, error: 'timed out', projects: [] },
+    { id: 'r-e', name: 'relay E', reachable: false, status: 'offline', lastSeenAt: '2026-12-01T07:00:00.000Z', error: 'connect ECONNREFUSED', projects: [] },
     { id: 'r-b', name: 'relay B', reachable: true, error: 'unavailable (OAR too old)', projects: [] },
     { id: 'r-c', name: 'relay C', reachable: true, oneWay: true, note: 'Added one way: …', projects: [] },
     { id: 'r-d', name: 'relay D', reachable: true, projects: [] },
@@ -151,6 +205,7 @@ test('loading, a failure, an unreachable or older relay, a one-way pairing and n
   assert.deepEqual(sections.map((section) => section.problem || section.emptyText), [
     'No projects on this relay yet.',
     'Not reachable: timed out',
+    'Not reachable: connect ECONNREFUSED · last seen [2026-12-01T07:00:00.000Z]',
     'unavailable (OAR too old)',
     'Added one way: …',
     'No projects there.',

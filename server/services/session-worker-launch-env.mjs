@@ -1,0 +1,191 @@
+/**
+ * The environment a session worker is launched with.
+ *
+ * buildSessionWorkerLaunchEnv() is the relay's base, built once at its start
+ * from its own environment: no inherited agent token, and the package root,
+ * server folder, config file, relay tools and log folder filled in where the
+ * environment names none.
+ *
+ * createSessionWorkerLaunchEnv(deps) binds the per-session environments over
+ * that base: every provider's variables cleared, then the session's provider
+ * bound with the chat's own model (and its key, folder or SDK), and the
+ * session's agent token. It reads deps at each call and keeps no state.
+ */
+
+import path from 'node:path';
+
+import { AGENT_TOKEN_ENV } from '../../shared/relay-credentials.mjs';
+import { resolveCopilotSdkLaunchPath } from '../copilot-sdk-runtime.mjs';
+import { applyClaudeApiProviderEnvironment, applyClaudeCloudProviderEnvironment, applyClaudeProviderEnvironment, applyCopilotSdkProviderEnvironment, applyCursorProviderEnvironment, applyDeepSeekProviderEnvironment, applyGrokProviderEnvironment, applyOpenAIProviderEnvironment } from './session-worker-launch-service.mjs';
+
+/**
+ * @param {object} paths
+ * @param {string} paths.repoRoot the package root (COPILOT_WEB_RELAY_ROOT)
+ * @param {string} paths.serverDir the relay's server folder (COPILOT_WEB_RELAY_SERVER_DIR)
+ * @param {string} paths.configPath the relay's config file (COPILOT_WEB_RELAY_CONFIG)
+ */
+export function buildSessionWorkerLaunchEnv({ repoRoot, serverDir, configPath }) {
+  const next = { ...process.env };
+  // Each session gets its own agent token (buildSessionWorkerLaunchEnvWithAgentToken);
+  // one this relay inherited (started from an agent's shell) is never passed on.
+  delete next[AGENT_TOKEN_ENV];
+  if (!String(next.COPILOT_WEB_RELAY_ROOT || '').trim()) {
+    next.COPILOT_WEB_RELAY_ROOT = repoRoot;
+  }
+  if (!String(next.COPILOT_WEB_RELAY_SERVER_DIR || '').trim()) {
+    next.COPILOT_WEB_RELAY_SERVER_DIR = serverDir;
+  }
+  if (!String(next.COPILOT_WEB_RELAY_CONFIG || '').trim()) {
+    next.COPILOT_WEB_RELAY_CONFIG = configPath;
+  }
+  if (!String(next.COPILOT_WEB_RELAY_TOOLS || '').trim()) {
+    next.COPILOT_WEB_RELAY_TOOLS = path.join(serverDir, 'relay-tools.md');
+  }
+  if (!String(next.COPILOT_WEB_RELAY_LOG_DIR || '').trim()) {
+    next.COPILOT_WEB_RELAY_LOG_DIR = path.join(serverDir, 'logs');
+  }
+  return next;
+}
+
+/**
+ * @param {object} deps
+ * @param {object} deps.stmts the relay's prepared statements
+ * @param {object} deps.config the relay's config (a getter: the runtime's `config` binding)
+ * @param {object} deps.sessionWorkerLaunchEnv the relay's one base environment (buildSessionWorkerLaunchEnv)
+ * @param {string} deps.dataDir the relay's resolved data folder
+ * @param {string} deps.deepseekClaudeConfigDir where DeepSeek workers keep their Claude Code state
+ * @param {() => object} deps.getCursorProviderSettings
+ * @param {() => object} deps.getDeepSeekProviderSettings
+ * @param {() => object} deps.getClaudeApiProviderSettings
+ * @param {() => string} deps.readGrokApiKey
+ * @param {() => object} deps.getOpenAIProviderSettings
+ * @param {(id: string) => string} deps.agentTokenForConversation the agent token of a session's conversation
+ */
+export function createSessionWorkerLaunchEnv(deps) {
+  return {
+    buildSessionWorkerLaunchEnvForSession: (targetSessionId) => buildSessionWorkerLaunchEnvForSession(deps, targetSessionId),
+    buildSessionWorkerLaunchEnvWithAgentToken: (targetSessionId) => buildSessionWorkerLaunchEnvWithAgentToken(deps, targetSessionId),
+  };
+}
+
+function buildSessionWorkerLaunchEnvForSession(deps, targetSessionId) {
+  const { stmts, config, sessionWorkerLaunchEnv, dataDir, deepseekClaudeConfigDir, getCursorProviderSettings, getDeepSeekProviderSettings, getClaudeApiProviderSettings, readGrokApiKey, getOpenAIProviderSettings } = deps;
+  const normalizedTargetSessionId = String(targetSessionId || '').trim();
+  const runtimeSession = stmts.getRuntimeSessionBySdkSessionId.get(normalizedTargetSessionId)
+    || stmts.getRuntimeSessionByConversation.get(normalizedTargetSessionId)
+    || null;
+  const providerType = String(runtimeSession?.provider_type || 'github').trim().toLowerCase();
+  // Clear every provider's variables first (the appliers' kind-guarded deletes
+  // keep the chained clears order-independent), then apply only the bound one.
+  const cleared = applyClaudeApiProviderEnvironment(applyDeepSeekProviderEnvironment(applyClaudeCloudProviderEnvironment(applyCopilotSdkProviderEnvironment(applyGrokProviderEnvironment(applyCursorProviderEnvironment(applyClaudeProviderEnvironment(applyOpenAIProviderEnvironment(sessionWorkerLaunchEnv))))))));
+  // A Claude Cloud conversation gets its own worker and nothing else: it must
+  // never reach the Copilot fall-through at the end of this function. The
+  // environment names the worker and the model, no credential. Every
+  // provider's model is the chat's own: no settings model stands in (a turn
+  // without one fails at the claim, modelRequiredFence).
+  if (providerType === 'claude-cloud') {
+    const cloudModel = String(runtimeSession?.provider_model || runtimeSession?.model || '').trim();
+    return applyClaudeCloudProviderEnvironment(cleared, {
+      enabled: true,
+      model: cloudModel,
+    });
+  }
+  if (providerType === 'claude') {
+    const claudeModel = String(runtimeSession?.provider_model || runtimeSession?.model || '').trim();
+    return applyClaudeProviderEnvironment(cleared, {
+      enabled: true,
+      model: claudeModel,
+    });
+  }
+  if (providerType === 'cursor') {
+    const cursorSettings = getCursorProviderSettings();
+    const cursorModel = String(runtimeSession?.provider_model || runtimeSession?.model || '').trim();
+    return applyCursorProviderEnvironment(cleared, {
+      enabled: true,
+      model: cursorModel,
+      apiKey: cursorSettings.apiKey,
+      dataDir,
+    });
+  }
+  // A DeepSeek conversation gets its own worker and must never reach the
+  // Copilot fall-through below. Without a key the applier throws, and the
+  // conversation gets the launch note.
+  if (providerType === 'deepseek') {
+    const deepseekSettings = getDeepSeekProviderSettings();
+    return applyDeepSeekProviderEnvironment(cleared, {
+      enabled: true,
+      model: String(runtimeSession?.provider_model || runtimeSession?.model || '').trim(),
+      apiKey: deepseekSettings.apiKey,
+      baseUrl: deepseekSettings.baseUrl,
+      configDir: deepseekClaudeConfigDir,
+    });
+  }
+  // A Claude API conversation gets its own worker, never the Copilot
+  // fall-through below nor a Claude one on the host's subscription login.
+  // Without a key the applier throws, and the conversation gets the launch
+  // note. No config dir of its own: the chat is a Claude chat in the host's
+  // Claude Code state, billed to the key.
+  if (providerType === 'claude-api') {
+    const claudeApiSettings = getClaudeApiProviderSettings();
+    return applyClaudeApiProviderEnvironment(cleared, {
+      enabled: true,
+      model: String(runtimeSession?.provider_model || runtimeSession?.model || '').trim(),
+      apiKey: claudeApiSettings.apiKey,
+    });
+  }
+  if (providerType === 'grok') {
+    const grokModel = String(runtimeSession?.provider_model || runtimeSession?.model || '').trim();
+    return applyGrokProviderEnvironment(cleared, {
+      enabled: true,
+      model: grokModel,
+      // Re-thread the host-level CLI override: the clear chain above deletes
+      // GROK_CLI_COMMAND from the launch env, so without this the worker
+      // could never see it.
+      command: String(process.env.GROK_CLI_COMMAND || process.env.GROK_COMMAND || '').trim(),
+      apiKey: readGrokApiKey(),
+    });
+  }
+  // Only the two providers the Copilot SDK worker serves get this far: github
+  // (and any unknown provider, which binds to github) and openai. The SDK is
+  // the one inside the Copilot CLI's newest version folder, looked up on
+  // every launch: a CLI installed or updated since the relay started is
+  // found, and a version folder that is gone is not used. With none the
+  // lookup throws, and the conversation gets the launch note.
+  const sdkPath = resolveCopilotSdkLaunchPath({ config, env: sessionWorkerLaunchEnv });
+  if (providerType !== 'openai') {
+    return applyCopilotSdkProviderEnvironment(cleared, {
+      enabled: true,
+      model: String(runtimeSession?.provider_model || runtimeSession?.model || '').trim(),
+      sdkPath,
+    });
+  }
+  const settings = getOpenAIProviderSettings();
+  const model = String(runtimeSession?.provider_model || runtimeSession?.model || '').trim();
+  // BYOK first, worker kind second: the OpenAI applier owns the
+  // COPILOT_PROVIDER_* family (the SDK worker re-expresses it as the session's
+  // inference.providers because the runtime ignores it for SDK-created
+  // sessions), and the SDK applier adds the worker kind on top.
+  const openAiEnv = applyOpenAIProviderEnvironment(cleared, {
+    enabled: true,
+    apiKey: settings.apiKey,
+    model,
+    baseUrl: settings.baseUrl,
+  });
+  return applyCopilotSdkProviderEnvironment(openAiEnv, { enabled: true, model, sdkPath });
+}
+// The session's environment plus its agent token: OAR_AGENT_TOKEN is what the
+// worker, its CLI, the CLI's tools and MCP servers authenticate with. It opens
+// only the routes agents may use (shared/relay-route-policy.mjs).
+function buildSessionWorkerLaunchEnvWithAgentToken(deps, targetSessionId) {
+  const { stmts, agentTokenForConversation } = deps;
+  const env = buildSessionWorkerLaunchEnvForSession(deps, targetSessionId);
+  const normalizedTargetSessionId = String(targetSessionId || '').trim();
+  const runtimeSession = stmts.getRuntimeSessionBySdkSessionId.get(normalizedTargetSessionId)
+    || stmts.getRuntimeSessionByConversation.get(normalizedTargetSessionId)
+    || null;
+  const agentToken = agentTokenForConversation(runtimeSession?.conversation_id || normalizedTargetSessionId);
+  const next = { ...env };
+  delete next[AGENT_TOKEN_ENV];
+  if (agentToken) next[AGENT_TOKEN_ENV] = agentToken;
+  return next;
+}

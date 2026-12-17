@@ -43,7 +43,6 @@ import {
 import { createSubagentTimelineRecorder } from './subagent-timeline-recorder.mjs';
 import { SUBAGENT_TASK_TYPES } from '../../shared/subagent-timeline.mjs';
 import { createAskUserBridge } from '../../shared/ask-user-bridge.mjs';
-import { createRemoteRelayToolGate } from '../../shared/remote-relay-tool-core.mjs';
 import { buildRelayStopFailure } from '../../shared/relay-stop-failure.mjs';
 import { createClaudeQuietTurnWatch } from './claude-quiet-turn.mjs';
 import { abortCliProcess, killWindowsProcessTree } from './claude-cli-process.mjs';
@@ -585,9 +584,6 @@ export function createClaudeSessionRunner({
   // worker asks for a heartbeat, on which the relay learns which process
   // holds the session and asks for the set again.
   onBackgroundTaskSetStale = () => {},
-  // Whether CLI processes carry the relay's `relay_tool` tool
-  // (shared/remote-relay-tool-core.mjs). Default: ask the relay.
-  remoteRelayToolGate = null,
   // Records every sub-agent's frames as its timeline, run-scoped (see
   // subagent-timeline-recorder.mjs). Injectable for tests.
   subagentTimelineRecorder = null,
@@ -643,13 +639,6 @@ export function createClaudeSessionRunner({
     getProc: () => proc, api, publisher, controlPoller, dbg, quietTurnWindowsMs, interruptGraceMs, clockJumpMs,
     lifecyclePollMs, isCompacting, syncDeliveryReadiness, hardAbortProcess, closeContext,
   });
-  // `relay_tool` is registered only while this relay has paired remotes.
-  // Asked once when the worker starts, and again whenever a CLI process winds
-  // down, so a remote paired later reaches the next process. A cold spawn
-  // waits for the pending answer (handlePendingPayload): the tool list is
-  // fixed per process, and the first delivery can beat the startup GET.
-  const remoteRelayGate = remoteRelayToolGate || createRemoteRelayToolGate({ api });
-  void remoteRelayGate.refresh();
   // The subscription's usage limit as the CLI reports it. Runner-level: the
   // limit is the account's, not the CLI process's.
   const usageLimit = backend && !backend.reportsUsageLimit
@@ -3537,8 +3526,6 @@ export function createClaudeSessionRunner({
 
   async function cleanupProcess(processRef, streamError) {
     const wasCurrent = proc === processRef;
-    // The next spawn reads the registration decision; refresh it now.
-    if (wasCurrent) void remoteRelayGate.refresh();
     // Agents die with their process: their runs end, what streamed closes.
     if (wasCurrent) {
       void timelineRecorder.processEnded().catch((error) => dbg('subagent timeline flush failed', error?.message || String(error)));
@@ -3854,7 +3841,6 @@ export function createClaudeSessionRunner({
         || sdkSessionId
         || '',
       ),
-      remoteRelayTool: remoteRelayGate.isEnabled(),
       readOnlyImport: () => readOnlyImport,
       backend,
       dbg,
@@ -4393,14 +4379,8 @@ export function createClaudeSessionRunner({
         await adaptProcess(message, delivery);
       }
       if (!proc || proc.closing || proc.aborted) {
-        // Awaited only when there is one: a cold spawn with the decision
-        // already in pushes synchronously.
+        // Awaited only when there is one: a cold spawn pushes synchronously.
         if (proc) await drainClosingProcess();
-        // The tool set is fixed per CLI process: let the relay_tool
-        // decision settle first. The worker's first delivery can arrive
-        // before its startup GET has answered (seen live: 180 ms after the
-        // spawn). ready() never rejects and is bounded by the gate's timeout.
-        if (!remoteRelayGate.isSettled?.()) await remoteRelayGate.ready();
         // Another delivery spawned while this one waited: join that process
         // like any delivery (between turns: adapt; mid-turn: steer below).
         if (proc && !proc.closing && !proc.aborted && !proc.activeCtx) await adaptProcess(message, delivery);

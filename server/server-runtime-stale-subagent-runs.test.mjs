@@ -20,5 +20,12 @@ test('the stale run sweep runs after boot and periodically, with worker liveness
   assert.match(body, /isConversationWorkerAlive: \(conversationId\) => \{[\s\S]*hostActivityWorkerAlive\(conversationId\)[\s\S]*getRuntimeSessionByConversation[\s\S]*hostActivityWorkerAlive\(sdkSessionId\)/);
   assert.match(body, /runtimeTimers\.staleSubagentRunsBoot = setTimeout\([\s\S]*?staleSubagentRunSweep\.sweep\(\);[\s\S]*?STALE_SUBAGENT_RUN_BOOT_DELAY_MS\)/);
   assert.match(body, /runtimeTimers\.staleSubagentRuns = setInterval\([\s\S]*?staleSubagentRunSweep\.sweep\(\);[\s\S]*?STALE_SUBAGENT_RUN_SWEEP_INTERVAL_MS\)/);
-  assert.ok(from > runtimeSource.indexOf('function hostActivityWorkerAlive('), 'the liveness helper exists before the sweep is built');
+  // The liveness helper comes from services/host-activity.mjs, made before
+  // the sweep is built.
+  const activity = runtimeSource.indexOf('} = createHostActivity({');
+  assert.notEqual(activity, -1);
+  assert.ok(from > activity, 'the liveness helper exists before the sweep is built');
+  assert.match(runtimeSource.slice(runtimeSource.lastIndexOf('const {', activity), activity), /\bhostActivityWorkerAlive,/);
+  const activitySource = fs.readFileSync(path.join(__dirname, 'services', 'host-activity.mjs'), 'utf8');
+  assert.match(activitySource, /function hostActivityWorkerAlive\(key\) \{/);
 });

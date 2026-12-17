@@ -62,6 +62,8 @@ import { migratePlanStubs } from './migrations/0053-project-plan-stubs.mjs';
 import { migrateBots } from './migrations/0054-bots.mjs';
 import { migrateBotMessages } from './migrations/0055-bot-messages.mjs';
 import { migrateOldChatModels, oldChatModelsLogLine } from './migrations/0056-old-chat-models.mjs';
+import { migrateClaimReleases } from './migrations/0059-project-claim-releases.mjs';
+import { migrateHeldAnswers } from './migrations/0060-relay-held-answers.mjs';
 import { noteCopilotSwitchMigrationFailed } from './services/copilot-settings-service.mjs';
 import { migrateImageConversationSchema } from './repositories/image-conversation-repository.mjs';
 
@@ -1263,6 +1265,23 @@ try {
   migrateBotMessages(db);
 } catch (error) {
   console.warn(`[bots] migration 0055 failed; retrying on next boot: ${error?.message || error}`);
+}
+
+// A paired relay's project claims held by this relay's sessions, released
+// there when a session ends. Without the table nothing is released there.
+try {
+  migrateClaimReleases(db);
+} catch (error) {
+  console.warn(`[projects] migration 0059 failed; retrying on next boot: ${error?.message || error}`);
+}
+
+// Cards answered across a pairing: answers held for a relay that does not
+// answer, and the answers paired relays delivered here. Without the tables
+// a paired relay's card is answered only while it answers.
+try {
+  migrateHeldAnswers(db);
+} catch (error) {
+  console.warn(`[relay-asks] migration 0060 failed; retrying on next boot: ${error?.message || error}`);
 }
 
 const conversationColumns = db.prepare(`PRAGMA table_info(conversations)`).all().map((c) => c.name);

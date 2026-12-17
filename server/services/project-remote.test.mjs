@@ -15,7 +15,7 @@ import { pausedBootstrapRefusal } from './project-pause-hold.mjs';
 import { RULES_UNREAD_BLOCK } from './project-rules.mjs';
 import { createProjectPeer } from './project-peer.mjs';
 import { createProjectParts } from './project-tool.mjs';
-import { PROJECTS_CAPABILITY } from './project-remote.mjs';
+import { PROJECTS_CAPABILITY, PROJECTS_WITH_VERSIONS } from './project-remote.mjs';
 import { tagPrincipal } from './relay-principal.mjs';
 import { peerPrincipal } from './relay-principal-test-harness.mjs';
 import { RemoteRelayError, remoteRelayHttpError } from './remote-relay-client.mjs';
@@ -703,17 +703,74 @@ test('slices.move into a parked milestone without the milestones right: refused 
 test('slices.move into a parked milestone with only the slices right granted: the home refuses the whole write before any step', async () => {
   const w = world();
   const ids = withMilestones(w);
-  const goalBefore = w.tin.project('quince').goal;
   const answer = await w.tin.peer('update_project', peerWrite(w, {
-    args: { project: w.quince.id, goal: 'Fruit all year', slices: { move: [{ slice: 's1', milestone: 'later' }] } },
+    args: { project: w.quince.id, milestones: { update: [{ milestone: 'm2', title: 'Gravel paths' }] }, slices: { move: [{ slice: 's1', milestone: 'later' }] } },
     projectRightsAllowed: ['slices'],
   }));
   assert.equal(answer.status, 403, JSON.stringify(answer.body));
   assert.equal(answer.body.code, E.rightRequired);
   assert.match(answer.body.error, /calling relay did not grant the agent right "milestones"/);
   assert.deepEqual(answer.body.details.done, []);
-  assert.equal(w.tin.project('quince').goal, goalBefore, 'the goal change before the move is not applied');
+  assert.equal(w.tin.parts.service().readProject(w.quince.id).milestones.find((m) => m.key === 'm2').title, 'Pruning', 'the milestone change before the move is not applied');
   assert.equal(w.tin.slice(w.quince.id, 's1').milestone_id, ids.m1);
+});
+
+test('a paired relay\'s agent is refused close_milestone and a name or goal change on the home whatever rights it granted: PROJECT_OWNER_ONLY, nothing done', async () => {
+  const w = world();
+  withMilestones(w);
+  const before = w.tin.history();
+  const project = () => w.tin.project('quince');
+  const named = [project().name, project().goal];
+  for (const args of [
+    { close_milestone: 'm2' },
+    { name: 'Quince Walk' },
+    { goal: 'Fruit all year' },
+    { milestones: { add: [{ key: 'm3', title: 'Harvest' }] }, goal: 'Fruit all year' },
+    { milestones: { park: ['m2'] }, close_milestone: 'm2' },
+  ]) {
+    const what = JSON.stringify(args);
+    const answer = await w.tin.peer('update_project', peerWrite(w, { args: { project: w.quince.id, ...args }, projectRightsAllowed: ['projects', 'slices', 'milestones'] }));
+    assert.equal(answer.status, 403, `${what}: ${JSON.stringify(answer.body)}`);
+    assert.equal(answer.body.code, E.ownerOnly, what);
+    assert.match(answer.body.error, /owner's alone: an agent of a paired relay never does it on the project's home, whatever rights its relay granted/, what);
+    assert.deepEqual(answer.body.details.done, [], what);
+  }
+  assert.equal(w.tin.history(), before);
+  assert.deepEqual([project().name, project().goal], named);
+  assert.deepEqual(w.tin.parts.service().readProject(w.quince.id).milestones.map((m) => [m.key, m.state]), [['m1', 'open'], ['m2', 'open'], ['later', 'parked']]);
+});
+
+test('a paired relay\'s agent asking to close a milestone or rename: refused on its own relay with PROJECT_OWNER_ONLY, no card, nothing sent', async () => {
+  const w = world({ levels: { oak: { milestones: 'always', slices: 'always' } } });
+  w.oak.unlock('c-b', 'tin');
+  withMilestones(w);
+  for (const args of [{ close_milestone: 'm2' }, { name: 'Quince Walk' }, { goal: 'Fruit all year' }]) {
+    const what = JSON.stringify(args);
+    const answer = await w.oak.run('update_project', { relay: 'tin-test', project: 'quince', ...args });
+    assert.equal(answer.status, 403, `${what}: ${JSON.stringify(answer.body)}`);
+    assert.equal(answer.body.code, E.ownerOnly, what);
+  }
+  assert.deepEqual(w.oak.rightCards, []);
+  assert.equal(w.sent({ to: 'tin', path: PEER_PATHS.update_project }).length, 0);
+  assert.equal(w.tin.parts.service().readProject(w.quince.id).milestones.find((m) => m.key === 'm2').state, 'open');
+  assert.equal(w.tin.project('quince').name, PROJECT_NAME);
+});
+
+test('a paired relay\'s agent with the milestones right still parks and unparks, and moves a slice into a parked milestone', async () => {
+  const w = world({ levels: { oak: { milestones: 'always', slices: 'always' } } });
+  w.oak.unlock('c-b', 'tin');
+  const ids = withMilestones(w);
+  const state = (key) => w.tin.parts.service().readProject(w.quince.id).milestones.find((m) => m.key === key).state;
+  const parked = await w.oak.run('update_project', { relay: 'tin-test', project: 'quince', milestones: { park: ['m2'] } });
+  assert.equal(parked.status, 200, JSON.stringify(parked.body));
+  assert.equal(state('m2'), 'parked');
+  const unparked = await w.oak.run('update_project', { relay: 'tin-test', project: 'quince', milestones: { unpark: ['m2'] } });
+  assert.equal(unparked.status, 200, JSON.stringify(unparked.body));
+  assert.equal(state('m2'), 'open');
+  const moved = await w.oak.run('update_project', { relay: 'tin-test', project: 'quince', slices: { move: [{ slice: 's1', milestone: 'later' }] } });
+  assert.equal(moved.status, 200, JSON.stringify(moved.body));
+  assert.equal(w.tin.slice(w.quince.id, 's1').milestone_id, ids.later);
+  assert.deepEqual(w.oak.rightCards, []);
 });
 
 // An older home's contract knows no slices.move: it drops it unseen and runs the rest.
@@ -741,13 +798,12 @@ test('an older home drops slices.move next to another change: the other change i
   w.oak.unlock('c-b', 'tin');
   const ids = withMilestones(w);
   olderHome(w);
-  const answer = await w.oak.run('update_project', { relay: 'tin-test', project: 'quince', goal: 'Fruit all year', slices: { move: [{ slice: 's2', milestone: 'm2' }] } });
+  const answer = await w.oak.run('update_project', { relay: 'tin-test', project: 'quince', milestones: { add: [{ key: 'm3', title: 'Harvest' }] }, slices: { move: [{ slice: 's2', milestone: 'm2' }] } });
   assert.equal(answer.status, 409, JSON.stringify(answer.body));
   assert.equal(answer.body.code, CODES.unsupported);
   assert.match(answer.body.error, /^the home relay is older: slices\.move was not applied/);
-  assert.equal(answer.body.details.done.length, 1);
-  assert.notEqual(answer.body.details.done[0].step, 'move_slice');
-  assert.equal(w.tin.project('quince').goal, 'Fruit all year');
+  assert.deepEqual(answer.body.details.done.map((step) => step.step), ['add_milestone']);
+  assert.ok(w.tin.parts.service().readProject(w.quince.id).milestones.some((m) => m.key === 'm3'));
   assert.equal(w.tin.slice(w.quince.id, 's2').milestone_id, ids.m1);
 });
 
@@ -856,11 +912,11 @@ test('milestones.update on a paired home renames the milestone there; an older h
   w.before.push((record) => {
     if (record.path === PEER_PATHS.update_project && record.body?.args?.milestones) delete record.body.args.milestones.update;
   });
-  const older = await w.oak.run('update_project', { relay: 'tin-test', project: 'quince', goal: 'Fruit all year', milestones: { update: [{ milestone: 'm2-paths', title: 'Gravel paths' }] } });
+  const older = await w.oak.run('update_project', { relay: 'tin-test', project: 'quince', milestones: { add: [{ key: 'm3', title: 'Harvest' }], update: [{ milestone: 'm2-paths', title: 'Gravel paths' }] } });
   assert.equal(older.status, 409, JSON.stringify(older.body));
   assert.equal(older.body.code, CODES.unsupported);
   assert.match(older.body.error, /^the home relay is older: milestones\.update was not applied/);
-  assert.equal(w.tin.project('quince').goal, 'Fruit all year');
+  assert.ok(keys().includes('m3'));
   assert.equal(w.tin.parts.service().readProject(w.quince.id).milestones.find((m) => m.key === 'm2-paths').title, 'Paths');
 });
 
@@ -877,7 +933,9 @@ test('a rights-gated write: the card is the caller\'s; refused there, nothing is
   w.oak.unlock('c-b', 'tin');
   w.offline.add('tin');
   const offline = await w.oak.run('update_slice', { relay: 'tin-test', project: 'quince', slice: 's1', notes: 'later' });
-  assert.equal(offline.body.code, CODES.offline);
+  assert.equal(offline.status, 503);
+  assert.equal(offline.body.code, CODES.projectHomeOffline);
+  assert.equal(offline.body.relayCode, CODES.offline);
   assert.equal(w.oak.rightCards.length, 0);
 });
 
@@ -912,6 +970,155 @@ test('a write the home applied but whose answer was lost is sent again with the 
   const writes = w.sent({ path: PEER_PATHS.update_slice });
   assert.equal(writes.length, 2);
   assert.equal(writes[0].body.writeId, writes[1].body.writeId);
+});
+
+// ─── Versions, an offline home, claims ──────────────────────────────────────
+
+// The tracker level a relay's identity tells (the fixture's is 1).
+function trackerLevel(w, name, level) {
+  const identity = w[name].registry.selfIdentity;
+  w[name].registry.selfIdentity = () => {
+    const self = identity();
+    return { ...self, remoteRelays: { ...self.remoteRelays, projects: level } };
+  };
+}
+
+const queuedWrites = (w) => w.oak.db.prepare(`SELECT COUNT(*) AS n FROM project_outbox WHERE kind = 'write'`).get().n;
+const claimRows = (w) => w.oak.db.prepare('SELECT home_relay_id, called_as, state FROM project_claim_releases ORDER BY called_as').all()
+  .map((row) => [row.home_relay_id, row.called_as, row.state]);
+
+test('a write\'s version goes to a home that checks it: a stale one is refused there, the current one is written', async () => {
+  const w = world();
+  trackerLevel(w, 'tin', PROJECTS_WITH_VERSIONS);
+  w.oak.unlock('c-b', 'tin');
+  const version = w.s1.version;
+  const before = w.tin.history();
+  const stale = await w.oak.run('update_slice', { relay: 'tin-test', project: 'quince', slice: 's1', state: 'ready', version: version + 1 });
+  assert.equal(stale.status, 409, JSON.stringify(stale.body));
+  assert.equal(stale.body.code, E.conflict);
+  assert.equal(w.tin.slice(w.quince.id, 's1').state, 'planned');
+  assert.equal(w.tin.history(), before);
+  const current = await w.oak.run('update_slice', { relay: 'tin-test', project: 'quince', slice: 's1', state: 'ready', version });
+  assert.equal(current.status, 200, JSON.stringify(current.body));
+  assert.equal(w.tin.slice(w.quince.id, 's1').state, 'ready');
+  assert.deepEqual(w.sent({ to: 'tin', path: PEER_PATHS.update_slice }).map((row) => row.body.args.version), [version + 1, version]);
+  // update_project's steps carry their version too: a milestone change.
+  const milestone = () => w.tin.parts.service().readProject(w.quince.id).milestones.find((m) => m.key === 'm1');
+  const { version: milestoneVersion, title } = milestone();
+  const beforeMilestone = w.tin.history();
+  const staleMilestone = await w.oak.run('update_project', { relay: 'tin-test', project: 'quince', milestones: { update: [{ milestone: 'm1', title: 'Digging', version: milestoneVersion + 1 }] } });
+  assert.equal(staleMilestone.status, 409, JSON.stringify(staleMilestone.body));
+  assert.equal(staleMilestone.body.code, E.conflict);
+  assert.equal(milestone().title, title);
+  assert.equal(w.tin.history(), beforeMilestone);
+  const currentMilestone = await w.oak.run('update_project', { relay: 'tin-test', project: 'quince', milestones: { update: [{ milestone: 'm1', title: 'Digging', version: milestoneVersion }] } });
+  assert.equal(currentMilestone.status, 200, JSON.stringify(currentMilestone.body));
+  assert.equal(milestone().title, 'Digging');
+  assert.deepEqual(w.sent({ to: 'tin', path: PEER_PATHS.update_project }).map((row) => row.body.args.milestones.update[0].version), [milestoneVersion + 1, milestoneVersion]);
+});
+
+test('a write with a version to a home that does not check it: PROJECT_HOME_OUTDATED, nothing sent; without a version it goes', async () => {
+  const w = world();
+  trackerLevel(w, 'tin', PROJECTS_WITH_VERSIONS - 1);
+  w.oak.unlock('c-b', 'tin');
+  const before = w.tin.history();
+  for (const [action, args] of [
+    ['update_slice', { slice: 's1', state: 'ready', version: 1 }],
+    ['update_slice', { slice: 's1', notes: 'later', version: 1 }],
+    ['update_project', { name: 'Quince Walk', version: 1 }],
+    ['update_project', { milestones: { update: [{ milestone: 'm1', title: 'Digging', version: 1 }] } }],
+    ['update_project', { slices: { move: [{ slice: 's2', milestone: 'm1', version: 1 }] } }],
+  ]) {
+    const what = `${action} ${JSON.stringify(args)}`;
+    const answer = await w.oak.run(action, { relay: 'tin-test', project: 'quince', ...args });
+    assert.equal(answer.status, 409, `${what}: ${JSON.stringify(answer.body)}`);
+    assert.equal(answer.body.code, CODES.projectHomeOutdated, what);
+    assert.equal(answer.body.capability, PROJECTS_CAPABILITY, what);
+    assert.match(answer.body.error, /runs an older OAR that does not check the version a write carries .*nothing was sent or changed/, what);
+  }
+  assert.equal(w.sent({ to: 'tin', method: 'POST' }).length, 0, 'nothing sent, not even the pre-read');
+  assert.equal(w.oak.rightCards.length, 0);
+  assert.equal(w.tin.history(), before);
+  const plain = await w.oak.run('update_slice', { relay: 'tin-test', project: 'quince', slice: 's1', state: 'ready' });
+  assert.equal(plain.status, 200, JSON.stringify(plain.body));
+  assert.equal(w.tin.slice(w.quince.id, 's1').state, 'ready');
+  assert.equal(w.sent({ to: 'tin', path: PEER_PATHS.update_slice })[0].body.args.version, undefined);
+});
+
+test('a home that does not answer: PROJECT_HOME_OFFLINE (503) with its name and when it was last seen, for a write and a read; nothing queued', async () => {
+  const w = world();
+  w.oak.unlock('c-b', 'tin');
+  w.oak.entry('tin').lastSeenAt = '2026-11-30T09:00:00.000Z';
+  w.offline.add('tin');
+  const before = w.tin.history();
+  const write = await w.oak.run('update_slice', { relay: 'tin-test', project: 'quince', slice: 's2', state: 'in_progress' });
+  assert.equal(write.status, 503, JSON.stringify(write.body));
+  assert.equal(write.body.code, CODES.projectHomeOffline);
+  assert.equal(write.body.relayCode, CODES.offline);
+  assert.equal(write.body.relay, 'tin-test');
+  assert.equal(write.body.details.homeRelayId, IDS.tin);
+  assert.equal(write.body.details.lastSeenAt, '2026-11-30T09:00:00.000Z');
+  assert.equal(write.body.details.outcome, undefined);
+  assert.equal(write.body.details.writeId, undefined);
+  assert.match(write.body.error, /Relay "tin-test", the project's home, is offline \(last seen 2026-11-30T09:00:00\.000Z\)\. Nothing was sent or changed, and nothing waits in a queue/);
+  assert.equal(queuedWrites(w), 0);
+  assert.deepEqual(claimRows(w), [], 'a claim that never left is not noted');
+
+  const read = await w.oak.run('read_project', { relay: 'tin-test', project: 'quince' });
+  assert.equal(read.status, 503, JSON.stringify(read.body));
+  assert.equal(read.body.code, CODES.projectHomeOffline);
+  assert.equal(read.body.relayCode, CODES.offline);
+  assert.equal(read.body.details.homeRelayId, IDS.tin);
+  assert.equal(read.body.details.lastSeenAt, '2026-11-30T09:00:00.000Z');
+  assert.match(read.body.error, /is offline \(last seen [^)]+\)\. Nothing was read/);
+
+  // A relay never seen says so.
+  delete w.oak.entry('tin').lastSeenAt;
+  const unseen = await w.oak.run('update_slice', { relay: 'tin-test', project: 'quince', slice: 's1', state: 'ready' });
+  assert.equal(unseen.body.code, CODES.projectHomeOffline);
+  assert.equal(unseen.body.details.lastSeenAt, null);
+  assert.match(unseen.body.error, /is offline \(not seen yet\)/);
+  assert.equal(queuedWrites(w), 0);
+  assert.equal(w.sent({ to: 'tin', method: 'POST' }).length, 0);
+  assert.equal(w.tin.history(), before);
+});
+
+test('a write whose answer is lost on both tries: PROJECT_HOME_OFFLINE, outcome unknown with its write id, nothing queued; the claim is noted', async () => {
+  const w = world();
+  w.oak.unlock('c-b', 'tin');
+  w.after.push((record) => {
+    if (record.path === PEER_PATHS.update_slice) throw new RemoteRelayError(CODES.offline, 'the answer was lost');
+  });
+  const answer = await w.oak.run('update_slice', { relay: 'tin-test', project: 'quince', slice: 's2', state: 'in_progress' });
+  assert.equal(answer.status, 503, JSON.stringify(answer.body));
+  assert.equal(answer.body.code, CODES.projectHomeOffline);
+  assert.equal(answer.body.relayCode, CODES.offline);
+  const writes = w.sent({ path: PEER_PATHS.update_slice });
+  assert.equal(writes.length, 2, 'once, and once more under the same id');
+  assert.equal(writes[0].body.writeId, writes[1].body.writeId);
+  assert.equal(answer.body.details.outcome, 'unknown');
+  assert.equal(answer.body.details.writeId, writes[0].body.writeId);
+  assert.equal(answer.body.details.homeRelayId, IDS.tin);
+  assert.match(answer.body.error, /did not answer after the write was sent \(not seen yet\): its outcome is unknown/);
+  assert.equal(w.tin.slice(w.quince.id, 's2').state, 'in_progress', 'the home took it');
+  assert.equal(queuedWrites(w), 0);
+  assert.deepEqual(claimRows(w), [[IDS.tin, 'c-b', 'claimed']]);
+});
+
+test('a claim the home answered is noted for its session\'s end; another session\'s claim of it is refused and not noted, nor is another move', async () => {
+  const w = world();
+  w.oak.unlock('c-b', 'tin');
+  w.oak.unlock('c-other', 'tin');
+  const ready = await w.oak.run('update_slice', { relay: 'tin-test', project: 'quince', slice: 's1', state: 'ready' });
+  assert.equal(ready.status, 200, JSON.stringify(ready.body));
+  assert.deepEqual(claimRows(w), []);
+  const claim = await w.oak.run('update_slice', { relay: 'tin-test', project: 'quince', slice: 's2', state: 'in_progress' });
+  assert.equal(claim.status, 200, JSON.stringify(claim.body));
+  assert.deepEqual(claimRows(w), [[IDS.tin, 'c-b', 'claimed']]);
+  const taken = await w.oak.run('update_slice', { relay: 'tin-test', project: 'quince', slice: 's2', state: 'in_progress' }, { conversationId: 'c-other' });
+  assert.equal(taken.status, 409, JSON.stringify(taken.body));
+  assert.equal(taken.body.code, E.claimed);
+  assert.deepEqual(claimRows(w), [[IDS.tin, 'c-b', 'claimed']]);
 });
 
 // ─── A project that moved ────────────────────────────────────────────────────
@@ -1472,12 +1679,12 @@ test('an older home drops the proposal next to another change: the other change 
   const w = world({ levels: { oak: { slices: 'always' } } });
   w.oak.unlock('c-b', 'tin');
   olderRepoHome(w);
-  const answer = await w.oak.run('update_project', { relay: 'tin-test', project: 'quince', goal: 'Fruit all year', ...PROPOSED });
+  const answer = await w.oak.run('update_project', { relay: 'tin-test', project: 'quince', milestones: { add: [{ key: 'm3', title: 'Harvest' }] }, ...PROPOSED });
   assert.equal(answer.status, 409, JSON.stringify(answer.body));
   assert.match(answer.body.error, /^the home relay is older: the repository proposal was not applied/);
-  assert.deepEqual(answer.body.details.done.map((step) => step.step), ['update']);
+  assert.deepEqual(answer.body.details.done.map((step) => step.step), ['add_milestone']);
   assert.match(answer.body.error, /The other changes in details\.done were made there/);
-  assert.equal(w.tin.project('quince').goal, 'Fruit all year');
+  assert.ok(w.tin.parts.service().readProject(w.quince.id).milestones.some((m) => m.key === 'm3'));
   assert.equal(w.tin.project('quince').repo_json, null);
 });
 
@@ -1499,7 +1706,7 @@ test('without a proposal an older home is not suspected: a plain change is done 
   const w = world({ levels: { oak: { slices: 'always' } } });
   w.oak.unlock('c-b', 'tin');
   olderRepoHome(w);
-  const answer = await w.oak.run('update_project', { relay: 'tin-test', project: 'quince', goal: 'Fruit all year' });
+  const answer = await w.oak.run('update_project', { relay: 'tin-test', project: 'quince', milestones: { add: [{ key: 'm3', title: 'Harvest' }] } });
   assert.equal(answer.status, 200, JSON.stringify(answer.body));
 });
 

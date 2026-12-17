@@ -2,10 +2,12 @@
 
 // The tracker outbox: project updates this relay's sessions made for a
 // project on a paired relay (its home) while the home did not answer,
-// delivered there in order once it does (migration 0046).
+// delivered there in order once it does (migration 0046). Agent writes no
+// longer wait here (they fail with PROJECT_HOME_OFFLINE, project-remote.mjs):
+// the rows an older OAR queued are delivered once each, in order, and no new
+// ones are added.
 //
-// project-remote.mjs decides what is queued and replays a row
-// (`setReplayer`); this module keeps the rows, one queue per (home, project)
+// project-remote.mjs replays a row (`setReplayer`); this module keeps the rows, one queue per (home, project)
 // in `seq` order, and runs them. A pass runs every passMs while rows wait
 // (or a move is open), and soon after a kick (any call that reached that
 // home). One pass takes the homes side by side and each home's queues one
@@ -58,9 +60,6 @@ const CODE_RE = /^[A-Z][A-Z0-9_]{1,60}$/;
 // A request that failed with one of these never left this relay.
 const NOT_SENT_DETAILS = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EHOSTUNREACH', 'ENETUNREACH', 'EAI_AGAIN', 'fetch unavailable']);
 const UNSURE_STATUSES = new Set([502, 503, 504]);
-// update_slice moves that may need an agent right on the home: never queued
-// unsent (the home is not asked for a right on replay).
-const RIGHTS_STATES = new Set(['dropped', 'planned']);
 // The queue of a project that does not exist yet: `key:<its key>`.
 const KEY_QUEUE_PREFIX = 'key:';
 
@@ -108,35 +107,9 @@ export function isSlowDown(error) {
   return isRemoteRelayError(error) && Number(error.status) === 429;
 }
 
-/**
- * Whether an update_slice may wait in the queue without having left this
- * relay: one that cannot need an agent right (no notes, no merged mark,
- * no drop, no planned).
- */
-export function mayQueueUnsent(action, args) {
-  // An appended note does not wait: an older home would drop it unseen.
-  return action === 'update_slice' && args?.notes === undefined && args?.append_note === undefined && args?.merged === undefined
-    && !RIGHTS_STATES.has(text(args?.state));
-}
-
-/** The two queued answers' words: not left yet, or maybe applied already. */
-export function queuedNote(relayName, { unsure = false } = {}) {
-  const relay = `Relay "${relayName}"`;
-  if (unsure) {
-    return `${relay} did not answer after this update was sent: it may already be applied there. It stays queued under the same write id and is sent again in order when that relay answers; the result will be confirmed then. Do not assume either outcome until then.`;
-  }
-  return `${relay} did not answer; this update will be delivered in order when it does. It has NOT been applied yet: do not assume the slice changed. read_project from this relay lists it as pending until then.`;
-}
-
-/**
- * Why a new update cannot wait behind the project's older queued ones:
- * `sliceKey` when it names a slice by a key the last read does not show.
- */
-export function olderUpdatesText(relayName, { sliceKey = null } = {}) {
-  const why = sliceKey
-    ? `the last read of the project does not show slice "${sliceKey}" yet, so it cannot be queued by its key`
-    : 'it needs an agent right or changes the project';
-  return `Relay "${relayName}" has not taken this relay's older queued updates for this project yet, and this update cannot wait behind them (${why}). Nothing was sent or changed; try again once read_project shows no pending updates.`;
+/** Why a new update is not sent while older queued ones still wait. */
+export function olderUpdatesText(relayName) {
+  return `Relay "${relayName}" has not taken this relay's older queued updates for this project yet, and a new update does not overtake them. Nothing was sent or changed; try again once read_project shows no pending updates.`;
 }
 
 // The reason a told outcome gives, by code: fixed words, never the home's
@@ -146,6 +119,7 @@ const REASONS = Object.freeze({
   [PROJECT_ERRORS.ownerOnly]: (details) => (REMOTE_RELAY_SLICE_STATES.includes(text(details?.state)) ? `the slice is ${text(details.state)} now; only the owner moves it from there` : 'only the owner may do that now'),
   [PROJECT_ERRORS.reopenFirst]: () => 'the slice must be reopened first',
   [PROJECT_ERRORS.notClaimer]: () => 'another session claimed the slice',
+  [PROJECT_ERRORS.claimed]: () => 'another session holds the slice',
   [PROJECT_ERRORS.notImplementer]: () => 'another session implemented the slice',
   [PROJECT_ERRORS.sameSession]: () => 'the session that implemented the slice cannot verify it',
   [PROJECT_ERRORS.commitCheckFailed]: () => 'the commit check failed',
@@ -162,6 +136,7 @@ const REASONS = Object.freeze({
   [REMOTE_RELAY_ERROR_CODES.forbidden]: () => 'this relay\'s pairing no longer allows it',
   [REMOTE_RELAY_ERROR_CODES.unsupported]: () => 'that relay no longer runs the tracker for paired relays',
   [REMOTE_RELAY_ERROR_CODES.projectHomeUnpaired]: () => 'the project moved to a relay not paired with this one',
+  [REMOTE_RELAY_ERROR_CODES.projectHomeOutdated]: () => 'that relay runs an older OAR that does not check its version',
   [REMOTE_RELAY_PROJECT_OUTBOX_CODES.callerGone]: () => 'the calling session was deleted',
   [REMOTE_RELAY_PROJECT_OUTBOX_CODES.expired]: () => `it waited ${Math.round(PROJECT_OUTBOX_LIMITS.keepMs / (24 * HOUR_MS))} days`,
 });
@@ -328,6 +303,8 @@ export function createProjectOutbox({
   /**
    * A queued update: `body` is { args, commitCheck, rights, sliceId,
    * sliceKey }, as it goes out again. Throws when the table is missing.
+   * Nothing in the relay queues an update now: this is the shape of the
+   * rows an older OAR left, which go out once.
    */
   function enqueue({ home, projectId, writeId, action, body, maybeSent = false, conversationId, lineageRoot = null }) {
     stmts().insert.run(home, projectId, writeId, action, JSON.stringify(body), maybeSent ? 1 : 0, conversationId, lineageRoot, new Date(now()).toISOString());

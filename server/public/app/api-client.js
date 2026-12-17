@@ -1447,6 +1447,9 @@ export async function searchMessages(options = {}) {
   if (limit) params.set('limit', String(limit));
   const offset = Math.max(0, Math.trunc(Number(options.offset) || 0));
   if (offset) params.set('offset', String(offset));
+  // One conversation's messages only; without it the whole relay's.
+  const conversationId = String(options.conversationId || '').trim();
+  if (conversationId) params.set('conversationId', conversationId);
   return apiFetch(`/api/search/messages?${params.toString()}`);
 }
 
@@ -1454,11 +1457,13 @@ export async function searchMessages(options = {}) {
 // working, or its session would not stop) must surface the server's reason.
 // The long timeout covers stopping the session and deleting its CLI session.
 // Archive and unarchive answer `{ ok }`, or `{ ok: false, message }` when the
-// relay refuses (a chat still working on a reply is not archived).
-export async function archiveConversation(id) {
+// relay refuses (a chat still working on a reply is not archived). `body` of
+// an archive: `{ asks: 'keep' | 'withdraw' }`, its unanswered cards (kept
+// when not said).
+export async function archiveConversation(id, body = {}) {
   const convId = String(id || '').trim();
   if (!convId) return null;
-  return conversationActionRequest(`/api/conversation/${encodeURIComponent(convId)}/archive`);
+  return conversationActionRequest(`/api/conversation/${encodeURIComponent(convId)}/archive`, body);
 }
 
 export async function unarchiveConversation(id) {
@@ -1467,14 +1472,14 @@ export async function unarchiveConversation(id) {
   return conversationActionRequest(`/api/conversation/${encodeURIComponent(convId)}/unarchive`);
 }
 
-async function conversationActionRequest(url) {
+async function conversationActionRequest(url, body = {}) {
   if (!areNetworkRequestsEnabled()) return null;
   try {
     const response = await fetch(`${BASE}${url}`, {
       signal: requestTimeoutSignal(LONG_REQUEST_TIMEOUT_MS),
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...authHeaders(`${BASE}${url}`) },
-      body: '{}',
+      body: JSON.stringify(body && typeof body === 'object' ? body : {}),
     });
     const payload = await response.json().catch(() => null);
     if (!response.ok) return { ...(payload || {}), ok: false, status: response.status };

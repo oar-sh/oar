@@ -699,7 +699,7 @@ test('with the MCP server wired in, the first prompt names the qualified tool na
   assert.ok(note.includes(`\`oar__${PREVIEW_TOOL_NAME}\``));
   assert.ok(note.includes(`\`oar__${REMOTE_RELAY_TOOL_NAME}\``));
 
-  const { runner, turnOptions } = createMcpRunner({ remoteRelayToolOfferedImpl: async () => true });
+  const { runner, turnOptions, api } = createMcpRunner();
   await runner.handlePendingPayload({
     message: { id: 'msg-q1', conversationId: 'conv-mcp', text: 'first', relayMode: 'agent' },
   });
@@ -709,6 +709,7 @@ test('with the MCP server wired in, the first prompt names the qualified tool na
   assert.ok(turnOptions[0].text.includes(note));
   assert.ok(turnOptions[0].text.endsWith('first'));
   assert.equal(turnOptions[1].text, 'second', 'not repeated on the second prompt');
+  assert.equal(api.calls.some((call) => call.path === '/api/remote-relays/summary'), false, 'the relay is not asked');
   await runner.dispose();
 
   const off = createMcpRunner({ env: { OAR_MCP_SERVER: '0' } });
@@ -719,70 +720,24 @@ test('with the MCP server wired in, the first prompt names the qualified tool na
   await off.runner.dispose();
 });
 
-test('the tool-names note leaves the relay tool out when the relay does not offer it', async () => {
-  const previewOnly = grokOarToolNamesNote(undefined, { relayTool: false });
-  assert.ok(previewOnly.includes(`\`oar__${PREVIEW_TOOL_NAME}\``));
-  assert.equal(previewOnly.includes(REMOTE_RELAY_TOOL_NAME), false);
-
-  let asked = 0;
-  const { runner, turnOptions } = createMcpRunner({
-    remoteRelayToolOfferedImpl: async () => { asked += 1; return false; },
-  });
-  await runner.handlePendingPayload({
-    message: { id: 'msg-r1', conversationId: 'conv-mcp', text: 'first', relayMode: 'agent' },
-  });
-  await runner.handlePendingPayload({
-    message: { id: 'msg-r2', conversationId: 'conv-mcp', text: 'second', relayMode: 'agent' },
-  });
-  assert.ok(turnOptions[0].text.includes(previewOnly));
-  assert.equal(turnOptions[0].text.includes(`oar__${REMOTE_RELAY_TOOL_NAME}`), false);
-  assert.equal(turnOptions[1].text, 'second', 'a definite answer sends the note once');
-  assert.equal(asked, 1, 'asked once per worker');
-  await runner.dispose();
-});
-
-test('an unknown answer hedges the note and asks again on the next prompt', async () => {
-  const hedged = grokOarToolNamesNote(undefined, { relayTool: null });
-  assert.ok(hedged.includes(`\`oar__${PREVIEW_TOOL_NAME}\``));
-  assert.ok(hedged.includes(`when it is listed, \`oar__${REMOTE_RELAY_TOOL_NAME}\``));
-  const definite = grokOarToolNamesNote();
-
-  const answers = [null, true];
-  let asked = 0;
-  const { runner, turnOptions } = createMcpRunner({
-    remoteRelayToolOfferedImpl: async () => answers[asked++],
-  });
-  for (const [index, text] of ['first', 'second', 'third'].entries()) {
+test('the tool-names note names relay_tool on the first prompt even when the relay does not answer', async () => {
+  const api = async (method, path) => {
+    api.calls.push({ method, path });
+    if (path === '/api/remote-relays/summary') return new Promise(() => {});
+    return { ok: true };
+  };
+  api.calls = [];
+  const { runner, turnOptions } = createMcpRunner({ api });
+  for (const [index, text] of ['first', 'second'].entries()) {
     await runner.handlePendingPayload({
       message: { id: `msg-u${index}`, conversationId: 'conv-mcp', text, relayMode: 'agent' },
     });
   }
-  assert.ok(turnOptions[0].text.includes(hedged));
-  assert.ok(turnOptions[1].text.includes(definite), 'asked again, and the note comes once more');
-  assert.equal(turnOptions[1].text.includes('when it is listed'), false);
-  assert.equal(turnOptions[2].text, 'third', 'not repeated after a definite answer');
-  assert.equal(asked, 2, 'not asked after a definite answer');
+  assert.ok(turnOptions[0].text.includes(grokOarToolNamesNote()));
+  assert.ok(turnOptions[0].text.includes(`\`oar__${REMOTE_RELAY_TOOL_NAME}\``));
+  assert.equal(turnOptions[1].text, 'second', 'sent once');
+  assert.equal(api.calls.some((call) => call.path === '/api/remote-relays/summary'), false);
   await runner.dispose();
-
-  // A question that throws counts as unknown and costs no turn.
-  let thrown = 0;
-  const failing = createMcpRunner({
-    remoteRelayToolOfferedImpl: async () => { thrown += 1; throw new Error('summary unavailable'); },
-  });
-  for (const [index, text] of ['first', 'second', 'third', 'fourth', 'fifth'].entries()) {
-    await failing.runner.handlePendingPayload({
-      message: { id: `msg-f${index}`, conversationId: 'conv-mcp', text, relayMode: 'agent' },
-    });
-  }
-  assert.ok(failing.turnOptions[0].text.includes(hedged));
-  assert.ok(failing.turnOptions[1].text.includes(hedged));
-  assert.ok(failing.turnOptions[2].text.includes(hedged));
-  // A relay that keeps not answering is asked three times, then the hedged
-  // note stands and prompts go out without the question.
-  assert.equal(failing.turnOptions[3].text, 'fourth');
-  assert.equal(failing.turnOptions[4].text, 'fifth');
-  assert.equal(thrown, 3);
-  await failing.runner.dispose();
 });
 
 test('OAR_MCP_SERVER=0 turns the wiring off and brings the preview block back', async () => {

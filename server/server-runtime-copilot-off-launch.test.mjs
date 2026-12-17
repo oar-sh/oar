@@ -12,18 +12,20 @@ import { createSessionWorkerSupervisor } from './services/session-worker-supervi
 // server on import, so its side is read from its source, as the other
 // server-runtime-*.test.mjs do.
 const source = fs.readFileSync(fileURLToPath(new URL('./server-runtime.mjs', import.meta.url)), 'utf8');
+// The launch itself is its own module's (services/session-worker-spawn.mjs).
+const spawnSource = fs.readFileSync(fileURLToPath(new URL('./services/session-worker-spawn.mjs', import.meta.url)), 'utf8');
 
-function sliceFunction(name) {
-  const start = source.search(new RegExp(`(?:async )?function ${name}\\(`));
+function sliceFunction(name, text = source) {
+  const start = text.search(new RegExp(`(?:async )?function ${name}\\(`));
   assert.ok(start >= 0, `${name} is defined`);
-  const end = source.indexOf('\n}\n', start);
-  return source.slice(start, end + 2);
+  const end = text.indexOf('\n}\n', start);
+  return text.slice(start, end + 2);
 }
 
 const LAUNCH_CHECK = "if (failCopilotRowsWithoutLaunch(normalizedTargetSessionId)) return { deferred: 'COPILOT_SWITCHED_OFF' };";
 
 test('the worker launch checks the Copilot switch, after the reuse of a live worker and before anything starts', () => {
-  const spawn = sliceFunction('spawnSessionWorkerCli');
+  const spawn = sliceFunction('spawnSessionWorkerCli', spawnSource);
   const check = spawn.indexOf(LAUNCH_CHECK);
   assert.ok(check > 0, 'the launch checks the switch');
   // A live worker is reused (nothing starts); a test relay starts nothing.
@@ -35,10 +37,16 @@ test('the worker launch checks the Copilot switch, after the reuse of a live wor
 });
 
 test('every worker launch goes through that check: the supervisor\'s spawnWorker is the only launcher', () => {
-  assert.equal(source.match(/launchSessionCli\(\{/g).length, 1, 'one launch, inside spawnSessionWorkerCli');
-  assert.ok(sliceFunction('spawnSessionWorkerCli').includes('await launchSessionCli({'));
+  assert.equal(spawnSource.match(/launchSessionCli\(\{/g).length, 1, 'one launch, inside spawnSessionWorkerCli');
+  assert.ok(sliceFunction('spawnSessionWorkerCli', spawnSource).includes('await launchSessionCli({'));
+  assert.doesNotMatch(source, /launchSessionCli\(/, 'the runtime launches through spawnSessionWorkerCli only');
+  // In its module: the definition and the factory's binding.
+  assert.equal(spawnSource.match(/spawnSessionWorkerCli\(/g).length, 2, 'its definition and the factory\'s binding');
+  assert.match(spawnSource, /\n {4}spawnSessionWorkerCli: \(targetSessionId, options\) => spawnSessionWorkerCli\(deps, targetSessionId, options\),\n/);
+  // In the runtime: the supervisor's spawnWorker, nothing else.
   const callers = source.match(/spawnSessionWorkerCli\(/g).length;
-  assert.equal(callers, 2, 'its definition and the supervisor\'s spawnWorker');
+  assert.equal(callers, 1, 'the supervisor\'s spawnWorker');
+  assert.match(source, /\nconst \{ spawnSessionWorkerCli \} = createSessionWorkerSpawn\(\{\n/);
   assert.match(source, /spawnWorker: async \(sdkSessionId, options = \{\}\) => spawnSessionWorkerCli\(sdkSessionId, options\),/);
 });
 

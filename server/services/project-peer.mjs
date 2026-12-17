@@ -117,6 +117,26 @@ export function stepRights(step) {
   return step.right ? [step.right] : [];
 }
 
+// The steps a paired relay's agent never takes here, whatever rights its
+// relay granted: closing a milestone and changing the project's settings
+// (its name or goal) stay the owner's. This relay's own agents keep them
+// with their rights; parking, a repository proposal and a new project are
+// not among them.
+export const PEER_OWNER_STEPS = Object.freeze(new Set(['close_milestone', 'update']));
+
+/** The first step of a plan a paired relay's agent may not take, or null. */
+export function peerOwnerStep(plan) {
+  return plan.steps.find((step) => PEER_OWNER_STEPS.has(step.step)) || null;
+}
+
+/** Refuses a plan with such a step (PROJECT_OWNER_ONLY); nothing was done. */
+export function refusePeerOwnerStep(plan) {
+  const ownerStep = peerOwnerStep(plan);
+  if (!ownerStep) return;
+  const what = ownerStep.step === 'close_milestone' ? 'closing a milestone' : 'changing the project\'s name or goal';
+  throw refused(PROJECT_ERRORS.ownerOnly, `${what} is the owner's alone: an agent of a paired relay never does it on the project's home, whatever rights its relay granted`, { step: ownerStep.step });
+}
+
 /** The rights a plan's steps need, in a fixed order: [{ right, detail }]. */
 export function neededRights(plan) {
   const byRight = new Map();
@@ -287,6 +307,14 @@ export function planProjectWrite(action, args, view, { importing = false, caller
     // `verified` again on a verified slice whose commit check is pending: a
     // re-check of the verified commit, pinned to that verification.
     const recheck = recheckOf(args, slice, project);
+    // The version the agent read guards the first step that changes the
+    // slice; the steps after it see the version that step made.
+    let guard = args.version ?? null;
+    const versioned = (opts) => {
+      const out = guard === null ? opts : { ...opts, version: guard };
+      guard = null;
+      return out;
+    };
     if (args.state) {
       // The right is read from the state seen now; the service checks it
       // again against the state it finds when it writes.
@@ -302,7 +330,7 @@ export function planProjectWrite(action, args, view, { importing = false, caller
           commit: args.commit,
           branch: args.branch,
           checkNote: args.check_note,
-        }, { ...opts, ...(commitCheck ? { commitCheck } : {}), ...(recheck ? { recheckOf: recheck.verifiedAt } : {}) }),
+        }, { ...versioned(opts), ...(commitCheck ? { commitCheck } : {}), ...(recheck ? { recheckOf: recheck.verifiedAt } : {}) }),
       });
     }
     // A merged mark (never with state: the contract refuses both at once).
@@ -314,11 +342,11 @@ export function planProjectWrite(action, args, view, { importing = false, caller
         right: PROJECT_RIGHTS.slices,
         what: 'mark it merged',
         apply: (service, actor, opts, { commitCheck = null } = {}) => service.markMerged(actor, project.id, slice.id, { commit: merged.commit },
-          { ...opts, ...(commitCheck ? { commitCheck } : {}) }),
+          { ...versioned(opts), ...(commitCheck ? { commitCheck } : {}) }),
       });
     }
     if (args.notes !== undefined) {
-      steps.push({ step: 'notes', right: PROJECT_RIGHTS.slices, what: 'change its notes', apply: (service, actor, opts) => service.editSlice(actor, project.id, slice.id, { notes: args.notes }, opts) });
+      steps.push({ step: 'notes', right: PROJECT_RIGHTS.slices, what: 'change its notes', apply: (service, actor, opts) => service.editSlice(actor, project.id, slice.id, { notes: args.notes }, versioned(opts)) });
     }
     if (args.append_note !== undefined) {
       steps.push({ step: 'append_note', right: null, apply: (service, actor, opts) => service.appendSliceNote(actor, project.id, slice.id, args.append_note, opts) });
@@ -364,7 +392,13 @@ export function planProjectWrite(action, args, view, { importing = false, caller
       ...(args.goal !== undefined ? { goal: args.goal } : {}),
     };
     if (Object.keys(changes).length) {
-      steps.push({ step: 'update', right: PROJECT_RIGHTS.slices, what: 'change its name or goal', apply: (service, actor, opts) => service.updateProject(actor, target(), changes, opts) });
+      const version = args.version ?? null;
+      steps.push({
+        step: 'update',
+        right: PROJECT_RIGHTS.slices,
+        what: 'change its name or goal',
+        apply: (service, actor, opts) => service.updateProject(actor, target(), changes, version === null ? opts : { ...opts, version }),
+      });
     }
   }
   // A proposed repository line: checked here, before any step, so a bad one
@@ -392,7 +426,7 @@ export function planProjectWrite(action, args, view, { importing = false, caller
       step: 'update_milestone',
       right: PROJECT_RIGHTS.slices,
       what: 'change milestones',
-      apply: (service, actor, opts) => service.updateMilestone(actor, target(), item.milestone, changes, opts),
+      apply: (service, actor, opts) => service.updateMilestone(actor, target(), item.milestone, changes, item.version === undefined ? opts : { ...opts, version: item.version }),
     });
   }
   if (args.milestones?.order) {
@@ -577,7 +611,8 @@ function moveSteps(args, readView, target) {
       step: 'move_slice',
       rights: intoParked ? [PROJECT_RIGHTS.slices, PROJECT_RIGHTS.milestones] : [PROJECT_RIGHTS.slices],
       what: intoParked ? `move slice "${clip(item.slice)}" into parked milestone "${clip(item.milestone)}"` : 'move slices',
-      apply: (service, actor, opts) => service.moveSlice(actor, target(), item.slice, { milestone: item.milestone, after: item.after }, opts),
+      apply: (service, actor, opts) => service.moveSlice(actor, target(), item.slice, { milestone: item.milestone, after: item.after },
+        item.version === undefined ? opts : { ...opts, version: item.version }),
     };
   });
 }
@@ -762,6 +797,7 @@ export function createProjectPeer({ parts, registry, selfName = async () => '', 
         const plan = planProjectWrite(action, args, view, { caller: { relayId: asCaller.relayId, conversationId: asCaller.conversationId } });
         const writeId = writeIdOf(body, pairing, plan);
         const rights = grantedRights(body);
+        refusePeerOwnerStep(plan);
         for (const { right } of neededRights(plan)) {
           if (!rights.includes(right)) throw refused(PROJECT_ERRORS.rightRequired, `the calling relay did not grant the agent right "${right}" for this write`, { right });
         }

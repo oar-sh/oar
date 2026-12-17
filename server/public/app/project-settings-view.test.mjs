@@ -4,6 +4,7 @@ import { JSDOM } from 'jsdom';
 import { PROJECT_LIMITS } from '../../services/project-service.mjs';
 import {
   PROJECT_SETTINGS_CSS,
+  MOVE_STUCK_ENDS_TEXT,
   MOVE_STUCK_TEXT,
   RULES_HELP_TEXT,
   RULES_KEPT_TEXT,
@@ -11,7 +12,6 @@ import {
   RULES_NEAR,
   SETTINGS_DIALOG_TITLE,
   SETTINGS_MOVING_TEXT,
-  forceCancelQuestion,
   keepTypedRules,
   moveOutcomeText,
   moveText,
@@ -147,13 +147,15 @@ test('a moving project shows where to, since when, Resolve now and Cancel move o
   assert.equal(moveText(null).text, 'Moving to another relay. It is read-only here until the move settles.');
 });
 
-test('a stuck move says why, for each case', () => {
-  for (const [stuckCase, words] of Object.entries({ no_answer: MOVE_STUCK_TEXT.no_answer, unpaired: MOVE_STUCK_TEXT.unpaired, too_old: MOVE_STUCK_TEXT.too_old, null: MOVE_STUCK_TEXT.unknown })) {
+test('a stuck move says why and what ends it, for each case', () => {
+  for (const [stuckCase, key] of Object.entries({ no_answer: 'no_answer', unpaired: 'unpaired', too_old: 'too_old', null: 'unknown', other: 'unknown' })) {
     const text = moveText({ toRelayName: 'elm', stuck: { since: '2026-12-01T00:00:00.000Z', case: stuckCase === 'null' ? null : stuckCase } }, { formatDate }).stuckText;
-    assert.equal(text, `Stuck since [2026-12-01]: ${words}.`);
+    assert.equal(text, `Stuck since [2026-12-01]: ${MOVE_STUCK_TEXT[key]}. ${MOVE_STUCK_ENDS_TEXT[key]}`);
   }
+  assert.equal(MOVE_STUCK_ENDS_TEXT.unpaired, 'It stays moving until the relays are paired again and that relay answers.');
+  assert.equal(MOVE_STUCK_ENDS_TEXT.too_old, 'It stays moving until that relay is updated and answers.');
   const fold = renderMoveStatus(doc, page({ moving: true }, { readOnlyReason: 'moving', move: { toRelayName: 'elm', stuck: { case: 'no_answer' } } }), { formatDate });
-  assert.equal(fold.querySelector('.project-settings-stuck').textContent, `Stuck: ${MOVE_STUCK_TEXT.no_answer}.`);
+  assert.equal(fold.querySelector('.project-settings-stuck').textContent, `Stuck: ${MOVE_STUCK_TEXT.no_answer}. ${MOVE_STUCK_ENDS_TEXT.no_answer}`);
 });
 
 test('the move answers in words: moved, cancelled, still moving, refused, unresolved', () => {
@@ -207,14 +209,12 @@ test('a move that waits for the other relay\'s owner says so, not that it is stu
   assert.match(moveOutcomeText({ ok: true, response: { state: 'moving', awaiting: 'owner' } }), /Waiting for the other relay's owner/);
 });
 
-test('a refusal by the other relay\'s owner reads with its reason, clipped; a forced cancel asks first only when it may', () => {
+test('a refusal by the other relay\'s owner reads with its reason, clipped; a move that still waits reads with the relay\'s reason', () => {
   assert.equal(moveOutcomeText({ ok: true, response: { state: 'cancelled', by: 'owner', note: 'Not now' } }), 'Refused by the other relay\'s owner: Not now The project stays here.');
   assert.equal(moveOutcomeText({ ok: true, response: { state: 'cancelled', by: 'owner', note: '' } }), 'Refused by the other relay\'s owner. The project stays here.');
   assert.equal(moveOutcomeText({ ok: true, response: { state: 'cancelled', by: 'owner', note: 'y'.repeat(900) } }).length, 'Refused by the other relay\'s owner: '.length + 500 + ' The project stays here.'.length);
-  assert.match(forceCancelQuestion({ ok: false, code: 'PROJECT_MOVE_UNRESOLVED', refusal: 'It can\'t be asked.', details: { forceable: true } }), /^It can't be asked\. Cancel the move here anyway\? If that relay took the project already, it will be on both relays\.$/);
-  assert.match(forceCancelQuestion({ ok: false, code: 'PROJECT_MOVE_UNRESOLVED', refusal: 'It can\'t be asked.', details: { forceable: true, leased: true } }), /^It can't be asked\. Cancel the move here anyway\? That relay's person pressed Accept, so it may have taken the project already; then it will be on both relays\.$/);
-  assert.equal(forceCancelQuestion({ ok: false, code: 'PROJECT_MOVE_UNRESOLVED', details: { forceable: false } }), '');
-  assert.equal(forceCancelQuestion({ ok: false, code: 'PROJECT_MOVE_REFUSED', details: { forceable: true } }), '');
+  // The relay's words for why it waits and what ends it: nothing to confirm, no cancel here alone.
+  assert.equal(moveOutcomeText({ ok: false, code: 'PROJECT_MOVE_UNRESOLVED', refusal: 'It stays moving until the relays are paired again.', details: { case: 'unpaired' } }), 'It stays moving until the relays are paired again.');
 });
 
 test('the picker names a relay that takes the project at once', () => {

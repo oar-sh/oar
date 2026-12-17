@@ -17,6 +17,8 @@ const grokPath = path.join(__dirname, 'services', 'grok-provider-settings.mjs');
 const grokSource = fs.readFileSync(grokPath, 'utf8');
 const refreshSecretsSource = fs.readFileSync(path.join(__dirname, 'services', 'provider-refresh-secrets.mjs'), 'utf8');
 const launchSource =fs.readFileSync(path.join(__dirname, 'services', 'session-worker-launch-service.mjs'), 'utf8');
+// The launch environment is built in its own module.
+const launchEnvSource = fs.readFileSync(path.join(__dirname, 'services', 'session-worker-launch-env.mjs'), 'utf8');
 const dbSchemaSource = fs.readFileSync(path.join(__dirname, 'db-schema.mjs'), 'utf8');
 const sessionsSource = fs.readFileSync(path.join(__dirname, 'routes', 'sessions-routes.mjs'), 'utf8');
 const modelRoutesSource = fs.readFileSync(path.join(__dirname, 'routes', 'model-routes.mjs'), 'utf8');
@@ -44,7 +46,8 @@ test('server-runtime exposes grok settings and launch binding', () => {
   assert.match(runtimeSource, /\nconst \{ [^\n]*getGrokProviderSettings, setGrokProviderSettings, refreshGrokProviderModels, readGrokApiKey, isGrokModelRefreshSetUp \} = createGrokProviderSettings\(\{ readAppSettingValue, stmts, db, providerModelState, planUsageService, noteSavedSetting: \(key, value\) => workerPostRedaction\.noteSavedSetting\(key, value\), resolveCliBinary: \(name\) => cliInstallService\.resolveCliBinary\(name\) \}\);\n/);
   // A Grok launch carries the saved xAI API key; the relay's own Grok
   // credentials list it first.
-  assert.match(runtimeSource, /return applyGrokProviderEnvironment\(cleared, \{[\s\S]*?\n      apiKey: readGrokApiKey\(\),\n    \}\);/);
+  assert.match(launchEnvSource, /return applyGrokProviderEnvironment\(cleared, \{[\s\S]*?\n      apiKey: readGrokApiKey\(\),\n    \}\);/);
+  assert.match(runtimeSource, /\nconst \{ buildSessionWorkerLaunchEnvWithAgentToken \} = createSessionWorkerLaunchEnv\(\{\n(?: {2}[^\n]*\n)*? {2}readGrokApiKey,\n/);
   assert.match(runtimeSource, /secretsFor: createProviderRefreshSecrets\(\{ readSetting: readAppSettingValue, readCursorToken: \(\) => readCursorDashboardSessionToken\(\), readGrokCliKey: \(\) => readGrokCliAuthKey\(\)\?\.key, env: process\.env \}\),/);
   assert.match(refreshSecretsSource, /grok: \(\) => \[readSetting\(GROK_API_KEY_SETTING_KEY\), readGrokCliKey\(\)\],/);
   // The saved key, the CLI's key, then XAI_API_KEY from the environment.
@@ -54,7 +57,7 @@ test('server-runtime exposes grok settings and launch binding', () => {
     env: { XAI_API_KEY: 'fake-env-xai-for-tests', OPENAI_API_KEY: 'fake-env-openai-for-tests' },
   });
   assert.deepEqual(secretsFor('grok'), ['fake-saved-xai-for-tests', 'fake-cli-xai-for-tests', 'fake-env-xai-for-tests']);
-  assert.match(runtimeSource, /providerType === 'grok'/);
+  assert.match(launchEnvSource, /providerType === 'grok'/);
   assert.match(runtimeSource, /getGrokProviderSettings,/);
   // The schema/migration block (including the grok_native_session_id column)
   // moved verbatim to db-schema.mjs.

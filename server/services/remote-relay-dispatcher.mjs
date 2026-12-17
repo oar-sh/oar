@@ -23,6 +23,7 @@ import {
   DispatchFailure,
   activityTexts,
   assistantText,
+  bareRelayNote,
   clipMiddle,
   compactQuery,
   decodeCursor,
@@ -110,7 +111,7 @@ import {
   isMissingRelayEventRoute,
   relayWithoutCrossRelayEventsText,
 } from './relay-event-link-service.mjs';
-import { RELAY_ASK_KIND } from '../../shared/relay-asks.mjs';
+import { RELAY_ASK_KIND, relayAskArchiveKeptFields, relayAskArchiveKeptSuffix } from '../../shared/relay-asks.mjs';
 import { RELAY_ASK_REMOTE_PATHS, isMissingRelayAskRoute, relayWithoutAsksText } from './relay-ask-link-service.mjs';
 import { createProjectTool } from './project-tool.mjs';
 import { createBrowserLinkTool } from './browser-link-tool.mjs';
@@ -2052,10 +2053,10 @@ export function createRemoteRelayDispatcher({
     const response = await call(ctx, 'POST', sessionPath(args.session, '/archive'), { body: {} });
     const gone = response?.alreadyDeleted === true;
     return {
-      summary: `archive → ${ctx.relay.name} session ${shortId(args.session)}: ${gone ? 'already deleted' : 'archived'}`,
+      summary: `archive → ${ctx.relay.name} session ${shortId(args.session)}: ${gone ? 'already deleted' : `archived${relayAskArchiveKeptSuffix(response)}`}`,
       session: args.session,
       archived: !gone,
-      ...(gone ? { note: 'The session was already deleted there.' } : {}),
+      ...(gone ? { note: 'The session was already deleted there.' } : relayAskArchiveKeptFields(response)),
     };
   }
 
@@ -3048,15 +3049,14 @@ export function createRemoteRelayDispatcher({
       unlocked: relayAccess(conversationId, relay) !== null,
     }));
     // This relay itself comes first: no address, always online, never locked.
-    if (local) {
-      listed.unshift({ name: local.name, self: true, online: true, version: local.version, permission: 'full', unlocked: true, ...(browserLink ? { browser: browserTool.summary() } : {}) });
-    }
+    if (local) listed.unshift({ name: local.name, self: true, online: true, version: local.version, permission: 'full', unlocked: true, ...(browserLink ? { browser: browserTool.summary() } : {}) });
     const unlocked = listed.filter((relay) => relay.unlocked).length;
     return {
       status: 200,
       body: {
         ok: true,
         summary: `list_relays: ${listed.length} relay${listed.length === 1 ? '' : 's'}, ${unlocked} unlocked`,
+        ...bareRelayNote(relays.length, settings.enabled),
         self: { name: (await registry.selfName?.()) || null },
         relays: listed,
         limits: {
@@ -3683,5 +3683,5 @@ export function createRemoteRelayDispatcher({
   relayEvents?.setLateReplyReader?.(readOwnReplies);
 
   // A paired relay's call of this relay's project tracker (project-peer.mjs).
-  return { dispatch, inflight, admitScheduledFiring, loopGuardCardAnswered, projectPeer: projectTool.peer, browserOffered: browserTool.offered, browserPeer: browserTool.peer };
+  return { dispatch, inflight, admitScheduledFiring, loopGuardCardAnswered, projectPeer: projectTool.peer, projectClaims: { noteConversationGone: projectTool.noteConversationGone }, browserOffered: browserTool.offered, browserPeer: browserTool.peer };
 }

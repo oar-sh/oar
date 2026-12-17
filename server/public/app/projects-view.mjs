@@ -6,7 +6,9 @@
 // text, some from paired relays: they go into the page through textContent
 // only, never as HTML. A paired relay's rows are read-only, each with "Open
 // there" to that project's page on its relay (`?project=<id>`, read by
-// projects-ui.js openProjectFromAddress).
+// projects-ui.js openProjectFromAddress). That relay is the project's home:
+// its section's head shows whether it is online, and the owner's edits
+// happen on the home's own page, never from this list.
 //
 // The browser cannot import shared/ (only server/public is served): the
 // socket event of shared/relay-asks.mjs is kept here, and
@@ -15,6 +17,14 @@
 export const PROJECTS_CHANGED_EVENT = 'projects_changed';
 
 const STATE_TEXT = Object.freeze({ draft: 'Draft', active: 'Active', paused: 'Paused', done: 'Done' });
+// A paired relay's state as Settings → Relays words it (remote-relays-settings.js).
+const RELAY_STATUS_TEXT = Object.freeze({
+  online: 'Online',
+  offline: 'Offline',
+  unauthorized: 'Token not accepted',
+  error: 'Error',
+  unknown: 'Not checked yet',
+});
 
 function toText(value) {
   return typeof value === 'string' ? value.trim() : '';
@@ -245,28 +255,47 @@ function rowModel(project, options) {
 }
 
 /**
- * The sections the view shows, in the order the relay lists them (this
- * relay first): `{ id, name, self, url, rows, totalsText, emptyText,
- * problem }`. `loading` before the first answer, `failed` when it failed.
+ * A paired relay's dot and words: `{ status, text, seenText }`. `status` is
+ * the dot's (online, offline, unauthorized, error, unknown); a relay not
+ * online says when it was seen last, if ever (`formatSeen` of the time).
  */
-export function projectsModel({ relays = [], loading = false, failed = '', formatDate } = {}) {
+export function relayStatusView(relay, { formatSeen = formatPausedUntil } = {}) {
+  const raw = toText(relay?.status).toLowerCase();
+  const status = Object.hasOwn(RELAY_STATUS_TEXT, raw) ? raw : 'unknown';
+  const seen = toText(relay?.lastSeenAt);
+  const seenText = status !== 'online' && seen ? `last seen ${formatSeen(seen)}` : '';
+  return { status, text: seenText ? `${RELAY_STATUS_TEXT[status]} · ${seenText}` : RELAY_STATUS_TEXT[status], seenText };
+}
+
+/**
+ * The sections the view shows, in the order the relay lists them (this
+ * relay first): `{ id, name, self, url, status, rows, totalsText,
+ * emptyText, problem }`; `status` (relayStatusView) is a paired relay's
+ * only. `loading` before the first answer, `failed` when it failed.
+ */
+export function projectsModel({ relays = [], loading = false, failed = '', formatDate, formatSeen } = {}) {
   if (loading) return { message: 'Loading projects…', sections: [] };
   if (failed) return { message: `Projects could not be loaded: ${failed}`, sections: [] };
   const sections = (Array.isArray(relays) ? relays : []).map((relay) => {
     const self = relay?.self === true;
+    const name = toText(relay?.name) || (self ? 'This relay' : 'Paired relay');
+    const status = self ? null : relayStatusView(relay, { formatSeen });
+    // A paired relay's row: its page there, and that relay named as its home.
     const rows = (Array.isArray(relay?.projects) ? relay.projects : [])
       .map((project) => rowModel(project, { formatDate }))
       .filter((row) => row.id)
-      .map((row) => ({ ...row, url: self ? '' : projectThereUrl(relay?.url, row.id) }));
+      .map((row) => ({ ...row, url: self ? '' : projectThereUrl(relay?.url, row.id), home: self ? '' : name }));
     let problem = '';
-    if (relay?.reachable === false) problem = `Not reachable${toText(relay.error) ? `: ${toText(relay.error)}` : ''}`;
+    // Not reachable: when it was seen last, when known.
+    if (relay?.reachable === false) problem = `Not reachable${toText(relay.error) ? `: ${toText(relay.error)}` : ''}${status?.seenText ? ` · ${status.seenText}` : ''}`;
     else if (toText(relay?.error)) problem = toText(relay.error);
     else if (toText(relay?.note)) problem = toText(relay.note);
     const totals = relay?.totals && typeof relay.totals === 'object' ? relay.totals : null;
     return {
       id: toText(relay?.id) || (self ? 'self' : ''),
-      name: toText(relay?.name) || (self ? 'This relay' : 'Paired relay'),
+      name,
       self,
+      status,
       // The relay itself, while no row of it links there.
       url: self || rows.length ? '' : openThereUrl(relay?.url),
       rows,
@@ -294,6 +323,8 @@ function openThereLink(doc, href, label) {
   return link;
 }
 
+// A paired relay's row is read-only: no control here writes to it. Its home
+// is named, and "Open there" goes to the home's page, where the owner edits.
 function renderRow(doc, row, { readOnly, focusProjectId }) {
   const item = el(doc, 'li', 'project-row');
   item.dataset.projectId = row.id;
@@ -301,7 +332,11 @@ function renderRow(doc, row, { readOnly, focusProjectId }) {
   if (focusProjectId && focusProjectId === row.id) item.classList.add('is-focused');
   const head = el(doc, 'div', 'project-row-head');
   head.append(el(doc, 'span', 'project-name', row.name), el(doc, 'span', 'project-state', row.stateText));
-  if (row.url) head.append(openThereLink(doc, row.url, `Open ${row.name} there`));
+  if (row.home) {
+    head.append(el(doc, 'span', 'project-home', `Home: ${row.home}`));
+    item.title = `${row.name} is homed on ${row.home}; edits open there.`;
+  }
+  if (row.url) head.append(openThereLink(doc, row.url, row.home ? `Open ${row.name} on ${row.home}, its home, to edit it` : `Open ${row.name} there`));
   item.append(head);
   if (row.milestone) item.append(el(doc, 'div', 'project-milestone', `Milestone: ${row.milestone}`));
   if (row.progress) {
@@ -329,7 +364,7 @@ function renderRow(doc, row, { readOnly, focusProjectId }) {
 }
 
 /** The view's DOM. `showArchived` ticks the box; `focusProjectId` marks a row. */
-export function renderProjects(doc, { relays = [], loading = false, failed = '', showArchived = false, focusProjectId = '', formatDate } = {}) {
+export function renderProjects(doc, { relays = [], loading = false, failed = '', showArchived = false, focusProjectId = '', formatDate, formatSeen } = {}) {
   const root = el(doc, 'div', 'projects-view');
   const bar = el(doc, 'div', 'projects-toolbar');
   const label = el(doc, 'label', 'projects-archived-toggle');
@@ -340,7 +375,7 @@ export function renderProjects(doc, { relays = [], loading = false, failed = '',
   label.append(box, doc.createTextNode(' Show archived (this relay)'));
   bar.append(label);
   root.append(bar);
-  const model = projectsModel({ relays, loading, failed, formatDate });
+  const model = projectsModel({ relays, loading, failed, formatDate, formatSeen });
   if (model.message) {
     root.append(el(doc, 'p', 'projects-message', model.message));
     return root;
@@ -350,6 +385,16 @@ export function renderProjects(doc, { relays = [], loading = false, failed = '',
     node.dataset.relayId = section.id;
     const head = el(doc, 'div', 'projects-section-head');
     head.append(el(doc, 'h3', 'projects-section-name', section.name));
+    if (section.status) {
+      // The dot of Settings → Relays (.remote-relay-dot, index.html), with its words.
+      const state = el(doc, 'span', 'projects-section-status');
+      state.dataset.status = section.status.status;
+      const dot = el(doc, 'span', 'remote-relay-dot');
+      dot.dataset.status = section.status.status;
+      dot.setAttribute('aria-hidden', 'true');
+      state.append(dot, el(doc, 'span', 'projects-section-status-text', section.status.text));
+      head.append(state);
+    }
     if (section.totalsText) head.append(el(doc, 'span', 'projects-section-totals', section.totalsText));
     if (section.url) head.append(openThereLink(doc, section.url, `Open ${section.name}`));
     node.append(head);
@@ -448,6 +493,11 @@ export const PROJECTS_CSS = `
   .projects-section-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: calc(8px * var(--ui-scale)); }
   .projects-section-name { margin: 0; font-size: var(--fs-meta-md); overflow-wrap: anywhere; }
   .projects-section-totals { color: var(--muted); font-size: var(--fs-meta-sm); }
+  .projects-section-status { display: inline-flex; align-items: center; gap: calc(5px * var(--ui-scale)); color: var(--muted); font-size: var(--fs-meta-sm); min-width: 0; }
+  .project-home {
+    padding: 0 calc(6px * var(--ui-scale)); border: 1px solid var(--border); border-radius: 999px;
+    background: var(--bg3); color: var(--muted); font-size: var(--fs-meta-xs); min-width: 0;
+  }
   .projects-open-there { margin-left: auto; font-size: var(--fs-meta-sm); color: var(--accent); }
   .project-row .projects-open-there { display: inline-flex; align-items: center; min-height: 44px; padding: 0 calc(4px * var(--ui-scale)); }
   .projects-problem, .projects-empty, .projects-message { margin: 0; color: var(--muted); font-size: var(--fs-meta-sm); overflow-wrap: anywhere; }

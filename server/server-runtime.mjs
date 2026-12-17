@@ -6,7 +6,7 @@ import { Server } from 'socket.io';
 import { WebSocketServer } from 'ws';
 import fs from 'fs';
 import path from 'path';
-import { execFile, execFileSync, spawn } from 'child_process';
+import { execFile } from 'child_process';
 import os from 'os';
 import { randomUUID as uuidv4 } from 'crypto';
 import Database from 'better-sqlite3';
@@ -96,11 +96,12 @@ import { createClaudeApiCapWatch, createClaudeApiPlanUsage, createClaudeApiStopN
 import { DEEPSEEK_DEFAULT_AUTO_COMPACT_WINDOW } from '../shared/deepseek-models.mjs';
 import { createClaudeAccountUsageService } from './services/claude-account-usage-service.mjs';
 import { createGitRemoteService } from './services/git-remote-service.mjs';
-import { createCliInstallService, writeCliBinariesToConfigFile } from './services/cli-install-service.mjs';
+import { createCliInstallService } from './services/cli-install-service.mjs';
+import { createCliBinaryConfig } from './services/cli-binary-config.mjs';
 import { createAgentSdkStore } from './services/agent-sdk-store.mjs';
 import { createAgentSdkLaunchGate, staleWorkerLosesAgentSdk } from './services/agent-sdk-launch-gate.mjs';
 import { agentSdkFromCheckout } from './services/agent-sdk-paths.mjs';
-import { agentSdkDirEnvName, resolveAgentSdkSource, setAgentSdkStore } from './agent-sdk-loader.mjs';
+import { resolveAgentSdkSource, setAgentSdkStore } from './agent-sdk-loader.mjs';
 import { createGrokAuthService } from './services/grok-auth-service.mjs';
 import {
   MAX_IMAGE_DATA_URL_LENGTH,
@@ -114,7 +115,6 @@ import { createReferenceTokenResolver } from './services/reference-tokens.mjs';
 import { createUploadStore, isSha256, uploadContentUrlForSha } from './services/upload-store.mjs';
 import webpush from './services/web-push-sender.mjs';
 import { createPushDispatchService, ensurePushVapidKeys } from './services/push-dispatch-service.mjs';
-import { createHostSuspendService } from './services/host-suspend-service.mjs';
 import { USAGE_LIMIT_ACCOUNT_SOCKET_EVENT, createUsageLimitPauseService } from './services/usage-limit-pause-service.mjs';
 import { createSessionActivityTracker, resolveBootReportingWindowMs } from './services/session-activity-tracker.mjs';
 import { createBackgroundTaskStore } from './services/background-task-store.mjs';
@@ -133,8 +133,7 @@ import {
   claudeBackgroundCommandLimitMinutesToMs,
 } from '../shared/claude-background-command-limit.mjs';
 import { createWorkerLaunchNoteService } from './services/worker-launch-note-service.mjs';
-import { createGitHubCiActivityService } from './services/github-ci-activity-service.mjs';
-import { runHostSuspendToRam } from './services/host-suspend-command.mjs';
+import { createHostActivity } from './services/host-activity.mjs';
 import { createActiveDeviceTracker } from './services/push-active-device-service.mjs';
 import { registerPushRoutes } from './routes/push-routes.mjs';
 import { registerAboutRoutes } from './routes/about-routes.mjs';
@@ -216,8 +215,11 @@ import { ensureDataDirs, resolveDataDir, resolveUploadDir, resolveUploadReadDirs
 import { mergeStrayMigratedUploads } from './services/oar-state-migration-service.mjs';
 import { createSessionWorkerRegistry, normalizeWorkerKind } from './services/session-worker-registry-service.mjs';
 import { createSessionWorkerSupervisor } from './services/session-worker-supervisor-service.mjs';
-import { createProcessIdentityReader, createSessionWorkerProcessInspector, identityOfListedWorker, judgeListedSessionProcess, stopLeftoverSessionProcess } from './services/session-worker-process-service.mjs';
-import { agentSdkForWorkerKind, applyClaudeApiProviderEnvironment, applyClaudeCloudProviderEnvironment, applyClaudeProviderEnvironment, applyCopilotSdkProviderEnvironment, applyCursorProviderEnvironment, applyDeepSeekProviderEnvironment, applyGrokProviderEnvironment, applyOpenAIProviderEnvironment, createCliSpawnDisabledDeferral, isCliSpawnDisabled, killTmuxSession, launchSessionCli, resolveWorkerKind } from './services/session-worker-launch-service.mjs';
+import { createProcessIdentityReader, createSessionWorkerProcessInspector } from './services/session-worker-process-service.mjs';
+import { agentSdkForWorkerKind, createCliSpawnDisabledDeferral, isCliSpawnDisabled, killTmuxSession } from './services/session-worker-launch-service.mjs';
+import { buildSessionWorkerLaunchEnv, createSessionWorkerLaunchEnv } from './services/session-worker-launch-env.mjs';
+import { createSessionWorkerSpawn } from './services/session-worker-spawn.mjs';
+import { createProviderRebind } from './services/provider-rebind.mjs';
 import { createSshTunnelManager } from './services/ssh-tunnel-manager-service.mjs';
 import { createCloudflaredTunnelManager } from './services/cloudflared-tunnel-service.mjs';
 import { createPreviewMaxLiveSetting, createPreviewRegistry, normalizePreviewsConfig } from './services/preview-registry-service.mjs';
@@ -245,7 +247,7 @@ import { createOwnerTokenUseTracker } from './services/owner-token-use.mjs';
 import { qrMatrix } from './services/qr-matrix.mjs';
 import { RELAY_SECRETS_UNREADABLE, announceGeneratedToken, createOwnerSecretStore } from './services/owner-secret-store.mjs';
 import { principalOf } from './services/relay-principal.mjs';
-import { AGENT_TOKEN_ENV, AGENT_TOKEN_KINDS, AGENT_TOKEN_PREFIX, isRelayCredential } from '../shared/relay-credentials.mjs';
+import { AGENT_TOKEN_KINDS, AGENT_TOKEN_PREFIX, isRelayCredential } from '../shared/relay-credentials.mjs';
 import { guardUpgradeSocket } from './services/upgrade-socket-guard.mjs';
 import { createWindowsAutostartService } from './services/windows-autostart-service.mjs';
 import { createWindowsBootAutostartService } from './services/windows-boot-autostart-service.mjs';
@@ -270,17 +272,12 @@ import {
 } from '../shared/turn-ceiling.mjs';
 import { createSubagentRecordRetention } from './services/subagent-record-retention.mjs';
 import { isRelayShutdownQueued, relayShutdownGateReply } from './services/relay-shutdown-gate.mjs';
-import {
-  createRelayRestartQueue,
-  parseRelayRestartMaxWaitUpdate,
-  readRelayRestartMaxWaitSetting,
-  resolveRelayRestartMaxWaitOverrideMs,
-  RELAY_RESTART_MAX_WAIT_SETTING_KEY,
-} from './services/relay-restart-queue.mjs';
-import { createRestartPictureCollector, detectRelayHosting } from './services/relay-restart-picture.mjs';
+import { createRelayRestartControl } from './services/relay-restart-control.mjs';
+import { detectRelayHosting } from './services/relay-restart-picture.mjs';
 import { createWorkerScope } from './services/worker-scope.mjs';
 import { createStaleRecoveryClockGuard } from './services/stale-recovery-clock-guard.mjs';
 import { createArmableInterval, createCliPresence } from './services/idle-timers.mjs';
+import { createSharedViewerPresence } from './services/shared-viewer-presence.mjs';
 import { installQueueWakeHook } from './services/queue-wake-hook.mjs';
 import { reportParkedQueueAtBoot } from './services/relay-queue-gate-service.mjs';
 import { failRowsOfGoneConversations, failStaleOwnerlessRowsAtBoot } from './services/ownerless-queue-rows.mjs';
@@ -313,7 +310,7 @@ import {
 import { createModelVariantCatalogService } from './services/model-variant-catalog-service.mjs';
 import { normalizePwaTheme } from './services/pwa-manifest-theme.mjs';
 import { mapSubagentRunHeader } from './services/subagent-timeline-service.mjs';
-import { describeExecError, describeSpawnEnvironment, normalizeTempEnv, windowsSystemToolPath } from '../shared/windows-system-tools.mjs';
+import { normalizeTempEnv, windowsSystemToolPath } from '../shared/windows-system-tools.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -1435,27 +1432,9 @@ const claudeAccountUsageService = createClaudeAccountUsageService({
 });
 
 // ─── Provider CLI install / binary binding ────────────────────────────────────
-// A resolved CLI path is host state, not conversation state, so it lives beside
-// the port and the token in config.json rather than in the app_settings table
-// (a relay moved to another machine must not carry the old machine's paths in
-// its database).
-function readCliBinariesFromConfig() {
-  const stored = config?.cliBinaries;
-  return stored && typeof stored === 'object' && !Array.isArray(stored) ? { ...stored } : {};
-}
-
-// Read-modify-write against the file, never a dump of the in-memory `config`:
-// that object carries values deliberately kept off disk (a `--token` override,
-// the generated fallback token), and writing it back wholesale would persist
-// them. The merge, the refusal to write over a config that could not be read,
-// and the tmp-file+rename all live in the service so they can be tested — see
-// writeCliBinariesToConfigFile() for why each of those is load-bearing.
-// Throwing is the contract: bindResolvedBinary() keeps the in-process binding
-// and logs the reason.
-function writeCliBinariesToConfig(binaries) {
-  writeCliBinariesToConfigFile(CONFIG_PATH, binaries);
-  config.cliBinaries = { ...binaries };
-}
+// The bound CLI paths, kept in config.json (services/cli-binary-config.mjs);
+// `config` is a getter, the runtime's binding being a `let`.
+const { readCliBinariesFromConfig, writeCliBinariesToConfig } = createCliBinaryConfig({ get config() { return config; }, configPath: CONFIG_PATH });
 
 // Owned here for the same reason as the auth services: shutdownRuntime() has to
 // be able to signal an installer that is still holding a process group.
@@ -1580,148 +1559,23 @@ const readWorkerProcessIdentity = createProcessIdentityReader({
   platform: process.platform,
   readProcessSnapshot: (options) => sessionWorkerProcessInspector.readProcessSnapshot(options),
 });
-function buildSessionWorkerLaunchEnv() {
-  const next = { ...process.env };
-  // Each session gets its own agent token (buildSessionWorkerLaunchEnvWithAgentToken);
-  // one this relay inherited (started from an agent's shell) is never passed on.
-  delete next[AGENT_TOKEN_ENV];
-  if (!String(next.COPILOT_WEB_RELAY_ROOT || '').trim()) {
-    next.COPILOT_WEB_RELAY_ROOT = REPO_ROOT;
-  }
-  if (!String(next.COPILOT_WEB_RELAY_SERVER_DIR || '').trim()) {
-    next.COPILOT_WEB_RELAY_SERVER_DIR = __dirname;
-  }
-  if (!String(next.COPILOT_WEB_RELAY_CONFIG || '').trim()) {
-    next.COPILOT_WEB_RELAY_CONFIG = CONFIG_PATH;
-  }
-  if (!String(next.COPILOT_WEB_RELAY_TOOLS || '').trim()) {
-    next.COPILOT_WEB_RELAY_TOOLS = path.join(__dirname, 'relay-tools.md');
-  }
-  if (!String(next.COPILOT_WEB_RELAY_LOG_DIR || '').trim()) {
-    next.COPILOT_WEB_RELAY_LOG_DIR = path.join(__dirname, 'logs');
-  }
-  return next;
-}
-const sessionWorkerLaunchEnv = buildSessionWorkerLaunchEnv();
-function buildSessionWorkerLaunchEnvForSession(targetSessionId) {
-  const normalizedTargetSessionId = String(targetSessionId || '').trim();
-  const runtimeSession = stmts.getRuntimeSessionBySdkSessionId.get(normalizedTargetSessionId)
-    || stmts.getRuntimeSessionByConversation.get(normalizedTargetSessionId)
-    || null;
-  const providerType = String(runtimeSession?.provider_type || 'github').trim().toLowerCase();
-  // Clear every provider's variables first (the appliers' kind-guarded deletes
-  // keep the chained clears order-independent), then apply only the bound one.
-  const cleared = applyClaudeApiProviderEnvironment(applyDeepSeekProviderEnvironment(applyClaudeCloudProviderEnvironment(applyCopilotSdkProviderEnvironment(applyGrokProviderEnvironment(applyCursorProviderEnvironment(applyClaudeProviderEnvironment(applyOpenAIProviderEnvironment(sessionWorkerLaunchEnv))))))));
-  // A Claude Cloud conversation gets its own worker and nothing else: it must
-  // never reach the Copilot fall-through at the end of this function. The
-  // environment names the worker and the model, no credential. Every
-  // provider's model is the chat's own: no settings model stands in (a turn
-  // without one fails at the claim, modelRequiredFence).
-  if (providerType === 'claude-cloud') {
-    const cloudModel = String(runtimeSession?.provider_model || runtimeSession?.model || '').trim();
-    return applyClaudeCloudProviderEnvironment(cleared, {
-      enabled: true,
-      model: cloudModel,
-    });
-  }
-  if (providerType === 'claude') {
-    const claudeModel = String(runtimeSession?.provider_model || runtimeSession?.model || '').trim();
-    return applyClaudeProviderEnvironment(cleared, {
-      enabled: true,
-      model: claudeModel,
-    });
-  }
-  if (providerType === 'cursor') {
-    const cursorSettings = getCursorProviderSettings();
-    const cursorModel = String(runtimeSession?.provider_model || runtimeSession?.model || '').trim();
-    return applyCursorProviderEnvironment(cleared, {
-      enabled: true,
-      model: cursorModel,
-      apiKey: cursorSettings.apiKey,
-      dataDir: DATA_DIR,
-    });
-  }
-  // A DeepSeek conversation gets its own worker and must never reach the
-  // Copilot fall-through below. Without a key the applier throws, and the
-  // conversation gets the launch note.
-  if (providerType === 'deepseek') {
-    const deepseekSettings = getDeepSeekProviderSettings();
-    return applyDeepSeekProviderEnvironment(cleared, {
-      enabled: true,
-      model: String(runtimeSession?.provider_model || runtimeSession?.model || '').trim(),
-      apiKey: deepseekSettings.apiKey,
-      baseUrl: deepseekSettings.baseUrl,
-      configDir: DEEPSEEK_CLAUDE_CONFIG_DIR,
-    });
-  }
-  // A Claude API conversation gets its own worker, never the Copilot
-  // fall-through below nor a Claude one on the host's subscription login.
-  // Without a key the applier throws, and the conversation gets the launch
-  // note. No config dir of its own: the chat is a Claude chat in the host's
-  // Claude Code state, billed to the key.
-  if (providerType === 'claude-api') {
-    const claudeApiSettings = getClaudeApiProviderSettings();
-    return applyClaudeApiProviderEnvironment(cleared, {
-      enabled: true,
-      model: String(runtimeSession?.provider_model || runtimeSession?.model || '').trim(),
-      apiKey: claudeApiSettings.apiKey,
-    });
-  }
-  if (providerType === 'grok') {
-    const grokModel = String(runtimeSession?.provider_model || runtimeSession?.model || '').trim();
-    return applyGrokProviderEnvironment(cleared, {
-      enabled: true,
-      model: grokModel,
-      // Re-thread the host-level CLI override: the clear chain above deletes
-      // GROK_CLI_COMMAND from the launch env, so without this the worker
-      // could never see it.
-      command: String(process.env.GROK_CLI_COMMAND || process.env.GROK_COMMAND || '').trim(),
-      apiKey: readGrokApiKey(),
-    });
-  }
-  // Only the two providers the Copilot SDK worker serves get this far: github
-  // (and any unknown provider, which binds to github) and openai. The SDK is
-  // the one inside the Copilot CLI's newest version folder, looked up on
-  // every launch: a CLI installed or updated since the relay started is
-  // found, and a version folder that is gone is not used. With none the
-  // lookup throws, and the conversation gets the launch note.
-  const sdkPath = resolveCopilotSdkLaunchPath({ config, env: sessionWorkerLaunchEnv });
-  if (providerType !== 'openai') {
-    return applyCopilotSdkProviderEnvironment(cleared, {
-      enabled: true,
-      model: String(runtimeSession?.provider_model || runtimeSession?.model || '').trim(),
-      sdkPath,
-    });
-  }
-  const settings = getOpenAIProviderSettings();
-  const model = String(runtimeSession?.provider_model || runtimeSession?.model || '').trim();
-  // BYOK first, worker kind second: the OpenAI applier owns the
-  // COPILOT_PROVIDER_* family (the SDK worker re-expresses it as the session's
-  // inference.providers because the runtime ignores it for SDK-created
-  // sessions), and the SDK applier adds the worker kind on top.
-  const openAiEnv = applyOpenAIProviderEnvironment(cleared, {
-    enabled: true,
-    apiKey: settings.apiKey,
-    model,
-    baseUrl: settings.baseUrl,
-  });
-  return applyCopilotSdkProviderEnvironment(openAiEnv, { enabled: true, model, sdkPath });
-}
-// The session's environment plus its agent token: OAR_AGENT_TOKEN is what the
-// worker, its CLI, the CLI's tools and MCP servers authenticate with. It opens
-// only the routes agents may use (shared/relay-route-policy.mjs).
-function buildSessionWorkerLaunchEnvWithAgentToken(targetSessionId) {
-  const env = buildSessionWorkerLaunchEnvForSession(targetSessionId);
-  const normalizedTargetSessionId = String(targetSessionId || '').trim();
-  const runtimeSession = stmts.getRuntimeSessionBySdkSessionId.get(normalizedTargetSessionId)
-    || stmts.getRuntimeSessionByConversation.get(normalizedTargetSessionId)
-    || null;
-  const agentToken = agentTokenForConversation(runtimeSession?.conversation_id || normalizedTargetSessionId);
-  const next = { ...env };
-  delete next[AGENT_TOKEN_ENV];
-  if (agentToken) next[AGENT_TOKEN_ENV] = agentToken;
-  return next;
-}
+// The relay's base launch environment, built once, and each session's over
+// it (services/session-worker-launch-env.mjs), read through deps at each
+// call; `config` is a getter, the runtime's binding being a `let`.
+const sessionWorkerLaunchEnv = buildSessionWorkerLaunchEnv({ repoRoot: REPO_ROOT, serverDir: __dirname, configPath: CONFIG_PATH });
+const { buildSessionWorkerLaunchEnvWithAgentToken } = createSessionWorkerLaunchEnv({
+  stmts,
+  get config() { return config; },
+  sessionWorkerLaunchEnv,
+  dataDir: DATA_DIR,
+  deepseekClaudeConfigDir: DEEPSEEK_CLAUDE_CONFIG_DIR,
+  getCursorProviderSettings,
+  getDeepSeekProviderSettings,
+  getClaudeApiProviderSettings,
+  readGrokApiKey,
+  getOpenAIProviderSettings,
+  agentTokenForConversation,
+});
 // Under a systemd user service, session workers start in scopes of their
 // own (worker-scope.mjs); asked once, at the first worker start.
 const workerScope = createWorkerScope({ hosting: detectRelayHosting(), log: (message) => console.log(`${runtimeLogPrefix()}${message}`) });
@@ -1743,107 +1597,22 @@ const agentSdkLaunchGate = createAgentSdkLaunchGate({
 const deferLaunchWhileCliSpawnDisabled = createCliSpawnDisabledDeferral({
   log: (line) => console.log(`${runtimeLogPrefix()}${line}`),
 });
-async function spawnSessionWorkerCli(targetSessionId, { allowProcessReuse = true } = {}) {
-  const normalizedTargetSessionId = String(targetSessionId || '').trim();
-  if (!normalizedTargetSessionId) {
-    throw new Error('missing-target-session-id');
-  }
-  // An unreadable process list must not stop every launch on the relay
-  // (2026-10-01: a control byte in one command line did, for an hour).
-  // The environment goes with the first report of a launch only; the pid poll
-  // reads the list up to ten more times.
-  let processListEnvironmentLogged = false;
-  const warnProcessListUnreadable = (error) => {
-    const environment = processListEnvironmentLogged ? '' : `; ${describeSpawnEnvironment(process.env)}`;
-    processListEnvironmentLogged = true;
-    console.warn(`${runtimeLogPrefix()}worker launcher: process list unreadable, launching session=${normalizedTargetSessionId.slice(0, 8)} without the reuse check: ${describeExecError(error)}${environment}`);
-  };
-  if (allowProcessReuse) {
-    let liveWorker = null;
-    try {
-      // Fresh: a cached list can be from before a stop, and name the process
-      // it ended (or the pid it had, handed to another process since).
-      liveWorker = await sessionWorkerProcessInspector.findProcessForSessionAsync(normalizedTargetSessionId, { fresh: true });
-    } catch (error) {
-      warnProcessListUnreadable(error);
-    }
-    // The listed process can have ended since, and its pid gone to another
-    // process: reused only while the process at the pid is the session's by
-    // its identity (Windows: the row's start time; everywhere: a command line
-    // that names the session), not merely while some process has the pid.
-    // On Windows the fresh row is that identity; no second read.
-    const liveIdentity = liveWorker?.processId
-      ? await identityOfListedWorker(liveWorker, { platform: process.platform, identityOf: readWorkerProcessIdentity })
-      : null;
-    // Only a session worker is reused, of whatever kind. A Copilot CLI an
-    // earlier version started for the session is stopped as the kill route
-    // stops a session's processes, and the launch below starts its worker.
-    const listed = liveWorker?.processId
-      ? judgeListedSessionProcess({
-        row: liveWorker,
-        current: liveIdentity,
-        sdkSessionId: normalizedTargetSessionId,
-        isAlive: (pid) => isProcessAlive(pid),
-      })
-      : 'none';
-    if (listed === 'leftover' && !isCliSpawnDisabled(sessionWorkerLaunchEnv)) {
-      await stopLeftoverSessionProcess({
-        sdkSessionId: normalizedTargetSessionId,
-        stop: () => stopSessionWorkerProcesses({
-          sdkSessionId: normalizedTargetSessionId,
-          processInspector: sessionWorkerProcessInspector,
-          isPidAliveImpl: isProcessAlive,
-          killTmuxSessionImpl: killTmuxSession,
-        }),
-        log: (line) => console.warn(`${runtimeLogPrefix()}${line}`),
-      });
-    }
-    if (listed === 'worker') {
-      const workerId = `worker-${normalizedTargetSessionId.slice(0, 8)}`;
-      console.log(`${runtimeLogPrefix()}worker launcher: reused ${workerId} session=${normalizedTargetSessionId.slice(0, 8)} pid=${liveWorker.processId}`);
-      return { workerId, pid: liveWorker.processId };
-    }
-  }
-  // A test relay launches nothing: deferred for good, so the turn stays
-  // queued for a worker that reports by itself.
-  if (isCliSpawnDisabled(sessionWorkerLaunchEnv)) return deferLaunchWhileCliSpawnDisabled(normalizedTargetSessionId);
-  // Copilot switched off since a send or a prime checked: no Copilot worker, whoever asked; its rows fail with the switch's note.
-  if (failCopilotRowsWithoutLaunch(normalizedTargetSessionId)) return { deferred: 'COPILOT_SWITCHED_OFF' };
-  const resolvedWorkspaceRoot = resolveLaunchWorkspaceRootForSession(normalizedTargetSessionId);
-  const workerLaunchEnv = buildSessionWorkerLaunchEnvWithAgentToken(normalizedTargetSessionId);
-  // Synchronous: nothing between the gate and the launch can start a
-  // second worker for the session.
-  const agentSdkDir = agentSdkLaunchGate.check(normalizedTargetSessionId, resolveWorkerKind(workerLaunchEnv));
-  if (agentSdkDir.deferred) return { deferred: agentSdkDir.deferred };
-  if (agentSdkDir.dir) workerLaunchEnv[agentSdkDirEnvName(agentSdkDir.sdk)] = agentSdkDir.dir;
-  const launched = await launchSessionCli({
-    workerScope,
-    targetSessionId: normalizedTargetSessionId,
-    cwd: resolvedWorkspaceRoot,
-    env: workerLaunchEnv,
-    platform: process.platform,
-    spawnImpl: spawn,
-    execFileSyncImpl: execFileSync,
-    processInspector: sessionWorkerProcessInspector,
-    allowProcessReuse,
-    readProcessIdentity: readWorkerProcessIdentity,
-    onProcessListError: warnProcessListUnreadable,
-    log: (message) => console.warn(`${runtimeLogPrefix()}${message}`),
-  });
-  const workerPid = Number.isInteger(Number(launched?.pid)) ? Number(launched.pid) : null;
-  // The worker leases its folder when it loads the SDK; this covers the
-  // seconds before, so no clean-up takes it in between.
-  if (agentSdkDir.dir && workerPid) agentSdkStore.lease(agentSdkDir.dir, workerPid);
-  const workerId = `worker-${normalizedTargetSessionId.slice(0, 8)}`;
-  const launchMode = String(launched?.launchMode || 'detached').trim();
-  const tmuxSessionName = String(launched?.tmuxSessionName || '').trim();
-  // "spawned" used to be logged even when the launcher reused a live tmux pane,
-  // which made spawn counts meaningless: a crash-looping session and a healthy
-  // one produced the same line. Report what actually happened.
-  const launchVerb = launched?.reused === true ? 'reused' : 'spawned';
-  console.log(`${runtimeLogPrefix()}worker launcher: ${launchVerb} ${workerId} session=${normalizedTargetSessionId.slice(0, 8)} pid=${workerPid || 'none'} mode=${launchMode}${tmuxSessionName ? ` tmux=${tmuxSessionName}` : ''}`);
-  return { workerId, pid: workerPid, reused: launched?.reused === true };
-}
+// The launch of a session's worker (services/session-worker-spawn.mjs), the
+// supervisor's spawnWorker below; deps are read at each launch.
+const { spawnSessionWorkerCli } = createSessionWorkerSpawn({
+  sessionWorkerProcessInspector,
+  readWorkerProcessIdentity,
+  isProcessAlive,
+  sessionWorkerLaunchEnv,
+  runtimeLogPrefix,
+  deferLaunchWhileCliSpawnDisabled,
+  failCopilotRowsWithoutLaunch,
+  resolveLaunchWorkspaceRootForSession,
+  buildSessionWorkerLaunchEnvWithAgentToken,
+  agentSdkLaunchGate,
+  agentSdkStore,
+  workerScope,
+});
 // The note in the conversation while a session's worker cannot be started
 // (worker-launch-note-service.mjs). `io` exists only later in boot; the
 // supervisor reports launch episodes at run time, never during boot.
@@ -1942,115 +1711,9 @@ function emitUpdateState() {
   try { io.emit('update_state', buildUpdateStatePayload()); } catch {}
 }
 
-async function stopSessionWorkerForProviderRebind(sdkSessionId) {
-  const sessionId = String(sdkSessionId || '').trim();
-  if (!sessionId) return false;
-  const currentWorker = sessionWorkerRegistry?.getWorker?.(sessionId) || null;
-  sessionWorkerSupervisor?.markKilled?.(sessionId);
-  const cancelledStart = await sessionWorkerSupervisor?.cancelPendingStart?.(sessionId, { wait: true });
-  // Read off the thread; an unreadable list throws, and this caller treats
-  // that as fatal (a rebind next to a process it could not see is worse).
-  const discoveredProcesses = process.platform === 'win32'
-    ? await sessionWorkerProcessInspector.findWindowsProcessTreeForSessionAsync(sessionId, { fresh: true })
-    : await sessionWorkerProcessInspector.findProcessesForSessionAsync(sessionId, { fresh: true });
-  const currentWorkerPid = Number(currentWorker?.pid);
-  const hadActiveWorker = discoveredProcesses.some((entry) => isProcessAlive(Number(entry?.processId)))
-    || (Number.isInteger(currentWorkerPid) && currentWorkerPid > 0 && isProcessAlive(currentWorkerPid))
-    || cancelledStart?.hadPending === true;
-  if (!hadActiveWorker) {
-    sessionWorkerRegistry?.removeWorker?.(sessionId);
-    sessionWorkerSupervisor?.clearRestartSchedule?.(sessionId, { resetKilledMarker: true });
-    sessionWorkerSupervisor?.resetHealth?.(sessionId, { clearFailureCount: false });
-    return false;
-  }
-
-  const stopped = await stopSessionWorkerProcesses({
-    sdkSessionId: sessionId,
-    worker: currentWorker,
-    processInspector: sessionWorkerProcessInspector,
-    isPidAliveImpl: isProcessAlive,
-    killTmuxSessionImpl: killTmuxSession,
-  });
-  // This caller treats a surviving process as fatal; the CWD relaunch route
-  // instead reports it, so the shared service never throws on its own.
-  if (!stopped.ok) {
-    throw new Error(stopped.error || `worker-stop-timeout:${(stopped.remainingPids || []).join(',')}`);
-  }
-
-  sessionWorkerRegistry?.removeWorker?.(sessionId);
-  sessionWorkerSupervisor?.clearRestartSchedule?.(sessionId);
-  sessionWorkerSupervisor?.resetHealth?.(sessionId, { clearFailureCount: false });
-  return true;
-}
-
-async function rebindUnstartedOpenAIConversationModel({ conversationId, model } = {}) {
-  const normalizedConversationId = String(conversationId || '').trim();
-  const nextModel = String(model || '').trim();
-  const runtimeSession = normalizedConversationId
-    ? stmts.getRuntimeSessionByConversation.get(normalizedConversationId)
-    : null;
-  if (!runtimeSession || String(runtimeSession.provider_type || '').trim().toLowerCase() !== 'openai') {
-    throw new Error('openai-runtime-session-not-found');
-  }
-  const previousModel = String(runtimeSession.provider_model || runtimeSession.model || '').trim();
-  if (!nextModel || nextModel === previousModel) return runtimeSession;
-  const messageCount = Number(stmts.getConversationMessageCount.get(normalizedConversationId)?.count || 0);
-  const activeQueueCount = Number(stmts.getConversationActiveQueueCount.get(normalizedConversationId)?.count || 0);
-  if (messageCount > 0 || activeQueueCount > 0) {
-    throw new Error('openai-session-model-locked');
-  }
-  const ownerSessionId = String(
-    runtimeSession.sdk_session_id
-    || stmts.getConv.get(normalizedConversationId)?.sdk_session_id
-    || normalizedConversationId,
-  ).trim();
-  let workerWasStopped = false;
-  let providerWasUpdated = false;
-  try {
-    if (ownerSessionId) {
-      workerWasStopped = await stopSessionWorkerForProviderRebind(ownerSessionId);
-    }
-    stmts.updateRuntimeSessionProvider.run(
-      'openai',
-      nextModel,
-      nextModel,
-      new Date().toISOString(),
-      runtimeSession.id,
-    );
-    providerWasUpdated = true;
-    if (workerWasStopped && ownerSessionId) {
-      sessionWorkerSupervisor?.clearRestartSchedule?.(ownerSessionId, { resetKilledMarker: true });
-      const ensured = await sessionWorkerSupervisor?.ensureWorker?.(ownerSessionId, {
-        allowProcessReuse: false,
-      });
-      if (!ensured?.ok) throw new Error(ensured?.error || 'worker-relaunch-failed');
-    }
-    return stmts.getRuntimeSessionByConversation.get(normalizedConversationId);
-  } catch (error) {
-    if (providerWasUpdated) {
-      stmts.updateRuntimeSessionProvider.run(
-        'openai',
-        previousModel,
-        previousModel,
-        new Date().toISOString(),
-        runtimeSession.id,
-      );
-    }
-    if (workerWasStopped && ownerSessionId) {
-      sessionWorkerSupervisor?.clearRestartSchedule?.(ownerSessionId, { resetKilledMarker: true });
-      await sessionWorkerSupervisor?.ensureWorker?.(ownerSessionId, {
-        allowProcessReuse: false,
-      });
-    }
-    throw error;
-  }
-}
-
-function queueCounts() {
-  const rows = stmts.countStatus.all();
-  const map = Object.fromEntries(rows.map(r => [r.status, r.cnt]));
-  return { pendingCount: map.pending || 0, processingCount: map.processing || 0, parkedCount: map.parked || 0 };
-}
+// The OpenAI empty-chat model rebind and its worker stop
+// (services/provider-rebind.mjs); deps are read at each call.
+const { rebindUnstartedOpenAIConversationModel } = createProviderRebind({ stmts, sessionWorkerRegistry, sessionWorkerSupervisor, sessionWorkerProcessInspector, isProcessAlive });
 
 // ─── Queued relay restart / shutdown ─────────────────────────────────────────
 // A request waits until no turn is processing and holds new turns meanwhile
@@ -2058,98 +1721,39 @@ function queueCounts() {
 // of acting (services/relay-restart-queue.mjs). Every client shows a banner
 // with what it waits for, from `relay_shutdown_state` (sent on each change
 // and on connect).
-const relayRestartMaxWaitOverrideMs = resolveRelayRestartMaxWaitOverrideMs(process.env);
-if (relayRestartMaxWaitOverrideMs !== null) {
-  console.log(`${runtimeLogPrefix()}Relay restart max wait pinned to ${relayRestartMaxWaitOverrideMs} ms (OAR_RELAY_RESTART_MAX_WAIT_MS)`);
-}
-function getRelayRestartMaxWaitMinutes() {
-  return readRelayRestartMaxWaitSetting(readAppSettingValue(RELAY_RESTART_MAX_WAIT_SETTING_KEY));
-}
-function setRelayRestartMaxWaitMinutes(value) {
-  if (!stmts.upsertAppSetting) return { ok: false, error: 'Relay restart settings are unavailable' };
-  const parsed = parseRelayRestartMaxWaitUpdate(value);
-  if (!parsed.ok) return parsed;
-  stmts.upsertAppSetting.run(RELAY_RESTART_MAX_WAIT_SETTING_KEY, String(parsed.minutes), new Date().toISOString());
-  // A queued request measures its current period against the new value.
-  relayRestartQueue.refresh();
-  return { ok: true, maxWaitMinutes: parsed.minutes };
-}
-let restartPictureCollector = null;
-// What a restart would wait for, hold and leave running (the confirmation
-// asks before anything is queued). Built on first use: the background-work
-// view is set up further down.
-function collectRestartPicture({ action = 'restart' } = {}) {
-  if (!restartPictureCollector) {
-    restartPictureCollector = createRestartPictureCollector({
-      db,
-      backgroundWorkView,
-      workerScopes: () => workerScope.inUse(),
-      listHeldTasks: () => backgroundTaskStore.listRestored().map(({ key, task }) => ({
-        conversationId: resolveConversationRecord({ conversationId: key, sdkSessionId: key })?.id || key,
-        description: task?.description || task?.taskType || '',
-      })),
-      providerOf: (conversationId) => stmts.getRuntimeSessionByConversation?.get?.(conversationId)?.provider_type,
-      titleOf: (conversationId) => hostActivityTitle(conversationId),
-    });
-  }
-  return restartPictureCollector({ action });
-}
-const relayRestartQueue = createRelayRestartQueue({
-  getCounts: () => queueCounts(),
-  collectPicture: collectRestartPicture,
-  startShutdown: ({ action, reason, requestedBy, requestedAt }) => {
-    const exitCode = action === 'restart' ? RELAY_RESTART_EXIT_CODE : 0;
-    // The next start tells the conversations that asked for relay_restarted
-    // how this one ended (services/relay-event-service.mjs).
-    try { relayEventService?.noteRelayExit({ action, reason, requestedBy, requestedAt }); } catch {}
-    sessionWorkerWebSocketService.emitDraining(`api-${action}:${reason}`);
-    void shutdownRuntime(`api-${action}:${reason}`, { exitCode });
-  },
-  getMaxWaitMs: () => (relayRestartMaxWaitOverrideMs !== null
-    ? relayRestartMaxWaitOverrideMs
-    : getRelayRestartMaxWaitMinutes() * 60_000),
-  isShuttingDown: () => runtimeShutdownStarted,
-  onStateChange: (state) => {
-    try { io.emit('relay_shutdown_state', state); } catch {}
-  },
-  onMaxWaitReached: (state) => {
-    const sessions = Array.isArray(state.waitingFor) ? state.waitingFor.length : 0;
-    const minutes = Math.max(1, Math.round(Number(state.maxWaitMs || 0) / 60_000));
-    void pushDispatchService.notifyRelayRestart({
-      body: `The queued relay ${state.action} has waited ${minutes} min for ${sessions} session${sessions === 1 ? '' : 's'}. Restart now, keep waiting or cancel it.`,
-    });
-  },
-  logger: console,
-  logPrefix: () => runtimeLogPrefix(),
+// The wiring, the setting and the routes' calls live in
+// services/relay-restart-control.mjs; deps are read at each call. The
+// runtime's flag is only read there: shutdownRuntime() sets it.
+const relayRestartControl = createRelayRestartControl({
+  db,
+  stmts,
+  readAppSettingValue,
+  workerScope,
+  get backgroundTaskStore() { return backgroundTaskStore; },
+  resolveConversationRecord,
+  get backgroundWorkView() { return backgroundWorkView; },
+  get hostActivityTitle() { return hostActivityTitle; },
+  get relayEventService() { return relayEventService; },
+  get sessionWorkerWebSocketService() { return sessionWorkerWebSocketService; },
+  shutdownRuntime,
+  get runtimeShutdownStarted() { return runtimeShutdownStarted; },
+  get io() { return io; },
+  pushDispatchService,
+  wakeSessionWorkerQueue,
+  runtimeLogPrefix,
 });
-
-function relayShutdownStatePayload() {
-  return relayRestartQueue.getState();
-}
-
-function cancelRelayShutdown({ requestedBy = 'localhost-api' } = {}) {
-  const result = relayRestartQueue.cancel({ requestedBy });
-  if (result?.cancelled) {
-    relayEventService?.noteRestartCancelled();
-    // The queued restart held deliveries back: they go out now.
-    wakeSessionWorkerQueue('restart-cancelled');
-  }
-  return result;
-}
-
-function keepWaitingForRelayShutdown({ requestedBy = 'localhost-api' } = {}) {
-  return relayRestartQueue.keepWaiting({ requestedBy });
-}
-
-function requestRelayShutdown(options = {}) {
-  // The loop guard of relay_restarted: a conversation whose turn answers the
-  // last restart is not woken by this one. Noted first, since an immediate
-  // request exits from inside the call.
-  if (!runtimeShutdownStarted) relayEventService?.noteRestartRequested();
-  const result = relayRestartQueue.request(options);
-  if (!relayRestartQueue.isQueued() && !runtimeShutdownStarted) relayEventService?.noteRestartCancelled();
-  return result;
-}
+const {
+  queueCounts,
+  relayRestartMaxWaitOverrideMs,
+  getRelayRestartMaxWaitMinutes,
+  setRelayRestartMaxWaitMinutes,
+  collectRestartPicture,
+  relayRestartQueue,
+  relayShutdownStatePayload,
+  cancelRelayShutdown,
+  keepWaitingForRelayShutdown,
+  requestRelayShutdown,
+} = relayRestartControl;
 
 function resolveSessionStateRoot() {
   const envOverride = String(process.env.COPILOT_SESSION_STATE_DIR || '').trim();
@@ -2426,31 +2030,22 @@ const taskOutputSnapshots = createTaskOutputSnapshots();
 // workspace that was busy since the request. The relay-side signals are read
 // synchronously each tick; CI is refreshed in the background and read from
 // the last snapshot (a never-checked workspace counts as busy).
-const hostActivityWorkerStatuses = new Set(['starting', 'ready', 'processing']);
-function hostActivityPidAlive(pidValue) {
-  const pid = Number(pidValue);
-  if (!Number.isInteger(pid) || pid <= 0) return true;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return error?.code === 'EPERM';
-  }
-}
-function hostActivityWorkerAlive(key) {
-  const worker = sessionWorkerRegistry?.getWorker?.(key)
-    || sessionWorkerRegistry?.getWorkerByConversationId?.(key)
-    || null;
-  if (!worker) return false;
-  return hostActivityWorkerStatuses.has(String(worker.status || '').trim().toLowerCase())
-    && hostActivityPidAlive(worker.pid);
-}
-const hostSuspendWatchedConversationIds = new Set();
-const githubCiActivityService = createGitHubCiActivityService({ logger: console });
-function hostActivityTitle(conversationId, fallbackTitle = null) {
-  const title = String(fallbackTitle || stmts.getConv?.get?.(conversationId)?.title || '').trim();
-  return title || String(conversationId || '').slice(0, 8);
-}
+// The activity and the suspend service live in services/host-activity.mjs;
+// deps are read at each call.
+const {
+  hostActivityWorkerAlive,
+  hostActivityTitle,
+  collectHostActivity,
+  hostSuspendService,
+} = createHostActivity({
+  stmts,
+  sessionWorkerRegistry,
+  get usageLimitPauseService() { return usageLimitPauseService; },
+  get backgroundWorkView() { return backgroundWorkView; },
+  resolveConversationWorkspaceState,
+  get io() { return io; },
+  pushDispatchService,
+});
 const backgroundWorkView = createBackgroundWorkView({
   store: backgroundTaskStore,
   db,
@@ -2461,64 +2056,6 @@ const backgroundWorkView = createBackgroundWorkView({
   conversationIdOf: (sessionId) => resolveConversationRecord({ conversationId: sessionId, sdkSessionId: sessionId })?.id,
   providerOf: (conversationId) => stmts.getRuntimeSessionByConversation?.get?.(conversationId)?.provider_type,
   titleOf: (conversationId) => hostActivityTitle(conversationId),
-});
-function collectHostActivity({ request = null } = {}) {
-  const blockers = [];
-  const turnsByConversation = stmts.listActiveQueueCountsByConversation?.all?.() || [];
-  for (const row of turnsByConversation) {
-    const conversationId = String(row.conversation_id || '');
-    if (!conversationId) continue;
-    hostSuspendWatchedConversationIds.add(conversationId);
-    const count = Number(row.cnt || 0);
-    // A turn paused at the Claude usage limit is work still owed: the host
-    // stays up for one that resumes by itself, not for one that waits for
-    // the user.
-    const pause = count === 1 ? usageLimitPauseService.getPause(conversationId) : null;
-    if (pause && !pause.auto) continue;
-    blockers.push({
-      kind: 'turn',
-      conversationId,
-      title: hostActivityTitle(conversationId, row.title),
-      count,
-      detail: pause
-        ? `turn paused at the Claude ${pause.label} until ${pause.resumeAt}`
-        : (count > 1 ? `${count} turns running` : 'turn running'),
-    });
-  }
-  // Background work of live workers, and a runtime too young to know of it
-  // (services/background-work-view.mjs).
-  for (const blocker of backgroundWorkView.blockers()) {
-    if (blocker.conversationId) hostSuspendWatchedConversationIds.add(blocker.conversationId);
-    blockers.push(blocker);
-  }
-  const runningSubagents = Number(stmts.countRunningSubagentRuns?.get?.()?.cnt || 0);
-  // CI is only worth a network round-trip for workspaces that were busy since
-  // the request (or, for the modal's peek, that are busy right now).
-  const roots = [...hostSuspendWatchedConversationIds]
-    .map((conversationId) => {
-      try { return resolveConversationWorkspaceState({ conversationId })?.currentWorkspaceRootPath || ''; } catch { return ''; }
-    })
-    .filter(Boolean);
-  if (roots.length) void githubCiActivityService.describeRuns(roots).catch(() => {});
-  const ci = roots.length ? githubCiActivityService.snapshot(roots) : { repos: [], unknown: [], blockers: [] };
-  blockers.push(...ci.blockers);
-  if (!request && !hostSuspendService.getState().pending) hostSuspendWatchedConversationIds.clear();
-  return { blockers, runningSubagents, ci };
-}
-const hostSuspendService = createHostSuspendService({
-  collectActivity: collectHostActivity,
-  runSuspend: () => runHostSuspendToRam({ logger: console }),
-  logger: console,
-  onStateChange: (state) => {
-    if (state.status === 'idle') hostSuspendWatchedConversationIds.clear();
-    try { io.emit('host_suspend_state', state); } catch {}
-  },
-  onSuspended: () => {
-    void pushDispatchService.notifyHostSuspend({ body: 'All agents finished; the host is suspending now.' });
-  },
-  onDropped: (state, reason) => {
-    void pushDispatchService.notifyHostSuspend({ body: `Queued host suspend dropped: relay ${reason || 'restarting'}.` });
-  },
 });
 
 const usageLimitPauseService = createUsageLimitPauseService({
@@ -2677,10 +2214,11 @@ const relayAskService = createRelayAskService({
   emit: (event, payload) => io.emit(event, payload),
   relayEvents: relayEventService,
   notifyAsk: (question) => pushDispatchService.notifyAsk?.(question), // every new card; the web push takes urgency "now" only.
-  // The loop guard's card for a held firing, a plan stub's answer (refused while its project is archived or moving); both built later.
+  // The loop guard's card for a held firing, a plan stub's answer (refused while its project is archived or moving), an answering relay's name; all built later.
   onSystemAnswer: (ask) => remoteRelayDispatcher.loopGuardCardAnswered(ask),
   onAnswered: (ask) => projectParts.service().answerStub(ask.id, { answer: ask.answer, choice: ask.choice, dismissed: ask.status === 'dismissed' }),
   checkAnswer: (ask) => projectParts.service().stubAnswerBlock(ask.id),
+  relayNameOf: (relayId) => remoteRelayRegistry.listAll().find((entry) => entry?.relayId === relayId)?.name || null,
   logger: console,
 });
 if (!relayAskService.isAvailable()) console.warn(`[relay-asks] not available this boot: ${relayAskService.problem()}`);
@@ -3176,172 +2714,13 @@ const io         = new Server(httpServer, {
     skipMiddlewares: true,
   },
 });
-const SHARED_VIEWER_STALE_MS = 45_000;
-const SHARED_VIEWER_MAX_PER_CONVERSATION = Number.isFinite(Number(config.sharedPresenceMaxPerConversation))
-  ? Math.max(1, Math.trunc(Number(config.sharedPresenceMaxPerConversation)))
-  : 200;
-const SHARED_VIEWER_MAX_GLOBAL = Number.isFinite(Number(config.sharedPresenceMaxGlobal))
-  ? Math.max(SHARED_VIEWER_MAX_PER_CONVERSATION, Math.trunc(Number(config.sharedPresenceMaxGlobal)))
-  : 5_000;
-const sharedViewersByConversation = new Map();
-// Armed when the first share viewer arrives, disarmed by the prune that
-// leaves none: a relay nobody watches through a share link has no timer.
-const sharedViewerPruneTimer = createArmableInterval({
-  intervalMs: 5_000,
-  tick: () => {
-    pruneSharedViewerPresence();
-    return sharedViewersByConversation.size > 0;
-  },
-});
-
-function sanitizeSharedViewerId(value) {
-  const id = String(value || '').trim().replace(/[^a-zA-Z0-9:_-]+/g, '');
-  if (!id) return '';
-  return id.slice(0, 128);
-}
-
-function getSharedWatcherCount(conversationId) {
-  const convId = String(conversationId || '').trim();
-  if (!convId) return 0;
-  const viewers = sharedViewersByConversation.get(convId);
-  return viewers instanceof Map ? viewers.size : 0;
-}
-
-function emitConversationWatcherCount(conversationId) {
-  const convId = String(conversationId || '').trim();
-  if (!convId) return 0;
-  const watcherCount = getSharedWatcherCount(convId);
-  io.emit('conversation_watchers', { conversationId: convId, watcherCount });
-  return watcherCount;
-}
-
-function pruneSharedViewersMap(viewers, now = Date.now()) {
-  if (!(viewers instanceof Map) || viewers.size === 0) return false;
-  let changed = false;
-  for (const [key, entry] of viewers.entries()) {
-    const lastSeenAt = Number(entry?.lastSeenAt || 0);
-    if (!Number.isFinite(lastSeenAt) || (now - lastSeenAt) > SHARED_VIEWER_STALE_MS) {
-      viewers.delete(key);
-      changed = true;
-    }
-  }
-  return changed;
-}
-
-function evictOldestSharedViewerFromMap(viewers) {
-  if (!(viewers instanceof Map) || viewers.size === 0) return false;
-  let oldestKey = '';
-  let oldestSeenAt = Number.POSITIVE_INFINITY;
-  for (const [key, entry] of viewers.entries()) {
-    const seenAt = Number(entry?.lastSeenAt || 0);
-    const normalizedSeenAt = Number.isFinite(seenAt) ? seenAt : 0;
-    if (normalizedSeenAt < oldestSeenAt) {
-      oldestSeenAt = normalizedSeenAt;
-      oldestKey = key;
-    }
-  }
-  if (!oldestKey) return false;
-  viewers.delete(oldestKey);
-  return true;
-}
-
-function countSharedViewerEntries() {
-  let total = 0;
-  for (const viewers of sharedViewersByConversation.values()) {
-    if (viewers instanceof Map) total += viewers.size;
-  }
-  return total;
-}
-
-function evictOldestSharedViewerGlobally() {
-  let targetConversationId = '';
-  let targetKey = '';
-  let oldestSeenAt = Number.POSITIVE_INFINITY;
-  for (const [conversationId, viewers] of sharedViewersByConversation.entries()) {
-    if (!(viewers instanceof Map) || viewers.size === 0) continue;
-    for (const [key, entry] of viewers.entries()) {
-      const seenAt = Number(entry?.lastSeenAt || 0);
-      const normalizedSeenAt = Number.isFinite(seenAt) ? seenAt : 0;
-      if (normalizedSeenAt < oldestSeenAt) {
-        oldestSeenAt = normalizedSeenAt;
-        targetConversationId = String(conversationId || '').trim();
-        targetKey = key;
-      }
-    }
-  }
-  if (!targetConversationId || !targetKey) return '';
-  const viewers = sharedViewersByConversation.get(targetConversationId);
-  if (!(viewers instanceof Map)) return '';
-  viewers.delete(targetKey);
-  if (viewers.size <= 0) sharedViewersByConversation.delete(targetConversationId);
-  return targetConversationId;
-}
-
-function pruneSharedViewerPresence() {
-  const now = Date.now();
-  const changedConversations = [];
-  for (const [conversationId, viewers] of sharedViewersByConversation.entries()) {
-    if (!(viewers instanceof Map) || viewers.size === 0) {
-      sharedViewersByConversation.delete(conversationId);
-      continue;
-    }
-    const before = viewers.size;
-    pruneSharedViewersMap(viewers, now);
-    if (viewers.size === 0) {
-      sharedViewersByConversation.delete(conversationId);
-    }
-    if (before !== viewers.size) {
-      changedConversations.push(String(conversationId || '').trim());
-    }
-  }
-  for (const conversationId of changedConversations) {
-    emitConversationWatcherCount(conversationId);
-  }
-}
-
-function markSharedViewerPresence({ conversationId, token, viewerId } = {}) {
-  const convId = String(conversationId || '').trim();
-  const shareToken = String(token || '').trim();
-  const viewer = sanitizeSharedViewerId(viewerId);
-  if (!convId || !shareToken || !viewer) return { ok: false, watcherCount: 0 };
-  const key = `${shareToken}:${viewer}`;
-  let viewers = sharedViewersByConversation.get(convId);
-  if (!(viewers instanceof Map)) {
-    viewers = new Map();
-    sharedViewersByConversation.set(convId, viewers);
-  }
-  const now = Date.now();
-  pruneSharedViewersMap(viewers, now);
-  const isNewViewer = !viewers.has(key);
-  if (isNewViewer) {
-    while (viewers.size >= SHARED_VIEWER_MAX_PER_CONVERSATION) {
-      if (!evictOldestSharedViewerFromMap(viewers)) break;
-    }
-    if (viewers.size >= SHARED_VIEWER_MAX_PER_CONVERSATION) {
-      emitConversationWatcherCount(convId);
-      return { ok: false, watcherCount: viewers.size, capped: true };
-    }
-    while (countSharedViewerEntries() >= SHARED_VIEWER_MAX_GLOBAL) {
-      const evictedConversationId = evictOldestSharedViewerGlobally();
-      if (!evictedConversationId) break;
-      if (evictedConversationId !== convId) emitConversationWatcherCount(evictedConversationId);
-    }
-    if (countSharedViewerEntries() >= SHARED_VIEWER_MAX_GLOBAL) {
-      emitConversationWatcherCount(convId);
-      return { ok: false, watcherCount: viewers.size, capped: true };
-    }
-  }
-  const before = viewers.size;
-  viewers.set(key, { lastSeenAt: now });
-  sharedViewerPruneTimer.arm();
-  const watcherCount = viewers.size;
-  if (before !== watcherCount) {
-    emitConversationWatcherCount(convId);
-  } else {
-    io.emit('conversation_watchers', { conversationId: convId, watcherCount });
-  }
-  return { ok: true, watcherCount, capped: false };
-}
+// Who watches a conversation through a share link
+// (services/shared-viewer-presence.mjs); deps are read at each call.
+const {
+  getSharedWatcherCount,
+  markSharedViewerPresence,
+  sharedViewerPruneTimer,
+} = createSharedViewerPresence({ get config() { return config; }, io });
 async function requestSessionWorkerSocketDelivery({ sessionId, pid, reason = 'worker-ready', workerKind = null } = {}) {
   const requesterSessionId = String(sessionId || '').trim();
   if (!requesterSessionId) return { message: null, reason: 'missing-session-id' };
@@ -4558,9 +3937,9 @@ relayEventLinkService = createRelayEventLinkService({
   client: remoteRelayClient,
   logger: console,
 });
-// The answers to asks this relay's agents put on paired relays.
+// The answers to asks this relay's agents put on paired relays; the person's answers held for theirs.
 const relayAskLinkService = createRelayAskLinkService({
-  asks: relayAskService,
+  asks: relayAskService, db, emit: (event) => io.emit(event),
   registry: remoteRelayRegistry,
   client: remoteRelayClient,
   logger: console,
@@ -5072,6 +4451,7 @@ const sharedRouteDeps = {
   relayEventService,
   relayScheduleService,
   relayAskService,
+  projectClaims: remoteRelayDispatcher.projectClaims,
   sessionActivityTracker,
   resolveConversationRecord,
   markSharedViewerPresence,
@@ -5096,8 +4476,7 @@ registerMessagesRoutes(app, sharedRouteDeps);
 registerAgentSdkRoutes(app, { auth, io, agentSdkStore });
 registerSessionsRoutes(app, sharedRouteDeps);
 registerConversationGroupRoutes(app, sharedRouteDeps);
-registerAskUserRoutes(app, sharedRouteDeps);
-registerRelayBoardRoutes(app, sharedRouteDeps);
+const cardAnswers = { ...registerAskUserRoutes(app, sharedRouteDeps), ...registerRelayBoardRoutes(app, sharedRouteDeps) };
 registerCacheRoutes(app, sharedRouteDeps);
 registerGitRoutes(app, sharedRouteDeps);
 registerWorkerLogRoutes(app, {
@@ -5142,10 +4521,10 @@ registerRelayAskRoutes(app, {
   // The group each Inbox item's session sits in.
   conversationGroups,
   formatQuestionRow, formatRelayBoardRow,
-  relayAskService, relayAskLinkService,
+  relayAskService, relayAskLinkService, heldAnswers: relayAskLinkService.heldAnswers,
   projects: projectParts,
   remoteRelayInbound,
-  remoteRelayRegistry, remoteRelayClient,
+  remoteRelayRegistry, remoteRelayClient, ...cardAnswers, // answerQuestion, actOnBoard
   questionNotice: (questionId) => pushDispatchService.questionNotice(questionId),
   relayNotices: () => remoteRelayPeerKeys.refusalNoticeItems(),
 });

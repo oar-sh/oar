@@ -1194,6 +1194,16 @@ test('the project actions: permissions, no approval card, and what the text says
     || JSON.stringify(REMOTE_RELAY_TOOL_INPUT_SCHEMA).includes(contract.REMOTE_RELAY_COMMIT_CHECK_LIMIT), 'so does the schema');
 });
 
+test('the project contract: release_claims is a peer path and a peer route; a home offline or too old has its code; the text names a claim and a conflict', async () => {
+  const contract = await import('./remote-relay-contract.mjs');
+  assert.equal(contract.REMOTE_RELAY_PROJECT_PEER_PATHS.release_claims, '/api/remote-projects/release-claims');
+  assert.ok(contract.REMOTE_RELAY_PEER_ROUTES.includes('POST /api/remote-projects/release-claims'));
+  assert.equal(REMOTE_RELAY_ERROR_CODES.projectHomeOffline, 'PROJECT_HOME_OFFLINE');
+  assert.equal(REMOTE_RELAY_ERROR_CODES.projectHomeOutdated, 'PROJECT_HOME_OUTDATED');
+  assert.match(REMOTE_RELAY_TOOL_DESCRIPTION, /Another session's in_progress slice cannot be claimed \(PROJECT_CLAIMED names the holder\)/);
+  assert.match(REMOTE_RELAY_TOOL_DESCRIPTION, /PROJECT_CONFLICT with the current slice, who changed it and when\); re-read and retry if still valid/);
+});
+
 test('the project actions: no relay is left for the tool (the session\'s own project, else this relay), and the shapes are checked', () => {
   assert.deepEqual(validateRemoteRelayToolInput({ action: 'list_projects' }), { ok: true, action: 'list_projects', args: {} });
   assert.deepEqual(validateRemoteRelayToolInput({ action: 'next_slice', relay: 'linux-test', project: 'garden' }),
@@ -1274,7 +1284,7 @@ test('update_project takes milestones.update: milestone required with key, title
   }
   const schema = REMOTE_RELAY_TOOL_INPUT_SCHEMA.properties.milestones.properties.update;
   assert.deepEqual([schema.type, schema.maxItems, schema.items.required], ['array', max, ['milestone']]);
-  assert.deepEqual(Object.keys(schema.items.properties), ['milestone', 'key', 'title', 'goal']);
+  assert.deepEqual(Object.keys(schema.items.properties), ['milestone', 'key', 'title', 'goal', 'version']);
   assert.match(contract.REMOTE_RELAY_TOOL_DESCRIPTION, /milestones \{add, update, order\}/);
 });
 
@@ -1373,7 +1383,7 @@ test('update_project takes slices.move: slice and milestone required, after opti
   }
   const schema = REMOTE_RELAY_TOOL_INPUT_SCHEMA.properties.slices.properties.move;
   assert.deepEqual([schema.type, schema.maxItems, schema.items.required], ['array', max, ['slice', 'milestone']]);
-  assert.deepEqual(Object.keys(schema.items.properties).sort(), ['after', 'milestone', 'slice']);
+  assert.deepEqual(Object.keys(schema.items.properties).sort(), ['after', 'milestone', 'slice', 'version']);
   assert.match(REMOTE_RELAY_TOOL_DESCRIPTION, /moves slices to another milestone of the project \(move \[\{slice, milestone, after\?\}\]/);
   assert.match(REMOTE_RELAY_TOOL_DESCRIPTION, /after a move in the same call, order lists that milestone's slices as they are after the move/);
 });

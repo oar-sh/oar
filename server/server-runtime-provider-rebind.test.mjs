@@ -5,13 +5,16 @@ import { fileURLToPath } from 'node:url';
 
 const sourcePath = fileURLToPath(new URL('./server-runtime.mjs', import.meta.url));
 const source = fs.readFileSync(sourcePath, 'utf8');
+// The rebind and its worker stop are their own module's.
+const rebindPath = fileURLToPath(new URL('./services/provider-rebind.mjs', import.meta.url));
+const rebindSource = fs.readFileSync(rebindPath, 'utf8');
 
 test('inactive provider rebind clears the temporary worker kill marker', () => {
-  const start = source.indexOf('async function stopSessionWorkerForProviderRebind(');
+  const start = rebindSource.indexOf('async function stopSessionWorkerForProviderRebind(');
   // The stop helper now ends where the OpenAI model rebind (its one caller) begins.
-  const end = source.indexOf('\nasync function rebindUnstartedOpenAIConversationModel(', start);
-  assert.ok(start >= 0 && end > start, 'both anchors are in the runtime');
-  const stopWorkerSource = source.slice(start, end);
+  const end = rebindSource.indexOf('\nasync function rebindUnstartedOpenAIConversationModel(', start);
+  assert.ok(start >= 0 && end > start, 'both anchors are in provider-rebind.mjs');
+  const stopWorkerSource = rebindSource.slice(start, end);
   const inactiveBranch = /if \(!hadActiveWorker\) \{([\s\S]*?)\n  \}/.exec(stopWorkerSource)?.[1] || '';
 
   assert.match(
@@ -23,6 +26,8 @@ test('inactive provider rebind clears the temporary worker kill marker', () => {
 
 test('no settings change moves a chat to another provider: the empty-chat rebind is gone', () => {
   assert.doesNotMatch(source, /reconcileUnstartedConversationProviders|provider_rebind_failed/);
+  // Nor in the module that holds the one rebind left (anchored below).
+  assert.doesNotMatch(rebindSource, /reconcileUnstartedConversationProviders|provider_rebind_failed/);
   const routes = fs.readFileSync(fileURLToPath(new URL('./routes/settings-routes.mjs', import.meta.url)), 'utf8');
   assert.doesNotMatch(routes, /reconcileUnstartedConversationProviders|updateRuntimeSessionProvider/);
   // The OpenAI settings live in their own module: no rebind there either.
@@ -41,6 +46,9 @@ test('no settings change moves a chat to another provider: the empty-chat rebind
   const grok = fs.readFileSync(fileURLToPath(new URL('./services/grok-provider-settings.mjs', import.meta.url)), 'utf8');
   assert.match(grok, /function setGrokProviderSettings\(/);
   assert.doesNotMatch(grok, /reconcileUnstartedConversationProviders|provider_rebind_failed/);
-  // Changing an empty OpenAI chat's model keeps its provider, and stays.
-  assert.match(source, /async function rebindUnstartedOpenAIConversationModel\(/);
+  // Changing an empty OpenAI chat's model keeps its provider, and stays:
+  // built once by the runtime, which hands it to the routes.
+  assert.match(rebindSource, /async function rebindUnstartedOpenAIConversationModel\(/);
+  assert.match(source, /\nconst \{ rebindUnstartedOpenAIConversationModel \} = createProviderRebind\(\{ stmts, sessionWorkerRegistry, sessionWorkerSupervisor, sessionWorkerProcessInspector, isProcessAlive \}\);\n/);
+  assert.match(source, /\n  rebindUnstartedOpenAIConversationModel,\n/);
 });

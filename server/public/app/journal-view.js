@@ -139,7 +139,7 @@ import {
   conversationProviderIndicatorKey,
   conversationProviderIndicatorLabel,
 } from './conversation-provider-indicator.mjs';
-import { getInboxWaitingConversationIds } from './inbox-ui.js';
+import { archiveCardsBody, askAboutOpenCards, getInboxWaitingConversationIds } from './inbox-ui.js';
 import { leaveViewsForTranscript } from './main-views.js';
 import { decorateGroupProjectLines, projectGroupMenuItems } from './projects-ui.js';
 import {
@@ -3122,8 +3122,8 @@ export async function toggleArchivedConversations(next = !conversationListArchiv
   await refreshConversations({ preservePagination: false });
 }
 
-async function setConversationArchived(id, archived) {
-  const result = await (archived ? archiveConversationApi(id) : unarchiveConversationApi(id));
+async function setConversationArchived(id, archived, body = {}) {
+  const result = await (archived ? archiveConversationApi(id, body) : unarchiveConversationApi(id));
   if (!result) return false;
   if (result.ok === false) {
     showTransientRelayNotice(
@@ -3194,8 +3194,8 @@ export async function archiveConv(e, id) {
     visualState: view?.visualState,
     running: conversationHasActiveTurn(id) || conversation?.activeTurn === true || view?.processing === true,
   });
-  if (confirmation && !(await askBeforeArchive(id, confirmation))) return;
-  await setConversationArchived(id, true);
+  const cards = await askAboutOpenCards(id, { title: conversation?.title, confirmation, orAsk: () => askBeforeArchive(id, confirmation) });
+  if (cards !== null) await setConversationArchived(id, true, archiveCardsBody(cards));
 }
 
 export async function unarchiveConv(e, id) {

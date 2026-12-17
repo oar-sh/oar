@@ -76,19 +76,20 @@
 //                                            "Resolve now": ask the other
 //                                            relay again about an open move;
 //                                            { withdraw: true }: "Cancel move"
-//                                            (the other relay ends its card);
-//                                            with force: true, cancel it here
-//                                            when that relay cannot be asked
+//                                            (the other relay ends its card)
 //
 // A paired relay is asked through its peer list_projects route, with this
 // relay's key, and answers what its agents may list (no drafts, no archived
 // projects). Its rows are another relay's data: only the listed fields pass,
-// clipped, and the browser draws every text as text.
+// clipped, and the browser draws every text as text. Its section carries its
+// online state (`status`, `lastSeenAt`): it is its projects' home, where
+// their owner writes happen; this relay never carries one there.
 
 import { REMOTE_RELAY_ERROR_CODES, REMOTE_RELAY_PROJECT_PEER_PATHS, remoteRelayOneWayAdvice, remoteRelayReAddAdvice } from '../../shared/remote-relay-contract.mjs';
 import { readRemoteRelayRequest } from '../services/remote-relay-inbound.mjs';
 import { notPerson } from '../services/relay-principal.mjs';
 import { isMissingRemoteRoute } from '../services/remote-relay-replies.mjs';
+import { REMOTE_RELAY_STATUSES } from '../services/remote-relay-registry-service.mjs';
 import { PROJECT_ERRORS, PROJECT_LIMITS, PROJECT_STATES, ProjectError } from '../services/project-service.mjs';
 import { TOO_OLD } from '../services/project-remote.mjs';
 import { createProjectRepository } from '../repositories/project-repository.mjs';
@@ -171,6 +172,19 @@ export function cleanRemoteProject(row) {
   };
 }
 
+/** A registry entry's state for its dot: online, offline, unauthorized, error or unknown. */
+function registryStatus(relay) {
+  const status = toText(relay?.lastStatus).toLowerCase();
+  return REMOTE_RELAY_STATUSES.includes(status) ? status : 'unknown';
+}
+
+// The state a list call that failed just now shows: a refused key, no
+// answer, or another failure.
+function failedStatus(code) {
+  if (code === REMOTE_RELAY_ERROR_CODES.unauthorized || code === REMOTE_RELAY_ERROR_CODES.peerKeyRequired) return 'unauthorized';
+  return code === REMOTE_RELAY_ERROR_CODES.offline ? 'offline' : 'error';
+}
+
 function cleanTotals(totals) {
   if (!isPlainObject(totals)) return null;
   const verified = count(totals.verified);
@@ -225,8 +239,20 @@ export function registerProjectRoutes(app, {
     return { projects: projects.map((row) => ({ ...row, groups: groupsOf(row.id), ...(warnings ? { warnings: warnings.countOf(row.id) } : {}) })), totals };
   }
 
+  /**
+   * A paired relay's section: its projects, and its online state for the
+   * section's dot (`status`, `lastSeenAt`). A relay that answers the list
+   * call now is online, seen now; one not asked keeps the registry's state.
+   */
   async function remoteProjects(relay) {
-    const entry = { id: relay.id, name: toText(relay.name) || relay.id, url: toText(relay.url) || null };
+    const entry = {
+      id: relay.id,
+      name: toText(relay.name) || relay.id,
+      url: toText(relay.url) || null,
+      status: registryStatus(relay),
+      lastSeenAt: clip(relay.lastSeenAt, TIME_MAX) || null,
+    };
+    const answered = () => ({ ...entry, status: 'online', lastSeenAt: new Date().toISOString() });
     if (UNREACHABLE_STATES.has(toText(relay.lastStatus).toLowerCase())) {
       return { ...entry, reachable: false, error: clip(relay.lastError, ERROR_MAX) || toText(relay.lastStatus), projects: [], totals: null };
     }
@@ -246,14 +272,14 @@ export function registerProjectRoutes(app, {
         body: { args: {} },
         timeoutMs: PROJECTS_REMOTE_TIMEOUT_MS,
       });
-      return { ...entry, reachable: true, ...cleanRemoteList(body) };
+      return { ...answered(), reachable: true, ...cleanRemoteList(body) };
     } catch (error) {
       const code = toText(error?.code) || toText(error?.remoteBody?.code);
-      if (isMissingRemoteRoute(error)) return { ...entry, reachable: true, error: TOO_OLD, projects: [], totals: null };
+      if (isMissingRemoteRoute(error)) return { ...answered(), reachable: true, error: TOO_OLD, projects: [], totals: null };
       const text = code === REMOTE_RELAY_ERROR_CODES.peerKeyRequired
         ? `it lists its projects only to a relay that signs in with the key it gave it, and this relay holds none it takes: ${remoteRelayReAddAdvice(entry.name)}.`
         : clip(error?.message || String(error), ERROR_MAX);
-      return { ...entry, reachable: false, error: text, projects: [], totals: null };
+      return { ...entry, status: failedStatus(code), reachable: false, error: text, projects: [], totals: null };
     }
   }
 
@@ -747,8 +773,8 @@ export function registerProjectRoutes(app, {
     if (refuseRemote(req, res)) return;
     try {
       const body = isPlainObject(req.body) ? req.body : {};
-      const answer = await parts.move().cancelMove({ kind: 'person' }, req.params.projectId, { withdraw: body.withdraw === true, force: body.force === true });
-      logged('move resolve', answer.projectId, answer.forced ? 'forced' : answer.state);
+      const answer = await parts.move().cancelMove({ kind: 'person' }, req.params.projectId, { withdraw: body.withdraw === true });
+      logged('move resolve', answer.projectId, answer.state);
       res.json({ ...answer, ...(await movedTo({ details: answer })) });
     } catch (error) {
       const cancelled = resolvedMove(error);

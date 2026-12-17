@@ -144,6 +144,83 @@ test('a new link after the code was made takes the code off the page', async () 
   payload = { ...payload, links: payload.links.filter((link) => link.id !== 'bl_two') };
 });
 
+test('pure helpers: a later pairing under the same browser name marks the older one replaced', () => {
+  const now = Date.parse('2026-12-01T10:00:00.000Z');
+  const older = { id: 'bl_a', label: 'Chrome', extensionId: 'a'.repeat(32), createdAt: '2026-12-01T07:00:00.000Z' };
+  const newer = { id: 'bl_b', label: ' chrome ', extensionId: 'b'.repeat(32), createdAt: '2026-12-01T09:00:00.000Z' };
+  const other = { id: 'bl_c', label: 'Work laptop', extensionId: 'c'.repeat(32), createdAt: '2026-12-01T09:30:00.000Z' };
+  const unnamed = { id: 'bl_d', label: '', extensionId: 'd'.repeat(32), createdAt: '2026-12-01T09:40:00.000Z' };
+  const replaced = settings.replacedLinks([newer, other, older, unnamed].map((link) => ({ ...link, connected: false })));
+  assert.deepEqual([...replaced], [['bl_a', newer.createdAt]]);
+
+  const old = settings.describeBrowserLink({ ...older, connected: false, lastSeenAt: null }, now, { replacedAt: replaced.get('bl_a') });
+  assert.match(old.meta, /^Not connected · linked 3 h ago · replaced 1 h ago · never connected$/);
+  assert.equal(old.replaced, true);
+  assert.equal(old.hint, '', 'the replaced entry carries no hint');
+  const current = settings.describeBrowserLink({ ...newer, connected: true, lastSeenAt: newer.createdAt, tabs: [] }, now);
+  assert.equal(current.replaced, false);
+  assert.doesNotMatch(current.meta, /replaced/);
+  assert.equal(current.hint, 'Share from the copy with this ID. Another copy of the extension cannot reach agents.');
+});
+
+test('pure helpers: two connected browsers with the same name are both working; neither is marked replaced', () => {
+  const first = { id: 'bl_a', label: 'Chrome', extensionId: 'a'.repeat(32), createdAt: '2026-12-01T07:00:00.000Z', connected: true };
+  const second = { id: 'bl_b', label: 'Chrome', extensionId: 'b'.repeat(32), createdAt: '2026-12-01T09:00:00.000Z', connected: true };
+  assert.deepEqual([...settings.replacedLinks([first, second])], []);
+  // The older one is marked only while it is not connected.
+  assert.deepEqual([...settings.replacedLinks([{ ...first, connected: false }, second])], [['bl_a', second.createdAt]]);
+  for (const link of [first, second]) {
+    const described = settings.describeBrowserLink({ ...link, lastSeenAt: link.createdAt, tabs: [] }, Date.parse('2026-12-01T10:00:00.000Z'), { replacedAt: settings.replacedLinks([first, second]).get(link.id) });
+    assert.equal(described.replaced, false, link.id);
+    assert.equal(described.hint, settings.SECOND_COPY_HINT, link.id);
+  }
+});
+
+test('the list: two connected rows with the same name, both with the hint, neither replaced', async () => {
+  const saved = payload;
+  const twin = { ...LINK, id: 'bl_twin', extensionId: 'ponmlkjihgfedcbaponmlkjihgfedcba', createdAt: new Date(Date.now() - 300 * MINUTE).toISOString() };
+  try {
+    payload = { ...payload, links: [twin, LINK] };
+    settings.resetBrowserLinkSettingsForTest();
+    await settings.refreshBrowserLinkSection();
+    assert.equal(rows().length, 2);
+    for (const row of rows()) {
+      assert.equal(row.dataset.replaced, undefined, row.dataset.linkId);
+      assert.doesNotMatch(row.querySelector('.security-session-meta').textContent, /replaced/);
+      assert.equal(row.querySelector('.browser-link-hint').textContent, settings.SECOND_COPY_HINT);
+    }
+  } finally {
+    payload = saved;
+  }
+});
+
+test('the list: the hint on a row that is not replaced; "replaced" on the older, unconnected entry until it is revoked', async () => {
+  const saved = payload;
+  const OTHER_EXT = 'ponmlkjihgfedcbaponmlkjihgfedcba';
+  const older = { ...LINK, id: 'bl_old', label: 'Chrome on Linux', extensionId: OTHER_EXT, connected: false, tabs: [], createdAt: new Date(Date.now() - 300 * MINUTE).toISOString() };
+  try {
+    payload = { ...payload, links: [older, LINK] };
+    settings.resetBrowserLinkSettingsForTest();
+    await settings.refreshBrowserLinkSection();
+    const [oldRow, newRow] = rows();
+    assert.equal(oldRow.dataset.linkId, 'bl_old');
+    assert.equal(oldRow.dataset.replaced, 'true');
+    assert.match(oldRow.querySelector('.security-session-meta').textContent, / · replaced 2 h ago · /);
+    assert.equal(oldRow.querySelector('.browser-link-hint'), null);
+    assert.equal(newRow.dataset.replaced, undefined);
+    assert.doesNotMatch(newRow.textContent, /replaced/);
+    assert.equal(newRow.querySelector('.browser-link-hint').textContent, settings.SECOND_COPY_HINT);
+    assert.equal(newRow.querySelector('.browser-link-extension').textContent, `Extension ${EXT}`);
+
+    // Revoked: the marker goes with the entry; the remaining one keeps its hint.
+    assert.equal(await settings.revokeBrowserLink(older), true);
+    assert.deepEqual(rows().map((row) => row.dataset.linkId), ['bl_one']);
+    assert.ok(rows()[0].querySelector('.browser-link-hint'));
+  } finally {
+    payload = saved;
+  }
+});
+
 test('the toggle saves the setting; Revoke deletes the link', async () => {
   settings.resetBrowserLinkSettingsForTest();
   await settings.refreshBrowserLinkSection();

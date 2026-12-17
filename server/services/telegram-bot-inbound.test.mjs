@@ -248,6 +248,8 @@ test('a reply to a turn\'s reply goes to that message\'s session, not the defaul
   const [request] = ctx.loopback.requests;
   assert.equal(request.body.conversationId, CACHE);
   assert.deepEqual(request.caller, { conversationId: CACHE }, 'the target session\'s own agent token');
+  assert.equal(request.via, 'telegram', 'a reply is the user\'s own words too');
+  assert.equal('origin' in request.body, false, 'no origin rides in the body');
 });
 
 // ── Prompts ──────────────────────────────────────────────────────────────────
@@ -264,6 +266,10 @@ test('plain text is a prompt to the default session through the relay\'s own API
   assert.equal(request.body.text, 'Run the nightly build again.');
   assert.match(request.body.messageId, /^[0-9a-f-]{36}$/);
   assert.deepEqual(request.caller, { conversationId: NIGHT });
+  // Marked in-process as the user's own words from Telegram; nothing in the
+  // body says so (the route believes no body or header for it).
+  assert.equal(request.via, 'telegram');
+  assert.deepEqual(Object.keys(request.body).sort(), ['conversationId', 'messageId', 'text']);
   assert.deepEqual(ctx.api.calls, []);
 });
 

@@ -2,6 +2,8 @@
 // linked browsers (off by default), a pairing code for the OAR browser
 // extension with the relay URL to enter next to it, and the linked browsers
 // (label, extension id, made, last seen, connected, shared tabs) with Revoke.
+// An older link, not connected, whose browser name a later pairing took shows
+// "replaced"; the others carry the hint to share from the copy with that id.
 //
 // Every route here is the person's; agents and paired relays are refused by
 // the relay. The pairing code is kept only while it can still be used: it
@@ -58,19 +60,53 @@ export function describeSharedTab(tab) {
   return `${where}${title ? ` · ${title}` : ''} (${flags.join(', ')})`;
 }
 
-/** A link's name, its line below, and its tab lines. */
-export function describeBrowserLink(link, now = Date.now()) {
+export const SECOND_COPY_HINT = 'Share from the copy with this ID. Another copy of the extension cannot reach agents.';
+
+/**
+ * The links a later pairing under the same browser name replaced: id → the
+ * later link's createdAt. Only a link that is not connected counts: two
+ * working browsers may well share a name (the extension's default is
+ * "Chrome"). Read off the list itself (no stored record), so an entry stays
+ * marked until it is revoked or connects again.
+ */
+export function replacedLinks(list) {
+  const replaced = new Map();
+  const byName = new Map();
+  for (const link of Array.isArray(list) ? list : []) {
+    const name = toText(link?.label).toLowerCase();
+    const at = Date.parse(toText(link?.createdAt));
+    if (!name || !Number.isFinite(at)) continue;
+    // Every named link may be the newer pairing; only one not connected can be the replaced one.
+    if (!byName.has(name)) byName.set(name, []);
+    byName.get(name).push({ link, at });
+  }
+  for (const group of byName.values()) {
+    group.sort((a, b) => a.at - b.at);
+    for (const [index, { link, at }] of group.entries()) {
+      if (link.connected === true) continue;
+      const newer = group.slice(index + 1).find((other) => other.at > at && other.link.id !== link.id);
+      if (newer) replaced.set(link.id, newer.link.createdAt);
+    }
+  }
+  return replaced;
+}
+
+/** A link's name, its line below, its extension id, the hint (not on a replaced link), and its tab lines. */
+export function describeBrowserLink(link, now = Date.now(), { replacedAt = '' } = {}) {
   const tabs = Array.isArray(link?.tabs) ? link.tabs : [];
   const parts = [
     link?.connected === true ? 'Connected' : 'Not connected',
     `linked ${formatRelativeTime(link?.createdAt, now)}`,
-    link?.lastSeenAt ? `last seen ${formatRelativeTime(link.lastSeenAt, now)}` : 'never connected',
   ];
+  if (replacedAt) parts.push(`replaced ${formatRelativeTime(replacedAt, now)}`);
+  parts.push(link?.lastSeenAt ? `last seen ${formatRelativeTime(link.lastSeenAt, now)}` : 'never connected');
   if (link?.connected === true) parts.push(tabs.length === 1 ? '1 shared tab' : `${tabs.length} shared tabs`);
   return {
     name: toText(link?.label) || 'Browser',
     meta: parts.join(' · '),
     extension: toText(link?.extensionId),
+    hint: replacedAt ? '' : SECOND_COPY_HINT,
+    replaced: Boolean(replacedAt),
     tabs: link?.connected === true ? tabs.map(describeSharedTab) : [],
   };
 }
@@ -99,12 +135,13 @@ function rowButton(label, onClick, { disabled = false, className = '' } = {}) {
   return button;
 }
 
-function buildLinkRow(link, now) {
-  const { name, meta, extension, tabs } = describeBrowserLink(link, now);
+function buildLinkRow(link, now, replacedAt) {
+  const { name, meta, extension, hint, replaced, tabs } = describeBrowserLink(link, now, { replacedAt });
   const row = document.createElement('div');
   row.className = 'push-device-row settings-row security-session-row browser-link-row';
   row.dataset.linkId = toText(link.id);
   if (link.connected === true) row.dataset.connected = 'true';
+  if (replaced) row.dataset.replaced = 'true';
 
   const info = document.createElement('div');
   info.className = 'security-session-info';
@@ -119,6 +156,12 @@ function buildLinkRow(link, now) {
   ext.className = 'settings-help browser-link-extension';
   ext.textContent = `Extension ${extension}`;
   info.append(title, line, ext);
+  if (hint) {
+    const hintLine = document.createElement('div');
+    hintLine.className = 'settings-help browser-link-hint';
+    hintLine.textContent = hint;
+    info.append(hintLine);
+  }
   if (tabs.length) {
     const list = document.createElement('ul');
     list.className = 'settings-help browser-link-tabs';
@@ -142,7 +185,8 @@ export function renderBrowserLinks(now = Date.now()) {
   const list = el('browser-link-list');
   if (list) {
     list.textContent = '';
-    for (const link of links) list.append(buildLinkRow(link, now));
+    const replaced = replacedLinks(links);
+    for (const link of links) list.append(buildLinkRow(link, now, replaced.get(link.id) || ''));
   }
   if (linksError) setStatus('browser-link-status', 'error', linksError);
   else if (!linksLoaded) setStatus('browser-link-status', '', 'Loading the linked browsers…');

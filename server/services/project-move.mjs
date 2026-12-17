@@ -41,10 +41,11 @@
 // OAR, or one before migration 0049) imports at once, as before.
 //
 // The person on A may withdraw an open move (move-status with withdraw: C
-// ends an offer it holds), and cancel it here by force when C cannot be
-// asked at all: no current pairing or key, or an OAR without the
-// move-status path. Never while C answers, and never while C's Accept
-// holds the lease.
+// ends an offer it holds). Only C's answer ends a move: A never cancels it
+// alone, also when C cannot be asked at all (no current pairing or key, or
+// an OAR without the move-status path), since C may hold the project then
+// (never two homes). The project stays moving until the relays are paired
+// again or C answers, and the refusal says why it waits.
 //
 // History names ids and relay ids only, and the reason C's person gave for
 // a Refuse. The import is no agent write: no per-conversation write limit
@@ -81,7 +82,7 @@ export const PROJECT_MOVE_ERRORS = Object.freeze({
   refused: 'PROJECT_MOVE_REFUSED',
   // C did not answer what became of the move: the project stays moving.
   unresolved: 'PROJECT_MOVE_UNRESOLVED',
-  // A took the move back (withdrawn, or cancelled here by force).
+  // A took the move back (withdrawn).
   withdrawn: 'PROJECT_MOVE_WITHDRAWN',
   // The card on C was answered or withdrawn already.
   decided: 'PROJECT_MOVE_DECIDED',
@@ -111,8 +112,6 @@ export const MOVE_WAIT_CASES = Object.freeze({
 export const MOVE_TARGET_REFUSAL_TEXT = Object.freeze({
   too_many_offers: 'it holds too many moves its person has not answered yet; try again later',
 });
-// The cases in which the person may cancel a move here by force.
-const FORCEABLE = new Set([MOVE_WAIT_CASES.unpaired, MOVE_WAIT_CASES.tooOld]);
 
 export const PROJECT_MOVE_LIMITS = Object.freeze({
   // The whole import request, as JSON, below the server's 20 MB body limit.
@@ -124,7 +123,7 @@ export const PROJECT_MOVE_LIMITS = Object.freeze({
   importTimeoutMs: 60_000,
   statusTimeoutMs: 15_000,
   stuckMs: 60 * MINUTE_MS,
-  // How long C's Accept holds the move open here: no forced cancel meanwhile.
+  // How long C's Accept holds the move open here ("accepting right now").
   leaseMs: 5 * MINUTE_MS,
   retryMs: Object.freeze([MINUTE_MS, 2 * MINUTE_MS, 4 * MINUTE_MS, 8 * MINUTE_MS, 15 * MINUTE_MS]),
 });
@@ -503,7 +502,7 @@ export function createProjectMove({
   }
 
   // The move did not happen: the project takes writes here again. `extra`:
-  // the reason C's person gave (`note`), or `forced` and the wait `case`.
+  // the reason C's person gave (`note`).
   function clear(row, code, extra = {}) {
     const service = noted();
     return service.transact(() => {
@@ -687,36 +686,41 @@ export function createProjectMove({
    * The person asks again about a move still open: resolves as moveProject
    * does once the other relay answers; throws PROJECT_MOVE_UNRESOLVED (the
    * project stays moving) while it does not, with `details.case` (why it
-   * waits) and `details.forceable`. `withdraw`: the other relay ends an
-   * offer it still holds (a refusal: the move is cancelled). `force` (with
-   * withdraw): when the other relay cannot be asked at all, and no Accept
-   * there holds the move, the move is cancelled here.
+   * waits). `withdraw`: the other relay ends an offer it still holds (a
+   * refusal: the move is cancelled). Nothing cancels the move here alone:
+   * while the other relay cannot be asked, it stays moving until the relays
+   * are paired again or that relay answers.
    */
-  async function cancelMove(actor, project, { withdraw = false, force = false } = {}) {
+  async function cancelMove(actor, project, { withdraw = false } = {}) {
     const service = noted();
     const view = service.readProject(project, { historyLimit: 0 });
     if (actor?.kind !== 'person') throw new ProjectError(PROJECT_ERRORS.ownerOnly, 'only the person on this relay may ask about a move', {});
     const row = available() ? stmts().openOf.get(view.project.id) : null;
     if (!row) throw refusedMove('not_moving', 'the project is not moving', { projectId: view.project.id });
-    const answer = await resolveRow(row, { withdraw: withdraw || force });
+    const answer = await resolveRow(row, { withdraw });
     if (answer.state !== 'moving') return answer;
     const base = { projectId: row.project_id, moveId: row.move_id, toRelayId: row.peer_relay_id };
     const cause = why.get(row.move_id) || null;
     const current = stmts().row.get(row.move_id, 'out');
     const lease = leaseOf(current);
-    const forceable = FORCEABLE.has(cause) && !lease;
-    if (force && forceable && clear(row, PROJECT_MOVE_ERRORS.withdrawn, { forced: true, case: cause })) {
-      why.delete(row.move_id);
-      audit(null, row.project_id, 'forced', true);
-      return { ok: true, ...base, state: 'cancelled', forced: true, case: cause };
-    }
-    // leased: the other relay's Accept held the move once, so it may hold the project already.
-    const details = { ...base, case: cause, forceable, ...(lease ? { leaseUntil: lease } : {}), ...(text(current?.lease_until) ? { leased: true } : {}) };
+    // leased: the other relay's Accept held the move once, so it may hold the
+    // project already.
+    const leased = !!text(current?.lease_until);
+    const details = { ...base, case: cause, ...(lease ? { leaseUntil: lease } : {}), ...(leased ? { leased: true } : {}) };
     if (cause === MOVE_WAIT_CASES.owner) {
       throw moveError(PROJECT_MOVE_ERRORS.unresolved, 409, 'the other relay\'s person has not answered the move yet; the project stays moving', details);
     }
-    if (force && lease) {
+    if (lease) {
       throw moveError(PROJECT_MOVE_ERRORS.unresolved, 409, 'the other relay\'s person is accepting the move; ask again in a few minutes', details);
+    }
+    if (leased) {
+      throw moveError(PROJECT_MOVE_ERRORS.unresolved, 409, 'the other relay\'s person accepted the move, so it may hold the project already; the project stays moving until the relays are paired again and it answers', details);
+    }
+    if (cause === MOVE_WAIT_CASES.unpaired) {
+      throw moveError(PROJECT_MOVE_ERRORS.unresolved, 409, 'the other relay is not paired with this one now, so it cannot be asked; the project stays moving until the relays are paired again and it answers', details);
+    }
+    if (cause === MOVE_WAIT_CASES.tooOld) {
+      throw moveError(PROJECT_MOVE_ERRORS.unresolved, 409, 'the other relay runs an OAR without the move-status path; the project stays moving until it is updated and answers', details);
     }
     throw moveError(PROJECT_MOVE_ERRORS.unresolved, 409, 'the other relay has not answered what became of the move; the project stays moving and this relay asks again', details);
   }
@@ -831,7 +835,7 @@ export function createProjectMove({
     logger,
     now,
     limits: offerLimits,
-    deps: { errors: PROJECT_MOVE_ERRORS, refused: refusedMove, clash, land, checkExport, isRouteMissing },
+    deps: { errors: PROJECT_MOVE_ERRORS, refused: refusedMove, clash, land, checkExport, isRouteMissing, offersFrom: PROJECTS_WITH_OFFERS },
   });
 
   async function importProject({ relayId, body }) {
@@ -905,10 +909,9 @@ export function createProjectMove({
 
   // Whether a move of this relay's to the calling relay is still open.
   // `step: 'accept'`: its person accepts; while it is open, it stays open
-  // for leaseMs (no forced cancel here). `step: 'decided'`: its person
-  // answered; this relay asks its move-status path now (the call's word is
-  // not taken as the answer). Answers moving, committed, cancelled or
-  // unknown.
+  // for leaseMs. `step: 'decided'`: its person answered; this relay asks its
+  // move-status path now (the call's word is not taken as the answer).
+  // Answers moving, committed, cancelled or unknown.
   async function moveCheck({ relayId, body }) {
     const moveId = moveIdOf(body);
     const step = text(body?.step);

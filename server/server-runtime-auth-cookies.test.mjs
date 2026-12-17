@@ -27,8 +27,11 @@ test('cookie parsing: the runtime uses the shared parser (first duplicate kept, 
 });
 
 test('shared viewer tracking enforces bounded caps', () => {
-  assert.match(source, /const SHARED_VIEWER_MAX_PER_CONVERSATION = Number\.isFinite\(Number\(config\.sharedPresenceMaxPerConversation\)\)/);
-  assert.match(source, /const SHARED_VIEWER_MAX_GLOBAL = Number\.isFinite\(Number\(config\.sharedPresenceMaxGlobal\)\)/);
-  assert.match(source, /while \(viewers\.size >= SHARED_VIEWER_MAX_PER_CONVERSATION\)/);
-  assert.match(source, /while \(countSharedViewerEntries\(\) >= SHARED_VIEWER_MAX_GLOBAL\)/);
+  // services/shared-viewer-presence.mjs, made with the runtime's config.
+  const presenceSource = fs.readFileSync(fileURLToPath(new URL('./services/shared-viewer-presence.mjs', import.meta.url)), 'utf8');
+  assert.match(source, /createSharedViewerPresence\(\{ get config\(\) \{ return config; \}, io \}\)/);
+  assert.match(presenceSource, /const SHARED_VIEWER_MAX_PER_CONVERSATION = Number\.isFinite\(Number\(config\.sharedPresenceMaxPerConversation\)\)/);
+  assert.match(presenceSource, /const SHARED_VIEWER_MAX_GLOBAL = Number\.isFinite\(Number\(config\.sharedPresenceMaxGlobal\)\)/);
+  assert.match(presenceSource, /while \(viewers\.size >= SHARED_VIEWER_MAX_PER_CONVERSATION\)/);
+  assert.match(presenceSource, /while \(countSharedViewerEntries\(\) >= SHARED_VIEWER_MAX_GLOBAL\)/);
 });

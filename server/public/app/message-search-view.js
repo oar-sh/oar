@@ -1,11 +1,31 @@
-import { escHtml, IS_SHARED_VIEW } from './store.js';
+import { currentConvId, escHtml, IS_SHARED_VIEW } from './store.js';
 import { searchMessages } from './api-client.js';
+import {
+  MESSAGE_SEARCH_HINT,
+  effectiveSearchScope,
+  readSearchScope,
+  searchScopePlaceholder,
+  storeSearchScope,
+} from './message-search-scope.mjs';
 
 const SEARCH_PAGE_SIZE = 40;
 const SEARCH_DEBOUNCE_MS = 220;
 
+// The browser's localStorage; reading it can throw (storage blocked).
+function browserStorage() {
+  try {
+    return globalThis.localStorage;
+  } catch {
+    return null;
+  }
+}
+
 const searchState = {
   query: '',
+  // The tab picked, and what the results shown cover (scope and chat).
+  scope: readSearchScope(browserStorage()),
+  resultsScope: null,
+  resultsScopeKey: '',
   results: [],
   offset: 0,
   hasMore: false,
@@ -29,7 +49,33 @@ function getSearchElements() {
     status: document.getElementById('message-search-status'),
     closeBtn: document.getElementById('message-search-close'),
     clearBtn: document.getElementById('message-search-clear'),
+    scopeTabs: [...document.querySelectorAll('#message-search-modal [data-search-scope]')],
   };
+}
+
+function currentSearchScope() {
+  return effectiveSearchScope(searchState.scope, currentConvId);
+}
+
+function scopeKey({ scope, conversationId }) {
+  return `${scope}:${conversationId}`;
+}
+
+// The tabs show the tab picked; "This conversation" cannot be picked with no
+// chat open, and the search then covers the whole relay.
+function renderSearchScope() {
+  const { input, scopeTabs } = getSearchElements();
+  const { scope } = currentSearchScope();
+  const hasConversation = !!String(currentConvId || '').trim();
+  for (const tab of scopeTabs) {
+    const tabScope = tab.getAttribute('data-search-scope');
+    const selected = tabScope === scope;
+    tab.classList.toggle('active', selected);
+    tab.setAttribute('aria-selected', selected ? 'true' : 'false');
+    tab.disabled = tabScope === 'conversation' && !hasConversation;
+    tab.title = tab.disabled ? 'Open a conversation to search only its messages' : '';
+  }
+  if (input) input.placeholder = searchScopePlaceholder(scope);
 }
 
 function resultKey(result) {
@@ -44,7 +90,7 @@ function renderSearchResults() {
   status.textContent = searchState.error
     || (searchState.loading ? 'Searching…' : (searchState.results.length ? `${searchState.results.length} result${searchState.results.length === 1 ? '' : 's'}` : 'No results'));
   if (!searchState.results.length) {
-    list.innerHTML = `<div class="message-search-empty">${escHtml(searchState.query.length < 2 ? 'Type at least 2 characters to search message history.' : (searchState.error || 'No matches found.'))}</div>`;
+    list.innerHTML = `<div class="message-search-empty">${escHtml(searchState.query.length < 2 ? MESSAGE_SEARCH_HINT : (searchState.error || 'No matches found.'))}</div>`;
     return;
   }
   list.innerHTML = searchState.results.map((item) => {
@@ -72,9 +118,13 @@ function renderSearchResults() {
 
 async function runMessageSearch({ reset = false } = {}) {
   const { input } = getSearchElements();
-  const query = String(input?.value || searchState.query || '').trim();
+  // A new search takes what the field holds, an emptied field too (it shows
+  // the hint); a further page continues the query its results are for.
+  const query = reset ? String(input?.value ?? searchState.query).trim() : searchState.query;
   if (reset) {
     searchState.query = query;
+    searchState.resultsScope = currentSearchScope();
+    searchState.resultsScopeKey = scopeKey(searchState.resultsScope);
     searchState.offset = 0;
     searchState.results = [];
     searchState.hasMore = false;
@@ -83,16 +133,21 @@ async function runMessageSearch({ reset = false } = {}) {
     renderSearchResults();
   }
   if (query.length < 2) {
+    // An answer still on its way is for a query no longer in the field.
+    searchState.requestSeq += 1;
     searchState.loading = false;
     renderSearchResults();
     return;
   }
-  if (searchState.loading) return;
+  // A new search replaces one still running (its answer is dropped by
+  // requestSeq); a further page waits for the one loading.
+  if (searchState.loading && !reset) return;
   searchState.loading = true;
   renderSearchResults();
   const reqId = ++searchState.requestSeq;
   const result = await searchMessages({
     query,
+    conversationId: searchState.resultsScope?.conversationId || '',
     limit: SEARCH_PAGE_SIZE,
     offset: reset ? 0 : searchState.offset,
   });
@@ -139,6 +194,13 @@ function openMessageSearchModal() {
   modal.classList.add('visible');
   modal.setAttribute('aria-hidden', 'false');
   input.value = searchState.query;
+  renderSearchScope();
+  // Results of another chat, or of the relay while one is open now, are
+  // searched again for what the tab covers now.
+  if (searchState.query.length >= 2 && searchState.resultsScopeKey !== scopeKey(currentSearchScope())) {
+    searchState.scrollTop = 0;
+    void runMessageSearch({ reset: true });
+  }
   renderSearchResults();
   requestAnimationFrame(() => {
     list.scrollTop = searchState.scrollTop;
@@ -155,8 +217,10 @@ function closeMessageSearchModal() {
   modal.setAttribute('aria-hidden', 'true');
 }
 
-function clearMessageSearchRuntimeState() {
-  searchState.query = '';
+// What a search found, and the request still running (its answer is dropped).
+function resetSearchRuntime() {
+  searchState.resultsScope = null;
+  searchState.resultsScopeKey = '';
   searchState.results = [];
   searchState.offset = 0;
   searchState.hasMore = false;
@@ -169,15 +233,49 @@ function clearMessageSearchRuntimeState() {
     window.clearTimeout(searchState.debounceTimer);
     searchState.debounceTimer = null;
   }
+}
+
+function clearMessageSearchRuntimeState() {
   closeMessageSearchModal();
+  searchState.query = '';
+  resetSearchRuntime();
   renderSearchResults();
 }
 
+// The socket connected, the first time or back after a drop: results may be
+// stale, and a request still running answers for the old connection. A closed
+// search starts afresh on its next open; an open one stays open with what its
+// field holds and searches that again.
+function refreshMessageSearchAfterConnect() {
+  const { modal } = getSearchElements();
+  if (!modal?.classList.contains('visible')) {
+    clearMessageSearchRuntimeState();
+    return;
+  }
+  resetSearchRuntime();
+  void runMessageSearch({ reset: true });
+}
+
 function bindMessageSearchEvents() {
-  const { modal, input, list, closeBtn, clearBtn } = getSearchElements();
+  const { modal, input, list, closeBtn, clearBtn, scopeTabs } = getSearchElements();
   if (!modal || !input || !list || !closeBtn || !clearBtn) return;
   if (modal.dataset.bound === '1') return;
   modal.dataset.bound = '1';
+
+  for (const tab of scopeTabs) {
+    tab.addEventListener('click', (event) => {
+      event.preventDefault();
+      const scope = tab.getAttribute('data-search-scope');
+      if (tab.disabled || scope === searchState.scope) return;
+      searchState.scope = scope;
+      storeSearchScope(browserStorage(), scope);
+      renderSearchScope();
+      list.scrollTop = 0;
+      searchState.scrollTop = 0;
+      void runMessageSearch({ reset: true });
+      input.focus();
+    });
+  }
 
   closeBtn.addEventListener('click', (event) => {
     event.preventDefault();
@@ -232,11 +330,12 @@ export function initMessageSearchView({ openConversation } = {}) {
     openConversation: typeof openConversation === 'function' ? openConversation : null,
   };
   bindMessageSearchEvents();
+  renderSearchScope();
   renderSearchResults();
 }
 
 export {
   openMessageSearchModal,
   closeMessageSearchModal,
-  clearMessageSearchRuntimeState,
+  refreshMessageSearchAfterConnect,
 };
