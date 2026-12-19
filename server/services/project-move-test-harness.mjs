@@ -31,10 +31,12 @@ import { createSessionProjectRefs } from './session-project-ref.mjs';
 // before the other relay sees a request, or after it answered.
 //
 // Each relay's identity is this OAR's. world() stands for relays that
-// import a moved project at once, without the offers table: the table is
-// dropped. world({ offers: true }) keeps it: a move then waits for the
-// person's Accept on its card (`w.answer`). A test of an older OAR lowers
-// that relay's identity itself.
+// import a moved project at once, without the offers table, as an OAR before
+// 0049 does: the table is dropped and the parts take importsAtOnceForTests.
+// atOnce false builds the parts as the server does: this OAR without the
+// table refuses the import. world({ offers: true }) keeps the table: a move
+// then waits for the person's Accept on its card (`w.answer`). A test of an
+// older OAR lowers that relay's identity itself.
 
 export const NAMES = ['tin', 'oak', 'elm'];
 export const IDS = Object.fromEntries(NAMES.map((name) => [name, `relay-${name}-id`]));
@@ -67,7 +69,7 @@ export const expressMissing = (path) => pageError(404, `<!DOCTYPE html>\n<html l
 export const timedOut = () => new RemoteRelayError(CODES.offline, 'the relay did not answer in time', { detail: 'TimeoutError' });
 export const refusedConnection = () => new RemoteRelayError(CODES.offline, 'not reachable (ECONNREFUSED)', { detail: 'ECONNREFUSED' });
 
-export function makeRelay(w, name, { offers = false } = {}) {
+export function makeRelay(w, name, { offers = false, atOnce = !offers } = {}) {
   const db = new Database(':memory:');
   applySchema(db);
   if (!offers) db.exec(`DROP TABLE ${PROJECT_MOVE_OFFERS_TABLE}`);
@@ -79,6 +81,7 @@ export function makeRelay(w, name, { offers = false } = {}) {
     checker: { async checkCommit() { const next = w.results.length > 1 ? w.results.shift() : w.results[0]; return { result: next, ...(next === 'pending' ? { reason: 'ref_missing' } : {}), remote: 'origin', ref: 'refs/remotes/origin/main', checkedAt: new Date(w.clock.now).toISOString() }; } },
     now: () => w.clock.now,
     logger,
+    ...(atOnce ? { importsAtOnceForTests: true } : {}),
   });
   relay.entries = NAMES.filter((other) => other !== name).map((other) => ({
     id: `r-${other}`, relayId: IDS[other], name: `${other}-test`, url: `https://${other}.example.test`, permission: 'full', epoch: 0,
@@ -154,7 +157,7 @@ export function makeRelay(w, name, { offers = false } = {}) {
   return relay;
 }
 
-export function world({ offers = false } = {}) {
+export function world({ offers = false, atOnce = !offers } = {}) {
   const w = { clock: { now: Date.parse('2026-12-01T10:00:00.000Z') }, log: [], offline: new Set(), before: [], after: [], results: ['ok'] };
   w.route = async (from, entry, method, route, opts) => {
     const to = NAMES.find((name) => IDS[name] === entry?.relayId);
@@ -187,7 +190,7 @@ export function world({ offers = false } = {}) {
     (after ? w.after : w.before).push(hook);
   };
   w.clear = () => { w.before.length = 0; w.after.length = 0; };
-  for (const name of NAMES) w[name] = makeRelay(w, name, { offers });
+  for (const name of NAMES) w[name] = makeRelay(w, name, { offers, atOnce });
   // The person's Accept or Refuse on a relay's card.
   w.answer = (name, moveId, decision, note = '') => w[name].parts.move().answerOffer({ moveId, decision, note });
   w.offers = (name) => w[name].db.prepare(`SELECT * FROM ${PROJECT_MOVE_OFFERS_TABLE} ORDER BY created_at, move_id`).all();

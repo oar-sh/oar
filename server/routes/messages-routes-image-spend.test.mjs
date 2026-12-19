@@ -56,8 +56,9 @@ function spendRig({ at = '2026-11-08T10:00:00.000Z', settings = {} } = {}) {
 }
 
 let counter = 0;
-function generateRig(rig, { config = {}, claim = 'claim-a' } = {}) {
+function generateRig(rig, { config = {}, claim = 'claim-a', db = undefined } = {}) {
   const routes = captureRoutes(makeRouteDeps({
+    ...(db ? { db } : {}),
     ts: () => '00:00:00.000',
     config,
     isTrulyLocalRequest: () => true,
@@ -489,4 +490,35 @@ test('GET image usage: the spend state, and a chat\'s figures with conversationI
   assert.deepEqual({ ...chat.body.conversation, costUsd: Math.round(chat.body.conversation.costUsd * 1e6) }, {
     costUsd: Math.round(USAGE_USD * 1e6), estimatedUsd: 0, images: 0, tries: 1,
   });
+});
+
+test('a try for a running pipeline step\'s queue message is booked with that step and its image count; any other try without', async (t) => {
+  const rig = spendRig();
+  const settled = [];
+  const settleTry = rig.spend.settleTry;
+  rig.spend.settleTry = (reservation, booking) => {
+    settled.push(booking);
+    return settleTry(reservation, booking);
+  };
+  const step = (id, { conversationId = 'conv-1', state = 'running', superseded = null, ids = ['q-pipe'] } = {}) => rig.db.prepare(`INSERT INTO pipeline_steps
+    (id, run_id, segment, attempt, rev, state, conversation_id, handler_json, superseded_at, created_at, updated_at)
+    VALUES (?, 'run_1', ?, 1, 1, ?, ?, ?, ?, 'now', 'now')`).run(id, id, state, conversationId, JSON.stringify({ __executor: { queueMessageIds: ids } }), superseded);
+  step('step_1');
+  step('step_old', { superseded: 'now', ids: ['q-old'] });
+  step('step_done', { state: 'succeeded', ids: ['q-done'] });
+  step('step_elsewhere', { conversationId: 'conv-2', ids: ['q-there'] });
+  stubImageFetch(t, { openai: [okReply(), okReply(), okReply(), okReply(), okReply(), { status: 400, json: { error: { message: 'no' } } }] });
+  const run = generateRig(rig, { db: rig.db });
+
+  assert.equal((await run({ messageId: 'q-pipe' })).status, 200);
+  assert.deepEqual(settled.at(-1).pipeline, { runId: 'run_1', stepId: 'step_1', images: 1 });
+  for (const messageId of ['q-other', 'q-old', 'q-done', 'q-there']) {
+    await run({ messageId });
+    assert.equal('pipeline' in settled.at(-1), false, messageId);
+  }
+  // A refused try is booked with its step too, with no images.
+  rig.db.prepare(`UPDATE pipeline_steps SET handler_json = ? WHERE id = 'step_1'`).run(JSON.stringify({ __executor: { queueMessageIds: ['q-pipe', 'q-pipe-2'] } }));
+  await run({ messageId: 'q-pipe-2' });
+  assert.deepEqual(settled.at(-1).pipeline, { runId: 'run_1', stepId: 'step_1', images: 0 });
+  assert.equal(settled.length, 6);
 });

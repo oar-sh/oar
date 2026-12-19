@@ -37,15 +37,18 @@ let selfProjects = [
   project('plan', { state: 'draft', progress: null, groups: [{ relayId: SELF, groupId: 'g-shed', addedAt: '2026-12-01T09:00:00.000Z' }] }),
 ];
 const requests = [];
+// This relay's groups on a paired relay's projects, and what the paired relay adds to its section.
+let remoteGroupLinks = null;
+let labExtra = {};
 globalThis.fetch = async (rawUrl, options = {}) => {
   const url = new URL(String(rawUrl), 'http://localhost/');
   requests.push({ method: options.method || 'GET', path: url.pathname, search: url.search, body: options.body ? JSON.parse(options.body) : null });
   let body = { ok: true };
   if (url.pathname === '/api/projects') {
-    const self = { id: 'self', relayId: SELF, name: 'bench-relay', self: true, reachable: true, projects: selfProjects, totals: null };
+    const self = { id: 'self', relayId: SELF, name: 'bench-relay', self: true, reachable: true, projects: selfProjects, totals: null, ...(remoteGroupLinks ? { remoteGroupLinks } : {}) };
     body = url.searchParams.get('scope') === 'self'
       ? { relays: [self] }
-      : { relays: [self, { id: 'r-lab', name: 'lab-relay', url: 'https://relay-b.example.test', reachable: true, projects: [project('fence')] }] };
+      : { relays: [self, { id: 'r-lab', name: 'lab-relay', url: 'https://relay-b.example.test', reachable: true, projects: [project('fence')], ...labExtra }] };
   }
   return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
 };
@@ -174,4 +177,43 @@ test('with no project on this relay the group menu stays as it was', async () =>
   const list = sidebar();
   ui.decorateGroupProjectLines(list);
   assert.equal(list.querySelector('.conv-project-line'), null);
+});
+
+test('a paired relay\'s project: its line opens its page from there, greyed it says why; attach and detach go to its owner write', async () => {
+  const link = { homeRelayId: 'instance-lab', homeName: 'lab-relay', projectId: 'p-pear', projectKey: 'pear', projectName: 'Pear', groupId: 'g-beds', greyed: false };
+  remoteGroupLinks = [link, { ...link, homeRelayId: 'instance-old', homeName: null, projectId: 'p-fig', projectName: 'Fig', groupId: 'g-shed', greyed: true }];
+  labExtra = { relayId: 'instance-lab', projectsLevel: 5, remoteAllowed: { ops: ['group.attach', 'group.detach'] } };
+  await ui.refreshProjects();
+  const list = sidebar();
+  ui.decorateGroupProjectLines(list);
+  const asked = [];
+  window.toggleProjectsView = (options) => { asked.push(options); };
+  const pear = list.querySelector('[data-group-id="g-beds"] .conv-project-line');
+  assert.equal(pear.querySelector('.conv-project-label').textContent, 'on lab-relay');
+  pear.click();
+  assert.deepEqual(asked, [{ focus: 'p-pear', relay: 'instance-lab', relayName: 'lab-relay' }]);
+  const fig = list.querySelector('[data-group-id="g-shed"] .conv-project-line');
+  assert.ok(fig.classList.contains('is-greyed'));
+  fig.click();
+  assert.equal(asked.length, 1, 'a greyed line opens nothing');
+
+  // The menu: no detach of a greyed one; the paired relay's project once the full list named it.
+  assert.deepEqual(ui.projectGroupMenuItems('g-shed'), []);
+  assert.deepEqual(ui.projectGroupMenuItems('g-beds').map((item) => [item.id, item.label]), [['project-detach-p-pear', 'Detach from Pear (lab-relay)']]);
+  const before = requests.length;
+  ui.openAttachPicker('g-shed');
+  await wait(20);
+  const choices = [...document.querySelectorAll('#summary-modal-body .projects-attach-choice')];
+  assert.deepEqual(choices.map((button) => [button.dataset.projectId, button.dataset.relayId, button.textContent]), [['p-fence', 'instance-lab', 'fence · on lab-relay · Active']]);
+  assert.ok(requests.slice(before).some((request) => request.path === '/api/projects' && request.search === ''), 'the paired relays are asked for the picker');
+  choices[0].click();
+  await wait(20);
+  ui.projectGroupMenuItems('g-beds').find((item) => item.id === 'project-detach-p-pear').onSelect();
+  await wait(20);
+  assert.deepEqual(requests.slice(before).filter((request) => request.method !== 'GET'), [
+    { method: 'POST', path: '/api/projects/remote/instance-lab/p-fence/write', search: '', body: { op: 'group.attach', params: {}, body: { groupId: 'g-shed', relayId: SELF } } },
+    { method: 'POST', path: '/api/projects/remote/instance-lab/p-pear/write', search: '', body: { op: 'group.detach', params: { groupId: 'g-beds', relayId: SELF }, body: {} } },
+  ]);
+  remoteGroupLinks = null;
+  labExtra = {};
 });

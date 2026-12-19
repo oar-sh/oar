@@ -208,7 +208,23 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 // settings page points to. 30 entries is about ten days of new modules at
 // the pace since 2026-11-23 (781 to 855); raise it again, with its reason,
 // when the count comes near.
-const MAX_ENTRIES = 885;
+// 920 since 2026-12-17: the pipelines (the run engine's services and the
+// Pipelines view's modules) took the pack to 890; 30 entries of headroom again.
+// 960 since 2026-12-18: the rest of 0.9.45, counted from its branches (new
+// shipped files, and the bytes they and the changed files add) and the plan:
+// - the pack with fan-out and join, measured: 890 entries, 15,058,724 bytes;
+// - the pipeline triggers: 7 files, 85 KB;
+// - the pipeline rights and relay_tool actions: 2 files, 77 KB;
+// - a paired relay's project page, opened and edited here: 5 files, 73 KB;
+// - the pipeline's project link: 1 file, 24 KB;
+// - a paired relay's projects attached to groups here: 1 file, 9 KB so far;
+// - the executors' migration (0063): 1 file, 7 KB;
+// - the relay's secret store migration (0064): 1 file, 4 KB;
+// - the remaining 0.9.45 slices (est.): about 30 files, 450 KB.
+// - remote pipeline calls (2026-12-19): 4 files, 81 KB, measured: 964 entries,
+//   16,258,886 bytes; 984 since then, 20 of headroom.
+// That is about 940 entries; 20 of headroom.
+const MAX_ENTRIES = 984;
 // 6.25 MiB until 2026-10-07; the pinned messages and the fullscreen file
 // viewer (seven small modules) took the unpacked size to 6.27 MiB. 6.5 MiB
 // until 2026-10-11; the sub-agent records, the event subscriptions and
@@ -243,7 +259,10 @@ const MAX_ENTRIES = 885;
 // 14.5 MiB since 2026-12-08: the browser link (pairing, the extension's
 // socket, the relay_tool action browser, screenshots, Settings) took it to
 // 14,688,300 bytes; its events, the cross-relay route and docs follow.
-const MAX_UNPACKED_BYTES = 14.5 * 1024 * 1024;
+// 16.5 MiB since 2026-12-18: the pipelines with fan-out took it to
+// 15,058,724 bytes (99.0 % of 14.5 MiB), and the rest of 0.9.45 (the slices
+// listed at MAX_ENTRIES) adds about 0.73 MB: about 15.8 MB in all.
+const MAX_UNPACKED_BYTES = 16.5 * 1024 * 1024;
 
 const FORBIDDEN = [
   { name: 'config file', pattern: /(^|\/)config\.json$/ },

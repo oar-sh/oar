@@ -636,6 +636,21 @@ export function registerMessagesImageRoutes(app, deps, { imageSpend }) {
     });
   });
 
+  // The pipeline step whose prompt this is (a running image step names its
+  // queue message in handler_json): `{ runId, stepId }`, or null.
+  let pipelineStepSql = null;
+  function pipelineStepOf(conversationId, messageId) {
+    if (!db || !conversationId || !messageId) return null;
+    try {
+      pipelineStepSql ??= db.prepare(`SELECT id, run_id FROM pipeline_steps WHERE conversation_id = ? AND state = 'running' AND superseded_at IS NULL
+        AND EXISTS (SELECT 1 FROM json_each(handler_json, '$.__executor.queueMessageIds') WHERE value = ?) LIMIT 1`);
+      const row = pipelineStepSql.get(String(conversationId), String(messageId));
+      return row ? { runId: row.run_id, stepId: row.id } : null;
+    } catch {
+      return null;
+    }
+  }
+
   function noteDispatchedImageMessage(messageId) {
     dispatchedImageMessages.delete(messageId);
     dispatchedImageMessages.set(messageId, { at: Date.now(), running: true });
@@ -935,12 +950,14 @@ export function registerMessagesImageRoutes(app, deps, { imageSpend }) {
         const resend = streaming && calls < 2 && tried.kind === 'refused' && Number(tried.status) === 400 && !tried.streamed
           && /\bstream|partial_image/i.test(String(tried.message || '').slice(0, 240));
         if (!resend) {
+          const step = pipelineStepOf(requestBody.conversationId, requestBody.messageId);
           imageSpend.settleTry(reservation, {
             conversationId: requestBody.conversationId,
             turnId: requestBody.messageId,
             runId: openAIImageTryRunId(bookingScope, tries.length + 1),
             model: requestBody.model,
             charge: openAIImageTryCharge({ tried, request: spendRequest }),
+            ...(step ? { pipeline: { ...step, images: tried.ok ? tried.generatedImages.length : 0 } } : {}),
           });
           reservation = null;
         }

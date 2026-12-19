@@ -16,7 +16,7 @@ import {
   formatRelayEventLine,
 } from '../../shared/relay-events.mjs';
 import { RelayEventError, createRelayEventService } from './relay-event-service.mjs';
-import { actorClass, createProjectChangedFeed, projectChangeOf, projectDeletedDetail } from './project-changed-events.mjs';
+import { actorClass, actorSessionOf, createProjectChangedFeed, projectChangeOf, projectDeletedDetail } from './project-changed-events.mjs';
 import { createProjectParts } from './project-tool.mjs';
 import { createRelayAskService } from './relay-ask-service.mjs';
 import { PROJECT_REF_COLUMN } from '../migrations/0045-session-project-ref.mjs';
@@ -216,6 +216,31 @@ test('a write of several rows: the range covers them all, the sources among them
   const rows = db.prepare(`SELECT action FROM project_history WHERE seq <= ? ORDER BY seq DESC LIMIT 2`).all(back.historySeq).map((row) => row.action);
   assert.deepEqual(rows.sort(), ['milestone.reopen', 'slice.state']);
   assert.deepEqual(details(db).map((d) => [d.change, d.from, d.to]), [['slice_state', 'dropped', 'planned']]);
+});
+
+test('the acting agent of this relay reaches the observers as actorSessionId; no event carries it', () => {
+  const { db, service, parts } = relay('home-test');
+  seed(parts);
+  subscribeProject(service);
+  const heard = [];
+  service.observeEvents((event) => heard.push(event));
+  const projects = parts.service();
+  projects.setSliceState(owner, 'walnut', 'parser', { state: 'ready' });
+  projects.setSliceState(homeAgent, 'walnut', 'parser', { state: 'in_progress' });
+  projects.setSliceState(pairedAgent, 'walnut', 'parser', { state: 'implemented' });
+  assert.deepEqual(heard.map((event) => [event.detail.to, event.detail.actor, event.actorSessionId]), [
+    ['ready', 'owner', undefined],
+    ['in_progress', 'home_agent', WORKER],
+    ['implemented', 'paired_agent', undefined],
+  ]);
+  // The subscriber's events and their messages never name the session.
+  assert.equal(details(db).length, 3);
+  assert.equal(JSON.stringify(events(db)).includes(WORKER), false);
+  assert.equal(eventMessages(db).some((row) => row.text.includes(WORKER)), false);
+  assert.deepEqual(actorSessionOf({ kind: 'agent', relayId: HOME_ID, conversationId: ' conv-1 ' }, HOME_ID), { actorSessionId: 'conv-1' });
+  assert.deepEqual(actorSessionOf({ kind: 'agent', relayId: HOME_ID }, HOME_ID), {});
+  assert.deepEqual(actorSessionOf({ kind: 'agent', relayId: PEER_ID, conversationId: 'conv-1' }, HOME_ID), {});
+  assert.deepEqual(actorSessionOf({ kind: 'person', conversationId: 'conv-1' }, HOME_ID), {});
 });
 
 test('the actor class and the change of one row', () => {

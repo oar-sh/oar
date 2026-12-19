@@ -13,6 +13,7 @@ import {
   PEER_KEY_PREFIX,
   SESSION_PROOF_HEADER,
   SIGNIN_CODE_PREFIX,
+  STEP_TOKEN_PREFIX,
 } from '../../shared/relay-credentials.mjs';
 import {
   AUTH_AGENT_TOKEN_HINT,
@@ -27,6 +28,7 @@ import {
   ROUTE_ACCESS,
   isCookieOnlyRoute,
   isFileCapabilityRoute,
+  internalCallAllowed,
   routePolicyFor,
 } from '../../shared/relay-route-policy.mjs';
 import { FILE_CAPABILITY_REQUEST_KEY, fileCapabilityOf, precheckFileCapability } from './file-capability.mjs';
@@ -44,6 +46,8 @@ export { isPerson, principalOf, tagPrincipal } from './relay-principal.mjs';
 //
 // resolvePrincipal tells who the request acts for, by the value's prefix:
 //   Bearer oara1_…   an agent token (one session's, or the cli one)
+//   Bearer oart1_…   a step token (S3.7): its session's step_result alone,
+//                    on POST /api/remote-relays/tool (STEP_TOKEN_ROUTE)
 //   Bearer oarp1_…   a paired relay's key (remote-relay-peer-keys.mjs): never
 //                    the person, no cookie, only REMOTE_RELAY_PEER_ROUTES
 //   anything else    compared with the owner token's hash (Bearer)
@@ -92,6 +96,9 @@ export const AUTH_FAILURE_WINDOW_MS = 60_000;
 const AUTH_FAILURE_MAX_CLIENTS = 4_096;
 const REFUSAL_LOG_WINDOW_MS = 60_000;
 const PEER_KEY_CHECK_ROUTE = 'GET /api/remote-relays/peer-key/check';
+// The one route a step token opens; the route itself admits step_result for
+// this relay alone (remote-relay-routes.mjs).
+const STEP_TOKEN_ROUTE = 'POST /api/remote-relays/tool';
 const PEER_SCOPE_MESSAGE = 'A paired relay\'s key opens only the routes relays call each other on; this is not one of them.';
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 // The old-cookie trade: one session per old cookie and device. A second
@@ -173,6 +180,9 @@ export function createRelayAuth({
   getAuthToken = null,
   // `verifyAgentToken(value)` → `{ kind: 's'|'c', subject }` or null.
   verifyAgentToken = () => null,
+  // `verifyStepToken(value)` → `{ conversationId }` or null: a genuine step
+  // token whose conversation is there, not archived, and has a tools policy.
+  verifyStepToken = () => null,
   // Peer keys: `(value, req) => ({ entryId, relayId, name, url, epoch, ... }) | null`.
   resolvePeerKey = null,
   // Runs once a principal passed the route policy: `(req, res, principal)`
@@ -208,6 +218,8 @@ export function createRelayAuth({
   policyFor = routePolicyFor,
   cookieOnlyRoute = isCookieOnlyRoute,
   fileCapabilityRoute = isFileCapabilityRoute,
+  // (req, principal) => may the relay's own in-process call use this route (INTERNAL_API_ROUTES, INTERNAL_STEP_ROUTES).
+  internalAllowed = internalCallAllowed,
   logger = console,
   nowMs = Date.now,
 } = {}) {
@@ -269,6 +281,12 @@ export function createRelayAuth({
       : { kind: 'agent', agentKind: AGENT_TOKEN_KINDS.cli, via: 'bearer' };
   }
 
+  function stepPrincipal(value) {
+    let verified = null;
+    try { verified = verifyStepToken(value); } catch { verified = null; }
+    return verified?.conversationId ? { kind: 'step', conversationId: String(verified.conversationId), via: 'bearer' } : null;
+  }
+
   function peerPrincipal(value, req = null) {
     if (typeof resolvePeerKey !== 'function') return null;
     let peer = null;
@@ -282,6 +300,7 @@ export function createRelayAuth({
 
   function prefixedNonOwner(value) {
     return value.startsWith(AGENT_TOKEN_PREFIX)
+      || value.startsWith(STEP_TOKEN_PREFIX)
       || value.startsWith(PEER_KEY_PREFIX)
       || value.startsWith(BROWSER_SESSION_PREFIX)
       || value.startsWith(SIGNIN_CODE_PREFIX);
@@ -291,6 +310,7 @@ export function createRelayAuth({
   function bearerPrincipal(value, req = null) {
     if (!value) return null;
     if (value.startsWith(AGENT_TOKEN_PREFIX)) return agentPrincipal(value);
+    if (value.startsWith(STEP_TOKEN_PREFIX)) return stepPrincipal(value);
     if (value.startsWith(PEER_KEY_PREFIX)) return peerPrincipal(value, req);
     // Browser sessions and sign-in codes are never Bearer credentials (a
     // code is taken by the sign-in route alone).
@@ -531,7 +551,22 @@ export function createRelayAuth({
 
   /** 403 for a principal the route's policy does not let in; false when it may go on. */
   function refuseByPolicy(req, res, principal) {
-    if (principal.kind === 'owner' || principal.kind === 'browser' || principal.kind === 'internal') return false;
+    if (principal.kind === 'owner' || principal.kind === 'browser') return false;
+    // The relay's own in-process call: the routes INTERNAL_API_ROUTES lists, nothing else; an image
+    // step's routes (INTERNAL_STEP_ROUTES) with the step scope in its tag, toward that step's session alone.
+    if (principal.kind === 'internal') {
+      if (internalAllowed(req, principal)) return false;
+      logRefusal('internal', req, principal);
+      res.status(403).json({ error: AUTH_PERSON_REQUIRED_MESSAGE, code: AUTH_ERROR_CODES.personRequired });
+      return true;
+    }
+    // A step token: the relay_tool route alone, whatever its policy says.
+    if (principal.kind === 'step') {
+      if (routeKeyOf(req) === STEP_TOKEN_ROUTE) return false;
+      logRefusal('step', req, principal);
+      res.status(403).json({ error: AUTH_PERSON_REQUIRED_MESSAGE, code: AUTH_ERROR_CODES.personRequired });
+      return true;
+    }
     const policy = policyFor(req?.method, req?.route?.path);
     if (principal.kind === 'agent') {
       if (policy.agent !== ROUTE_ACCESS.deny) return false;
@@ -615,7 +650,29 @@ export function createRelayAuth({
     for (const value of cookie?.misses || []) countFailure(req, lockoutKey, value);
   }
 
+  /** The check after sign-in (createRelayAuth's `afterPrincipal`): true after it answered a refusal. */
+  function refusedAfterPrincipal(req, res, principal) {
+    if (typeof afterPrincipal !== 'function') return false;
+    try {
+      return afterPrincipal(req, res, principal) === true;
+    } catch (error) {
+      // A check that could not run lets nothing through.
+      try { logger?.warn?.(`[auth] the check after sign-in failed on ${req?.method || 'request'} ${req?.path || ''}: ${error?.message || error}`); } catch {}
+      if (!res.headersSent) res.status(500).json({ error: 'The relay could not check this request' });
+      return true;
+    }
+  }
+
   function auth(req, res, next) {
+    // The relay's own call through its loopback (relay-principal.mjs: tagged
+    // in-process, nothing sent over HTTP carries it): its routes alone, and
+    // the check after sign-in like any other caller.
+    const own = principalOf(req);
+    if (own?.kind === 'internal') {
+      if (refuseByPolicy(req, res, own) || refusedAfterPrincipal(req, res, own)) return;
+      next();
+      return;
+    }
     const lockoutKey = lockoutKeyOf(req);
     if (lockoutRefusal(res, lockoutKey)) return;
     // The token is intentionally NOT read from req.body (an easy CSRF/logging
@@ -656,18 +713,7 @@ export function createRelayAuth({
         ownerBearerUsed(req);
       }
       if (refuseByPolicy(req, res, principal)) return;
-      if (typeof afterPrincipal === 'function') {
-        let refused = false;
-        try {
-          refused = afterPrincipal(req, res, principal) === true;
-        } catch (error) {
-          // A check that could not run lets nothing through.
-          try { logger?.warn?.(`[auth] the check after sign-in failed on ${req?.method || 'request'} ${req?.path || ''}: ${error?.message || error}`); } catch {}
-          if (!res.headersSent) res.status(500).json({ error: 'The relay could not check this request' });
-          return;
-        }
-        if (refused) return;
-      }
+      if (refusedAfterPrincipal(req, res, principal)) return;
       if (row && proofOk) renewSession(req, res, row, presented);
       next();
       return;
@@ -788,6 +834,11 @@ export function createRelayAuth({
       res.status(403).json({ error: AUTH_PERSON_REQUIRED_MESSAGE, code: AUTH_ERROR_CODES.personRequired });
       return;
     }
+    if (bearer.startsWith(STEP_TOKEN_PREFIX)) {
+      if (!stepPrincipal(bearer)) return fail(bearer);
+      res.status(403).json({ error: AUTH_PERSON_REQUIRED_MESSAGE, code: AUTH_ERROR_CODES.personRequired });
+      return;
+    }
     if (bearer.startsWith(PEER_KEY_PREFIX)) {
       if (!peerPrincipal(bearer, req)) return fail(bearer);
       res.status(403).json({ error: PEER_SCOPE_MESSAGE, code: AUTH_ERROR_CODES.peerScope });
@@ -889,9 +940,10 @@ export function createRelayAuth({
       return;
     }
     const token = String(socketAuthToken(socket) || '').trim();
-    // A genuine agent token or peer key is not a wrong guess: refused, not
+    // A genuine agent token, step token or peer key is not a wrong guess: refused, not
     // counted (paired relays use HTTP only).
-    if ((token.startsWith(AGENT_TOKEN_PREFIX) && agentPrincipal(token)) || (token.startsWith(PEER_KEY_PREFIX) && peerPrincipal(token))) {
+    if ((token.startsWith(AGENT_TOKEN_PREFIX) && agentPrincipal(token)) || (token.startsWith(STEP_TOKEN_PREFIX) && stepPrincipal(token))
+      || (token.startsWith(PEER_KEY_PREFIX) && peerPrincipal(token))) {
       const error = new Error('Unauthorized');
       error.data = { code: AUTH_ERROR_CODES.personRequired };
       next(error);

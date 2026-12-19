@@ -14,7 +14,8 @@
 
 import path from 'node:path';
 
-import { AGENT_TOKEN_ENV } from '../../shared/relay-credentials.mjs';
+import { AGENT_TOKEN_ENV, STEP_TOKEN_ENV, TOOLS_POLICY_ENV } from '../../shared/relay-credentials.mjs';
+import { toolsPolicyLaunchRefusal } from './conversation-tools-policy.mjs';
 import { resolveCopilotSdkLaunchPath } from '../copilot-sdk-runtime.mjs';
 import { applyClaudeApiProviderEnvironment, applyClaudeCloudProviderEnvironment, applyClaudeProviderEnvironment, applyCopilotSdkProviderEnvironment, applyCursorProviderEnvironment, applyDeepSeekProviderEnvironment, applyGrokProviderEnvironment, applyOpenAIProviderEnvironment } from './session-worker-launch-service.mjs';
 
@@ -29,6 +30,8 @@ export function buildSessionWorkerLaunchEnv({ repoRoot, serverDir, configPath })
   // Each session gets its own agent token (buildSessionWorkerLaunchEnvWithAgentToken);
   // one this relay inherited (started from an agent's shell) is never passed on.
   delete next[AGENT_TOKEN_ENV];
+  delete next[STEP_TOKEN_ENV];
+  delete next[TOOLS_POLICY_ENV];
   if (!String(next.COPILOT_WEB_RELAY_ROOT || '').trim()) {
     next.COPILOT_WEB_RELAY_ROOT = repoRoot;
   }
@@ -60,8 +63,15 @@ export function buildSessionWorkerLaunchEnv({ repoRoot, serverDir, configPath })
  * @param {() => string} deps.readGrokApiKey
  * @param {() => object} deps.getOpenAIProviderSettings
  * @param {(id: string) => string} deps.agentTokenForConversation the agent token of a session's conversation
+ * @param {(id: string) => string} deps.readToolsPolicy the tools policy on a conversation's row ('' for none)
+ * @param {(id: string) => string} deps.mintStepToken the step token of a conversation
  */
 export function createSessionWorkerLaunchEnv(deps) {
+  // No stand-in for either: a relay that cannot read the policy must not
+  // launch its sessions as if they had none.
+  for (const name of ['readToolsPolicy', 'mintStepToken']) {
+    if (typeof deps?.[name] !== 'function') throw new Error(`createSessionWorkerLaunchEnv requires ${name}`);
+  }
   return {
     buildSessionWorkerLaunchEnvForSession: (targetSessionId) => buildSessionWorkerLaunchEnvForSession(deps, targetSessionId),
     buildSessionWorkerLaunchEnvWithAgentToken: (targetSessionId) => buildSessionWorkerLaunchEnvWithAgentToken(deps, targetSessionId),
@@ -176,16 +186,32 @@ function buildSessionWorkerLaunchEnvForSession(deps, targetSessionId) {
 // The session's environment plus its agent token: OAR_AGENT_TOKEN is what the
 // worker, its CLI, the CLI's tools and MCP servers authenticate with. It opens
 // only the routes agents may use (shared/relay-route-policy.mjs).
+// A conversation with a tools policy (S3.7, read from its row at every
+// launch) gets OAR_TOOLS_POLICY and its step token as well: its worker gives
+// the CLI step_result alone. Under a provider that cannot enforce that the
+// launch throws (no worker, a launch note without any token in it).
 function buildSessionWorkerLaunchEnvWithAgentToken(deps, targetSessionId) {
-  const { stmts, agentTokenForConversation } = deps;
+  const { stmts, agentTokenForConversation, readToolsPolicy, mintStepToken } = deps;
   const env = buildSessionWorkerLaunchEnvForSession(deps, targetSessionId);
   const normalizedTargetSessionId = String(targetSessionId || '').trim();
   const runtimeSession = stmts.getRuntimeSessionBySdkSessionId.get(normalizedTargetSessionId)
     || stmts.getRuntimeSessionByConversation.get(normalizedTargetSessionId)
     || null;
-  const agentToken = agentTokenForConversation(runtimeSession?.conversation_id || normalizedTargetSessionId);
+  const conversationId = runtimeSession?.conversation_id || normalizedTargetSessionId;
+  const agentToken = agentTokenForConversation(conversationId);
   const next = { ...env };
   delete next[AGENT_TOKEN_ENV];
+  delete next[STEP_TOKEN_ENV];
+  delete next[TOOLS_POLICY_ENV];
   if (agentToken) next[AGENT_TOKEN_ENV] = agentToken;
+  const policy = readToolsPolicy(conversationId);
+  if (!policy) return next;
+  const refusal = toolsPolicyLaunchRefusal(policy, String(runtimeSession?.provider_type || 'github').trim().toLowerCase());
+  if (refusal) throw new Error(refusal);
+  let stepToken = '';
+  try { stepToken = mintStepToken(conversationId); } catch { stepToken = ''; }
+  if (!stepToken) throw new Error('this session may use step_result alone, and the relay could not make its step token; it is not started');
+  next[TOOLS_POLICY_ENV] = policy;
+  next[STEP_TOKEN_ENV] = stepToken;
   return next;
 }

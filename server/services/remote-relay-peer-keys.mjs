@@ -767,15 +767,21 @@ export function createPeerKeyService({
     });
   }
 
+  // The confirming call is the identity probe, and it counts as a health
+  // check: a row the pairing check left "no token configured" (the key came
+  // after it) is online at once, not one health interval later, so the
+  // first Inbox read after the key arrives already reaches that relay.
   async function confirmHeldKey(entryId) {
     const entry = registry.get(entryId);
     if (!entry || !usablePeerToken(entry)) return false;
+    let identity;
     try {
-      await client.request(entry, 'GET', '/api/relay/identity', { timeoutMs: PEER_KEY_LIMITS.checkTimeoutMs });
-      return true;
+      identity = await client.probe(entry.url, null, { relay: entry, timeoutMs: PEER_KEY_LIMITS.checkTimeoutMs });
     } catch {
       return false;
     }
+    try { registry.recordIdentity?.(entryId, identity); } catch {}
+    return true;
   }
 
   /** The client's hook after a call with the key worked: confirmed, and the owner token goes. */

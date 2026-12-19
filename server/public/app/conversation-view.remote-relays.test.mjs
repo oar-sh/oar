@@ -296,7 +296,7 @@ test('the header line sits between the title and the folder, and the app keeps i
   // The lines under the title share #chat-title-meta (one sideways row on a phone).
   const meta = document.getElementById('chat-title-meta');
   assert.deepEqual([...meta.children].map((node) => node.id), [
-    'chat-title-origin', 'chat-title-cwd', 'chat-title-session-usage',
+    'chat-title-pipeline', 'chat-title-origin', 'chat-title-cwd', 'chat-title-session-usage',
   ]);
   // bootstrap.js cannot be loaded here as a whole: its header sync has to call
   // this one, and the marker's inline handler has to exist on window.

@@ -55,6 +55,7 @@ export const CHAT_ACTIONS_MENU_ENTRY_IDS = Object.freeze([
   'chat-menu-theme-toggle',
   'chat-menu-usage',
   'chat-menu-projects',
+  'chat-menu-pipelines',
   'chat-menu-fullscreen',
   'chat-menu-compact',
   'chat-menu-share-conversation',
@@ -92,6 +93,7 @@ export const CHAT_ACTIONS_MENU_TWIN_IDS = Object.freeze([
   'chat-menu-context',
   'chat-menu-usage',
   'chat-menu-projects',
+  'chat-menu-pipelines',
   'chat-menu-theme-toggle',
   'chat-menu-fullscreen',
 ]);

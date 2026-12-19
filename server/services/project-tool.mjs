@@ -54,7 +54,15 @@ import { createProjectMove } from './project-move.mjs';
 import { createProjectActivityGather, createProjectActivityHandlers } from './project-activity.mjs';
 import { createProjectLineage, createProjectLineageHandlers } from './project-lineage.mjs';
 import { createProjectReopenHandlers } from './project-reopen-notice.mjs';
+import { createProjectOwnerPeer } from './project-owner-peer.mjs';
 import { createProjectOwnerCard } from './project-owner-card.mjs';
+import { createProjectOwnerOps } from './project-owner-ops.mjs';
+import { detachDeletedGroupLocally } from './project-group-system.mjs';
+import { createGroupLinkHandlers, createGroupLinkParts, createGroupLinkSender } from './project-group-links.mjs';
+import { createHomeGroupView } from './project-group-activity.mjs';
+import { createGroupLinkNotices } from './project-group-attach.mjs';
+// The hook createProjectParts takes as `groupDeletes`, for the server's wiring.
+export { createGroupDeleteHook } from './project-group-system.mjs';
 import { createProjectCommitPendingCard } from './project-commit-pending-card.mjs';
 import { createProjectChangedFeed, projectDeletedDetail } from './project-changed-events.mjs';
 import { createProjectFilings } from './project-filings.mjs';
@@ -122,8 +130,12 @@ export function createProjectParts({
   emit = null,
   relays = null,
   relayNameOf = (relayId) => relayNameFrom(relays, relayId),
+  groupDeletes = null,
   now = () => Date.now(),
   logger = console,
+  // Tests only, never set by the server: a move here lands at once without
+  // the offers table, as an OAR before 0049 does (project-move.mjs).
+  importsAtOnceForTests = false,
 } = {}) {
   // A browser push that fails never undoes the write it tells of.
   const onVerificationsChange = () => {
@@ -137,7 +149,7 @@ export function createProjectParts({
   const pairedOpen = () => {
     try { return relays?.getSelfSettings?.()?.inboundEnabled !== false; } catch { return false; }
   };
-  const record = (detail) => relayEvents?.recordProjectChanged?.(detail, { paired: pairedOpen() });
+  const record = (detail, extra = {}) => relayEvents?.recordProjectChanged?.(detail, { ...extra, paired: pairedOpen() });
   const feed = createProjectChangedFeed({ db, selfRelayId: selfNow, record, logger });
   // The project warnings (project-warnings.mjs), made when first used.
   let warnings = null;
@@ -158,6 +170,8 @@ export function createProjectParts({
     });
     return warnings;
   };
+  // The group relays of a deleted project are told (project-group-attach.mjs); set once parts are.
+  let groupLinkNotices = null;
   // A failed browser push never holds back the write's events either.
   const onChange = (change) => {
     try { emit?.(PROJECTS_CHANGED_EVENT, { projectId: change?.projectId }); } catch {}
@@ -166,6 +180,7 @@ export function createProjectParts({
       const reason = change.movedTo ? 'project-moved' : 'project-deleted';
       relayEvents?.endProjectSubscriptions?.(change.projectId, { detail, paired: pairedOpen(), reason });
       warningsOf()?.forget(change.projectId);
+      if (!change.movedTo) groupLinkNotices?.deleted(change);
     } else {
       feed(change);
       warningsOf()?.evaluate(change?.projectId, { push: false });
@@ -195,6 +210,14 @@ export function createProjectParts({
       return { id: project.id, state: project.state, archived: project.archived };
     },
   });
+  // A group deleted on this relay leaves the projects it was attached to
+  // (createGroupDeleteHook in project-group-system.mjs: the deletes before now
+  // first), and the paired homes its mirror rows name are told (project-group-links.mjs).
+  const groupLinks = createGroupLinkParts({ database: () => db, now, logger });
+  groupDeletes?.ready((groupId) => {
+    detachDeletedGroupLocally(current().service, groupId);
+    groupLinks.groupDeleted(groupId);
+  });
   let conversationStmt = null;
   let statusStmt = null;
   let outbox = null;
@@ -205,6 +228,7 @@ export function createProjectParts({
   let rulesRefresh = null;
   let checkAgain = null;
   let moves = null;
+  let ownerOps = null;
   const parts = {
     hasConversation: (id) => {
       if (!db) throw new Error('projects need the database');
@@ -227,6 +251,7 @@ export function createProjectParts({
       return outbox;
     },
     database: () => db,
+    importsAtOnceForTests: importsAtOnceForTests === true,
     // The relay event service, or null (the reopen's notices, project-reopen-notice.mjs).
     relayEvents: () => relayEvents,
     now,
@@ -234,6 +259,14 @@ export function createProjectParts({
     service: () => current().service,
     verifier: () => current().verifier,
     ownerCard: (options = {}) => createProjectOwnerCard({ ...options, parts, relayEvents: () => relayEvents, logger }),
+    // The owner's page writes, one op each (project-owner-ops.mjs): the page
+    // routes set the one with this relay's groups (project-routes.mjs);
+    // until then the first caller's `options` make one.
+    useOwnerOps: (ops) => { ownerOps = ops; },
+    ownerOps: (options = {}) => {
+      ownerOps ??= createProjectOwnerOps({ ...options, parts, logger });
+      return ownerOps;
+    },
     importCard: () => createProjectImportCard({ parts, logger }),
     // The verified slices whose commit check stays pending (project-commit-pending-card.mjs).
     commitPendingCard: () => createProjectCommitPendingCard({ parts, now }),
@@ -286,6 +319,9 @@ export function createProjectParts({
     // paired relays' activity they and the project page share (set by createProjectTool).
     warnings: warningsOf,
     useGather: (value) => { gatherer = value || null; },
+    // This relay's groups attached to paired relays' projects: the mirror and
+    // the group-deleted notices (project-group-links.mjs; the sender is the first tool's).
+    groupLinks: () => groupLinks,
     gather: () => gatherer,
     recordProjectChanged: record,
     // The drift watch (project-drift-watch.mjs): the first tool's, one per relay.
@@ -312,6 +348,7 @@ export function createProjectParts({
       for (const fn of stoppers) { try { fn(); } catch {} }
     },
   };
+  groupLinkNotices = createGroupLinkNotices({ parts, logger });
   return parts;
 }
 
@@ -465,8 +502,12 @@ export function createProjectTool({
   // A move of this relay's project to a paired relay, and the import of one
   // moved here (its peer paths go past the same gates as the tracker's).
   const move = createProjectMove({ parts, db: parts?.database?.() || null, registry, client, outbox, projectRefs, auditWrite, logger, now: parts?.now });
-  const handlers = { ...recheck.handlers, ...move.handlers, ...claims.handlers, ...createProjectActivityHandlers({ parts }), ...createProjectLineageHandlers({ parts }),
-    ...createProjectReopenHandlers({ parts, now: parts?.now }) };
+  const handlers = { ...recheck.handlers, ...move.handlers, ...claims.handlers, ...createProjectActivityHandlers({ parts, logger }), ...createProjectLineageHandlers({ parts }),
+    ...createProjectReopenHandlers({ parts, now: parts?.now }),
+    // A group attached across a pairing (project-group-links.mjs).
+    ...createGroupLinkHandlers({ parts }),
+    // The owner's page on a paired relay (project-owner-peer.mjs).
+    ...createProjectOwnerPeer({ parts, registry, selfName }) };
   const peer = createProjectPeer({ parts, registry, selfName, handlers, logger });
   parts?.useCheckAgain?.((actor, project, slice) => recheck.checkAgain(actor, project, slice));
   parts?.useMove?.({ moveProject: move.moveProject, cancelMove: move.cancelMove, moveState: move.moveState, offerItems: move.offerItems, answerOffer: move.answerOffer });
@@ -475,7 +516,8 @@ export function createProjectTool({
   // The paired relays' activity (the warnings and the project page share it),
   // and the warnings' sweep.
   if (registry && client && parts?.useGather && !parts.gather?.()) {
-    parts.useGather(createProjectActivityGather({ registry, client, selfRelayId: () => parts.selfRelayId(), usage: () => parts.usage?.() }));
+    const groupLinks = createHomeGroupView({ database: () => parts.database?.() || null, service: () => parts.service(), logger });
+    parts.useGather(createProjectActivityGather({ registry, client, selfRelayId: () => parts.selfRelayId(), usage: () => parts.usage?.(), groupLinks }));
   }
   if (registry && client) parts?.warnings?.()?.start();
   // Each paired relay scanned once for projects with the same key or name (its own timer).
@@ -484,6 +526,15 @@ export function createProjectTool({
     if (parts.useSameNameScan(scan)) {
       scan.start();
       parts.onStop?.(() => scan.stop());
+    }
+  }
+  // The group-link notices to paired relays (one sender per relay; the
+  // group-deleted ones held for a home that does not answer).
+  if (registry && client && parts?.groupLinks && !parts.groupLinks().sender()) {
+    const sender = createGroupLinkSender({ registry, client, logger });
+    if (parts.groupLinks().useSender(sender)) {
+      sender.start();
+      parts.onStop?.(() => sender.stop());
     }
   }
   if (driftWatch && parts?.useDriftWatch?.(driftWatch)) {

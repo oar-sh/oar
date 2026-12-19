@@ -18,6 +18,7 @@ import {
 } from '../../shared/import-session-guard.mjs';
 import { createPreviewToolDefinition } from './claude-preview-tool.mjs';
 import { createRemoteRelayToolDefinition } from './claude-remote-relay-tool.mjs';
+import { createStepMcpServer, decisionSessionOptions } from './claude-decision-tools.mjs';
 import { watchCliChild } from './claude-cli-process.mjs';
 import { CLAUDE_LIVE_FLAG_SETTINGS_CODE, CLAUDE_LIVE_FLAG_SETTINGS_GUIDANCE } from './claude-turn-failure.mjs';
 
@@ -430,6 +431,10 @@ export function startClaudeSession({
   // login): it builds the CLI's environment and maps model and effort into
   // its terms (../deepseek-worker/deepseek-claude-backend.mjs).
   backend = null,
+  // A step_result-only session (S3.7, claude-decision-tools.mjs): 'decision'
+  // or 'none', and the API client on its step token (null: no tool at all).
+  toolsPolicy = '',
+  stepApi = null,
   liveFlagSettingsTimeoutMs = LIVE_FLAG_SETTINGS_TIMEOUT_MS,
   queryImpl = query,
   // Windows only: which child process the CLI is (claude-cli-process.mjs).
@@ -460,7 +465,7 @@ export function startClaudeSession({
   );
   // Relay tools need the worker's authenticated API helper; a caller that
   // passes none (tests, probes) gets a session without them.
-  const relayMcpServer = typeof api === 'function'
+  const relayMcpServer = typeof api === 'function' && !toolsPolicy
     ? createRelayMcpServer({ api, getConversationId, dbg })
     : null;
   // A backend's CLI always gets an environment of its own: the worker's
@@ -492,7 +497,7 @@ export function startClaudeSession({
   );
   const live = liveSettings && typeof liveSettings === 'object' && Object.keys(liveSettings).length ? liveSettings : null;
   const settings = withLiveSettingsBlanks(spawnSettings, live);
-  const options = {
+  const sessionOptions = {
     cwd,
     permissionMode: permissionModeForRelayMode(relayMode),
     systemPrompt: systemPromptForRelayMode(relayMode, { backgroundCommandLimitMs: limitEnv ? backgroundCommandLimitMs : null }),
@@ -516,10 +521,17 @@ export function startClaudeSession({
       ? { pathToClaudeCodeExecutable: String(pathToClaudeCodeExecutable).trim() }
       : {}),
   };
+  // A policy session: step_result alone, whatever the relay mode, the
+  // backend or the host's settings say.
+  const options = toolsPolicy
+    ? decisionSessionOptions(sessionOptions, { stepMcpServer: typeof stepApi === 'function' ? createStepMcpServer({ stepApi, getConversationId, dbg }) : null })
+    : sessionOptions;
   const { stream, push, end, release, fail } = createPushableUserMessageStream({ held: Boolean(live) });
   // Asked before the SDK starts the CLI, so the child it announces is this one.
   const cliChild = platform === 'win32' ? watchCliChildImpl() : null;
   const turn = queryImpl({ prompt: stream, options });
+  // Its mode stays dontAsk: a relay mode change does not reach it.
+  if (toolsPolicy && typeof turn?.setPermissionMode === 'function') turn.setPermissionMode = async () => {};
   // The CLI's pid while it runs: the session process ends its process tree
   // with it when it stops the CLI (the SDK's abort ends claude.exe alone).
   if (cliChild) turn.cliPid = () => cliChild.pid();

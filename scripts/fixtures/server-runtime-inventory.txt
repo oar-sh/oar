@@ -109,16 +109,18 @@ register registerRelayAskRoutes arg0 app
 register registerRelayAskRoutes arg1 object keyset=K9
 register registerProjectRoutes arg0 app
 register registerProjectRoutes arg1 object keyset=K10
+register registerPipelineTriggerRoutes arg0 app
+register registerPipelineTriggerRoutes arg1 object keyset=K11
 register registerRelayRestartRoutes arg0 app
-register registerRelayRestartRoutes arg1 object keyset=K11
+register registerRelayRestartRoutes arg1 object keyset=K12
 register registerAboutRoutes arg0 app
-register registerAboutRoutes arg1 object keyset=K12
+register registerAboutRoutes arg1 object keyset=K13
 register registerAuthRoutes arg0 app
-register registerAuthRoutes arg1 object keyset=K13
+register registerAuthRoutes arg1 object keyset=K14
 register registerBrowserLinkRoutes arg0 app
-register registerBrowserLinkRoutes arg1 object keyset=K14
+register registerBrowserLinkRoutes arg1 object keyset=K15
 register registerPreviewRoutes arg0 app
-register registerPreviewRoutes arg1 object keyset=K15
+register registerPreviewRoutes arg1 object keyset=K16
 keyset K1 DEFAULT_CONVERSATION_SESSION_MODE
 keyset K1 DEFAULT_QUESTION_TIMEOUT_MS
 keyset K1 DEFAULT_RELAY_MODE
@@ -251,6 +253,7 @@ keyset K1 markSharedViewerPresence
 keyset K1 maybeApplyWorkspaceRootFromMessage
 keyset K1 mediaTags
 keyset K1 mergeMessageAttachments
+keyset K1 messageSearch
 keyset K1 mintAgentToken
 keyset K1 modelRefreshLedger
 keyset K1 modelRefreshScheduler
@@ -394,6 +397,7 @@ keyset K5 auth
 keyset K5 dispatcher
 keyset K5 pairing
 keyset K5 peerKeys
+keyset K5 pipelineFileCopy
 keyset K5 registry
 keyset K5 remoteRelayInbound
 keyset K6 auth
@@ -431,43 +435,47 @@ keyset K10 remoteRelayClient
 keyset K10 remoteRelayInbound
 keyset K10 remoteRelayRegistry
 keyset K11 auth
-keyset K11 collectRestartPicture
-keyset K11 getMaxWaitMinutes
-keyset K11 getState
-keyset K11 keepWaiting
-keyset K11 maxWaitOverrideMs
-keyset K11 setMaxWaitMinutes
-keyset K12 aboutService
+keyset K11 remoteRelayInbound
+keyset K11 triggers
 keyset K12 auth
+keyset K12 collectRestartPicture
+keyset K12 getMaxWaitMinutes
+keyset K12 getState
+keyset K12 keepWaiting
+keyset K12 maxWaitOverrideMs
+keyset K12 setMaxWaitMinutes
+keyset K13 aboutService
 keyset K13 auth
-keyset K13 browserSessions
-keyset K13 isTrulyLocalRequest
-keyset K13 logger
-keyset K13 onSessionsRevoked
-keyset K13 ownerSecretStore
-keyset K13 ownerTokenUse
-keyset K13 publicBaseUrl
-keyset K13 qrMatrix
-keyset K13 readSetting
-keyset K13 relayAuth
-keyset K13 remoteRelayRegistry
-keyset K13 signInCodes
-keyset K13 signInNotices
-keyset K13 writeSetting
 keyset K14 auth
-keyset K14 browserLinkService
-keyset K14 isTrulyLocal
-keyset K14 loopbackUrl
+keyset K14 browserSessions
+keyset K14 isTrulyLocalRequest
+keyset K14 logger
+keyset K14 onSessionsRevoked
+keyset K14 ownerSecretStore
+keyset K14 ownerTokenUse
+keyset K14 publicBaseUrl
+keyset K14 qrMatrix
 keyset K14 readSetting
-keyset K14 relayIdentity
+keyset K14 relayAuth
+keyset K14 remoteRelayRegistry
+keyset K14 signInCodes
+keyset K14 signInNotices
 keyset K14 writeSetting
 keyset K15 auth
-keyset K15 previewHealthProbe
-keyset K15 previewRegistry
-keyset K15 recordPreviewCard
-keyset K15 resolveConversationScope
-keyset K15 resolvePreviewWorkspaceRoot
+keyset K15 browserLinkService
+keyset K15 isTrulyLocal
+keyset K15 loopbackUrl
+keyset K15 readSetting
+keyset K15 relayIdentity
+keyset K15 writeSetting
+keyset K16 auth
+keyset K16 previewHealthProbe
+keyset K16 previewRegistry
+keyset K16 recordPreviewCard
+keyset K16 resolveConversationScope
+keyset K16 resolvePreviewWorkspaceRoot
 route USE / [requestMiddleware]
+route USE / [anonymous]
 route USE / [jsonParser]
 route USE / [anonymous]
 route USE / [anonymous]
@@ -728,11 +736,17 @@ route POST /api/remote-projects/activity
 route POST /api/remote-projects/session-lineage
 route POST /api/remote-projects/reopened
 route POST /api/remote-projects/release-claims
+route POST /api/remote-projects/group-link
+route POST /api/remote-projects/owner-page
+route POST /api/remote-projects/owner-write
 route POST /api/remote-projects/commit-check-result
 route POST /api/remote-projects/check-commit
 route POST /api/remote-projects/import
 route POST /api/remote-projects/move-status
 route POST /api/remote-projects/move-check
+route POST /api/remote-pipelines/call
+route POST /api/remote-pipelines/file-stat
+route GET /api/remote-pipelines/file-content
 route POST /api/remote-browser/call
 route GET /api/settings/remote-relays
 route POST /api/settings/remote-relays
@@ -773,6 +787,8 @@ route GET /api/relay-asks/remote/inbox
 route GET /api/projects
 route POST /api/projects/:projectId/groups
 route DELETE /api/projects/:projectId/groups/:groupId
+route GET /api/projects/remote/:relayId/:projectId
+route POST /api/projects/remote/:relayId/:projectId/write
 route GET /api/projects/:projectId
 route GET /api/projects/:projectId/history
 route POST /api/projects/:projectId/slices/:sliceId/check-again
@@ -793,6 +809,38 @@ route PATCH /api/projects/:projectId
 route GET /api/projects/:projectId/move-targets
 route POST /api/projects/:projectId/move
 route POST /api/projects/:projectId/move/resolve
+route GET /api/pipelines
+route POST /api/pipelines
+route GET /api/pipelines/schema
+route POST /api/pipelines/check
+route GET /api/pipelines/:pipelineId
+route PATCH /api/pipelines/:pipelineId
+route DELETE /api/pipelines/:pipelineId
+route GET /api/pipelines/:pipelineId/revisions
+route GET /api/pipelines/:pipelineId/revisions/:rev
+route POST /api/pipelines/:pipelineId/revert
+route GET /api/pipelines/:pipelineId/mirror
+route POST /api/pipelines/:pipelineId/mirror/import
+route POST /api/pipelines/:pipelineId/mirror/overwrite
+route POST /api/pipelines/:pipelineId/controls
+route GET /api/pipelines/:pipelineId/runs
+route GET /api/pipelines/:pipelineId/runs/:runId
+route GET /api/pipelines/:pipelineId/runs/:runId/steps/:stepId/log
+route POST /api/pipelines/:pipelineId/runs/:runId/holds/:holdId/answer
+route GET /api/settings/secrets
+route PUT /api/settings/secrets/:name
+route DELETE /api/settings/secrets/:name
+route GET /api/settings/pipeline-root
+route PUT /api/settings/pipeline-root
+route GET /api/pipelines/runs/:runId/files/:fileId
+route POST /api/remote-pipeline-script/call
+route POST /api/pipelines/hooks/:hookId
+route POST /api/pipelines/:pipelineId/runs
+route POST /api/pipelines/:pipelineId/runs/:runId/start
+route GET /api/pipelines/:pipelineId/triggers
+route POST /api/pipelines/:pipelineId/hooks
+route POST /api/pipelines/:pipelineId/hooks/:hookId/rotate
+route DELETE /api/pipelines/:pipelineId/hooks/:hookId
 route GET /api/relay/shutdown
 route POST /api/relay/shutdown/keep-waiting
 route GET /api/settings/relay-restart-max-wait

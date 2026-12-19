@@ -77,12 +77,25 @@ export function readProjectDeepLink(href) {
   if (!url.searchParams.has(PROJECT_PARAM)) return { projectId: '', cleanedPath: null };
   const projectId = toText(url.searchParams.get(PROJECT_PARAM));
   url.searchParams.delete(PROJECT_PARAM);
-  return { projectId, cleanedPath: `${url.pathname}${url.search}${url.hash}` };
+  // `&relay=<relayId>`: the page of a paired relay's project, read here.
+  const relay = url.searchParams.has(RELAY_PARAM) ? toText(url.searchParams.get(RELAY_PARAM)) : null;
+  url.searchParams.delete(RELAY_PARAM);
+  const cleanedPath = `${url.pathname}${url.search}${url.hash}`;
+  return relay === null ? { projectId, cleanedPath } : { projectId, relayId: relay, cleanedPath };
 }
+
+/** `?project=<id>&relay=<relayId>`: a paired relay's project page, opened on this relay. */
+export const RELAY_PARAM = 'relay';
+
+/** The tracker level from which a paired relay's project page opens in place. */
+export const REMOTE_PAGE_LEVEL = 4;
 
 // ─── The project open last ──────────────────────────────────────────────────
 
-/** This browser's last open project page: `{ relayId, projectId, at }`, one entry. */
+/**
+ * This browser's last open project page: `{ relayId, projectId, at }`, one
+ * entry; `remote: true` when `relayId` is a paired relay whose page was read here.
+ */
 export const LAST_PROJECT_KEY = 'oar.projects.lastOpen';
 
 /** The project whose page was open last in this browser, or null. Broken data or storage that throws: null. */
@@ -90,18 +103,22 @@ export function readLastProject(storage) {
   try {
     const value = JSON.parse(storage?.getItem(LAST_PROJECT_KEY) || 'null');
     const projectId = toText(value?.projectId);
-    return projectId ? { relayId: toText(value.relayId), projectId } : null;
+    if (!projectId) return null;
+    const relayId = toText(value.relayId);
+    return value.remote === true && relayId ? { relayId, projectId, remote: true } : { relayId, projectId };
   } catch {
     return null;
   }
 }
 
-/** Keeps `projectId` of relay `relayId` as the project open last. */
-export function writeLastProject(storage, relayId, projectId, now = Date.now()) {
+/** Keeps `projectId` of relay `relayId` as the project open last; `remote` a paired relay's page read here. */
+export function writeLastProject(storage, relayId, projectId, now = Date.now(), { remote = false } = {}) {
   const id = toText(projectId);
   if (!storage || !id) return;
+  const entry = { relayId: toText(relayId), projectId: id, at: now };
+  if (remote === true && entry.relayId) entry.remote = true;
   try {
-    storage.setItem(LAST_PROJECT_KEY, JSON.stringify({ relayId: toText(relayId), projectId: id, at: now }));
+    storage.setItem(LAST_PROJECT_KEY, JSON.stringify(entry));
   } catch {}
 }
 
@@ -280,11 +297,14 @@ export function projectsModel({ relays = [], loading = false, failed = '', forma
     const self = relay?.self === true;
     const name = toText(relay?.name) || (self ? 'This relay' : 'Paired relay');
     const status = self ? null : relayStatusView(relay, { formatSeen });
+    // A paired relay at tracker level 4 or more: its rows open their page
+    // here (read from it), "Open there" beside.
+    const openRelayId = !self && Number(relay?.projectsLevel) >= REMOTE_PAGE_LEVEL ? toText(relay?.relayId) : '';
     // A paired relay's row: its page there, and that relay named as its home.
     const rows = (Array.isArray(relay?.projects) ? relay.projects : [])
       .map((project) => rowModel(project, { formatDate }))
       .filter((row) => row.id)
-      .map((row) => ({ ...row, url: self ? '' : projectThereUrl(relay?.url, row.id), home: self ? '' : name }));
+      .map((row) => ({ ...row, url: self ? '' : projectThereUrl(relay?.url, row.id), home: self ? '' : name, openRelayId }));
     let problem = '';
     // Not reachable: when it was seen last, when known.
     if (relay?.reachable === false) problem = `Not reachable${toText(relay.error) ? `: ${toText(relay.error)}` : ''}${status?.seenText ? ` · ${status.seenText}` : ''}`;
@@ -325,16 +345,20 @@ function openThereLink(doc, href, label) {
 
 // A paired relay's row is read-only: no control here writes to it. Its home
 // is named, and "Open there" goes to the home's page, where the owner edits.
+// A row whose relay allows it (`openRelayId`) opens its page here instead.
 function renderRow(doc, row, { readOnly, focusProjectId }) {
   const item = el(doc, 'li', 'project-row');
   item.dataset.projectId = row.id;
-  if (readOnly) item.classList.add('is-read-only');
+  if (row.openRelayId) {
+    item.dataset.openRelayId = row.openRelayId;
+    item.dataset.openRelayName = row.home;
+  } else if (readOnly) item.classList.add('is-read-only');
   if (focusProjectId && focusProjectId === row.id) item.classList.add('is-focused');
   const head = el(doc, 'div', 'project-row-head');
   head.append(el(doc, 'span', 'project-name', row.name), el(doc, 'span', 'project-state', row.stateText));
   if (row.home) {
     head.append(el(doc, 'span', 'project-home', `Home: ${row.home}`));
-    item.title = `${row.name} is homed on ${row.home}; edits open there.`;
+    item.title = row.openRelayId ? `${row.name} is homed on ${row.home}; its page opens here, read from there.` : `${row.name} is homed on ${row.home}; edits open there.`;
   }
   if (row.url) head.append(openThereLink(doc, row.url, row.home ? `Open ${row.name} on ${row.home}, its home, to edit it` : `Open ${row.name} there`));
   item.append(head);
@@ -417,10 +441,24 @@ export function selfRelayOf(relays) {
   return (Array.isArray(relays) ? relays : []).find((relay) => relay?.self === true) || null;
 }
 
+/** The tracker level from which this relay's group can be attached to a paired relay's project. */
+export const REMOTE_ATTACH_LEVEL = 5;
+
+// A line's fields for a paired relay's project (`remoteGroupLinks`): its home
+// named, greyed once that relay is no longer paired.
+function remoteLineOf(link) {
+  return { homeRelayId: toText(link.homeRelayId), homeName: toText(link.homeName), remote: true, ...(link.greyed === true ? { greyed: true } : {}) };
+}
+
+const remoteLineText = (link) => (link.greyed === true ? 'its relay is not paired' : `on ${toText(link.homeName) || 'a paired relay'}`);
+
 /**
  * groupId → { projects: [{ id, name }] in the order they were attached,
  * line: { projectId, text, progress, more } } for this relay's groups. A
- * draft or archived project is left out.
+ * draft or archived project is left out. A paired relay's project the group
+ * is attached to (`remoteGroupLinks`) comes after this relay's; its entries
+ * and line carry `homeRelayId`, `homeName`, `remote: true` and `greyed`
+ * when that relay is no longer paired.
  */
 export function groupProjectLines(selfRelay) {
   const selfId = toText(selfRelay?.relayId);
@@ -434,43 +472,80 @@ export function groupProjectLines(selfRelay) {
       byGroup.get(groupId).push({ project, addedAt: toText(group.addedAt) });
     }
   }
+  for (const entries of byGroup.values()) entries.sort((a, b) => (a.addedAt < b.addedAt ? -1 : a.addedAt > b.addedAt ? 1 : 0));
+  for (const link of Array.isArray(selfRelay?.remoteGroupLinks) ? selfRelay.remoteGroupLinks : []) {
+    const groupId = toText(link?.groupId);
+    if (!groupId || !toText(link.projectId) || !toText(link.homeRelayId)) continue;
+    if (!byGroup.has(groupId)) byGroup.set(groupId, []);
+    byGroup.get(groupId).push({ project: { id: link.projectId, name: link.projectName, key: link.projectKey }, link });
+  }
   const lines = new Map();
   for (const [groupId, entries] of byGroup) {
-    entries.sort((a, b) => (a.addedAt < b.addedAt ? -1 : a.addedAt > b.addedAt ? 1 : 0));
-    const first = entries[0].project;
-    const progress = progressView(first.progress);
+    const { project: first, link } = entries[0];
+    const progress = link ? null : progressView(first.progress);
     const name = toText(first.name) || toText(first.key);
     lines.set(groupId, {
-      projects: entries.map(({ project }) => ({ id: toText(project.id), name: toText(project.name) || toText(project.key) })),
+      projects: entries.map(({ project, link: remote }) => ({
+        id: toText(project.id),
+        name: toText(project.name) || toText(project.key),
+        ...(remote ? remoteLineOf(remote) : {}),
+      })),
       line: {
         projectId: toText(first.id),
         name,
-        text: progress ? progress.label : projectStateText(first),
+        text: link ? remoteLineText(link) : progress ? progress.label : projectStateText(first),
         progress,
         more: entries.length - 1,
+        ...(link ? remoteLineOf(link) : {}),
       },
     });
   }
   return lines;
 }
 
-/** The projects a group can be attached to: this relay's, not a draft, not archived, not attached yet. */
-export function attachChoices(selfRelay, groupId) {
+/**
+ * The projects a group can be attached to: this relay's (not a draft, not
+ * archived, not attached yet), then those of each paired relay in `relays`
+ * (GET /api/projects) at REMOTE_ATTACH_LEVEL that lets this relay attach
+ * (`remoteAllowed.ops`), with `relayId` and `relayName`.
+ */
+export function attachChoices(selfRelay, groupId, relays = []) {
   const id = toText(groupId);
-  return (Array.isArray(selfRelay?.projects) ? selfRelay.projects : [])
+  const own = (Array.isArray(selfRelay?.projects) ? selfRelay.projects : [])
     .filter((project) => project && project.archived !== true && project.state !== 'draft' && toText(project.id))
     .filter((project) => !(Array.isArray(project.groups) ? project.groups : []).some((group) => toText(group?.groupId) === id))
     .map((project) => ({ id: toText(project.id), name: toText(project.name) || toText(project.key), stateText: projectStateText(project) }));
+  const linked = new Set((Array.isArray(selfRelay?.remoteGroupLinks) ? selfRelay.remoteGroupLinks : [])
+    .filter((link) => toText(link?.groupId) === id)
+    .map((link) => `${toText(link.homeRelayId)} ${toText(link.projectId)}`));
+  const remote = [];
+  for (const relay of Array.isArray(relays) ? relays : []) {
+    const relayId = toText(relay?.relayId);
+    if (!relay || relay.self === true || !relayId || relay.reachable === false) continue;
+    const ops = Array.isArray(relay.remoteAllowed?.ops) ? relay.remoteAllowed.ops : [];
+    if (!(Number(relay.projectsLevel) >= REMOTE_ATTACH_LEVEL) || !ops.includes('group.attach')) continue;
+    const relayName = toText(relay.name) || 'Paired relay';
+    for (const project of Array.isArray(relay.projects) ? relay.projects : []) {
+      const projectId = toText(project?.id);
+      if (!projectId || project.archived === true || project.state === 'draft' || linked.has(`${relayId} ${projectId}`)) continue;
+      remote.push({ id: projectId, name: toText(project.name) || toText(project.key), stateText: projectStateText(project), relayId, relayName });
+    }
+  }
+  return [...own, ...remote];
 }
 
-/** The line under a group's head: name · label, a thin bar, "+n". */
+/** The line under a group's head: name · label, a thin bar, "+n"; a paired relay's project names its home. */
 export function renderGroupProjectLine(doc, groupId, line) {
-  const link = el(doc, 'a', 'conv-project-line');
+  const link = el(doc, 'a', `conv-project-line${line.greyed ? ' is-greyed' : ''}`);
   link.href = '#';
   link.dataset.projectLine = toText(groupId);
   link.dataset.projectId = line.projectId;
+  if (line.remote) {
+    link.dataset.homeRelayId = toText(line.homeRelayId);
+    link.dataset.homeName = toText(line.homeName);
+  }
   link.title = `${line.name} · ${line.text}${line.more ? ` (and ${plural(line.more, 'more project', 'more projects')})` : ''}`;
-  link.append(el(doc, 'span', 'conv-project-name', line.name), el(doc, 'span', 'conv-project-label', line.text));
+  link.append(el(doc, 'span', 'conv-project-name', line.name), el(doc, 'span', `conv-project-label${line.remote ? ' conv-project-home' : ''}`, line.text));
   if (line.progress) {
     const bar = el(doc, 'span', 'conv-project-bar');
     const fill = el(doc, 'span', 'conv-project-bar-fill');
@@ -534,6 +609,8 @@ export const PROJECTS_CSS = `
   .conv-project-label { flex: 0 0 auto; white-space: nowrap; }
   .conv-project-bar { flex: 0 1 calc(48px * var(--ui-scale)); min-width: calc(24px * var(--ui-scale)); height: calc(3px * var(--ui-scale)); }
   .conv-project-more { flex: 0 0 auto; }
+  .conv-project-line.is-greyed { opacity: 0.6; }
+  .conv-project-home { overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 0 1 auto; }
   .projects-attach-list { list-style: none; margin: 0; padding: 0; display: grid; gap: calc(4px * var(--ui-scale)); }
   .projects-attach-choice { width: 100%; text-align: left; overflow-wrap: anywhere; }
 `;

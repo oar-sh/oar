@@ -19,9 +19,11 @@ import { AUTO_COMPACT_WINDOW_STOPS } from './auto-compact-window.mjs';
 import { THINKING_DISPLAY_MODES } from './claude-thinking.mjs';
 import {
   RELAY_EVENT_LIMITS,
+  RELAY_EVENT_PIPELINE_LEVEL_TYPES,
   RELAY_EVENT_PROJECT_LEVEL_TYPES,
   RELAY_EVENT_SUBSCRIBABLE_TYPES,
   compileRelayEventMatch,
+  isPipelineLevelOnly,
   isProjectLevelOnly,
   needsNoSessions,
   normalizeRelayEventQuietHours,
@@ -31,6 +33,13 @@ import {
   normalizeRelayScheduleAt,
   normalizeRelayScheduleTitle,
 } from './relay-schedules.mjs';
+import {
+  REMOTE_RELAY_PIPELINE_CONTROLS,
+  REMOTE_RELAY_PIPELINE_STATES,
+  REMOTE_RELAY_STEP_RESULT_STATUSES,
+  validatePipelineArgs,
+} from './remote-relay-pipeline-args.mjs';
+export { REMOTE_RELAY_PIPELINE_CONTROLS, REMOTE_RELAY_PIPELINE_STATES, REMOTE_RELAY_STEP_RESULT_STATUSES };
 import {
   RELAY_ASK_LIMITS,
   RELAY_ASK_URGENCIES,
@@ -109,6 +118,13 @@ export const REMOTE_RELAY_ACTIONS = Object.freeze([
   'next_slice',
   'propose_rule',
   'browser',
+  'list_pipelines',
+  'read_pipeline',
+  'update_pipeline',
+  'run_pipeline',
+  'read_run',
+  'control_run',
+  'step_result',
 ]);
 
 // Event subscriptions (shared/relay-events.mjs): `relay` may be left out and
@@ -133,6 +149,25 @@ export const REMOTE_RELAY_ASK_ACTIONS = Object.freeze(['ask', 'list_questions', 
 export const REMOTE_RELAY_PROJECT_ACTIONS = Object.freeze(['list_projects', 'read_project', 'update_project', 'update_slice', 'next_slice', 'propose_rule']);
 // The longest rule propose_rule takes, in characters (the service checks it).
 export const REMOTE_RELAY_RULE_PROPOSAL_MAX = 1000;
+
+// Pipelines (server/services/pipeline-tool.mjs): the pipelines of this relay,
+// or of a paired relay, which keeps them and decides on them (its home, S8.3).
+// `relay` may be left out and means "this". Creating one needs the agent
+// right `pipelines`; changing, deleting, running or steering one needs the
+// calling session's own grant for that pipeline (pipeline-grants.mjs).
+// step_result comes only from the step's own session.
+export const REMOTE_RELAY_PIPELINE_ACTIONS = Object.freeze(['list_pipelines', 'read_pipeline', 'update_pipeline', 'run_pipeline', 'read_run', 'control_run', 'step_result']);
+// Its states, run controls and step_result statuses: remote-relay-pipeline-args.mjs.
+// The route a paired relay's key calls for the pipeline actions, on the
+// pipeline's home relay (server/services/pipeline-tool.mjs, its peer).
+export const REMOTE_RELAY_PIPELINE_PEER_PATH = '/api/remote-pipelines/call';
+// A pipeline file on another relay (S6.2): its size and sha256, then its
+// bytes, for the relay that runs a step needing it
+// (server/services/pipeline-file-copy.mjs).
+export const REMOTE_RELAY_PIPELINE_FILE_PATHS = Object.freeze({
+  stat: '/api/remote-pipelines/file-stat',
+  content: '/api/remote-pipelines/file-content',
+});
 // list_projects' `relay` for this relay and every paired relay open to the
 // conversation.
 export const REMOTE_RELAY_PROJECT_ALL = 'all';
@@ -161,6 +196,12 @@ export const REMOTE_RELAY_PROJECT_MOVE_PATHS = Object.freeze({
 // tells a session there that the owner reopened a slice it worked on
 // (server/services/project-reopen-notice.mjs); release_claims gives back the
 // claims of a session there that ended (server/services/project-claim-release.mjs).
+// owner_page and owner_write carry the owner's own project page from a
+// paired relay to the relay that keeps the project
+// (server/services/project-owner-peer.mjs): a person's call, never a
+// relay_tool action. group_link tells a group's relay that a project here
+// attached or detached that group, and tells the home that the group was
+// deleted (server/services/project-group-links.mjs); relay to relay only.
 export const REMOTE_RELAY_PROJECT_PEER_PATHS = Object.freeze({
   list_projects: '/api/remote-projects/list',
   read_project: '/api/remote-projects/read',
@@ -172,13 +213,49 @@ export const REMOTE_RELAY_PROJECT_PEER_PATHS = Object.freeze({
   session_lineage: '/api/remote-projects/session-lineage',
   project_reopened: '/api/remote-projects/reopened',
   release_claims: '/api/remote-projects/release-claims',
+  group_link: '/api/remote-projects/group-link',
+  owner_page: '/api/remote-projects/owner-page',
+  owner_write: '/api/remote-projects/owner-write',
   ...REMOTE_RELAY_PROJECT_RECHECK_PATHS,
   ...REMOTE_RELAY_PROJECT_MOVE_PATHS,
 });
 // The tracker's writes. No approval card in ask or plan mode and no hop
 // limit (what needs the owner's say asks its agent right instead), but each
-// counts toward the write rate limit and gets its audit line.
-export const REMOTE_RELAY_TRACKER_WRITE_ACTIONS = Object.freeze(['update_project', 'update_slice']);
+// counts toward the write rate limit and gets its audit line. owner_write
+// is the owner's write from a paired relay's project page (a peer path, not
+// an action).
+export const REMOTE_RELAY_TRACKER_WRITE_ACTIONS = Object.freeze(['update_project', 'update_slice', 'owner_write']);
+// The owner's writes a paired relay's project page may make on the relay
+// that keeps the project (owner_write), each with the permission the
+// pairing needs there, one the home's owner set (pairedLevelSetByOwner).
+// Not here, on purpose (home only, PROJECT_OWNER_ONLY): closing a
+// milestone, the project's settings, the repository proposal, moving the
+// project and the import's Confirm or Discard.
+export const REMOTE_OWNER_WRITE_OPS = Object.freeze({
+  'slice.check_again': 'prompt',
+  'slice.reopen': 'prompt',
+  'slice.move': 'prompt',
+  'slices.order': 'prompt',
+  'milestones.order': 'prompt',
+  'milestone.add': 'prompt',
+  'milestone.change': 'prompt',
+  'milestone.reopen': 'prompt',
+  'milestone.park': 'prompt',
+  'milestone.unpark': 'prompt',
+  'slice.add': 'prompt',
+  'slice.change': 'prompt',
+  'link.remove': 'prompt',
+  'group.attach': 'prompt',
+  'group.detach': 'prompt',
+  'verification.answer': 'prompt',
+  'rule_proposal.answer': 'prompt',
+});
+// An owner write's id on the home: `<viewer's relay id>:owner:<sent>`. The
+// agents' paths refuse a sent write id that starts with this mark.
+export const REMOTE_OWNER_WRITE_ID_MARK = 'owner:';
+// Why owner_write refused a pairing whose permission the home's owner never
+// set (an inbound-only entry), beside the Inbox's 'full_not_set'.
+export const REMOTE_OWNER_LEVEL_UNSET = 'owner_level_not_set';
 
 export const REMOTE_RELAY_PERMISSIONS = Object.freeze(['read', 'prompt', 'full']);
 export const REMOTE_RELAY_DEFAULT_PERMISSION = 'full';
@@ -229,6 +306,16 @@ export const REMOTE_RELAY_ACTION_PERMISSION = Object.freeze({
   propose_rule: 'prompt',
   // The user's own browser, behind its own setting and card.
   browser: 'full',
+  list_pipelines: 'read',
+  read_pipeline: 'read',
+  read_run: 'read',
+  // A change, a run or a control also needs the session's own grant for
+  // that pipeline (a card on its turn); creating one the agent right.
+  update_pipeline: 'full',
+  run_pipeline: 'prompt',
+  control_run: 'prompt',
+  // The step's own session only (the engine checks it).
+  step_result: 'read',
 });
 
 /**
@@ -463,6 +550,9 @@ export const REMOTE_RELAY_ERROR_CODES = Object.freeze({
   // an agent right (AGENT_RIGHTS) is needed and the owner did not give it
   // (No on its card, the card timed out or was withdrawn).
   agentRightRequired: 'AGENT_RIGHT_REQUIRED',
+  // a pipeline grant (PIPELINE_GRANT_LEVELS) is needed for this pipeline and
+  // the owner did not give it (No on its card, timed out or withdrawn).
+  pipelineGrantRequired: 'PIPELINE_GRANT_REQUIRED',
   internal: 'REMOTE_RELAY_INTERNAL',
   // Peer keys (origin binding):
   // a paired relay signed in with its key and claimed to be another relay (403),
@@ -482,6 +572,9 @@ export const REMOTE_RELAY_ERROR_CODES = Object.freeze({
   // or runs an OAR that cannot check the version a write carries (409).
   projectHomeOffline: 'PROJECT_HOME_OFFLINE',
   projectHomeOutdated: 'PROJECT_HOME_OUTDATED',
+  // A project's relay no longer takes this relay's key (the owner's page
+  // from a paired relay; 403): re-add the relay there.
+  projectHomeNotPaired: 'PROJECT_HOME_NOT_PAIRED',
   // The action `browser` (shared/browser-link-protocol.mjs): no linked browser
   // is connected, the owner's setting is off, the user said No on the card,
   // several browsers could take the call, or the browser did not answer.
@@ -556,13 +649,24 @@ export const REMOTE_RELAY_PEER_ROUTES = Object.freeze([
   'POST /api/remote-projects/session-lineage',
   'POST /api/remote-projects/reopened',
   'POST /api/remote-projects/release-claims',
+  'POST /api/remote-projects/group-link',
+  'POST /api/remote-projects/owner-page',
+  'POST /api/remote-projects/owner-write',
   'POST /api/remote-browser/call',
+  'POST /api/remote-pipelines/call',
+  'POST /api/remote-pipeline-script/call',
+  'POST /api/remote-pipelines/file-stat',
+  'GET /api/remote-pipelines/file-content',
 ]);
 
 // The action browser on a paired relay: that relay calls the browser linked
 // to it for this relay's agent (browser-link-tool.mjs), when its owner lets
 // this relay use its linked browsers (the registry entry's browserAccess).
 export const REMOTE_RELAY_BROWSER_CALL_PATH = '/api/remote-browser/call';
+// A pipeline's script step that runs on a paired relay (pipeline-scripts.mjs):
+// start, status, cancel and log of its ticket there, when that relay's owner
+// lets this relay run pipeline scripts (the registry entry's pipelineScripts).
+export const REMOTE_RELAY_PIPELINE_SCRIPT_PATH = '/api/remote-pipeline-script/call';
 
 // The peer-key routes (remote-relay-peer-keys.mjs).
 export const REMOTE_RELAY_PEER_KEY_PATHS = Object.freeze({
@@ -646,11 +750,12 @@ export const REMOTE_RELAY_SETTING_KEYS = Object.freeze({
  * this session"), decided on the relay the calling agent runs on.
  * groups: create session groups and place sessions in them; projects: create
  * a project; slices: plan a project's milestones and slices; milestones:
- * close, park and unpark a milestone.
+ * close, park and unpark a milestone; pipelines: create a pipeline (changing
+ * one needs the session's grant for that pipeline, pipeline-grants.mjs).
  */
-export const AGENT_RIGHTS = Object.freeze(['groups', 'projects', 'slices', 'milestones']);
+export const AGENT_RIGHTS = Object.freeze(['groups', 'projects', 'slices', 'milestones', 'pipelines']);
 // The rights Settings lists and its API takes.
-export const AGENT_RIGHTS_IN_SETTINGS = Object.freeze(['groups', 'projects', 'slices', 'milestones']);
+export const AGENT_RIGHTS_IN_SETTINGS = Object.freeze(['groups', 'projects', 'slices', 'milestones', 'pipelines']);
 export const AGENT_RIGHT_LEVELS = Object.freeze(['ask', 'always']);
 export const AGENT_RIGHT_DEFAULT_LEVEL = 'ask';
 // The answers on a right's card: once allows this call; session records a
@@ -668,6 +773,7 @@ export const AGENT_RIGHT_DESCRIPTIONS = Object.freeze({
   projects: 'create a project',
   slices: 'plan a project: add, change, reorder and drop its milestones and slices',
   milestones: 'close, park and unpark a milestone',
+  pipelines: 'create a pipeline',
 });
 // A grant is an unlock row of its conversation under `right:<id>`.
 export const AGENT_RIGHT_GRANT_PREFIX = 'right:';
@@ -675,6 +781,35 @@ export const AGENT_RIGHT_GRANT_PREFIX = 'right:';
 export function isAgentRight(value) {
   return typeof value === 'string' && AGENT_RIGHTS.includes(value);
 }
+
+/**
+ * A session's grant for one pipeline (server/services/pipeline-grants.mjs),
+ * by level, broadest first (a card asks for the narrowest that covers the call):
+ * edit changes, deletes, reverts, runs and controls it; run runs and controls it.
+ */
+export const PIPELINE_GRANT_LEVELS = Object.freeze(['edit', 'run']);
+// What each level lets the session do, as its card says it.
+export const PIPELINE_GRANT_DESCRIPTIONS = Object.freeze({
+  edit: 'edit, run and control', run: 'run and control',
+});
+// The actions each level covers (relay_tool pipeline actions).
+export const PIPELINE_GRANT_ACTIONS = Object.freeze({
+  edit: Object.freeze(['update_pipeline', 'run_pipeline', 'control_run']), run: Object.freeze(['run_pipeline', 'control_run']),
+});
+// The answers on a pipeline grant's card, in order: once allows this call,
+// session records the grant for the asking conversation, no refuses (as do a
+// timeout and a withdrawn card). One place, so the set can change.
+export const PIPELINE_GRANT_ANSWERS = Object.freeze({
+  once: AGENT_RIGHT_ANSWERS.once,
+  session: AGENT_RIGHT_ANSWERS.session,
+  no: AGENT_RIGHT_ANSWERS.no,
+});
+export const PIPELINE_GRANT_CHOICES = Object.freeze(Object.values(PIPELINE_GRANT_ANSWERS));
+// Each answer's scope (no has none).
+export const PIPELINE_GRANT_SCOPES = Object.freeze({
+  [PIPELINE_GRANT_ANSWERS.once]: 'once',
+  [PIPELINE_GRANT_ANSWERS.session]: 'session',
+});
 
 // Headers a relay adds to every call it forwards to a remote. The remote uses
 // them for the inbound switch and to carry the hop count; never the X-Relay-*
@@ -778,6 +913,7 @@ export const REMOTE_RELAY_TOOL_DESCRIPTION =
   + 'conversation (a once subscription ends with it). '
   + 'project_changed (only when named, with project: its key or id, no sessions): a slice\'s state, a slice moved to another milestone (from, to: milestone keys), a milestone closed, the project paused or resumed, a new warning (its kind and slice; past 5 at once one more with the count of the rest) (keys, ids, states, who: owner, home_agent, paired_agent, or relay for a warning; it ends when the project is deleted). '
   + 'browser_tab_shared and browser_tab_unshared (only when named, no sessions): a tab the user shares in a browser linked to that relay, or one no longer shared (reason closed, paused, expired or disconnected), with the link, tab id, address, title, site and mode; only while that relay\'s owner lets agents use linked browsers (else REMOTE_RELAY_BROWSER_DISABLED at subscribe; switched off later, none come and none are kept), on a paired relay also only while it gave this relay browser access. '
+  + 'pipeline_changed and pipeline_step_changed (only when named, with pipeline: its key or id, no sessions; this relay only): a run of that pipeline started, held, resumed or ended, and a step of it changed state (run id and number, step, segment, from → to, who; a run another run called also parentRun); it ends when the pipeline is deleted. '
   + 'heartbeat_minutes adds a heartbeat '
   + 'while work runs, so you can tell your watching works. Events within 30 s come as one message; past '
   + `${RELAY_EVENT_LIMITS.wakesPerHour} messages an hour the rest comes as a digest every 10 min, questions and errors at once. `
@@ -824,6 +960,15 @@ export const REMOTE_RELAY_TOOL_DESCRIPTION =
   + 'there, and in ask or plan mode the user approves it first, like a send): the card shows in that session and it gets the answer too. list_questions (session: another one\'s) lists the asks '
   + 'of your conversation, pending and those answered in the last day; withdraw {question_id} takes back one you asked. '
   + 'Only the user answers an ask; answer_question does not. '
+  + 'Pipelines of this relay or of a paired one, their home (relay may be left out: "this"): list_pipelines lists them (key, title, state, problems, and use: the author\'s line on when to run it and with which inputs). read_pipeline {pipeline, view?, rev?, before?} reads one: '
+  + 'its text, its problems, its revisions (before: a page further back; rev: one revision with its diff), the pipelines it calls and that call it (calls, calledBy) and the table of the properties a pipeline and its segments take. '
+  + 'update_pipeline {pipeline, version, text? | state? | delete? | revert?, note?} writes it: text is the whole file, state draft or active; create:true '
+  + 'with text (or pipeline as the key of an empty draft) makes a new one (the agent right to create pipelines). Every other write, run_pipeline and control_run '
+  + 'need your session\'s grant for that pipeline: the user\'s Allow on a card (once, or for this session); a run grant covers run_pipeline and control_run, an edit grant every write, and a save of a pipeline that calls others needs a run grant for each of them (on a paired relay a save that adds a call is refused); the session that created it has edit for as long as it runs. '
+  + 'run_pipeline {pipeline, inputs?, dedupe_key?, wait_seconds?} starts a run of an active pipeline and answers its id (with run.autostart false it waits queued for the user\'s start); with wait_seconds it also answers status: ok, failed, cancelled or skipped with the run\'s outputs when it ends in time, held with its cards [{id, text}] or paused as soon as it holds, else queued or running; read_run {run, view?} reads a run, its steps and their '
+  + 'outputs (a script step also logTail, the last lines of its log here, or logWhere, the relay that runs it) and its call tree (parent, root, children), read_run {pipeline, before?, limit?} lists its runs; control_run {run, control, step?, segment?, item?} pauses, resumes, cancels, stops, retries a failed step, '
+  + 'sends the work back to a segment, cancels a step, retries or drops a fanout item; control_run {pipeline, controls: {<key>: on|off}} sets the pipeline\'s switches (the controls its file declares; read_pipeline shows them with their values), which its runs read when a step starts and its wait_control segments wait on. step_result {run, step, outputs, status?, note?} hands in the result of a step your session was given '
+  + '(only that session can). '
   + 'Browser: browser {relay, op, tab?, args?, timeout_ms?, browser_link?} works in the user\'s own Chrome, which the OAR browser '
   + 'extension links to a relay: "this", or a paired relay (unlocked here, permission full) whose owner lets this relay use its linked '
   + 'browsers. The user shares single tabs there, each in mode look (dom, styles, layout, scroll, screenshot, '
@@ -905,7 +1050,10 @@ export const REMOTE_RELAY_TOOL_INPUT_SCHEMA = Object.freeze({
         + 'schedule / list_schedules / unschedule: a prompt this relay queues at a set time, once or repeated (relay may be left out). '
         + 'ask / list_questions / withdraw: a question for the user that does not block you; the answer comes as a relay event (relay may be left out). '
         + 'list_projects / read_project / update_project / update_slice / next_slice / propose_rule: the projects of this relay or a paired one (relay may be left out). '
-        + 'browser: an op in a tab the user shared from their linked Chrome.',
+        + 'browser: an op in a tab the user shared from their linked Chrome. '
+        + 'list_pipelines / read_pipeline / update_pipeline: the pipelines of this relay or of a paired one, their home (relay may be left out: "this"). '
+        + 'run_pipeline / read_run / control_run: start a pipeline run, read runs, pause, resume, cancel or retry them, and set a pipeline\'s switches. '
+        + 'step_result: hand in the result of a pipeline step your session was given.',
     },
     relay: { type: 'string', description: 'Relay name (or its host) from list_relays, or "this" for the relay you run on. Required except for list_relays.' },
     session: {
@@ -914,14 +1062,18 @@ export const REMOTE_RELAY_TOOL_INPUT_SCHEMA = Object.freeze({
         + '(default: your own conversation). list_schedules: another conversation whose schedules to list (default: yours). '
         + 'ask: the session to ask on behalf of (default: yours). list_questions: another session whose asks to list.',
     },
-    text: { type: 'string', description: 'send / create_session: the prompt for the other agent. schedule: the prompt to queue at the time. propose_rule: the one standing rule to propose.' },
+    text: {
+      type: 'string',
+      description: 'send / create_session: the prompt for the other agent. schedule: the prompt to queue at the time. propose_rule: the one standing rule to propose. '
+        + 'update_pipeline: the whole pipeline file as read_pipeline shows it (it replaces the text; with create, the new pipeline\'s file).',
+    },
     message_id: { type: 'string', description: 'wait: the message_id that send or create_session returned.' },
     wait_seconds: {
       type: 'integer',
       minimum: 0,
       maximum: REMOTE_RELAY_LIMITS.waitMaxCeilingSeconds,
       description: 'send / create_session / wait: how long to wait for the reply (default 120, 0 = do not wait; '
-        + 'the relay limits it to its own maximum, 600 unless its owner changed it).',
+        + 'the relay limits it to its own maximum, 600 unless its owner changed it). run_pipeline: how long to wait for the run to end or hold (default 0 = do not wait; the same maximum).',
     },
     scope: {
       type: 'string',
@@ -929,10 +1081,20 @@ export const REMOTE_RELAY_TOOL_INPUT_SCHEMA = Object.freeze({
       description: 'list_sessions: active = working now, recent = newest first (default), all = page through everything.',
     },
     query: { type: 'string', description: 'list_sessions: only sessions whose title contains this text.' },
-    limit: { type: 'integer', minimum: 1, maximum: REMOTE_RELAY_LIMITS.listMax, description: 'list_sessions: page size (default 20); with scope all a page ends at the end of a session group, so it can hold more.' },
+    limit: {
+      type: 'integer',
+      minimum: 1,
+      maximum: REMOTE_RELAY_LIMITS.listMax,
+      description: 'list_sessions: page size (default 20); with scope all a page ends at the end of a session group, so it can hold more. '
+        + 'read_run with pipeline: how many runs (default 20).',
+    },
     cursor: { type: 'string', description: 'list_sessions: nextCursor from the previous page.' },
     last: { type: 'integer', minimum: 1, maximum: REMOTE_RELAY_LIMITS.readMax, description: 'read_session: how many recent messages (default 10).' },
-    before: { type: 'string', description: 'read_session: olderCursor from the previous read, to page back.' },
+    before: {
+      type: 'string',
+      description: 'read_session: olderCursor from the previous read, to page back. read_pipeline: nextBefore from the previous page of its revisions. '
+        + 'read_run with pipeline: nextBefore from the previous page of runs.',
+    },
     include_activity: { type: 'boolean', description: 'read_session: include the tool activity lines of each reply.' },
     max_chars: {
       type: 'integer',
@@ -1209,14 +1371,20 @@ export const REMOTE_RELAY_TOOL_INPUT_SCHEMA = Object.freeze({
       type: 'string',
       enum: [...REMOTE_RELAY_PROJECT_VIEWS],
       description: 'read_project: full (default) or compact: per milestone its key, title, state and slice counts, per slice its key, '
-        + 'title, state, claimer and warning kinds; no notes, links, history or usage. For a project too big to read in full.',
+        + 'title, state, claimer and warning kinds; no notes, links, history or usage. For a project too big to read in full. '
+        + 'read_pipeline: compact leaves out the text and the property table. read_run with run: compact lists the steps without their outputs and log tails.',
     },
     states: {
       type: 'array',
       items: { type: 'string', enum: [...REMOTE_RELAY_SLICE_STATES] },
       description: 'read_project with view compact: list only the slices in these states (the counts still count all).',
     },
-    create: { type: 'boolean', description: 'update_project: create the project, with project as its key and name (needs the agent right to create projects).' },
+    create: {
+      type: 'boolean',
+      description: 'update_project: create the project, with project as its key and name (needs the agent right to create projects). '
+        + 'update_pipeline: create a pipeline from text, or an empty draft with pipeline as its key (needs the agent right to create pipelines; '
+        + 'your session may then edit it for as long as it runs).',
+    },
     propose: { type: 'boolean', description: 'update_project, import session only: hand its draft to the owner to confirm or discard.' },
     name: { type: 'string', description: 'update_project: the project\'s name (with create, or to rename it).' },
     goal: { type: 'string', description: 'update_project: what the project is for (with create, or to change it).' },
@@ -1329,12 +1497,17 @@ export const REMOTE_RELAY_TOOL_INPUT_SCHEMA = Object.freeze({
     close_milestone: { type: 'string', description: 'update_project: close this milestone (key or id) once its slices are verified or dropped.' },
     state: {
       type: 'string',
-      enum: [...REMOTE_RELAY_SLICE_STATES],
+      enum: [...REMOTE_RELAY_SLICE_STATES, ...REMOTE_RELAY_PIPELINE_STATES],
       description: 'update_slice: the slice\'s new state. in_progress claims it; implemented takes commit and branch; verified takes '
         + 'check_note (and commit on a project with a repo) and is for another session than the one that implemented it; '
-        + 'dropped and dropped → planned need the agent right to plan slices. An import session\'s states come in as claimed.',
+        + 'dropped and dropped → planned need the agent right to plan slices. An import session\'s states come in as claimed. '
+        + 'update_pipeline: draft or active (only an active pipeline runs; a pipeline with problems cannot be made active).',
     },
-    note: { type: 'string', description: 'update_slice with state: the reason for the move (needed to give a slice back, drop it, or take implemented back to in_progress).' },
+    note: {
+      type: 'string',
+      description: 'update_slice with state: the reason for the move (needed to give a slice back, drop it, or take implemented back to in_progress). '
+        + 'update_pipeline: what the change is for, kept with the revision. step_result: a short note for the run, e.g. why the step failed.',
+    },
     notes: { type: 'string', description: 'update_slice: the slice\'s notes (markdown), replacing what it has (needs the agent right to plan slices).' },
     append_note: {
       type: 'string',
@@ -1372,7 +1545,41 @@ export const REMOTE_RELAY_TOOL_INPUT_SCHEMA = Object.freeze({
       type: 'integer',
       description: 'update_slice: the slice\'s version as read_project showed it; update_project: the project\'s (for name or goal). '
         + 'Pass it with a state, notes or name change: if someone changed it since, the write is refused (PROJECT_CONFLICT with the '
-        + 'current slice, who changed it and when); re-read and retry if your change still holds. append_note and link need none.',
+        + 'current slice, who changed it and when); re-read and retry if your change still holds. append_note and link need none. '
+        + 'update_pipeline: the pipeline\'s version as read_pipeline showed it (not with create); a pipeline changed since is refused '
+        + '(PIPELINE_CONFLICT) and nothing is written.',
+    },
+    pipeline: {
+      type: 'string',
+      description: 'read_pipeline / update_pipeline / run_pipeline / read_run / control_run with controls: the pipeline, by key or id (list_pipelines lists them). update_pipeline with create: the new pipeline\'s key. subscribe: the pipeline whose run events wake you (this relay only, no sessions).',
+    },
+    rev: { type: 'integer', minimum: 1, description: 'read_pipeline: read this one revision (its text and its diff to the one before) instead of the pipeline.' },
+    delete: { type: 'boolean', description: 'update_pipeline: delete the pipeline (its history is kept; it no longer runs or takes edits).' },
+    revert: { type: 'integer', minimum: 1, description: 'update_pipeline: make this revision\'s text the pipeline\'s text again, as a new revision.' },
+    inputs: {
+      type: 'object',
+      description: 'run_pipeline: the run\'s inputs, keyed by the names of the pipeline\'s inputs (read_pipeline lists them).',
+    },
+    dedupe_key: { type: 'string', description: 'run_pipeline: a run with the same key that is still kept is not started again; you get that run instead.' },
+    run: { type: 'string', description: 'read_run / control_run / step_result: the run\'s id (run_pipeline and read_run answer it).' },
+    control: {
+      type: 'string',
+      enum: [...REMOTE_RELAY_PIPELINE_CONTROLS],
+      description: 'control_run: pause, resume, cancel or stop the run; retry_step a failed step (step: which, else the one that holds the run); '
+        + 'send_back the work to segment; cancel_step a running step (step); retry_item a fanout item\'s failed step, drop_item the item (item).',
+    },
+    step: { type: 'string', description: 'control_run: the step (an id read_run lists). step_result: your step\'s id, as its prompt names it.' },
+    segment: { type: 'string', description: 'control_run with send_back: the segment the work goes back to.' },
+    item: { type: 'string', description: 'control_run with retry_item or drop_item: the fanout item, its key as read_run lists it (split#3).' },
+    controls: { type: 'object', description: 'control_run with pipeline (no run): the switches to set, keyed by the control keys the pipeline declares, each "on" or "off".' },
+    outputs: {
+      type: 'object',
+      description: 'step_result with status ok: the step\'s outputs, keyed by its output port names (its prompt lists them).',
+    },
+    status: {
+      type: 'string',
+      enum: [...REMOTE_RELAY_STEP_RESULT_STATUSES],
+      description: 'step_result: ok (default; needs outputs) or failed (the run holds there until someone retries, sends back or cancels).',
     },
   },
   required: ['action'],
@@ -1419,7 +1626,7 @@ export const REMOTE_RELAY_ACTION_ARGUMENTS = Object.freeze({
   stop: Object.freeze(['session']),
   archive: Object.freeze(['session']),
   subscribe: Object.freeze([
-    'sessions', 'session', 'scope', 'events', 'once', 'match', 'stalled_minutes', 'heartbeat_minutes', 'digest_minutes', 'quiet_hours', 'exclude', 'project',
+    'sessions', 'session', 'scope', 'events', 'once', 'match', 'stalled_minutes', 'heartbeat_minutes', 'digest_minutes', 'quiet_hours', 'exclude', 'project', 'pipeline',
   ]),
   unsubscribe: Object.freeze(['subscription_id']),
   list_subscriptions: Object.freeze(['watcher']),
@@ -1437,6 +1644,13 @@ export const REMOTE_RELAY_ACTION_ARGUMENTS = Object.freeze({
   next_slice: Object.freeze(['project']),
   propose_rule: Object.freeze(['project', 'text']),
   browser: Object.freeze(['op', 'tab', 'args', 'timeout_ms', 'browser_link']),
+  list_pipelines: Object.freeze([]),
+  read_pipeline: Object.freeze(['pipeline', 'view', 'rev', 'before']),
+  update_pipeline: Object.freeze(['pipeline', 'create', 'text', 'state', 'delete', 'revert', 'note', 'version']),
+  run_pipeline: Object.freeze(['pipeline', 'inputs', 'dedupe_key', 'wait_seconds']),
+  read_run: Object.freeze(['run', 'pipeline', 'view', 'before', 'limit']),
+  control_run: Object.freeze(['run', 'control', 'step', 'segment', 'item', 'pipeline', 'controls']),
+  step_result: Object.freeze(['run', 'step', 'outputs', 'status', 'note']),
 });
 
 const IGNORED_ARGUMENTS_MAX = 20;
@@ -1554,6 +1768,10 @@ function validateToolInput(input, { maxWaitSeconds, now, providers, sendProvider
   if (REMOTE_RELAY_PROJECT_ACTIONS.includes(action)) {
     if (toText(input?.relay)) args.relay = toText(input.relay);
     return validateProjectAction(action, input, args);
+  }
+  if (REMOTE_RELAY_PIPELINE_ACTIONS.includes(action)) {
+    args.relay = toText(input?.relay) || REMOTE_RELAY_LOCAL_ALIAS;
+    return validatePipelineArgs(action, input, args, { invalid, views: REMOTE_RELAY_PROJECT_VIEWS, runsPageMax: REMOTE_RELAY_LIMITS.listMax, waitMax: maxWaitSeconds === undefined ? REMOTE_RELAY_LIMITS.waitMaxCeilingSeconds : normalizeRemoteRelayMaxWaitSeconds(maxWaitSeconds) });
   }
   const relayOptional = REMOTE_RELAY_EVENT_ACTIONS.includes(action)
     || REMOTE_RELAY_SCHEDULE_ACTIONS.includes(action)
@@ -1993,9 +2211,21 @@ function validateEventAction(action, input, args) {
       if (ids.length) return invalid('a project_changed subscription watches the project, not sessions: leave sessions out');
       args.project = project;
     }
-    // relay_restarted alone watches no session, nor project_changed alone, nor the browser tab events.
+    // pipeline_changed and pipeline_step_changed watch a pipeline of this
+    // relay (its key or id), without sessions; the relay that keeps the
+    // pipeline checks it.
+    const pipeline = toText(input?.pipeline).slice(0, 200);
+    if (pipeline || (args.events || []).some((event) => RELAY_EVENT_PIPELINE_LEVEL_TYPES.includes(event))) {
+      if (!pipeline) return invalid(`${RELAY_EVENT_PIPELINE_LEVEL_TYPES.join(' and ')} need pipeline (its key or id)`);
+      if (!isPipelineLevelOnly(args.events)) {
+        return invalid(`pipeline goes with events ${RELAY_EVENT_PIPELINE_LEVEL_TYPES.join(' and/or ')} only; subscribe to other events separately`);
+      }
+      if (ids.length) return invalid('a pipeline subscription watches the pipeline\'s runs, not sessions: leave sessions out');
+      args.pipeline = pipeline;
+    }
+    // relay_restarted alone watches no session, nor project_changed alone, nor a pipeline's events, nor the browser tab events.
     if (!ids.length && !needsNoSessions(args.events)) {
-      return invalid('subscribe needs sessions (ids from list_sessions) or ["all"], unless events names only relay_restarted, only project_changed, or only browser_tab_shared and browser_tab_unshared');
+      return invalid('subscribe needs sessions (ids from list_sessions) or ["all"], unless events names only relay_restarted, only project_changed, only pipeline events, or only browser_tab_shared and browser_tab_unshared');
     }
     if (ids.length > RELAY_EVENT_LIMITS.sessionsMax) {
       return invalid(`subscribe takes at most ${RELAY_EVENT_LIMITS.sessionsMax} sessions; use ["all"] for more`);
@@ -2453,7 +2683,7 @@ export { REMOTE_RELAY_APPROVAL_SOURCE };
 // requesting session, reason; never the prompt, answer or question text). A
 // paired relay's Inbox shows them in place of the card text it never gets.
 export const REMOTE_RELAY_APPROVAL_VARIANTS = Object.freeze([
-  'create_session', 'loop_guard', 'write', 'session_settings', 'watch', 'local_sessions', 'agent_right',
+  'create_session', 'loop_guard', 'write', 'session_settings', 'watch', 'local_sessions', 'agent_right', 'pipeline_grant',
 ]);
 export const REMOTE_RELAY_APPROVAL_SUMMARY_MAX = 160;
 // Each variant's kind label, without titles: the Inbox row's head, and the
@@ -2466,6 +2696,7 @@ export const REMOTE_RELAY_APPROVAL_VARIANT_LABELS = Object.freeze({
   watch: 'Watch',
   local_sessions: 'Start sessions',
   agent_right: 'Agent right',
+  pipeline_grant: 'Pipeline',
 });
 
 // Who pushes a card a turn waits on (an approval, a blocking ask_user) when a

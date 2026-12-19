@@ -530,6 +530,7 @@ function buildRelayRow(relay) {
   permissionLabel.appendChild(select);
   side.appendChild(permissionLabel);
   side.appendChild(buildBrowserAccessToggle(relay, name, busy));
+  side.appendChild(buildPipelineScriptsToggle(relay, name, busy));
 
   const actions = document.createElement('span');
   actions.className = 'preview-actions';
@@ -620,6 +621,11 @@ function buildRelayRow(relay) {
  * browsers linked to this relay (the tabs the person shares, after their own
  * user's Allow there). Off unless the owner ticks it; inbound-only rows too.
  */
+/** A relay's part of an element id: letters, digits, - and _ kept, any other character as _<hex>_. */
+export function relayIdPart(id) {
+  return String(id ?? '').replace(/[^A-Za-z0-9_-]/g, (char) => `_${char.codePointAt(0).toString(16)}_`);
+}
+
 function buildBrowserAccessToggle(relay, name, busy) {
   const label = document.createElement('label');
   label.className = 'remote-relay-browser-access';
@@ -627,6 +633,7 @@ function buildBrowserAccessToggle(relay, name, busy) {
   const box = document.createElement('input');
   box.type = 'checkbox';
   box.className = 'remote-relay-browser-access-toggle';
+  box.id = `remote-relay-browser-access-${relayIdPart(relay.id)}`;
   box.checked = relay.browserAccess === true;
   box.disabled = !!busy;
   box.setAttribute('aria-label', `${name} may use my linked browsers`);
@@ -635,6 +642,35 @@ function buildBrowserAccessToggle(relay, name, busy) {
   });
   label.appendChild(box);
   label.appendChild(document.createTextNode(' may use my linked browsers'));
+  return label;
+}
+
+/**
+ * "run pipeline scripts for <relay>": whether that relay's pipelines may run
+ * their script steps on this relay (with its GPU line). A script runs any
+ * command as this relay's user, and the title says so. Off unless the owner
+ * ticks it; inbound-only rows too.
+ */
+function pipelineScriptsToggleTitle(name) {
+  return `Pipelines on ${name} may run their script steps on this relay: a script step runs any command as this relay's user. It also needs permission "full" for ${name}.`;
+}
+
+function buildPipelineScriptsToggle(relay, name, busy) {
+  const label = document.createElement('label');
+  label.className = 'remote-relay-browser-access remote-relay-pipeline-scripts';
+  label.title = pipelineScriptsToggleTitle(name);
+  const box = document.createElement('input');
+  box.type = 'checkbox';
+  box.className = 'remote-relay-pipeline-scripts-toggle';
+  box.id = `remote-relay-pipeline-scripts-${relayIdPart(relay.id)}`;
+  box.checked = relay.pipelineScripts === true;
+  box.disabled = !!busy;
+  box.setAttribute('aria-label', `run pipeline scripts for ${name}`);
+  box.addEventListener('change', () => {
+    void changeRemoteRelayPipelineScripts(relay, box.checked, box);
+  });
+  label.appendChild(box);
+  label.appendChild(document.createTextNode(' run pipeline scripts for it'));
   return label;
 }
 
@@ -686,6 +722,7 @@ function buildInboundOnlyRow(relay) {
   side.className = 'preview-side';
   row.appendChild(side);
   side.appendChild(buildBrowserAccessToggle(relay, name, busy));
+  side.appendChild(buildPipelineScriptsToggle(relay, name, busy));
   const actions = document.createElement('span');
   actions.className = 'preview-actions';
   side.appendChild(actions);
@@ -857,6 +894,29 @@ async function changeRemoteRelayBrowserAccess(relay, next, box) {
   } else {
     if (box) box.checked = !next;
     alert(result?.error || 'Failed to change whether that relay may use your linked browsers.');
+  }
+  renderRelayList();
+}
+
+async function changeRemoteRelayPipelineScripts(relay, next, box) {
+  if (rowBusy.has(relay.id)) return;
+  rowBusy.set(relay.id, 'scripts');
+  if (box) box.disabled = true;
+  let result = null;
+  try {
+    result = await updateRemoteRelay(relay.id, { pipelineScripts: next });
+  } finally {
+    rowBusy.delete(relay.id);
+  }
+  if (box) box.disabled = false;
+  if (result?.ok) {
+    upsertRemoteRelay(result.relay && typeof result.relay === 'object' ? result.relay : { ...relay, pipelineScripts: next });
+    showTransientRelayNotice(next
+      ? `Pipelines on ${relay.name || relay.host} may now run script steps on this relay.`
+      : `Pipelines on ${relay.name || relay.host} may no longer run script steps on this relay.`);
+  } else {
+    if (box) box.checked = !next;
+    alert(result?.error || 'Failed to change whether that relay may run pipeline scripts here.');
   }
   renderRelayList();
 }

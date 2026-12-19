@@ -73,6 +73,7 @@ export const PROJECT_SQL = Object.freeze({
     INSERT OR IGNORE INTO project_groups (project_id, relay_id, group_id, added_by_json, added_at)
     VALUES (?, ?, ?, ?, ?)`,
   deleteGroup: `DELETE FROM project_groups WHERE project_id = ? AND relay_id = ? AND group_id = ?`,
+  projectsWithGroup: `SELECT project_id FROM project_groups WHERE relay_id = ? AND group_id = ? ORDER BY project_id`,
 
   insertHistory: `
     INSERT INTO project_history (project_id, at, actor_json, action, milestone_id, slice_id, before_json,
@@ -283,6 +284,8 @@ export function createProjectRepository(db) {
     insertGroup: (projectId, relayId, groupId, addedByJson, addedAt) =>
       stmt('insertGroup').run(projectId, relayId, groupId, addedByJson, addedAt).changes,
     deleteGroup: (projectId, relayId, groupId) => stmt('deleteGroup').run(projectId, relayId, groupId).changes,
+    /** The ids of the projects a group is attached to. */
+    projectsWithGroup: (relayId, groupId) => stmt('projectsWithGroup').all(relayId, groupId).map((row) => row.project_id),
 
     insertHistory: (row) => Number(stmt('insertHistory').run(row).lastInsertRowid),
     historyLatest: (projectId, limit) => stmt('historyLatest').all(projectId, limit),

@@ -617,6 +617,18 @@ test('what the input check hands on passes it again unchanged, for every action'
     { action: 'propose_rule', project: 'garden', text: 'Run the tests before a commit.' },
     { action: 'browser', relay: 'this', op: 'tabs' },
     { action: 'browser', relay: 'relay-a', op: 'dom', tab: 7, args: { selector: 'main' }, timeout_ms: 5000, browser_link: 'bl_fixture1' },
+    { action: 'list_pipelines' },
+    { action: 'read_pipeline', relay: 'relay-a', pipeline: 'nightly', view: 'compact', before: 3 },
+    { action: 'update_pipeline', pipeline: 'nightly', version: 2, text: '---\npipeline: nightly\nversion: 1\n---\n', state: 'active', note: 'Tighter' },
+    { action: 'update_pipeline', pipeline: 'fresh', create: true },
+    { action: 'update_pipeline', pipeline: 'nightly', version: 3, revert: 1 },
+    { action: 'run_pipeline', pipeline: 'nightly', inputs: { topic: 'soil' }, dedupe_key: 'd-1' },
+    { action: 'read_run', pipeline: 'nightly', limit: 5, before: 2 },
+    { action: 'read_run', run: 'run_fixture1', view: 'compact' },
+    { action: 'control_run', run: 'run_fixture1', control: 'send_back', segment: 'draft' },
+    { action: 'control_run', run: 'run_fixture1', control: 'retry_item', item: 'split#3', step: 'stp_fixture1' },
+    { action: 'control_run', run: 'run_fixture1', control: 'drop_item', item: 'outer#0/split#1' },
+    { action: 'step_result', run: 'run_fixture1', step: 'stp_fixture1', outputs: { summary: 'Done' }, note: 'Short' },
   ];
   for (const input of inputs) {
     const first = validateRemoteRelayToolInput(input);
@@ -630,6 +642,23 @@ test('what the input check hands on passes it again unchanged, for every action'
   }
   // The covered actions are all of them.
   assert.deepEqual([...new Set(inputs.map((input) => input.action))].sort(), [...REMOTE_RELAY_ACTIONS].sort());
+});
+
+test('control_run retry_item and drop_item take item, an item key; item goes with them only, step only with retry_item', () => {
+  const validate = (input) => validateRemoteRelayToolInput({ action: 'control_run', run: 'run_1', ...input });
+  assert.deepEqual(validate({ control: 'drop_item', item: ' split#3 ' }).args, { relay: 'this', run: 'run_1', control: 'drop_item', item: 'split#3' });
+  assert.deepEqual(validate({ control: 'RETRY_ITEM', item: 'split#0', step: 'stp_1' }).args,
+    { relay: 'this', run: 'run_1', control: 'retry_item', step: 'stp_1', item: 'split#0' });
+  assert.match(validate({ control: 'retry_item' }).error, /retry_item needs item/);
+  assert.match(validate({ control: 'drop_item', item: '' }).error, /drop_item needs item/);
+  assert.match(validate({ control: 'drop_item', item: 'split#0', step: 'stp_1' }).error, /drop_item takes no step/);
+  assert.match(validate({ control: 'retry_step', item: 'split#0' }).error, /item goes with control retry_item or drop_item/);
+  assert.match(validate({ control: 'drop_item', item: 7 }).error, /item must be a string/);
+  assert.match(validate({ control: 'drop_item', item: 'x'.repeat(201) }).error, /longer than 200/);
+  assert.deepEqual(REMOTE_RELAY_ACTION_ARGUMENTS.control_run, ['run', 'control', 'step', 'segment', 'item', 'pipeline', 'controls']);
+  assert.deepEqual(REMOTE_RELAY_TOOL_INPUT_SCHEMA.properties.control.enum.slice(-2), ['retry_item', 'drop_item']);
+  assert.equal(REMOTE_RELAY_TOOL_INPUT_SCHEMA.properties.item.type, 'string');
+  assert.match(REMOTE_RELAY_TOOL_DESCRIPTION, /control_run \{run, control, step\?, segment\?, item\?\}/);
 });
 
 test('schedule: text and a time, once by default only for at; list and unschedule; relay may be left out', () => {
@@ -1186,7 +1215,7 @@ test('the project actions: permissions, no approval card, and what the text says
     assert.ok(REMOTE_RELAY_ACTIONS.includes(action));
     assert.ok(REMOTE_RELAY_TOOL_INPUT_SCHEMA.properties.action.enum.includes(action));
   }
-  assert.deepEqual([...contract.REMOTE_RELAY_TRACKER_WRITE_ACTIONS], ['update_project', 'update_slice']);
+  assert.deepEqual([...contract.REMOTE_RELAY_TRACKER_WRITE_ACTIONS], ['update_project', 'update_slice', 'owner_write']);
   assert.equal(contract.isRemoteRelayTrackerWriteAction('update_slice'), true);
   assert.equal(contract.isRemoteRelayTrackerWriteAction('read_project'), false);
   assert.ok(REMOTE_RELAY_TOOL_DESCRIPTION.includes(contract.REMOTE_RELAY_COMMIT_CHECK_LIMIT), 'the tool text states what the check proves');
@@ -1202,6 +1231,28 @@ test('the project contract: release_claims is a peer path and a peer route; a ho
   assert.equal(REMOTE_RELAY_ERROR_CODES.projectHomeOutdated, 'PROJECT_HOME_OUTDATED');
   assert.match(REMOTE_RELAY_TOOL_DESCRIPTION, /Another session's in_progress slice cannot be claimed \(PROJECT_CLAIMED names the holder\)/);
   assert.match(REMOTE_RELAY_TOOL_DESCRIPTION, /PROJECT_CONFLICT with the current slice, who changed it and when\); re-read and retry if still valid/);
+});
+
+test('the owner page from a paired relay: two peer paths and routes, never a relay_tool action; the op table leaves the home-only steps out', async () => {
+  const contract = await import('./remote-relay-contract.mjs');
+  assert.equal(contract.REMOTE_RELAY_PROJECT_PEER_PATHS.owner_page, '/api/remote-projects/owner-page');
+  assert.equal(contract.REMOTE_RELAY_PROJECT_PEER_PATHS.owner_write, '/api/remote-projects/owner-write');
+  for (const action of ['owner_page', 'owner_write']) {
+    assert.ok(contract.REMOTE_RELAY_PEER_ROUTES.includes(`POST ${contract.REMOTE_RELAY_PROJECT_PEER_PATHS[action]}`), action);
+    assert.equal(REMOTE_RELAY_ACTIONS.includes(action), false, `${action} is no relay_tool action`);
+    assert.equal(REMOTE_RELAY_TOOL_INPUT_SCHEMA.properties.action.enum.includes(action), false, `${action} is not in the schema`);
+    assert.equal(remoteRelayActionPermission(action), undefined, `${action} has no action permission`);
+  }
+  assert.equal(contract.isRemoteRelayTrackerWriteAction('owner_write'), true);
+  assert.equal(contract.isRemoteRelayTrackerWriteAction('owner_page'), false);
+  const ops = contract.REMOTE_OWNER_WRITE_OPS;
+  assert.ok(Object.isFrozen(ops));
+  assert.equal(Object.hasOwn(ops, 'milestone.close'), false, 'closing a milestone stays home-only');
+  for (const [op, permission] of Object.entries(ops)) assert.equal(permission, 'prompt', op);
+  assert.ok(Object.hasOwn(ops, 'verification.answer') && Object.hasOwn(ops, 'rule_proposal.answer'));
+  assert.equal(REMOTE_RELAY_ERROR_CODES.projectHomeNotPaired, 'PROJECT_HOME_NOT_PAIRED');
+  assert.equal(contract.REMOTE_OWNER_LEVEL_UNSET, 'owner_level_not_set');
+  assert.equal(contract.REMOTE_OWNER_WRITE_ID_MARK, 'owner:');
 });
 
 test('the project actions: no relay is left for the tool (the session\'s own project, else this relay), and the shapes are checked', () => {

@@ -11,8 +11,12 @@ import {
 } from '../services/conversation-history-page.mjs';
 import { MESSAGE_PIN_LIMIT } from '../services/message-pin-list.mjs';
 import { buildMessageSearchMatchQuery } from '../services/message-search-query.mjs';
+import { runMessageSearch } from '../services/message-search-run.mjs';
+import { MessageSearchError } from '../services/message-search-service.mjs';
 import { readMayCreateSessions, readPlanOnly } from '../services/conversation-preferences-service.mjs';
 import { projectRefAnswer } from '../services/session-project-ref.mjs';
+import { pipelineSessionRefAnswer } from '../public/app/pipeline-session-ref.mjs';
+import { createPipelineActiveSessions } from '../services/pipeline-active-sessions.mjs';
 import { parseAutoCompactWindow } from '../../shared/auto-compact-window.mjs';
 import { CLAUDE_ATTRIBUTION_MODES, DEFAULT_CLAUDE_ATTRIBUTION_MODE, claudeAttributionModelLabel, claudeAttributionTrailer, normalizeClaudeAttributionMode, resolveClaudeAttributionMode } from '../../shared/claude-attribution.mjs';
 import { parseThinkingDisplay, parseThinkingEnabled } from '../../shared/claude-thinking.mjs';
@@ -203,6 +207,7 @@ export function registerConversationReadRoutes(app, deps, shared) {
     io,
     db,
     stmts,
+    messageSearch,
     parseAttachments,
     hydrateAttachment,
     relayActivityForResponse,
@@ -248,6 +253,8 @@ export function registerConversationReadRoutes(app, deps, shared) {
     isCopilotEnabled = () => true,
   } = shared;
   const { groupSummaryPayload } = createConversationGroupHelpers({ io, conversationGroups });
+  // The runs a session works for now (the list's and the header's pipeline pill).
+  const pipelineActiveSessions = createPipelineActiveSessions(db, { warn: (message) => console.warn(`[conversations] ${message}`) });
   let listRunningRunConversations = null;
   try {
     listRunningRunConversations = db.prepare(`SELECT DISTINCT conversation_id FROM subagent_runs WHERE status = 'running'`);
@@ -388,6 +395,7 @@ export function registerConversationReadRoutes(app, deps, shared) {
         .filter(Boolean),
     );
     const busyCandidates = sessionActivityTracker ? activityCandidates(activeTurnConversationIds) : null;
+    const pipelinesBySession = pipelineActiveSessions.bySession();
     const conversations = page.rows.map((r) => {
       const sid = String(r.sdk_session_id || '').trim();
       const workspaceState = typeof resolveConversationWorkspaceState === 'function'
@@ -440,6 +448,10 @@ export function registerConversationReadRoutes(app, deps, shared) {
         planOnly: readPlanOnly(r),
         // The project slice it works on (null for none).
         projectRef: projectRefAnswer(r.project_ref_json),
+        // The pipeline step it works for (null for none).
+        pipelineRef: pipelineSessionRefAnswer(r.pipeline_ref_json),
+        // The runs it works for now (null for none).
+        pipelineActive: pipelinesBySession.get(String(r.id)) || null,
         // Set on Claude Cloud conversations: repository, branch, session link.
         cloud: buildConversationCloudPayload({
           cloudSourceJson: r.cloud_source_json,
@@ -681,7 +693,7 @@ export function registerConversationReadRoutes(app, deps, shared) {
   // GET /api/search/messages — search text across all conversation messages,
   // or with conversationId across that conversation's only. The query
   // language is message-search-query.mjs's.
-  app.get('/api/search/messages', auth, (req, res) => {
+  app.get('/api/search/messages', auth, async (req, res) => {
     const rawQuery = String(req.query.q || '').trim();
     const limit = normalizeMessageSearchLimit(req.query.limit, 30);
     const offset = normalizeMessageSearchOffset(req.query.offset);
@@ -703,25 +715,18 @@ export function registerConversationReadRoutes(app, deps, shared) {
       }
       conversationId = String(conversation.id).trim();
     }
-    const total = Number((conversationId
-      ? stmts.searchConversationMessagesCount.get(matchQuery, conversationId)
-      : stmts.searchMessagesCount.get(matchQuery))?.cnt || 0);
-    const rows = conversationId
-      ? stmts.searchConversationMessagesPage.all(matchQuery, conversationId, limit, offset)
-      : stmts.searchMessagesPage.all(matchQuery, limit, offset);
-    const snippets = new Map(rows.length
-      ? stmts.searchMessageSnippets.all(matchQuery, JSON.stringify(rows.map((row) => row.rid)))
-        .map((row) => [row.rid, row.snippet])
-      : []);
-    const results = rows.map((row) => ({
-      conversationId: String(row?.conversation_id || '').trim(),
-      conversationTitle: String(row?.conversation_title || '').trim() || 'Conversation',
-      messageId: String(row?.message_id || '').trim(),
-      role: String(row?.role || '').trim(),
-      timestamp: String(row?.timestamp || '').trim() || null,
-      score: Number.isFinite(Number(row?.score)) ? Number(row.score) : null,
-      snippet: String(snippets.get(row?.rid) || '').trim() || String(row?.raw_text || '').trim().slice(0, 240),
-    })).filter((item) => item.conversationId && item.messageId);
+    // In the search worker when the relay has one (message-search-service.mjs),
+    // else here; a search that ran too long or lost its worker says so.
+    let found;
+    try {
+      found = messageSearch
+        ? await messageSearch.search({ matchQuery, conversationId, limit, offset })
+        : runMessageSearch(stmts, { matchQuery, conversationId, limit, offset });
+    } catch (error) {
+      if (!(error instanceof MessageSearchError)) throw error;
+      return res.status(503).json({ error: error.message });
+    }
+    const { total, results } = found;
     const hasMore = (offset + results.length) < total;
     return res.json({
       query: rawQuery,
@@ -940,6 +945,8 @@ export function registerConversationReadRoutes(app, deps, shared) {
       mayCreateSessions: readMayCreateSessions(conv),
       planOnly: readPlanOnly(conv),
       projectRef: projectRefAnswer(conv.project_ref_json),
+      pipelineRef: pipelineSessionRefAnswer(conv.pipeline_ref_json),
+      pipelineActive: pipelineActiveSessions.bySession().get(String(conv.id)) || null,
       cloud: conversationCloudPayload(conv, runtimeSession),
       group: conversationGroupPayload(conversationId),
       groupPosition: conversationGroupPositionOf(conv),
@@ -1212,6 +1219,8 @@ export function registerConversationReadRoutes(app, deps, shared) {
       mayCreateSessions: readMayCreateSessions(conv),
       planOnly: readPlanOnly(conv),
       projectRef: projectRefAnswer(conv.project_ref_json),
+      pipelineRef: pipelineSessionRefAnswer(conv.pipeline_ref_json),
+      pipelineActive: pipelineActiveSessions.bySession().get(String(conv.id)) || null,
       // Set on Claude Cloud conversations: repository, branch, session link.
       cloud: conversationCloudPayload(conv, runtimeSession),
       // The session group it is in, with the other members; null when none.

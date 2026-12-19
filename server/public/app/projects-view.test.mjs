@@ -249,6 +249,54 @@ test('a group can be attached to this relay\'s projects that are not drafts, not
   assert.deepEqual(attachChoices(null, 'g-beds'), []);
 });
 
+test('the sidebar line names a paired relay\'s project the group is attached to; greyed once that relay is no longer paired', () => {
+  const link = (extra) => ({ homeRelayId: 'instance-lab', homeName: 'lab-relay', projectId: 'prj_pear', projectKey: 'pear', projectName: 'Pear', groupId: 'g-beds', greyed: false, ...extra });
+  const selfRelay = { id: 'self', relayId: SELF, self: true, projects: [
+    project('walnut', { groups: [{ relayId: SELF, groupId: 'g-beds', addedAt: '2026-12-02T10:00:00.000Z' }] }),
+  ], remoteGroupLinks: [
+    link(),
+    link({ groupId: 'g-shed', homeRelayId: 'instance-old', homeName: null, projectId: 'prj_fig', projectName: '', projectKey: 'fig', greyed: true }),
+    link({ groupId: 'g-bad', homeRelayId: '' }),
+  ] };
+  const lines = groupProjectLines(selfRelay);
+  assert.deepEqual([...lines.keys()], ['g-beds', 'g-shed']);
+  // This relay's project first; the paired relay's after it, with its home.
+  assert.deepEqual(lines.get('g-beds').projects, [
+    { id: 'p-walnut', name: 'Walnut' },
+    { id: 'prj_pear', name: 'Pear', homeRelayId: 'instance-lab', homeName: 'lab-relay', remote: true },
+  ]);
+  assert.equal(lines.get('g-beds').line.projectId, 'p-walnut');
+  assert.equal(lines.get('g-beds').line.remote, undefined);
+  const shed = lines.get('g-shed');
+  assert.deepEqual(shed.line, { projectId: 'prj_fig', name: 'fig', text: 'its relay is not paired', progress: null, more: 0, homeRelayId: 'instance-old', homeName: '', remote: true, greyed: true });
+  const greyed = renderGroupProjectLine(doc, 'g-shed', shed.line);
+  assert.equal(greyed.className, 'conv-project-line is-greyed');
+  assert.equal(greyed.dataset.homeRelayId, 'instance-old');
+  assert.equal(greyed.querySelector('.conv-project-home').textContent, 'its relay is not paired');
+  const only = groupProjectLines({ ...selfRelay, projects: [] }).get('g-beds').line;
+  assert.deepEqual([only.projectId, only.text, only.greyed], ['prj_pear', 'on lab-relay', undefined]);
+  const plain = renderGroupProjectLine(doc, 'g-beds', lines.get('g-beds').line);
+  assert.equal(plain.className, 'conv-project-line');
+  assert.equal('homeRelayId' in plain.dataset, false);
+});
+
+test('a group can be attached to a paired relay\'s project at level 5 that lets this relay attach, once', () => {
+  const selfRelay = { self: true, relayId: SELF, projects: [project('sketch')], remoteGroupLinks: [
+    { homeRelayId: 'instance-lab', projectId: 'prj_pear', groupId: 'g-beds', greyed: false },
+  ] };
+  const paired = (extra) => ({ id: 'r-lab', relayId: 'instance-lab', name: 'lab-relay', reachable: true, projectsLevel: 5, remoteAllowed: { ops: ['group.attach', 'group.detach'] },
+    projects: [{ id: 'prj_pear', key: 'pear', name: 'Pear', state: 'active' }, { id: 'prj_plum', key: 'plum', name: 'Plum', state: 'active' }], ...extra });
+  const relays = [selfRelay, paired()];
+  assert.deepEqual(attachChoices(selfRelay, 'g-beds', relays), [
+    { id: 'p-sketch', name: 'Sketch', stateText: 'Active' },
+    { id: 'prj_plum', name: 'Plum', stateText: 'Active', relayId: 'instance-lab', relayName: 'lab-relay' },
+  ]);
+  assert.deepEqual(attachChoices(selfRelay, 'g-shed', relays).map((choice) => choice.id), ['p-sketch', 'prj_pear', 'prj_plum']);
+  for (const extra of [{ projectsLevel: 4 }, { remoteAllowed: { ops: ['group.detach'] } }, { remoteAllowed: null }, { reachable: false }, { relayId: '' }]) {
+    assert.deepEqual(attachChoices(selfRelay, 'g-beds', [selfRelay, paired(extra)]).map((choice) => choice.id), ['p-sketch'], JSON.stringify(extra));
+  }
+});
+
 test('the project open last: one entry with its relay; broken data, an empty id or storage that throws read as none', () => {
   const map = new Map();
   const store = { getItem: (key) => (map.has(key) ? map.get(key) : null), setItem: (key, value) => { map.set(key, String(value)); }, removeItem: (key) => { map.delete(key); } };
@@ -278,6 +326,39 @@ test('the project open last: one entry with its relay; broken data, an empty id 
   assert.equal(readLastProject(null), null);
   assert.doesNotThrow(() => writeLastProject(null, SELF, 'p-walnut'));
   assert.doesNotThrow(() => forgetLastProject(null));
+});
+
+test('a paired relay\'s page read here is kept as the project open last with remote: true; one with no relay id is not remote', () => {
+  const map = new Map();
+  const store = { getItem: (key) => (map.has(key) ? map.get(key) : null), setItem: (key, value) => { map.set(key, String(value)); }, removeItem: (key) => { map.delete(key); } };
+  writeLastProject(store, 'inst-b', 'p-pond', 1000, { remote: true });
+  assert.deepEqual(JSON.parse(map.get(LAST_PROJECT_KEY)), { relayId: 'inst-b', projectId: 'p-pond', at: 1000, remote: true });
+  assert.deepEqual(readLastProject(store), { relayId: 'inst-b', projectId: 'p-pond', remote: true });
+  writeLastProject(store, '', 'p-pond', 2000, { remote: true });
+  assert.deepEqual(readLastProject(store), { relayId: '', projectId: 'p-pond' });
+  map.set(LAST_PROJECT_KEY, JSON.stringify({ relayId: 'inst-b', projectId: 'p-pond', remote: 'yes' }));
+  assert.deepEqual(readLastProject(store), { relayId: 'inst-b', projectId: 'p-pond' });
+});
+
+test('a paired relay at tracker level 4 or more: its rows open their page here, "Open there" beside; below 4, there only', () => {
+  const relays = [
+    { id: 'self', name: 'bench-relay', self: true, reachable: true, projects: [project('walnut')] },
+    { id: 'r-b', relayId: 'inst-b', name: 'relay B', url: 'https://relay-b.example.com/', reachable: true, status: 'online', projectsLevel: 4, projects: [project('hedge')] },
+    { id: 'r-c', relayId: 'inst-c', name: 'relay C', url: 'https://relay-c.example.com/', reachable: true, status: 'online', projectsLevel: 3, projects: [project('fern')] },
+  ];
+  const model = projectsModel({ relays });
+  assert.deepEqual(model.sections.map((section) => section.rows.map((row) => row.openRelayId)), [[''], ['inst-b'], ['']]);
+  const root = renderProjects(doc, { relays });
+  const hedge = root.querySelector('.project-row[data-project-id="p-hedge"]');
+  const fern = root.querySelector('.project-row[data-project-id="p-fern"]');
+  assert.equal(hedge.dataset.openRelayId, 'inst-b');
+  assert.equal(hedge.dataset.openRelayName, 'relay B');
+  assert.equal(hedge.classList.contains('is-read-only'), false);
+  assert.equal(hedge.title, 'Hedge is homed on relay B; its page opens here, read from there.');
+  assert.equal(hedge.querySelector('a.projects-open-there').href, 'https://relay-b.example.com/?project=p-hedge');
+  assert.equal(fern.dataset.openRelayId, undefined);
+  assert.ok(fern.classList.contains('is-read-only'));
+  assert.equal(fern.title, 'Fern is homed on relay C; edits open there.');
 });
 
 test('the scroll positions: per relay and project, the top drops the entry, capped, a key\'s moves to the id; broken data reads as the top', () => {

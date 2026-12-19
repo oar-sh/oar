@@ -55,7 +55,7 @@ test('opening a session leaves the view; leaving twice is harmless', async () =>
   assert.equal(leaveMediaView(), false);
   assert.equal(document.getElementById('input-area').hasAttribute('hidden'), false);
   assert.match(journalSource, /export async function openConversation\(id, options = \{\}\) \{[\s\S]{0,200}const didLeaveStatusView = leaveViewsForTranscript\(\);/);
-  assert.match(mainViewsSource, /export function leaveViewsForTranscript\(\) \{\s*const didLeaveMediaView = leaveMediaView\(\);/);
+  assert.match(mainViewsSource, /export function leaveViewsForTranscript\(\) \{\s*if \(!mayLeavePipelinesView\(\)\) return null;\s*const didLeaveMediaView = leaveMediaView\(\);/);
 });
 
 test('🖼️ Media is a menu entry next to Settings, shown with or without a session, never in a shared view', () => {
@@ -73,7 +73,7 @@ test('🖼️ Media is a menu entry next to Settings, shown with or without a se
 test('wiring: the menu entry, back, and the Inbox and Status leave each other', () => {
   assert.match(bootstrapSource, /bindMenuAction\(document\.getElementById\('chat-menu-media'\), \(event\) => \{[\s\S]*?closeChatActionsMenu\(\);\s*void window\.toggleMediaView\(\);/);
   assert.match(bootstrapSource, /closeMediaView: \(\{ returnTo = '' \} = \{\}\) => \{ if \(isMediaViewActive\(\)\) void toggleMediaView\(\{ returnTo \}\); \},/);
-  assert.match(bootstrapSource, /window\.toggleInboxView = \(\) => \{\s*leaveViews\('media', 'projects'\);/);
-  assert.match(bootstrapSource, /window\.toggleStatusView = \(\) => \{\s*leaveViews\('inbox', 'media', 'projects'\);/);
+  assert.match(bootstrapSource, /window\.toggleInboxView = \(\) => \{\s*if \(!leaveViews\('media', 'projects', 'pipelines'\)\) return null;/);
+  assert.match(bootstrapSource, /window\.toggleStatusView = \(\) => \{\s*if \(!leaveViews\('inbox', 'media', 'projects', 'pipelines'\)\) return null;/);
   assert.match(historySource, /name: 'media', find: \(\) => document\.body, isOpen: \(el\) => !!el\?\.classList\?\.contains\('media-view-active'\), close: backToSession\(closers\.closeMediaView\)/);
 });

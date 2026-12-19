@@ -257,15 +257,32 @@ const TABLE = [
   ['POST', '/api/remote-projects/activity', D, A],
   ['POST', '/api/remote-projects/session-lineage', D, A],
   ['POST', '/api/remote-projects/reopened', D, A],
+  ['POST', '/api/remote-projects/group-link', D, A],
+  // The owner's project page from a paired relay (project-owner-peer.mjs):
+  // the person there, behind that relay's key.
+  ['POST', '/api/remote-projects/owner-page', D, A],
+  ['POST', '/api/remote-projects/owner-write', D, A],
   // The browsers linked to this relay, for the agents of a paired relay the
   // owner lets use them (the route refuses anything but a current pairing's key).
   ['POST', '/api/remote-browser/call', D, A],
+  // The pipelines of this relay, for the agents of a paired relay (S8.3; the
+  // route refuses anything but a current pairing's key).
+  ['POST', '/api/remote-pipelines/call', D, A],
+  // A paired relay's pipeline script step (pipeline-scripts.mjs; the same key check).
+  ['POST', '/api/remote-pipeline-script/call', D, A],
+  // A pipeline run's file, for the relay that runs a step needing it (S6.2;
+  // a current pairing's key with full permission only).
+  ['POST', '/api/remote-pipelines/file-stat', D, A],
+  ['GET', '/api/remote-pipelines/file-content', D, A],
   // The Projects view and attaching a session group: the person's.
   ['GET', '/api/projects', D, D],
   ['POST', '/api/projects/:projectId/groups', D, D],
   ['DELETE', '/api/projects/:projectId/groups/:groupId', D, D],
   ['GET', '/api/projects/:projectId', D, D],
   ['GET', '/api/projects/:projectId/history', D, D],
+  // A paired relay's project page opened here: the person's alone.
+  ['GET', '/api/projects/remote/:relayId/:projectId', D, D],
+  ['POST', '/api/projects/remote/:relayId/:projectId/write', D, D],
   ['POST', '/api/projects/:projectId/slices/:sliceId/check-again', D, D],
   ['POST', '/api/projects/:projectId/slices/:sliceId/reopen', D, D],
   ['POST', '/api/projects/:projectId/slices/:sliceId/move', D, D],
@@ -287,6 +304,44 @@ const TABLE = [
   ['POST', '/api/projects/:projectId/import/answer', D, D],
   ['POST', '/api/inbox/project-moves/:moveId/answer', D, D],
   ['POST', '/api/inbox/project-same-name/dismiss', D, D],
+  // The Pipelines view: the person's editor (agents get their own actions, S8).
+  ['GET', '/api/pipelines', D, D],
+  ['POST', '/api/pipelines', D, D],
+  ['GET', '/api/pipelines/schema', D, D],
+  ['POST', '/api/pipelines/check', D, D],
+  ['GET', '/api/pipelines/:pipelineId', D, D],
+  ['PATCH', '/api/pipelines/:pipelineId', D, D],
+  ['DELETE', '/api/pipelines/:pipelineId', D, D],
+  ['GET', '/api/pipelines/:pipelineId/revisions', D, D],
+  ['GET', '/api/pipelines/:pipelineId/revisions/:rev', D, D],
+  ['POST', '/api/pipelines/:pipelineId/revert', D, D],
+  ['GET', '/api/pipelines/:pipelineId/mirror', D, D],
+  ['POST', '/api/pipelines/:pipelineId/mirror/import', D, D],
+  ['POST', '/api/pipelines/:pipelineId/mirror/overwrite', D, D],
+  // Its switches (controls:): an agent sets them with relay_tool control_run {pipeline, controls}.
+  ['POST', '/api/pipelines/:pipelineId/controls', D, D],
+  // Its triggers (S7): the Run button, the manual Start, the hooks and their
+  // secrets (shown once). An agent runs a pipeline with relay_tool run_pipeline.
+  ['POST', '/api/pipelines/:pipelineId/runs', D, D],
+  ['POST', '/api/pipelines/:pipelineId/runs/:runId/start', D, D],
+  ['GET', '/api/pipelines/:pipelineId/triggers', D, D],
+  ['POST', '/api/pipelines/:pipelineId/hooks', D, D],
+  ['POST', '/api/pipelines/:pipelineId/hooks/:hookId/rotate', D, D],
+  ['DELETE', '/api/pipelines/:pipelineId/hooks/:hookId', D, D],
+  // A run's registered file, for the person (S6.1); a step reads it through its run.
+  ['GET', '/api/pipelines/runs/:runId/files/:fileId', D, D],
+  ['GET', '/api/pipelines/:pipelineId/runs', D, D],
+  ['GET', '/api/pipelines/:pipelineId/runs/:runId', D, D],
+  ['GET', '/api/pipelines/:pipelineId/runs/:runId/steps/:stepId/log', D, D],
+  // The person's answer to a held run, as its card's (an agent uses control_run).
+  ['POST', '/api/pipelines/:pipelineId/runs/:runId/holds/:holdId/answer', D, D],
+  // Settings → Secrets: the person's; no route answers a value (S4.7).
+  ['GET', '/api/settings/secrets', D, D],
+  ['PUT', '/api/settings/secrets/:name', D, D],
+  ['DELETE', '/api/settings/secrets/:name', D, D],
+  // Settings → Pipeline folder: the person's alone; agents and paired relays cannot set or clear it.
+  ['GET', '/api/settings/pipeline-root', D, D],
+  ['PUT', '/api/settings/pipeline-root', D, D],
 
   // ── Drives, files, repo, git, uploads (nothing beyond the agent's own shell)
   ['POST', '/api/upload', A, D],
@@ -402,6 +457,71 @@ export const BROWSER_LINK_API_ROUTES = Object.freeze([
 export const TELEGRAM_WEBHOOK_API_ROUTES = Object.freeze([
   'POST /api/telegram/:botId/webhook',
 ]);
+
+// Registered without `auth` because a webhook caller cannot send the relay's
+// credentials: a pipeline's hook starts a run here (plan S7.3). Fenced by the
+// hook's own secret (X-OAR-Hook-Secret), checked in constant time against its
+// stored SHA-256; every refusal is the same empty 401, the body is capped at
+// 256 KB while it streams, 30 calls a minute per hook. It only hands the body,
+// mapped onto the input ports, to engine.trigger for that hook's pipeline
+// (server/routes/pipeline-trigger-routes.mjs).
+export const PIPELINE_HOOK_API_ROUTES = Object.freeze([
+  'POST /api/pipelines/hooks/:hookId',
+]);
+
+// The relay's own in-process calls (the `internal` principal: the pipeline
+// executors through the loopback, server/services/pipeline-executors.mjs):
+// what create_session reads and makes, the window read-back, the archive, and
+// an image step's turn (relay_tool send: the session read, then the message;
+// INTERNAL_STEP_ROUTES below). Every other route refuses it (403);
+// relay-auth-principals.test.mjs walks the whole table.
+export const INTERNAL_API_ROUTES = Object.freeze([
+  'GET /api/status',
+  'GET /api/models',
+  'GET /api/image-usage',
+  'GET /api/conversation/:id',
+  'POST /api/message',
+  'GET /api/settings/copilot',
+  'GET /api/settings/claude',
+  'GET /api/settings/cursor',
+  'GET /api/settings/grok',
+  'GET /api/settings/openai',
+  'GET /api/settings/claude-cloud',
+  'GET /api/settings/deepseek',
+  'GET /api/settings/claude-api',
+  'POST /api/conversation/bootstrap',
+  'GET /api/context/:conversationId',
+  'POST /api/conversation/:id/archive',
+]);
+const INTERNAL_KEYS = new Set(INTERNAL_API_ROUTES);
+
+// Of those, the routes of a pipeline image step's turn: the internal caller
+// passes only with the step scope in its in-process tag (origin 'pipelines'
+// and the step's session as its row records it), and only toward that
+// session: the route's `:id`, the message's `conversationId`. Any other
+// internal call is refused (403) there.
+export const INTERNAL_STEP_ROUTES = Object.freeze([
+  'GET /api/conversation/:id',
+  'POST /api/message',
+]);
+const INTERNAL_STEP_TARGETS = Object.freeze({
+  'GET /api/conversation/:id': (req) => req?.params?.id,
+  'POST /api/message': (req) => req?.body?.conversationId,
+});
+
+/**
+ * May this internal principal use this route? The INTERNAL_API_ROUTES only;
+ * an INTERNAL_STEP_ROUTES one only with the step scope and toward its session.
+ */
+export function internalCallAllowed(req, principal) {
+  const routePath = req?.route?.path;
+  if (!isInternalRoute(req?.method, routePath)) return false;
+  const target = INTERNAL_STEP_TARGETS[routeKey(req?.method, routePath)];
+  if (!target) return true;
+  const own = typeof principal?.conversationId === 'string' ? principal.conversationId.trim() : '';
+  const asked = target(req);
+  return principal?.origin === 'pipelines' && !!own && typeof asked === 'string' && asked.trim() === own;
+}
 
 // Person-only routes that are written down on purpose (so the table and the
 // router walk stay in step); everything not in TABLE is person-only anyway.
@@ -585,6 +705,12 @@ export function routePolicyFor(method, routePath) {
 
 export function relayRouteKey(method, routePath) {
   return routeKey(method, routePath);
+}
+
+/** May the relay's own in-process call (the `internal` principal) use this route? */
+export function isInternalRoute(method, routePath) {
+  if (typeof routePath !== 'string') return false;
+  return INTERNAL_KEYS.has(routeKey(method, routePath));
 }
 
 /** May a request with the session cookie alone (no proof key) call this route? */

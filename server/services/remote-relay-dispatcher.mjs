@@ -17,7 +17,7 @@ import {
   offeredModelList,
   toText,
   usageCard,
-  usageNumber,
+  usageLimitState,
 } from './remote-relay-info.mjs';
 import {
   DispatchFailure,
@@ -100,11 +100,12 @@ import { principalOf } from './relay-principal.mjs';
 import { SETTLED_PROJECT_REF_FIELD, createSessionProjectRefs, creatorLineageField, isProjectErrorCode, projectBootstrapFields, projectHereFailure, sentProjectArgs, projectCreateOutcome, projectRefField, projectSettingField, requestedProjectRef } from './session-project-ref.mjs';
 import { AUTH_ANSWER_PERSON_REQUIRED_MESSAGE, AUTH_ERROR_CODES } from '../../shared/relay-route-policy.mjs';
 import { PLAN_ONLY_ERROR_CODE, planOnlyRefusesMode } from '../../shared/plan-only.mjs';
-import { RELAY_EVENT_DEFAULT_TYPES, RELAY_EVENT_RELAY_LEVEL_TYPES, needsNoSessions } from '../../shared/relay-events.mjs';
+import { RELAY_EVENT_DEFAULT_TYPES, RELAY_EVENT_PIPELINE_LEVEL_TYPES, RELAY_EVENT_RELAY_LEVEL_TYPES, needsNoSessions } from '../../shared/relay-events.mjs';
 import { RELAY_EVENT_SELF_RELAY_ID } from './relay-event-service.mjs';
 import { checkRequestedProviderModel, isAutoModelId, providerModelLabel, unknownProviderModelText } from './provider-model-selection.mjs';
 import { parseRunnerSummary, stallMinutes } from '../../shared/task-output-text.mjs';
 import { TASK_OUTPUT_NONE_MESSAGES } from '../public/app/task-console-render.mjs';
+import { pipelineSessionField } from '../public/app/pipeline-session-ref.mjs';
 import {
   RELAY_EVENT_REMOTE_PULL_PATH,
   RELAY_EVENT_REMOTE_SUBSCRIBE_PATH,
@@ -115,8 +116,10 @@ import { RELAY_ASK_KIND, relayAskArchiveKeptFields, relayAskArchiveKeptSuffix } 
 import { RELAY_ASK_REMOTE_PATHS, isMissingRelayAskRoute, relayWithoutAsksText } from './relay-ask-link-service.mjs';
 import { createProjectTool } from './project-tool.mjs';
 import { createBrowserLinkTool } from './browser-link-tool.mjs';
+import { createPipelineTool } from './pipeline-tool.mjs';
 import { BROWSER_ERROR_CODES } from '../../shared/browser-link-protocol.mjs';
 import { importRelayRefusal } from './project-import.mjs';
+import { EFFORT_SOURCES, bootstrapExecutorFields, bootstrapOnlyAnswer, createEffortChoice } from './remote-relay-session-create.mjs';
 
 // The one place a `relay_tool` tool call is decided and carried out (plan
 // §5.6). Every provider adapter ends up at POST /api/remote-relays/tool, whose
@@ -207,11 +210,6 @@ const WORKING_WORKER_STATUSES = new Set(['starting', 'processing']);
 const LIVE_WORKER_STATUSES = new Set(['starting', 'ready', 'processing']);
 // How many of a provider's model ids an unknown-model refusal carries.
 const UNKNOWN_MODEL_LIST_MAX = 50;
-const EFFORT_SOURCES = Object.freeze({
-  requested: 'requested',
-  caller: 'same as this session',
-  remote: 'remote default',
-});
 
 // The actions that carry images or image options to the target.
 const IMAGE_INPUT_ACTIONS = new Set(['send', 'create_session', 'update_session']);
@@ -263,6 +261,10 @@ export function createRemoteRelayDispatcher({
   // This relay's projects (project-tool.mjs createProjectParts): the project
   // actions. Without them those actions answer 500 and change nothing.
   projects = null,
+  // This relay's pipelines (pipeline-parts.mjs createPipelineParts): the
+  // pipeline actions and their peer route. Without them those actions answer
+  // 500 and change nothing.
+  pipelines = null,
   // The browser link service, the owner's "agents may use linked browsers" and
   // the data folder the browser's images are written to (browser-link-tool.mjs).
   browserLink = null,
@@ -813,6 +815,10 @@ export function createRemoteRelayDispatcher({
     parts: projects, agentRights: () => registry.agentRights || null, getCallerContext, consumeRateLimit, auditWrite, localTarget, randomUUID, logger,
     registry, client, relayAccess, buildOrigin, projectRefs, mapRemoteError, requestApproval, relayAsks,
   });
+  const pipelineTool = createPipelineTool({
+    parts: pipelines, agentRights: () => registry.agentRights || null, getCallerContext, consumeRateLimit, auditWrite, localTarget, logger,
+    registry, client, relayAccess, buildOrigin, mapRemoteError,
+  });
   const browserTool = createBrowserLinkTool({ browserLink, browserLinkAgents, dataDir, getCallerContext, requestApproval, consumeRateLimit, localTarget, registry, repository, client, relayAccess, logger, now });
 
   // ─── Remote catalogue (relay_info, create_session) ─────────────────────────
@@ -820,27 +826,6 @@ export function createRemoteRelayDispatcher({
   const { loadCatalog, relayInfo } = createRemoteRelayInfo({ call, relayGroups, refuse, browser: () => (browserLink ? browserTool.summary() : null) });
 
   // ─── Actions ───────────────────────────────────────────────────────────────
-
-  function usageLimitState(payload) {
-    const account = isPlainObject(payload?.account) ? payload.account : null;
-    return {
-      account: account ? {
-        status: toText(account.status) || null,
-        window: toText(account.label) || toText(account.rateLimitType) || null,
-        utilization: usageNumber(account.utilization),
-        resetsAt: toText(account.resetsAt) || null,
-        ...(account.isUsingOverage === true ? { usingOverage: true } : {}),
-        observedAt: toText(account.observedAt) || null,
-      } : null,
-      pauses: (Array.isArray(payload?.pauses) ? payload.pauses : []).slice(0, 20).filter(isPlainObject).map((pause) => ({
-        session: toText(pause.conversationId) || null,
-        window: toText(pause.label) || toText(pause.rateLimitType) || null,
-        resetsAt: toText(pause.resetsAt) || null,
-        resumeAt: toText(pause.resumeAt) || null,
-        auto: pause.auto === true,
-      })),
-    };
-  }
 
   /**
    * usage: what each provider plan of the relay has left (GET /api/usage, the
@@ -968,6 +953,7 @@ export function createRemoteRelayDispatcher({
       // grouped under that agent's session; the owner can group by hand).
       ...sessionGroupField(row, groups),
       ...projectRefField(row, { relay: ctx?.relay }),
+      ...pipelineSessionField(row, ctx?.relay),
     };
   }
 
@@ -1171,6 +1157,7 @@ export function createRemoteRelayDispatcher({
         ...(conversation?.mayCreateSessions === true ? { mayCreateSessions: true } : {}),
         ...(conversation?.planOnly === true ? { planOnly: true } : {}),
         ...projectRefField(conversation, { relay: ctx.relay }),
+        ...pipelineSessionField(conversation, ctx.relay),
         ...workerField(worker),
         ...(group ? { group } : {}),
         openUrl: remoteConversationUrl(ctx.relay.url, conversationId) || null,
@@ -1535,7 +1522,7 @@ export function createRemoteRelayDispatcher({
       };
       return { summary: outcomeSummary(action, ctx, outcome), ...outcome, ...extra, openUrl };
     }
-    noteOwnPrompt(ctx, session, sent.messageId);
+    if (!ctx.ownPoll) noteOwnPrompt(ctx, session, sent.messageId); // the pipeline executors poll their own (no late reply)
     if (waitSeconds <= 0) {
       const outcome = { status: 'queued', session, message_id: sent.messageId };
       return { summary: outcomeSummary(action, ctx, outcome), ...outcome, ...extra, openUrl };
@@ -1809,27 +1796,8 @@ export function createRemoteRelayDispatcher({
     await projectTool.ensureLine(ctx.caller.conversationId || ctx.conversationId); // The caller's line goes along (asked of its creating relay when missing; never throws), so the new session's project checks know its creator.
     const origin = { ...await buildOrigin(ctx), ...creatorLineageField(projectRefs, ctx.caller.conversationId || ctx.conversationId) };
 
-    // The effort mirrors the caller like the model does: this session's when
-    // the remote lists it for the model (or lists nothing), else the remote's.
-    let choice = { effort: normalizeEffort(args.effort) || variantEffort, source: EFFORT_SOURCES.requested, note: null };
-    if (!choice.effort && cloud) {
-      // A cloud session takes no effort: none is mirrored, none is reported.
-      choice = { effort: '', source: '', note: null };
-    } else if (!choice.effort) {
-      const callerEffort = normalizeEffort(ctx.caller.effort);
-      const offered = catalogEffortsFor(catalog.models, provider, model);
-      if (callerEffort && (!offered || offered.includes(callerEffort))) {
-        choice = { effort: callerEffort, source: EFFORT_SOURCES.caller, note: null };
-      } else {
-        choice = {
-          effort: '',
-          source: EFFORT_SOURCES.remote,
-          note: callerEffort
-            ? `${model || provider} on relay "${ctx.relay.name}" does not offer this session's effort "${callerEffort}"${supportedEffortsText(offered || [])}; the session uses the remote's default.`
-            : null,
-        };
-      }
-    }
+    // The effort mirrors the caller's (remote-relay-session-create.mjs).
+    let choice = createEffortChoice(ctx, args, { catalog, provider, model, cloud, variantEffort });
 
     const bootstrapWith = (effort) => call(ctx, 'POST', '/api/conversation/bootstrap', {
       body: {
@@ -1840,6 +1808,7 @@ export function createRemoteRelayDispatcher({
         ...(effort ? { reasoningEffort: effort } : {}),
         title,
         ...(args.cwd ? { cwd: args.cwd } : {}),
+        ...bootstrapExecutorFields(ctx),
         // What New Chat sends for a Claude Cloud conversation; the bootstrap
         // validates it and refuses with its own codes.
         ...(cloud ? { cloudSource: { repoUrl: args.repo, ...(args.branch ? { branch: args.branch } : {}) } } : {}),
@@ -1893,6 +1862,8 @@ export function createRemoteRelayDispatcher({
     if (modelSource === 'requested' && model && !isAutoModelId(model) && boundModel.toLowerCase() !== model.toLowerCase()) {
       note = [note, `Relay "${ctx.relay.name}" started the session on ${boundModel}, not on ${model} as asked.`].filter(Boolean).join(' ');
     }
+    // The pipeline executors queue the first prompt themselves.
+    if (ctx.bootstrapOnly) return bootstrapOnlyAnswer(bootstrap, { session, provider, model: boundModel, mode, effort: choice.effort, note });
     let sent;
     try {
       const posted = await postPromptWithEffort(ctx, {
@@ -2489,9 +2460,10 @@ export function createRemoteRelayDispatcher({
       heartbeatMinutes: args.heartbeat_minutes ?? null,
       digestMinutes: args.digest_minutes ?? null,
       quietHours: args.quiet_hours ?? null,
-      exclude: args.exclude ?? null, project: args.project ?? null,
+      exclude: args.exclude ?? null, project: args.project ?? null, pipeline: args.pipeline ?? null,
     }));
-    const what = all ? 'all sessions' : (ids.length ? `${ids.length} session${ids.length === 1 ? '' : 's'}` : (args.project ? `project ${args.project}` : args.events.join(' and ')));
+    const what = all ? 'all sessions' : (ids.length ? `${ids.length} session${ids.length === 1 ? '' : 's'}`
+      : (args.project ? `project ${args.project}` : (args.pipeline ? `pipeline ${args.pipeline}` : args.events.join(' and '))));
     return {
       summary: `subscribe → ${ctx.relay.name}: ${what} (${subscription.id})`,
       subscription,
@@ -2510,6 +2482,10 @@ export function createRemoteRelayDispatcher({
     if (relayLevel.length) {
       throw new DispatchFailure(400, REMOTE_RELAY_ERROR_CODES.invalidInput,
         `${relayLevel.join(', ')} is about the relay you run on: subscribe to it on "${REMOTE_RELAY_LOCAL_ALIAS}". An outage of relay "${ctx.relay.name}" shows as link_lost and link_restored.`);
+    }
+    if (args.pipeline || (args.events || []).some((type) => RELAY_EVENT_PIPELINE_LEVEL_TYPES.includes(type))) {
+      throw new DispatchFailure(400, REMOTE_RELAY_ERROR_CODES.invalidInput,
+        `A pipeline's events are watched on the relay that keeps it, for its own agents: subscribe on "${REMOTE_RELAY_LOCAL_ALIAS}" to this relay's pipelines.`);
     }
     const all = args.scope === 'all';
     // project_changed alone, or the browser tab events alone, watch no session there.
@@ -3648,13 +3624,13 @@ export function createRemoteRelayDispatcher({
       return failure(403, AUTH_ERROR_CODES.personRequired,
         `${AUTH_ANSWER_PERSON_REQUIRED_MESSAGE} (question ${toText(validation.args?.question_id) || 'unknown'} was not answered)`);
     }
-    // This relay's projects and its linked browsers: their own gates and
-    // cards, no hop limit (never throws); in flight like every action, so a
-    // card holds the turn.
-    for (const delegate of [projectTool, browserTool].filter((tool) => tool.handles(validation.action, validation.args))) {
+    // The projects, the pipelines and the linked browsers: their own gates
+    // and cards, no hop limit (never throws); in flight like every action, so
+    // a card holds the turn.
+    for (const delegate of [projectTool, pipelineTool, browserTool].filter((tool) => tool.handles(validation.action, validation.args))) {
       adjustInflight(callerConversationId, 1);
       try {
-        return await delegate.run({ conversationId: callerConversationId, action: validation.action, args: validation.args, req, signal });
+        return await delegate.run({ conversationId: callerConversationId, action: validation.action, args: validation.args, req, signal, waitNote });
       } finally {
         adjustInflight(callerConversationId, -1);
       }
@@ -3683,5 +3659,7 @@ export function createRemoteRelayDispatcher({
   relayEvents?.setLateReplyReader?.(readOwnReplies);
 
   // A paired relay's call of this relay's project tracker (project-peer.mjs).
-  return { dispatch, inflight, admitScheduledFiring, loopGuardCardAnswered, projectPeer: projectTool.peer, projectClaims: { noteConversationGone: projectTool.noteConversationGone }, browserOffered: browserTool.offered, browserPeer: browserTool.peer };
+  return { dispatch, inflight, admitScheduledFiring, loopGuardCardAnswered, projectPeer: projectTool.peer, projectClaims: { noteConversationGone: projectTool.noteConversationGone }, browserOffered: browserTool.offered, browserPeer: browserTool.peer, pipelinePeer: pipelineTool.peer,
+    // The pipeline executors' way into create_session (pipeline-executors.mjs).
+    pipelineCalls: { actions: ACTIONS, resolveTarget, refuseLocalCreate, adjustLocalCreates, call, relays: async () => (await registry.list()) || [] } };
 }

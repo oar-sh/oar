@@ -1,0 +1,423 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { JSDOM } from 'jsdom';
+
+import { parsePipelineText } from '../../../shared/pipeline-format.mjs';
+import { RUN_STATE_CLASSES } from './pipeline-canvas.mjs';
+import { withAutoLayout } from './pipeline-model-edit.mjs';
+import {
+  PIPELINE_RUN_VIEWER_CSS,
+  RUN_STATE_TEXT,
+  answerableHolds,
+  STEP_STATE_TEXT,
+  activeWiresFor,
+  childOfText,
+  childRunsOf,
+  durationText,
+  holdText,
+  isFileRef,
+  isRunEdgeOf,
+  newestSteps,
+  pickStep,
+  prettyJson,
+  renderHoldAnswers,
+  renderRunBody,
+  renderRunHead,
+  renderRunList,
+  renderRunTree,
+  renderStepDetail,
+  refusedText,
+  relayReadText,
+  renderStepList,
+  renderValues,
+  runLabel,
+  runRefText,
+  runTime,
+  stepStateText,
+  stepStatesFor,
+  useFileRefView,
+} from './pipeline-run-viewer.mjs';
+
+const { document: doc } = new JSDOM('<!doctype html><body></body>').window;
+
+const MODEL = withAutoLayout(parsePipelineText([
+  '---',
+  'pipeline: demo',
+  'inputs:',
+  '  - { name: id, type: text }',
+  'segments:',
+  '  design:',
+  '    type: agent',
+  '    inputs: { id: inputs.id }',
+  '    outputs: [{ name: board, type: image }]',
+  '  gate:',
+  '    type: owner_gate',
+  '    inputs: { board: design.board }',
+  '    options: [approve, redo]',
+  '    on: { redo: design }',
+  '  after:',
+  '    type: agent',
+  '    inputs: { board: design.board }',
+  '---',
+  '',
+].join('\n')).model);
+
+const step = (segment, attempt, state, extra = {}) => ({
+  id: `stp_${segment}_${attempt}`,
+  runId: 'run_1',
+  segment,
+  itemKey: '',
+  attempt,
+  state,
+  superseded: false,
+  conversationId: null,
+  inputs: null,
+  outputs: null,
+  error: null,
+  feedback: null,
+  ...extra,
+});
+
+const RUN = {
+  id: 'run_1', pipelineId: 'ppl_1', pipelineKey: 'demo', seq: 7, rev: 3, state: 'holding', manualStart: false,
+  trigger: { kind: 'manual' }, inputs: { id: 'one' }, outputs: null, error: null,
+  holds: [{ kind: 'step', stepId: 'stp_gate_1', since: '2026-12-18T08:00:00.000Z' }],
+  waitReason: null, createdAt: '2026-12-18T08:00:00.000Z', startedAt: '2026-12-18T08:00:01.000Z', endedAt: null,
+};
+
+test('the state words: ok for succeeded, held for a holding run, every engine state named', () => {
+  assert.equal(RUN_STATE_TEXT.succeeded, 'ok');
+  assert.equal(RUN_STATE_TEXT.holding, 'held');
+  assert.equal(STEP_STATE_TEXT.succeeded, 'ok');
+  for (const state of ['waiting', 'ready', 'running', 'succeeded', 'failed', 'skipped', 'held', 'cancelled']) {
+    assert.ok(STEP_STATE_TEXT[state], state);
+    assert.ok(RUN_STATE_CLASSES.includes(state), `the canvas has a class for ${state}`);
+  }
+  assert.equal(runLabel(RUN), 'Run 7');
+});
+
+test('each segment\'s newest step: a later attempt wins, a superseded row gives way, items wait for part 2', () => {
+  const steps = [
+    step('design', 1, 'failed'),
+    step('design', 2, 'succeeded'),
+    step('gate', 1, 'succeeded', { superseded: true }),
+    step('gate', 2, 'held'),
+    step('after', 1, 'running', { itemKey: 'split#0' }),
+  ];
+  const newest = newestSteps(steps);
+  assert.deepEqual([...newest].map(([segment, row]) => `${segment}#${row.attempt}`), ['design#2', 'gate#2']);
+  const superseded = newestSteps([step('design', 2, 'succeeded', { superseded: true }), step('design', 1, 'failed')]);
+  assert.equal(superseded.get('design').attempt, 1, 'a row that is not superseded wins over a newer superseded one');
+});
+
+test('the canvas hook: state, attempt and label per segment; a held gate says waiting', () => {
+  const states = stepStatesFor(MODEL, [step('design', 2, 'succeeded'), step('gate', 1, 'held'), step('after', 1, 'cancelled')]);
+  assert.deepEqual(states.get('design'), { state: 'succeeded', attempt: 2, label: 'ok' });
+  assert.deepEqual(states.get('gate'), { state: 'held', attempt: 1, label: 'waiting' });
+  assert.deepEqual(states.get('after'), { state: 'cancelled', attempt: 1, label: 'cancelled' });
+  const old = stepStatesFor(MODEL, [step('design', 1, 'succeeded', { superseded: true })]);
+  assert.deepEqual(old.get('design'), { state: 'superseded', attempt: 1, label: 'superseded' });
+});
+
+test('the wires into a running step animate, and only those', () => {
+  assert.deepEqual([...activeWiresFor(MODEL, [step('design', 1, 'running')])], ['inputs.id>design.id']);
+  assert.deepEqual([...activeWiresFor(MODEL, [step('design', 1, 'succeeded'), step('after', 1, 'running')])], ['design.board>after.board']);
+  assert.deepEqual([...activeWiresFor(MODEL, [step('gate', 1, 'held')])], []);
+  assert.deepEqual([...activeWiresFor(null, [step('design', 1, 'running')])], []);
+});
+
+test('the step shown: the one picked in the list, else the newest of the canvas pick', () => {
+  const steps = [step('design', 1, 'failed'), step('design', 2, 'running')];
+  assert.equal(pickStep(steps, { stepId: 'stp_design_1' }).attempt, 1);
+  assert.equal(pickStep(steps, { segment: 'design' }).attempt, 2);
+  assert.equal(pickStep(steps, { stepId: 'stp_gone', segment: 'design' }).attempt, 2);
+  assert.equal(pickStep(steps, {}), null);
+});
+
+test('small words: a step\'s state line, holds, durations, JSON, file refs, run edges', () => {
+  assert.equal(stepStateText(step('gate', 1, 'held'), 'owner_gate'), 'waiting for the owner');
+  assert.equal(stepStateText(step('design', 1, 'waiting', { waitReason: 'session busy' })), 'waiting: session busy');
+  assert.equal(stepStateText(step('design', 1, 'succeeded', { superseded: true })), 'superseded');
+  assert.equal(holdText(RUN), 'waiting for the owner');
+  assert.equal(holdText({ holds: [{ kind: 'paused', pending: true }] }), '', 'a pause still pending does not hold');
+  assert.equal(durationText('2026-12-18T08:00:00Z', '2026-12-18T08:00:42Z'), '42 s');
+  assert.equal(durationText('2026-12-18T08:00:00Z', '2026-12-18T08:03:05Z'), '3 min 5 s');
+  assert.equal(durationText('2026-12-18T08:00:00Z', '2026-12-18T10:04:00Z'), '2 h 4 min');
+  assert.equal(durationText('', '2026-12-18T10:04:00Z'), '');
+  assert.equal(prettyJson({ a: [1, 2] }), '{\n  "a": [\n    1,\n    2\n  ]\n}');
+  const loop = {};
+  loop.self = loop;
+  assert.equal(prettyJson(loop), '(this value cannot be shown as JSON)');
+  assert.equal(isFileRef({ relay: 'this', path: 'a.png', bytes: 3 }), true);
+  assert.equal(isFileRef({ path: 'a.png' }), false);
+  assert.equal(isRunEdgeOf({ action: 'run', pipelineId: 'ppl_1' }, 'ppl_1'), true);
+  assert.equal(isRunEdgeOf({ action: 'update', pipelineId: 'ppl_1' }, 'ppl_1'), false);
+  assert.equal(isRunEdgeOf({ action: 'run', pipelineId: 'ppl_2' }, 'ppl_1'), false);
+});
+
+test('the run list: number, state, how it started, older runs on request; empty and failed', () => {
+  const root = renderRunList(doc, {
+    runs: [
+      { ...RUN, id: 'run_2', seq: 8, state: 'queued', manualStart: true, startedAt: null },
+      { ...RUN, state: 'failed', holds: [], endedAt: '2026-12-18T08:01:01.000Z', error: { code: 'boom', message: 'it broke' } },
+    ],
+    nextBefore: 7,
+  });
+  const rows = [...root.querySelectorAll('.pipeline-run-row')];
+  assert.deepEqual(rows.map((row) => row.dataset.runId), ['run_2', 'run_1']);
+  assert.equal(rows[0].querySelector('.pipeline-name').textContent, 'Run 8');
+  assert.equal(rows[0].querySelector('.pipeline-run-state').textContent, 'queued');
+  assert.match(rows[0].textContent, /waits for Start/);
+  assert.match(rows[1].textContent, /started by hand/);
+  assert.match(rows[1].textContent, /1 min/);
+  assert.match(rows[1].querySelector('.pipeline-run-error-text').textContent, /it broke/);
+  assert.equal(root.querySelector('[data-run-older]').dataset.runOlder, '7');
+  assert.equal(renderRunList(doc, {}).querySelector('.pipelines-empty').textContent, 'No runs yet.');
+  assert.match(renderRunList(doc, { failed: 'no answer' }).textContent, /could not be loaded: no answer/);
+});
+
+test('the run head: state, pinned revision against the head, the hold, the inputs', () => {
+  const head = renderRunHead(doc, { run: RUN, headVersion: 5 });
+  assert.ok(head.querySelector('[data-run-back]'));
+  assert.equal(head.querySelector('.pipeline-run-state').textContent, 'held');
+  assert.equal(head.querySelector('.pipeline-version').textContent, 'revision 3 (the pipeline is at 5 now)');
+  assert.match(head.querySelector('.pipeline-banner.is-warn').textContent, /waiting for the owner.*Inbox/);
+  assert.equal(head.querySelector('.pipeline-run-ports dt').textContent, 'id');
+  assert.equal(head.querySelector('.pipeline-run-ports dd .pipeline-json').textContent, '"one"');
+  assert.equal(renderRunHead(doc, { run: RUN, headVersion: 3 }).querySelector('.pipeline-version').textContent, 'revision 3');
+  assert.match(renderRunHead(doc, { run: null, loading: true }).textContent, /Loading/);
+});
+
+test('a held run\'s answers: a gate\'s question, detail, options and typed answer; a failure\'s options; none once ended', () => {
+  const gate = { id: 'h1', kind: 'step', stepId: 'stp_g', cardId: 'ask_1', ask: { question: 'Approve <b>the</b> board?', detail: 'board: b1', options: ['approve', 'redo'], typed: true } };
+  const failure = { id: 'h2', kind: 'failure', stepId: 'stp_a', cardId: null, dismissed: true, ask: { question: 'Step a failed. What now?', detail: 'boom: it broke', options: ['Retry a', 'Send back to design', 'Stop run'], typed: false } };
+  const paused = { id: 'h3', kind: 'paused' };
+  const held = { ...RUN, state: 'holding', holds: [gate, failure, paused, { id: 'h4', kind: 'failure', pending: true, ask: failure.ask }] };
+  assert.deepEqual(answerableHolds(held).map((entry) => entry.id), ['h1', 'h2']);
+  assert.deepEqual(answerableHolds({ ...held, state: 'failed' }), []);
+  const head = renderRunHead(doc, { run: held, answering: { drafts: { h1: 'half typed' } } });
+  assert.match(head.querySelector('.pipeline-banner.is-warn').textContent, /Answer here or on its card in the Inbox/);
+  const boxes = [...head.querySelectorAll('.pipeline-hold-answer')];
+  assert.deepEqual(boxes.map((box) => box.dataset.holdId), ['h1', 'h2']);
+  assert.equal(boxes[0].querySelector('.pipeline-hold-question').textContent, 'Approve <b>the</b> board?', 'drawn as text');
+  const named = [...head.querySelectorAll('[id]')].find((node) => node.id === boxes[0].getAttribute('aria-labelledby'));
+  assert.equal(named, boxes[0].querySelector('.pipeline-hold-question'), 'the section is named by its question');
+  assert.equal(boxes[0].querySelector('b'), null);
+  assert.equal(boxes[0].querySelector('.pipeline-hold-detail').textContent, 'board: b1');
+  assert.deepEqual([...boxes[0].querySelectorAll('[data-run-hold-choice]')].map((node) => [node.dataset.runHoldAnswer, node.dataset.runHoldChoice]), [['h1', 'approve'], ['h1', 'redo']]);
+  assert.equal(boxes[0].querySelector('[data-run-hold-text="h1"]').value, 'half typed', 'a typed answer survives a repaint');
+  assert.ok(boxes[0].querySelector('[data-run-hold-typed]'));
+  assert.deepEqual([...boxes[1].querySelectorAll('[data-run-hold-choice]')].map((node) => node.textContent), ['Retry a', 'Send back to design', 'Stop run']);
+  assert.equal(boxes[1].querySelector('textarea'), null, 'a failure takes an option only');
+  // While an answer is on its way its buttons wait; a refusal shows under its hold.
+  const busy = renderHoldAnswers(doc, held, { busy: 'h2', notes: { h1: 'This was answered already (or the run moved on).' } });
+  assert.ok([...busy.querySelectorAll('[data-run-hold-answer="h2"]')].every((node) => node.disabled));
+  assert.ok([...busy.querySelectorAll('[data-run-hold-answer="h1"]')].every((node) => !node.disabled));
+  assert.equal(busy.querySelector('[data-hold-id="h1"] .pipelines-problem').textContent, 'This was answered already (or the run moved on).');
+  const note = busy.querySelector('[data-hold-id="h1"] .pipelines-problem');
+  assert.deepEqual([note.getAttribute('role'), note.getAttribute('aria-live')], ['status', 'polite']);
+  // Without answerable holds (an older relay's run view, a pause) the banner points at the Inbox only.
+  assert.match(renderRunHead(doc, { run: RUN }).querySelector('.pipeline-banner.is-warn').textContent, /Answer the card in the Inbox\.$/);
+  assert.equal(renderHoldAnswers(doc, RUN), null);
+  // The phone layout: touch-sized buttons that wrap.
+  assert.match(PIPELINE_RUN_VIEWER_CSS, /\.pipeline-hold-choice, \.pipeline-hold-send \{ min-height: 44px/);
+  assert.match(PIPELINE_RUN_VIEWER_CSS, /\.pipeline-hold-options, \.pipeline-hold-reply \{ display: flex; flex-wrap: wrap/);
+});
+
+test('the step list: every row with its attempt and state; a superseded row is marked', () => {
+  const list = renderStepList(doc, { steps: [step('design', 1, 'succeeded', { superseded: true }), step('design', 2, 'running'), step('gate', 1, 'held')], model: MODEL, selectedId: 'stp_design_2' });
+  const rows = [...list.querySelectorAll('.pipeline-step-row')];
+  assert.equal(rows.length, 3);
+  assert.ok(rows[0].classList.contains('is-superseded'));
+  assert.ok(rows[1].classList.contains('is-open'));
+  assert.equal(rows[1].querySelector('[data-run-step]').dataset.runStep, 'stp_design_2');
+  assert.match(rows[1].textContent, /attempt 2.*running/);
+  assert.match(rows[2].textContent, /waiting for the owner/);
+  assert.match(renderStepList(doc, {}).textContent, /No step has started yet/);
+});
+
+test('the step detail: Open session, the error with findings, inputs and outputs pretty-printed, the log', () => {
+  const detail = renderStepDetail(doc, {
+    step: step('design', 2, 'failed', {
+      conversationId: 'conv-1234567890',
+      inputs: { id: 'one' },
+      outputs: { board: { relay: 'this', path: 'out/board.png', bytes: 2048 } },
+      error: { code: 'STEP_OUTPUTS', message: 'board is missing', findings: ['draw the board'] },
+      feedback: ['draw the board'],
+      executor: { relay: 'gpu-relay' },
+      startedAt: '2026-12-18T08:00:00Z',
+      endedAt: '2026-12-18T08:00:42Z',
+    }),
+    segmentType: 'agent',
+    log: { exists: true, text: 'one\ntwo', hasMoreBefore: true },
+    back: true,
+  });
+  assert.ok(detail.querySelector('[data-run-step-back]'));
+  assert.equal(detail.querySelector('[data-run-open-session]').dataset.runOpenSession, 'conv-1234567890');
+  assert.match(detail.textContent, /attempt 2/);
+  assert.match(detail.textContent, /on relay gpu-relay/);
+  assert.match(detail.textContent, /after 42 s/);
+  assert.match(detail.querySelector('.pipeline-run-error').textContent, /STEP_OUTPUTS.*board is missing.*draw the board/s);
+  assert.match(detail.textContent, /Handed to the next attempt/);
+  const values = [...detail.querySelectorAll('.pipeline-run-ports dd .pipeline-json')].map((node) => node.textContent);
+  assert.deepEqual(values, ['"one"', '{\n  "relay": "this",\n  "path": "out/board.png",\n  "bytes": 2048\n}']);
+  assert.equal(detail.querySelector('.pipeline-run-log').textContent, 'one\ntwo');
+  assert.equal(detail.querySelector('[data-run-log]').dataset.runLog, 'stp_design_2');
+
+  const bare = renderStepDetail(doc, { step: step('design', 1, 'waiting', { waitReason: 'session cap' }), log: { exists: false } });
+  assert.equal(bare.querySelector('[data-run-open-session]'), null);
+  assert.match(bare.textContent, /This step has no session/);
+  assert.match(bare.textContent, /Waiting: session cap/);
+  assert.match(bare.textContent, /not resolved yet/);
+  assert.match(bare.textContent, /No run log for this step/);
+  assert.match(renderStepDetail(doc, { step: step('design', 1, 'running'), log: { failed: 'gone' } }).textContent, /The log could not be read: gone/);
+});
+
+test('a refused result: "refused N×" on the step\'s row, its problems in the detail', () => {
+  const refusal = { problems: ['output x: expected text, got number'], at: '2026-12-18T08:00:00Z', count: 2 };
+  assert.equal(refusedText(refusal), 'refused 2×');
+  assert.equal(refusedText({}), 'refused 1×');
+  const list = renderStepList(doc, { steps: [step('design', 1, 'running', { refusal }), step('gate', 1, 'held')], model: MODEL });
+  const rows = [...list.querySelectorAll('.pipeline-step-row')];
+  assert.match(rows[0].textContent, /refused 2×/);
+  assert.doesNotMatch(rows[1].textContent, /refused/);
+  const detail = renderStepDetail(doc, { step: step('design', 1, 'running', { refusal }), log: { exists: false } });
+  assert.match(detail.querySelector('.pipeline-run-error').textContent, /^Refused 2×The step's result did not fit its outputs \(last at .+\)\.output x: expected text, got number$/);
+  assert.equal(renderStepDetail(doc, { step: step('design', 1, 'running'), log: { exists: false } }).querySelector('.pipeline-run-error'), null);
+});
+
+test('a branch on relay rules: the detail shows each relay it read, probed or not, and a name no pairing has', () => {
+  const seen = '2026-12-18T08:00:00Z';
+  assert.equal(relayReadText({ name: 'build-box', state: 'online', probed: true, lastSeenAt: null }), 'relay build-box: online (probed)');
+  assert.equal(relayReadText({ name: 'build-box', state: 'offline', probed: false, lastSeenAt: seen }), `relay build-box: offline (last seen ${runTime(seen)})`);
+  assert.equal(relayReadText({ name: 'this', state: 'online', probed: false, lastSeenAt: null }), 'relay this: online');
+  assert.equal(relayReadText({ name: 'relay-z', state: 'unknown', probed: false, lastSeenAt: null }), 'relay relay-z: not paired');
+  const relays = [{ name: 'build-box', state: 'offline', probed: true, lastSeenAt: null }, { name: 'relay-z', state: 'unknown', probed: false, lastSeenAt: null }];
+  const facts = [...renderStepDetail(doc, { step: step('gate', 1, 'succeeded', { route: 'here', relays }), log: { exists: false } }).querySelectorAll('.pipeline-row-facts span')].map((span) => span.textContent);
+  assert.deepEqual(facts.slice(facts.indexOf('went on to here')), ['went on to here', 'relay build-box: offline (probed)', 'relay relay-z: not paired']);
+  assert.equal(renderStepDetail(doc, { step: step('gate', 1, 'succeeded', { route: 'here' }), log: { exists: false } }).textContent.includes('relay '), false);
+});
+
+test('the file hook: FILES-IMAGES draws file refs, everything else stays JSON', () => {
+  const values = { board: { relay: 'this', path: 'out/board.png', bytes: 2048 }, note: 'x' };
+  try {
+    useFileRefView((d, ref, { port }) => {
+      const node = d.createElement('a');
+      node.className = 'file-ref';
+      node.textContent = `${port}: ${ref.path}`;
+      return node;
+    });
+    const root = renderValues(doc, 'Outputs', values);
+    assert.equal(root.querySelector('.file-ref').textContent, 'board: out/board.png');
+    assert.equal(root.querySelector('.pipeline-json').textContent, '"x"');
+  } finally {
+    useFileRefView(null);
+  }
+  assert.equal(renderValues(doc, 'Outputs', values).querySelector('.file-ref'), null);
+});
+
+test('an open run: wide puts the canvas beside the steps, narrow has no canvas; a picked step replaces the list', () => {
+  const canvas = doc.createElement('div');
+  canvas.className = 'pipeline-canvas';
+  const steps = [step('design', 1, 'running')];
+  const wide = renderRunBody(doc, { run: RUN, steps, model: MODEL, canvas });
+  assert.ok(wide.querySelector('.pipeline-canvas-split > .pipeline-canvas'));
+  assert.ok(wide.querySelector('.pipeline-side .pipeline-step-list'));
+  const picked = renderRunBody(doc, { run: RUN, steps, model: MODEL, canvas: canvas.cloneNode(), step: steps[0] });
+  assert.ok(picked.querySelector('.pipeline-side .pipeline-step-detail'));
+  assert.equal(picked.querySelector('.pipeline-step-list'), null);
+  const narrow = renderRunBody(doc, { run: RUN, steps, model: MODEL, narrow: true });
+  assert.equal(narrow.querySelector('.pipeline-canvas'), null);
+  assert.ok(narrow.querySelector('.pipeline-step-list'));
+  const narrowStep = renderRunBody(doc, { run: RUN, steps, model: MODEL, narrow: true, step: steps[0] });
+  assert.ok(narrowStep.querySelector('.pipeline-step-detail [data-run-step-back]'));
+  assert.equal(renderRunBody(doc, { run: null, loading: true }).querySelector('.pipeline-step-list'), null);
+});
+
+// S14.7: run_1 of demo is a child of main run 2 (step stp_call); its design step called sub twice.
+const node = (runId, pipelineId, pipelineKey, seq, state, parentRunId = null, parentStepId = null) => ({ runId, seq, pipelineId, pipelineKey, state, parentRunId, parentStepId, depth: 0 });
+const TREE = {
+  rootRunId: 'run_m2',
+  truncated: false,
+  runs: [
+    node('run_m2', 'ppl_main', 'main', 2, 'running'),
+    node('run_1', 'ppl_1', 'demo', 7, 'holding', 'run_m2', 'stp_call'),
+    node('run_s1', 'ppl_sub', 'sub', 1, 'failed', 'run_1', 'stp_design_1'),
+    node('run_s2', 'ppl_sub', 'sub', 2, 'running', 'run_1', 'stp_design_1'),
+    node('run_x', 'ppl_x', 'x', 1, 'queued', 'run_1', 'stp_after_1'),
+  ],
+};
+const CHILD = { ...RUN, parentRunId: 'run_m2', parentStepId: 'stp_call', rootRunId: 'run_m2', depth: 1 };
+
+test('run refs: "<key> run <n>", "child of …"; a step\'s child runs newest first', () => {
+  assert.equal(runRefText({ pipelineKey: 'render', seq: 4 }), 'render run 4');
+  assert.equal(runRefText({}), 'a pipeline run ?');
+  assert.equal(childOfText({ pipelineKey: 'main', seq: 2 }), 'child of main run 2');
+  assert.deepEqual(childRunsOf(TREE, 'run_1', 'stp_design_1').map((entry) => entry.runId), ['run_s2', 'run_s1']);
+  assert.deepEqual(childRunsOf(TREE, 'run_1', 'stp_gate_1'), []);
+  assert.deepEqual(childRunsOf(null, 'run_1', 'stp_design_1'), []);
+});
+
+test('a child run in the list: a link to its parent run, which names the parent\'s pipeline', () => {
+  const parent = { runId: 'run_m2', seq: 2, pipelineId: 'ppl_main', pipelineKey: 'main', state: 'running', stepId: 'stp_call' };
+  const list = renderRunList(doc, { runs: [{ ...CHILD, parent }, { ...RUN, id: 'run_0', seq: 6 }] });
+  const links = list.querySelectorAll('[data-run-open-run]');
+  assert.equal(links.length, 1);
+  assert.equal(links[0].closest('.pipeline-run-row').dataset.runId, 'run_1');
+  assert.equal(links[0].textContent, 'child of main run 2');
+  assert.deepEqual({ ...links[0].dataset }, { runOpenRun: 'run_m2', runOpenPipeline: 'ppl_main' });
+  assert.equal(links[0].title, 'Open main run 2');
+});
+
+test('the head of a child run links its parent and shows the call tree from the root, this run marked', () => {
+  const head = renderRunHead(doc, { run: CHILD, tree: TREE });
+  assert.equal(head.querySelector('.pipeline-row-facts [data-run-open-run]').textContent, 'child of main run 2');
+  const tree = head.querySelector('.pipeline-run-values:last-child');
+  assert.equal(tree.querySelector('h3').textContent, 'Call tree');
+  const top = tree.querySelector(':scope > ul > li');
+  assert.equal(top.firstChild.dataset.runOpenRun, 'run_m2');
+  assert.equal(top.querySelector(':scope > ul > li > strong').textContent, 'demo run 7 (this run)');
+  assert.deepEqual([...top.querySelectorAll(':scope > ul > li > ul > li')].map((item) => item.firstChild.textContent), ['sub run 1', 'sub run 2', 'x run 1']);
+  assert.equal(tree.querySelectorAll('li > .pipeline-run-state').length, 5, 'each run has its state');
+  assert.equal(tree.querySelector('.pipelines-empty'), null);
+  // Without the tree (an old answer) the head still says it is a child run.
+  assert.match(renderRunHead(doc, { run: CHILD }).querySelector('.pipeline-row-facts').textContent, /a child run/);
+  assert.equal(renderRunHead(doc, { run: RUN, tree: { rootRunId: 'run_1', runs: [node('run_1', 'ppl_1', 'demo', 7, 'holding')] } }).querySelector('.pipeline-run-tree'), null, 'a tree of one is no tree');
+});
+
+test('the call tree: a cut tree says so; a cycle in the rows still ends, each run drawn once', () => {
+  const cut = renderRunTree(doc, { tree: { ...TREE, truncated: true }, runId: 'run_1' });
+  assert.equal(cut.querySelector('.pipelines-empty').textContent, 'Only the first 5 runs of the tree are shown.');
+  const loop = {
+    rootRunId: 'run_a',
+    runs: [node('run_a', 'ppl_1', 'demo', 1, 'running', 'run_b', 's'), node('run_b', 'ppl_1', 'demo', 2, 'running', 'run_a', 's')],
+  };
+  const drawn = renderRunTree(doc, { tree: loop, runId: 'run_b' });
+  assert.deepEqual([...drawn.querySelectorAll('li')].map((item) => item.firstChild.textContent), ['demo run 1', 'demo run 2 (this run)']);
+});
+
+test('a step that called pipelines links each child run; it is no session-less step then', () => {
+  const detail = renderStepDetail(doc, { step: step('design', 1, 'running'), log: { exists: false }, children: childRunsOf(TREE, 'run_1', 'stp_design_1') });
+  assert.deepEqual([...detail.querySelectorAll('[data-run-open-run]')].map((link) => [link.textContent, link.dataset.runOpenPipeline]), [
+    ['Open child run: sub run 2', 'ppl_sub'],
+    ['Open child run: sub run 1', 'ppl_sub'],
+  ]);
+  assert.doesNotMatch(detail.textContent, /This step has no session/);
+  const body = renderRunBody(doc, { run: CHILD, tree: TREE, steps: [step('design', 1, 'running')], model: MODEL, narrow: true, step: step('design', 1, 'running') });
+  assert.equal(body.querySelectorAll('.pipeline-step-detail [data-run-open-run]').length, 2, 'the open run\'s body hands the step its children');
+});
+
+test('texts from the run are drawn as text, never as markup', () => {
+  const evil = '<img src=x onerror=alert(1)>';
+  const root = doc.createElement('div');
+  const evilTree = { rootRunId: 'run_e', runs: [node('run_e', 'ppl_e', evil, 1, evil), node('run_f', 'ppl_f', evil, 2, evil, 'run_e', 'stp_design_1')] };
+  root.append(
+    renderRunList(doc, { runs: [{ ...RUN, parent: { runId: 'run_e', pipelineId: evil, pipelineKey: evil, seq: 1, state: evil } }] }),
+    renderRunTree(doc, { tree: evilTree, runId: 'run_f' }),
+    renderStepDetail(doc, { step: step('design', 1, 'running'), children: childRunsOf(evilTree, 'run_e', 'stp_design_1') }),
+    renderRunList(doc, { runs: [{ ...RUN, waitReason: evil, holds: [] }] }),
+    renderStepDetail(doc, { step: step(evil, 1, 'failed', { error: { message: evil, findings: [evil] }, inputs: { [evil]: evil } }), log: { exists: true, text: evil } }),
+  );
+  assert.equal(root.querySelector('img'), null);
+  assert.match(PIPELINE_RUN_VIEWER_CSS, /\.pipeline-run-row/);
+});

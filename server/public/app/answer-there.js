@@ -17,6 +17,7 @@
 // the answer the window closes itself, or says it may be closed.
 
 import { ANSWER_THERE_QID_PATTERN } from './remote-relay-links.mjs';
+import { appendPipelineCardImages } from './pipeline-card-images.mjs';
 
 export const ANSWER_THERE_CONFIRM_DELAY_MS = 800;
 const PARAMS = ['answer', 'option'];
@@ -192,6 +193,7 @@ export function buildAnswerThereCard(doc, question, { renderText = plainText } =
     card.append(context);
   }
   if (toText(question?.detail)) card.append(node(doc, 'pre', 'relay-question-context answer-there-detail', question.detail));
+  appendPipelineCardImages(doc, card, question);
   const recommendation = toText(question?.recommendation);
   if (recommendation) card.append(node(doc, 'div', 'relay-question-context', `Recommended: ${recommendation}`));
   return card;

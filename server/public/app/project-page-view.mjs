@@ -65,11 +65,18 @@ const CHECK_TEXT = Object.freeze({
   pending: 'not checked yet',
 });
 const WHO_TEXT = Object.freeze({ owner: 'You', home_agent: 'An agent here', paired_agent: 'An agent on a paired relay' });
+// The owner writing from a paired relay's page: "You, from <relay>".
+function whoText(entry) {
+  const who = WHO_TEXT[entry?.who] || 'Someone';
+  if (entry?.who !== 'owner' || !toText(entry.via)) return who;
+  return `${who}, from ${toText(entry.viaRelayName) || 'a paired relay'}`;
+}
 const CARD_KIND_TEXT = Object.freeze({ ask: 'Ask', question: 'Question', board: 'Plan board', plan: 'Plan board' });
 const READ_ONLY_TEXT = Object.freeze({
   draft: 'A draft: a proposal, read-only here until it is made active.',
   archived: 'Archived: read-only.',
   moving: 'Moving to another relay: read-only until it is there.',
+  home_offline: 'Its home relay is offline: shown as it was, read-only.',
 });
 const EDITED_FIELDS = Object.freeze({
   key: 'key', title: 'title', goal: 'goal', name: 'name', notes: 'notes', specRef: 'spec', dependsOn: 'dependencies',
@@ -507,7 +514,7 @@ function isVerifying(slice, workingSessions) {
   return workingSessions.some((session) => ((id && session.sliceId === id) || (key && session.sliceKey === key)) && !makers.has(session.id));
 }
 
-function sliceModel(slice, { links, readOnly, working, workingSessions = [] }) {
+function sliceModel(slice, { links, readOnly, working, workingSessions = [], can = () => !readOnly }) {
   const verified = obj(slice?.verified);
   const isVerified = slice?.state === 'verified';
   const check = isVerified ? obj(verified.check) : {};
@@ -529,13 +536,13 @@ function sliceModel(slice, { links, readOnly, working, workingSessions = [] }) {
     checkResult: checkResult && checkResult !== 'none' ? checkResult : '',
     checkText: checkResult && checkResult !== 'none' ? checkText({ ...check, result: checkResult }, { drifted: isVerified && !!verified.drift }) : '',
     // A pending check (on a verified slice, or one waiting on the owner).
-    checkAgain: !readOnly && slice?.commitCheck === 'pending',
+    checkAgain: can('slice.check_again') && slice?.commitCheck === 'pending',
     // The owner's Reopen of a verified slice, at the version shown.
-    reopen: !readOnly && isVerified,
+    reopen: can('slice.reopen') && isVerified,
     // Move to milestone…: set by pageModel, which sees the other milestones.
     move: false,
     // The owner's ⋮ menu (sliceMenuItems): Edit, Reopen, Move, Release claim, Drop, Restore.
-    menu: !readOnly && !!toText(slice?.id),
+    menu: can('slice.change') && !!toText(slice?.id),
     // Left out of the view by the page's search, or by its milestone's funnel (set by pageModel).
     hidden: false,
     filtered: false,
@@ -574,34 +581,58 @@ function relayLabel(relay) {
   return relay?.self ? '' : (toText(relay?.name) || 'Paired relay');
 }
 
-function activityModel(relays, { now }) {
+// A third relay on a paired relay's page: its counts only, as one line.
+function countsNote(counts) {
+  if (!isPlainObject(counts)) return '';
+  const n = (value) => (Number.isSafeInteger(value) && value > 0 ? value : 0);
+  const open = n(counts.cardsOpen);
+  return `${n(counts.sessionsRunning)} running, ${open} ${open === 1 ? 'card' : 'cards'} open`;
+}
+
+// `homeUrl`: a paired relay's page, whose home's entry carries no address of its own.
+// `selfNow`: this relay's clock, for its own rows (`now` may be the home's).
+function activityModel(relays, { now, selfNow = now, homeUrl = '' }) {
   const sessions = [];
   const cards = [];
   const notes = [];
   for (const relay of list(relays)) {
     const self = relay?.self === true;
-    const url = self ? '' : openThereUrl(relay?.url);
+    const clock = self ? selfNow : now;
+    const url = self ? '' : openThereUrl(relay?.url || (relay?.home === true ? homeUrl : ''));
     const from = { relayId: toText(relay?.id) || (self ? 'self' : ''), relayName: relayLabel(relay), self, url };
+    const seen = !self && toText(relay?.seenAt) ? formatInboxAge(relay.seenAt, now) : '';
+    const seenAgo = seen === 'just now' ? 'just now' : seen ? `${seen} ago` : '';
+    // A relay that did not answer now: its rows as it said them last, greyed.
+    const stale = !self && relay?.reachable === false;
     if (!self) {
-      const seen = toText(relay?.seenAt) ? formatInboxAge(relay.seenAt, now) : '';
       const problem = toText(relay?.error) || (relay?.reachable === false ? 'not reachable' : '');
-      if (problem) notes.push(`${from.relayName}: ${problem}${seen ? `; shown as it was ${seen === 'just now' ? 'just now' : `${seen} ago`}` : ''}.`);
-      else if (toText(relay?.note)) notes.push(`${from.relayName}: ${toText(relay.note)}`);
+      const note = toText(relay?.note) || countsNote(relay?.counts);
+      // Its last answer is too old to show (project-activity.mjs): since when alone.
+      if (relay?.stale === true) notes.push(`${from.relayName}: not reachable since ${seenAgo || 'long ago'}${problem && problem !== 'not reachable' ? ` (${problem})` : ''}.`);
+      else if (problem) notes.push(`${from.relayName}: ${problem}${seenAgo ? `; shown as it was ${seenAgo}` : ''}.`);
+      else if (note) notes.push(`${from.relayName}: ${note}`);
     }
+    const groupNames = isPlainObject(relay?.groupNames) ? relay.groupNames : {};
     for (const session of list(relay?.sessions)) {
       const id = toText(session?.id);
       if (!id) continue;
       const at = toText(session?.lastActivityAt);
-      const age = at ? formatInboxAge(at, now) : '';
+      const age = at ? formatInboxAge(at, clock) : '';
+      const working = session?.working === true;
+      // A session of an attached group: the group's name, where its relay gave it.
+      const groupId = session?.via === 'group' ? toText(session?.groupId) : '';
+      const groupName = groupId && Object.hasOwn(groupNames, groupId) ? toText(groupNames[groupId]) : '';
       sessions.push({
         ...from,
         id,
         title: toText(session?.title) || 'Untitled session',
         sliceId: toText(session?.sliceId),
         sliceKey: toText(session?.sliceKey),
-        working: session?.working === true,
-        stateText: session?.working === true ? 'working' : 'idle',
+        working,
+        stateText: working ? (stale ? 'was working' : 'working') : 'idle',
         lastText: age ? `last activity ${age === 'just now' ? 'just now' : `${age} ago`}` : '',
+        ...(stale ? { stale: true, seenText: seenAgo ? `last seen ${seenAgo}` : '' } : {}),
+        ...(groupName ? { groupName } : {}),
         openUrl: self ? '' : inboxSessionUrl(url, id),
       });
     }
@@ -618,7 +649,7 @@ function activityModel(relays, { now }) {
         text: self ? toText(card?.title) : '',
         sliceKey: toText(card?.sliceKey),
         conversationId,
-        age: toText(card?.filedAt) ? formatInboxAge(card.filedAt, now) : '',
+        age: toText(card?.filedAt) ? formatInboxAge(card.filedAt, clock) : '',
         openUrl: self ? '' : inboxSessionUrl(url, conversationId),
       });
     }
@@ -870,7 +901,7 @@ function changesModel(history, keys, { lastSeen, now }) {
     return {
       seq: entry.seq,
       text: historyText(entry, keys),
-      who: WHO_TEXT[entry.who] || 'Someone',
+      who: whoText(entry),
       age: age === 'just now' ? age : (age ? `${age} ago` : ''),
       isNew: seen != null && entry.seq > seen,
       queued: !!toText(entry.queuedAt),
@@ -1065,16 +1096,19 @@ function dragState(off, filtered) {
   return filtered ? 'filtered' : 'on';
 }
 
-export function pageModel(page, { lastSeen = null, now = Date.now(), formatDate = formatPausedUntil, formatTime = usageTimeText, filterMode = 'all', shownAnyway = null, search = '', sliceFilters = null, shownSlices = null } = {}) {
+export function pageModel(page, { lastSeen = null, now = Date.now(), selfNow = now, formatDate = formatPausedUntil, formatTime = usageTimeText, filterMode = 'all', shownAnyway = null, search = '', sliceFilters = null, shownSlices = null, allowed = null, readOnlyText = '' } = {}) {
   const data = obj(page);
   const project = obj(data.project);
   const readOnlyReason = toText(data.readOnlyReason);
   const readOnly = data.readOnly === true || !!readOnlyReason;
+  // A paired relay's page: only the owner ops its home allows this relay (`allowed`, a Set).
+  const can = (op) => !readOnly && (!allowed || allowed.has(op));
   const links = list(data.links);
   const keys = { slices: new Map(), milestones: new Map() };
   const titles = { slices: new Map(), milestones: new Map() };
   const current = toText(data.currentMilestoneId);
-  const activity = activityModel(data.activity, { now });
+  const home = obj(data.home);
+  const activity = activityModel(data.activity, { now, selfNow, homeUrl: home.self === false ? toText(home.url) : '' });
   // The slices a working session carries now, by id and by key.
   const workingSessions = activity.sessions.filter((session) => session.working);
   const working = new Set(workingSessions
@@ -1087,7 +1121,7 @@ export function pageModel(page, { lastSeen = null, now = Date.now(), formatDate 
     const slices = list(milestone?.slices).map((slice) => {
       keys.slices.set(toText(slice?.id), toText(slice?.key));
       titles.slices.set(toText(slice?.id), toText(slice?.title));
-      return sliceModel(slice, { links, readOnly, working, workingSessions });
+      return sliceModel(slice, { links, readOnly, working, workingSessions, can });
     });
     const kept = slices.filter((slice) => slice.state !== 'dropped');
     const state = toText(milestone?.state);
@@ -1106,7 +1140,7 @@ export function pageModel(page, { lastSeen = null, now = Date.now(), formatDate 
       state,
       version: Number.isSafeInteger(milestone?.version) ? milestone.version : null,
       // The owner's ⋮ menu: rename, close or reopen, park or unpark, add a slice.
-      menu: !readOnly && !!toText(milestone?.id),
+      menu: can('milestone.change') && !!toText(milestone?.id),
       closeBlock: closeBlockText(state, slices),
       closed: milestone?.state === 'closed',
       parked: milestone?.state === 'parked',
@@ -1127,15 +1161,15 @@ export function pageModel(page, { lastSeen = null, now = Date.now(), formatDate 
       // them ("filtered"); the milestone moves by its head under All and
       // Unfinished, not under a search or Finished. Never on a read-only page
       // or a closed milestone.
-      sliceDrag: dragState(readOnly || state === 'closed' || !toText(milestone?.id) || slices.length < 2, own.active || !!found),
-      drag: dragState(readOnly || state === 'closed' || !toText(milestone?.id), !!found || filter.mode === 'finished'),
+      sliceDrag: dragState(!can('slices.order') || state === 'closed' || !toText(milestone?.id) || slices.length < 2, own.active || !!found),
+      drag: dragState(!can('milestones.order') || state === 'closed' || !toText(milestone?.id), !!found || filter.mode === 'finished'),
       slices,
     };
   });
   // The owner moves a slice of an open or parked milestone to another one
   // that is open or parked; a closed milestone keeps its slices.
   const movable = milestones.filter((milestone) => !milestone.closed && milestone.id);
-  if (!readOnly && movable.length > 1) {
+  if (can('slice.move') && movable.length > 1) {
     for (const milestone of movable) for (const slice of milestone.slices) slice.move = !!slice.id;
   }
   const verifications = list(data.verifications).filter((item) => toText(item?.id));
@@ -1148,10 +1182,12 @@ export function pageModel(page, { lastSeen = null, now = Date.now(), formatDate 
     key: toText(project.key),
     // The project's version as shown: Add milestone sends it.
     version: Number.isSafeInteger(project.version) ? project.version : null,
-    addMilestone: !readOnly && !!toText(project.id),
+    addMilestone: can('milestone.add') && !!toText(project.id),
     stateText: projectStateText(project, { formatDate }),
     readOnly,
-    readOnlyText: readOnly ? (READ_ONLY_TEXT[readOnlyReason] || 'Read-only.') : '',
+    readOnlyText: readOnly ? (toText(readOnlyText) || READ_ONLY_TEXT[readOnlyReason] || 'Read-only.') : '',
+    // The Verify / Reject of the cards that wait on the owner.
+    answerVerifications: can('verification.answer'),
     progress: progressView(data.progress),
     warningsText: (() => {
       const n = list(data.warnings).length;
@@ -1874,7 +1910,7 @@ function waitingNode(doc, model, { now }) {
   }
   const self = { id: 'self', self: true, name: '' };
   for (const item of verifications) {
-    node.append(model.readOnly ? readOnlyVerification(doc, item) : buildVerificationItem(doc, item, { relay: self, now }));
+    node.append(model.answerVerifications ? buildVerificationItem(doc, item, { relay: self, now }) : readOnlyVerification(doc, item));
   }
   if (cards.length) {
     const rows = el(doc, 'ul', 'project-page-cards');
@@ -1903,14 +1939,16 @@ function runningNode(doc, model) {
   if (!sessions.length) return node;
   const rows = el(doc, 'ul', 'project-page-sessions');
   for (const session of sessions) {
-    const row = el(doc, 'li', `project-page-session-row${session.working ? ' is-working' : ''}`);
+    const row = el(doc, 'li', `project-page-session-row${session.stale ? ' is-stale' : session.working ? ' is-working' : ''}`);
     row.dataset.sessionId = session.id;
     if (session.self) row.append(actionButton(doc, 'project-page-session', session.title, { pageAction: 'open', sessionId: session.id }));
     else row.append(el(doc, 'span', 'project-page-session-title', session.title));
     if (session.relayName) row.append(el(doc, 'span', 'project-page-relay', session.relayName));
+    if (session.groupName) row.append(el(doc, 'span', 'project-page-session-group', session.groupName));
     if (session.sliceKey) row.append(el(doc, 'span', 'project-page-card-slice', session.sliceKey));
     row.append(el(doc, 'span', 'project-page-session-state', session.stateText));
     if (session.lastText) row.append(el(doc, 'span', 'project-page-age', session.lastText));
+    if (session.seenText) row.append(el(doc, 'span', 'project-page-age project-page-seen', session.seenText));
     if (session.openUrl) row.append(openThereLink(doc, session.openUrl));
     rows.append(row);
   }
@@ -2101,9 +2139,13 @@ export function updateFilterPopover(node, options = []) {
  * (pageModel); `filterOpen` whether its popover is open. `sliceFilters` and
  * `shownSlices` what the milestones' funnels leave out (pageModel);
  * `milestoneFilterOpen` the id of the milestone whose funnel's popover is open.
+ * A paired relay's page: `allowed` the owner ops its home allows (pageModel),
+ * `homeLink` `{ name, url }` the "Do this on <home>" link in the settings'
+ * place, and `offline` true while it is shown as it was, greyed, with
+ * `readOnlyText` its banner.
  */
-export function renderProjectPage(doc, page, { lastSeen = null, now = Date.now(), failed = '', openThere = '', formatDate, formatTime, settings = null, unfolded = null, filterMode = 'all', shownAnyway = null, search = '', filterOpen = false, sliceFilters = null, shownSlices = null, milestoneFilterOpen = '' } = {}) {
-  const root = el(doc, 'div', 'project-page');
+export function renderProjectPage(doc, page, { lastSeen = null, now = Date.now(), selfNow = now, failed = '', openThere = '', formatDate, formatTime, settings = null, unfolded = null, filterMode = 'all', shownAnyway = null, search = '', filterOpen = false, sliceFilters = null, shownSlices = null, milestoneFilterOpen = '', allowed = null, readOnlyText = '', homeLink = null, offline = false } = {}) {
+  const root = el(doc, 'div', `project-page${offline && page && !failed ? ' is-offline' : ''}`);
   const bar = el(doc, 'div', 'project-page-toolbar');
   bar.append(actionButton(doc, 'project-page-back', '← Projects', { pageAction: 'back' }));
   root.append(bar);
@@ -2113,12 +2155,19 @@ export function renderProjectPage(doc, page, { lastSeen = null, now = Date.now()
     if (url) root.append(openThereLink(doc, url));
     return root;
   }
-  const model = pageModel(page, { lastSeen, now, formatDate, formatTime, filterMode, shownAnyway, search, sliceFilters, shownSlices });
+  const model = pageModel(page, { lastSeen, now, selfNow, formatDate, formatTime, filterMode, shownAnyway, search, sliceFilters, shownSlices, allowed, readOnlyText });
   root.dataset.projectId = model.id;
   const kit = settings?.(doc, page) || null;
   const actions = el(doc, 'div', 'project-page-toolbar-actions');
   actions.append(funnelButton(doc, { className: 'project-page-filter project-page-icon', popover: PAGE_FILTER_POPOVER_ID, expanded: filterOpen, funnel: model.blocks.milestones.funnel, data: { pageAction: 'page-filter' } }));
   if (kit?.gear) actions.append(settingsGear(doc, kit.gear));
+  const homeUrl = homeLink ? openThereUrl(homeLink.url) : '';
+  if (homeUrl) {
+    const link = openThereLink(doc, homeUrl, `Do this on ${toText(homeLink.name) || 'its home'}`);
+    link.classList.add('project-page-home-link');
+    link.title = 'Settings, closing a milestone and more are done on the project\'s home relay.';
+    actions.append(link);
+  }
   actions.append(toolbarIcon(doc, 'project-page-refresh', '🔄', 'Refresh', { pageAction: 'refresh' }));
   bar.append(actions);
   const head = el(doc, 'header', 'project-page-head');
@@ -2126,8 +2175,8 @@ export function renderProjectPage(doc, page, { lastSeen = null, now = Date.now()
   head.append(title, el(doc, 'span', 'project-state', model.stateText));
   if (model.warningsText) head.append(el(doc, 'span', 'project-warn-badge', model.warningsText));
   if (model.readOnlyText) head.append(el(doc, 'p', 'project-page-read-only', model.readOnlyText));
-  if (page.importPending === true) {
-    // An import's draft: Discard, and Confirm once proposed, as on its Inbox card.
+  if (page.importPending === true && !allowed) {
+    // An import's draft (its home's alone): Discard, and Confirm once proposed, as on its Inbox card.
     const answer = el(doc, 'div', 'project-page-import');
     const data = { projectId: model.id, key: page.project?.key };
     if (model.blocks.waiting.importState === 'proposed') answer.append(actionButton(doc, 'project-page-import-answer', 'Confirm', { ...data, pageAction: 'import-confirm' }));
@@ -2297,6 +2346,9 @@ export const PROJECT_PAGE_CSS = `
   .project-page-import { display: flex; flex-wrap: wrap; gap: calc(8px * var(--ui-scale)); }
   .project-page-name { margin: 0; font-size: var(--fs-title, 1.1em); }
   .project-page-read-only, .project-page-slot { margin: 0; color: var(--muted); font-size: var(--fs-meta-sm); }
+  /* A paired relay's page while its home is offline: as it was, greyed. */
+  .project-page.is-offline > :not(.project-page-toolbar) { opacity: 0.6; filter: grayscale(1); }
+  .project-page-home-link { align-self: center; font-size: var(--fs-meta-sm); white-space: nowrap; }
   .project-page-block { display: grid; gap: calc(6px * var(--ui-scale)); padding-top: calc(6px * var(--ui-scale)); border-top: 1px solid var(--border); }
   .project-page-block-title { margin: 0; font-size: var(--fs-meta-md); }
   .project-page-empty, .project-page-note, .project-usage-empty { margin: 0; color: var(--muted); font-size: var(--fs-meta-sm); }
@@ -2361,6 +2413,11 @@ export const PROJECT_PAGE_CSS = `
   .project-slice-warnings { list-style: none; margin: 0; padding: 0; display: grid; gap: calc(2px * var(--ui-scale)); color: var(--warn); font-size: var(--fs-meta-sm); }
   .project-slice-note { margin: 0; white-space: pre-wrap; font-size: var(--fs-meta-sm); }
   .project-page-session-row.is-working .project-page-session-state { color: var(--accent); font-weight: 600; }
+  .project-page-session-row.is-stale { opacity: 0.6; }
+  .project-page-session-group {
+    padding: 0 calc(6px * var(--ui-scale)); border: 1px solid var(--border); border-radius: 999px;
+    color: var(--muted); font-size: var(--fs-meta-xs); min-width: 0; overflow-wrap: anywhere;
+  }
   .project-page-change.is-new .project-page-change-text { font-weight: 600; }
   .project-page-open-there { color: var(--accent); font-size: var(--fs-meta-sm); }
   .project-usage-totals { margin: 0; font-size: var(--fs-meta-sm); }

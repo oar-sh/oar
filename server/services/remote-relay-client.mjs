@@ -199,6 +199,7 @@ function capText(value, max) {
 function normalizeIdentity(identity, host) {
   const remoteRelays = isPlainObject(identity.remoteRelays) ? identity.remoteRelays : {};
   const protocol = Number(remoteRelays.protocol);
+  const projects = Number(remoteRelays.projects);
   const publicUrl = capText(identity.publicUrl, 300);
   return {
     relayId: capText(identity.relayId, 100) || null,
@@ -214,6 +215,8 @@ function normalizeIdentity(identity, host) {
     answerLink: isPlainObject(identity.capabilities) && identity.capabilities.answerLink === true,
     // It gives a relay that adds it one way a key of its own (0.9.27).
     inboundKeys: remoteRelays.inboundKeys === true,
+    // Its tracker's level (remoteRelays.projects); left out below 1.
+    ...(Number.isInteger(projects) && projects > 0 ? { projects } : {}),
   };
 }
 
@@ -309,7 +312,10 @@ export function createRemoteRelayClient({
 
   // `signal`: the caller's abort, on top of the timeout. The browser's route
   // answers images, so its answers may be as large as a browser link frame.
-  async function requestOnce(relay, method, path, { body, query, hops = 1, timeoutMs, signal = null } = {}) {
+  // `raw`: a 2xx answer comes back as the Response itself, its body unread
+  // (a file streamed by the caller); the timeout then covers only the wait
+  // for the headers, and `signal` the rest. Other answers fail as usual.
+  async function requestOnce(relay, method, path, { body, query, hops = 1, timeoutMs, signal = null, raw = false } = {}) {
     const target = buildUrl(relay, path, query);
     const policy = checkRemoteRelayUrlPolicy(target);
     if (!policy.ok) {
@@ -338,7 +344,7 @@ export function createRemoteRelayClient({
     const hopCount = Number.isInteger(Number(hops)) && Number(hops) >= 0 ? Number(hops) : 1;
     const headers = {
       Authorization: `Bearer ${token}`,
-      Accept: 'application/json',
+      Accept: raw ? '*/*' : 'application/json',
     };
     const ownRelayId = toText(getOwnRelayId?.());
     if (ownRelayId) headers[REMOTE_RELAY_HEADERS.origin] = ownRelayId;
@@ -351,6 +357,9 @@ export function createRemoteRelayClient({
       : defaultTimeoutMs;
 
     let response;
+    const headersTimer = raw ? new AbortController() : null;
+    const headersTimeout = raw ? setTimeout(() => headersTimer.abort(new DOMException('The headers did not come in time', 'TimeoutError')), effectiveTimeoutMs) : null;
+    const timeoutSignal = raw ? headersTimer.signal : AbortSignal.timeout(effectiveTimeoutMs);
     try {
       response = await fetchImpl(target.href, {
         method: String(method || 'GET').toUpperCase(),
@@ -358,10 +367,12 @@ export function createRemoteRelayClient({
         ...(hasBody ? { body: JSON.stringify(body) } : {}),
         // A redirect would carry the bearer token to wherever it points.
         redirect: 'manual',
-        signal: signal ? AbortSignal.any([AbortSignal.timeout(effectiveTimeoutMs), signal]) : AbortSignal.timeout(effectiveTimeoutMs),
+        signal: signal ? AbortSignal.any([timeoutSignal, signal]) : timeoutSignal,
       });
     } catch (error) {
       throw signal?.aborted ? cancelledError(relay) : networkError(relay, error, effectiveTimeoutMs);
+    } finally {
+      if (headersTimeout) clearTimeout(headersTimeout);
     }
 
     const status = Number(response?.status) || 0;
@@ -373,6 +384,7 @@ export function createRemoteRelayClient({
         { status: status || null, detail: 'redirect refused' },
       );
     }
+    if (raw && status >= 200 && status < 300) return response;
 
     let text;
     try {

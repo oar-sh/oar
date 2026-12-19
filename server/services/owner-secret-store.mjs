@@ -13,8 +13,10 @@ import {
   mintAgentKey,
   mintAgentTokenWithKey,
   mintOwnerToken,
+  mintStepTokenWithKey,
   ownerTokenMatchesHash,
   verifyAgentTokenWithKey,
+  verifyStepTokenWithKey,
 } from '../../shared/relay-credentials.mjs';
 import { deriveFileCapabilityKey } from './file-capability.mjs';
 import { deriveMediaTagKey } from './media-tag.mjs';
@@ -437,6 +439,18 @@ export function createOwnerSecretStore({
     return verifyAgentTokenWithKey(key, value);
   }
 
+  /** A step_result-only session's token (S3.7), bound to its conversation. */
+  function mintStepToken(conversationId) {
+    return mintStepTokenWithKey(requireKey(), conversationId);
+  }
+
+  /** `{ conversationId }` for a genuine step token, else null (the conversation is checked by the caller). */
+  function verifyStepToken(value) {
+    const key = agentKeyBytes(secrets?.agentKey);
+    if (!key) return null;
+    return verifyStepTokenWithKey(key, value);
+  }
+
   /**
    * The one way to a new owner token. Writes the file first; only then the
    * hash in memory changes, so a failed write leaves the old token working.
@@ -623,6 +637,8 @@ export function createOwnerSecretStore({
     verifyOwnerToken,
     mintAgentToken,
     verifyAgentToken,
+    mintStepToken,
+    verifyStepToken,
     hasAgentKey: () => !!agentKeyBytes(secrets?.agentKey),
     // The key file capabilities are signed with (file-capability.mjs),
     // derived from the agentKey; it never leaves the relay.

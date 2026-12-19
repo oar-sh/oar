@@ -20,7 +20,7 @@ start marker a helper asserts. "other" is an assertion on the text that is neith
 a count, a value read out of it). Sections are the runtime's own `// ─── … ───` markers, each
 running to the next one, so they are coarse ("Web Push" also holds the worker launch code).
 
-Readers: 36 files, 451 assertions: 352 presence, 31 absence (4 without an anchor), 68 other.
+Readers: 37 files, 455 assertions: 355 presence, 31 absence (4 without an anchor), 69 other.
 
 ## Absence assertions without a positive anchor
 
@@ -41,7 +41,7 @@ Readers: 36 files, 451 assertions: 352 presence, 31 absence (4 without an anchor
 | Prepared Statements | 6 | 7 | 0 | 4 |
 | Claude Cloud (provider 'claude-cloud') | 5 | 10 | 0 | 4 |
 | Provider CLI install / binary binding | 3 | 1 | 0 | 4 |
-| Web Push | 14 | 22 | 1 | 4 |
+| Web Push | 15 | 23 | 1 | 4 |
 | Queued relay restart / shutdown | 7 | 10 | 0 | 0 |
 | Deferred host suspend | 4 | 12 | 0 | 0 |
 | Relay events | 1 | 1 | 0 | 0 |
@@ -49,7 +49,7 @@ Readers: 36 files, 451 assertions: 352 presence, 31 absence (4 without an anchor
 | Express + Socket.io Setup | 9 | 29 | 1 | 2 |
 | Dead-worker detection | 12 | 115 | 3 | 6 |
 | CLI Status Tracking | 4 | 5 | 0 | 0 |
-| Remote Relays | 22 | 46 | 1 | 6 |
+| Remote Relays | 23 | 48 | 1 | 7 |
 | Auth Middleware | 2 | 4 | 0 | 0 |
 | Helpers | 5 | 10 | 0 | 0 |
 | CLI Routes | 2 | 2 | 0 | 4 |
@@ -658,6 +658,15 @@ Readers: 36 files, 451 assertions: 352 presence, 31 absence (4 without an anchor
 | 67 | presence | start (slice) |  | (whole file) |  |
 | 69 | presence | body (slice) | `applyAppShellHeaders\(res\);` | Dead-worker detection |  |
 
+### server/services/pipeline-parts.test.mjs
+
+| Line | Kind | Reads | Pattern | Section | Anchor |
+| ---: | --- | --- | --- | --- | --- |
+| 1667 | other | from (slice) | `the runtime builds the parts` | Remote Relays |  |
+| 1669 | presence | call (slice) | `pipelineCalls: () => remoteRelayDispatcher?.pipelineCalls \|\| null` | Remote Relays |  |
+| 1678 | presence | call (slice) | `[{,]\s*resolveSessionStateRoot\s*[,}]` | Web Push |  |
+| 1687 | presence | call (slice) | `config: () => config, configPath: CONFIG_PATH` | Remote Relays |  |
+
 ### server/services/project-session-hint.test.mjs
 
 | Line | Kind | Reads | Pattern | Section | Anchor |
@@ -708,6 +717,7 @@ Readers: 36 files, 451 assertions: 352 presence, 31 absence (4 without an anchor
 - server/routes/messages-routes-unsteer.test.mjs
 - server/routes/relay-ask-routes.test.mjs
 - server/routes/relay-route-policy-walk.test.mjs
+- server/server-runtime-boot-tools-policy.test.mjs
 - server/server-runtime-boot.test.mjs
 - server/server-runtime-conversation-create.test.mjs
 - server/server-runtime-file-preview-types.test.mjs
@@ -715,6 +725,7 @@ Readers: 36 files, 451 assertions: 352 presence, 31 absence (4 without an anchor
 - server/services/claude-session-root-service.test.mjs
 - server/services/conversation-compaction-service.test.mjs
 - server/services/oar-cli-helpers.test.mjs
+- server/services/project-move.test.mjs
 - server/services/remote-inbox-push.three-relays.test.mjs
 - server/services/session-worker-supervisor-service.launch-race.test.mjs
 - server/services/session-worker-websocket-service.test.mjs

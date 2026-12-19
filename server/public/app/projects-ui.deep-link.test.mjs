@@ -24,6 +24,7 @@ window.renderConvList = () => {};
 const project = (id, key) => ({ id, key, name: key, state: 'active', archived: false, groups: [], progress: { verified: 0, total: 1, dropped: 0, pendingChecks: 0, label: '0 of 1 verified' } });
 const PAGES = {
   'p-orchard': { status: 200, body: { project: { ...project('p-orchard', 'orchard'), milestones: [] }, history: { entries: [], more: false }, relays: [] } },
+  'remote/inst-b/p-pond': { status: 200, body: { relay: { id: 'inst-b' }, homeRelayId: 'inst-b', project: { ...project('p-pond', 'pond'), milestones: [] }, history: { entries: [], more: false }, activity: [], home: { name: 'relay B', self: false, relayId: 'inst-b', url: 'https://relay-b.example.com/' }, remoteAllowed: { ops: [] } } },
   'p-gone': { status: 404, body: { ok: false, error: 'no such project', code: 'PROJECT_NOT_FOUND' } },
   'p-binned': { status: 404, body: { ok: false, error: 'the project was deleted', code: 'PROJECT_DELETED' } },
   'p-moved': { status: 409, body: { ok: false, error: 'the project moved to another relay', code: 'PROJECT_MOVED', details: { homeRelayId: 'r-b', relay: { name: 'relay B', url: 'https://relay-b.example.com/oar/' } } } },
@@ -82,7 +83,10 @@ test('the link: its id read, the address without it; a project\'s address on ano
   assert.deepEqual(view.readProjectDeepLink('not a url'), { projectId: '', cleanedPath: null });
   // A link with the parameter twice: the first one counts, and both leave the address.
   assert.deepEqual(view.readProjectDeepLink('http://localhost/?project=p-orchard&conv=c-1&project=p-other'), { projectId: 'p-orchard', cleanedPath: '/?conv=c-1' });
-  assert.equal(view.projectThereUrl('https://relay-b.example.com/oar/', 'p-1'), 'https://relay-b.example.com/oar/?project=p-1');
+  // `&relay=`: a paired relay's project, read here; it leaves the address too.
+  assert.deepEqual(view.readProjectDeepLink('http://localhost/?relay=inst-b&conv=c-1&project=p-pond'), { projectId: 'p-pond', relayId: 'inst-b', cleanedPath: '/?conv=c-1' });
+  assert.deepEqual(view.readProjectDeepLink('http://localhost/?project=p-pond&relay='), { projectId: 'p-pond', relayId: '', cleanedPath: '/' });
+  assert.equal(view.projectThereUrl('https://relay-b.example.com/oar/', 'p-1'),'https://relay-b.example.com/oar/?project=p-1');
   assert.equal(view.projectThereUrl('https://relay-b.example.com', 'p 1&x'), 'https://relay-b.example.com/?project=p+1%26x');
   assert.equal(view.projectThereUrl('https://relay-b.example.com/', ''), 'https://relay-b.example.com/');
   assert.equal(view.projectThereUrl('javascript:alert(1)', 'p-1'), '');
@@ -155,6 +159,18 @@ test('a project that moved: its page links to it on the relay it went to', async
   await wait();
   assert.equal(messages.querySelector(':scope > .project-page .project-page-open-there')?.getAttribute('href'), 'https://relay-b.example.com/oar/?project=p-moved');
   await closeView();
+});
+
+test('?project=&relay=: a paired relay\'s page, read through this relay, kept as the project open last', async () => {
+  const link = address('http://localhost/?project=p-pond&relay=inst-b');
+  assert.equal(await ui.openProjectFromAddress(link), true);
+  await wait();
+  assert.deepEqual(link.replaced.map((entry) => entry.path), ['/']);
+  assert.deepEqual(shown(), { active: true, list: false, page: 'pond' });
+  assert.equal(messages.querySelector(':scope > .project-page a.project-page-home-link')?.getAttribute('href'), 'https://relay-b.example.com/?project=p-pond');
+  assert.deepEqual(view.readLastProject(window.localStorage), { relayId: 'inst-b', projectId: 'p-pond', remote: true });
+  await closeView();
+  window.localStorage.removeItem(view.LAST_PROJECT_KEY);
 });
 
 test('no ?project=: nothing opens and the address stays', async () => {

@@ -764,3 +764,12 @@ test('replaceRangesAcrossEscapes keeps every code whole and leaves no value, in 
     }
   }
 });
+
+test('scrubTaskOutput: a step token (oart1_) is a relay credential and loses its value (S3.7)', () => {
+  const b64 = fake('Zm9vYmFyYmF6cXV4', 'MTIzNDU2Nzg5MGFi', 'Y2RlZmdoaWo');
+  const step = fake('oar', 't1_', 'Y29udi0x', '.', b64);
+  assert.match(step, RELAY_CREDENTIAL_PATTERN_FOR_TEST);
+  assert.equal(scrubTaskOutput(`x ${step} y`), 'x oart1_[redacted] y');
+  assert.equal(scrubTaskOutput(`token ${step} refused`), 'token oart1_[redacted] refused');
+  assert.equal(scrubTaskOutput(`OAR_STEP_TOKEN=${step}`).includes(b64), false);
+});

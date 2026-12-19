@@ -36,6 +36,9 @@ import { ProjectError } from '../services/project-service.mjs';
 import { pausedBootstrapRefusal, settledRefTrust } from '../services/project-pause-hold.mjs';
 import { createImportStart, importStartRefusal, readImportRequest, relayToolOffered } from '../services/project-import-start.mjs';
 import { queueIntoConversation } from '../repositories/queue-insert.mjs';
+import { createPipelineSessionRepository } from '../repositories/pipeline-session-repository.mjs';
+import { peerPipelineRef } from '../services/remote-relay-session-create.mjs';
+import { bootstrapToolsPolicy, writeToolsPolicy } from '../services/conversation-tools-policy.mjs';
 import { GROUP_NAME_MAX } from '../repositories/conversation-group-repository.mjs';
 import { agentGroupCreateDecision, agentGroupRefusal, newGroupName, useGroupTicket } from '../services/remote-relay-group-gate.mjs';
 import { AUTH_ERROR_CODES, AUTH_RELAY_TOOL_REQUIRED_MESSAGE } from '../../shared/relay-route-policy.mjs';
@@ -102,6 +105,17 @@ function normalizeRequestedProviderType(value = '') {
   if (normalized === 'github' || normalized === 'github-copilot' || normalized === 'copilot') return 'github';
   return '';
 }
+
+/**
+ * The bootstrap body's auto-compact window as a preference: { autoCompactWindow }
+ * for a positive one on a provider that applies it (the Claude CLI family, as
+ * pipeline-executors.mjs asks it, also when it names no provider), else {}.
+ */
+export function bootstrapWindowPreference(body, providerType) {
+  const window = Number(body?.autoCompactWindow);
+  return window > 0 && BOOTSTRAP_WINDOW_PROVIDERS.includes(providerType) ? { autoCompactWindow: window } : {};
+}
+export const BOOTSTRAP_WINDOW_PROVIDERS = Object.freeze(['claude', CLAUDE_API_PROVIDER_TYPE, 'deepseek']);
 
 export function registerConversationBootstrapRoutes(app, deps, shared) {
   const {
@@ -342,8 +356,11 @@ export function registerConversationBootstrapRoutes(app, deps, shared) {
     );
     // A chat starts only on a model the request names: no provider, settings
     // or catalogue default stands in. Refused with the models on offer, so a
-    // caller that left it out recovers in one retry.
-    if (!requestedBootstrapModel) {
+    // caller that left it out recovers in one retry. Claude, Claude API and
+    // DeepSeek have no auto model: "auto" names none there.
+    const autoNamesNoModel = isAutoModelId(requestedBootstrapModel)
+      && (useClaudeProvider || useClaudeApiProvider || useDeepSeekProvider);
+    if (!requestedBootstrapModel || autoNamesNoModel) {
       const namesCopilot = !useClaudeCloudProvider && !useOpenAIProvider && !useClaudeProvider && !useCursorProvider
         && !useGrokProvider && !useDeepSeekProvider && !useClaudeApiProvider;
       if (namesCopilot && !isCopilotEnabled()) {
@@ -758,6 +775,12 @@ export function registerConversationBootstrapRoutes(app, deps, shared) {
     // A paused project holds an agent's new session until the owner allows it.
     const pausedHold = pausedBootstrapRefusal(req, remoteRequest, requestedProject.ref, { settled: !!settledProject });
     if (pausedHold) return res.status(pausedHold.status).json(pausedHold.body);
+    // A paired relay's pipeline step this session works for (its executor;
+    // pipeline-executors.mjs): its step_result goes back to that pairing.
+    const pipelineRef = peerPipelineRef(remoteRequest, req.body, remoteRelayInbound);
+    // S3.7: step_result alone, asked by this relay's pipelines for a provider that enforces it.
+    const toolsPolicy = bootstrapToolsPolicy(req, req.body, bootstrapProviderType);
+    if (toolsPolicy.refusal) return res.status(toolsPolicy.refusal.status).json(toolsPolicy.refusal.body);
 
     try {
       // One transaction so a conversation can never exist without its runtime
@@ -768,6 +791,8 @@ export function registerConversationBootstrapRoutes(app, deps, shared) {
       const commitBootstrapState = db.transaction(() => {
         stmts.insertConv.run(conversationId, title, now, now);
         if (remoteRequest.origin) remoteRelayInbound?.repository?.setConversationOrigin?.(conversationId, remoteRequest.origin);
+        if (pipelineRef) createPipelineSessionRepository(db).setRef(conversationId, pipelineRef);
+        writeToolsPolicy(db, conversationId, toolsPolicy.policy);
         if (requestedProject.ref) projectRefs.writeChecked(conversationId, requestedProject.ref);
         if (bootstrapGroupId) {
           // The group named in the request. Dissolved since it was looked up:
@@ -822,6 +847,9 @@ export function registerConversationBootstrapRoutes(app, deps, shared) {
           preferredModel: selectedModel,
           preferredReasoningEffort: bootstrapReasoning.effort,
           ...(bootstrapPlanOnly === true ? { planOnly: true } : {}),
+          // The auto-compact window a pipeline executor asks for (S3.4); the
+          // first prompt's delivery reads it back from the conversation.
+          ...bootstrapWindowPreference(req.body, bootstrapProviderType),
           updatedAt: now,
         });
         // The import's draft and marker, and its prompt (worded for the

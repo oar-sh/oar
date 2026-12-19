@@ -12,7 +12,8 @@
 //
 // createProjectPeer answers POST /api/remote-projects/…: only for a current
 // pairing's key, and only while the inbound switch is on, both before
-// anything is looked up. Who writes comes from the key (its relay) and the
+// anything is looked up; a tracker action also within this relay's own
+// permission for that pairing. Who writes comes from the key (its relay) and the
 // bound origin (the session there); the arguments are checked again here.
 // The rights the caller's relay granted come as `projectRightsAllowed`, its
 // commit check as `commitCheck`, and its write id is kept apart from every
@@ -21,8 +22,13 @@
 
 import {
   REMOTE_RELAY_ERROR_CODES,
+  REMOTE_RELAY_PERMISSIONS,
   REMOTE_RELAY_PROJECT_LIMITS,
+  REMOTE_OWNER_WRITE_ID_MARK,
   isRemoteRelayTrackerWriteAction,
+  normalizeRemoteRelayPermission,
+  remoteRelayActionPermission,
+  remoteRelayPermissionAllows,
   validateRemoteRelayToolInput,
 } from '../../shared/remote-relay-contract.mjs';
 import { failure, shortId } from './remote-relay-replies.mjs';
@@ -40,6 +46,7 @@ import {
 } from './project-service.mjs';
 import { currentPeerPairing, principalOf } from './relay-principal.mjs';
 import { pairedRelayKeys } from './project-usage.mjs';
+import { ownerOpsFor } from './project-owner-page.mjs';
 import {
   REMOTE_INBOUND_DISABLED_RESPONSE,
   readRemoteRelayRequest,
@@ -54,6 +61,38 @@ const RIGHT_ORDER = [PROJECT_RIGHTS.projects, PROJECT_RIGHTS.slices, PROJECT_RIG
 // A paired relay's write id: a UUID, or short printable text.
 const PEER_WRITE_ID_RE = /^[\x21-\x7e]{1,120}$/;
 const INTERNAL_TEXT = 'The project action failed on this relay; see its server log. Steps it reports as done stay done.';
+
+// The permission this relay's pairing must give for each action beyond the
+// tracker's own (createProjectPeer's `handlers`). null: none, the handler
+// itself answers only on the caller's own claims, moves and projects
+// (group_link: the caller's own mirror rows, and the groups attached under
+// its own relay id), or (owner_page, owner_write) checks the entry's level
+// itself. One not listed here needs "full".
+export const PEER_HANDLER_PERMISSION = Object.freeze({
+  check_commit: 'read',
+  project_activity: 'read',
+  session_lineage: 'read',
+  commit_check_result: 'prompt',
+  release_claims: null,
+  import_project: null,
+  move_status: null,
+  move_check: null,
+  project_reopened: null,
+  owner_page: null,
+  owner_write: null,
+  group_link: null,
+});
+
+/** What `action` needs of the pairing's permission: a level, or null for none. */
+export function peerActionPermission(action, extra = false) {
+  if (!extra) return remoteRelayActionPermission(action) ?? null;
+  return Object.prototype.hasOwnProperty.call(PEER_HANDLER_PERMISSION, action) ? PEER_HANDLER_PERMISSION[action] : 'full';
+}
+
+// read < prompt < full, the contract's order (remoteRelayPermissionAllows).
+function permissionCovers(permission, needed) {
+  return REMOTE_RELAY_PERMISSIONS.indexOf(permission) >= REMOTE_RELAY_PERMISSIONS.indexOf(needed);
+}
 
 function text(value) {
   return typeof value === 'string' ? value.trim() : '';
@@ -673,8 +712,10 @@ export function projectRefusal(relayName, error, write, done) {
  * The routes' side. `registry` reads the pairing a key names; `inbound` is
  * the runtime's remoteRelayInbound (the switch); `selfName()` this relay's.
  * `handlers` answers actions beyond the tracker's own (the re-check's), past
- * the same gates: `handlers[action]({ relayId, relayName, body, origin })`
- * resolves the answer's fields or throws a ProjectError.
+ * the same gates, each at its PEER_HANDLER_PERMISSION:
+ * `handlers[action]({ relayId, relayName, body, origin, entry })` (entry:
+ * the pairing's registry entry) resolves the answer's fields or throws a
+ * ProjectError.
  */
 export function createProjectPeer({ parts, registry, selfName = async () => '', handlers = {}, logger = console } = {}) {
   function invalid(message, details = {}) {
@@ -746,6 +787,8 @@ export function createProjectPeer({ parts, registry, selfName = async () => '', 
   function writeIdOf(body, pairing, plan) {
     const sent = text(body.writeId);
     if (!PEER_WRITE_ID_RE.test(sent)) throw invalid('a write from a paired relay needs its write id (a UUID or up to 120 printable characters)', { field: 'writeId' });
+    // `owner:` marks the owner's writes from a paired relay's page (project-owner-ops.mjs).
+    if (sent.startsWith(REMOTE_OWNER_WRITE_ID_MARK)) throw invalid(`a write id from a paired relay's agent may not start with "${REMOTE_OWNER_WRITE_ID_MARK}"`, { field: 'writeId' });
     const writeId = `${pairing.relayId}:${sent}`;
     if (writeId.length + 1 + String(plan.steps.length).length > PROJECT_LIMITS.writeId) throw invalid('the write id is too long', { field: 'writeId' });
     return writeId;
@@ -764,6 +807,16 @@ export function createProjectPeer({ parts, registry, selfName = async () => '', 
         'This route takes calls only with the key of a current pairing with this relay. Nothing was read or changed.');
     }
     if (!remoteRelayInboundEnabled(inbound)) return { status: 403, body: { ok: false, ...REMOTE_INBOUND_DISABLED_RESPONSE } };
+    // This relay's own permission for that pairing decides the tracker's
+    // actions and the others, whatever the calling relay checked on its side.
+    const extra = Object.prototype.hasOwnProperty.call(handlers, action) ? handlers[action] : null;
+    const permission = normalizeRemoteRelayPermission(pairing.entry?.permission);
+    const needed = peerActionPermission(action, !!extra);
+    if (needed && !(extra ? permissionCovers(permission, needed) : remoteRelayPermissionAllows(permission, action))) {
+      return failure(403, REMOTE_RELAY_ERROR_CODES.forbidden,
+        `This relay gives yours the permission "${permission}"; ${action} needs "${needed}". Nothing was read or changed.`,
+        { permission, needed });
+    }
     const write = isRemoteRelayTrackerWriteAction(action);
     const body = isPlainObject(req.body) ? req.body : {};
     const { origin } = readRemoteRelayRequest(req, inbound || {});
@@ -772,11 +825,10 @@ export function createProjectPeer({ parts, registry, selfName = async () => '', 
     let relayName = '';
     const done = [];
     let reply;
-    const extra = Object.prototype.hasOwnProperty.call(handlers, action) ? handlers[action] : null;
     try {
       relayName = text(await selfName());
       if (extra) {
-        const answer = await extra({ relayId: pairing.relayId, relayName: text(pairing.entry.name), body, origin });
+        const answer = await extra({ relayId: pairing.relayId, relayName: text(pairing.entry.name), body, origin, entry: pairing.entry });
         reply = { status: 200, body: { ok: true, relay: relayName, ...answer } };
       } else if (!validation.ok) {
         reply = failure(400, validation.code, validation.error, { relay: relayName });
@@ -785,7 +837,11 @@ export function createProjectPeer({ parts, registry, selfName = async () => '', 
         const answer = parts.service().proposeRule(actorFor(pairing, origin, []), validation.args.project, { text: validation.args.text });
         reply = { status: 200, body: { ok: true, relay: relayName, ...proposeRuleAnswer(answer) } };
       } else if (!write) {
-        reply = { status: 200, body: { ok: true, relay: relayName, ...readAction(parts.service(), action, validation.args, { warnings: parts.warnings?.(), usage: parts.usage?.(), paired: action === 'read_project' ? await pairedRelayKeys(registry) : null }) } };
+        const answer = readAction(parts.service(), action, validation.args, { warnings: parts.warnings?.(), usage: parts.usage?.(), paired: action === 'read_project' ? await pairedRelayKeys(registry) : null });
+        // The owner-page ops the asking relay's level allows here, so its
+        // projects page shows only those (plan S1 item 9).
+        if (action === 'list_projects') answer.remoteAllowed = { ops: ownerOpsFor(pairing.entry) };
+        reply = { status: 200, body: { ok: true, relay: relayName, ...answer } };
       } else {
         const args = validation.args;
         if (!text(origin?.conversationId)) throw invalid('a write from a paired relay names its calling session (origin.conversationId)', { field: 'origin' });

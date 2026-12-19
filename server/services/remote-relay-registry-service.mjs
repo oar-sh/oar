@@ -4,6 +4,7 @@ import { randomUUID as nodeRandomUUID } from 'crypto';
 
 import {
   AGENT_SESSIONS_SOCKET_EVENT,
+  REMOTE_RELAY_DEFAULT_PERMISSION,
   REMOTE_RELAY_LIMITS,
   REMOTE_RELAY_PERMISSIONS,
   REMOTE_RELAY_PROTOCOL,
@@ -18,6 +19,7 @@ import {
 } from '../../shared/remote-relay-contract.mjs';
 import { remoteRelayAliases } from '../../shared/remote-relay-mentions.mjs';
 import { normalizePeerKeyFields } from './remote-relay-peer-keys.mjs';
+import { isReservedRelayId } from './relay-principal.mjs';
 import { createAgentRightsService } from './agent-rights-service.mjs';
 
 // The list of OTHER OAR relays this relay is paired with, and this relay's own
@@ -64,7 +66,7 @@ export const REMOTE_RELAY_STATUSES = Object.freeze(['unknown', 'online', 'offlin
 // Plan §5.2: the periodic identity check gets a shorter budget than a tool call.
 const HEALTH_CHECK_TIMEOUT_MS = 10_000;
 // Cloudflare and reverse-proxy answers that mean "the relay behind me is down".
-const GATEWAY_STATUSES = new Set([502, 503, 504, 520, 521, 522, 523, 524, 530]);
+export const GATEWAY_STATUSES = new Set([502, 503, 504, 520, 521, 522, 523, 524, 530]);
 const LAST_ERROR_MAX = 300;
 // The loop guard's off-list: at most this many conversations, the oldest
 // dropped first.
@@ -149,6 +151,14 @@ function storedTokenMode(mode, token) {
   return 'own';
 }
 
+// A stored permission that is missing or unknown (a hand-edited setting) reads
+// as 'read': it never widens. A new entry names its permission (the default
+// 'full'), and the boot's upgrade wrote 'full' into the entries from before.
+function storedPermission(value) {
+  const permission = toText(value).toLowerCase();
+  return REMOTE_RELAY_PERMISSIONS.includes(permission) ? permission : 'read';
+}
+
 /** A stored entry, defensively normalised (the setting may have been hand-edited). */
 function normalizeEntry(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
@@ -157,7 +167,10 @@ function normalizeEntry(raw) {
   // An inbound-only entry has no address (this relay never calls it) and is
   // known by its relay id alone.
   const url = inboundOnly ? '' : toText(raw.url).replace(/\/+$/, '');
-  if (!id || (!url && !inboundOnly) || (inboundOnly && !toText(raw.relayId))) return null;
+  // A reserved relay id ('', 'self', 'this') would read as this relay's own:
+  // stored by hand or by an older version, it reads as unknown.
+  const relayId = isReservedRelayId(raw.relayId) ? null : capOrNull(raw.relayId, 100);
+  if (!id || (!url && !inboundOnly) || (inboundOnly && !relayId)) return null;
   const { mode, token } = readStoredCredential(raw);
   const peer = normalizePeerKeyFields(raw);
   // `peer`: the owner token held for that relay was dropped once its key
@@ -165,14 +178,15 @@ function normalizeEntry(raw) {
   let tokenMode = storedTokenMode(mode, token);
   if (mode === 'peer' && peer.peerToken) tokenMode = 'peer';
   const protocol = Number(raw.protocol);
+  const projectsLevel = Number(raw.projectsLevel);
   return {
     id,
-    relayId: capOrNull(raw.relayId, 100),
+    relayId,
     name: capOrNull(raw.name, 60) || hostOf(url) || id,
     url,
     tokenMode,
     ...(tokenMode === 'custom' ? { token } : {}),
-    permission: normalizeRemoteRelayPermission(raw.permission),
+    permission: storedPermission(raw.permission),
     addedBy: raw.addedBy === 'pairing' ? 'pairing' : 'user',
     addedAt: capOrNull(raw.addedAt, 40),
     version: capOrNull(raw.version, 40),
@@ -183,8 +197,12 @@ function normalizeEntry(raw) {
     protocol: Number.isInteger(protocol) && protocol >= 0 ? protocol : 0,
     // Its page answers a question from `?answer=` (capabilities.answerLink).
     ...(raw.answerLink === true ? { answerLink: true } : {}),
+    // Its tracker's level from the last probe (remoteRelays.projects); a
+    // missing value reads as 0.
+    ...(Number.isInteger(projectsLevel) && projectsLevel > 0 ? { projectsLevel } : {}),
     // The owner lets that relay's agents use the browsers linked to this one.
     ...(raw.browserAccess === true ? { browserAccess: true } : {}),
+    ...(raw.pipelineScripts === true ? { pipelineScripts: true } : {}),
     ...peer,
     ...(inboundOnly ? { inboundOnly: true, tokenMode: 'none' } : {}),
   };
@@ -334,6 +352,29 @@ export function createRemoteRelayRegistry({
     return entries;
   }
 
+  // Once per start, as the registry is built (before any route serves): a
+  // stored entry without a permission field gets 'full' written in, the level
+  // it had before such an entry read as 'read'. Every other field stays as
+  // stored; a second start finds nothing to do.
+  function upgradeStoredPermissions() {
+    const stored = readJsonSetting(REMOTE_RELAY_SETTING_KEYS.relays);
+    if (!Array.isArray(stored)) return 0;
+    let upgraded = 0;
+    const next = stored.map((raw) => {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw) || raw.permission !== undefined) return raw;
+      upgraded += 1;
+      return { ...raw, permission: REMOTE_RELAY_DEFAULT_PERMISSION };
+    });
+    if (upgraded) writeJsonSetting(REMOTE_RELAY_SETTING_KEYS.relays, next);
+    return upgraded;
+  }
+  try {
+    const upgraded = upgradeStoredPermissions();
+    if (upgraded) logger?.log?.(`[remote-relays] ${upgraded} paired relay${upgraded === 1 ? '' : 's'} stored without a permission now keep${upgraded === 1 ? 's' : ''} "${REMOTE_RELAY_DEFAULT_PERMISSION}" written in.`);
+  } catch (error) {
+    try { logger?.warn?.(`[remote-relays] Could not write the paired relays' permission: ${error?.message || error}`); } catch {}
+  }
+
   /** What is written for an entry: a token held in memory is left out. */
   function withoutHeldToken(entry) {
     const held = heldTokens.get(entry.id);
@@ -366,13 +407,15 @@ export function createRemoteRelayRegistry({
 
   // ─── This relay ────────────────────────────────────────────────────────────
 
-  function instanceId() {
+  // { create: false } only reads: '' while none is stored (a bare start writes nothing).
+  function instanceId({ create = true } = {}) {
     if (cachedInstanceId) return cachedInstanceId;
     const stored = toText(readJsonSetting(REMOTE_RELAY_SETTING_KEYS.instanceId));
     if (stored) {
       cachedInstanceId = stored;
       return stored;
     }
+    if (!create) return '';
     const created = String(randomUUID());
     writeJsonSetting(REMOTE_RELAY_SETTING_KEYS.instanceId, created);
     cachedInstanceId = created;
@@ -407,10 +450,14 @@ export function createRemoteRelayRegistry({
       // tracker (POST /api/remote-projects/…); the number is its version (2: a
       // move to this relay waits for its person's Accept on an Inbox card;
       // 3: a write's version is checked, another session's claim refused,
-      // and a paired relay's archived session releases its claims here).
+      // and a paired relay's archived session releases its claims here;
+      // 4, PROJECTS_WITH_OWNER_PAGE: a paired relay's person opens a project
+      // page here and acts on it, owner_page and owner_write; 5: group_link).
       // browser: a paired relay's agent may call the browsers linked here
       // (POST /api/remote-browser/call), when the owner lets that relay.
-      remoteRelays: { protocol: REMOTE_RELAY_PROTOCOL, inbound: settings.inboundEnabled, imageInputs: true, peerKeys: true, inboundKeys: true, projects: 3, browser: 1 },
+      // pipelineScripts: a paired relay's script steps run here (POST
+      // /api/remote-pipeline-script/call), when the owner lets that relay.
+      remoteRelays: { protocol: REMOTE_RELAY_PROTOCOL, inbound: settings.inboundEnabled, imageInputs: true, peerKeys: true, inboundKeys: true, projects: 5, browser: 1, pipelineScripts: 1 },
       // answerLink: this relay's page takes `?answer=<id>&option=<n>` (a
       // paired relay's Inbox opens it in a popup; the person confirms here).
       capabilities: { answerLink: true },
@@ -712,7 +759,7 @@ export function createRemoteRelayRegistry({
       tokenMode,
       ...(tokenMode === 'custom' ? { token } : {}),
       ...(peerFields || {}),
-      permission: input.permission,
+      permission: input.permission ?? REMOTE_RELAY_DEFAULT_PERMISSION,
       addedBy: input.addedBy,
       addedAt: nowIso(),
     });
@@ -782,14 +829,15 @@ export function createRemoteRelayRegistry({
   }
 
   /**
-   * User edits: `{ permission, url, token, tokenMode, browserAccess }` (PATCH
-   * /api/remote-relays/:id). An inbound-only entry takes browserAccess only.
+   * User edits: `{ permission, url, token, tokenMode, browserAccess,
+   * pipelineScripts }` (PATCH /api/remote-relays/:id). An inbound-only entry
+   * takes browserAccess and pipelineScripts only.
    */
   function update(id, patch = {}) {
     const current = get(id);
     if (!current) return invalid('Unknown remote relay', 404);
     const input = patch && typeof patch === 'object' ? patch : {};
-    if (current.inboundOnly && Object.keys(input).some((key) => key !== 'browserAccess' && input[key] !== undefined)) {
+    if (current.inboundOnly && Object.keys(input).some((key) => !['browserAccess', 'pipelineScripts'].includes(key) && input[key] !== undefined)) {
       return invalid(`"${current.name}" calls this relay only (inbound only): it has no address or token here to change. Remove it to revoke its key.`, 409);
     }
     const fields = {};
@@ -797,6 +845,11 @@ export function createRemoteRelayRegistry({
     if (input.browserAccess !== undefined) {
       if (typeof input.browserAccess !== 'boolean') return invalid('browserAccess must be true or false');
       if (input.browserAccess !== (current.browserAccess === true)) fields.browserAccess = input.browserAccess;
+    }
+    // "Run pipeline scripts for <relay>": its script steps run here (pipeline-scripts.mjs).
+    if (input.pipelineScripts !== undefined) {
+      if (typeof input.pipelineScripts !== 'boolean') return invalid('pipelineScripts must be true or false');
+      if (input.pipelineScripts !== (current.pipelineScripts === true)) fields.pipelineScripts = input.pipelineScripts;
     }
 
     if (input.permission !== undefined) {
@@ -882,6 +935,7 @@ export function createRemoteRelayRegistry({
   function upsertFromPairing({ relayId, name, url, token, version: offeredVersion, platform: offeredPlatform, protocol } = {}) {
     const entries = readList();
     const id = toText(relayId);
+    refuseReservedRelayId(id);
     const baseUrl = toText(url).replace(/\/+$/, '');
     const byId = id ? entries.find((entry) => entry.relayId === id) : null;
     const byUrl = findByUrl(entries, baseUrl);
@@ -968,6 +1022,7 @@ export function createRemoteRelayRegistry({
       error.status = 400;
       throw error;
     }
+    refuseReservedRelayId(id);
     const entries = readList();
     const existing = entries.find((entry) => entry.relayId === id) || null;
     if (existing && !existing.inboundOnly) {
@@ -992,6 +1047,7 @@ export function createRemoteRelayRegistry({
       relayId: id,
       inboundOnly: true,
       tokenMode: 'none',
+      permission: REMOTE_RELAY_DEFAULT_PERMISSION,
       addedBy: 'pairing',
       addedAt: nowIso(),
     });
@@ -1029,12 +1085,24 @@ export function createRemoteRelayRegistry({
     return result.after;
   }
 
+  /** A relay id another relay may not take here (400): see isReservedRelayId. */
+  function refuseReservedRelayId(id) {
+    if (!id || !isReservedRelayId(id)) return;
+    const error = new Error('That relay id is reserved for this relay itself');
+    error.status = 400;
+    throw error;
+  }
+
   /** Stores what a successful probe said. Returns `{ changed, relay }` (full entry). */
   function applyIdentity(id, identity, { emitOnChange = true } = {}) {
     let fields;
     if (identity?.relayId && identity.relayId === instanceId()) {
       // An address that turns out to be this relay itself must not look healthy.
       fields = { lastStatus: 'error', lastError: 'This address points at this relay itself' };
+    } else if (toText(identity?.relayId) && isReservedRelayId(identity.relayId)) {
+      // An id that names this relay ('self', 'this') is taken by no entry; a
+      // relay that reports none (an older one) is probed as before.
+      fields = { lastStatus: 'error', lastError: 'That relay reports a relay id reserved for this relay itself' };
     } else {
       fields = { lastStatus: 'online', lastSeenAt: nowIso(), lastError: null };
       const current = get(id);
@@ -1052,6 +1120,7 @@ export function createRemoteRelayRegistry({
       if (identity?.platform) fields.platform = identity.platform;
       if (Number.isInteger(identity?.protocol)) fields.protocol = identity.protocol;
       if (typeof identity?.answerLink === 'boolean') fields.answerLink = identity.answerLink;
+      fields.projectsLevel = Number.isInteger(identity?.projects) && identity.projects > 0 ? identity.projects : 0;
       Object.assign(fields, review.fields || {});
     }
     const result = patchStored(id, fields);

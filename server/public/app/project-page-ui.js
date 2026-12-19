@@ -7,10 +7,19 @@
 // asks them at most every 30 s). A change of the project, or a card asked or
 // answered, reloads it from this relay only, with the paired relays' last
 // answers. Nothing is loaded while the page is closed.
+//
+// A paired relay's project (its home's tracker at level 4 and up) opens here
+// too: read through `/api/projects/remote/<relayId>/<projectId>`, and every
+// change goes as the owner op of its route to `…/write`. Only the ops its home
+// allows this relay are offered; the settings and closing a milestone link to
+// the home ("Do this on <home>"). It reads again every 30 s while visible, and
+// when the browser is back online. A home gone offline leaves the page as it
+// was, greyed and read-only; a change whose outcome is unknown reads the page
+// again at once.
 
 import { apiFetch, readableServerError } from './api-client.js';
 import { showTransientRelayNotice } from './store.js';
-import { createCoalescedRefresh } from './inbox-view.mjs';
+import { createCoalescedRefresh, formatInboxAge } from './inbox-view.mjs';
 import { captureDrafts, restoreDrafts } from './inbox-ui.js';
 import { closeContextMenu, openContextMenu } from './context-menu.mjs';
 import {
@@ -26,9 +35,12 @@ import { projectImportAnswerRefusal, projectImportAnswerRequest } from './projec
 
 const CHANGE_DEBOUNCE_MS = 400;
 // Answers that mean the card is not what the page shows any more.
-const VERIFY_STALE_CODES = new Set(['PROJECT_CONFLICT', 'PROJECT_ALREADY_DECIDED', 'PROJECT_MOVING', 'PROJECT_MOVED']);
+// A paired relay's page: its home did not answer, or does not take this
+// relay's owner calls now. The page reads again (and greys, or shows why).
+const HOME_CODES = ['PROJECT_HOME_OFFLINE', 'PROJECT_HOME_OUTDATED', 'PROJECT_HOME_NOT_PAIRED', 'PROJECT_HOME_UNPAIRED'];
+const VERIFY_STALE_CODES = new Set(['PROJECT_CONFLICT', 'PROJECT_ALREADY_DECIDED', 'PROJECT_MOVING', 'PROJECT_MOVED', ...HOME_CODES]);
 // Answers that mean the project is not here, or not writable, any more.
-const MOVE_CODES = new Set(['PROJECT_MOVING', 'PROJECT_MOVED']);
+const MOVE_CODES = new Set(['PROJECT_MOVING', 'PROJECT_MOVED', ...HOME_CODES]);
 // A Reopen answered with these: the slice is not what the dialog was opened on.
 const REOPEN_STALE_CODES = new Set(['PROJECT_CONFLICT', 'PROJECT_NOT_VERIFIED', 'PROJECT_SLICE_NOT_FOUND', 'PROJECT_ARCHIVED', ...MOVE_CODES]);
 // A Move answered with these: the slice or a milestone is not what the dialog showed.
@@ -79,6 +91,16 @@ let milestoneFilter = null;
 let dragHeld = false;
 let heldPaint = false;
 const FILTERED_DRAG_TEXT = 'Clear the filter to reorder.';
+// A paired relay's page: its home's relay id ('' for this relay's own), its
+// name as the list showed it, the home's clock less the browser's, when the
+// page was last read, and `{ name, lastSeenAt }` while its home is offline.
+let homeRelayId = '';
+let homeName = '';
+let skew = 0;
+let shownAt = 0;
+let offline = null;
+let pollTimer = null;
+const REMOTE_POLL_MS = 30_000;
 
 function storage() {
   try {
@@ -102,6 +124,11 @@ export function isProjectPageOpen() {
 
 export function openProjectPageId() {
   return projectId;
+}
+
+/** The home relay's id of the open page when it is a paired relay's, else ''. */
+export function openProjectPageRelayId() {
+  return projectId ? homeRelayId : '';
 }
 
 const relayIdOf = (answer) => String(answer?.relay?.id || '');
@@ -158,9 +185,9 @@ export function renderProjectPageInto(host) {
       else unfolded.delete(head.dataset.sliceFold);
     }
   }
-  const next = renderProjectPage(document, page, {
+  const next = renderProjectPage(document, offline && page ? { ...page, readOnlyReason: 'home_offline' } : page, {
     lastSeen, failed, openThere, settings: pageSettings, unfolded, filterMode: filterModeNow(), shownAnyway, search: searchText, filterOpen: !!filterPopover,
-    sliceFilters: sliceFiltersNow(), shownSlices, milestoneFilterOpen: milestoneFilter?.milestoneId || '',
+    sliceFilters: sliceFiltersNow(), shownSlices, milestoneFilterOpen: milestoneFilter?.milestoneId || '', ...remoteView(),
   });
   // What lives beside the page (the funnel's popover, the settings dialog)
   // stays in place, so a repaint keeps its fields' values, focus and caret.
@@ -251,6 +278,112 @@ async function request(url, { method = 'GET', body = null } = {}) {
 const notHere = () => ({ ok: false, response: null, refusal: NOT_HERE_TEXT, code: 'PROJECT_NOT_FOUND', details: null, status: 404 });
 
 const projectUrl = (id, rest = '') => `/api/projects/${encodeURIComponent(id)}${rest}`;
+// A paired relay's project, through this relay (project-remote-page.mjs).
+const remoteUrl = (id, rest = '') => `/api/projects/remote/${encodeURIComponent(homeRelayId)}/${encodeURIComponent(id)}${rest}`;
+
+// ─── A paired relay's page ───────────────────────────────────────────────────
+
+// Each change's route (as a path under the project) and its owner op.
+const REMOTE_OPS = Object.freeze([
+  ['POST', /^\/slices\/([^/]+)\/check-again$/, 'slice.check_again', 'sliceId'],
+  ['POST', /^\/slices\/([^/]+)\/reopen$/, 'slice.reopen', 'sliceId'],
+  ['POST', /^\/slices\/([^/]+)\/move$/, 'slice.move', 'sliceId'],
+  ['PATCH', /^\/slices\/([^/]+)$/, 'slice.change', 'sliceId'],
+  ['POST', /^\/slices$/, 'slice.add'],
+  ['POST', /^\/milestones\/order$/, 'milestones.order'],
+  ['POST', /^\/milestones\/([^/]+)\/slices\/order$/, 'slices.order', 'milestoneId'],
+  ['POST', /^\/milestones\/([^/]+)\/(close|reopen|park|unpark)$/, 'milestone.', 'milestoneId'],
+  ['POST', /^\/milestones$/, 'milestone.add'],
+  ['PATCH', /^\/milestones\/([^/]+)$/, 'milestone.change', 'milestoneId'],
+  ['DELETE', /^\/links\/(\d+)$/, 'link.remove', 'linkId'],
+  ['POST', /^\/verifications\/([^/]+)\/answer$/, 'verification.answer', 'verificationId'],
+]);
+
+/** The owner op of a change's route (`rest`, the path under the project), or null. */
+export function remoteOpOf(method, rest) {
+  for (const [verb, pattern, op, param] of REMOTE_OPS) {
+    const match = verb === method ? pattern.exec(String(rest || '')) : null;
+    if (!match) continue;
+    const params = {};
+    if (param) params[param] = param === 'linkId' ? Number(match[1]) : decodeURIComponent(match[1]);
+    return { op: op.endsWith('.') ? `${op}${match[2]}` : op, params };
+  }
+  return null;
+}
+
+// The ⋮ menus' entries and the owner op each needs.
+const MILESTONE_MENU_OPS = Object.freeze({ rename: 'milestone.change', reopen: 'milestone.reopen', park: 'milestone.park', unpark: 'milestone.unpark', 'add-slice': 'slice.add' });
+const SLICE_MENU_OPS = Object.freeze({ edit: 'slice.change', reopen: 'slice.reopen', move: 'slice.move', release: 'slice.change', drop: 'slice.change', restore: 'slice.change' });
+
+// The ops the home allows this relay; none while it is offline. Null: this relay's own page.
+function allowedOps() {
+  if (!homeRelayId) return null;
+  return new Set(offline || !Array.isArray(page?.remoteAllowed?.ops) ? [] : page.remoteAllowed.ops);
+}
+
+function homeLabel(details = null) {
+  const home = (Array.isArray(page?.activity) ? page.activity : []).find((relay) => relay?.home === true);
+  return String(details?.relayName || page?.home?.name || home?.name || homeName || '').trim() || 'the home relay';
+}
+
+// The project's page on its home.
+const homePageUrl = () => projectThereUrl(page?.home?.url, storeIdOf(page));
+
+// "Home relay A offline, last seen 5 min ago; shown as of 14:05." When it
+// was last seen is this relay's own reading, so it goes by this clock.
+function offlineText() {
+  const seen = offline?.lastSeenAt ? formatInboxAge(offline.lastSeenAt, Date.now()) : '';
+  const seenText = seen ? `, last seen ${seen === 'just now' ? 'just now' : `${seen} ago`}` : '';
+  const time = shownAt ? new Date(shownAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+  return `Home relay ${offline?.name || homeLabel()} offline${seenText}${time ? `; shown as of ${time}` : ''}.`;
+}
+
+// What a paired relay's page draws beside the page's own options.
+function remoteView() {
+  if (!homeRelayId) return {};
+  const now = Date.now() + skew;
+  return {
+    now,
+    // This relay's own rows age by its own clock.
+    selfNow: Date.now(),
+    settings: null,
+    allowed: allowedOps(),
+    homeLink: page ? { name: homeLabel(), url: homePageUrl() } : null,
+    offline: !!offline,
+    readOnlyText: offline ? offlineText() : '',
+  };
+}
+
+/**
+ * A change of the open page (`rest`, its route's path under the project): to
+ * this relay's route, or, on a paired relay's page, as its owner op through
+ * this relay. An outcome the home could not say: the page is read again.
+ */
+async function pageCall(id, rest, { method, body = null }) {
+  if (!homeRelayId) return request(projectUrl(id, rest), { method, body });
+  const call = remoteOpOf(method, rest);
+  if (!call || !allowedOps().has(call.op)) {
+    return { ok: false, response: null, refusal: `That is done on ${homeLabel()}.`, code: 'PROJECT_REMOTE_NOT_ALLOWED', details: null, status: 0 };
+  }
+  const result = await request(remoteUrl(id, '/write'), { method: 'POST', body: { op: call.op, params: call.params, body: body || {} } });
+  if (!result.ok && result.code === 'PROJECT_HOME_OFFLINE' && result.details?.outcome === 'unknown') {
+    result.refusal = `The change may have reached ${homeLabel(result.details)}; reading the page again.`;
+  }
+  return result;
+}
+
+function startPoll() {
+  if (pollTimer) return;
+  pollTimer = setInterval(() => {
+    if (homeRelayId && projectId && document.visibilityState !== 'hidden') void reload();
+  }, REMOTE_POLL_MS);
+  pollTimer?.unref?.();
+}
+
+function stopPoll() {
+  if (pollTimer) clearInterval(pollTimer);
+  pollTimer = null;
+}
 
 // The newest page of changes, with the older pages already shown kept when
 // they join it.
@@ -267,15 +400,18 @@ function withOlder(history, before) {
 }
 
 async function loadOlder(id, before) {
-  const result = await request(projectUrl(id, `/history?before=${encodeURIComponent(before)}`));
-  if (id !== projectId || !page || !result.ok || !Array.isArray(result.response?.entries)) return result;
+  const remote = !!homeRelayId;
+  const result = await request(remote ? remoteUrl(id, `?historyBefore=${encodeURIComponent(before)}`) : projectUrl(id, `/history?before=${encodeURIComponent(before)}`));
+  // A paired relay's answers the older changes as its `history`.
+  const older = remote ? result.response?.history : result.response;
+  if (id !== projectId || !page || !result.ok || !Array.isArray(older?.entries)) return result;
   const known = new Set(page.history.entries.map((entry) => entry.seq));
   page = {
     ...page,
     history: {
-      entries: [...result.response.entries.filter((entry) => !known.has(entry.seq)), ...page.history.entries],
-      before: result.response.before,
-      more: result.response.more === true,
+      entries: [...older.entries.filter((entry) => !known.has(entry.seq)), ...page.history.entries],
+      before: older.before,
+      more: older.more === true,
     },
   };
   return result;
@@ -287,17 +423,35 @@ async function load() {
   const paired = nextPaired;
   nextPaired = false;
   const first = !page;
-  let result = PATH_STEP_IDS.has(id) ? notHere() : await request(projectUrl(id, paired ? '?paired=1' : ''));
-  if (id !== projectId) return null;
+  const remote = homeRelayId;
+  let result = PATH_STEP_IDS.has(id) ? notHere() : await request(remote ? remoteUrl(id) : projectUrl(id, paired ? '?paired=1' : ''));
+  if (id !== projectId || remote !== homeRelayId) return null;
   // Closed and opened again meanwhile: the load that follows is the page's first.
   if (!first && !page) return null;
   // A 404 without a code is no project route's (an id that left the path).
   if (!result.ok && !result.code && result.status === 404) result = notHere();
+  // A paired relay's project that moved here: this relay's own page.
+  if (remote && result.code === 'PROJECT_MOVED' && result.details?.here === true) {
+    showLocal();
+    return load();
+  }
+  // Its home offline while the page is shown: as it was, greyed.
+  if (remote && page && result.code === 'PROJECT_HOME_OFFLINE') {
+    offline = { name: String(result.details?.relayName || '').trim() || homeLabel(), lastSeenAt: String(result.details?.lastSeenAt || '') };
+    closeOpenDialogs();
+    paint();
+    return result;
+  }
   if (result.ok && result.response?.project) {
     const answer = result.response;
     page = { ...answer, history: withOlder(answer.history, page) };
     failed = '';
     openThere = '';
+    offline = null;
+    shownAt = Date.now();
+    // Ages on a paired relay's page go by its home's clock.
+    const homeNow = remote ? Date.parse(String(answer.now || '')) : NaN;
+    skew = Number.isFinite(homeNow) ? homeNow - shownAt : 0;
     const relayId = relayIdOf(answer);
     const storeId = storeIdOf(answer);
     if (first) {
@@ -326,11 +480,31 @@ async function load() {
   } else if (!page || result.code) {
     page = null;
     failed = readableServerError(result.refusal) || 'no answer from this relay';
-    // A moved project keeps its id: its page on the relay it went to.
-    openThere = projectThereUrl(result.details?.relay?.url, id);
+    offline = null;
+    // A moved project keeps its id: its page on the relay it went to. A
+    // paired relay's that this relay cannot show: its page on its home.
+    openThere = projectThereUrl(result.details?.relay?.url || (remote ? result.details?.url : ''), id);
   }
   paint();
   return result;
+}
+
+// The open page becomes this relay's own (a paired relay's project moved here).
+function showLocal() {
+  homeRelayId = '';
+  homeName = '';
+  offline = null;
+  skew = 0;
+  page = null;
+  stopPoll();
+}
+
+// The dialogs and menus open over the page close (its home went offline).
+function closeOpenDialogs() {
+  closeReopen();
+  closeMove();
+  closeForm();
+  closeContextMenu();
 }
 
 const loadCoalesced = createCoalescedRefresh(load);
@@ -343,21 +517,29 @@ function reload({ paired = false } = {}) {
 
 /**
  * Opens a project's page; `repaint()` draws the view (projects-ui.js). The
- * paired relays are asked.
+ * paired relays are asked. `relayId`: a paired relay's project, homed on the
+ * relay with that instance id (`relayName` its name as the list shows it).
  */
-export function openProjectPage(id, { repaint = () => {} } = {}) {
+export function openProjectPage(id, { repaint = () => {}, relayId = '', relayName = '' } = {}) {
   const next = String(id || '').trim();
   if (!next) return Promise.resolve(null);
+  const relay = String(relayId || '').trim();
   addStyle();
   paint = repaint;
-  if (next !== projectId) {
+  if (next !== projectId || relay !== homeRelayId) {
     projectId = next;
+    homeRelayId = relay;
+    homeName = String(relayName || '').trim();
     page = null;
     failed = '';
     openThere = '';
     lastSeen = null;
+    offline = null;
+    skew = 0;
     resetFilter();
   }
+  if (homeRelayId) startPoll();
+  else stopPoll();
   paint();
   return reload({ paired: true });
 }
@@ -379,7 +561,7 @@ function resetFilter() {
 export function closeProjectPage() {
   if (!projectId) return false;
   projectId = '';
-  page = null;
+  showLocal();
   failed = '';
   openThere = '';
   lastSeen = null;
@@ -428,7 +610,7 @@ export function noteProjectPageTurn(conversationId) {
 }
 
 async function checkAgain(data) {
-  const result = await request(projectUrl(data.projectId || projectId, `/slices/${encodeURIComponent(data.sliceId || '')}/check-again`), { method: 'POST', body: {} });
+  const result = await pageCall(data.projectId || projectId, `/slices/${encodeURIComponent(data.sliceId || '')}/check-again`, { method: 'POST', body: {} });
   if (!result.ok) {
     showTransientRelayNotice(readableServerError(result.refusal) || 'The check did not run. Try again.', 6000);
     if (MOVE_CODES.has(result.code)) await reload();
@@ -447,7 +629,7 @@ async function answerVerification(card, data, decision) {
     return;
   }
   const body = { decision, note, version: data.version === undefined ? null : Number(data.version) };
-  const result = await request(projectUrl(data.projectId || '', `/verifications/${encodeURIComponent(data.itemId || '')}/answer`), { method: 'POST', body });
+  const result = await pageCall(data.projectId || (homeRelayId ? projectId : ''), `/verifications/${encodeURIComponent(data.itemId || '')}/answer`, { method: 'POST', body });
   if (!result.ok) {
     showTransientRelayNotice(readableServerError(result.refusal) || 'The answer did not go through. Try again.');
     // Decided meanwhile, or the slice changed: show it as it is now.
@@ -536,8 +718,8 @@ function openReopen(opener) {
     const version = data.version === undefined || data.version === '' ? null : Number(data.version);
     submit.disabled = true;
     try {
-      const url = projectUrl(data.projectId || projectId, `/slices/${encodeURIComponent(data.sliceId || '')}/reopen`);
-      const result = await request(url, { method: 'POST', body: { state, note: reason, version } });
+      const rest = `/slices/${encodeURIComponent(data.sliceId || '')}/reopen`;
+      const result = await pageCall(data.projectId || projectId, rest, { method: 'POST', body: { state, note: reason, version } });
       if (!result.ok && !REOPEN_STALE_CODES.has(result.code)) {
         say(readableServerError(result.refusal) || 'The reopen did not go through. Try again.');
         return;
@@ -908,8 +1090,8 @@ function openMove(opener) {
     const body = { milestone: target.id, after: after.value || null, version, milestoneVersion: target.version };
     submit.disabled = true;
     try {
-      const url = projectUrl(data.projectId || projectId, `/slices/${encodeURIComponent(data.sliceId || '')}/move`);
-      const result = await request(url, { method: 'POST', body });
+      const rest = `/slices/${encodeURIComponent(data.sliceId || '')}/move`;
+      const result = await pageCall(data.projectId || projectId, rest, { method: 'POST', body });
       if (!result.ok && !MOVE_STALE_CODES.has(result.code)) {
         say(readableServerError(result.refusal) || 'The move did not go through. Try again.');
         return;
@@ -972,8 +1154,8 @@ const STEP_DONE_TEXT = Object.freeze({ close: 'Milestone closed.', reopen: 'Mile
 async function milestoneStep(milestoneId, step, opener) {
   const milestone = rawMilestone(milestoneId);
   if (!milestone) return;
-  const url = projectUrl(projectId, `/milestones/${encodeURIComponent(milestoneId)}/${step}`);
-  const result = await request(url, { method: 'POST', body: { version: versionOf(milestone.version) } });
+  const rest = `/milestones/${encodeURIComponent(milestoneId)}/${step}`;
+  const result = await pageCall(projectId, rest, { method: 'POST', body: { version: versionOf(milestone.version) } });
   if (result.ok) {
     const pending = Array.isArray(result.response?.pendingChecks) ? result.response.pendingChecks.length : 0;
     const extra = step === 'close' && pending ? ` ${pending === 1 ? 'One commit check is' : `${pending} commit checks are`} still pending.` : '';
@@ -993,8 +1175,9 @@ function openMilestoneMenu(opener) {
   const milestone = rawMilestone(milestoneId);
   if (!milestone) return;
   const slices = Array.isArray(milestone.slices) ? milestone.slices : [];
-  const entries = milestoneMenuItems({ state: milestone.state, closeBlock: closeBlockText(milestone.state, slices) });
+  const entries = remoteMenu(milestoneMenuItems({ state: milestone.state, closeBlock: closeBlockText(milestone.state, slices) }), MILESTONE_MENU_OPS);
   const run = (id) => {
+    if (id === 'close-there') return window.open(homePageUrl(), '_blank', 'noopener');
     if (id === 'rename') return openMilestoneDialog(opener, milestoneId);
     if (id === 'add-slice') return openSliceDialog(opener, { milestoneId });
     return milestoneStep(milestoneId, id, opener);
@@ -1002,6 +1185,17 @@ function openMilestoneMenu(opener) {
   openMenuUnder(opener, entries, run, {
     label: `Milestone ${milestone.title || milestone.key || ''}`.trim(),
     focus: () => focusBack(() => milestoneMenuOf(milestoneId), opener),
+  });
+}
+
+// A paired relay's page: the entries whose op its home allows this relay;
+// Close becomes "Close: do this on <home>", which opens the page there.
+function remoteMenu(entries, ops) {
+  const allowed = allowedOps();
+  if (!allowed) return entries;
+  return entries.flatMap((entry) => {
+    if (entry.id === 'close') return homePageUrl() ? [{ id: 'close-there', label: `Close: do this on ${homeLabel()}` }] : [];
+    return allowed.has(ops[entry.id]) ? [entry] : [];
   });
 }
 
@@ -1070,7 +1264,7 @@ function openSliceMenu(opener) {
   const sliceId = opener.dataset.sliceId || '';
   const slice = rawSlice(sliceId);
   if (!slice) return;
-  const entries = sliceMenuItems({ state: slice.state, move: moveTargets(page, sliceId).length > 0, claimed: !!claimHolderText(slice.claimed) });
+  const entries = remoteMenu(sliceMenuItems({ state: slice.state, move: moveTargets(page, sliceId).length > 0, claimed: !!claimHolderText(slice.claimed) }), SLICE_MENU_OPS);
   const run = (id) => {
     // Reopen and Move open from the ⋮ (it carries what they read) as drawn now.
     const from = sliceMenuOf(sliceId) || opener;
@@ -1088,15 +1282,16 @@ function openSliceMenu(opener) {
   });
 }
 
-function sliceUrl(sliceId) {
-  return projectUrl(projectId, `/slices/${encodeURIComponent(sliceId)}`);
+// A change of a slice of the open page (PATCH /slices/:sliceId).
+function changeSlice(sliceId, body) {
+  return pageCall(projectId, `/slices/${encodeURIComponent(sliceId)}`, { method: 'PATCH', body });
 }
 
 // Dropped → planned: nothing to ask, so no dialog.
 async function restoreSlice(sliceId, opener) {
   const slice = rawSlice(sliceId);
   if (!slice) return;
-  const result = await request(sliceUrl(sliceId), { method: 'PATCH', body: { state: 'planned', version: versionOf(slice.version) } });
+  const result = await changeSlice(sliceId, { state: 'planned', version: versionOf(slice.version) });
   if (result.ok) showTransientRelayNotice(`${slice.key || 'The slice'} is planned again.`, 6000);
   else showTransientRelayNotice(readableServerError(result.refusal) || 'That did not go through. Try again.', 6000);
   if (result.ok || OWNER_STALE_CODES.has(result.code)) await reload();
@@ -1120,7 +1315,7 @@ function openSliceDialog(opener, { sliceId = '', milestoneId = '' } = {}) {
         const key = String(values.key || '').trim();
         if (!KEY_RULE.test(key)) return void say('The key is letters, digits, ., - and _.', 'key');
         const body = { milestone: milestoneId, key, title, notes, state: values.state || 'planned', milestoneVersion: versionOf(milestone.version) };
-        return request(projectUrl(projectId, '/slices'), { method: 'POST', body });
+        return pageCall(projectId, '/slices', { method: 'POST', body });
       }
       const changes = {};
       if (title !== String(slice.title || '')) changes.title = title;
@@ -1129,7 +1324,7 @@ function openSliceDialog(opener, { sliceId = '', milestoneId = '' } = {}) {
       if (values.specRef !== undefined && specRef !== String(slice.specRef || '')) changes.specRef = specRef;
       if (values.state && values.state !== slice.state) changes.state = values.state;
       if (!Object.keys(changes).length) return null;
-      return request(sliceUrl(sliceId), { method: 'PATCH', body: { ...changes, version: versionOf(slice.version) } });
+      return changeSlice(sliceId, { ...changes, version: versionOf(slice.version) });
     },
     done: (result) => {
       added = slice ? '' : String(result.response?.sliceId || '');
@@ -1157,7 +1352,7 @@ function openRemoveLink(opener) {
   const at = order.indexOf(linkId);
   const next = order[at + 1] ?? order[at - 1] ?? null;
   openForm(removeLinkDialogNode(document, { linkText: data.linkText, sliceKey: rawSlice(sliceId)?.key }), {
-    send: () => request(projectUrl(data.projectId || projectId, `/links/${linkId}`), { method: 'DELETE' }),
+    send: () => pageCall(data.projectId || projectId, `/links/${linkId}`, { method: 'DELETE' }),
     done: () => showTransientRelayNotice('Link removed.', 4000),
     focus: () => focusBack(() => {
       const still = removes();
@@ -1174,7 +1369,7 @@ function openDropDialog(opener, sliceId) {
     send: async (values, say) => {
       const note = String(values.note || '').trim();
       if (!note) return void say('Say why you drop it.', 'note');
-      return request(sliceUrl(sliceId), { method: 'PATCH', body: { state: 'dropped', note, version: versionOf(slice.version) } });
+      return changeSlice(sliceId, { state: 'dropped', note, version: versionOf(slice.version) });
     },
     focus: () => focusBack(() => sliceMenuOf(sliceId), opener),
   });
@@ -1187,7 +1382,7 @@ function openReleaseDialog(opener, sliceId) {
   const slice = rawSlice(sliceId);
   if (!slice) return;
   openForm(releaseDialogNode(document, { sliceKey: slice.key, holder: claimHolderText(slice.claimed) }), {
-    send: (values) => request(sliceUrl(sliceId), { method: 'PATCH', body: { state: 'ready', note: releaseNote(values.note), version: versionOf(slice.version) } }),
+    send: (values) => changeSlice(sliceId, { state: 'ready', note: releaseNote(values.note), version: versionOf(slice.version) }),
     done: () => showTransientRelayNotice(`${slice.key || 'The slice'} is ready again; its claim is released.`, 6000),
     focus: () => focusBack(() => sliceMenuOf(sliceId), opener),
   });
@@ -1281,15 +1476,14 @@ function openMilestoneDialog(opener, milestoneId = '') {
       if (key !== undefined && !KEY_RULE.test(key)) return void say('The key is letters, digits, ., - and _.', 'key');
       if (!milestone) {
         const body = { key, title, goal, version: versionOf(page?.project?.version) };
-        return request(projectUrl(projectId, '/milestones'), { method: 'POST', body });
+        return pageCall(projectId, '/milestones', { method: 'POST', body });
       }
       const changes = {};
       if (title !== String(milestone.title || '')) changes.title = title;
       if (goal !== String(milestone.goal || '').trim()) changes.goal = goal;
       if (key !== undefined && key !== String(milestone.key || '')) changes.key = key;
       if (!Object.keys(changes).length) return null;
-      const url = projectUrl(projectId, `/milestones/${encodeURIComponent(milestoneId)}`);
-      return request(url, { method: 'PATCH', body: { ...changes, version: versionOf(milestone.version) } });
+      return pageCall(projectId, `/milestones/${encodeURIComponent(milestoneId)}`, { method: 'PATCH', body: { ...changes, version: versionOf(milestone.version) } });
     },
     done: (result) => {
       added = String(result.response?.milestoneId || '');
@@ -1342,6 +1536,8 @@ async function act(target, { back }) {
     if (milestoneFilter) closeMilestoneFilter({ focus: same });
     return same ? null : openMilestoneFilter(target);
   }
+  // A paired relay's page: settings and an import's draft are its home's.
+  if (homeRelayId && (action === 'settings' || action.startsWith('settings-') || action.startsWith('import-'))) return null;
   if (action === 'settings') return openSettingsDialog(target.closest('.project-page')?.parentElement, page);
   const card = target.closest('.inbox-item');
   const single = action === 'check-again' || action === 'older' || action.startsWith('settings-');
@@ -1423,9 +1619,9 @@ function holdRepaints(on) {
 
 // A drop sends the full new order with the version shown; the page shows it
 // at once and reloads after the answer. A conflict says the list changed.
-async function sendOrder(url, body, staleText) {
+async function sendOrder(rest, body, staleText) {
   const id = projectId;
-  const result = await request(url, { method: 'POST', body });
+  const result = await pageCall(id, rest, { method: 'POST', body });
   if (id !== projectId) return result;
   if (!result.ok) {
     const text = result.code === 'PROJECT_CONFLICT' ? staleText : (readableServerError(result.refusal) || 'The new order did not go through. Try again.');
@@ -1451,14 +1647,14 @@ function dropRow(drop) {
     const byId = new Map(slices.map((slice) => [idOf(slice), slice]));
     page = { ...page, milestones: page.milestones.map((item) => (item === milestone ? { ...item, slices: order.map((sliceId) => byId.get(sliceId)) } : item)) };
     paint();
-    return sendOrder(projectUrl(projectId, `/milestones/${encodeURIComponent(idOf(milestone))}/slices/order`), { version: versionOf(milestone.version), order }, 'The milestone changed meanwhile.');
+    return sendOrder(`/milestones/${encodeURIComponent(idOf(milestone))}/slices/order`,{ version: versionOf(milestone.version), order }, 'The milestone changed meanwhile.');
   }
   const order = milestoneDropOrder(page.milestones.map(idOf), drop.shown, drop.id, drop.target, drop.edge);
   if (!order) return null;
   const byId = new Map(page.milestones.map((milestone) => [idOf(milestone), milestone]));
   page = { ...page, milestones: order.map((milestoneId) => byId.get(milestoneId)) };
   paint();
-  return sendOrder(projectUrl(projectId, '/milestones/order'), { version: versionOf(page.project?.version), order }, 'The project changed meanwhile.');
+  return sendOrder('/milestones/order',{ version: versionOf(page.project?.version), order }, 'The project changed meanwhile.');
 }
 
 /** The page's buttons inside `host` (the transcript); `back()` shows the list again. */
@@ -1468,6 +1664,8 @@ export function bindProjectPageHost(host, { back = () => {} } = {}) {
   window.addEventListener('pointerdown', notePress, true);
   // A key's click comes without a press: an earlier press that never clicked counts no more.
   window.addEventListener('keydown', () => { pressedShut = null; }, true);
+  // Back online: a paired relay's page reads its home again at once.
+  window.addEventListener('online', () => { if (homeRelayId && projectId) void reload(); });
   host.addEventListener('click', (event) => {
     const fold = event.target instanceof Element ? event.target.closest('button.project-slice-head[data-slice-fold]') : null;
     if (fold && fold.closest('.project-page')) {

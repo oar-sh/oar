@@ -297,7 +297,7 @@ import { questionsTwinLabel } from './questions-view.mjs';
 import { closeRelaySchedulePanel } from './relay-schedules-ui.js';
 import { isInboxViewActive } from './inbox-ui.js';
 import { isMediaViewActive, toggleMediaView } from './media-view.js';
-import { closeProjectsView, leaveViews, openProjectFromAddress, startProjectsView } from './main-views.js';
+import { closePipelinesView, closeProjectsView, leaveViews, openPipelineFromAddress, openProjectFromAddress, startPipelinesView, startProjectsView } from './main-views.js';
 import { initScrollbarHover } from './scrollbar-hover.mjs';
 import {
   autoCompactWindowNotes,
@@ -4906,6 +4906,7 @@ function headerPriorityActionAvailability() {
     hiddenCount: Number(hiddenBtn?.dataset.count || 0),
     fullscreenAvailable: fullscreen?.dataset.headerAvailable === '1',
     projectsView: document.body.classList.contains('projects-view-active'),
+    pipelinesView: document.body.classList.contains('pipelines-view-active'),
   });
 }
 
@@ -5139,6 +5140,8 @@ function initHeaderPriorityActions({ sharedMode = false } = {}) {
     bindHeaderPriorityAction('usage', () => showUsage().catch((error) => alert(error?.message || 'Failed to load usage')));
     // 📁's own button opens Projects by its onclick (index.html); its twin here.
     bindHeaderPriorityAction('projects', () => { void window.toggleProjectsView?.(); }, { inline: false });
+    // 🔀 likewise (Pipelines).
+    bindHeaderPriorityAction('pipelines', () => { void window.togglePipelinesView?.(); }, { inline: false });
     bindHeaderPriorityAction('fullscreen', () => { void toggleFullscreen(); }, { inline: false });
   }
   if (window.__headerPriorityObserversBound) return;
@@ -6093,6 +6096,7 @@ async function initApp() {
   // The Inbox's count, and the cards of questions that don't block.
   startInbox();
   startProjectsView();
+  startPipelinesView();
   initQuestionsPanel();
   if (pushConversationId) await openConversation(pushConversationId, { history: 'replace' }).catch(() => {});
   await loadRelayQuestions(currentConvId);
@@ -6117,6 +6121,7 @@ async function initApp() {
   openSettingsDeepLink(settingsLink);
   void startAnswerThereFromLocation();
   void openProjectFromAddress();
+  void openPipelineFromAddress();
 }
 
 async function doAuth() {
@@ -6179,6 +6184,7 @@ async function bootstrap() {
     closeMediaView: ({ returnTo = '' } = {}) => { if (isMediaViewActive()) void toggleMediaView({ returnTo }); },
     // Projects likewise (main-views.js installs its button).
     closeProjectsView,
+    closePipelinesView,
     closeChangeCwdMenu: () => closeChangeCwdMenu({ focusTrigger: true }),
     closeGitChangesModal,
     closeGitDiffViewer,
@@ -6361,17 +6367,17 @@ window.openOriginConversation = openOriginConversation;
 // Closed by its button, one opened from the other goes back to the session
 // history stands on.
 window.toggleStatusView = () => {
-  leaveViews('inbox', 'media', 'projects');
+  if (!leaveViews('inbox', 'media', 'projects', 'pipelines')) return null;
   return toggleStatusView({ returnTo: sessionHistoryConversation() });
 };
 window.toggleInboxView = () => {
-  leaveViews('media', 'projects');
+  if (!leaveViews('media', 'projects', 'pipelines')) return null;
   return toggleInboxView({ returnTo: sessionHistoryConversation() });
 };
 // The global Media view shares that place too.
 window.toggleMediaView = () => toggleMediaView({
   returnTo: sessionHistoryConversation(),
-  leaveOthers: () => leaveViews('inbox', 'status', 'projects'),
+  leaveOthers: () => leaveViews('inbox', 'status', 'projects', 'pipelines'),
 });
 window.refreshConversations = refreshConversations;
 window.renderConvList = renderConvList;

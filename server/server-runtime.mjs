@@ -29,6 +29,7 @@ import { APP_SHELL_CSP } from './services/app-shell-csp.mjs';
 import { pickLiveTurnRowId } from './services/live-turn-picker.mjs';
 import { buildSteerSettleFailure, steerAgentLabelForProvider } from '../shared/steer-settle-failure.mjs';
 import { createConversationCompactionService } from './services/conversation-compaction-service.mjs';
+import { readToolsPolicy, stepTokenConversation } from './services/conversation-tools-policy.mjs';
 import { sanitizeRelayQuestionContext as sanitizeRelayQuestionContextWith } from './services/relay-question-context.mjs';
 import { applySchema } from './db-schema.mjs';
 import { createSessionRepository } from './repositories/session-repository.mjs';
@@ -53,6 +54,8 @@ import { registerRelayScheduleRoutes } from './routes/relay-schedule-routes.mjs'
 import { registerDeepSeekUsageImportRoutes } from './routes/deepseek-usage-import-routes.mjs';
 import { registerRelayAskRoutes } from './routes/relay-ask-routes.mjs';
 import { registerProjectRoutes } from './routes/project-routes.mjs';
+import { PIPELINES_CHANGED_EVENT } from './routes/pipeline-routes.mjs';
+import { pipelineHookBodyParser, registerPipelineTriggerRoutes } from './routes/pipeline-trigger-routes.mjs';
 import { createRemoteRelayRepository, parseRemoteRelayOriginJson } from './repositories/remote-relay-repository.mjs';
 import { createConversationGroupRepository } from './repositories/conversation-group-repository.mjs';
 import { createShareRepository } from './repositories/share-repository.mjs';
@@ -66,12 +69,13 @@ import { INBOX_REMOTE_CHANGED_EVENT } from '../shared/relay-asks.mjs';
 import { originCarriesWeight as remoteOriginCarriesWeight } from './services/remote-relay-inbound.mjs';
 import { createRemoteRelayCallerContext } from './services/remote-relay-caller-context.mjs';
 import { createRemoteRelayDispatcher } from './services/remote-relay-dispatcher.mjs';
-import { createProjectParts } from './services/project-tool.mjs';
+import { createGroupDeleteHook, createProjectParts } from './services/project-tool.mjs';
+import { createPipelineParts, registerPipelinePartRoutes } from './services/pipeline-parts.mjs';
 import { createDeleteArchiveService } from './services/delete-archive-service.mjs';
 import { createStatusEventService } from './services/status-event-service.mjs';
 import { createClaudeAuthService } from './services/claude-auth-service.mjs';
 import { createProviderRefreshSecrets } from './services/provider-refresh-secrets.mjs';
-import { createWorkerPostRedaction, readEnvProviderKeys } from './services/worker-secret-redaction.mjs';
+import { createWorkerPostRedaction, readEnvProviderKeys, readSavedProviderKeys } from './services/worker-secret-redaction.mjs';
 import { deepseekCardCurrency } from './services/plan-usage-deepseek.mjs';
 import { createClaudeApiSettingsService } from './services/claude-api-settings-service.mjs';
 import { createProviderModelStateStore } from './services/provider-model-state.mjs';
@@ -209,6 +213,7 @@ import { checkDatabaseFile, openRelayDatabase, resolveDatabaseFile, settleDataba
 import { describeBackups, describeNextBackup, maybeBackupBeforeStart, resolveBackupDir, writeDbLastRun } from './services/db-backup-service.mjs';
 import { createFileCapabilities } from './services/file-capability.mjs';
 import { createMediaTags } from './services/media-tag.mjs';
+import { createMessageSearchService } from './services/message-search-service.mjs';
 import { createProtectedRelayFiles } from './services/relay-protected-files.mjs';
 import { resolveStateLayout } from './services/oar-state-layout.mjs';
 import { ensureDataDirs, resolveDataDir, resolveUploadDir, resolveUploadReadDirs } from './services/data-dir-resolution.mjs';
@@ -877,8 +882,7 @@ function resolveConversationRecord({ conversationId = '', sdkSessionId = '' } = 
   return stmts.getConvBySdkSessionId.get(sid) || null;
 }
 
-// One conversation, whichever id names it (its own or its SDK session's):
-// an agent token's subject is a conversation id, a worker names its session.
+// One conversation, whichever id names it (its own or its SDK session's).
 function conversationIdOf(id) {
   const text = String(id || '').trim();
   if (!text) return '';
@@ -1339,11 +1343,11 @@ const queueWakeHook = installQueueWakeHook(db, {
 const statusEventService = createStatusEventService(db);
 // Public shares and their access log (migration 0016).
 const shareRepository = createShareRepository(db);
-// Session groups in the sidebar (migration 0014). Without the migration it
-// sees no groups and writes nothing. What a delete that did not know groups
-// left behind (a head whose row is gone, a group without a member) is
-// repaired once at boot.
-const conversationGroups = createConversationGroupRepository(db);
+// Session groups in the sidebar (migration 0014; without it: none, no writes).
+// What a delete that did not know groups left (a lost head, an empty group) is
+// repaired at boot. A deleted group leaves its projects once projectParts takes the hook.
+const groupDeleteHook = createGroupDeleteHook();
+const conversationGroups = createConversationGroupRepository(db, { onGroupDeleted: groupDeleteHook.onGroupDeleted });
 try {
   const repaired = conversationGroups.repair();
   if (repaired.headsDetached > 0 || repaired.groupsRemoved > 0) {
@@ -1559,9 +1563,8 @@ const readWorkerProcessIdentity = createProcessIdentityReader({
   platform: process.platform,
   readProcessSnapshot: (options) => sessionWorkerProcessInspector.readProcessSnapshot(options),
 });
-// The relay's base launch environment, built once, and each session's over
-// it (services/session-worker-launch-env.mjs), read through deps at each
-// call; `config` is a getter, the runtime's binding being a `let`.
+// The relay's base launch environment, built once, and each session's over it
+// (session-worker-launch-env.mjs), deps read per call; `config` is a getter.
 const sessionWorkerLaunchEnv = buildSessionWorkerLaunchEnv({ repoRoot: REPO_ROOT, serverDir: __dirname, configPath: CONFIG_PATH });
 const { buildSessionWorkerLaunchEnvWithAgentToken } = createSessionWorkerLaunchEnv({
   stmts,
@@ -1575,6 +1578,7 @@ const { buildSessionWorkerLaunchEnvWithAgentToken } = createSessionWorkerLaunchE
   readGrokApiKey,
   getOpenAIProviderSettings,
   agentTokenForConversation,
+  readToolsPolicy: (id) => readToolsPolicy(db, id), mintStepToken: (id) => ownerSecretStore.mintStepToken(id),
 });
 // Under a systemd user service, session workers start in scopes of their
 // own (worker-scope.mjs); asked once, at the first worker start.
@@ -1902,6 +1906,7 @@ const conversationCompactionService = createConversationCompactionService({
   getRelayScheduleService: () => relayScheduleService,
   getRelayAskService: () => relayAskService,
   getRemoteRelayRegistry: () => remoteRelayRegistry,
+  onCompacted: (from, to) => pipelineParts.sessionMoved(from, to),
 });
 
 // Per thread (the main agent, each sub-agent), the newest rows; structured
@@ -2198,9 +2203,7 @@ const relayScheduleService = createRelayScheduleService({
   stmts,
   emit: (event, payload) => io.emit(event, payload),
   // The scheduled message is an ordinary pending one, like a relay event's.
-  wake: () => {
-    wakeSessionWorkerQueue('relay-schedule');
-  },
+  wake: () => { wakeSessionWorkerQueue('relay-schedule'); },
   // A firing into another session is a prompt of the conversation that set
   // it: the agents' loop guard counts it (and holds it once it wants the user).
   admitFiring: (firing) => remoteRelayDispatcher.admitScheduledFiring(firing),
@@ -2215,7 +2218,8 @@ const relayAskService = createRelayAskService({
   relayEvents: relayEventService,
   notifyAsk: (question) => pushDispatchService.notifyAsk?.(question), // every new card; the web push takes urgency "now" only.
   // The loop guard's card for a held firing, a plan stub's answer (refused while its project is archived or moving), an answering relay's name; all built later.
-  onSystemAnswer: (ask) => remoteRelayDispatcher.loopGuardCardAnswered(ask),
+  onSystemAnswer: (ask) => (/^pipeline_(hold|gate)$/.test(ask?.system || '') ? pipelineParts.cardAnswered(ask) : remoteRelayDispatcher.loopGuardCardAnswered(ask)),
+  onSystemClosed: (ask) => pipelineParts.cardClosed(ask),
   onAnswered: (ask) => projectParts.service().answerStub(ask.id, { answer: ask.answer, choice: ask.choice, dismissed: ask.status === 'dismissed' }),
   checkAnswer: (ask) => projectParts.service().stubAnswerBlock(ask.id),
   relayNameOf: (relayId) => remoteRelayRegistry.listAll().find((entry) => entry?.relayId === relayId)?.name || null,
@@ -3702,8 +3706,8 @@ function hasPendingWorkerOwnerRows() {
 // Guard first, so a tunnelled request to a worker path is rejected before any
 // body is parsed and before auth runs.
 app.use(tunnelWorkerPathGuard.requestMiddleware);
-// Uploads travel as raw bodies on POST /api/upload (express.raw, capped by
-// MAX_UPLOAD_BYTES), so the JSON limit only bounds inline image data URLs.
+// Uploads and pipeline hooks (256 KB, read first) are raw bodies (express.raw); the JSON limit bounds inline image data URLs.
+app.use(pipelineHookBodyParser(express.raw));
 app.use(express.json({ limit: '20mb' }));
 // Express 5 leaves req.body undefined when no parser read a body (a GET, a
 // POST without a JSON body); the routes read it as express 4 gave it, {}.
@@ -4015,7 +4019,7 @@ const remoteRelayInbound = {
   // origin's weight is checked against.
   getRelay: (id) => {
     const relay = remoteRelayRegistry.get(id);
-    return relay ? { id: relay.id, relayId: relay.relayId, name: relay.name, epoch: relay.epoch, identityHold: !!relay.identityHold } : null;
+    return relay ? { id: relay.id, relayId: relay.relayId, name: relay.name, epoch: relay.epoch, identityHold: !!relay.identityHold, permission: relay.permission } : null;
   },
   repository: remoteRelayRepository, agentRights: remoteRelayRegistry.agentRights, instanceId: () => remoteRelayRegistry.instanceId(),
 };
@@ -4042,9 +4046,9 @@ const remoteRelayCallerContext = createRemoteRelayCallerContext({
 const remoteRelayLoopbackClient = createRemoteRelayLoopbackClient({
   handle: (req, res) => app(req, res),
   getOwnRelayId: () => remoteRelayRegistry.instanceId(),
-  // The calling agent's own token, never the owner token: its relay_tool
-  // calls to this relay get exactly its rights.
+  // The calling agent's own token, never the owner token (nor one for a step token).
   getCallerToken: ({ principal, conversationId } = {}) => {
+    if (principal?.kind === 'step') return '';
     try {
       if (principal?.kind === 'agent' && principal.agentKind === AGENT_TOKEN_KINDS.cli) {
         return ownerSecretStore.mintAgentToken({ kind: AGENT_TOKEN_KINDS.cli });
@@ -4057,7 +4061,11 @@ const remoteRelayLoopbackClient = createRemoteRelayLoopbackClient({
   },
 });
 const projectParts = createProjectParts({ db, relayEvents: relayEventService, emit: (...a) => io.emit(...a),
-  selfRelayId: () => remoteRelayRegistry.instanceId(), relays: remoteRelayRegistry });
+  selfRelayId: () => remoteRelayRegistry.instanceId(), relays: remoteRelayRegistry, groupDeletes: groupDeleteHook });
+// Pipelines: the service, its run engine, the engine's bus and Settings → Pipeline folder (config `pipelineRoot`) (services/pipeline-parts.mjs).
+const pipelineParts = createPipelineParts({ db, selfRelayId: () => remoteRelayRegistry.instanceId(), peekSelfRelayId: () => remoteRelayRegistry.instanceId({ create: false }), relayEvents: relayEventService,
+  relayAsks: () => relayAskService, tracker: () => sessionActivityTracker, emit: (...a) => io.emit(...a), mirrorRoot: () => workspaceRootPath || null, projects: () => projectParts, dataDir: DATA_DIR, config: () => config, configPath: CONFIG_PATH,
+  onPipelinesChanged: (change) => io.emit(PIPELINES_CHANGED_EVENT, change), schedules: () => relayScheduleService, requestApproval: (request) => remoteRelayCallerContext.requestApproval(request), workspaceRoot: () => workspaceRootPath || '', relays: remoteRelayRegistry, relayClient: () => remoteRelayClient, logSecrets: () => [...readSavedProviderKeys({ readSetting: readAppSettingValue }), ...readEnvProviderKeys(process.env)], stmts, wake: () => { wakeSessionWorkerQueue('pipeline-step'); }, pipelineCalls: () => remoteRelayDispatcher?.pipelineCalls || null, imageSpend: openAIImageSpend, resolveSessionStateRoot });
 // The linked Chrome extensions (services/browser-link-service.mjs, docs/browser-link.md).
 const browserLinkService = createBrowserLinkService({ db, pathPrefix: remotePath, localRequestCheck, relayEvents: relayEventService, registry: remoteRelayRegistry,
   agentsEnabled: () => browserLinkAgentsEnabled(readAppSettingValue),
@@ -4078,7 +4086,7 @@ const remoteRelayDispatcher = createRemoteRelayDispatcher({
   relaySchedules: relayScheduleService,
   relayAsks: relayAskService,
   relayAskLink: relayAskLinkService,
-  projects: projectParts,
+  projects: projectParts, pipelines: pipelineParts,
   loopGuard: remoteRelayRegistry,
   logger: console, browserLink: browserLinkService, browserLinkAgents: () => browserLinkAgentsEnabled(readAppSettingValue), dataDir: DATA_DIR,
 });
@@ -4197,6 +4205,7 @@ const protectedRelayFiles = createProtectedRelayFiles({
   folders: () => protectedEarlierFolders,
 });
 
+const messageSearch = createMessageSearchService({ dbPath: DB_PATH, stmts, logger: console }); // a worker thread, its own read-only connection
 const sharedRouteDeps = {
   fileCapabilities,
   mediaTags,
@@ -4207,7 +4216,7 @@ const sharedRouteDeps = {
   gitRemoteService,
   currentWorkspaceRootPath,
   io,
-  db, stmts,
+  db, stmts, messageSearch,
   config,
   projectHint: (conversationId, messageId) => projectParts.sessionHint(conversationId, messageId),
   // Agent auth: tokens for the relay's own calls, and "one conversation,
@@ -4498,7 +4507,7 @@ registerRemoteRelayRoutes(app, {
   pairing: remoteRelayPairing,
   dispatcher: remoteRelayDispatcher,
   remoteRelayInbound,
-  peerKeys: remoteRelayPeerKeys,
+  peerKeys: remoteRelayPeerKeys, pipelineFileCopy: pipelineParts.fileCopy,
 });
 registerRelayEventRoutes(app, {
   auth,
@@ -4530,6 +4539,10 @@ registerRelayAskRoutes(app, {
 });
 registerProjectRoutes(app, { auth, db, parts: projectParts, conversationGroups,
   remoteRelayRegistry, remoteRelayClient, remoteRelayInbound });
+// The Pipelines view (the owner's editor) and Settings → Secrets, on pipelineParts;
+// the view's changes reach the browsers as pipelines_changed.
+registerPipelinePartRoutes(app, { auth, parts: pipelineParts, remoteRelayInbound }); pipelineParts.registerScriptRoutes(app, { auth, remoteRelayInbound });
+registerPipelineTriggerRoutes(app, { auth, triggers: () => pipelineParts.triggers(), remoteRelayInbound }); // Run, Start, hooks (S7)
 registerRelayRestartRoutes(app, {
   auth,
   // Read only: a GET neither fires the restart nor asks the question.
@@ -4801,11 +4814,11 @@ const ownerTokenUse = createOwnerTokenUseTracker({
 });
 const relayAuth = createRelayAuth({
   app,
-  // The owner token is checked against its hash (relay-secrets.json), agent
-  // tokens against the agentKey; both are read live, so a rotation applies
-  // at once. Who may call which route: shared/relay-route-policy.mjs.
+  // The owner token is checked against its hash (relay-secrets.json), agent and
+  // step tokens against the agentKey, live. Routes: shared/relay-route-policy.mjs.
   verifyOwnerToken: (value) => ownerSecretStore.verifyOwnerToken(value),
   verifyAgentToken: (value) => ownerSecretStore.verifyAgentToken(value),
+  verifyStepToken: (value) => stepTokenConversation(db, ownerSecretStore.verifyStepToken(value)),
   // A paired relay's key (remote-relay-peer-keys.mjs); a key retired less
   // than 7 days ago still asks for a new one.
   resolvePeerKey: (value, req) => remoteRelayPeerKeys.resolvePeerKey(value)
@@ -5043,6 +5056,8 @@ relayEventLinkService.start();
 // Schedules get their timers back; one that came due while the relay was
 // down fires now, once.
 relayScheduleService.start();
+// Pipeline runs left running go on; then the pipelines' schedules follow their texts.
+pipelineParts.recover();
 // Asks on paired relays still open there: look for their answers again.
 relayAskLinkService.start();
 // Paired relays' Inboxes, every ~20 s.
@@ -5397,7 +5412,7 @@ function shutdownRuntime(reason = 'unknown', { exitCode = 0 } = {}) {
   // Stops the timer at once; a check in flight ends with the discoveries above.
   void modelRefreshScheduler.dispose();
   for (const [label, service] of [['Claude auth service', () => claudeAuthService], ['CLI install service', () => cliInstallService],
-    ['agent SDK store', () => agentSdkStore], ['Grok auth service', () => grokAuthService], ['Telegram bots', () => telegramBots]]) {
+    ['agent SDK store', () => agentSdkStore], ['Grok auth service', () => grokAuthService], ['Telegram bots', () => telegramBots], ['message search', () => messageSearch], ['pipelines', () => pipelineParts]]) {
     try { service().dispose(); } catch (error) { console.warn(`${runtimeLogPrefix()}${label} shutdown failed: ${error?.message || error}`); }
   }
   sessionWorkerWebSocketService.stop();

@@ -25,6 +25,7 @@
 // drift watch instead (project-drift-watch.mjs, `watch()`), which delivers
 // through deliver() too.
 
+import { REMOTE_OWNER_WRITE_ID_MARK } from '../../shared/remote-relay-contract.mjs';
 import { shortId } from './remote-relay-replies.mjs';
 import { PROJECT_ERRORS, ProjectError } from './project-service.mjs';
 import { RECHECK_ACTION } from './project-outbox.mjs';
@@ -253,6 +254,10 @@ export function createProjectRecheck({ parts, outbox, remote = () => null, regis
       const args = isPlainObject(body.args) ? body.args : {};
       const sent = text(body.writeId);
       if (!PEER_WRITE_ID_RE.test(sent)) throw new ProjectError(PROJECT_ERRORS.invalid, 'a re-check result needs its write id', { field: 'writeId' });
+      // `owner:` marks the owner's writes from a paired relay's page (project-owner-ops.mjs).
+      if (sent.startsWith(REMOTE_OWNER_WRITE_ID_MARK)) {
+        throw new ProjectError(PROJECT_ERRORS.invalid, `a re-check result's write id may not start with "${REMOTE_OWNER_WRITE_ID_MARK}"`, { field: 'writeId' });
+      }
       if (!PROJECT_ID_RE.test(text(args.project)) || !SLICE_ID_RE.test(text(args.slice))) {
         throw new ProjectError(PROJECT_ERRORS.invalid, 'a re-check result names the project id and the slice id', { field: 'args' });
       }

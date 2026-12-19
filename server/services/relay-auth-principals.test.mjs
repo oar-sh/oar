@@ -14,13 +14,22 @@ import { createOwnerSecretStore } from './owner-secret-store.mjs';
 import { createBrowserSessionService, createSignInCodes } from './browser-session-service.mjs';
 import { migrateBrowserSessions } from '../migrations/0041-browser-sessions.mjs';
 import { createLocalRequestCheck } from './request-boundary.mjs';
-import { isPerson, principalOf } from './relay-principal.mjs';
+import { isPerson, principalOf, tagPrincipal } from './relay-principal.mjs';
+import { createRemoteRelayLoopbackClient } from './remote-relay-loopback.mjs';
+import { REMOTE_RELAY_ERROR_CODES as CODES } from '../../shared/remote-relay-contract.mjs';
 import { registerMessagesRoutes } from '../routes/messages-routes.mjs';
 import { registerConversationGroupRoutes } from '../routes/conversation-group-routes.mjs';
 import { AUTH_TERMINAL_ONLY_CODE, registerAuthRoutes } from '../routes/auth-routes.mjs';
 import { makeRouteDeps } from '../routes/messages-routes-test-harness.mjs';
-import { RELAY_ROUTE_POLICY, ROUTE_ACCESS } from '../../shared/relay-route-policy.mjs';
-import { BROWSER_SESSION_PREFIX, PEER_KEY_PREFIX } from '../../shared/relay-credentials.mjs';
+import {
+  AUTH_ERROR_CODES,
+  AUTH_PERSON_REQUIRED_MESSAGE,
+  INTERNAL_API_ROUTES,
+  INTERNAL_STEP_ROUTES,
+  RELAY_ROUTE_POLICY,
+  ROUTE_ACCESS,
+} from '../../shared/relay-route-policy.mjs';
+import { BROWSER_SESSION_PREFIX, PEER_KEY_PREFIX, mintStepTokenWithKey } from '../../shared/relay-credentials.mjs';
 
 // Yes/no on values that hold a credential: a failure never prints it.
 const matchSecret = (value, pattern, message) => assert.ok(pattern.test(String(value)), message || `expected ${pattern}`);
@@ -82,9 +91,10 @@ function makeSessions() {
   return createBrowserSessionService({ db, logger: { log() {}, warn() {} } });
 }
 
-function buildAuth(app, store, { lockout = createAuthFailureLockout(), logger = { warn() {}, log() {} }, browserSessions = makeSessions(), afterPrincipal } = {}) {
+function buildAuth(app, store, { lockout = createAuthFailureLockout(), logger = { warn() {}, log() {} }, browserSessions = makeSessions(), afterPrincipal, resolvePeerKey } = {}) {
   return createRelayAuth({
     ...(afterPrincipal ? { afterPrincipal } : {}),
+    ...(resolvePeerKey ? { resolvePeerKey } : {}),
     app,
     verifyOwnerToken: (value) => store.verifyOwnerToken(value),
     verifyAgentToken: (value) => store.verifyAgentToken(value),
@@ -120,7 +130,7 @@ async function startPolicyApp(store, options = {}) {
       res.json({ ok: true, kind: principalOf(req)?.kind || null, derivedKind: principalOf(derived)?.kind || null, person: isPerson(derived) });
     });
   }
-  return { relayAuth, ...(await listen(app)) };
+  return { relayAuth, app, ...(await listen(app)) };
 }
 
 const bearer = (token) => ({ Authorization: `Bearer ${token}` });
@@ -210,6 +220,220 @@ test('a check after sign-in that throws refuses the request with 500; it never l
     assert.equal(calls, 1);
     assert.equal(lines.some((line) => /check after sign-in failed/.test(line)), true);
     assert.equal(lines.some((line) => line.includes(LEGACY_TOKEN)), false, 'no token in the log');
+  } finally {
+    await relay.close();
+    cleanup();
+  }
+});
+
+// The relay's own call (the pipeline executors): only the in-process loopback
+// tags it, only for a server-side caller `{ internal: true }`.
+test('the internal principal: only the loopback\'s internal caller; never over HTTP, never a peer, never a person', async () => {
+  const { store, cleanup } = makeStore();
+  const peerKey = `${PEER_KEY_PREFIX}${crypto.randomBytes(32).toString('base64url')}`;
+  const relay = await startPolicyApp(store, {
+    resolvePeerKey: (value) => (value === peerKey ? { entryId: 'peer-1', relayId: 'relay-peer', name: 'Peer' } : null),
+  });
+  const forged = { 'X-OAR-Principal': 'internal', 'X-OAR-Internal': '1', 'X-OAR-Remote-Origin': 'relay-self-id' };
+  try {
+    // Over HTTP: no token, an empty or made-up one, forged headers: 401.
+    for (const headers of [{}, forged, { ...forged, Authorization: 'Bearer internal' }, { ...forged, Authorization: 'Bearer ' }]) {
+      const answer = await relay.call('/api/status', { headers });
+      assert.equal(answer.status, 401, JSON.stringify(Object.keys(headers)));
+      assert.equal((await answer.json()).kind, undefined);
+    }
+    // A real credential with forged headers stays what it is.
+    const owner = await relay.call('/api/status', { headers: { ...forged, ...bearer(LEGACY_TOKEN) } });
+    assert.equal((await owner.json()).kind, 'owner');
+    const agent = await relay.call('/api/status', { headers: { ...forged, ...bearer(store.mintAgentToken({ kind: 's', subject: 'conv-a' })) } });
+    assert.deepEqual(await agent.json(), { ok: true, kind: 'agent', derivedKind: 'agent', person: false });
+    // A paired relay's key, on a route of its own and on one it may not use.
+    const peer = await relay.call('/api/status', { headers: { ...forged, ...bearer(peerKey) } });
+    assert.deepEqual(await peer.json(), { ok: true, kind: 'peer', derivedKind: 'peer', person: false });
+    const peerDenied = await relay.call('/api/sessions', { headers: { ...forged, ...bearer(peerKey) } });
+    assert.equal(peerDenied.status, 403);
+    assert.equal((await peerDenied.json()).code, 'REMOTE_RELAY_PEER_SCOPE');
+
+    // The loopback: `{ internal: true }` sends no token and is tagged in-process.
+    const tokens = [];
+    const loopback = createRemoteRelayLoopbackClient({
+      handle: relay.app,
+      getOwnRelayId: () => 'relay-self-id',
+      getCallerToken: (caller) => { tokens.push(caller); return ''; },
+    });
+    const internal = await loopback.request(null, 'GET', '/api/status', { caller: { internal: true } });
+    assert.deepEqual(internal, { ok: true, kind: 'internal', derivedKind: 'internal', person: false });
+    // A person-only route refuses it (the walk below covers every route).
+    await assert.rejects(loopback.request(null, 'GET', '/api/sessions', { caller: { internal: true } }), (error) => {
+      assert.equal(error.status, 403);
+      assert.deepEqual(error.remoteBody, { error: AUTH_PERSON_REQUIRED_MESSAGE, code: AUTH_ERROR_CODES.personRequired });
+      assert.equal(AUTH_ERROR_CODES.personRequired, 'AUTH_PERSON_REQUIRED');
+      return true;
+    });
+    assert.deepEqual(tokens, [], 'no token was asked for');
+    // Anything but `internal: true` is an agent's call and needs its token.
+    for (const caller of [{ internal: 'true' }, { internal: 1 }, { conversationId: 'conv-a' }, {}]) {
+      await assert.rejects(loopback.request(null, 'GET', '/api/status', { caller }), (error) => error.code === CODES.unauthorized, JSON.stringify(caller));
+    }
+    assert.equal(tokens.length, 4);
+    assert.equal(isPerson(tagPrincipal({}, { kind: 'internal' })), false);
+  } finally {
+    await relay.close();
+    cleanup();
+  }
+});
+
+// The walk is over the policy table itself: a route added later is refused
+// to the internal caller unless INTERNAL_API_ROUTES names it.
+test('the internal principal walks the whole route table: INTERNAL_API_ROUTES pass, every other route (each person-only one too) is 403', async () => {
+  const { store, cleanup } = makeStore();
+  const logs = [];
+  const gated = [];
+  const relay = await startPolicyApp(store, {
+    logger: { warn: (line) => logs.push(String(line)), log() {} },
+    afterPrincipal: (req, _res, principal) => { gated.push(`${req.method} ${req.route?.path} ${principal.kind}`); return false; },
+  });
+  const loopback = createRemoteRelayLoopbackClient({ handle: relay.app, getOwnRelayId: () => 'relay-self-id', getCallerToken: () => '' });
+  try {
+    // An image step's routes need the step scope in the tag (the next test): a bare internal call is refused there.
+    const internalKeys = new Set(INTERNAL_API_ROUTES.filter((key) => !INTERNAL_STEP_ROUTES.includes(key)));
+    for (const key of INTERNAL_API_ROUTES) {
+      const policy = RELAY_ROUTE_POLICY.get(key);
+      assert.ok(policy?.listed, `${key} is in the table`);
+      assert.notEqual(policy.agent, ROUTE_ACCESS.deny, `${key} is no person-only route`);
+    }
+    let allowed = 0;
+    let refused = 0;
+    let personOnly = 0;
+    for (const [key, policy] of RELAY_ROUTE_POLICY) {
+      const [method, pattern] = key.split(' ');
+      const body = method === 'GET' ? undefined : {};
+      const call = loopback.request(null, method, samplePath(pattern), { caller: { internal: true }, ...(body ? { body } : {}) });
+      if (internalKeys.has(key)) {
+        allowed += 1;
+        assert.equal((await call).kind, 'internal', key);
+        continue;
+      }
+      refused += 1;
+      if (policy.agent === ROUTE_ACCESS.deny) personOnly += 1;
+      await assert.rejects(call, (error) => {
+        assert.equal(error.status, 403, key);
+        assert.deepEqual(error.remoteBody, { error: AUTH_PERSON_REQUIRED_MESSAGE, code: AUTH_ERROR_CODES.personRequired }, key);
+        return true;
+      }, key);
+    }
+    assert.equal(allowed, internalKeys.size);
+    assert.equal(refused, RELAY_ROUTE_POLICY.size - internalKeys.size);
+    assert.ok(personOnly > 100, `only ${personOnly} person-only routes`);
+    // The check after sign-in ran for each allowed call, and for no refused one.
+    assert.equal(gated.length, internalKeys.size);
+    assert.ok(gated.every((line) => line.endsWith(' internal')));
+    assert.equal(logs.filter((line) => /^\[auth\] internal refused: GET \/api\/sessions \(internal\)$/.test(line)).length, 1, logs.join('\n'));
+  } finally {
+    await relay.close();
+    cleanup();
+  }
+});
+
+// A pipeline image step's turn: the session read and the message, for the
+// internal caller only with the step scope in its in-process tag, toward the
+// step's own session alone. The agent and peer columns stay as they were.
+test('an image step\'s routes: the internal caller passes with the step scope toward its own session only; a bare internal call, another session, the scope sent over HTTP are refused; agents and peers keep their columns', async () => {
+  assert.deepEqual([...INTERNAL_STEP_ROUTES], ['GET /api/conversation/:id', 'POST /api/message']);
+  for (const key of INTERNAL_STEP_ROUTES) assert.ok(INTERNAL_API_ROUTES.includes(key), key);
+  // Unchanged: an agent reads a session and sends (relay_tool's own calls with its token), a paired relay too.
+  assert.deepEqual({ ...RELAY_ROUTE_POLICY.get('GET /api/conversation/:id') }, { agent: ROUTE_ACCESS.allow, peer: ROUTE_ACCESS.allow, listed: true });
+  assert.deepEqual({ ...RELAY_ROUTE_POLICY.get('POST /api/message') }, { agent: ROUTE_ACCESS.row, peer: ROUTE_ACCESS.allow, listed: true });
+
+  const { store, cleanup } = makeStore();
+  const peerKey = `${PEER_KEY_PREFIX}${crypto.randomBytes(32).toString('base64url')}`;
+  const relay = await startPolicyApp(store, { resolvePeerKey: (value) => (value === peerKey ? { entryId: 'peer-1', relayId: 'relay-peer', name: 'Peer' } : null) });
+  const loopback = createRemoteRelayLoopbackClient({ handle: relay.app, getOwnRelayId: () => 'relay-self-id', getCallerToken: () => '' });
+  const step = { internal: true, pipelineStep: { conversationId: 'conv-step' } };
+  const refused = (call, label) => assert.rejects(call, (error) => {
+    assert.equal(error.status, 403, label);
+    assert.deepEqual(error.remoteBody, { error: AUTH_PERSON_REQUIRED_MESSAGE, code: AUTH_ERROR_CODES.personRequired }, label);
+    return true;
+  }, label);
+  try {
+    // The step scope, toward the step's own session: both pass, as internal.
+    assert.equal((await loopback.request(null, 'GET', '/api/conversation/conv-step', { caller: step })).kind, 'internal');
+    assert.equal((await loopback.request(null, 'POST', '/api/message', { caller: step, body: { conversationId: 'conv-step', text: 'draw' } })).kind, 'internal');
+    // Toward another session, or none named: refused.
+    await refused(loopback.request(null, 'GET', '/api/conversation/conv-other', { caller: step }), 'GET another session');
+    await refused(loopback.request(null, 'POST', '/api/message', { caller: step, body: { conversationId: 'conv-other', text: 'draw' } }), 'POST to another session');
+    await refused(loopback.request(null, 'POST', '/api/message', { caller: step, body: { text: 'a new session' } }), 'POST with no session');
+    // A bare internal call (the executors' other calls) and a scope with no session: refused on both.
+    for (const caller of [{ internal: true }, { internal: true, pipelineStep: {} }, { internal: true, pipelineStep: 'conv-step' }]) {
+      await refused(loopback.request(null, 'GET', '/api/conversation/conv-step', { caller }), `GET ${JSON.stringify(caller)}`);
+      await refused(loopback.request(null, 'POST', '/api/message', { caller, body: { conversationId: 'conv-step' } }), `POST ${JSON.stringify(caller)}`);
+    }
+    // The scope opens no other route: the executors' own internal routes as before, a person-only one stays 403.
+    assert.equal((await loopback.request(null, 'GET', '/api/status', { caller: step })).kind, 'internal');
+    await refused(loopback.request(null, 'GET', '/api/sessions', { caller: step }), 'GET /api/sessions with the scope');
+    // The scope sent over HTTP is nothing: no credential is 401; an agent or a peer stays what it is.
+    const forged = { conversationId: 'conv-step', pipelineStep: { conversationId: 'conv-step' }, internal: true, callerAuth: step, principal: { kind: 'internal', origin: 'pipelines', conversationId: 'conv-step' } };
+    const bare = await relay.call('/api/message', { method: 'POST', body: forged, headers: { 'X-OAR-Principal': 'internal', 'X-OAR-Origin': 'pipelines' } });
+    assert.equal(bare.status, 401);
+    const agentToken = store.mintAgentToken({ kind: 's', subject: 'conv-a' });
+    for (const [route, method] of [['/api/conversation/conv-step', 'GET'], ['/api/message', 'POST']]) {
+      const agent = await relay.call(route, { method, headers: bearer(agentToken), ...(method === 'POST' ? { body: forged } : {}) });
+      assert.deepEqual(await agent.json(), { ok: true, kind: 'agent', derivedKind: 'agent', person: false }, `${method} ${route}: an agent token stays an agent`);
+      const peer = await relay.call(route, { method, headers: bearer(peerKey), ...(method === 'POST' ? { body: forged } : {}) });
+      assert.deepEqual(await peer.json(), { ok: true, kind: 'peer', derivedKind: 'peer', person: false }, `${method} ${route}: a peer key stays a peer`);
+    }
+  } finally {
+    await relay.close();
+    cleanup();
+  }
+});
+
+test('the internal caller may not change a paired relay: PATCH /api/remote-relays/:id is 403, and its routes are GET and POST only', async () => {
+  assert.deepEqual([...new Set(INTERNAL_API_ROUTES.map((key) => key.split(' ')[0]))].sort(), ['GET', 'POST']);
+  assert.ok(RELAY_ROUTE_POLICY.has('PATCH /api/remote-relays/:id'));
+  const { store, cleanup } = makeStore();
+  const relay = await startPolicyApp(store);
+  const loopback = createRemoteRelayLoopbackClient({ handle: relay.app, getOwnRelayId: () => 'relay-self-id', getCallerToken: () => '' });
+  try {
+    await assert.rejects(loopback.request(null, 'PATCH', '/api/remote-relays/relay-b', { caller: { internal: true }, body: { label: 'B' } }), (error) => {
+      assert.equal(error.status, 403);
+      assert.deepEqual(error.remoteBody, { error: AUTH_PERSON_REQUIRED_MESSAGE, code: 'AUTH_PERSON_REQUIRED' });
+      return true;
+    });
+  } finally {
+    await relay.close();
+    cleanup();
+  }
+});
+
+test('the check after sign-in refuses the internal caller too', async () => {
+  const { store, cleanup } = makeStore();
+  const relay = await startPolicyApp(store, { afterPrincipal: (_req, res) => { res.status(403).json({ code: 'GATED' }); return true; } });
+  const loopback = createRemoteRelayLoopbackClient({ handle: relay.app, getOwnRelayId: () => 'relay-self-id', getCallerToken: () => '' });
+  try {
+    await assert.rejects(loopback.request(null, 'GET', '/api/status', { caller: { internal: true } }), (error) => error.status === 403 && error.detail === 'GATED');
+  } finally {
+    await relay.close();
+    cleanup();
+  }
+});
+
+test('no HTTP input makes a call internal: `internal: true` in a body, a header or the query is unauthorized', async () => {
+  const { store, cleanup } = makeStore();
+  const relay = await startPolicyApp(store);
+  try {
+    const claims = [
+      { route: '/api/message', method: 'POST', body: { internal: true } },
+      { route: '/api/message', method: 'POST', body: { caller: { internal: true }, callerAuth: { internal: true } } },
+      { route: '/api/conversation/bootstrap', method: 'POST', body: { internal: true, principal: { kind: 'internal' } } },
+      { route: '/api/status', method: 'GET', headers: { internal: 'true', 'X-Internal': 'true', 'X-OAR-Caller': '{"internal":true}' } },
+      { route: '/api/status?internal=true', method: 'GET' },
+    ];
+    for (const { route, method, body, headers = {} } of claims) {
+      const answer = await relay.call(route, { method, headers, body });
+      assert.equal(answer.status, 401, `${method} ${route} ${JSON.stringify(body || headers)}`);
+      assert.equal((await answer.json()).kind, undefined, 'the route never ran');
+    }
   } finally {
     await relay.close();
     cleanup();
@@ -715,6 +939,179 @@ test('the terminal sign-in code route: the cli token straight over loopback only
     const limited = await post(cli);
     assert.equal(limited.status, 429);
     assert.ok(Number(limited.headers.get('retry-after')) > 0);
+  } finally {
+    await relay.close();
+    cleanup();
+  }
+});
+
+// ─── Step tokens (S3.7) ───────────────────────────────────────────────────────
+
+/**
+ * The policy app with step tokens on: `honoured(conversationId)` stands for
+ * the relay's conversation check (stepTokenConversation: there, not archived,
+ * with a tools policy).
+ */
+async function startStepPolicyApp(store, { lockout = createAuthFailureLockout(), honoured = () => true, logger = { warn() {}, log() {} } } = {}) {
+  const app = express();
+  app.set('trust proxy', 'loopback');
+  app.use(express.json());
+  const relayAuth = createRelayAuth({
+    app,
+    verifyOwnerToken: (value) => store.verifyOwnerToken(value),
+    verifyAgentToken: (value) => store.verifyAgentToken(value),
+    verifyStepToken: (value) => {
+      const verified = store.verifyStepToken(value);
+      return verified && honoured(verified.conversationId) ? verified : null;
+    },
+    browserSessions: makeSessions(),
+    signInCodes: createSignInCodes(),
+    cookieName: COOKIE,
+    parseCookies,
+    appendSetCookie,
+    localRequestCheck: createLocalRequestCheck(),
+    lockout,
+    logger,
+  });
+  app.post('/api/auth/session', relayAuth.signIn);
+  for (const key of RELAY_ROUTE_POLICY.keys()) {
+    const [method, pattern] = key.split(' ');
+    app[method.toLowerCase()](pattern, relayAuth.auth, (req, res) => {
+      const principal = principalOf(req);
+      res.json({ ok: true, kind: principal?.kind || null, conversationId: principal?.conversationId || null, person: isPerson(req) });
+    });
+  }
+  return { relayAuth, app, ...(await listen(app)) };
+}
+
+test('a step token passes on POST /api/remote-relays/tool alone, as its conversation and never the person (S3.7)', async () => {
+  const { store, cleanup } = makeStore();
+  const relay = await startStepPolicyApp(store);
+  try {
+    const step = store.mintStepToken('conv-step');
+    // Over the tunnel: not local, so a failure would count.
+    const tool = await relay.call('/api/remote-relays/tool', { method: 'POST', headers: { ...tunnel('203.0.113.11'), ...bearer(step) }, body: { action: 'step_result' } });
+    assert.equal(tool.status, 200);
+    assert.deepEqual(await tool.json(), { ok: true, kind: 'step', conversationId: 'conv-step', person: false });
+    // Routes an agent token may use are closed to it: the GET beside the tool route, the status.
+    for (const route of ['/api/remote-relays/inflight', '/api/remote-relays/summary', '/api/status']) {
+      const refused = await relay.call(route, { headers: { ...tunnel('203.0.113.11'), ...bearer(step) } });
+      assert.equal(refused.status, 403, route);
+      assert.equal((await refused.json()).code, AUTH_ERROR_CODES.personRequired, route);
+      // The agent token of the same conversation does pass there.
+      const agent = await relay.call(route, { headers: bearer(store.mintAgentToken({ kind: 's', subject: 'conv-step' })) });
+      assert.equal(agent.status, 200, `${route} is an agent route`);
+    }
+    // A genuine step token is not a guess: none of that counted.
+    assert.equal(relay.relayAuth.lockout.size(), 0);
+  } finally {
+    await relay.close();
+    cleanup();
+  }
+});
+
+test('a step token walks the whole route table: every route but the relay_tool one is 403 (S3.7)', async () => {
+  const { store, cleanup } = makeStore();
+  const relay = await startStepPolicyApp(store);
+  try {
+    const step = store.mintStepToken('conv-step');
+    const passed = [];
+    for (const key of RELAY_ROUTE_POLICY.keys()) {
+      const [method, pattern] = key.split(' ');
+      const answer = await relay.call(samplePath(pattern), { method, headers: bearer(step), ...(method === 'GET' || method === 'HEAD' ? {} : { body: {} }) });
+      if (answer.status === 200) passed.push(key);
+      else assert.equal(answer.status, 403, `${key}: ${answer.status}`);
+      await answer.arrayBuffer();
+    }
+    assert.deepEqual(passed, ['POST /api/remote-relays/tool']);
+  } finally {
+    await relay.close();
+    cleanup();
+  }
+});
+
+test('an unverifiable oart1_ value is 401 and counts toward the lockout; so does a genuine one the relay no longer honours (S3.7)', async () => {
+  const { store, cleanup } = makeStore();
+  const honouredIds = new Set(['conv-live']);
+  const relay = await startStepPolicyApp(store, { honoured: (id) => honouredIds.has(id) });
+  try {
+    const live = store.mintStepToken('conv-live');
+    const foreign = mintStepTokenWithKey(crypto.randomBytes(32), 'conv-live');
+    const tampered = `${live.slice(0, -2)}${live.at(-2) === 'A' ? 'B' : 'A'}${live.at(-1)}`;
+    const garbage = `oart1_${'k'.repeat(30)}`;
+    const archived = store.mintStepToken('conv-archived');
+    let counted = 0;
+    for (const value of [foreign, tampered, garbage, archived]) {
+      const answer = await relay.call('/api/remote-relays/tool', { method: 'POST', headers: { ...tunnel('203.0.113.21'), ...bearer(value) }, body: { action: 'step_result' } });
+      assert.equal(answer.status, 401);
+      counted += 1;
+    }
+    assert.equal(counted, 4);
+    assert.equal(relay.relayAuth.lockout.size(), 1, 'the address has failures on record');
+    // The live token still passes from another address.
+    const ok = await relay.call('/api/remote-relays/tool', { method: 'POST', headers: { ...tunnel('203.0.113.22'), ...bearer(live) }, body: { action: 'step_result' } });
+    assert.equal(ok.status, 200);
+  } finally {
+    await relay.close();
+    cleanup();
+  }
+
+  // Enough distinct wrong oart1_ values lock the address, like any other kind.
+  const second = makeStore();
+  const locked = await startStepPolicyApp(second.store);
+  try {
+    for (let index = 0; index < AUTH_FAILURE_LIMIT; index += 1) {
+      const value = mintStepTokenWithKey(crypto.randomBytes(32), `conv-${index}`);
+      assert.equal((await locked.call('/api/remote-relays/tool', { method: 'POST', headers: { ...tunnel('203.0.113.23'), ...bearer(value) }, body: {} })).status, 401);
+    }
+    const blocked = await locked.call('/api/remote-relays/tool', { method: 'POST', headers: { ...tunnel('203.0.113.23'), ...bearer(second.store.mintStepToken('conv-x')) }, body: {} });
+    assert.equal(blocked.status, 429);
+  } finally {
+    await locked.close();
+    second.cleanup();
+  }
+});
+
+test('Socket.IO refuses a genuine step token without counting it; a wrong one counts (S3.7)', async () => {
+  const { store, cleanup } = makeStore();
+  const relay = await startStepPolicyApp(store);
+  try {
+    const run = (socket) => {
+      let outcome = null;
+      relay.relayAuth.socketMiddleware(socket, (error) => { outcome = error || 'ok'; });
+      return outcome;
+    };
+    const fakeSocket = (auth, headers = {}) => ({ request: { headers, socket: { remoteAddress: '127.0.0.1' } }, handshake: { auth, query: {} } });
+    const refused = run(fakeSocket({ token: store.mintStepToken('conv-step') }, tunnel('203.0.113.31')));
+    assert.equal(refused.message, 'Unauthorized');
+    assert.equal(refused.data.code, 'AUTH_PERSON_REQUIRED');
+    assert.equal(relay.relayAuth.lockout.size(), 0, 'a genuine step token is not a wrong guess');
+    const wrong = run(fakeSocket({ token: mintStepTokenWithKey(crypto.randomBytes(32), 'conv-step') }, tunnel('203.0.113.31')));
+    assert.notEqual(wrong, 'ok');
+    assert.notEqual(wrong.data?.code, 'AUTH_PERSON_REQUIRED');
+    assert.equal(relay.relayAuth.lockout.size(), 1, 'a wrong one is');
+  } finally {
+    await relay.close();
+    cleanup();
+  }
+});
+
+test('the sign-in route refuses a genuine step token (403, no session, not counted); a wrong one is 401 (S3.7)', async () => {
+  const { store, cleanup } = makeStore();
+  const relay = await startStepPolicyApp(store);
+  try {
+    const signIn = (token) => relay.call('/api/auth/session', { method: 'POST', headers: { ...tunnel('203.0.113.41'), ...bearer(token), 'Sec-Fetch-Site': 'same-origin' }, body: { deviceId: 'dev-step' } });
+    const refused = await signIn(store.mintStepToken('conv-step'));
+    assert.equal(refused.status, 403);
+    assert.equal(refused.headers.get('set-cookie'), null, 'no session cookie');
+    const body = await refused.json();
+    assert.equal(body.code, AUTH_ERROR_CODES.personRequired);
+    assert.equal(body.proof, undefined, 'no proof key');
+    assert.equal(relay.relayAuth.lockout.size(), 0);
+    const wrong = await signIn(mintStepTokenWithKey(crypto.randomBytes(32), 'conv-step'));
+    assert.equal(wrong.status, 401);
+    assert.equal(wrong.headers.get('set-cookie'), null);
+    assert.equal(relay.relayAuth.lockout.size(), 1);
   } finally {
     await relay.close();
     cleanup();

@@ -407,6 +407,7 @@ function createFakeRemote() {
             ...(conv.sessionTasks ? { sessionTasks: conv.sessionTasks } : {}),
             ...(conv.groupId ? { groupId: conv.groupId, groupRole: conv.groupRole || 'member' } : {}),
             ...(conv.projectRef !== undefined ? { projectRef: conv.projectRef } : {}),
+            ...(conv.pipelineRef !== undefined ? { pipelineRef: conv.pipelineRef } : {}),
             ...(conv.activityAt ? { activityAt: conv.activityAt } : {}),
           })),
           pageInfo: grouped ? grouped.pageInfo : {
@@ -458,6 +459,7 @@ function createFakeRemote() {
             ...(conv.planOnly !== undefined ? { planOnly: conv.planOnly === true } : {}),
             backgroundTasks: conv.backgroundTasks || [],
             ...(conv.projectRef !== undefined ? { projectRef: conv.projectRef } : {}),
+            ...(conv.pipelineRef !== undefined ? { pipelineRef: conv.pipelineRef } : {}),
             ...(conv.sessionState ? { sessionState: conv.sessionState } : {}),
             ...(conv.sessionTasks ? { sessionTasks: conv.sessionTasks } : {}),
             ...(conv.group ? { group: conv.group } : {}),
@@ -5287,6 +5289,26 @@ test('list_sessions and read_session show a session\'s project under its relay\'
   assert.deepEqual(read.body.session.project, { relay: 'linux-test', projectId: 'prj_alpha', sliceId: 'slc_s1' });
   const plain = await run('read_session', { relay: 'linux-test', session: 'conv-2' });
   assert.equal('project' in plain.body.session, false);
+});
+
+test('list_sessions and read_session show a pipeline executor session\'s pipeline, run and step with the run\'s link', async () => {
+  const { run, remote } = setup();
+  // The target's answer as GET /api/conversations gives it (pipelineSessionRefAnswer).
+  withSession(remote, { pipelineRef: { pipelineId: 'ppl_1', pipelineKey: 'nightly', runId: 'run_9', run: 3, stepId: 'stp_2', segment: 'review', text: 'Pipeline nightly, run 3, step review', link: '/?pipeline=ppl_1&run=run_9' } });
+  remote.addConversation({ id: 'conv-2', title: 'plain', pipelineRef: null });
+  const listed = await run('list_sessions', { relay: 'linux-test' });
+  assert.equal(listed.status, 200, JSON.stringify(listed.body));
+  const byId = Object.fromEntries(listed.body.sessions.map((session) => [session.id, session]));
+  const { link, ...rest } = byId['conv-1'].pipeline;
+  assert.deepEqual(rest, { pipelineId: 'ppl_1', pipelineKey: 'nightly', runId: 'run_9', run: 3, stepId: 'stp_2', segment: 'review', text: 'Pipeline nightly, run 3, step review' });
+  assert.match(link, /^https?:\/\/[^/]+\/\?pipeline=ppl_1&run=run_9$/, 'on the target relay\'s address');
+  assert.equal('pipeline' in byId['conv-2'], false);
+  const read = await run('read_session', { relay: 'linux-test', session: 'conv-1' });
+  assert.equal(read.status, 200, JSON.stringify(read.body));
+  assert.equal(read.body.session.pipeline.text, 'Pipeline nightly, run 3, step review');
+  assert.equal(read.body.session.pipeline.link, link);
+  const plain = await run('read_session', { relay: 'linux-test', session: 'conv-2' });
+  assert.equal('pipeline' in plain.body.session, false);
 });
 
 test('update_session sets and clears a session\'s project on the target; an older target refuses the setting', async () => {

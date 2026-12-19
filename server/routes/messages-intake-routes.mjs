@@ -17,6 +17,7 @@ import { claudeBaseModelId, claudeLongContextModelId } from '../../shared/model-
 import { isLiveResend } from '../services/steer-resend.mjs';
 import {
   checkRequestedProviderModel,
+  isAutoModelId,
   resolveProviderModelSelection,
   unknownProviderModelText,
 } from '../services/provider-model-selection.mjs';
@@ -51,7 +52,8 @@ import { modelRequiredRefusal } from './sessions-helpers.mjs';
 import { compactRefusalBody } from '../services/conversation-compaction-service.mjs';
 import { PLAN_ONLY_REFUSAL, planOnlyRefusesMode } from '../../shared/plan-only.mjs';
 import { isImportSessionProjectRef } from '../../shared/import-session-guard.mjs';
-import { notPerson } from '../services/relay-principal.mjs';
+import { notPerson, principalOf } from '../services/relay-principal.mjs';
+import { readPipelineSessionRef } from '../public/app/pipeline-session-ref.mjs';
 import { AUTH_ERROR_CODES, AUTH_RELAY_TOOL_REQUIRED_MESSAGE } from '../../shared/relay-route-policy.mjs';
 import {
   admitRemoteRelayRequest,
@@ -865,11 +867,18 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
       }
       return baseId && (availableClaudeModels.has(baseId) || baseId === modelId) ? baseId : modelId;
     };
+    // A send that names no model this chat offers runs on the chat's own: the
+    // pinned one, else the saved preference (an old chat has only that).
+    // "Auto" names no model here, so it is no model of the chat's own.
+    const ownClaudeModel = runtimeUsesClaude
+      ? [existingRuntimeSession?.provider_model, existingConversation?.preferred_model]
+        .map((value) => String(value || '').trim()).find((value) => value && !isAutoModelId(value)) || ''
+      : '';
     const claudeModel = runtimeUsesClaude
       ? applyClaudeContextTier(
           availableClaudeModels.has(requestedClaudeModel)
             ? requestedClaudeModel
-            : String(existingRuntimeSession?.provider_model || '').trim(),
+            : ownClaudeModel,
         )
       : '';
     // Cursor conversations resolve models against the Cursor provider catalog
@@ -954,12 +963,15 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
     // before the next message). A model DeepSeek does not offer is refused.
     const configuredDeepSeek = runtimeUsesDeepSeek ? getDeepSeekProviderSettings() : null;
     const pinnedDeepSeekModel = runtimeUsesDeepSeek ? String(existingRuntimeSession?.provider_model || '').trim() : '';
+    // As for Claude: the pinned model, else the saved preference, never "auto".
+    const ownDeepSeekModel = [pinnedDeepSeekModel, runtimeUsesDeepSeek ? existingConversation?.preferred_model : '']
+      .map((value) => String(value || '').trim()).find((value) => value && !isAutoModelId(value)) || '';
     const deepseekModelSelection = runtimeUsesDeepSeek
       ? resolveProviderModelSelection({
           requestedModel: String(model || '').trim(),
-          configuredModel: pinnedDeepSeekModel,
+          configuredModel: ownDeepSeekModel,
           availableModels: [
-            pinnedDeepSeekModel,
+            ownDeepSeekModel,
             ...(Array.isArray(configuredDeepSeek?.models) ? configuredDeepSeek.models : []),
           ].map((value) => String(value || '').trim()).filter(Boolean),
         })
@@ -1012,6 +1024,19 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
         code: 'CONVERSATION_MODEL_REQUIRED',
         conversationId,
         supportedModels: (getModelCatalogState?.()?.models || []).filter((id) => !isOpenAIImageModelId(id)),
+      });
+    }
+    // So is a Claude, Claude API or DeepSeek chat with none (one started on
+    // "auto", which names no model there), with its provider's models.
+    if (!shouldCreateConversation && ((runtimeUsesClaude && !claudeModel) || (runtimeUsesDeepSeek && !deepseekModel))) {
+      const offered = runtimeUsesClaude
+        ? (Array.isArray(configuredClaude?.models) ? configuredClaude.models : [])
+        : [configuredDeepSeek?.model, ...(Array.isArray(configuredDeepSeek?.models) ? configuredDeepSeek.models : [])];
+      return res.status(409).json({
+        error: 'This conversation has no model of its own. Choose a model in ⚙ and send again. Nothing was sent.',
+        code: 'CONVERSATION_MODEL_REQUIRED',
+        conversationId,
+        supportedModels: [...new Set(offered.map((value) => String(value || '').trim()).filter(Boolean))],
       });
     }
     // Copilot lists image ids its runtime cannot serve: a Copilot chat on one
@@ -1408,6 +1433,9 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
         sessionStateRoot,
         deniedDirs: [...(imageInputDenyPaths?.dirs || []), uploadsDir, ...(uploadReadDirs || [])],
         deniedFiles: imageInputDenyPaths?.files || [],
+        // A pipeline's image step, sent in-process by this relay's executors ('pipelines'): its own run's in/.
+        runId: principalOf(req)?.kind === 'internal' && remoteRequest.local && remoteRequest.origin?.conversationId === 'pipelines'
+          ? readPipelineSessionRef(existingConversation?.pipeline_ref_json)?.runId || '' : '',
       });
       const resolvedImages = resolveImageInputs(imagePathList, {
         roots,

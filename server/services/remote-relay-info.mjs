@@ -125,6 +125,29 @@ export function usageCard(card) {
   };
 }
 
+// The Claude usage-limit state of a relay (GET /api/usage-limit): the account
+// window and the sessions paused at a limit.
+export function usageLimitState(payload) {
+  const account = isPlainObject(payload?.account) ? payload.account : null;
+  return {
+    account: account ? {
+      status: toText(account.status) || null,
+      window: toText(account.label) || toText(account.rateLimitType) || null,
+      utilization: usageNumber(account.utilization),
+      resetsAt: toText(account.resetsAt) || null,
+      ...(account.isUsingOverage === true ? { usingOverage: true } : {}),
+      observedAt: toText(account.observedAt) || null,
+    } : null,
+    pauses: (Array.isArray(payload?.pauses) ? payload.pauses : []).slice(0, 20).filter(isPlainObject).map((pause) => ({
+      session: toText(pause.conversationId) || null,
+      window: toText(pause.label) || toText(pause.rateLimitType) || null,
+      resetsAt: toText(pause.resetsAt) || null,
+      resumeAt: toText(pause.resumeAt) || null,
+      auto: pause.auto === true,
+    })),
+  };
+}
+
 function uniqueTexts(values) {
   const seen = new Set();
   const out = [];

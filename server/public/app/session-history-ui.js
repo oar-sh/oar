@@ -85,6 +85,9 @@ function overlayDescriptors(closers) {
     { name: 'projects', find: () => document.body, isOpen: (el) => !!el?.classList?.contains('projects-view-active'), close: backToSession(closers.closeProjectsView) },
     // A project's page in it: back shows the list first.
     { name: 'project-page', find: () => document.body, isOpen: (el) => !!el?.classList?.contains('project-page-open'), close: closers.closeProjectPage },
+    // And Pipelines; a pipeline's editor in it: back shows the list first.
+    { name: 'pipelines', find: () => document.body, isOpen: (el) => !!el?.classList?.contains('pipelines-view-active'), close: backToSession(closers.closePipelinesView) },
+    { name: 'pipeline-editor', find: () => document.body, isOpen: (el) => !!el?.classList?.contains('pipeline-editor-open'), close: closers.closePipelineEditor },
     { name: 'composer-settings', find: byId('composer-settings'), isOpen: isShown, close: closers.closeComposerSettings },
     { name: 'chat-actions-menu', find: byId('chat-actions-menu'), isOpen: isShown, close: closers.closeChatActionsMenu },
     { name: 'summary-modal', find: byId('summary-modal'), isOpen: isVisible, close: closers.closeSummaryModal },
@@ -119,10 +122,10 @@ const OVERLAY_HOSTS = [
 ];
 
 // The views that take the transcript's place, which the header's ✕ closes.
-const TRANSCRIPT_VIEW_OVERLAYS = new Set(['inbox', 'status', 'media', 'projects']);
+const TRANSCRIPT_VIEW_OVERLAYS = new Set(['inbox', 'status', 'media', 'projects', 'pipelines']);
 
 /**
- * The header's ✕: closes the view (`inbox`, `status`, `media`, `projects`)
+ * The header's ✕: closes the view (`inbox`, `status`, `media`, `projects`, `pipelines`)
  * with Back's own closer, so it goes back where Back would, and its history
  * entry goes as for any overlay closed by other means. False when there is
  * no such closer (before initSessionHistory, the shared reader).
@@ -191,7 +194,7 @@ function closeStatusViewDefault({ returnTo = '' } = {}) {
 export function initSessionHistory({ openConversation, ...given } = {}) {
   if (sessionHistory || typeof window === 'undefined' || !window.history) return sessionHistory;
   // A project's page: main-views.js installs its closer with the Projects button.
-  const closers = { closeStatusView: closeStatusViewDefault, closeProjectPage: () => window.closeProjectPageView?.(), ...given };
+  const closers = { closeStatusView: closeStatusViewDefault, closeProjectPage: () => window.closeProjectPageView?.(), closePipelineEditor: () => window.closePipelineEditorView?.(), ...given };
   baseTitle = document.title;
   sessionHistory = createSessionHistory({
     history: window.history,

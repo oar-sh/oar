@@ -26,6 +26,10 @@
  * never fails the booking, unless its failure ended the whole transaction:
  * then nothing of the turn is booked (its day row neither), and a retry
  * books it once.
+ *
+ * A booking for a pipeline step (`report.pipeline`: { runId, stepId,
+ * images }) also sets the row's pipeline_run_id, pipeline_step_id and images
+ * (migration 0067). Setting them again with the same report changes nothing.
  */
 
 import {
@@ -34,6 +38,7 @@ import {
   migrateTokenUsage,
   tokenUsageProblem,
 } from '../migrations/0036-token-usage.mjs';
+import { hasBookingPipelineColumns } from '../migrations/0067-pipeline-files.mjs';
 import { TURN_TOKEN_FIELDS, addNullable } from '../../shared/turn-token-usage.mjs';
 import { createProjectUsageBooking } from './project-usage.mjs';
 
@@ -259,6 +264,26 @@ export function createTokenUsageService({
     };
   }
 
+  // 0067's booking columns, prepared once they are there.
+  let tagStmt = null;
+  function tagPipeline(report, model) {
+    const pipeline = report.pipeline;
+    if (!pipeline?.runId) return;
+    if (!tagStmt) {
+      if (!hasBookingPipelineColumns(db)) {
+        const text = '[token-usage] the pipeline booking columns (0067) are not there; a pipeline booking is kept without its run';
+        if (!warned.has(text)) {
+          warned.add(text);
+          logger?.warn?.(text);
+        }
+        return;
+      }
+      tagStmt = db.prepare(`UPDATE ${TURN_TOKEN_USAGE_TABLE} SET pipeline_run_id = ?, pipeline_step_id = ?, images = ? WHERE turn_id = ? AND run_id = ? AND model = ?`);
+    }
+    const images = Number.isInteger(pipeline.images) && pipeline.images >= 0 ? pipeline.images : null;
+    tagStmt.run(String(pipeline.runId), pipeline.stepId ? String(pipeline.stepId) : null, images, report.turnId, report.runId, model);
+  }
+
   function bookEntries(s, { conversationId, provider, billing, report, entries }) {
     const nowMs = now();
     const nowIso = new Date(nowMs).toISOString();
@@ -301,6 +326,7 @@ export function createTokenUsageService({
         costUnknown: costUnknown ? 1 : 0,
         updatedAt: nowIso,
       });
+      tagPipeline(report, entry.model);
       projectUsage.book({
         conversationId,
         turnId: report.turnId,

@@ -11,6 +11,7 @@ import {
   SIGN_IN_API_ROUTES,
   BROWSER_LINK_API_ROUTES,
   TELEGRAM_WEBHOOK_API_ROUTES,
+  PIPELINE_HOOK_API_ROUTES,
   ROUTE_ACCESS,
   isCookieOnlyRoute,
   isFileCapabilityRoute,
@@ -35,6 +36,12 @@ import { registerRelayScheduleRoutes } from './relay-schedule-routes.mjs';
 import { registerDeepSeekUsageImportRoutes } from './deepseek-usage-import-routes.mjs';
 import { registerRelayAskRoutes } from './relay-ask-routes.mjs';
 import { registerProjectRoutes } from './project-routes.mjs';
+import { registerPipelineRoutes } from './pipeline-routes.mjs';
+import { registerPipelineFileRoutes } from './pipeline-file-routes.mjs';
+import { registerPipelineScriptRoutes } from './pipeline-script-routes.mjs';
+import { registerPipelineTriggerRoutes } from './pipeline-trigger-routes.mjs';
+import { registerRelaySecretRoutes } from './relay-secret-routes.mjs';
+import { registerPipelineRootRoutes } from './pipeline-root-routes.mjs';
 import { registerRelayRestartRoutes } from './relay-restart-routes.mjs';
 import { registerAboutRoutes } from './about-routes.mjs';
 import { registerPreviewRoutes } from './preview-routes.mjs';
@@ -66,6 +73,12 @@ const REGISTRARS = [
   registerDeepSeekUsageImportRoutes,
   registerRelayAskRoutes,
   registerProjectRoutes,
+  registerPipelineRoutes,
+  registerPipelineFileRoutes,
+  registerPipelineScriptRoutes,
+  registerPipelineTriggerRoutes,
+  registerRelaySecretRoutes,
+  registerPipelineRootRoutes,
   registerRelayRestartRoutes,
   registerAboutRoutes,
   registerAuthRoutes,
@@ -144,7 +157,7 @@ test('every route behind auth is classified in the route policy', () => {
 
 test('nothing under /api is public unless it is meant to be (the sign-in exchange and the browser pairing check their own credential)', () => {
   const publicRoutes = routes.filter((route) => !route.authed && route.path.startsWith('/api/')).map((route) => route.key);
-  assert.deepEqual([...new Set(publicRoutes)].sort(), [...PUBLIC_API_ROUTES, ...SIGN_IN_API_ROUTES, ...BROWSER_LINK_API_ROUTES, ...TELEGRAM_WEBHOOK_API_ROUTES].sort());
+  assert.deepEqual([...new Set(publicRoutes)].sort(), [...PUBLIC_API_ROUTES, ...SIGN_IN_API_ROUTES, ...BROWSER_LINK_API_ROUTES, ...TELEGRAM_WEBHOOK_API_ROUTES, ...PIPELINE_HOOK_API_ROUTES].sort());
 });
 
 test('every route the policy lists still exists', () => {
@@ -233,8 +246,12 @@ test('person-only routes, group moves and the queued restart have the classifica
   }
   // A paired relay's agent uses this relay's linked browsers with its relay's
   // key; an agent token here has the action browser and never this route.
-  {
-    const key = 'POST /api/remote-browser/call';
+  // A paired relay's agent works on this relay's pipelines the same way (S8.3);
+  // an agent token here has the pipeline actions and never that route.
+  // A paired relay's pipeline script step runs here with its relay's key
+  // (pipeline-scripts.mjs), the same way, and a run's files go to the relay
+  // that runs a step (S6.2).
+  for (const key of ['POST /api/remote-pipelines/call', 'POST /api/remote-browser/call', 'POST /api/remote-pipeline-script/call', 'POST /api/remote-pipelines/file-stat', 'GET /api/remote-pipelines/file-content']) {
     const policy = RELAY_ROUTE_POLICY.get(key);
     assert.deepEqual({ agent: policy?.agent, peer: policy?.peer }, { agent: ROUTE_ACCESS.deny, peer: ROUTE_ACCESS.allow }, key);
     assert.ok(REMOTE_RELAY_PEER_ROUTES.includes(key), key);
@@ -280,6 +297,8 @@ test('person-only routes, group moves and the queued restart have the classifica
     'DELETE /api/projects/:projectId/groups/:groupId',
     'GET /api/projects/:projectId',
     'GET /api/projects/:projectId/history',
+    'GET /api/projects/remote/:relayId/:projectId',
+    'POST /api/projects/remote/:relayId/:projectId/write',
     'POST /api/projects/:projectId/slices/:sliceId/check-again',
     'POST /api/projects/:projectId/slices/:sliceId/reopen',
     'POST /api/projects/:projectId/slices/:sliceId/move',

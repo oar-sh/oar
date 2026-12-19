@@ -11,6 +11,8 @@ import { createRelayScheduleService } from '../services/relay-schedule-service.m
 import { withRemotePromptHeader } from '../../shared/remote-relay-contract.mjs';
 import { registerSessionsRoutes } from './sessions-routes.mjs';
 import { fakeSessionWorkerSupervisor } from '../feature-flags-test-harness.mjs';
+import { asPeer } from '../services/relay-principal-test-harness.mjs';
+import { readPipelineSessionRef } from '../public/app/pipeline-session-ref.mjs';
 
 // The inbound side of remote relays on the conversation routes, against the
 // REAL schema: a conversation another relay's agent bootstraps keeps its
@@ -138,7 +140,8 @@ function setup({ withRemoteRelays = true, modelCatalog = null, extraDeps = () =>
     ...extraDeps({ db, stmts }),
   });
 
-  const call = async (key, { body = {}, headers = {}, params = {}, query = {} } = {}) => {
+  // `peer`: a paired relay's entry whose key signs the request.
+  const call = async (key, { body = {}, headers = {}, params = {}, query = {}, peer = null } = {}) => {
     const handler = app.routes.get(key);
     assert.ok(handler, `${key} should be registered`);
     const captured = { status: 200, body: null };
@@ -148,13 +151,15 @@ function setup({ withRemoteRelays = true, modelCatalog = null, extraDeps = () =>
       status(code) { captured.status = code; return res; },
       json(payload) { captured.body = payload; return res; },
     };
-    await handler({ body, headers, query, params, socket: {} }, res);
+    const req = { body, headers, query, params, socket: {} };
+    await handler(peer ? asPeer(req, peer) : req, res);
     return captured;
   };
 
-  const bootstrap = (body = {}, headers = {}) => call('POST /api/conversation/bootstrap', {
+  const bootstrap = (body = {}, headers = {}, peer = null) => call('POST /api/conversation/bootstrap', {
     body: { title: 'report builder follow-up', relayMode: 'agent', model: 'gpt-5.4-mini', ...body },
     headers,
+    peer,
   });
   const insertMessage = (id, conversationId, role, text, origin = null) => {
     stmts.insertMsg.run(id, conversationId, role, text, 'gpt-5.4-mini', 'agent', null, NOW, null, null, null);
@@ -432,4 +437,71 @@ test('before Copilot discovery ("auto" only) an agent\'s model is not refused; a
   const typo = await merged.bootstrap({ origin: ORIGIN, model: 'gpt-5-4-mini' }, agentHeaders);
   assert.equal(typo.body.code, 'COPILOT_MODEL_UNAVAILABLE');
   assert.deepEqual(typo.body.supportedModels, ['gpt-5.4-mini'], 'Copilot\'s own models only');
+});
+
+test('a pipeline_ref is stored only from a paired relay this relay lets do "full"; anyone else\'s is ignored and the session is still made', async () => {
+  const entries = new Map([
+    ['entry-full', { id: 'entry-full', relayId: 'relay-id-full', name: 'peer-full', permission: 'full', epoch: 0 }],
+    ['entry-read', { id: 'entry-read', relayId: 'relay-id-read', name: 'peer-read', permission: 'read', epoch: 0 }],
+  ]);
+  const fx = setup({
+    extraDeps: ({ db }) => ({
+      remoteRelayInbound: {
+        repository: createRemoteRelayRepository(db),
+        listRelays: () => [...entries.values()],
+        getRelay: (id) => entries.get(id) || null,
+        selfNames: () => ['linux-test'],
+        inboundEnabled: () => true,
+        recordUnlock: () => {},
+        describeRelay: () => null,
+      },
+    }),
+  });
+  const ref = { pipelineId: 'pl-1', pipelineKey: 'chain', runId: 'run-1', seq: 2, stepId: 'st-1', segment: 'a' };
+  const stored = (id) => readPipelineSessionRef(fx.db.prepare('SELECT pipeline_ref_json FROM conversations WHERE id = ?').get(id)?.pipeline_ref_json);
+  const made = async (body, headers, peer) => {
+    const created = await fx.bootstrap(body, headers, peer);
+    assert.equal(created.status, 200, JSON.stringify(created.body));
+    return created.body.conversationId;
+  };
+
+  const full = await made({ pipeline_ref: ref }, {}, entries.get('entry-full'));
+  assert.deepEqual(stored(full), { pipelineId: 'pl-1', pipelineKey: 'chain', runId: 'run-1', run: 2, stepId: 'st-1', segment: 'a' });
+  assert.equal(fx.repository.getConversationOrigin(full).entryId, 'entry-full');
+
+  assert.equal(stored(await made({ pipeline_ref: ref }, {}, entries.get('entry-read'))), null, 'a pairing below "full"');
+  assert.equal(stored(await made({ pipeline_ref: { runId: 'run-1' } }, {}, entries.get('entry-full'))), null, 'not a ref');
+  assert.equal(stored(await made({ pipeline_ref: ref, origin: ORIGIN }, agentHeaders)), null, 'an unverified claim');
+  assert.equal(stored(await made({ pipeline_ref: ref })), null, 'the user');
+});
+
+test('a pipeline_ref from an agent whose origin names a "full" pairing but that is not signed with its key is ignored, even where the registry answers "full" for any id', async () => {
+  const fullEntry = { id: 'entry-full', relayId: 'relay-id-full', name: 'peer-full', permission: 'full', epoch: 0 };
+  const fx = setup({
+    extraDeps: ({ db }) => ({
+      remoteRelayInbound: {
+        repository: createRemoteRelayRepository(db),
+        listRelays: () => [fullEntry],
+        // Whatever id is asked, the "full" entry: only the missing signature keeps the ref out.
+        getRelay: () => fullEntry,
+        selfNames: () => ['linux-test'],
+        inboundEnabled: () => true,
+        recordUnlock: () => {},
+        describeRelay: () => null,
+      },
+    }),
+  });
+  const ref = { pipelineId: 'pl-1', pipelineKey: 'chain', runId: 'run-1', seq: 2, stepId: 'st-1', segment: 'a' };
+  const claim = { ...ORIGIN, relayId: 'relay-id-full', relayName: 'peer-full', entryId: 'entry-full', verified: true, epoch: 0 };
+  const created = await fx.bootstrap({ pipeline_ref: ref, origin: claim }, { 'x-oar-remote-origin': 'relay-id-full', 'x-oar-remote-hops': '1' });
+  assert.equal(created.status, 200, JSON.stringify(created.body));
+  const id = created.body.conversationId;
+  assert.equal(fx.db.prepare('SELECT pipeline_ref_json FROM conversations WHERE id = ?').get(id)?.pipeline_ref_json ?? null, null, 'no ref stored');
+  const origin = fx.repository.getConversationOrigin(id);
+  assert.equal(origin.verified, false, 'the claim is stored unverified');
+  assert.equal(origin.entryId, undefined, 'its entryId is dropped');
+  // Signed with the entry's key, the same body keeps its ref: the registry above is not what refuses.
+  const signed = await fx.bootstrap({ pipeline_ref: ref }, {}, fullEntry);
+  assert.equal(signed.status, 200, JSON.stringify(signed.body));
+  assert.equal(readPipelineSessionRef(fx.db.prepare('SELECT pipeline_ref_json FROM conversations WHERE id = ?').get(signed.body.conversationId)?.pipeline_ref_json)?.runId, 'run-1');
 });

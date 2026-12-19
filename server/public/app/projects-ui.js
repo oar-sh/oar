@@ -14,7 +14,9 @@
 // The view opens again at the project whose page was open when it was left
 // (this browser keeps it); one left by Back or "← Projects" opens at the list.
 // A link to a project (`?project=<id>`, a paired relay's "Open there") opens
-// its page once the app is up (openProjectFromAddress).
+// its page once the app is up (openProjectFromAddress); `&relay=<relayId>`
+// names a paired relay whose project page is read from there. A paired
+// relay at tracker level 4 or more opens its rows' pages here the same way.
 // "Import a project" in the view's toolbar opens New Chat in its import mode
 // (project-import-ui.js).
 
@@ -56,6 +58,7 @@ import {
   noteProjectPageTurn,
   openProjectPage,
   openProjectPageId,
+  openProjectPageRelayId,
   renderProjectPageInto,
 } from './project-page-ui.js';
 import { buildProjectImportButton, openProjectImport } from './project-import-ui.js';
@@ -77,6 +80,8 @@ const NOT_HERE = Object.freeze({
 let active = false;
 let previousConversationId = '';
 let relays = [];
+// The last full list (GET /api/projects): the paired relays' projects a group can be attached to.
+let attachRelays = [];
 let loaded = false;
 let failed = '';
 let showArchived = false;
@@ -224,6 +229,7 @@ async function loadProjects() {
   if (response && Array.isArray(response.relays)) {
     if (full) {
       relays = response.relays;
+      attachRelays = response.relays;
       loaded = true;
       failed = '';
     }
@@ -286,8 +292,9 @@ function storage() {
 
 // A project's page in the list's place; Back shows the list at its row.
 // `remembered`: opened as the project open last ({ relayId, projectId });
-// `slice`: a slice of it asked for, which takes the kept position's place.
-function showProjectPage(id, { remembered = null, slice = '' } = {}) {
+// `slice`: a slice of it asked for, which takes the kept position's place;
+// `relayId` (and its `relayName`): a paired relay's project, its page read from there.
+function showProjectPage(id, { remembered = null, slice = '', relayId = '', relayName = '' } = {}) {
   keepScroll();
   pageScroll = null;
   listScroll = null;
@@ -296,7 +303,7 @@ function showProjectPage(id, { remembered = null, slice = '' } = {}) {
   scrollToFocus = true;
   const host = document.getElementById('messages');
   if (host) host.scrollTop = 0;
-  return openProjectPage(id, { repaint: renderNow }).then((result) => {
+  return openProjectPage(id, { repaint: renderNow, relayId, relayName }).then((result) => {
     keepLastProject(id, result, remembered);
     restorePageScroll(id, result, slice);
     return result;
@@ -310,11 +317,13 @@ function showProjectPage(id, { remembered = null, slice = '' } = {}) {
 function keepLastProject(id, result, remembered) {
   if (!active || openProjectPageId() !== id) return;
   const answer = result?.ok ? result.response : null;
-  const relayId = String(answer?.relay?.id || '');
+  // A paired relay's page names its home.
+  const remote = !!answer?.homeRelayId;
+  const relayId = String((remote ? answer.homeRelayId : answer?.relay?.id) || '');
   const archived = answer?.project?.archived === true || answer?.readOnlyReason === 'archived';
   const fits = !!answer?.project && !archived && (!remembered || remembered.relayId === relayId);
   // Its id, not what it was opened by (a link may name its key, which can change).
-  if (fits) return writeLastProject(storage(), relayId, String(answer.project.id || id));
+  if (fits) return writeLastProject(storage(), relayId, String(answer.project.id || id), Date.now(), { remote });
   if (answer?.project || isProjectGone(result)) forgetLastProject(storage());
   if (remembered && closeProjectPage()) {
     listRestore = true;
@@ -349,9 +358,11 @@ export function closeProjectPageView() {
  * opens at the project whose page was open last in this browser, if any.
  * A page opens where it was left in this browser, the list too; `slice` (a
  * slice of `focus` asked for) opens the page without it, for that slice.
+ * `relay` (a paired relay's id): `focus` is that relay's project, read from there.
  */
-export async function toggleProjectsView({ returnTo = '', focus = '', slice = '' } = {}) {
+export async function toggleProjectsView({ returnTo = '', focus = '', slice = '', relay = '', relayName = '' } = {}) {
   const focusId = String(focus || '').trim();
+  const focusRelay = focusId ? String(relay || '').trim() : '';
   // Open but painted over by something else: one tap shows it again, as from closed.
   let cameFrom = '';
   if (active && !viewShown()) {
@@ -361,7 +372,8 @@ export async function toggleProjectsView({ returnTo = '', focus = '', slice = ''
   if (active && focusId) {
     document.getElementById('sidebar')?.classList.remove('open');
     document.getElementById('sidebar-overlay')?.classList.remove('visible');
-    return openProjectPageId() !== focusId ? showProjectPage(focusId, { slice }) : null;
+    const same = openProjectPageId() === focusId && openProjectPageRelayId() === focusRelay;
+    return same ? null : showProjectPage(focusId, { slice, relayId: focusRelay, relayName });
   }
   if (active) {
     const restoreId = previousConversationId || String(returnTo || '').trim();
@@ -402,7 +414,8 @@ export async function toggleProjectsView({ returnTo = '', focus = '', slice = ''
   const host = document.getElementById('messages');
   if (host) host.scrollTop = 0;
   listRestore = !pageId;
-  const opening = pageId ? showProjectPage(pageId, { remembered, slice: focusId ? slice : '' }) : null;
+  const pageRelay = focusId ? { relayId: focusRelay, relayName } : { relayId: remembered?.remote ? remembered.relayId : '' };
+  const opening = pageId ? showProjectPage(pageId, { remembered, slice: focusId ? slice : '', ...pageRelay }) : null;
   renderNow();
   document.getElementById('sidebar')?.classList.remove('open');
   document.getElementById('sidebar-overlay')?.classList.remove('visible');
@@ -416,10 +429,10 @@ export async function toggleProjectsView({ returnTo = '', focus = '', slice = ''
  * address first; a project this relay does not hold shows the list, with a note.
  */
 export async function openProjectFromAddress({ location = window.location, history = window.history } = {}) {
-  const { projectId, cleanedPath } = readProjectDeepLink(location?.href);
+  const { projectId, relayId = '', cleanedPath } = readProjectDeepLink(location?.href);
   if (cleanedPath !== null) history?.replaceState?.(history?.state ?? null, document.title, cleanedPath);
   if (!projectId || IS_SHARED_VIEW || !window.toggleProjectsView) return false;
-  const result = await window.toggleProjectsView({ focus: projectId });
+  const result = await window.toggleProjectsView({ focus: projectId, relay: relayId });
   const note = NOT_HERE[result?.code];
   if (note && active && openProjectPageId() === projectId) {
     backToList();
@@ -441,7 +454,13 @@ function openFromLine(event) {
   // Before the row's own click (it opens the session or folds the group).
   event.preventDefault();
   event.stopPropagation();
-  void window.toggleProjectsView?.({ focus: link.dataset.projectId || '' });
+  // A paired relay's project: its page read from there; none while that relay is no longer paired.
+  const relay = link.dataset.homeRelayId || '';
+  if (relay && link.classList.contains('is-greyed')) {
+    showTransientRelayNotice('The relay of that project is no longer paired with this one; its page cannot be opened here.', 6000);
+    return;
+  }
+  void window.toggleProjectsView?.({ focus: link.dataset.projectId || '', ...(relay ? { relay, relayName: link.dataset.homeName || '' } : {}) });
 }
 
 /**
@@ -489,17 +508,54 @@ async function changeGroup(method, url, body, failureText) {
   return response;
 }
 
-function attachGroup(projectId, groupId) {
+// A paired relay's project: its owner op there, through this relay (the page's route).
+function remoteWrite(relayId, projectId) {
+  return `/api/projects/remote/${encodeURIComponent(relayId)}/${encodeURIComponent(projectId)}/write`;
+}
+
+// `relayId`: the project is that paired relay's; the group is this relay's either way.
+function attachGroup(projectId, groupId, relayId = '') {
+  if (relayId) {
+    const body = { op: 'group.attach', params: {}, body: { groupId, relayId: selfRelay?.relayId || '' } };
+    return changeGroup('POST', remoteWrite(relayId, projectId), body, 'The group could not be attached.');
+  }
   return changeGroup('POST', `/api/projects/${encodeURIComponent(projectId)}/groups`, { groupId }, 'The group could not be attached.');
 }
 
-function detachGroup(projectId, groupId) {
+function detachGroup(projectId, groupId, relayId = '') {
+  if (relayId) {
+    const body = { op: 'group.detach', params: { groupId, relayId: selfRelay?.relayId || '' }, body: {} };
+    return changeGroup('POST', remoteWrite(relayId, projectId), body, 'The group could not be detached.');
+  }
   return changeGroup('DELETE', `/api/projects/${encodeURIComponent(projectId)}/groups/${encodeURIComponent(groupId)}`, null, 'The group could not be detached.');
 }
 
-/** The picker of the projects a group can be attached to (this relay's). */
+function fillAttachList(list, groupId) {
+  list.replaceChildren();
+  for (const choice of attachChoices(selfRelay, groupId, attachRelays)) {
+    const item = document.createElement('li');
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'chat-title-action-btn projects-attach-choice';
+    button.dataset.projectId = choice.id;
+    if (choice.relayId) button.dataset.relayId = choice.relayId;
+    button.textContent = `${menuName(choice.name)} · ${choice.relayId ? `on ${choice.relayName} · ` : ''}${choice.stateText}`;
+    button.addEventListener('click', (event) => {
+      event.preventDefault();
+      closeSummaryModal();
+      void attachGroup(choice.id, groupId, choice.relayId || '');
+    }, { once: true });
+    item.append(button);
+    list.append(item);
+  }
+}
+
+/**
+ * The picker of the projects a group can be attached to: this relay's, and
+ * a paired relay's that lets this relay attach (from the last full list;
+ * the paired relays are asked again while it is open, and it fills in).
+ */
 export function openAttachPicker(groupId) {
-  const choices = attachChoices(selfRelay, groupId);
   openSummaryModal({
     title: 'Attach to project',
     subtitle: 'Its progress shows under the group\'s name.',
@@ -510,40 +566,33 @@ export function openAttachPicker(groupId) {
   const list = document.querySelector('#summary-modal-body .projects-attach-list');
   if (!list) return;
   addStyle();
-  for (const choice of choices) {
-    const item = document.createElement('li');
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = 'chat-title-action-btn projects-attach-choice';
-    button.dataset.projectId = choice.id;
-    button.textContent = `${menuName(choice.name)} · ${choice.stateText}`;
-    button.addEventListener('click', (event) => {
-      event.preventDefault();
-      closeSummaryModal();
-      void attachGroup(choice.id, groupId);
-    }, { once: true });
-    item.append(button);
-    list.append(item);
-  }
+  fillAttachList(list, groupId);
   list.querySelector('button')?.focus?.();
+  void apiFetch('/api/projects').then((response) => {
+    if (!Array.isArray(response?.relays)) return;
+    attachRelays = response.relays;
+    if (list.isConnected) fillAttachList(list, groupId);
+  });
 }
 
 /**
  * The group menu's project items: "Attach to project…" while a project of
- * this relay can take the group, "Detach from …" for each attached one. None
- * while this relay has no project: the menu stays as it was.
+ * this relay (or of a paired relay in the last full list) can take the
+ * group, "Detach from …" for each attached one that can be reached (not a
+ * paired relay's that is no longer paired). None while there is none: the
+ * menu stays as it was.
  */
 export function projectGroupMenuItems(groupId) {
   const id = String(groupId || '').trim();
   if (!id || !selfRelay || IS_SHARED_VIEW) return [];
-  const attached = lines.get(id)?.projects || [];
-  const choices = attachChoices(selfRelay, id);
+  const attached = (lines.get(id)?.projects || []).filter((project) => !project.greyed);
+  const choices = attachChoices(selfRelay, id, attachRelays);
   return [
     ...(choices.length ? [{ id: 'project-attach', label: 'Attach to project…', onSelect: () => openAttachPicker(id) }] : []),
     ...attached.map((project) => ({
       id: `project-detach-${project.id}`,
-      label: `Detach from ${menuName(project.name)}`,
-      onSelect: () => { void detachGroup(project.id, id); },
+      label: `Detach from ${menuName(project.name)}${project.remote ? ` (${menuName(project.homeName || 'paired relay')})` : ''}`,
+      onSelect: () => { void detachGroup(project.id, id, project.remote ? project.homeRelayId : ''); },
     })),
   ];
 }
@@ -556,8 +605,9 @@ function bindHost() {
   hostBound = true;
   bindProjectPageHost(host, { back: backToList });
   host.addEventListener('scroll', noteScroll, { passive: true });
-  // A project of this relay: a tap anywhere on its row opens its page, but
-  // not on a control of the row, nor at the end of selecting text in it.
+  // A project of this relay, or of a paired relay whose page opens here: a
+  // tap anywhere on its row opens its page, but not on a control of the row,
+  // nor at the end of selecting text in it.
   host.addEventListener('click', (event) => {
     const onList = active && !isProjectPageOpen() && event.target instanceof Element;
     const row = onList ? event.target.closest('.project-row:not(.is-read-only)') : null;
@@ -567,7 +617,7 @@ function bindHost() {
     const selection = window.getSelection?.();
     if (selection && !selection.isCollapsed && row.contains(selection.anchorNode)) return;
     event.preventDefault();
-    void showProjectPage(id);
+    void showProjectPage(id, { relayId: row.dataset.openRelayId || '', relayName: row.dataset.openRelayName || '' });
   });
   host.addEventListener('click', (event) => {
     const button = active && event.target instanceof Element ? event.target.closest('[data-project-import]') : null;

@@ -5,6 +5,124 @@ All notable changes to OAR are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.9.45] — 2026-12-19
+
+Highlights: pipelines. A pipeline is a saved series of steps (agent,
+check, script and image steps, gates, fan-outs and calls to other
+pipelines) that the relay runs on its own, here or on a paired relay, with
+typed ports that carry text, values and files from step to step. A run
+starts with **Run…**, from an agent, on a schedule, from a webhook or on a
+relay event, and switches on the relay, which all start off, can hold or steer it. Agents
+build and run them with `relay_tool`; the user's Allow card gives a
+session a run grant or an edit grant per pipeline. Steps that need the GPU
+wait in one queue per relay. The run viewer lists a pipeline's runs and
+draws each one on the canvas with its steps' state, detail, log and the
+runs it called. See [Pipelines](docs/pipelines.md). A paired relay's
+project page opens here, and a session group can be attached to a paired
+relay's project. Message search runs in a worker thread, so a long search
+no longer holds up the relay. A Claude, Claude API or DeepSeek chat with
+no model of its own runs on the saved model preference, and is refused
+when there is none.
+Nine database migrations, 0061–0064, 0066–0068, 0070 and 0072, run at the
+first start.
+
+### Added
+
+- **🔀 Pipelines.** **🔀 Pipelines** in the header (or the **︙** menu) lists the relay's pipelines and opens the editor. A pipeline is a text file with a header (inputs, outputs, executor, run settings, limits, triggers, switches) and segments: `agent`, `check`, `owner_gate`, `branch`, `http`, `fanout` and `join`, `script`, `image`, `pipeline`, `resources`, `pick` and `wait_control`. Ports are typed (text, numbers, JSON, files, images and lists of them) and checked when you save; a pipeline with problems can be saved as a draft but not made active. Every save is a revision with its diff, and **Revert to revision N** brings an older one back. See [Pipelines](docs/pipelines.md).
+- **The pipeline editor.** Five tabs: **Canvas** (segments as a graph, wires drawn from port to port, a properties panel beside it), **Text** (the file, checked as you type, each problem on its line), **History**, **Triggers** and **Runs**. Each palette entry has a small icon, and on a phone the palette is one row that scrolls sideways. Every segment type and property has a short description in the panel. The **Executor** box picks provider, model, effort and mode from lists (the same provider, model and effort lists as New Chat); picking a provider clears a model or effort it does not offer, and a value from the file that the lists lack stays, marked as not available. **Run…** opens a form for the run's inputs. A phone held upright shows pipelines read-only (**Run…** and the switches still work) and says to turn it sideways: a phone in landscape can create and edit.
+- **The Runs tab shows what a run did.** It lists the pipeline's runs (state, how it started, when, how long, revision, why it holds or failed). An open run is drawn on the canvas as the revision it runs, with each step's state and attempt; a step's detail shows its inputs and outputs, error, the feedback for its next try, the paired relay it ran on, **Open session**, and for a script the last 80 lines of its log, followed while it runs. A step whose agent's results did not fit its outputs reads *refused N×* with the problems. A run that calls or is called shows its call tree and links its parent and child runs. The Pipelines list shows each pipeline's last run, how many runs wait, and *queue full (N)* when the queue is full. `?pipeline=<key>&run=<run id>` opens a run.
+- **Switches.** A pipeline can declare on/off switches (`controls:` in its header). Every switch starts off, a renamed one too, until someone turns it on; a `default:` in the file does not turn it on. Their values live on the relay, so a flip makes no new revision but is kept in the pipeline's history. They show under a pipeline's row in the list and under its title in the editor; a tap flips one without opening the pipeline, and a refusal puts it back with a note. The editor's **Controls** section adds, renames and removes them. A step reads one as `controls.<key>` when it starts, and a `wait_control` segment holds the run until a switch has the value it waits for. Agents flip them with `control_run {pipeline, controls}`.
+- **`resources` and `pick` segments.** A resources step reads what this relay has free now (memory, CPUs, the 1-minute load, free disk at a path, the GPU slot and its queue) and can check minimums, with `enough` and `why` as outputs. A pick chooses one of several candidates (every input optional, so it is where branches meet again) by a `where` condition, `order_by` and `prefer`, and still succeeds with `none` when nothing is left.
+- **Steps and calls on paired relays.** A script step with `relay:` runs on a paired relay; that needs permission *full* both ways, and that relay's owner turns on **run pipeline scripts** for this relay in **⚙️ Settings → Relays**. Agent and check steps can use an executor there. A `pipeline` segment with `relay:` runs a pipeline of a paired relay as a child run and takes its outputs; its holds and cards stay on that relay. Call depth and cycles count across relays. A cancel that relay cannot take now is sent once it answers again, also after a restart here, for up to 24 hours.
+- **`offline: skip` and relay conditions.** A step on a paired relay with `offline: skip` ends as skipped, with no retry, hold or card, when that relay gives no answer at the start or stops answering while it runs; outputs a run reads from such a step are left out instead of failing the run. A branch rule (or a pick's `where`) can be `relay <name> online` or `relay <name> offline`.
+- **Agents run pipelines with `relay_tool`.** The actions are `list_pipelines`, `read_pipeline`, `update_pipeline`, `run_pipeline`, `read_run`, `control_run` and `step_result`. `run_pipeline` takes `wait_seconds` and then answers the run's end with its outputs, or *held* with its cards or *paused* as soon as the run holds or pauses, or *queued* or *running* when the wait runs out. A pipeline's `use:` line, one sentence on when to run it and with which inputs, shows in `list_pipelines` and `read_pipeline` (the **Use** field in the editor). `subscribe` takes `pipeline_changed` and `pipeline_step_changed`. Creating a pipeline needs the agent right **Create pipelines** (**⚙️ Settings → Relays → Agent rights**); linking a pipeline to a project needs the right to plan slices.
+- A pipeline's Allow card asks for a run grant when an agent only runs or controls a pipeline: it covers run_pipeline and control_run and leaves the pipeline and its script commands as they are; an edit grant still covers runs too.
+- An agent's save of a pipeline that calls other pipelines (a create, a change, a revert or only a new state) needs the saving session's grant to run each of them; without one the Allow card for that pipeline is shown. A paired relay's save that adds a call is refused with PIPELINE_GRANT_REQUIRED, naming the pipeline. An agent's save that calls a key with no pipeline on the relay is refused with PIPELINE_UNUSABLE (problem `call_missing`), a draft too.
+- **A pill names the pipeline a session works for.** While a session holds a step of a run that has not ended, its row in the list shows the pipeline (with *+N* for more) and its header shows it first among its chips; a tap opens that run.
+- **Image steps.** An `image` segment sends its prompt and up to 4 input images to an image session and gives the pictures it made as outputs. `limits: images_per_run` and `image_spend_per_day_usd` cap a pipeline's pictures; a step that would pass one holds the run with a card: allow more for this run, raise the pipeline's limit, or stop the run. Allow and raise count only when answered on this relay's own page. The relay's daily image cap comes first and fails the step without a card. A gate card's detail lists each image input with a link to its file.
+- **Triggers.** `triggers:` starts runs on a schedule, from a webhook (each with a secret shown once, and rate limits) or on a relay event such as a slice turning verified, with a guard against a pipeline triggering itself. The **Triggers** tab lists them and the triggers that were ignored. With `run.autostart: false` a run waits for a person's **Start**.
+- **Scripts and the GPU queue.** A script segment runs a program without a shell, with a short environment and the step's inputs and outputs as JSON files; a file it names becomes a file ref with the size, type and pixel size the relay measured. On Windows a script and what it started end with its step and with the relay. A script with `needs: [gpu]` waits for the relay's one GPU slot, in order across pipelines and runs, also over a restart.
+- **⚙️ Settings → Security → Secrets.** Names and values an http step fills in as `{{ secret.NAME }}` (in its URL, headers and body only). A value is never shown again and is replaced by `[secret NAME]` wherever it would show up. Agents and paired relays cannot set, read or list them. Values are stored in the relay's database as they are, not encrypted.
+- **A pipeline can mirror its runs into a project.** With `project:` in its header, each run gets a milestone and a slice per segment, claimed and implemented by the steps' sessions, verified by a passing check or by the owner who answered a gate.
+- ⚙️ Settings → Security → Pipeline folder (config `pipelineRoot`, `COPILOT_PIPELINE_ROOT` wins): script steps, executor cwds with placeholders and mirror files must lie inside this folder instead of the workspace root, and a relative cwd is read from it; links out of it are refused. Owner only; it applies to steps that start after a change. With it set, a script step whose cwd was inside the workspace root but outside the folder fails with `cwd_refused`, and an agent or check step whose executor cwd has placeholders and lies outside the folder fails with `executor_cwd_refused`; an executor cwd without placeholders is not checked against the folder. Sessions, the file browser and previews keep the workspace root.
+- The run view answers a held run: a gate shows its question, details and options (and a field for a typed answer), a failed step shows Retry, Send back and Stop run, the same as its card, and a fan-out item out of retries shows **Retry this item**, **Drop this item and go on** and **Stop run** (agents use `control_run` with `retry_item` or `drop_item` and the item's key); the buttons take the full width on a phone. Answering there closes the card, answering the card updates the run view, and a second answer is refused. Only the relay's user answers here; agents keep `control_run`.
+- A run with no session to hold its card (started with Run…, a schedule, a webhook or an event) gets its card in the Inbox as a card of no session (*Not in a session*) when it holds at a gate, a failed step or the 20-jumps stop, answered, dismissed and withdrawn like any other. A hold that waits without a card gets its card when the relay starts, once.
+- A gate's choice/note and an http step's status/body are fixed outputs; a pipeline that declares them again shows a port_twice problem on that line until it is removed.
+- **A paired relay's project page opens here.** On the Projects page a paired relay's project opens in place instead of only on its home; changes go to its home as the owner's (its history reads *You, from <relay>*), controls the home does not allow are hidden, and the page greys while the home is offline. Rows of a paired relay that does not answer now are greyed (*was working*), and its activity older than 24 hours is hidden. Both relays need 0.9.45.
+- **A session group can be attached to a paired relay's project.** The attach picker in the sidebar offers the projects of paired relays on 0.9.45; that relay must be online. The group's line names the project and its relay and opens its page, and the same menu detaches it. A deleted group leaves the projects it was attached to.
+
+### Changed
+
+- **A Claude, Claude API or DeepSeek chat with no model of its own runs on its saved model preference.** A send without a model the chat offers runs on its pinned model, else on its saved preference (an old chat may have only that), and pins it. A chat with neither is refused with 409 `CONVERSATION_MODEL_REQUIRED` and that provider's models, instead of a 400 *Claude model is not configured*. A saved or pinned `auto` counts as no model for these providers, and starting such a chat with `auto` is refused with `MODEL_REQUIRED`. Copilot's `auto` is unchanged.
+- **A search that runs past 20 seconds is stopped** with *Search took longer than 20 s and was stopped. Try more specific words.* Searches run one at a time in order.
+- **A paired relay's id cannot be empty, `self` or `this`.** A pairing or an inbound-only key naming such an id (in any case) is refused.
+- **A relay holds a paired relay's calls to its projects and pipelines to its own permission for that pairing,** whatever the calling relay allows. Reads (`list_projects`, `read_project`, `next_slice`, a project's activity and commit checks, a session's origin, `list_pipelines`, `read_pipeline`, `read_run`) and `step_result` need *read*; `update_slice`, `propose_rule`, a commit check's result, `run_pipeline` and `control_run` need *prompt*; `update_project` and `update_pipeline` need *full*. Moving a project, releasing claims and attaching a group answer only about the calling relay's own claims, moves, projects and groups, and need no level. Below the level the answer is `REMOTE_RELAY_FORBIDDEN`, naming the permission and the level needed, and nothing is read or changed; the calling agent sees it as forbidden by that relay. A pairing stored without a permission keeps *full*, written in at the first start; an unknown one reads as *read*. So a pairing set to *read* or *prompt* here now refuses project changes from that relay that 0.9.44 let through.
+- **Developers:** the npm pack guard's entry ceiling is 984 (it was 885 in 0.9.44).
+
+### Fixed
+
+- Image steps run in pipelines: a run with one was skipped with `no_handler` (*segment type image cannot run on this relay yet*). The image-limit card's answers (Allow, Raise the pipeline limit, Stop run) are honoured.
+- An image step's turn no longer fails with HTTP 403 (*Only the person signed in to this relay can do this*): the relay's own call may read and prompt that step's session, and no other. A run input that is a file of this relay is checked at the run's start on the size, type and pixels the relay reads from the file, so a plain `{relay, path}` no longer fails a `mime` limit there; a claimed type or size never counts.
+- An image step whose turn made its picture no longer fails with `image_none` (*the image turn made no image*): the step finds the picture's file in the relay's session-state folder, as the conversation view does. A picture whose file is gone, or a relay whose session-state folder is not known, fails `image_none` with a message that says so.
+- **Message search no longer holds up the relay.** It runs in a worker thread on a read-only connection of its own, so a slow search no longer keeps other requests waiting.
+- A paired relay left at *no token configured* right after pairing shows online as soon as its key arrives and works, so the first Inbox read reaches it: the call that confirms the key counts as its health check.
+- A project moved to a relay whose migration 0049 did not run is refused with 409 `REMOTE_RELAY_UNSUPPORTED` instead of landing there without its card; the sending relay clears the move.
+
+### Upgrade notes
+
+- **Nine database migrations, 0061–0064, 0066–0068, 0070 and 0072, run at the first start.** 0061 adds the pipelines, their revisions and grants; 0062 their runs and steps; 0063 the sessions pipeline steps reuse, a pipeline reference on a session and the GPU queue; 0064 the secret store; 0066 the pipelines' webhooks and a target kind on relay schedules; 0067 the files steps hand on and their copies between relays, and pipeline columns on image bookings; 0068 the groups this relay has attached to paired relays' projects; 0070 a session's tools policy (set only for sessions a pipeline makes); 0072 two tables for the switches: the value each switch was set to, and the log of its flips (a switch with no value there is off). They add tables and columns and change no data.
+- **No pipeline folder is set at first,** so script steps run in the workspace root (a relay with neither runs no scripts). Set ⚙️ Settings → Security → Pipeline folder to keep pipeline work in a folder of its own.
+- **Paired relays on different versions.** Script steps, calls and `offline: skip` on a paired relay need that relay on 0.9.45, permission *full* both ways and **run pipeline scripts** turned on for this relay; an older one fails the step. A paired relay's project page and attaching a group to its project need it on 0.9.45 too (`PROJECT_HOME_OUTDATED`). An older relay has no pipelines: `relay_tool` pipeline calls to it are refused with 409 `REMOTE_RELAY_UNSUPPORTED`.
+- **Pairings below *full* refuse more.** A paired relay's agents can no longer change a project here beyond this relay's permission for that pairing (see Changed). Raise the pairing in ⚙️ Settings → Relays where they need to.
+- **Starting a Claude, Claude API or DeepSeek chat on `auto` is refused** with `MODEL_REQUIRED`: `auto` names no model there, so scripts and agents must name one. A start with no model was refused before; `relay_tool`'s `create_session` without a model still takes the calling session's model when that provider offers it, so an agent whose own model is `auto` must name one.
+- **No new packages.** The root `package.json` and `package-lock.json` change only their version. 0.9.44's **Update** button and `oar update` install 0.9.45 as before.
+- **Coming from 0.9.43 or older,** the 0.9.44 upgrade notes apply as well.
+
+### Downgrade notes
+
+Going back to 0.9.44 is possible: `oar update --to 0.9.44` or `npm install
+-g @oar-sh/oar@0.9.44` (in a git checkout: `git checkout v0.9.44`, `npm ci`,
+then a relay restart). The 0.9.45 migrations only added tables and
+columns, which 0.9.44 does not read: 0.9.44 starts on the database as it
+is, without a warning. What changes:
+
+- **Pipelines are gone from the app and from `relay_tool`;** they and their
+  runs stay in the database. Runs that hold or run stop where they are, and
+  webhook calls get no answer from a pipeline. Cancel runs you need ended
+  before you go back.
+- **The pipelines' schedules end.** 0.9.44 ends them. 0.9.45 makes them
+  again at its first start. A one-time schedule whose time has passed is
+  not made again.
+- **Archive the sessions pipelines made with `tools: decision` or `tools:
+  false` before going back:** 0.9.44 runs them with the relay's full tool
+  set.
+- **Open pipeline cards stay in the Inbox.** Answering or dismissing one
+  there moves no run on 0.9.44, but back on 0.9.45 that answer is applied
+  at the start. Leave the cards open if you want to decide later.
+- **Switches (migration 0072) are not read by 0.9.44 or older;** their
+  values and flips stay in the database. Back on 0.9.45, each switch has
+  the value it had before, and one never set is off.
+- **The run pipeline scripts setting of each paired relay is lost.** 0.9.44
+  keeps only the pairing fields it knows and drops it when it saves the
+  pairings. Back on 0.9.45 it is off for every paired relay, so their
+  script steps here fail until you turn it on again in ⚙️ Settings →
+  Relays.
+- **A paired relay's project page opens only on its home again,** and
+  groups attached to a paired relay's project no longer show it.
+- **0.9.44 no longer holds a paired relay's project calls to this relay's
+  permission for that pairing;** the *full* written into pairings stored
+  without a permission stays.
+- **A Claude, Claude API or DeepSeek chat with only a saved preference**
+  fails its send again until you pick a model.
+- **Going back to 0.9.43 or older,** the 0.9.44 downgrade notes apply as
+  well.
+
+### Known issues
+
+- On a phone, the ⋮ menu buttons and a milestone's funnel on a project's page are smaller (24 × 38 px) than the page's other 44 px touch targets.
+- In a desktop browser, a message sent right after you reopen a chat can, rarely, neither show in the chat nor reach the relay. If your message does not show, send it again.
+- **Import a project** on a relay with no paired relay asks you to switch on Settings → Relays → Agent sessions before it starts, though its session now has `relay_tool` without it. Switch it on to start the import.
+
 ## [0.9.44] — 2026-12-17
 
 Highlights: a project shared between paired relays has one home, and

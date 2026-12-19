@@ -22,6 +22,7 @@ export const HEADER_PRIORITY_ACTIONS = Object.freeze([
   Object.freeze({ key: 'context', inlineId: 'context-btn', menuId: 'chat-menu-context' }),
   Object.freeze({ key: 'usage', inlineId: 'usage-btn', menuId: 'chat-menu-usage' }),
   Object.freeze({ key: 'projects', inlineId: 'projects-btn', menuId: 'chat-menu-projects' }),
+  Object.freeze({ key: 'pipelines', inlineId: 'pipelines-btn', menuId: 'chat-menu-pipelines' }),
   Object.freeze({ key: 'theme', inlineId: 'theme-toggle-btn', menuId: 'chat-menu-theme-toggle' }),
   Object.freeze({ key: 'fullscreen', inlineId: 'fullscreen-btn', menuId: 'chat-menu-fullscreen' }),
 ]);
@@ -209,13 +210,14 @@ export function resolveHeaderActionAvailability({
   hiddenCount = 0,
   fullscreenAvailable = false,
   projectsView = false,
+  pipelinesView = false,
 } = {}) {
   if (sharedMode) {
-    return { questions: false, pins: false, hidden: false, search: false, context: false, usage: false, projects: false, theme: true, fullscreen: false };
+    return { questions: false, pins: false, hidden: false, search: false, context: false, usage: false, projects: false, pipelines: false, theme: true, fullscreen: false };
   }
-  // In Projects only 📁 shows (with the view's ✕ and ︙).
-  if (projectsView) {
-    return { questions: false, pins: false, hidden: false, search: false, context: false, usage: false, projects: true, theme: false, fullscreen: false };
+  // In Projects and in Pipelines only 📁 and 🔀 show (with the view's ✕ and ︙).
+  if (projectsView || pipelinesView) {
+    return { questions: false, pins: false, hidden: false, search: false, context: false, usage: false, projects: true, pipelines: true, theme: false, fullscreen: false };
   }
   return {
     questions: Number(questionCount) > 0,
@@ -226,6 +228,7 @@ export function resolveHeaderActionAvailability({
     usage: true,
     // Always, with a conversation open or none, and in every view.
     projects: true,
+    pipelines: true,
     theme: true,
     fullscreen: !!fullscreenAvailable,
   };

@@ -48,14 +48,48 @@ function usageLimitRefusal(messageId, resetsAt) {
   };
 }
 
+// The Claude model the chats are pinned to.
+const CLAUDE_MODEL = "claude-sonnet-5-5";
+
 // Made as the web client makes a chat (bound to its session from the start),
-// then rebound to Claude in the relay's database; its worker is a Claude
-// worker (a Claude chat's turn goes only to a worker of its kind).
+// then rebound to Claude in the relay's database, pinned to a Claude model as
+// a Claude chat is (a send falls back to the chat's pinned model only); its
+// worker is a Claude worker (a Claude chat's turn goes only to a worker of
+// its kind).
 async function seedClaudeConversation(text) {
   const started = await startConversation({ text }, { workerKind: "claude" });
   const conversationId = String(started.conversationId || "");
-  withDb((db) => db.prepare(`UPDATE runtime_sessions SET provider_type = 'claude' WHERE conversation_id = ?`).run(conversationId));
+  withDb((db) => db.prepare(`UPDATE runtime_sessions SET provider_type = 'claude', provider_model = ? WHERE conversation_id = ?`).run(CLAUDE_MODEL, conversationId));
   return { conversationId, messageId: String(started.messageId || ""), sessionId: started.worker.sessionId };
+}
+
+/** A send into the Claude chat: answered 200 on its pinned model, queued with it. */
+async function sendClaude(request, headers, conversationId, text) {
+  const sent = await request.post("/api/message", {
+    headers,
+    data: { conversationId, text, relayMode: "agent", model: CLAUDE_MODEL },
+  });
+  expect(sent.status()).toBe(200);
+  const body = await sent.json();
+  expect({
+    ok: body.ok,
+    conversationId: body.conversationId,
+    runtimeProviderType: body.runtimeProviderType,
+    runtimeProviderModel: body.runtimeProviderModel,
+    selectedBaseModel: body.selectedBaseModel,
+    warning: body.warning,
+  }).toEqual({
+    ok: true,
+    conversationId,
+    runtimeProviderType: "claude",
+    runtimeProviderModel: CLAUDE_MODEL,
+    selectedBaseModel: CLAUDE_MODEL,
+    warning: null,
+  });
+  const messageId = String(body.messageId || "");
+  expect(messageId).not.toBe("");
+  expect(withDb((db) => db.prepare(`SELECT model FROM queue WHERE id = ?`).get(messageId))?.model).toBe(CLAUDE_MODEL);
+  return messageId;
 }
 
 /** Dequeue as the conversation's worker; returns the id handed out, or "". */
@@ -75,7 +109,7 @@ async function refuse(request, headers, { conversationId, messageId, resetsAt })
   const answered = await respondAsWorker(messageId, {
     conversationId,
     text: "You've hit your session limit",
-    model: "gpt-5.4-mini",
+    model: CLAUDE_MODEL,
     mode: "agent",
     terminalError: usageLimitRefusal(messageId, resetsAt),
   });
@@ -120,12 +154,7 @@ test("a paused turn holds one follow-up through a message sent meanwhile, and Re
 
     // A message sent during the pause is an ordinary message: it is delivered
     // at once, ahead of the held follow-up.
-    const sent = await request.post("/api/message", {
-      headers,
-      data: { conversationId, text: `Sent during the pause ${stamp}`, relayMode: "agent", model: "gpt-5.4-mini" },
-    });
-    expect(sent.ok()).toBeTruthy();
-    const sentId = String((await sent.json())?.messageId || "");
+    const sentId = await sendClaude(request, headers, conversationId, `Sent during the pause ${stamp}`);
     expect(await dequeueNext(seed)).toBe(sentId);
 
     // The CLI refuses it as well: still one follow-up, still held.
@@ -142,7 +171,7 @@ test("a paused turn holds one follow-up through a message sent meanwhile, and Re
     const after = await (await request.get("/api/usage-limit", { headers })).json();
     expect(after.pauses.map((pause) => pause.conversationId)).not.toContain(conversationId);
 
-    const answered = await respondAsWorker(held[0].id, { conversationId, text: "carried on", model: "gpt-5.4-mini", mode: "agent" });
+    const answered = await respondAsWorker(held[0].id, { conversationId, text: "carried on", model: CLAUDE_MODEL, mode: "agent" });
     expect(answered.ok).toBeTruthy();
     // The answer is where the user looks for it: below what was written
     // during the pause, not above it at the time of the first refusal. On
@@ -201,14 +230,9 @@ test("Cancel drops the held follow-up and nothing is sent at the reset", async (
     expect(withDb((db) => db.prepare(`SELECT COUNT(*) AS n FROM messages WHERE conversation_id = ? AND text LIKE 'Automatic message from OAR%'`).get(conversationId).n)).toBe(0);
 
     // The conversation is usable again: the next message is delivered.
-    const sent = await request.post("/api/message", {
-      headers,
-      data: { conversationId, text: `After the cancel ${stamp}`, relayMode: "agent", model: "gpt-5.4-mini" },
-    });
-    expect(sent.ok()).toBeTruthy();
-    const sentId = String((await sent.json())?.messageId || "");
+    const sentId = await sendClaude(request, headers, conversationId, `After the cancel ${stamp}`);
     expect(await dequeueNext(seed)).toBe(sentId);
-    await respondAsWorker(sentId, { conversationId, text: "answered", model: "gpt-5.4-mini", mode: "agent" });
+    await respondAsWorker(sentId, { conversationId, text: "answered", model: CLAUDE_MODEL, mode: "agent" });
   } finally {
     await request.post("/api/usage-limit/cancel", { headers, data: { conversationId } }).catch(() => {});
     await request.post(`/api/conversation/${conversationId}/archive`, { headers }).catch(() => {});

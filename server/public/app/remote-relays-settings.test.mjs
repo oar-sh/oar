@@ -383,6 +383,22 @@ test('"Agents may" saves the permission', async () => {
   assert.deepEqual(alerts, []);
 });
 
+test('each relay\'s two checkboxes have ids of that relay, and the label around each is its label', async () => {
+  await freshSection();
+  const boxes = [...row('rr-1').querySelectorAll('input[type="checkbox"]')];
+  assert.deepEqual(boxes.map((node) => node.id), ['remote-relay-browser-access-rr-1', 'remote-relay-pipeline-scripts-rr-1']);
+  for (const node of boxes) {
+    assert.equal(document.querySelectorAll(`#${node.id}`).length, 1, `${node.id} once on the page`);
+    assert.equal(node.parentElement.tagName, 'LABEL');
+    assert.equal(node.labels.length, 1);
+    assert.equal(node.labels[0], node.parentElement);
+  }
+  assert.deepEqual(boxes.map((node) => node.labels[0].textContent.trim()), ['may use my linked browsers', 'run pipeline scripts for it']);
+  // Any other character of a relay's id is spelled out, so the id stays a plain CSS name.
+  assert.equal(settings.relayIdPart('rr-1'), 'rr-1');
+  assert.equal(settings.relayIdPart('a b/c.d'), 'a_20_b_2f_c_2e_d');
+});
+
 test('"may use my linked browsers" is off by default and saves browserAccess', async () => {
   await freshSection();
   const box = row('rr-1').querySelector('input.remote-relay-browser-access-toggle');
@@ -395,6 +411,21 @@ test('"may use my linked browsers" is off by default and saves browserAccess', a
   await settle();
   assert.deepEqual(requests.find((entry) => entry.method === 'PATCH'), { method: 'PATCH', path: '/api/remote-relays/rr-1', body: { browserAccess: true } });
   assert.equal(row('rr-1').querySelector('input.remote-relay-browser-access-toggle').checked, true);
+  assert.deepEqual(alerts, []);
+});
+
+test('"run pipeline scripts for it" is off by default, says a script runs any command as this relay\'s user, and saves pipelineScripts', async () => {
+  await freshSection();
+  const box = row('rr-1').querySelector('input.remote-relay-pipeline-scripts-toggle');
+  assert.equal(box.checked, false);
+  assert.equal(box.getAttribute('aria-label'), 'run pipeline scripts for linux-test');
+  const label = row('rr-1').querySelector('label.remote-relay-pipeline-scripts');
+  assert.equal(label.title, 'Pipelines on linux-test may run their script steps on this relay: a script step runs any command as this relay\'s user. It also needs permission "full" for linux-test.');
+  assert.doesNotMatch(label.title, /workspace root/);
+  box.checked = true;
+  box.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+  await settle();
+  assert.deepEqual(requests.find((entry) => entry.method === 'PATCH'), { method: 'PATCH', path: '/api/remote-relays/rr-1', body: { pipelineScripts: true } });
   assert.deepEqual(alerts, []);
 });
 

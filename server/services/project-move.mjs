@@ -37,8 +37,8 @@
 // project moving and asks C's move-status path as above until C answers
 // imported (Accept) or refused (Refuse, with the person's reason). C's
 // Accept first asks A's move-check path whether the move is still open; A
-// holds it open for leaseMs then. A C without the offers table (an older
-// OAR, or one before migration 0049) imports at once, as before.
+// holds it open for leaseMs then. An older C, before 0049, imports at once;
+// this OAR without the offers table (its 0049 failed) refuses the import.
 //
 // The person on A may withdraw an open move (move-status with withdraw: C
 // ends an offer it holds). Only C's answer ends a move: A never cancels it
@@ -386,6 +386,9 @@ export function checkExport(exported) {
  * `parts` from createProjectParts; `registry` and `client` reach the paired
  * relays; `outbox` the tracker outbox (or null); `projectRefs` the
  * sessions' refs (or null); `auditWrite(entry)` the dispatcher's.
+ * `parts.importsAtOnceForTests` (createProjectParts' option; the server
+ * never sets it): without the offers table an import lands at once, as an
+ * OAR before 0049 does. Without it such a relay refuses the import.
  */
 export function createProjectMove({
   parts,
@@ -491,6 +494,7 @@ export function createProjectMove({
       service.moves.commit(row.project_id, { toRelayId: row.peer_relay_id });
       projectRefs?.repoint?.({ oldHome: self, projectId: row.project_id, newHome: row.peer_relay_id, answered: true, sliceIds: (rows?.slices || []).map((slice) => slice.id) });
       parts?.filings?.()?.repoint?.({ oldHome: self, projectId: row.project_id, newHome: row.peer_relay_id });
+      parts?.groupLinks?.()?.moved?.({ project: rows?.project, groups: rows?.groups, from: self, to: row.peer_relay_id, self });
       outbox?.retarget?.(self, row.project_id, row.peer_relay_id);
       stmts().settle.run('committed', null, iso(), row.move_id);
       return true;
@@ -824,6 +828,7 @@ export function createProjectMove({
     stmts().insert.run(moveId, 'in', projectId, relayId, 'imported', at, at, null);
     projectRefs?.repoint?.({ oldHome: relayId, projectId, newHome: self, answered: true, sliceIds: rows.slices.map((slice) => slice.id) });
     parts?.filings?.()?.repoint?.({ oldHome: relayId, projectId, newHome: self });
+    parts?.groupLinks?.()?.moved?.({ project: rows.project, groups: rows.groups, from: relayId, to: self, self });
     return inserted;
   }
 
@@ -865,6 +870,9 @@ export function createProjectMove({
         logIn('import_project', relayId, answer.duplicate ? 'ok' : 'offered');
         return answer;
       }
+      // Never without the person's card: a relay whose 0049 did not run
+      // (db-schema retries it next boot) lands nothing.
+      if (parts?.importsAtOnceForTests !== true) throw moveError(REMOTE_RELAY_ERROR_CODES.unsupported, 409, 'this relay cannot take a moved project before a database upgrade');
       const seq = service.transact(() => land(service, moveId, relayId, rows), { immediate: true });
       logIn('import_project', relayId, 'ok');
       return { moveId, imported: true, projectId, key: rows.project.key, historySeq: seq };

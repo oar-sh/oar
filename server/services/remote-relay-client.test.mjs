@@ -81,6 +81,35 @@ test('a body adds Content-Type, is JSON-encoded and uses the custom token', asyn
   assert.deepEqual(Object.keys(options.headers).sort(), ['Accept', 'Authorization', 'Content-Type', 'x-oar-remote-hops', 'x-oar-remote-origin']);
 });
 
+test('raw: a 2xx answer is the Response with its body unread; the timeout covers only the headers; a refusal fails as usual', async () => {
+  const { calls, fetchImpl } = recordingFetch(() => new Response('the bytes', { status: 200, headers: { 'content-type': 'application/octet-stream' } }));
+  const client = createClient(fetchImpl);
+  const response = await client.request(relayB, 'GET', '/api/remote-pipelines/file-content', { query: { run: 'r' }, raw: true, timeoutMs: 20 });
+  assert.ok(response instanceof Response);
+  assert.equal(calls[0].options.headers.Accept, '*/*');
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(calls[0].options.signal.aborted, false, 'a long body is not cut by the timeout');
+  assert.equal(await response.text(), 'the bytes');
+
+  const caller = new AbortController();
+  const slow = createClient(async (_url, options) => {
+    calls.push({ options });
+    return new Response('x');
+  });
+  await slow.request(relayB, 'GET', '/api/remote-pipelines/file-content', { raw: true, signal: caller.signal });
+  caller.abort();
+  assert.equal(calls.at(-1).options.signal.aborted, true, 'the caller\'s signal still ends the read');
+
+  const refusing = createClient(async () => jsonResponse({ ok: false, code: 'changed', error: 'changed' }, { status: 409 }));
+  await assert.rejects(refusing.request(relayB, 'GET', '/api/remote-pipelines/file-content', { raw: true }), (error) => {
+    assert.equal(error.status, 409);
+    assert.equal(error.detail, 'changed');
+    return true;
+  });
+  const late = createClient((_url, options) => new Promise((_resolve, reject) => options.signal.addEventListener('abort', () => reject(options.signal.reason))));
+  await assert.rejects(late.request(relayB, 'GET', '/api/remote-pipelines/file-content', { raw: true, timeoutMs: 20 }), { code: REMOTE_RELAY_ERROR_CODES.offline });
+});
+
 test('redirects are refused, so the token never follows one', async () => {
   const client = createClient(async () => new Response(null, { status: 302, headers: { location: 'https://login.example.test/' } }));
   await assert.rejects(client.request(relayA, 'GET', '/api/status'), (error) => {
@@ -250,6 +279,15 @@ test('probe reads the identity route and normalises it', async () => {
   });
   assert.equal(calls[0].url, 'https://relay-b.example.test/api/relay/identity');
   assert.equal(calls[0].options.headers.Authorization, `Bearer ${CUSTOM_TOKEN}`);
+});
+
+test('probe keeps the tracker level (remoteRelays.projects) when it is a whole number above 0', async () => {
+  for (const [projects, kept] of [[4, 4], [1, 1], [0, undefined], ['4', 4], [2.5, undefined], [null, undefined]]) {
+    const { fetchImpl } = recordingFetch(() => jsonResponse({ relayId: 'relay-remote-0002', name: 'linux-test', remoteRelays: { protocol: 2, projects } }));
+    const identity = await createClient(fetchImpl).probe('https://relay-b.example.test/', CUSTOM_TOKEN);
+    assert.equal(identity.projects, kept, String(projects));
+    assert.equal('projects' in identity, kept !== undefined);
+  }
 });
 
 test('probe reads capabilities.answerLink: true only when the relay says so', async () => {

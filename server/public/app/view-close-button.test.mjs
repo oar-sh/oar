@@ -48,6 +48,7 @@ history.initSessionHistory({
   closeStatusView: record('status'),
   closeMediaView: record('media'),
   closeProjectsView: mainViews.closeProjectsView,
+  closePipelinesView: record('pipelines'),
 });
 mainViews.startProjectsView();
 
@@ -61,7 +62,7 @@ test('the markup: ✕ in the header\'s actions, right before ︙, hidden until a
   assert.match(html, /<button id="view-close-btn" class="header-icon-btn" type="button" title="Close" aria-label="Close" hidden>✕<\/button>\n\s*<div id="chat-actions-menu-wrap">/);
   assert.equal(button.parentElement.id, 'chat-header-actions');
   assert.deepEqual(VIEW_CLOSE_VIEWS.map((entry) => [entry.view, entry.label]), [
-    ['projects', 'Close Projects'], ['inbox', 'Close Inbox'], ['status', 'Close Status'], ['media', 'Close Media'],
+    ['projects', 'Close Projects'], ['pipelines', 'Close Pipelines'], ['inbox', 'Close Inbox'], ['status', 'Close Status'], ['media', 'Close Media'],
   ]);
   assert.equal(viewInTranscriptPlace(null), null);
 });
@@ -88,9 +89,9 @@ test('hidden in a conversation; shown with its label in each of the four views; 
   document.body.classList.remove('phone-typing');
 });
 
-test('a tap closes the Inbox, Status and Media with Back\'s closer, back to the session history stands on', async () => {
+test('a tap closes the Inbox, Status, Media and Pipelines with Back\'s closer, back to the session history stands on', async () => {
   history.noteConversationShown('conv-origin', 'replace');
-  for (const view of ['inbox', 'status', 'media']) {
+  for (const view of ['inbox', 'status', 'media', 'pipelines']) {
     closed.length = 0;
     document.body.classList.add(`${view}-view-active`);
     await wait();

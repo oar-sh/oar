@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { REMOTE_RELAY_ERROR_CODES as CODES } from '../../shared/remote-relay-contract.mjs';
 import { PROJECT_ERRORS as E } from './project-service.mjs';
@@ -214,6 +217,55 @@ test('elm refuses a key it holds: tin clears, the project takes writes again, an
   assert.equal(late.body.details.reason, 'refused_before');
   assert.equal(w.elm.count('projects', w.quince.id), 0);
   assertStayed(w);
+});
+
+test('elm without the offers table (its 0049 did not run) refuses the import: nothing lands without the card, the move id is refused for good, tin clears', async () => {
+  const w = world({ atOnce: false });
+  const refused = {
+    status: 409,
+    body: { ok: false, code: CODES.unsupported, error: 'This relay cannot take a moved project before a database upgrade.', relay: 'elm-test' },
+  };
+  const replies = [];
+  w.after.push((record, reply) => {
+    if (record.path === IMPORT) replies.push(reply);
+  });
+  await assert.rejects(w.move(), refusal(MOVE.refused, { reason: 'target_refused', code: CODES.unsupported }));
+  assert.deepEqual(replies, [refused]);
+  assert.equal(w.sent(IMPORT).length, 1);
+  assert.equal(w.sent(STATUS).length, 0, 'a refusal elm gave settles it');
+  const [out] = w.tin.moves();
+  assert.deepEqual([out.state, out.code], ['cancelled', CODES.unsupported]);
+  for (const table of ['projects', 'project_milestones', 'project_slices', 'project_links', 'project_groups', 'project_history', 'project_verifications']) {
+    assert.equal(w.elm.count(table, w.quince.id), 0, `${table} on elm`);
+  }
+  assert.deepEqual(w.elm.moves().map((row) => [row.direction, row.state, row.code]), [['in', 'refused', CODES.unsupported]]);
+  assert.ok(w.elm.logs.includes(`[remote-relays] peer import_project relay=${IDS.tin.slice(0, 8)} → ${CODES.unsupported}`), w.elm.logs.join('\n'));
+  const [sent] = w.sent(IMPORT);
+  assert.deepEqual(await w.elm.peerFrom('tin', 'import_project', { ...sent.body, moveId: newMoveId() }), refused);
+  assert.equal(w.elm.count('projects', w.quince.id), 0);
+  assertStayed(w);
+});
+
+test('only the project parts and the move name importsAtOnceForTests: no route, tool argument, peer payload, setting or env var of the server reaches it', () => {
+  const root = fileURLToPath(new URL('../../', import.meta.url));
+  const named = [];
+  const walk = (dir) => {
+    for (const entry of readdirSync(join(root, dir), { withFileTypes: true })) {
+      const path = `${dir}/${entry.name}`;
+      if (entry.isDirectory()) {
+        if (entry.name !== 'node_modules') walk(path);
+      } else if (/\.(mjs|js|cjs)$/.test(entry.name) && !/\.test\.mjs$|-test-harness\.mjs$/.test(entry.name)) {
+        if (readFileSync(join(root, path), 'utf8').includes('importsAtOnceForTests')) named.push(path);
+      }
+    }
+  };
+  for (const dir of ['server', 'shared', 'scripts', 'bin']) {
+    if (existsSync(join(root, dir))) walk(dir);
+  }
+  assert.deepEqual(named.sort(), ['server/services/project-move.mjs', 'server/services/project-tool.mjs']);
+  // Parts built as the server builds them (server-runtime.mjs names no such
+  // option): off, so the import without the offers table is the 409 above.
+  assert.equal(world({ atOnce: false }).elm.parts.importsAtOnceForTests, false);
 });
 
 test('elm refuses an id it holds, an import meant for another relay, or one whose home is not the key\'s relay', async () => {

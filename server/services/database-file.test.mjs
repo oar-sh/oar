@@ -386,7 +386,7 @@ function writeStartupOnlyDatabase(file, { extraKey = false, pushSubscription = f
     insert.run('push_vapid_public_key', 'k', '2026-11-02T10:00:00.000Z');
     insert.run('push_vapid_private_key', 'k', '2026-11-02T10:00:00.000Z');
     insert.run('relay_last_exit', '{}', '2026-11-02T10:05:00.000Z');
-    if (extraKey) insert.run('relay_name', 'renamed on the old version', '2026-11-02T10:01:00.000Z');
+    if (extraKey) insert.run(typeof extraKey === 'string' ? extraKey : 'relay_name', 'renamed on the old version', '2026-11-02T10:01:00.000Z');
     db.prepare("INSERT INTO model_selector_state (id, source, updated_at) VALUES (1, 'bootstrap', '2026-11-02T10:00:00.000Z')").run();
     db.prepare("INSERT INTO model_variants (variant_id, base_model_id, provider, label, updated_at) VALUES ('m', 'm', 'github', 'M', '2026-11-02T10:00:00.000Z')").run();
     db.exec("CREATE TABLE IF NOT EXISTS relay_restart_orchestrator (id INTEGER PRIMARY KEY CHECK (id = 1), state TEXT NOT NULL DEFAULT 'idle', updated_at TEXT)");
@@ -419,8 +419,10 @@ test('(a) a copilot.db only an earlier version\'s start wrote, beside a used oar
   }
 });
 
-test('(b) the same plus one more setting, (c) plus one push subscription: refused, both named, nothing changed', () => {
-  for (const variant of [{ extraKey: true }, { pushSubscription: true }]) {
+// The relay id is such a setting: a paired relay may know it, so a database
+// that holds it is never set aside (a bare start makes none, pipeline-parts.mjs).
+test('(b) the same plus one more setting (the relay id among them), (c) plus one push subscription: refused, both named, nothing changed', () => {
+  for (const variant of [{ extraKey: true }, { extraKey: 'relay_instance_id' }, { pushSubscription: true }]) {
     const dir = tempDir();
     try {
       usedOar(dir);

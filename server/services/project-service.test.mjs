@@ -243,6 +243,26 @@ test('a person from another relay is refused; a person without a relay id is thi
   assert.equal(service.readHistory('alpha').entries.at(-1).actor.relayId, SELF);
 });
 
+test('viaRelayId: the person from a paired relay\'s page is stored with via; any other kind, or a via naming this relay, is refused', () => {
+  const { service, db } = seeded();
+  const rows = historyCount(db);
+  for (const actor of [
+    { ...agent('conv-a', ['slices']), viaRelayId: OTHER_RELAY },
+    { ...peer('conv-b', ['slices']), viaRelayId: OTHER_RELAY },
+    { ...cli, viaRelayId: OTHER_RELAY },
+    { kind: 'person', viaRelayId: SELF },
+  ]) {
+    assert.throws(() => service.setSliceState(actor, 'alpha', 's1', { state: 'ready' }),
+      (error) => error instanceof ProjectError && error.code === E.invalid && error.details?.field === 'actor.viaRelayId', actor.kind);
+  }
+  assert.equal(historyCount(db), rows, 'a refused actor writes nothing');
+  assert.equal(sliceRow(db, 's1').state, 'planned');
+  assert.equal(service.setSliceState({ kind: 'person', viaRelayId: OTHER_RELAY, relayName: 'relay B' }, 'alpha', 's1', { state: 'ready' }).state, 'ready');
+  const stored = service.readHistory('alpha').entries.at(-1).actor;
+  assert.equal(stored.relayId, SELF, 'still this relay\'s person');
+  assert.equal(stored.via, OTHER_RELAY, 'actorRecord keeps via');
+});
+
 test('a refused write id stays refused on repeat; a moving project is not stored', () => {
   const { service, db } = seeded();
   assert.throws(() => service.setSliceState(agent('conv-a'), 'alpha', 's1', { state: 'verified' }, { writeId: 'w-2' }), code(E.transition));

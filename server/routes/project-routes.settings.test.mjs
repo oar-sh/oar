@@ -61,7 +61,8 @@ function routesOf(relay, { registry = relay.registry, client = relay.client } = 
 }
 
 // Each relay's identity is this OAR's. world() stands for relays that
-// import a moved project at once, without the offers table; world({ offers:
+// import a moved project at once, without the offers table, as an OAR before
+// 0049 does (the parts take importsAtOnceForTests); world({ offers:
 // true }) for ones whose person accepts it on a card first.
 function makeRelay(w, name, { offers = false } = {}) {
   const db = new Database(':memory:');
@@ -69,7 +70,7 @@ function makeRelay(w, name, { offers = false } = {}) {
   if (!offers) db.exec(`DROP TABLE ${PROJECT_MOVE_OFFERS_TABLE}`);
   const relay = { name, db, logs: [] };
   relay.logger = { log: (line) => relay.logs.push(String(line)), warn: (line) => relay.logs.push(String(line)) };
-  relay.parts = createProjectParts({ db, selfRelayId: () => IDS[name], now: () => w.clock.now, logger: relay.logger });
+  relay.parts = createProjectParts({ db, selfRelayId: () => IDS[name], now: () => w.clock.now, logger: relay.logger, ...(offers ? {} : { importsAtOnceForTests: true }) });
   relay.entries = Object.keys(IDS).filter((other) => other !== name).map((other) => ({
     id: `r-${other}`, relayId: IDS[other], name: `${other}-test`, url: `https://${other}.example.test`, permission: 'full', epoch: 0,
   }));

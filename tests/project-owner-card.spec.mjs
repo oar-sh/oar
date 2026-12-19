@@ -211,13 +211,20 @@ test.describe.serial("the owner verifies", () => {
 
   test("a paired relay lists it read-only: Open there to the home relay's page, no answer buttons", async ({ page }) => {
     const item = await askVerify("wiring", "Wiring tested end to end.");
-    // B's first read of A, before it holds a key of A's, asks A for one: the
-    // list comes with a later read.
+    // A shows its Inbox only to a relay signed in with the key it gave: B
+    // reads it once it holds that key and its row for A is online (the
+    // call that confirmed the key counts as a check).
+    await expect.poll(async () => {
+      const { payload } = await apiB("/api/remote-relays");
+      const home = (payload?.relays || []).find((relay) => relay.name === "harbour-test");
+      return home?.peerKey?.theirKey === true && home?.lastStatus === "online";
+    }, { timeout: 20_000, intervals: [250, 500, 1_000] }).toBe(true);
+    // Well under the health interval: the list comes without B's next check.
     await expect.poll(async () => {
       const { payload } = await apiB("/api/inbox");
       const home = (payload?.relays || []).find((relay) => relay.name === "harbour-test");
       return (home?.items || []).some((entry) => entry.id === item.id);
-    }, { timeout: 60_000, intervals: [1_000, 2_000, 5_000] }).toBe(true);
+    }, { timeout: 15_000, intervals: [500, 1_000, 2_000] }).toBe(true);
     await openApp(page, DESKTOP, relayB);
     await openInbox(page);
     const there = page.locator('.inbox-relay:has(.inbox-relay-name:text-is("harbour-test"))');

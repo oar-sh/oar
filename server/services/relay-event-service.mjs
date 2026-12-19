@@ -136,6 +136,12 @@ import { createLateReplyDelivery, createLateReplyService } from './relay-late-re
 import { queueIntoConversation, unarchivedConversationEvent } from '../repositories/queue-insert.mjs';
 import { PROJECT_CHANGED_DETAIL_FIELDS, createProjectEventHooks } from './project-changed-events.mjs';
 import { BROWSER_TAB_DETAIL_FIELDS, BROWSER_TAB_URL_MAX, createBrowserTabEventDrops, createBrowserTabEventHooks } from './browser-tab-events.mjs';
+import { createPipelineBusTaps } from './pipeline-bus-taps.mjs';
+import { createPipelineEventHooks } from './pipeline-changed-events.mjs';
+import { RELAY_EVENT_PRUNE_SQL } from './relay-event-prune-sql.mjs';
+import { createRelayEventObservers } from './relay-event-observers.mjs';
+
+export { RELAY_EVENT_PRUNE_SQL };
 
 export const RELAY_EVENT_SUBSCRIPTIONS_SOCKET_EVENT = 'relay_event_subscriptions';
 export const RELAY_EVENT_SELF_RELAY_ID = 'self';
@@ -184,22 +190,6 @@ export const RELAY_EVENT_SERVED_RETENTION_SQL = Object.freeze({
     WHERE ${SERVED_RANGE} AND created_at < ? GROUP BY subscription_id
   `,
   deleteServedExpired: `DELETE FROM relay_events WHERE ${SERVED_RANGE} AND created_at < ?`,
-});
-// Delivered events past their keep, unless their event row is still pending
-// (its text is rebuilt from them when more events are appended).
-export const RELAY_EVENT_PRUNE_SQL = Object.freeze({
-  deleteDeliveredBefore: `
-    DELETE FROM relay_events
-    WHERE delivered_at IS NOT NULL AND delivered_at < ?
-      AND NOT EXISTS (SELECT 1 FROM queue WHERE queue.id = relay_events.message_id AND queue.status IN ('pending', 'parked'))
-  `,
-  // An ended mirror whose end the paired relay has not confirmed waits.
-  deleteEndedSubscriptionsBefore: `
-    DELETE FROM relay_event_subscriptions WHERE ended_at IS NOT NULL AND ended_at < ? AND remote_sync IS NULL
-  `,
-  deleteEndedSubscriptionsBeforeNoSync: `
-    DELETE FROM relay_event_subscriptions WHERE ended_at IS NOT NULL AND ended_at < ?
-  `,
 });
 // A turn_end held while the watcher waits for that turn's reply goes anyway
 // this long after the wait should have ended (a wait that never reported).
@@ -300,6 +290,10 @@ export function createRelayEventService({
     .prepare(`PRAGMA table_info(relay_event_subscriptions)`).all().some((column) => column.name === 'subscriber_relay_id');
   const projectHooks = createProjectEventHooks({ db, error: (code, message) => new RelayEventError(code, message) });
   const browserTabHooks = createBrowserTabEventHooks({ error: (code, message) => new RelayEventError(code, message) });
+  // The pipeline engine's: its bus hears its steps' sessions (plan S2.7); its edges are pipeline_changed events.
+  const pipelineTaps = createPipelineBusTaps();
+  const observers = createRelayEventObservers();
+  const pipelineHooks = createPipelineEventHooks({ db, error: (code, message) => new RelayEventError(code, message) });
 
   const sql = available ? {
     insertSubscription: db.prepare(`
@@ -677,6 +671,7 @@ export function createRelayEventService({
       ...(options.quiet ? { quietHours: options.quiet } : {}),
       ...(options.exclude.length ? { exclude: options.exclude } : {}),
       ...projectHooks.shape(row),
+      ...pipelineHooks.shape(row),
       createdAt: row.created_at,
       ...(row.ended_at ? { endedAt: row.ended_at, endReason: row.end_reason || null } : {}),
       firedCount: Number(row.fired_count || 0),
@@ -807,7 +802,7 @@ export function createRelayEventService({
 
   /**
    * What a subscribe asks for, checked: `{ all, ids, types, matchText,
-   * stalled, heartbeat, options, projectId }`. Throws RelayEventError (`invalid`,
+   * stalled, heartbeat, options, projectId, pipelineId }`. Throws RelayEventError (`invalid`,
    * `notFound`). `ownId` is the watcher, never watched by itself.
    * `relayLevel` allows relay_restarted (this relay's own watchers only); a
    * subscription that names nothing else needs no sessions.
@@ -825,11 +820,13 @@ export function createRelayEventService({
     ownId = '',
     relayLevel = false,
     project = null,
+    pipeline = null,
   }) {
     const all = scope === 'all';
     const ids = all ? [] : [...new Set((Array.isArray(sessionIds) ? sessionIds : []).map(toText).filter(Boolean))];
     const named = Array.isArray(events) ? events.map(toText).filter(Boolean) : [];
     const projectId = projectHooks.check({ project, named, all, ids, heartbeatMinutes });
+    const pipelineId = pipelineHooks.check({ pipeline, named, all, ids, heartbeatMinutes, local: relayLevel });
     const relayLevelNamed = named.filter((type) => RELAY_EVENT_RELAY_LEVEL_TYPES.includes(type));
     if (relayLevelNamed.length && !relayLevel) {
       throw new RelayEventError('invalid', `${relayLevelNamed.join(', ')} is about the relay the watcher runs on and cannot be watched on another relay (an outage there shows as link_lost and link_restored).`);
@@ -869,7 +866,7 @@ export function createRelayEventService({
       ? null
       : Math.min(RELAY_EVENT_LIMITS.heartbeatMinutesMax, Math.max(RELAY_EVENT_LIMITS.heartbeatMinutesMin, Math.trunc(Number(heartbeatMinutes))));
     if (heartbeat !== null && !Number.isFinite(heartbeat)) throw new RelayEventError('invalid', 'heartbeat_minutes must be a number of minutes');
-    return { all, ids, types, matchText: toText(match) ? String(match) : null, stalled, heartbeat, options, projectId };
+    return { all, ids, types, matchText: toText(match) ? String(match) : null, stalled, heartbeat, options, projectId, pipelineId };
   }
 
   /**
@@ -891,12 +888,13 @@ export function createRelayEventService({
     quietHours = null,
     exclude = null,
     project = null,
+    pipeline = null,
   } = {}) {
     if (!available) throw new RelayEventError('unavailable', 'Event subscriptions are not available on this relay right now (its storage is missing; see the server log).');
     const watcher = toText(watcherConversationId);
     if (!isLive(conversation(watcher))) throw new RelayEventError('notFound', 'The watching conversation was not found or is archived.');
     const prepared = prepareSubscription({
-      scope, sessionIds, events, match, stalledMinutes, heartbeatMinutes, digestMinutes, quietHours, exclude, ownId: watcher, relayLevel: true, project,
+      scope, sessionIds, events, match, stalledMinutes, heartbeatMinutes, digestMinutes, quietHours, exclude, ownId: watcher, relayLevel: true, project, pipeline,
     });
     const { all, ids, types } = prepared;
     browserTabHooks.check({ types });
@@ -919,6 +917,7 @@ export function createRelayEventService({
       );
       storeOptions(id, prepared.options);
       projectHooks.store(id, prepared.projectId);
+      pipelineHooks.store(id, prepared.pipelineId);
     })();
     const subscription = shapeSubscription(sql.getSubscription.get(id));
     // The watched set starts from what it is doing now: all_idle fires when
@@ -1101,6 +1100,7 @@ export function createRelayEventService({
 
   /** A conversation was archived or deleted: its subscriptions and its place in others end. */
   function noteConversationGone(conversationId, { deleted = false } = {}) {
+    pipelineTaps.gone(conversationId, { deleted });
     if (!available) return;
     const id = toText(conversationId);
     if (!id) return;
@@ -1176,6 +1176,7 @@ export function createRelayEventService({
     if (!available || !RELAY_EVENT_TYPES.includes(type)) return 0;
     const id = toText(sessionId);
     if (!id) return 0;
+    observers.tell(type, id, detail);
     const rows = localWatchRows().filter((row) => wants(row, { type, detail }) && subscriptionCovers(row, id));
     if (!rows.length) return 0;
     const event = buildEvent(type, id, detail);
@@ -2519,6 +2520,7 @@ export function createRelayEventService({
 
   /** A turn ended with a reply (`status` done or stopped). */
   function noteTurnEnd({ conversationId, queueMessageId = '', replyText = '', status = 'done' } = {}) {
+    pipelineTaps.turnEnd({ conversationId, queueMessageId, replyText, status });
     if (!available) return;
     // Its prompts' senders that no longer wait get the reply now; a steered
     // prompt's reply came with this turn too.
@@ -2539,6 +2541,7 @@ export function createRelayEventService({
 
   /** A turn or the session failed: `kind` turn_failed, usage_limit, worker_died. */
   function noteError({ conversationId, kind = 'turn_failed', message = '', queueMessageId = '' } = {}) {
+    pipelineTaps.turnError({ conversationId, kind, message, queueMessageId });
     if (!available) return;
     lateReplies?.nudge(RELAY_EVENT_SELF_RELAY_ID, conversationId);
     record('error', conversationId, {
@@ -2670,6 +2673,7 @@ export function createRelayEventService({
 
   /** The tracker's edge: a background task started or ended. */
   function noteTaskEdge({ type, conversationId, task } = {}) {
+    pipelineTaps.taskEdge({ type, conversationId, task });
     if (!available || !task) return;
     if (type === 'task_started' || type === 'task_finished' || type === 'task_failed') {
       record(type, conversationId, {
@@ -2964,14 +2968,19 @@ export function createRelayEventService({
     recordProjectOutbox,
     recordProjectVerification,
     recordProjectReopened,
-    ...projectHooks.api({ isAvailable: () => available, localWatchRows, wants, buildEvent, enqueueForRows, endSubscription, broadcast, log }),
+    ...observers.project(projectHooks.api({ isAvailable: () => available, localWatchRows, wants, buildEvent, enqueueForRows, endSubscription, broadcast, log })),
     ...browserTabHooks.api({ isAvailable: () => available, localWatchRows, wants, buildEvent, enqueueForRows }),
     dropHeldBrowserTabs,
+    ...observers.pipeline(pipelineHooks.api({ isAvailable: () => available, localWatchRows, wants, buildEvent, enqueueForRows, endSubscription, broadcast, log })),
+    observeEvents: observers.add,
+    usePipelineBus: pipelineTaps.use,
+    noteAbsorbed: pipelineTaps.absorbed,
+    noteSessionMoved: pipelineTaps.moved,
     areOptionsAvailable: () => optionsAvailable,
     noteTurnEnd,
     noteError,
     noteQuestion,
-    noteQuestionAnswered,
+    noteQuestionAnswered: observers.answered(noteQuestionAnswered),
     noteBoardSettled,
     noteTaskEdge,
     noteConversationGone,

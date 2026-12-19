@@ -124,16 +124,18 @@ export const heldDetailsStore = createHeldDetailsStore();
 import { loadKeepingLiveRows, shouldKeepTranscriptOnReload } from './transcript-reload-freshness.mjs';
 import { createInfiniteLoader } from './infinite-loader.js';
 import {
-  buildNewConversationModelChoices,
   newConversationContextTierState,
   preselectNewConversationModel,
   newChatModelStorageKey,
   NO_MODELS_TEXT,
-  reasoningChoicesForProviderModel,
   resolvePreferredReasoningEffort,
 } from './new-conversation-model-choice.mjs';
-import { buildCatalogModelOptions } from './model-selector-options.mjs';
-import { isReasoningOffUnsupported, reasoningEffortOptionLabel, reasoningEffortOptionTitle } from './reasoning-effort-labels.mjs';
+import {
+  normalizePickerProvider as normalizeNewConversationProviderType,
+  pickerEffortChoices,
+  pickerEffortLabel,
+  pickerModelChoices,
+} from './provider-model-picker.mjs';
 import { rememberImageComposerValues } from './image-composer-ui.js';
 import {
   conversationProviderIndicatorKey,
@@ -145,7 +147,6 @@ import { decorateGroupProjectLines, projectGroupMenuItems } from './projects-ui.
 import {
   CLAUDE_CLOUD_PROVIDER,
   buildCloudSourceWarnings,
-  claudeCloudModelIds,
   cloudBootstrapErrorModel,
   cloudFolderStatusText,
   cloudRepoAccess,
@@ -159,6 +160,7 @@ import {
   validateCloudSourceInputs,
 } from './claude-cloud-ui.mjs';
 import { conversationOriginInfo } from './remote-relay-origin-view.mjs';
+import { pipelinePillHtml, pipelinePillModel } from './pipeline-active-pill.mjs';
 import { relayEventWatchedInfoText } from './relay-event-subscriptions-ui.js';
 import { relayScheduleInfoText } from './relay-schedules-ui.js';
 import {
@@ -833,6 +835,8 @@ function paintConvList() {
     });
     if (infoEntries.length) convListRowInfo.set(String(c.id), infoEntries);
     const infoButtonHtml = conversationRowInfoButtonHtml(c.id, infoEntries);
+    // The pipeline it works for now: a tap opens that run (not the row).
+    const pipelinePill = IS_SHARED_VIEW ? '' : pipelinePillHtml(pipelinePillModel(c));
     const groupClass = item.kind === 'head' ? ' conv-group-head' : (item.kind === 'member' ? ' conv-group-member' : '');
     const groupAttr = item.kind === 'head' || item.kind === 'member' ? ` data-group-id="${escHtml(item.group.id)}"` : '';
     // A head row's title is the group's name, coloured by all its rows.
@@ -852,7 +856,7 @@ function paintConvList() {
     return `
     <div class="conv-item worker-ui-${view.visualState}${view.working ? ' conv-working' : ''}${c.id === currentConvId ? ' active' : ''}${c.archived ? ' archived' : ''}${groupClass}" data-conversation-id="${c.id}"${groupAttr}${toneAttr} onclick="openConversation('${c.id}',{fromList:true})">
       ${titleRowHtml}
-      <div class="conv-meta"><span class="conv-meta-primary"><span class="conv-meta-date">${fmtDate(c.updatedAt)}</span><span class="conv-meta-count"> · ${c.messageCount} msg${c.messageCount !== 1 ? 's' : ''}</span></span>${item.kind === 'head' ? groupPillHtml(item) : ''}${infoButtonHtml}${providerIndicatorHtml}</div>
+      <div class="conv-meta"><span class="conv-meta-primary"><span class="conv-meta-date">${fmtDate(c.updatedAt)}</span><span class="conv-meta-count"> · ${c.messageCount} msg${c.messageCount !== 1 ? 's' : ''}</span></span>${pipelinePill}${item.kind === 'head' ? groupPillHtml(item) : ''}${infoButtonHtml}${providerIndicatorHtml}</div>
       ${c.archived
         ? `<button class="conv-archive" onclick="unarchiveConv(event,'${c.id}')" title="Unarchive" aria-label="Unarchive">📂</button>`
         : `<button class="conv-archive" onclick="archiveConv(event,'${c.id}')" title="Archive" aria-label="Archive">🗄️</button>`}
@@ -924,7 +928,7 @@ const convListRowInfo = new Map();
  */
 function conversationRowInfoEntries({ origin = null, watched = '', scheduled = '' } = {}) {
   const entries = [];
-  if (origin?.label) entries.push({ id: 'origin', short: 'started by an agent', label: origin.label, origin });
+  if (origin?.label) entries.push({ id: 'origin', short: origin.kind === 'pipeline' ? 'pipeline step' : 'started by an agent', label: origin.label, origin });
   if (watched) entries.push({ id: 'watched', short: 'watched', label: watched });
   if (scheduled) entries.push({ id: 'scheduled', short: 'scheduled', label: scheduled });
   return entries;
@@ -944,9 +948,9 @@ function conversationRowInfoMenuItems(entries) {
       // when that conversation is gone by now.
       return { id: entry.id, label: entry.label, onSelect: () => { void openOriginConversation(null, { dataset: { originConversationId: origin.conversationId } }, { fromList: true }); } };
     }
-    if (origin?.kind === 'remote' && origin.href) {
-      // As the message badge of such an agent: its session on that relay.
-      return { id: entry.id, label: entry.label, onSelect: () => { window.open(origin.href, '_blank', 'noopener'); } };
+    if (origin?.href && (origin.kind === 'remote' || origin.kind === 'pipeline')) {
+      // As the message badge of such an agent: its session on that relay; a pipeline's run opens here (the header's link).
+      return { id: entry.id, label: entry.label, onSelect: () => { if (origin.kind === 'pipeline') void window.togglePipelinesView?.({ focus: origin.pipelineId }); else window.open(origin.href, '_blank', 'noopener'); } };
     }
     return { id: entry.id, label: entry.label, note: true };
   });
@@ -1420,6 +1424,7 @@ function showConversationUnknown(id, { lastOpenedBefore = '' } = {}) {
 export async function openConversation(id, options = {}) {
   // The Inbox owns the transcript like the status view does.
   const didLeaveStatusView = leaveViewsForTranscript();
+  if (didLeaveStatusView === null) return null; // a pipeline editor's unsaved changes kept
   document.getElementById('input-area')?.removeAttribute('hidden');
   const previousConversationId = String(currentConvId || '').trim();
   const nextConversationId = String(id || '').trim();
@@ -1590,96 +1595,26 @@ export async function openConversation(id, options = {}) {
   }
 }
 
-function normalizeNewConversationProviderType(value = '') {
-  const normalized = String(value || '').trim().toLowerCase();
-  if (normalized === 'openai' || normalized === 'openai-byok') return 'openai';
-  if (normalized === 'openai-image' || normalized === 'openai-image-byok') return 'openai-image';
-  if (normalized === 'claude') return 'claude';
-  if (normalized === 'claude-api') return 'claude-api';
-  if (normalized === CLAUDE_CLOUD_PROVIDER) return CLAUDE_CLOUD_PROVIDER;
-  if (normalized === 'cursor') return 'cursor';
-  if (normalized === 'grok') return 'grok';
-  if (normalized === 'deepseek') return 'deepseek';
-  return 'github';
-}
-
 function bootstrapProviderType(providerType = 'github') {
   const normalized = normalizeNewConversationProviderType(providerType);
   return normalized === 'openai-image' ? 'openai' : normalized;
 }
 
-function isOpenAIImageModelId(modelId = '') {
-  const value = String(modelId || '').trim().toLowerCase().replace(/^openai\//, '');
-  return value.startsWith('gpt-image-') || value.startsWith('dall-e-');
-}
-
-function isLikelyOpenAIModelId(modelId = '') {
-  const value = String(modelId || '').trim().toLowerCase().replace(/^openai\//, '');
-  if (!value) return false;
-  return /^gpt-/.test(value) || /^o[134](?:[.-]|$)/.test(value) || /^codex(?:[.-]|$)/.test(value);
-}
-
-function modelProvidersForCatalogModel(catalog = {}, modelId = '') {
-  const key = String(modelId || '').trim().toLowerCase();
-  if (!key) return [];
-  const providers = catalog?.providersByModel?.[key];
-  if (!Array.isArray(providers)) return [];
-  return providers.map((provider) => String(provider || '').trim().toLowerCase()).filter(Boolean);
-}
-
-// The models a provider's settings list (their `models`).
-function settingsModelIds(settings) {
-  return Array.isArray(settings?.models) ? settings.models.map((entry) => String(entry || '').trim()).filter(Boolean) : [];
-}
-
-function modelMatchesNewConversationProvider(catalog = {}, modelId = '', providerType = 'github') {
-  const normalizedModelId = String(modelId || '').trim();
-  if (!normalizedModelId) return false;
-  const providers = modelProvidersForCatalogModel(catalog, modelId);
-  const normalizedProvider = normalizeNewConversationProviderType(providerType);
-  const wantsOpenAI = normalizedProvider === 'openai' || normalizedProvider === 'openai-image';
-  const hasOpenAIByok = providers.includes('openai-byok');
-  const hasClaude = providers.includes('claude');
-  const hasCursor = providers.includes('cursor');
-  const hasGrok = providers.includes('grok');
-  const hasDeepSeek = providers.includes('deepseek');
-  const hasClaudeApi = providers.includes('claude-api');
-  if (wantsOpenAI) {
-    if (hasOpenAIByok || settingsModelIds(newConversationOpenAISettingsCache).includes(normalizedModelId)) return true;
-    // Fallback when provider metadata is temporarily stale/missing.
-    return providers.length === 0 && isLikelyOpenAIModelId(normalizedModelId);
-  }
-  // Each runtime's own rows, else the models its settings list.
-  if (normalizedProvider === 'claude') return hasClaude || settingsModelIds(newConversationClaudeSettingsCache).includes(normalizedModelId);
-  if (normalizedProvider === 'cursor') return hasCursor || settingsModelIds(newConversationCursorSettingsCache).includes(normalizedModelId);
-  if (normalizedProvider === 'grok') return hasGrok || settingsModelIds(newConversationGrokSettingsCache).includes(normalizedModelId);
-  if (normalizedProvider === 'deepseek') return hasDeepSeek || settingsModelIds(newConversationDeepSeekSettingsCache).includes(normalizedModelId);
-  if (normalizedProvider === 'claude-api') return hasClaudeApi || settingsModelIds(newConversationClaudeApiSettingsCache).includes(normalizedModelId);
-  // Claude API serves the Claude provider's ids: still none of Copilot's.
-  const claudeOnly = hasClaude && providers.every((provider) => provider === 'claude' || provider === 'claude-api');
-  if (claudeOnly) return false;
-  const cursorOnly = hasCursor && providers.every((provider) => provider === 'cursor');
-  if (cursorOnly) return false;
-  const grokOnly = hasGrok && providers.every((provider) => provider === 'grok');
-  if (grokOnly) return false;
-  const deepseekOnly = hasDeepSeek && providers.every((provider) => provider === 'deepseek');
-  if (deepseekOnly) return false;
-  // Should a relay ever tag catalog rows for Claude Cloud, they are no more
-  // Copilot's than the other runtimes' rows are.
-  const exclusiveOnly = providers.length > 0 && providers.every((provider) => (
-    provider === 'claude' || provider === 'cursor' || provider === 'grok' || provider === 'deepseek'
-    || provider === 'claude-api' || provider === CLAUDE_CLOUD_PROVIDER
-  ));
-  if (exclusiveOnly) return false;
-  return providers.some((provider) => (
-    provider !== 'openai-byok'
-    && provider !== 'claude'
-    && provider !== 'cursor'
-    && provider !== 'grok'
-    && provider !== 'deepseek'
-    && provider !== 'claude-api'
-    && provider !== CLAUDE_CLOUD_PROVIDER
-  )) || !hasOpenAIByok;
+// What the shared picker (provider-model-picker.mjs) reads: the payloads this
+// modal loaded when it opened.
+function newConversationPickerSource(catalog = newConversationCatalogCache) {
+  return {
+    catalog: catalog || {},
+    settings: {
+      openai: newConversationOpenAISettingsCache,
+      claude: newConversationClaudeSettingsCache,
+      claudeApi: newConversationClaudeApiSettingsCache,
+      claudeCloud: newConversationClaudeCloudSettingsCache,
+      cursor: newConversationCursorSettingsCache,
+      grok: newConversationGrokSettingsCache,
+      deepseek: newConversationDeepSeekSettingsCache,
+    },
+  };
 }
 
 function openAIImageSizesForModel(modelId = '') {
@@ -1771,10 +1706,8 @@ async function populateNewConversationReasoningSelect(selectedModel = '') {
   }
   syncNewConversationReasoningLabel(provider);
   const catalog = newConversationCatalogCache || await loadModelCatalog() || {};
-  const efforts = reasoningChoicesForProviderModel(catalog || {}, {
-    provider: provider === 'openai-image' ? 'openai' : provider,
-    modelId,
-  });
+  const source = newConversationPickerSource(catalog);
+  const efforts = pickerEffortChoices(source, provider, modelId);
   select.innerHTML = '';
   if (!efforts.length) {
     const option = document.createElement('option');
@@ -1786,13 +1719,12 @@ async function populateNewConversationReasoningSelect(selectedModel = '') {
     if (status) status.textContent = 'Reasoning metadata unavailable for this model.';
     return;
   }
-  const reasoningOffUnsupported = isReasoningOffUnsupported(catalog, provider, modelId);
   for (const effort of efforts) {
     const option = document.createElement('option');
     option.value = effort;
-    option.textContent = reasoningEffortOptionLabel(effort, { reasoningOffUnsupported });
-    const optionTitle = reasoningEffortOptionTitle(effort);
-    if (optionTitle) option.title = optionTitle;
+    const { label, title } = pickerEffortLabel(source, provider, modelId, effort);
+    option.textContent = label;
+    if (title) option.title = title;
     select.appendChild(option);
   }
   // A DeepSeek chat with nothing remembered starts at DeepSeek's own default.
@@ -1855,28 +1787,10 @@ async function populateNewConversationModelSelect(providerType = 'github') {
   const catalog = newConversationCatalogCache || await loadModelCatalog();
   if (!catalog || !Array.isArray(catalog.models)) return false;
   const normalizedProvider = normalizeNewConversationProviderType(providerType);
-  const isCloud = normalizedProvider === CLAUDE_CLOUD_PROVIDER;
-  // Claude Cloud brings its own list (the tab's models), not catalog rows.
-  const eligibleModels = isCloud
-    ? claudeCloudModelIds(newConversationClaudeCloudSettingsCache)
-    : catalog.models
-      .map((modelId) => String(modelId || '').trim())
-      .filter((modelId) => modelMatchesNewConversationProvider(catalog, modelId, normalizedProvider))
-      .filter((modelId) => (
-        normalizedProvider !== 'openai-image' || isOpenAIImageModelId(modelId)
-      ));
-  // The same builder the composer's #model-select uses, on the same catalog,
-  // so the two pickers agree on order and wording by construction. The modal
-  // used to borrow labels from the composer, which is scoped to the OPEN
-  // conversation's provider and so knew nothing about the models of another.
-  const hasAuto = eligibleModels.some((modelId) => modelId.toLowerCase() === 'auto');
-  const choices = buildNewConversationModelChoices(
-    buildCatalogModelOptions(eligibleModels, {
-      metadataByModel: catalog.modelMetadataByModel || {},
-      // The merged metadata knows Copilot's windows, not Claude's or the cloud's.
-      annotateContextWindow: normalizedProvider !== 'claude' && normalizedProvider !== 'claude-api' && !isCloud,
-    }).filter((option) => hasAuto || option.value.toLowerCase() !== 'auto'),
-  );
+  // The shared picker's list (provider-model-picker.mjs): Claude Cloud's own
+  // models, else the catalog rows of this provider, built as the composer's
+  // #model-select builds them, so the pickers agree on order and wording.
+  const choices = pickerModelChoices(newConversationPickerSource(catalog), normalizedProvider);
   for (const choice of choices) {
     const option = document.createElement('option');
     option.value = choice.value;

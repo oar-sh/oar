@@ -53,7 +53,8 @@ export async function toggleMediaView({ returnTo = '', leaveOthers = () => {}, f
     else await showNothingOpen();
     return;
   }
-  leaveOthers();
+  // A pipeline editor's owner who keeps its unsaved changes stays there.
+  if (leaveOthers() === false) return;
   previousConversationId = String(currentConvId || '').trim();
   active = true;
   setCurrentConv(null);

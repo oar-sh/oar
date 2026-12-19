@@ -9,11 +9,12 @@ import {
   REMOTE_RELAY_PROJECT_PEER_PATHS as PEER_PATHS,
 } from '../../shared/remote-relay-contract.mjs';
 import { applySchema } from '../db-schema.mjs';
+import { GROUP_LINKS_TABLE } from '../migrations/0068-project-group-links.mjs';
 import { createAgentRightsService } from './agent-rights-service.mjs';
 import { PROJECT_ERRORS as E } from './project-service.mjs';
 import { pausedBootstrapRefusal } from './project-pause-hold.mjs';
 import { RULES_UNREAD_BLOCK } from './project-rules.mjs';
-import { createProjectPeer } from './project-peer.mjs';
+import { PEER_HANDLER_PERMISSION, createProjectPeer, peerActionPermission } from './project-peer.mjs';
 import { createProjectParts } from './project-tool.mjs';
 import { PROJECTS_CAPABILITY, PROJECTS_WITH_VERSIONS } from './project-remote.mjs';
 import { tagPrincipal } from './relay-principal.mjs';
@@ -317,6 +318,8 @@ test('the home checks the arguments again, and a write needs its write id, a lis
     [{ writeId: undefined }, E.invalid],
     [{ writeId: 'has space' }, E.invalid],
     [{ writeId: 'x'.repeat(121) }, E.invalid],
+    // The owner path's namespace (`<relay>:owner:<sent>`) is not an agent's.
+    [{ writeId: 'owner:5f0c' }, E.invalid],
     [{ projectRightsAllowed: 'slices' }, E.invalid],
     [{ projectRightsAllowed: { slices: true } }, E.invalid],
     [{ origin: { relayId: IDS.oak } }, E.invalid],
@@ -331,6 +334,199 @@ test('the home checks the arguments again, and a write needs its write id, a lis
   assert.equal(filtered.body.code, E.rightRequired);
   assert.match(filtered.body.error, /calling relay did not grant the agent right "slices"/);
   assert.equal(w.tin.history(), before);
+});
+
+test('the home checks its own permission for the pairing per action, whatever the calling relay allowed', async () => {
+  const w = world();
+  const oakOnTin = w.tin.entry('oak');
+  const refused = (permission, action, needed) => ({
+    status: 403,
+    body: {
+      ok: false,
+      code: CODES.forbidden,
+      error: `This relay gives yours the permission "${permission}"; ${action} needs "${needed}". Nothing was read or changed.`,
+      permission,
+      needed,
+    },
+  });
+  const state = () => ({ history: w.tin.history(), project: w.tin.project('quince'), s1: w.tin.slice(w.quince.id, 's1'), s2: w.tin.slice(w.quince.id, 's2') });
+  const origin = peerWrite(w).origin;
+  const reorder = peerWrite(w, { args: { project: w.quince.id, slices: { milestone: 'm1', order: ['s2', 's1'] } }, projectRightsAllowed: ['projects', 'slices', 'milestones'] });
+  const proposal = { args: { project: w.quince.id, text: 'Label every row.' }, origin };
+  const before = state();
+
+  oakOnTin.permission = 'read';
+  for (const [action, body] of [
+    ['list_projects', { args: {}, origin }],
+    ['read_project', { args: { project: w.quince.id }, origin }],
+    ['next_slice', { args: { project: w.quince.id }, origin }],
+  ]) {
+    const answer = await w.tin.peer(action, body);
+    assert.equal(answer.status, 200, `${action}: ${JSON.stringify(answer.body)}`);
+  }
+  assert.deepEqual(await w.tin.peer('update_slice', peerWrite(w)), refused('read', 'update_slice', 'prompt'));
+  assert.deepEqual(await w.tin.peer('propose_rule', proposal), refused('read', 'propose_rule', 'prompt'));
+  assert.deepEqual(await w.tin.peer('update_project', reorder), refused('read', 'update_project', 'full'));
+  assert.deepEqual(state(), before);
+
+  oakOnTin.permission = 'prompt';
+  assert.deepEqual(await w.tin.peer('update_project', reorder), refused('prompt', 'update_project', 'full'));
+  assert.deepEqual(state(), before);
+  const slice = await w.tin.peer('update_slice', peerWrite(w));
+  assert.equal(slice.status, 200, JSON.stringify(slice.body));
+  assert.ok(w.tin.history() > before.history, 'the slice write is recorded');
+
+  oakOnTin.permission = 'full';
+  const project = await w.tin.peer('update_project', { ...reorder, writeId: 'w-2' });
+  assert.equal(project.status, 200, JSON.stringify(project.body));
+});
+
+test('each action beyond the tracker\'s needs its own level of the pairing\'s permission here; below it the handler is never called', async () => {
+  const w = world();
+  assert.deepEqual({ ...PEER_HANDLER_PERMISSION }, {
+    check_commit: 'read',
+    project_activity: 'read',
+    session_lineage: 'read',
+    commit_check_result: 'prompt',
+    release_claims: null,
+    import_project: null,
+    move_status: null,
+    move_check: null,
+    project_reopened: null,
+    owner_page: null,
+    owner_write: null,
+    group_link: null,
+  });
+  assert.equal(peerActionPermission('unlisted_action', true), 'full', 'a handler not listed needs full');
+  const actions = [...Object.keys(PEER_HANDLER_PERMISSION), 'unlisted_action'];
+  const atRead = ['check_commit', 'project_activity', 'session_lineage', 'release_claims', 'import_project', 'move_status', 'move_check', 'project_reopened', 'owner_page', 'owner_write', 'group_link'];
+  const allowed = { read: atRead, prompt: [...atRead, 'commit_check_result'], full: actions };
+  const called = [];
+  const handlers = Object.fromEntries(actions.map((action) => [action, async () => {
+    called.push(action);
+    return { handled: action };
+  }]));
+  const peer = createProjectPeer({ parts: w.tin.parts, registry: w.tin.registry, selfName: async () => 'tin-test', handlers, logger: quiet });
+  const oakOnTin = w.tin.entry('oak');
+  const before = w.tin.history();
+  for (const permission of ['read', 'prompt', 'full']) {
+    oakOnTin.permission = permission;
+    for (const action of actions) {
+      called.length = 0;
+      const answer = await peer.handle({ action, req: tagPrincipal({ headers: {}, body: {} }, peerPrincipal(oakOnTin)), inbound: { inboundEnabled: () => true } });
+      if (allowed[permission].includes(action)) {
+        assert.deepEqual(answer, { status: 200, body: { ok: true, relay: 'tin-test', handled: action } }, `${permission} ${action}`);
+        assert.deepEqual(called, [action]);
+        continue;
+      }
+      const needed = action === 'commit_check_result' ? 'prompt' : 'full';
+      assert.deepEqual(answer, {
+        status: 403,
+        body: {
+          ok: false,
+          code: CODES.forbidden,
+          error: `This relay gives yours the permission "${permission}"; ${action} needs "${needed}". Nothing was read or changed.`,
+          permission,
+          needed,
+        },
+      }, `${permission} ${action}`);
+      assert.deepEqual(called, [], `${permission} ${action}: the handler is not called`);
+    }
+  }
+  assert.equal(w.tin.history(), before);
+});
+
+test('the wired re-check result from a pairing that is read-only here is refused before its handler; the reads at read pass the gate', async () => {
+  const w = world();
+  const oakOnTin = w.tin.entry('oak');
+  oakOnTin.permission = 'read';
+  const state = () => ({ history: w.tin.history(), s1: w.tin.slice(w.quince.id, 's1'), s2: w.tin.slice(w.quince.id, 's2') });
+  const before = state();
+  assert.deepEqual(await w.tin.peer('commit_check_result', { jobId: 'job-1', commit: '1'.repeat(40), result: 'ok' }), {
+    status: 403,
+    body: {
+      ok: false,
+      code: CODES.forbidden,
+      error: 'This relay gives yours the permission "read"; commit_check_result needs "prompt". Nothing was read or changed.',
+      permission: 'read',
+      needed: 'prompt',
+    },
+  });
+  assert.deepEqual(state(), before);
+  for (const action of Object.keys(PEER_HANDLER_PERMISSION).filter((name) => name !== 'commit_check_result')) {
+    const answer = await w.tin.peer(action, {});
+    assert.notEqual(answer.body.code, CODES.forbidden, `${action}: ${JSON.stringify(answer.body)}`);
+    assert.notEqual(answer.body.code, CODES.unsupported, `${action} is wired: ${JSON.stringify(answer.body)}`);
+  }
+  assert.deepEqual(state(), before);
+  oakOnTin.permission = 'prompt';
+  const answer = await w.tin.peer('commit_check_result', { jobId: 'job-1', commit: '1'.repeat(40), result: 'ok' });
+  assert.notEqual(answer.body.code, CODES.forbidden, JSON.stringify(answer.body));
+  assert.deepEqual(state(), before, 'no pending check to answer: nothing changes');
+});
+
+test('group_link from a read-only pairing: the caller writes its own mirror rows and detaches only its own groups; another home\'s rows stay', async () => {
+  const w = world();
+  // tin's notices to oak go through, so an attach on tin below is sent for real.
+  w.noOutbound.delete('tin');
+  for (const other of ['tin', 'elm']) w.oak.entry(other).permission = 'read';
+  for (const other of ['oak', 'elm']) w.tin.entry(other).permission = 'read';
+  w.oak.db.prepare(`INSERT INTO conversation_groups (id, name, parent_conversation_id, created_at, updated_at) VALUES ('grp_1', 'Crew', NULL, ?, ?)`).run(AT, AT);
+  const mirror = () => w.oak.db.prepare(`SELECT home_relay_id AS home, project_id AS project, group_id AS grp, attached, home_seq AS seq FROM ${GROUP_LINKS_TABLE} ORDER BY home_relay_id`).all();
+  const notice = (extra) => ({ args: { projectId: w.quince.id, groupId: 'grp_1', projectKey: 'quince', projectName: PROJECT_NAME, ...extra } });
+
+  // The home at read: its notice is stored under its own id.
+  assert.deepEqual(await w.oak.peer('group_link', notice({ attached: true, seq: 5 }), { from: 'tin' }), {
+    status: 200,
+    body: { ok: true, relay: 'oak-test', projectId: w.quince.id, groupId: 'grp_1', applied: true, attached: true },
+  });
+  const tinRow = { home: IDS.tin, project: w.quince.id, grp: 'grp_1', attached: 1, seq: 5 };
+  assert.deepEqual(mirror(), [tinRow]);
+
+  // Another relay naming the same project and group writes a row of its own.
+  const elmDetach = await w.oak.peer('group_link', notice({ attached: false, seq: 9 }), { from: 'elm' });
+  assert.equal(elmDetach.status, 200, JSON.stringify(elmDetach.body));
+  assert.deepEqual(mirror(), [{ home: IDS.elm, project: w.quince.id, grp: 'grp_1', attached: 0, seq: 9 }, tinRow]);
+  // Naming the home as another relay is refused; nothing changes.
+  const spoof = await w.oak.peer('group_link', notice({ attached: false, seq: 10, homeRelayId: IDS.tin }), { from: 'elm' });
+  assert.equal(spoof.status, 403, JSON.stringify(spoof.body));
+  assert.equal(spoof.body.code, E.ownerOnly);
+  assert.deepEqual(mirror(), [{ home: IDS.elm, project: w.quince.id, grp: 'grp_1', attached: 0, seq: 9 }, tinRow]);
+
+  // The group's relay at read: elm's group_deleted does not detach oak's group on tin; oak's does.
+  const tinService = w.tin.parts.service();
+  tinService.attachGroup(owner, 'quince', { relayId: IDS.oak, groupId: 'grp_9' });
+  const attachedOnTin = () => tinService.projectsWithGroup(IDS.oak, 'grp_9').length;
+  assert.equal(attachedOnTin(), 1);
+  const deleted = { args: { projectId: w.quince.id, groupId: 'grp_9', attached: false, reason: 'group_deleted' } };
+  const fromElm = await w.tin.peer('group_link', deleted, { from: 'elm' });
+  assert.equal(fromElm.status, 200, JSON.stringify(fromElm.body));
+  assert.equal(fromElm.body.detached, false);
+  assert.equal(attachedOnTin(), 1);
+  const fromOak = await w.tin.peer('group_link', deleted, { from: 'oak' });
+  assert.equal(fromOak.status, 200, JSON.stringify(fromOak.body));
+  assert.equal(fromOak.body.detached, true);
+  assert.equal(attachedOnTin(), 0);
+});
+
+test('a write its own relay allows is refused by the home whose pairing is read-only: sent once, nothing changed there', async () => {
+  const w = world({ permissions: { 'tin>oak': 'read' } });
+  w.oak.unlock('c-b', 'tin');
+  assert.equal(w.oak.entry('tin').permission, 'full');
+  const before = { history: w.tin.history(), s1: w.tin.slice(w.quince.id, 's1') };
+  const answer = await w.oak.run('update_slice', { relay: 'tin-test', project: 'quince', slice: 's1', state: 'ready' });
+  assert.equal(answer.status, 403, JSON.stringify(answer.body));
+  const name = w.oak.entry('tin').name;
+  assert.equal(answer.body.code, CODES.forbidden, JSON.stringify(answer.body));
+  assert.equal(answer.body.relay, name);
+  assert.equal(answer.body.remoteCode, CODES.forbidden);
+  assert.equal(answer.body.permission, 'read');
+  assert.equal(answer.body.needed, 'prompt');
+  assert.ok(answer.body.error.startsWith(`Relay "${name}" gives this relay the permission "read"; update_slice needs "prompt" there. Nothing was read or changed there.`), answer.body.error);
+  assert.equal(w.sent({ from: 'oak', to: 'tin', path: PEER_PATHS.update_slice }).length, 1, 'the caller allowed it and sent it');
+  assert.deepEqual({ history: w.tin.history(), s1: w.tin.slice(w.quince.id, 's1') }, before);
+  const read = await w.oak.run('read_project', { relay: 'tin-test', project: 'quince' });
+  assert.equal(read.status, 200, JSON.stringify(read.body));
 });
 
 test('a commit id padded with zeros is refused by the caller before it is sent, and by the home', async () => {

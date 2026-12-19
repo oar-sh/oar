@@ -1,0 +1,519 @@
+// The step handlers of the segment types that are not scripts or images
+// (plan S4): owner_gate, branch and http, and the prompt and verdict rules of
+// agent and check steps, whose sessions the executors pick (pipeline-
+// executors.mjs, PIPELINES-EXECUTORS).
+//
+// - owner_gate: the step holds with a card (the engine's step hold; for an
+//   owner_gate it skips the beforeOwnerCard hooks). The card names the run,
+//   carries the segment's options and the gate's inputs in its detail (a
+//   registered file as a link to the run's file route, any other ref as its
+//   path). An answer with one of the options ends the step with outputs
+//   { choice, note } and routes with `on:`; an answer with text only keeps
+//   the text as the note and asks again. No timer: a gate waits for the owner.
+// - branch: the `then` of the first `when` rule whose `if` holds, else
+//   `else`; neither is branch_no_match (shared/pipeline-conditions.mjs).
+// - http: the secrets the url, headers and body name are resolved first (an
+//   unset one fails the step before any request), the placeholders filled,
+//   and the request made (pipeline-http-request.mjs). The values stay in
+//   memory for the call; outputs and errors are redacted. A request cut off
+//   by a relay restart is sent again only for GET and HEAD.
+// - branch `matches` conditions run time-boxed (regexTestWithin).
+// - agent and check: the section's prompt with its placeholders filled (file
+//   refs as local paths), the inputs, the feedback of a send-back or retry,
+//   and the output ports; images go along as attachments. A check never
+//   runs in the session line of `executor_must_differ_from`, and its
+//   verdict { ok: false } fails the step with the findings (check_failed),
+//   which the next attempt gets as its feedback; the engine hands a
+//   step_result to the handler's onResult.
+
+import path from 'node:path';
+import vm from 'node:vm';
+
+import { fillPlaceholders, isFileRef, PLACEHOLDER_SECRET_NAME, renderPlaceholderValue, secretPlaceholderNames } from '../../shared/pipeline-placeholders.mjs';
+import { conditionRelayNames, pickBranchRoute } from '../../shared/pipeline-conditions.mjs';
+import { segmentOutputPorts } from '../../shared/pipeline-ports.mjs';
+import { performHttpRequest } from './pipeline-http-request.mjs';
+import { relayRead } from './pipeline-relay-offline.mjs';
+import { createImageHandler } from './pipeline-image-segment.mjs';
+import { redactSecretValues } from './relay-secret-service.mjs';
+
+export const SEGMENT_STEP_ERRORS = Object.freeze({
+  branchNoMatch: 'branch_no_match',
+  branchCondition: 'branch_condition',
+  placeholder: 'placeholder',
+  secretMissing: 'secret_missing',
+  secretStore: 'secret_store_unavailable',
+  checkFailed: 'check_failed',
+  verdict: 'check_verdict',
+  timeout: 'timeout',
+  interrupted: 'interrupted_not_resent',
+});
+
+export const SEGMENT_LIMITS = Object.freeze({ question: 300, detail: 2000, note: 2000, inputText: 2000, findings: 50 });
+
+const FILE_TYPES = new Set(['file', 'image', 'model3d', 'audio', 'video', 'folder']);
+
+const isMap = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+const text = (value) => (typeof value === 'string' ? value.trim() : '');
+const clip = (value, max) => {
+  const all = String(value ?? '');
+  return all.length > max ? `${all.slice(0, max - 1)}…` : all;
+};
+const isRefList = (value) => Array.isArray(value) && value.length > 0 && value.every(isFileRef);
+
+/**
+ * The http segments of `newModel` whose `allow_private` turned true against
+ * `oldModel` (a new segment with it set counts): their keys. Pure; the
+ * rights check of a pipeline change asks the owner for these (lane B).
+ */
+export function privateAllowAdded(oldModel, newModel) {
+  const before = isMap(oldModel?.segments) ? oldModel.segments : {};
+  const after = isMap(newModel?.segments) ? newModel.segments : {};
+  const allows = (segment) => isMap(segment) && segment.type === 'http' && segment.allow_private === true;
+  return Object.keys(after).filter((key) => allows(after[key]) && !(Object.hasOwn(before, key) && allows(before[key])));
+}
+
+// -- scope ------------------------------------------------------------------------
+
+/** The run's placeholder scope: { inputs, upstream, run }. */
+export function placeholderScope(ctx, { inputs = ctx.inputs, upstream = {} } = {}) {
+  return {
+    inputs: isMap(inputs) ? inputs : {},
+    upstream,
+    run: { id: ctx.run?.id || '', marker: `${ctx.pipeline?.key || ctx.run?.pipelineKey || ''}#${ctx.run?.seq ?? ''}` },
+  };
+}
+
+/**
+ * The outputs of the run's segments as they stand for this step: the newest
+ * succeeded step of each segment that is not superseded, of the step's own
+ * fan-out item or outside every item. `steps` is readRun's list (insert order).
+ */
+export function upstreamOutputs(steps, step) {
+  const out = {};
+  for (const row of Array.isArray(steps) ? steps : []) {
+    if (!row || row.superseded || row.state !== 'succeeded' || !isMap(row.outputs) || row.id === step?.id) continue;
+    if (row.itemKey && row.itemKey !== (step?.itemKey || '')) continue;
+    out[row.segment] = row.outputs;
+  }
+  return out;
+}
+
+// -- owner gate -------------------------------------------------------------------
+
+const IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+const IMAGE_EXTENSIONS = /\.(png|jpe?g|webp|gif)$/i;
+
+/** An image the Inbox can show inline: by its media type, else by its name. */
+function isInlineImage(ref, name) {
+  const mime = text(ref.mime).toLowerCase();
+  return mime ? IMAGE_MIMES.has(mime) : IMAGE_EXTENSIONS.test(name);
+}
+
+/**
+ * A registered file is `<port>: <name> <run file route>`, an image
+ * `<port> (image): <name> <run file route>`: the Inbox shows that line's image
+ * inline on the relay's own pipeline cards (pipeline-card-images.mjs).
+ */
+function fileLine(port, ref, runId) {
+  const name = (text(ref.name) || path.posix.basename(String(ref.path).replace(/\\/g, '/')) || ref.path).replace(/\s+/g, ' ');
+  const fileId = text(ref.fileId);
+  if (!fileId || !runId) return `${port}: ${ref.path}`;
+  const label = isInlineImage(ref, name) ? `${port} (image)` : port;
+  return `${label}: ${name} /api/pipelines/runs/${encodeURIComponent(runId)}/files/${encodeURIComponent(fileId)}`;
+}
+
+/**
+ * The gate's card: { question, options, detail }; the detail is plain text, a
+ * line per input (a line per file; an image's line is shown inline).
+ */
+export function gateCard(ctx, { note = '' } = {}) {
+  const segment = ctx.segment || {};
+  const firstLine = String(segment.prompt || '').split('\n').map((line) => line.trim()).find(Boolean) || '';
+  const head = `Pipeline ${ctx.pipeline?.key || ctx.run?.pipelineKey || ''}, run ${ctx.run?.seq ?? ''}: ${ctx.step?.segment || ''}`;
+  const question = clip(firstLine ? `${head} — ${firstLine}` : head, SEGMENT_LIMITS.question);
+  const lines = [];
+  let textBudget = SEGMENT_LIMITS.inputText;
+  for (const [port, value] of Object.entries(isMap(ctx.inputs) ? ctx.inputs : {})) {
+    if (isFileRef(value)) lines.push(fileLine(port, value, ctx.run?.id));
+    else if (isRefList(value)) for (const ref of value) lines.push(fileLine(port, ref, ctx.run?.id));
+    else {
+      const rendered = renderPlaceholderValue(value) ?? '';
+      const shown = clip(rendered, Math.max(textBudget, 1));
+      textBudget = Math.max(0, textBudget - shown.length);
+      lines.push(`${port}: ${shown}`);
+    }
+  }
+  if (text(note)) lines.push(`Note so far: ${text(note)}`);
+  const options = Array.isArray(segment.options) ? segment.options.map(String) : [];
+  return { question, options, detail: clip(lines.join('\n'), SEGMENT_LIMITS.detail) };
+}
+
+export const ownerGateHandler = Object.freeze({
+  start(ctx) {
+    ctx.hold(gateCard(ctx));
+  },
+  onEvent(ctx, event) {
+    if (event?.kind === 'timeout') {
+      ctx.fail({ code: SEGMENT_STEP_ERRORS.timeout, message: 'the gate ran past its timeout' });
+      return;
+    }
+    if (event?.kind !== 'card_answered') return;
+    const data = isMap(event.data) ? event.data : {};
+    if (data.dismissed) return; // the engine keeps the hold; the run waits for the owner
+    const options = Array.isArray(ctx.segment?.options) ? ctx.segment.options.map(String) : [];
+    const choice = text(data.choice);
+    const answer = clip(text(data.answer), SEGMENT_LIMITS.note);
+    const kept = text(ctx.state()?.gateNote);
+    let picked = options.includes(choice) ? choice : null;
+    let note = answer;
+    if (!picked && options.includes(answer)) [picked, note] = [answer, ''];
+    if (!picked) {
+      // Text only: keep it as the note and ask again.
+      const merged = clip([kept, answer].filter(Boolean).join('\n'), SEGMENT_LIMITS.note);
+      ctx.setState({ gateNote: merged });
+      ctx.resume();
+      ctx.hold(gateCard(ctx, { note: merged }));
+      return;
+    }
+    const finalNote = note || kept;
+    const route = isMap(ctx.segment?.on) && text(ctx.segment.on[picked]) ? text(ctx.segment.on[picked]) : null;
+    ctx.complete({ choice: picked, note: finalNote }, { route, note: finalNote });
+  },
+  restore(ctx) {
+    // Held: the hold and its card are in the run. Started but not held yet: hold now.
+    if (ctx.step?.state === 'running') ctx.hold(gateCard(ctx, { note: ctx.state()?.gateNote || '' }));
+  },
+  cancel() {},
+});
+
+// -- branch -----------------------------------------------------------------------
+
+export const REGEX_MATCH_TIMEOUT_MS = 50;
+const regexContext = vm.createContext(Object.create(null));
+const regexScript = new vm.Script('new RegExp(source, flags).test(input)');
+
+/**
+ * A `matches` condition run on the relay's main thread, but in a vm with a
+ * time limit: a pattern that backtracks badly on the input throws instead of
+ * blocking the relay.
+ */
+export function regexTestWithin(regex, input, { timeoutMs = REGEX_MATCH_TIMEOUT_MS } = {}) {
+  regexContext.source = regex.source;
+  regexContext.flags = regex.flags;
+  regexContext.input = String(input);
+  try {
+    return regexScript.runInContext(regexContext, { timeout: timeoutMs }) === true;
+  } catch (error) {
+    if (error?.code === 'ERR_SCRIPT_EXECUTION_TIMEOUT') throw new Error(`the pattern did not finish within ${timeoutMs} ms on this input; simplify it`);
+    throw error;
+  } finally {
+    regexContext.input = '';
+  }
+}
+
+export const branchHandler = Object.freeze({
+  // relayOnline: the states of the relays its rules name (createBranchHandler), else such a rule fails.
+  start(ctx, relayOnline = null) {
+    const segment = ctx.segment || {};
+    const picked = pickBranchRoute(segment.when, segment.else, ctx.inputs, { match: regexTestWithin, relayOnline });
+    if (picked.error) {
+      ctx.fail({ code: SEGMENT_STEP_ERRORS.branchCondition, message: picked.error });
+      return;
+    }
+    if (!text(picked.route)) {
+      ctx.fail({ code: SEGMENT_STEP_ERRORS.branchNoMatch, message: 'no when rule holds and the branch has no else' });
+      return;
+    }
+    ctx.complete({}, { route: text(picked.route) });
+  },
+  restore(ctx) {
+    if (ctx.step?.state === 'running') this.start(ctx);
+  },
+  cancel() {},
+});
+
+/**
+ * The branch handler with `relayStates` (pipeline-relay-offline.mjs
+ * createRelayStates) for `relay <name> online|offline` conditions: the names
+ * the rules use are looked up once before the rules are tried, and kept in
+ * the step's state (`relays`: { name, state online|offline|unknown, probed,
+ * lastSeenAt } each; read_run shows them). A name no pairing has (removed
+ * after the save) reads offline.
+ */
+export function createBranchHandler({ relayStates = null } = {}) {
+  return Object.freeze({
+    async start(ctx) {
+      const segment = ctx.segment || {};
+      const names = conditionRelayNames((Array.isArray(segment.when) ? segment.when : []).map((rule) => rule?.if));
+      let relayOnline = null;
+      if (names.length && relayStates) {
+        const states = await relayStates.statesOf(names);
+        ctx.setState({ relays: [...states.values()].map(relayRead) });
+        relayOnline = (name) => states.get(String(name).toLowerCase())?.online === true;
+      }
+      branchHandler.start(ctx, relayOnline);
+    },
+    restore(ctx) {
+      if (ctx.step?.state === 'running') return this.start(ctx);
+      return undefined;
+    },
+    cancel() {},
+  });
+}
+
+// -- http -------------------------------------------------------------------------
+
+/**
+ * @param {object} deps
+ * @param {Function} deps.secrets       () => the relay secret service, or null
+ * @param {Function} [deps.upstream]    (ctx) => upstream outputs ({ segment: { port: value } })
+ * @param {Function} [deps.relayName]   () => this relay's name for messages
+ * @param {Function} [deps.request]     performHttpRequest (tests)
+ * @param {object}   [deps.requestDeps] its deps: lookup, transports (tests)
+ */
+export function createHttpHandler({ secrets = () => null, upstream = () => ({}), relayName = () => '', request = performHttpRequest, requestDeps = {} } = {}) {
+  async function start(ctx) {
+    const segment = ctx.segment || {};
+    const parts = { url: segment.url, headers: segment.headers, body: segment.body };
+    const names = secretPlaceholderNames(parts).filter((name) => PLACEHOLDER_SECRET_NAME.test(name));
+    let pairs = [];
+    if (names.length) {
+      const store = secrets();
+      if (!store) {
+        ctx.fail({ code: SEGMENT_STEP_ERRORS.secretStore, message: 'the secret store is not available on this relay' });
+        return;
+      }
+      let resolved;
+      try {
+        resolved = store.resolve(names);
+      } catch (error) {
+        ctx.fail({ code: SEGMENT_STEP_ERRORS.secretStore, message: clip(error?.message || 'the secret store is not available on this relay', 500) });
+        return;
+      }
+      if (resolved.missing.length) {
+        const where = text(relayName()) || 'this relay';
+        const list = resolved.missing.join(', ');
+        ctx.fail({ code: SEGMENT_STEP_ERRORS.secretMissing, message: `${resolved.missing.length === 1 ? 'secret' : 'secrets'} ${list} ${resolved.missing.length === 1 ? 'is' : 'are'} not set on ${where} (Settings → Secrets)` });
+        return;
+      }
+      pairs = resolved.pairs;
+    }
+    const values = new Map(pairs.map((pair) => [pair.name, pair.value]));
+    const scope = placeholderScope(ctx, { upstream: upstream(ctx) || {} });
+    const filled = fillPlaceholders(parts, scope, { secret: (name) => values.get(name) });
+    if (filled.problems.length) {
+      ctx.fail({ code: SEGMENT_STEP_ERRORS.placeholder, message: redactSecretValues(filled.problems.map((problem) => problem.message).join('; '), pairs) });
+      return;
+    }
+    let out;
+    try {
+      out = await request({
+        method: segment.method,
+        url: filled.value.url,
+        headers: filled.value.headers,
+        body: filled.value.body,
+        timeoutSeconds: segment.request_timeout_seconds,
+        expectStatus: segment.expect_status,
+        allowPrivate: segment.allow_private === true,
+      }, { ...requestDeps, secrets: pairs });
+    } catch (error) {
+      // Not the engine's handler_error: that message would carry a value unredacted.
+      ctx.fail({ code: 'http_failed', message: clip(redactSecretValues(String(error?.message || error), pairs), 2000) });
+      return;
+    }
+    if (out.ok) ctx.complete(out.outputs);
+    else ctx.fail({ code: out.code, message: out.message });
+  }
+  return Object.freeze({
+    start,
+    // A request in flight when the relay stopped is gone. A GET or HEAD is
+    // sent again (lost_on_restart is a free attempt); any other method may
+    // have taken effect, so the step fails as an ordinary attempt.
+    restore(ctx) {
+      const method = String(ctx.segment?.method || 'GET').toUpperCase();
+      if (method === 'GET' || method === 'HEAD') {
+        ctx.fail({ code: 'lost_on_restart', message: 'the relay restarted during the request' });
+        return;
+      }
+      ctx.fail({ code: SEGMENT_STEP_ERRORS.interrupted, message: `interrupted by relay restart; not re-sent because ${method} may not be idempotent` });
+    },
+    cancel() {},
+  });
+}
+
+// -- agent and check --------------------------------------------------------------
+
+function portLine(port) {
+  const bits = [port.type || 'text'];
+  if (port.required === false || port.default !== undefined) bits.push('optional');
+  if (isMap(port.constraints) && Object.keys(port.constraints).length) bits.push(JSON.stringify(port.constraints));
+  if (text(port.schema)) bits.push(`schema ${port.schema}`);
+  if (port.items !== undefined) bits.push(`items ${typeof port.items === 'string' ? port.items : JSON.stringify(port.items)}`);
+  return `- ${port.name} (${bits.join(', ')})${text(port.description) ? `: ${text(port.description)}` : ''}`;
+}
+
+/**
+ * The inputs with every file or folder ref (alone or in a list) carrying the
+ * local path on this relay: `localPathFor(ref, { run, step, relay })` copies
+ * a ref from another relay and answers its local path, or the whole ref as
+ * it goes on (the relay's own values; nothing of the claimed one is kept).
+ */
+export async function localInputs(ctx, localPathFor) {
+  const inputs = isMap(ctx.inputs) ? ctx.inputs : {};
+  if (typeof localPathFor !== 'function') return inputs;
+  // `ctx`, `port` and `idx`: a run input's file is registered for this step, named by its port.
+  const where = { run: ctx.run, step: ctx.step, relay: ctx.step?.relay || null, ctx };
+  const local = async (ref, port, idx = 0, list = false) => {
+    const got = await localPathFor(ref, { ...where, port, idx, list });
+    return isMap(got) ? got : { ...ref, path: got };
+  };
+  const out = {};
+  for (const [port, value] of Object.entries(inputs)) {
+    if (isFileRef(value)) out[port] = await local(value, port);
+    else if (isRefList(value)) out[port] = await Promise.all(value.map((ref, idx) => local(ref, port, idx, true)));
+    else out[port] = value;
+  }
+  return out;
+}
+
+/**
+ * The prompt of an agent or check step without the executor's step_result
+ * footer: { text, problems }. `inputs` are the local inputs (localInputs).
+ */
+export function buildStepPrompt(ctx, { inputs = ctx.inputs, upstream = {} } = {}) {
+  const segment = ctx.segment || {};
+  const scope = placeholderScope(ctx, { inputs, upstream });
+  const filled = fillPlaceholders(String(segment.prompt || ''), scope);
+  const parts = [filled.value.trim()];
+  const inputLines = Object.entries(isMap(inputs) ? inputs : {}).map(([port, value]) => {
+    const rendered = renderPlaceholderValue(value) ?? '';
+    return rendered.includes('\n') ? `- ${port}:\n${clip(rendered, SEGMENT_LIMITS.inputText).replace(/^/gm, '  ')}` : `- ${port}: ${clip(rendered, SEGMENT_LIMITS.inputText)}`;
+  });
+  if (inputLines.length) parts.push(`Inputs:\n${inputLines.join('\n')}`);
+  const feedback = (Array.isArray(ctx.feedback) ? ctx.feedback : []).filter(isMap);
+  const feedbackLines = [];
+  for (const entry of feedback) {
+    const findings = Array.isArray(entry.findings) ? entry.findings : (text(entry.findings) ? [entry.findings] : []);
+    if (!findings.length) continue;
+    feedbackLines.push(`From ${entry.segment || 'a later step'}${entry.attempt ? ` (attempt ${entry.attempt})` : ''}:`);
+    for (const finding of findings.slice(0, SEGMENT_LIMITS.findings)) feedbackLines.push(`- ${clip(finding, 500)}`);
+  }
+  if (feedbackLines.length) parts.push(`This step runs again. Address this feedback:\n${feedbackLines.join('\n')}`);
+  const ports = segmentOutputPorts(segment);
+  if (ports.length) parts.push(`Output ports:\n${ports.map(portLine).join('\n')}`);
+  if (segment.type === 'check') parts.push('verdict is { "ok": true or false, "findings": [text, ...] }; with ok false, list each problem as a finding.');
+  return { text: parts.filter(Boolean).join('\n\n'), problems: filled.problems };
+}
+
+/**
+ * The session lines a check must not run in: the newest succeeded step of
+ * `executor_must_differ_from` in this run (the same fan-out item first).
+ * [{ relayId, conversationId }].
+ */
+export function checkExclude(ctx, steps, selfRelayId = '') {
+  const target = text(ctx.segment?.executor_must_differ_from);
+  if (!target) return [];
+  const rows = (Array.isArray(steps) ? steps : []).filter((row) => row && row.segment === target && row.state === 'succeeded' && !row.superseded && row.conversationId);
+  const own = rows.filter((row) => (row.itemKey || '') === (ctx.step?.itemKey || ''));
+  const pick = (own.length ? own : rows).at(-1);
+  return pick ? [{ relayId: text(pick.relay) || text(selfRelayId), conversationId: pick.conversationId }] : [];
+}
+
+/** A check's verdict rule on a step_result: complete, or fail with the findings. */
+export function checkResult(ctx, outputs, { note = '' } = {}) {
+  const verdict = isMap(outputs) ? outputs.verdict : undefined;
+  const findings = isMap(verdict) && Array.isArray(verdict.findings) ? verdict.findings : null;
+  if (!isMap(verdict) || typeof verdict.ok !== 'boolean' || !findings || !findings.every((entry) => typeof entry === 'string')) {
+    ctx.fail({ code: SEGMENT_STEP_ERRORS.verdict, message: 'the verdict must be { ok: true or false, findings: a list of texts }' });
+    return false;
+  }
+  if (!verdict.ok) {
+    // The findings become the feedback of the next attempt (a retry of the
+    // check, or the step failure.then sends back to); a verdict that names
+    // no problem still tells it the check did not pass.
+    const list = findings.map(text).filter(Boolean).slice(0, SEGMENT_LIMITS.findings).map((entry) => clip(entry, 500));
+    const message = list.length ? `the check found ${list.length} problem${list.length === 1 ? '' : 's'}: ${clip(list[0], 300)}` : 'the check did not pass and named no problem';
+    ctx.fail({ code: SEGMENT_STEP_ERRORS.checkFailed, message, findings: list.length ? list : [message] });
+    return false;
+  }
+  return ctx.complete(outputs, { note });
+}
+
+/**
+ * The agent and check handlers over the executors.
+ *
+ * @param {object} deps
+ * @param {Function} deps.executors          () => { start, onEvent, ownTurnEnd } (pipeline-executors.mjs)
+ * @param {Function} [deps.steps]            (ctx) => the run's steps (readRun's list)
+ * @param {Function} [deps.localPathFor]     async (ref, { run, step, relay }) => local path, or the ref as it goes on
+ * @param {Function} [deps.attachableImages] async (inputs, ctx) => images to attach ({ path, mime, bytes } or paths)
+ * @param {Function} [deps.selfRelayId]      () => this relay's id
+ */
+export function createAgentHandlers({ executors, steps = () => [], localPathFor = null, attachableImages = null, selfRelayId = () => '' } = {}) {
+  async function start(ctx) {
+    let inputs;
+    try {
+      inputs = await localInputs(ctx, localPathFor);
+    } catch (error) {
+      ctx.fail({ code: error?.code || 'input_file', message: clip(error?.message || error, 2000) });
+      return false;
+    }
+    const rows = steps(ctx) || [];
+    const prompt = buildStepPrompt(ctx, { inputs, upstream: upstreamOutputs(rows, ctx.step) });
+    if (prompt.problems.length) {
+      ctx.fail({ code: SEGMENT_STEP_ERRORS.placeholder, message: clip(prompt.problems.map((problem) => problem.message).join('; '), 2000) });
+      return false;
+    }
+    let images = [];
+    try {
+      if (typeof attachableImages === 'function') images = await attachableImages(inputs, ctx);
+    } catch (error) {
+      // A refused image fails the step with its own code; it is never dropped.
+      ctx.fail({ code: error?.code || 'input_file', message: clip(error?.message || error, 2000) });
+      return false;
+    }
+    const exclude = ctx.segment?.type === 'check' ? checkExclude(ctx, rows, selfRelayId()) : [];
+    return executors().start(ctx, { text: prompt.text, images: Array.isArray(images) ? images : [], exclude });
+  }
+  function onEvent(ctx, event) {
+    if (executors().onEvent?.(ctx, event)) return;
+    if (event?.kind === 'timeout') {
+      ctx.fail({ code: SEGMENT_STEP_ERRORS.timeout, message: 'the step ran past its timeout' });
+      return;
+    }
+    if (event?.kind === 'turn_end' && executors().ownTurnEnd?.(ctx, event)) ctx.turnEndedWithoutResult();
+  }
+  // The step's session keeps running across a restart; its events reach the step again.
+  const restore = () => {};
+  const agent = Object.freeze({ start, onEvent, restore, cancel() {} });
+  const check = Object.freeze({ start, onEvent, restore, cancel() {}, onResult: checkResult });
+  return { agent, check };
+}
+
+/**
+ * Registers owner_gate, branch and http on the engine (agent and check when
+ * `executors` is given; image with them and `image`, createImageHandler's deps). Answers the registered types.
+ */
+export function registerSegmentHandlers(engine, { secrets = () => null, relayName = () => '', executors = null, localPathFor = null, attachableImages = null, selfRelayId = () => '', requestDeps, image = null, relayStates = null } = {}) {
+  const runSteps = (ctx) => {
+    try {
+      return engine.readRun(ctx.run.id)?.steps || [];
+    } catch {
+      return [];
+    }
+  };
+  const http = createHttpHandler({ secrets, relayName, upstream: (ctx) => upstreamOutputs(runSteps(ctx), ctx.step), requestDeps });
+  engine.registerHandler('owner_gate', ownerGateHandler);
+  engine.registerHandler('branch', relayStates ? createBranchHandler({ relayStates }) : branchHandler);
+  engine.registerHandler('http', http);
+  const types = ['owner_gate', 'branch', 'http'];
+  if (typeof executors === 'function') {
+    const { agent, check } = createAgentHandlers({ executors, steps: runSteps, localPathFor, attachableImages, selfRelayId });
+    engine.registerHandler('agent', agent);
+    engine.registerHandler('check', check);
+    if (image) engine.registerHandler('image', createImageHandler({ ...image, executors, attachableImages, steps: runSteps }));
+    types.push('agent', 'check', ...(image ? ['image'] : []));
+  }
+  return types;
+}

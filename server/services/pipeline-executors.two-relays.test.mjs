@@ -1,0 +1,456 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import Database from 'better-sqlite3';
+import express from 'express';
+
+import { applySchema } from '../db-schema.mjs';
+import { REMOTE_RELAY_PIPELINE_PEER_PATH } from '../../shared/remote-relay-contract.mjs';
+import { createSessionRepository } from '../repositories/session-repository.mjs';
+import { createMessageRepository } from '../repositories/message-repository.mjs';
+import { createRemoteRelayRepository } from '../repositories/remote-relay-repository.mjs';
+import { createConversationGroupRepository } from '../repositories/conversation-group-repository.mjs';
+import { registerSessionsRoutes } from '../routes/sessions-routes.mjs';
+import { createSessionWorkerRegistry } from './session-worker-registry-service.mjs';
+import { fakeSessionWorkerSupervisor } from '../feature-flags-test-harness.mjs';
+import { asAgent, asOwner, asPeer } from './relay-principal-test-harness.mjs';
+import { createRemoteRelayClient } from './remote-relay-client.mjs';
+import { createRemoteRelayDispatcher } from './remote-relay-dispatcher.mjs';
+import { failure } from './remote-relay-replies.mjs';
+import { createPipelineParts } from './pipeline-parts.mjs';
+import { createPipelineTool } from './pipeline-tool.mjs';
+import { createPipelineExecutors } from './pipeline-executors.mjs';
+import { readPipelineSessionRef } from '../public/app/pipeline-session-ref.mjs';
+import { listenOnFetchablePort } from '../../tests/helpers/fetchable-port.mjs';
+
+// EXE-PAIRED end to end over real HTTP: relay A ("home-a") runs a pipeline
+// whose step executes on its paired relay B ("peer-b"). A's real dispatcher
+// and executors reach B's real bootstrap and conversation routes through the
+// real relay client; B's session sends its step_result back through B's
+// pipeline tool to A's peer route. Only B's prompt intake and catalogue
+// routes are stand-ins (no CLI worker runs here). Names and keys are fake.
+
+const QUIET = { warn() {}, log() {} };
+const OWNER = { kind: 'person' };
+const MANUAL = { kind: 'manual', actor: { kind: 'person', conversationId: 'conv-owner' } };
+const KEY_A_TO_B = 'test-key-a-to-b';
+const KEY_B_TO_A = 'test-key-b-to-a';
+const OWNER_B = 'test-owner-b';
+const PIPELINE = [
+  '---',
+  'pipeline: one',
+  'version: 1',
+  'executor: { relay: peer-b, provider: github, model: gpt-5.4-mini, group: Builds }',
+  'segments:',
+  '  a:',
+  '    type: agent',
+  '---',
+  '',
+].join('\n');
+
+// The step's cwd from a run input, three runs at once.
+const PLACED = PIPELINE
+  .replace('executor: {', 'run: { parallel: 3 }\ninputs:\n  - { name: dir, type: text }\nexecutor: { cwd: "{{inputs.dir}}",')
+  .replace('    type: agent', '    type: agent\n    inputs: { dir: inputs.dir }');
+
+async function listen(app) {
+  const server = http.createServer(app);
+  await listenOnFetchablePort(server, '127.0.0.1');
+  return { server, baseUrl: `http://127.0.0.1:${server.address().port}` };
+}
+
+const close = (server) => new Promise((resolve) => { server.closeAllConnections?.(); server.close(() => resolve()); });
+
+async function until(check, what, ms = 8000) {
+  const end = Date.now() + ms;
+  for (;;) {
+    const value = await check();
+    if (value) return value;
+    if (Date.now() > end) assert.fail(`timed out waiting for ${what}`);
+    await new Promise((resolve) => { setTimeout(resolve, 10); });
+  }
+}
+
+/** Relay B: its conversation routes (real), a stand-in prompt intake and catalogue, its pipeline tool. */
+async function startPeer(home, { allowList = [] } = {}) {
+  const db = new Database(':memory:');
+  applySchema(db);
+  const stmts = { ...createSessionRepository(db), ...createMessageRepository(db) };
+  const repository = createRemoteRelayRepository(db);
+  const conversationGroups = createConversationGroupRepository(db);
+  const stamp = new Date().toISOString();
+  for (const id of ['conv-lead', 'conv-other']) {
+    db.prepare('INSERT INTO conversations (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)').run(id, id, stamp, stamp);
+  }
+  const group = conversationGroups.createGroup({ name: 'Builds', conversationIds: ['conv-lead'] }, stamp);
+  const requests = [];
+  const sent = [];
+  const roots = [];
+  let clock = Date.now();
+  const tick = () => new Date((clock += 1000)).toISOString();
+
+  const app = express();
+  app.use(express.json());
+  app.use((req, res, next) => {
+    const auth = String(req.headers.authorization || '');
+    if (auth === `Bearer ${KEY_A_TO_B}`) {
+      requests.push(`${req.method} ${req.path}`);
+      asPeer(req, home.entryOnPeer);
+      return next();
+    }
+    if (auth === `Bearer ${OWNER_B}`) {
+      asOwner(req);
+      return next();
+    }
+    return res.status(401).json({ ok: false, error: 'unauthorized' });
+  });
+  // Stand-ins: the catalogue a create reads, and the intake a send posts to (it queues the turn as a worker would claim it).
+  const catalog = {
+    '/api/status': { version: '0.9.45', defaultRelayMode: 'agent', supportedRelayModes: ['plan', 'ask', 'agent', 'autopilot'], pendingCount: 0, processingCount: 0, parkedCount: 0 },
+    '/api/models': { models: ['gpt-5.4-mini'], providersByModel: { 'gpt-5.4-mini': ['github-copilot'] } },
+  };
+  for (const [path, body] of Object.entries(catalog)) app.get(path, (_req, res) => res.json(body));
+  app.get('/api/relay-questions', (_req, res) => res.json({ questions: [] }));
+  app.post('/api/message', (req, res) => {
+    const { conversationId, text, messageId } = req.body || {};
+    const at = tick();
+    db.prepare(`INSERT INTO messages (id, conversation_id, role, text, timestamp) VALUES (?, ?, 'user', ?, ?)`).run(messageId, conversationId, text, at);
+    db.prepare(`INSERT INTO queue (id, conversation_id, text, status, timestamp) VALUES (?, ?, ?, 'processing', ?)`).run(messageId, conversationId, text, at);
+    sent.push({ conversationId, text, messageId, origin: req.body?.origin });
+    res.json({ ok: true, messageId });
+  });
+  const remoteRelayInbound = {
+    repository,
+    listRelays: () => [home.entryOnPeer],
+    getRelay: (id) => (id === home.entryOnPeer.id ? home.entryOnPeer : null),
+    selfNames: () => ['peer-b'],
+    inboundEnabled: () => true,
+    recordUnlock: () => {},
+    describeRelay: () => null,
+  };
+  registerSessionsRoutes(app, {
+    auth: (_req, _res, next) => next(),
+    io: { emit() {} },
+    db,
+    stmts,
+    runtimeState: {},
+    config: {},
+    parseAttachments: () => [],
+    hydrateAttachment: (v) => v,
+    relayActivityForResponse: () => [],
+    relayThoughtsForResponse: () => [],
+    buildContextResponseText: () => '',
+    readContextFromSessionEvents: () => [],
+    inFlightStateForConversation: () => null,
+    createCompactedConversation: () => null,
+    collectOrphanedUploadsFromConversation: () => [],
+    deleteOrphanedUploads: () => ({ deletedCount: 0 }),
+    queueCounts: () => ({ pendingCount: 0, processingCount: 0, parkedCount: 0 }),
+    getModelCatalogState: () => ({
+      models: ['gpt-5.4-mini'],
+      currentModel: 'gpt-5.4-mini',
+      defaultModel: 'gpt-5.4-mini',
+      reasoningByModel: { 'gpt-5.4-mini': ['none'] },
+      providersByModel: { 'gpt-5.4-mini': ['github-copilot'] },
+    }),
+    updateModelCatalog: () => ({}),
+    listModelVariantRows: () => [],
+    refreshModelVariantCatalogFromCli: async () => ({}),
+    setEnabledModelVariants: () => ({}),
+    SUPPORTED_REASONING_EFFORTS: ['none', 'low', 'medium', 'high'],
+    buildRelayReadyBannerData: () => ({}),
+    workspaceRootPayload: () => ({ recentWorkspaceRoots: [] }),
+    setWorkspaceRoot: () => ({ changed: false }),
+    setDefaultSessionWorkspaceRootPath: () => ({ changed: false }),
+    resolveConversationWorkspaceState: () => null,
+    updateConversationConfiguredWorkspaceRoot: ({ conversationId, rootPath }) => {
+      roots.push({ conversationId, rootPath });
+      return { ok: true };
+    },
+    learnConversationWorkspaceRoot: () => ({ ok: true }),
+    consumePendingSessionCwd: () => null,
+    getPendingSessionCwd: () => null,
+    workspaceRootAllowList: allowList,
+    processingTimeoutMs: 0,
+    localhostOnly: false,
+    listenHost: '127.0.0.1',
+    ensureSessionId: () => 'client-peer-1',
+    markCliOffline: () => {},
+    fetchUsageSummary: () => {},
+    ensureRuntimeSessionBinding: () => ({ id: 'runtime-session-1' }),
+    bootstrapRuntimeSessionBindings: () => ({ ok: true }),
+    configuredConversationSessionMode: 'conversation-bound',
+    SUPPORTED_RELAY_MODES: ['agent', 'ask', 'plan', 'autopilot'],
+    DEFAULT_RELAY_MODE: 'agent',
+    SUPPORTED_CONVERSATION_SESSION_MODES: ['conversation-bound'],
+    DEFAULT_CONVERSATION_SESSION_MODE: 'conversation-bound',
+    DEFAULT_MODEL: 'gpt-5.4-mini',
+    remotePath: () => null,
+    resolveSessionStateRoot: () => null,
+    sessionWorkerRegistry: createSessionWorkerRegistry(),
+    sessionWorkerSupervisor: fakeSessionWorkerSupervisor(),
+    // The archive stops no worker here: none runs, and none is looked for on this host.
+    sessionWorkerProcessInspector: { findProcessesForSessionAsync: () => [] },
+    sessionWorkerStopOverrides: {
+      platform: 'linux',
+      killImpl: () => {},
+      isPidAliveImpl: () => false,
+      killTmuxSessionImpl: () => {},
+      sleepImpl: async () => {},
+      gracefulTimeoutMs: 5,
+      escalationTimeoutMs: 5,
+      pollIntervalMs: 1,
+    },
+    sessionHistoryRefreshService: { evaluateRefreshIdleState: () => ({ idle: true }), replaceRetrievableHistory: () => {} },
+    sdkSessionImportService: null,
+    statusEventService: { recordSharedAccess: () => ({ event: null }) },
+    isSha256: () => false,
+    remoteRelayInbound,
+    conversationGroups,
+  });
+  const { server, baseUrl } = await listen(app);
+
+  // B's pipeline tool: a step_result of B's sessions goes to A through the real client.
+  const parts = createPipelineParts({ db, selfRelayId: () => 'relay-b', emit: () => {}, logger: QUIET });
+  const registry = {
+    get: (id) => (id === home.entryOnPeer.id ? home.entryOnPeer : null),
+    resolve: async (query) => (['home-a', 'relay-a'].includes(String(query).toLowerCase()) ? { relay: home.entryOnPeer } : null),
+    list: async () => [home.entryOnPeer],
+  };
+  const tool = createPipelineTool({
+    parts,
+    agentRights: () => ({ ensureRight: async () => ({ allowed: true, scope: 'once' }) }),
+    getCallerContext: async (conversationId) => ({ conversationId, hops: 0 }),
+    consumeRateLimit: () => null,
+    auditWrite: () => {},
+    localTarget: async () => ({ name: 'peer-b' }),
+    registry,
+    client: createRemoteRelayClient({ getOwnRelayId: () => 'relay-b' }),
+    relayAccess: () => ({ open: true }),
+    buildOrigin: async (ctx) => ({ conversationId: ctx.conversationId, relayName: 'peer-b' }),
+    mapRemoteError: (error, relay) => failure(Number(error.status) || 502, error.code, error.message, { relay: relay.name, remoteCode: error.remoteBody?.code }),
+    logger: QUIET,
+  });
+  // A step_result as B's agent in `conversationId` sends it (relay_tool on B).
+  const stepResult = (conversationId, input) => tool.run({
+    conversationId,
+    action: 'step_result',
+    args: { ...input },
+    req: asAgent({ body: {}, headers: {} }, conversationId),
+  });
+  // The turn of `messageId` ends on B: the reply under its prompt, the queue row done.
+  const finishTurn = (conversationId, messageId, text) => {
+    db.prepare(`INSERT INTO messages (id, conversation_id, role, text, timestamp, source_message_id) VALUES (?, ?, 'assistant', ?, ?, ?)`).run(`reply-${messageId}`, conversationId, text, tick(), messageId);
+    db.prepare(`UPDATE queue SET status = 'completed', response_message_id = ? WHERE id = ?`).run(`reply-${messageId}`, messageId);
+  };
+  const listOwn = async () => {
+    const response = await fetch(`${baseUrl}/api/conversations`, { headers: { Authorization: `Bearer ${OWNER_B}` } });
+    assert.equal(response.status, 200);
+    return (await response.json()).conversations.map((row) => row.id).sort();
+  };
+  const done = async () => {
+    await close(server);
+    parts.close();
+    db.close();
+  };
+  return { db, repository, conversationGroups, group, requests, sent, roots, baseUrl, stepResult, finishTurn, listOwn, done };
+}
+
+/** Relay A: the pipelines, its executors on the real dispatcher, its peer route for step results. */
+async function startHome({ permission = 'full', pipeline = PIPELINE, allowList = [] } = {}) {
+  const db = new Database(':memory:');
+  applySchema(db);
+  const home = { entryOnPeer: { id: 'rr_a', relayId: 'relay-a', name: 'home-a', url: '', permission: 'full', epoch: 0, tokenMode: 'custom', token: KEY_B_TO_A } };
+  const peerEntry = { id: 'rr_b', relayId: 'relay-b', name: 'peer-b', url: '', permission, epoch: 0, tokenMode: 'custom', token: KEY_A_TO_B };
+  const parts = createPipelineParts({ db, selfRelayId: () => 'relay-a', emit: () => {}, logger: QUIET });
+  const engine = parts.engine();
+  const registry = {
+    list: () => [peerEntry],
+    get: (id) => (id === peerEntry.id ? peerEntry : null),
+    resolve: (query) => (['peer-b', 'relay-b'].includes(String(query).replace(/^@/, '').toLowerCase()) ? { relay: peerEntry } : { error: 'unknown', names: [] }),
+    selfIdentity: () => ({ relayId: 'relay-a', name: 'home-a', publicUrl: home.entryOnPeer.url, version: '0.9.45', remoteRelays: { protocol: 2, inbound: true } }),
+    selfName: () => 'home-a',
+    instanceId: () => 'relay-a',
+  };
+  const client = createRemoteRelayClient({ getOwnRelayId: () => 'relay-a' });
+  const dispatcher = createRemoteRelayDispatcher({
+    registry,
+    client,
+    localClient: { request: async () => { throw new Error('no local calls in this test'); } },
+    getAgentSessionsSettings: () => ({ enabled: true }),
+    repository: createRemoteRelayRepository(db),
+    db,
+    getCallerContext: async (conversationId) => ({ conversationId, title: 'x', provider: 'github', mode: 'agent', hops: 0, origins: [] }),
+    requestApproval: async () => true,
+    logger: QUIET,
+    emitStatusEvent() {},
+  });
+  const executors = createPipelineExecutors({
+    db,
+    engine,
+    selfRelayId: () => 'relay-a',
+    selfName: () => 'home-a',
+    calls: () => dispatcher.pipelineCalls,
+    logger: QUIET,
+    pollMs: 20,
+  });
+  executors.register();
+  const events = [];
+  engine.registerHandler('agent', {
+    start: (ctx) => executors.start(ctx, { text: `work on ${ctx.step.segment}` }),
+    onEvent: (ctx, event) => {
+      events.push({ kind: event.kind, stepId: ctx.step.id, own: executors.ownTurnEnd(ctx, event), data: event.data });
+      return executors.onEvent(ctx, event);
+    },
+  });
+  parts.service().create(OWNER, { text: pipeline, state: 'active' });
+
+  const tool = createPipelineTool({
+    parts,
+    agentRights: () => ({ ensureRight: async () => ({ allowed: true, scope: 'once' }) }),
+    getCallerContext: async (conversationId) => ({ conversationId, hops: 0 }),
+    consumeRateLimit: () => null,
+    auditWrite: () => {},
+    localTarget: async () => ({ name: 'home-a' }),
+    registry,
+    client,
+    relayAccess: () => ({ open: true }),
+    buildOrigin: async (ctx) => ({ conversationId: ctx.conversationId, relayName: 'home-a' }),
+    mapRemoteError: (error, relay) => failure(502, error.code, error.message, { relay: relay.name }),
+    logger: QUIET,
+  });
+  const app = express();
+  app.use(express.json());
+  app.post(REMOTE_RELAY_PIPELINE_PEER_PATH, async (req, res) => {
+    if (String(req.headers.authorization || '') !== `Bearer ${KEY_B_TO_A}`) return res.status(401).json({ ok: false, error: 'unauthorized' });
+    const result = await tool.peer({ req: asPeer(req, peerEntry), inbound: { inboundEnabled: () => true } });
+    return res.status(result.status).json(result.body);
+  });
+  const { server, baseUrl } = await listen(app);
+  home.entryOnPeer.url = baseUrl;
+
+  const peer = await startPeer(home, { allowList });
+  peerEntry.url = peer.baseUrl;
+
+  const step = (runId) => engine.readRun(runId).steps.find((row) => row.segment === 'a');
+  const trigger = async (inputs = {}) => {
+    const { runId } = engine.trigger({ pipeline: 'one', source: MANUAL, inputs });
+    await engine.idle();
+    return runId;
+  };
+  const done = async () => {
+    executors.close?.();
+    await close(server);
+    parts.close();
+    db.close();
+    await peer.done();
+  };
+  return { db, engine, events, peer, step, trigger, run: (runId) => engine.readRun(runId).run, done };
+}
+
+test('paired over HTTP: created on the peer with its pipeline_ref and group, the prompt sent, the poll sees the turn end, a wrong session\'s step_result refused, the own one accepted, archived there', async () => {
+  const a = await startHome();
+  const b = a.peer;
+  try {
+    const runId = await a.trigger();
+    const started = await until(() => {
+      const row = a.step(runId);
+      return row?.state === 'running' && row.conversationId && b.sent.length === 1 ? row : null;
+    }, 'the step to run on the peer');
+    const far = started.conversationId;
+    assert.equal(started.relay, 'relay-b', 'the step keeps the peer\'s relay id');
+    assert.equal(a.db.prepare('SELECT COUNT(*) AS n FROM conversations WHERE id = ?').get(far).n, 0, 'no row of it on the home');
+
+    // Created on B by the real bootstrap: the step's ref, the group, A's verified origin.
+    const row = b.db.prepare('SELECT pipeline_ref_json FROM conversations WHERE id = ?').get(far);
+    assert.deepEqual(readPipelineSessionRef(row?.pipeline_ref_json), { pipelineId: a.run(runId).pipelineId, pipelineKey: 'one', runId, run: a.run(runId).seq, stepId: started.id, segment: 'a' });
+    assert.equal(b.conversationGroups.groupOfConversation(far)?.id, b.group.id);
+    const origin = b.repository.getConversationOrigin(far);
+    assert.deepEqual({ relayId: origin.relayId, verified: origin.verified, entryId: origin.entryId }, { relayId: 'relay-a', verified: true, entryId: 'rr_a' });
+
+    // The prompt reached B's intake for that session, with the home's name as the step_result hint.
+    const [prompt] = b.sent;
+    assert.equal(prompt.conversationId, far);
+    assert.match(prompt.text, /work on a/);
+    assert.match(prompt.text, new RegExp(`step_result", relay: "home-a", run: "${runId}", step: "${started.id}"`));
+    assert.doesNotMatch(prompt.text, /relay: "this"/);
+
+    // While B's turn runs the poll only touches the step.
+    await until(() => b.requests.filter((r) => r.startsWith('GET /api/conversation/')).length >= 4, 'the poll to read the peer');
+    assert.equal(a.events.filter((e) => e.kind === 'turn_end').length, 0, 'a running turn is no turn_end');
+
+    // Another session on B names the home: A's engine refuses it, the step runs on.
+    const wrong = await b.stepResult('conv-other', { relay: 'home-a', run: runId, step: started.id, status: 'ok', outputs: {} });
+    assert.equal(wrong.status, 403, JSON.stringify(wrong.body));
+    assert.equal(wrong.body.code, 'PIPELINE_STEP_NOT_YOURS');
+    assert.equal(a.step(runId).state, 'running');
+
+    // B's turn ends: the poll notes it as the step's own turn_end.
+    b.finishTurn(far, prompt.messageId, 'the work is done');
+    const end = await until(() => a.events.find((e) => e.kind === 'turn_end'), 'the turn_end');
+    assert.equal(end.own, true);
+    assert.deepEqual({ status: end.data.status, reply: end.data.replyText, relayId: end.data.relayId, queue: end.data.queueMessageId }, { status: 'done', reply: 'the work is done', relayId: 'relay-b', queue: prompt.messageId });
+
+    // B's session reports with no relay named: it goes home, the step succeeds.
+    const own = await b.stepResult(far, { run: runId, step: started.id, status: 'ok', outputs: {} });
+    assert.equal(own.status, 200, JSON.stringify(own.body));
+    assert.equal(own.body.state, 'succeeded');
+    await until(() => a.run(runId).state === 'succeeded', 'the run to succeed');
+
+    // Archived on B through the pairing.
+    await until(() => b.db.prepare('SELECT archived FROM conversations WHERE id = ?').get(far)?.archived === 1, 'the archive on the peer');
+    assert.ok(b.requests.includes(`POST /api/conversation/${far}/archive`));
+  } finally {
+    await a.done();
+  }
+});
+
+test('paired over HTTP: a pairing with permission "prompt" fails the step and nothing reaches the peer or is created there', async () => {
+  const a = await startHome({ permission: 'prompt' });
+  const b = a.peer;
+  try {
+    const before = await b.listOwn();
+    const runId = await a.trigger();
+    const failed = await until(() => (a.step(runId)?.state === 'failed' ? a.step(runId) : null), 'the step to fail');
+    assert.equal(failed.error.code, 'executor_relay_permission');
+    assert.match(failed.error.message, /permission "prompt".*needs "full"/);
+    assert.deepEqual(b.requests, [], 'nothing was sent to the peer');
+    assert.deepEqual(await b.listOwn(), before, 'the peer\'s session list is unchanged');
+    assert.equal(b.sent.length, 0);
+  } finally {
+    await a.done();
+  }
+});
+
+test('paired over HTTP: a cwd with placeholders is filled on the home; the peer takes one inside its allow list and refuses one outside it before anything is made; one that climbs never leaves the home', async (t) => {
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'oar-exe-cwd-')));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const allowed = path.join(base, 'allowed');
+  for (const dir of [path.join(allowed, 'one'), path.join(base, 'outside', 'one')]) fs.mkdirSync(dir, { recursive: true });
+  const a = await startHome({ pipeline: PLACED, allowList: [allowed] });
+  const b = a.peer;
+  const bootstraps = () => b.requests.filter((r) => r === 'POST /api/conversation/bootstrap').length;
+  try {
+    const inside = await a.trigger({ dir: path.join(allowed, 'one') });
+    const started = await until(() => (a.step(inside)?.state === 'running' && a.step(inside).conversationId ? a.step(inside) : null), 'the step to run on the peer');
+    assert.deepEqual(b.roots, [{ conversationId: started.conversationId, rootPath: path.join(allowed, 'one') }], 'the peer set the filled cwd');
+    const before = await b.listOwn();
+
+    const outside = await a.trigger({ dir: path.join(base, 'outside', 'one') });
+    const refused = await until(() => (a.step(outside)?.state === 'failed' ? a.step(outside) : null), 'the peer to refuse the cwd');
+    assert.match(refused.error.message, /outside the configured workspace allow list/);
+    assert.equal(bootstraps(), 2, 'the peer was asked once more');
+    assert.deepEqual(await b.listOwn(), before, 'and made nothing');
+
+    const climbing = await a.trigger({ dir: `${path.join(allowed, 'one')}${path.sep}..${path.sep}..${path.sep}outside${path.sep}one` });
+    const kept = await until(() => (a.step(climbing)?.state === 'failed' ? a.step(climbing) : null), 'the home to refuse the cwd');
+    assert.equal(kept.error.code, 'executor_cwd_refused');
+    assert.equal(bootstraps(), 2, 'the peer was not asked');
+    assert.equal(b.roots.length, 1);
+  } finally {
+    await a.done();
+  }
+});

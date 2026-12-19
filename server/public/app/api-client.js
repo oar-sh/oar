@@ -1,5 +1,6 @@
 import { BASE, TOKEN, CLIENT_ID, DEVICE_ID, IS_SHARE_PREVIEW, SHARE_PREVIEW_CONVERSATION_ID, SHARED_CONVERSATION_TOKEN, authHeaders, updateWorkspaceRootHints, applyContextUsageBar, readContextUsageRatio, currentConvId, conversations, setCliOnline, setCloudflaredTunnelState, setActiveRuntimeSessionCount, setRuntimeSessionBindingCount, setContextIndicatorMode, setServerPlatform, setUpdateState } from './store.js';
 import { liveActivityCap } from './live-activity-cap.mjs';
+import { pipelineEdges } from './pipeline-active-pill.mjs';
 import { clearSessionProof, getSessionProof, hasPageOrigin, isSameOriginUrl, sessionProofHeaders, storeSessionProof, syncSessionProof } from './session-proof.mjs';
 import { resetFileCapabilities } from './file-capability.mjs';
 import { OPENAI_IMAGE_PRESETS_PATH, OPENAI_IMAGE_SETTINGS_FIELDS, OPENAI_IMAGE_USAGE_PATH } from './openai-image-spend.mjs';
@@ -1395,7 +1396,11 @@ export async function loadConversations(options = {}) {
   const archivedMode = String(options.archived || '').trim().toLowerCase();
   if (archivedMode === 'true' || archivedMode === 'only') params.set('archived', archivedMode);
   const query = params.toString();
-  return apiFetch(`/api/conversations${query ? `?${query}` : ''}`);
+  // A session's pipeline pill moved on the socket while this was asked: the store's stays (pipeline-active-pill.mjs).
+  const asked = pipelineEdges.now();
+  const answer = await apiFetch(`/api/conversations${query ? `?${query}` : ''}`);
+  if (Array.isArray(answer?.conversations)) pipelineEdges.dropStale(answer.conversations, asked);
+  return answer;
 }
 
 export async function loadConversation(id, options = {}) {
@@ -1423,7 +1428,9 @@ export async function loadConversation(id, options = {}) {
   const query = params.toString();
   // `onErrorResponse` tells a conversation the relay does not know (404) from a failed load.
   const onErrorResponse = typeof options.onErrorResponse === 'function' ? options.onErrorResponse : undefined;
-  return apiFetch(`/api/conversation/${convId}${query ? `?${query}` : ''}`, onErrorResponse ? { onErrorResponse } : undefined);
+  const asked = pipelineEdges.now();
+  const answer = await apiFetch(`/api/conversation/${convId}${query ? `?${query}` : ''}`, onErrorResponse ? { onErrorResponse } : undefined);
+  return answer ? pipelineEdges.dropStale(answer, asked) : answer;
 }
 
 export async function refreshConversationHistory(id, options = {}) {
@@ -1433,9 +1440,11 @@ export async function refreshConversationHistory(id, options = {}) {
   const limit = Math.max(1, Math.trunc(Number(options.limit) || 0));
   if (limit) params.set('limit', String(limit));
   const query = params.toString();
-  return apiFetch(`/api/conversation/${convId}/refresh-history${query ? `?${query}` : ''}`, {
+  const asked = pipelineEdges.now();
+  const answer = await apiFetch(`/api/conversation/${convId}/refresh-history${query ? `?${query}` : ''}`, {
     method: 'POST',
   });
+  return answer ? pipelineEdges.dropStale(answer, asked) : answer;
 }
 
 export async function searchMessages(options = {}) {

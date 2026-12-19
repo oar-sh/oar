@@ -1,0 +1,1058 @@
+// The Pipelines view in the page (S9 items 1–5 and 7): the list of this
+// relay's pipelines in the transcript's place, and a pipeline's editor with
+// three tabs: the canvas (palette, SVG canvas, properties panel), the text
+// (the Markdown file with its errors at their lines) and the history
+// (revisions with their diffs, Revert). pipelines-view.mjs, pipeline-canvas.mjs
+// and pipeline-properties-panel.mjs build the DOM; pipeline-model-edit.mjs
+// changes the model; this module loads, keeps and saves.
+//
+// Canvas, properties and text stay in sync through the model: a change on
+// the canvas or in the panel changes the model at once and asks the relay
+// to write it over the text it came from (POST /api/pipelines/check), which
+// answers the new text with its errors and problems; an edit of the text is
+// checked the same way after a short pause and answers the model. Nothing is
+// saved until Save: PATCH with the text and the revision it was read at. A
+// pipeline changed elsewhere meanwhile (the socket's pipelines_changed, or
+// a 409 on Save) shows a banner to load theirs or keep editing.
+//
+// The socket also carries the engine's run edges as pipelines_changed with
+// action 'run' (lane A's contract); those never count as a new revision.
+//
+// Narrow screens get a read-only editor (open point 9): pan, zoom and
+// select on the canvas, the text and the history to read.
+//
+// The Runs tab is the run viewer (S9.6, pipeline-run-viewer-ui.mjs): it gets
+// the requests, the clicks, the canvas picks and the run edges.
+
+import {
+  apiFetch,
+  loadClaudeApiSettings,
+  loadClaudeCloudSettings,
+  loadClaudeSettings,
+  loadCopilotSettings,
+  loadCursorSettings,
+  loadDeepSeekSettings,
+  loadGrokSettings,
+  loadModelCatalog,
+  loadOpenAISettings,
+  readableServerError,
+} from './api-client.js';
+import { currentConvId, IS_SHARED_VIEW, setCurrentConv, showTransientRelayNotice } from './store.js';
+import { bindCanvas, fitView, nodeSize, PIPELINE_CANVAS_CSS, renderCanvas, renderPalette } from './pipeline-canvas.mjs';
+import {
+  addSegment,
+  checkWire,
+  connectWire,
+  disconnectWire,
+  layoutOf,
+  moveNode,
+  removeControl,
+  removeSegment,
+  renameControl,
+  renameSegment,
+  setAt,
+  withAutoLayout,
+} from './pipeline-model-edit.mjs';
+import { PIPELINE_PROPERTIES_CSS, renderPropertiesPanel } from './pipeline-properties-panel.mjs';
+import { createPickerSourceHold } from './provider-model-picker.mjs';
+import { createPipelineTriggerActions } from './pipeline-triggers-ui.mjs';
+import { PIPELINE_TRIGGERS_CSS } from './pipeline-triggers-view.mjs';
+import { PIPELINE_RUN_VIEWER_CSS } from './pipeline-run-viewer.mjs';
+import { createRunViewer } from './pipeline-run-viewer-ui.mjs';
+import {
+  conflictText,
+  createControlFlips,
+  isNewRevision,
+  lineRange,
+  paintControlSwitches,
+  PIPELINES_CSS,
+  PIPELINES_NARROW_QUERY,
+  PIPELINE_TABS,
+  readPipelineDeepLink,
+  renderCanvasTab,
+  renderEditorFrame,
+  renderHistory,
+  renderPipelineList,
+  renderTextView,
+} from './pipelines-view.mjs';
+
+const TEXT_CHECK_MS = 450;
+const CHANGE_DEBOUNCE_MS = 300;
+const LEAVE_EDITOR = 'Leave the editor? Your unsaved changes are lost.';
+const NOT_HERE = Object.freeze({
+  PIPELINE_NOT_FOUND: 'That pipeline is not on this relay.',
+  PIPELINE_DELETED: 'That pipeline was deleted.',
+});
+
+let active = false;
+let started = false;
+let hostBound = false;
+let previousConversationId = '';
+let pipelines = [];
+let loaded = false;
+let failed = '';
+let creating = null;
+let createError = '';
+let schema = null;
+// The Executor box's provider / model / effort lists: what New Chat loads (provider-model-picker.mjs).
+let pickerSource = null;
+let editor = null;
+let textTimer = null;
+let changeTimer = null;
+let narrowQuery = null;
+
+export function isPipelinesViewActive() {
+  return active;
+}
+
+function isNarrow() {
+  return !!narrowQuery?.matches;
+}
+
+function viewShown() {
+  return !!document.getElementById('messages')?.querySelector(':scope > .pipelines-view, :scope > .pipeline-editor');
+}
+
+function syncButton() {
+  const button = document.getElementById('pipelines-btn');
+  const pressed = active && viewShown() ? 'true' : 'false';
+  if (button && button.getAttribute('aria-pressed') !== pressed) button.setAttribute('aria-pressed', pressed);
+}
+
+function addStyle() {
+  if (document.getElementById('pipelines-style')) return;
+  const style = document.createElement('style');
+  style.id = 'pipelines-style';
+  style.textContent = `${PIPELINES_CSS}\n${PIPELINE_CANVAS_CSS}\n${PIPELINE_PROPERTIES_CSS}\n${PIPELINE_TRIGGERS_CSS}\n${PIPELINE_RUN_VIEWER_CSS}`;
+  document.head.append(style);
+}
+
+/** One request: { ok: true, body } or { ok: false, status, code, error, details }. */
+async function request(method, url, body = undefined) {
+  let refusal = null;
+  const answer = await apiFetch(url, {
+    method,
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+    onErrorResponse: async (res) => {
+      let parsed = null;
+      try {
+        parsed = await res.json();
+      } catch {}
+      refusal = { status: res.status, code: String(parsed?.code || ''), error: readableServerError(parsed?.error || `HTTP ${res.status}`), details: parsed?.details || null };
+    },
+  });
+  if (answer) return { ok: true, body: answer };
+  return { ok: false, ...(refusal || { status: 0, code: '', error: 'no answer from this relay', details: null }) };
+}
+
+const pipelineUrl = (id, rest = '') => `/api/pipelines/${encodeURIComponent(id)}${rest}`;
+// Run… and the Triggers tab (S7): state on the editor, calls to the person's routes.
+const triggerActions = createPipelineTriggerActions({ request, pipelineUrl, editor: () => editor, renderNow: () => renderNow() });
+// The switches in the list and the editor's head: a tap flips one.
+const flips = createControlFlips({
+  request,
+  pipelineUrl,
+  // The open editor's pipeline first: its switches are the ones on the page.
+  pipelines: () => [editor?.pipeline, ...pipelines],
+  // In place: the nodes stay, so a switch flipped from the keyboard keeps focus and a drag keeps its nodes.
+  // A full repaint only when the switches on the page no longer match (it waits while a drag or typing holds).
+  show: (pipeline) => {
+    if (paintControlSwitches(document.getElementById('messages'), pipeline)) return;
+    if (!pointerHeld && !typingInPanel()) renderNow();
+  },
+  notice: (text) => showTransientRelayNotice(text, 6000),
+});
+const runs = createRunViewer({
+  request,
+  pipelineUrl,
+  repaint: () => renderNow(),
+  // A parent or child run of another pipeline (S14.7): its editor, asked as Back asks.
+  openPipelineRun: (id, run) => { if (!editor?.dirty || globalThis.confirm?.(LEAVE_EDITOR)) void openPipeline(id, { run }); },
+});
+
+// ─── Painting ────────────────────────────────────────────────────────────────
+
+function counts() {
+  return { errors: editor?.errors.length || 0, problems: editor?.problems.length || 0 };
+}
+
+function canvasState() {
+  return {
+    view: editor.view,
+    readOnly: editor.tab === 'runs' || isNarrow() || editor.errors.length > 0 || !editor.model,
+    positionOf: (node) => layoutOf(editor.model || {}).positions.get(node) || null,
+  };
+}
+
+function editorBody() {
+  const readOnly = isNarrow();
+  if (editor.tab === 'text') {
+    return renderTextView(document, { text: editor.text, errors: editor.errors, problems: editor.problems, readOnly, checking: editor.checking });
+  }
+  if (editor.tab === 'runs') return runs.body(document, { pipeline: editor.pipeline, schema, view: editor.view, narrow: readOnly });
+  if (editor.tab === 'history') {
+    return renderHistory(document, { ...editor.history, version: editor.pipeline.version, readOnly: readOnly || editor.dirty });
+  }
+  if (editor.tab === 'triggers') return triggerActions.body({ readOnly });
+  const textBroken = editor.errors.length > 0 || !editor.model;
+  const canvas = renderCanvas(document, {
+    model: editor.model || {},
+    schema,
+    view: editor.view,
+    selection: editor.selection,
+    problems: editor.problems,
+    readOnly: readOnly || textBroken,
+    readOnlyNote: textBroken ? 'The text has errors: fix them in the Text tab to edit the canvas.' : (readOnly ? 'Read-only on a narrow screen.' : ''),
+  });
+  const panel = schema && editor.model ? renderPropertiesPanel(document, {
+    model: editor.model,
+    schema,
+    selection: editor.selection?.segment ? { segment: editor.selection.segment } : null,
+    problems: editor.problems,
+    readOnly: readOnly || textBroken,
+    picker: pickerSource,
+    onChange: (path, value) => changeModel(setAt(editor.model, path, value)),
+    onRename: (key) => renameSelected(key),
+    onDelete: () => deleteSelected(),
+    onRenameControl: (from, to) => changeModel(renameControl(editor.model, from, to)),
+    onRemoveControl: (key) => removeControlAsked(key),
+  }) : null;
+  const palette = readOnly || textBroken ? null : renderPalette(document, schema);
+  return renderCanvasTab(document, { palette, canvas, panel });
+}
+
+// The panel's focused control and what is typed in it, not committed yet
+// (a field commits on change): kept across a repaint, as the textarea is.
+function focusedPanelControl(host) {
+  const control = document.activeElement;
+  const field = control && host.contains(control) && control.closest?.('.pipeline-props') ? control.closest('[data-path]') : null;
+  if (!field) return null;
+  const index = [...field.querySelectorAll('input, textarea, select')].indexOf(control);
+  return index < 0 ? null : { path: field.dataset.path, index, tag: control.tagName, value: control.value, start: control.selectionStart ?? null, end: control.selectionEnd ?? null };
+}
+
+function restorePanelControl(host, kept) {
+  if (!kept) return;
+  const field = [...host.querySelectorAll('.pipeline-props [data-path]')].find((item) => item.dataset.path === kept.path);
+  const control = field?.querySelectorAll('input, textarea, select')[kept.index];
+  if (!control || control.disabled || control.readOnly) return;
+  // A text box that became a list (the Executor box once its lists load) keeps the list's value.
+  if (control.tagName === kept.tag && control.value !== kept.value) control.value = kept.value;
+  control.focus();
+  try {
+    if (kept.start !== null) control.setSelectionRange(kept.start, kept.end);
+  } catch {}
+}
+
+// The switch that has focus (a flip from the keyboard), found again after a
+// repaint that replaced the nodes: the list's run facts, a new revision.
+function focusedSwitch(host) {
+  const node = document.activeElement;
+  if (!(node instanceof Element) || !host.contains(node) || !node.matches('[data-pipeline-control-of][data-pipeline-control]')) return null;
+  return { of: node.dataset.pipelineControlOf, key: node.dataset.pipelineControl, inList: !!node.closest('.pipeline-row') };
+}
+
+function restoreSwitch(host, kept) {
+  if (!kept) return;
+  const same = [...host.querySelectorAll('[data-pipeline-control-of][data-pipeline-control]')]
+    .filter((node) => node.dataset.pipelineControlOf === kept.of && node.dataset.pipelineControl === kept.key);
+  const node = same.find((entry) => !!entry.closest('.pipeline-row') === kept.inList) || same[0];
+  if (node && document.activeElement !== node) node.focus({ preventScroll: true });
+}
+
+function renderNow() {
+  // Back's entry for a pipeline's editor (session-history-ui.js) follows this class.
+  document.body.classList.toggle('pipeline-editor-open', active && !!editor);
+  if (!active) return;
+  const host = document.getElementById('messages');
+  if (!host) return;
+  const top = host.scrollTop;
+  const title = document.getElementById('chat-title');
+  if (title) title.textContent = 'Pipelines';
+  const flipped = focusedSwitch(host);
+  if (!editor) {
+    host.replaceChildren(renderPipelineList(document, { pipelines, loading: !loaded && !failed, failed, creating, createError, narrow: isNarrow() }));
+    host.scrollTop = top;
+    if (creating) host.querySelector('.pipelines-new-form input[name="key"]')?.focus?.();
+    else restoreSwitch(host, flipped);
+    return;
+  }
+  if (!editor.pipeline) {
+    host.replaceChildren(renderPipelineList(document, { pipelines, loading: true }));
+    return;
+  }
+  takePendingPicker();
+  // The text view's textarea stays the same element across a repaint (its
+  // caret, scroll and undo history); only the gutter and findings are new.
+  const area = editor.tab === 'text' ? host.querySelector('[data-pipeline-text]') : null;
+  const caret = area && document.activeElement === area ? { start: area.selectionStart, end: area.selectionEnd, scroll: area.parentElement?.scrollTop || 0 } : null;
+  const typing = editor.tab === 'canvas' ? focusedPanelControl(host) : null;
+  host.replaceChildren(renderEditorFrame(document, {
+    pipeline: editor.pipeline,
+    tab: editor.tab,
+    dirty: editor.dirty,
+    saving: editor.saving,
+    readOnly: isNarrow(),
+    narrow: isNarrow(),
+    draftState: editor.state,
+    counts: counts(),
+    notice: editor.notice,
+    conflict: editor.conflict,
+    mirror: editor.pipeline.mirror,
+    runForm: triggerActions.runForm(),
+    body: editorBody(),
+  }));
+  host.scrollTop = top;
+  restorePanelControl(host, typing);
+  restoreSwitch(host, flipped);
+  runs.restoreFocus();
+  const fresh = area ? host.querySelector('[data-pipeline-text]') : null;
+  if (fresh && area.value === editor.text) {
+    area.readOnly = fresh.readOnly;
+    area.rows = fresh.rows;
+    fresh.replaceWith(area);
+    if (caret) {
+      area.focus();
+      area.setSelectionRange(caret.start, caret.end);
+      if (area.parentElement) area.parentElement.scrollTop = caret.scroll;
+    }
+  }
+}
+
+// ─── The list ────────────────────────────────────────────────────────────────
+
+async function loadList() {
+  const answer = await request('GET', '/api/pipelines');
+  if (answer.ok && Array.isArray(answer.body.pipelines)) {
+    pipelines = answer.body.pipelines;
+    loaded = true;
+    failed = '';
+  } else if (!loaded) {
+    failed = answer.error || 'no answer from this relay';
+  }
+  if (!editor) renderNow();
+}
+
+async function loadSchema() {
+  if (schema) return schema;
+  const answer = await request('GET', '/api/pipelines/schema');
+  if (answer.ok) schema = answer.body;
+  return schema;
+}
+
+// Loaded again with every editor open, as New Chat loads them with every open.
+// Only the newest load counts, and only when it brought a catalog: a failed
+// one keeps the lists an earlier one gave. Answers the new lists, or null.
+let pickerLoads = 0;
+async function loadPickerSource() {
+  const mine = (pickerLoads += 1);
+  const [catalog, copilot, openai, claude, claudeApi, claudeCloud, cursor, grok, deepseek] = await Promise.all([
+    loadModelCatalog(), loadCopilotSettings(), loadOpenAISettings(), loadClaudeSettings(), loadClaudeApiSettings(),
+    loadClaudeCloudSettings(), loadCursorSettings(), loadGrokSettings(), loadDeepSeekSettings(),
+  ].map((loading) => Promise.resolve(loading).catch(() => null)));
+  if (mine !== pickerLoads) return null;
+  // No catalog: the fields stay as they are (text boxes the first time).
+  if (!catalog || !Array.isArray(catalog.models)) return null;
+  return { catalog, settings: { copilot, openai, claude, claudeApi, claudeCloud, cursor, grok, deepseek } };
+}
+
+// A text box of the panel the person types in: the lists that arrive meanwhile
+// are taken once it loses focus (a field commits on change, which comes
+// first), so no repaint turns it into a list under the typing.
+function typingInPanel() {
+  const control = document.activeElement;
+  return !!control && (control.tagName === 'INPUT' || control.tagName === 'TEXTAREA') && !!control.closest?.('.pipeline-props');
+}
+
+// Lists that came while someone typed in the panel or held the pointer on
+// the canvas (a drag; a repaint would take the nodes from under it): taken
+// by the next repaint when neither holds.
+const pendingPicker = createPickerSourceHold();
+let pointerHeld = false;
+
+function takePendingPicker() {
+  const source = pendingPicker.take({ latest: pickerLoads, busy: typingInPanel() || pointerHeld });
+  if (source) pickerSource = source;
+  return !!source;
+}
+
+async function createPipeline(key, title) {
+  createError = '';
+  const answer = await request('POST', '/api/pipelines', { key, ...(title ? { title } : {}) });
+  if (!answer.ok) {
+    createError = answer.error;
+    renderNow();
+    return;
+  }
+  creating = null;
+  await loadList();
+  await openPipeline(answer.body.pipelineId);
+}
+
+// ─── The editor ──────────────────────────────────────────────────────────────
+
+function freshEditor(id) {
+  return {
+    id,
+    pipeline: null,
+    text: '',
+    model: null,
+    errors: [],
+    problems: [],
+    state: null,
+    dirty: false,
+    // What changed last: 'model' (canvas, panel) or 'text'; Save checks that one.
+    lastEdit: null,
+    saving: false,
+    checking: false,
+    checkSeq: 0,
+    tab: 'canvas',
+    selection: null,
+    view: null,
+    notice: '',
+    conflict: null,
+    history: { revisions: [], nextBefore: null, loading: false, failed: '', open: null },
+  };
+}
+
+function takePipeline(pipeline) {
+  editor.pipeline = pipeline;
+  editor.text = pipeline.text;
+  editor.model = pipeline.model ? withAutoLayout(pipeline.model) : null;
+  editor.errors = pipeline.errors || [];
+  editor.problems = pipeline.problems || [];
+  editor.state = pipeline.state;
+  editor.dirty = false;
+  editor.conflict = null;
+  if (editor.selection?.segment && !editor.model?.segments?.[editor.selection.segment]) editor.selection = null;
+}
+
+/** Opens a pipeline's editor (by id or key): the read's answer, or a refusal. */
+export async function openPipeline(id, { tab = 'canvas', run = '' } = {}) {
+  editor = freshEditor(String(id));
+  editor.tab = run ? 'runs' : (PIPELINE_TABS.includes(tab) ? tab : 'canvas');
+  renderNow();
+  const [answer] = await Promise.all([request('GET', pipelineUrl(id)), loadSchema()]);
+  if (!editor || editor.id !== String(id)) return answer;
+  if (!answer.ok) {
+    editor = null;
+    showTransientRelayNotice(NOT_HERE[answer.code] || `The pipeline could not be opened: ${answer.error}`, 6000);
+    renderNow();
+    return answer;
+  }
+  editor.id = answer.body.pipeline.id;
+  takePipeline(answer.body.pipeline);
+  editor.view = initialView();
+  renderNow();
+  fitToCanvas();
+  if (editor.tab === 'history') void loadHistory();
+  if (editor.tab === 'triggers') void triggerActions.load();
+  runs.reset(editor.id);
+  if (run) runs.openRun(run, editor.pipeline);
+  if (editor.tab === 'runs') runs.show(editor.pipeline);
+  const opened = editor.id;
+  const load = pickerLoads + 1;
+  void loadPickerSource().then((source) => {
+    if (!source) return;
+    pendingPicker.hold(source, load);
+    const take = () => {
+      if (!pendingPicker.holds(load)) return;
+      if (takePendingPicker()) {
+        if (editor && editor.id === opened && editor.tab === 'canvas') renderNow();
+        return;
+      }
+      if (!pendingPicker.holds(load)) return;
+      // Taken when the typing or the drag ends, else by the next repaint
+      // (a box taken away without a blur).
+      const retry = () => setTimeout(take, 0);
+      if (typingInPanel()) document.activeElement.addEventListener('blur', retry, { once: true });
+      else if (pointerHeld) {
+        globalThis.addEventListener('pointerup', retry, { once: true });
+        globalThis.addEventListener('pointercancel', retry, { once: true });
+      }
+    };
+    take();
+  });
+  return answer;
+}
+
+function initialView() {
+  const host = document.getElementById('messages');
+  const width = Math.max(320, (host?.clientWidth || 800) * (isNarrow() ? 1 : 0.62));
+  const height = Math.max(320, Math.min(640, (globalThis.innerHeight || 800) * 0.7));
+  return fitView(boxes(), width, height);
+}
+
+function boxes() {
+  const model = (editor?.tab === 'runs' && runs.canvasModel()) || editor?.model;
+  if (!model) return [];
+  return [...layoutOf(model).positions].map(([node, [x, y]]) => ({ x, y, ...nodeSize(model, schema, node) }));
+}
+
+// The view that shows every node, for the canvas as it is on the screen now.
+function fitToCanvas() {
+  const surface = document.querySelector('#messages .pipeline-canvas-svg');
+  const rect = surface?.getBoundingClientRect?.();
+  if (!editor || !rect?.width || !rect?.height) return;
+  editor.view = fitView(boxes(), rect.width, rect.height);
+  renderNow();
+}
+
+function backToList() {
+  if (editor?.dirty && !globalThis.confirm?.(LEAVE_EDITOR)) return;
+  editor = null;
+  clearTimeout(textTimer);
+  renderNow();
+  void loadList();
+}
+
+/** Back on a pipeline's editor: the list; the view stays open. */
+export function closePipelineEditor() {
+  if (active && editor) backToList();
+}
+
+export function isPipelineEditorOpen() {
+  return !!(active && editor);
+}
+
+// The canvas or the panel changed the model: show it now, write it as text.
+function changeModel(next, { selection } = {}) {
+  if (!editor || !next) return;
+  editor.model = next;
+  editor.dirty = true;
+  editor.lastEdit = 'model';
+  if (selection !== undefined) editor.selection = selection;
+  renderNow();
+  void checkDraft({ model: next, base: editor.text });
+}
+
+// True when the check answered (its text, model and errors are the editor's now).
+async function checkDraft(payload) {
+  const seq = ++editor.checkSeq;
+  const id = editor.id;
+  editor.checking = true;
+  const answer = await request('POST', '/api/pipelines/check', payload);
+  if (!editor || editor.id !== id || seq !== editor.checkSeq) return false;
+  editor.checking = false;
+  if (!answer.ok) {
+    editor.notice = `The change could not be checked: ${answer.error}`;
+    renderNow();
+    return false;
+  }
+  const result = answer.body;
+  editor.notice = '';
+  // From a model: its text. From the text: never written back (newer typing may be there).
+  if (payload.model !== undefined && typeof result.text === 'string') editor.text = result.text;
+  editor.errors = result.errors || [];
+  editor.problems = result.problems || [];
+  // From the text: its model (the canvas follows); a text that does not read keeps the last good one.
+  if (payload.text !== undefined && result.model) editor.model = withAutoLayout(result.model);
+  if (payload.model !== undefined && result.model) editor.model = result.model;
+  if (editor.selection?.segment && !editor.model?.segments?.[editor.selection.segment]) editor.selection = null;
+  renderNow();
+  return true;
+}
+
+function textEdited(value) {
+  if (!editor || isNarrow()) return;
+  editor.text = value;
+  editor.dirty = true;
+  editor.lastEdit = 'text';
+  clearTimeout(textTimer);
+  textTimer = setTimeout(() => { if (editor) void checkDraft({ text: editor.text }); }, TEXT_CHECK_MS);
+}
+
+async function save({ state = editor.state } = {}) {
+  if (!editor || editor.saving) return;
+  clearTimeout(textTimer);
+  // The text as it is now, checked: a check still out is overtaken by this one.
+  // Unchecked, a canvas or panel change has no text yet: nothing is saved.
+  const checked = !editor.dirty || await checkDraft(editor.lastEdit === 'model' && editor.model ? { model: editor.model, base: editor.text } : { text: editor.text });
+  if (!editor) return;
+  if (!checked) {
+    editor.notice = `Not saved. ${editor.notice || 'A newer change is being checked; save again.'}`;
+    renderNow();
+    return;
+  }
+  if (editor.errors.length) return;
+  editor.saving = true;
+  renderNow();
+  const id = editor.id;
+  const answer = await request('PATCH', pipelineUrl(id), { text: editor.text, state, version: editor.pipeline.version });
+  if (!editor || editor.id !== id) return;
+  editor.saving = false;
+  if (!answer.ok) {
+    if (answer.code === 'PIPELINE_CONFLICT') editor.conflict = { text: conflictText(answer.details), keep: true };
+    else editor.notice = `Not saved: ${answer.error}`;
+    renderNow();
+    return;
+  }
+  // Our own revision: its socket event is no conflict.
+  editor.pipeline = { ...editor.pipeline, version: answer.body.version, state: answer.body.state };
+  editor.dirty = false;
+  editor.notice = answer.body.unchanged ? 'Nothing to save.' : `Saved as revision ${answer.body.version}.`;
+  await reload({ keepNotice: true });
+}
+
+async function reload({ keepNotice = false } = {}) {
+  if (!editor) return;
+  const id = editor.id;
+  const answer = await request('GET', pipelineUrl(id));
+  if (!editor || editor.id !== id) return;
+  if (!answer.ok) {
+    editor.notice = NOT_HERE[answer.code] || `Could not load it again: ${answer.error}`;
+    renderNow();
+    return;
+  }
+  const notice = keepNotice ? editor.notice : '';
+  takePipeline(answer.body.pipeline);
+  editor.notice = notice;
+  if (editor.tab === 'history') await loadHistory();
+  renderNow();
+}
+
+// A write of this editor: its own socket event may come before the answer,
+// and is no change from elsewhere (notePipelinesChanged skips while it runs).
+async function ownWrite(run) {
+  editor.saving = true;
+  renderNow();
+  try {
+    return await run();
+  } finally {
+    if (editor) editor.saving = false;
+  }
+}
+
+async function deletePipeline() {
+  if (!editor) return;
+  const name = editor.pipeline?.key || editor.id;
+  if (!globalThis.confirm?.(`Delete pipeline ${name}? It is kept with its history, and its key is free again.`)) return;
+  const answer = await ownWrite(() => request('DELETE', pipelineUrl(editor.id, `?version=${encodeURIComponent(editor.pipeline.version)}`)));
+  if (!editor) return;
+  if (!answer.ok) {
+    if (answer.code === 'PIPELINE_CONFLICT') editor.conflict = { text: conflictText(answer.details), keep: true };
+    else editor.notice = `Not deleted: ${answer.error}`;
+    renderNow();
+    return;
+  }
+  editor = null;
+  showTransientRelayNotice(`Pipeline ${name} was deleted.`, 5000);
+  await loadList();
+}
+
+async function mirrorAction(kind) {
+  if (!editor || editor.dirty && !globalThis.confirm?.('Your unsaved changes are lost. Go on?')) return;
+  const answer = await ownWrite(() => request('POST', pipelineUrl(editor.id, `/mirror/${kind}`), { version: editor.pipeline.version }));
+  if (!editor) return;
+  if (!answer.ok) {
+    if (answer.code === 'PIPELINE_CONFLICT') editor.conflict = { text: conflictText(answer.details), keep: false };
+    else editor.notice = `The mirror file: ${answer.error}`;
+    renderNow();
+    return;
+  }
+  if (Number(answer.body.version) > Number(editor.pipeline.version)) editor.pipeline = { ...editor.pipeline, version: answer.body.version };
+  editor.notice = kind === 'import' ? 'Imported from the mirror file.' : 'The mirror file was overwritten.';
+  await reload({ keepNotice: true });
+}
+
+function renameSelected(key) {
+  const from = editor?.selection?.segment;
+  if (!from) return;
+  try {
+    changeModel(renameSegment(editor.model, from, key), { selection: { segment: key } });
+  } catch (error) {
+    showTransientRelayNotice(error.message, 5000);
+  }
+}
+
+function deleteSelected() {
+  const key = editor?.selection?.segment;
+  if (!key) return;
+  const { model, wires, routes } = removeSegment(editor.model, key);
+  const extra = [wires ? `${wires} wire${wires === 1 ? '' : 's'}` : '', routes ? `${routes} route${routes === 1 ? '' : 's'}` : ''].filter(Boolean).join(' and ');
+  if (!globalThis.confirm?.(`Delete segment ${key}${extra ? ` with ${extra} to it` : ''}?`)) return;
+  changeModel(model, { selection: null });
+}
+
+// Remove on a control: when wires or gates go with it, asked first, as a segment's delete is.
+function removeControlAsked(key) {
+  const { model, wires, gates } = removeControl(editor.model, key);
+  const extra = [wires ? `${wires} wire${wires === 1 ? '' : 's'}` : '', gates ? `${gates} wait_control gate${gates === 1 ? '' : 's'}` : ''].filter(Boolean).join(' and ');
+  const after = gates ? ' The gates are left without a control until you pick one.' : '';
+  if (extra && !globalThis.confirm?.(`Remove control ${key} with ${extra} on it?${after}`)) return;
+  changeModel(model);
+}
+
+// ─── The history ─────────────────────────────────────────────────────────────
+
+async function loadHistory({ before = null } = {}) {
+  if (!editor) return;
+  const id = editor.id;
+  editor.history.loading = true;
+  renderNow();
+  const answer = await request('GET', pipelineUrl(id, `/revisions${before ? `?before=${encodeURIComponent(before)}` : ''}`));
+  if (!editor || editor.id !== id) return;
+  editor.history.loading = false;
+  if (!answer.ok) {
+    editor.history.failed = answer.error;
+  } else {
+    editor.history.failed = '';
+    editor.history.revisions = before ? [...editor.history.revisions, ...answer.body.revisions] : answer.body.revisions;
+    editor.history.nextBefore = answer.body.nextBefore;
+  }
+  renderNow();
+}
+
+async function openRevision(rev) {
+  if (!editor) return;
+  if (editor.history.open?.rev === rev) {
+    editor.history.open = null;
+    renderNow();
+    return;
+  }
+  const id = editor.id;
+  editor.history.open = { rev, loading: true };
+  renderNow();
+  const answer = await request('GET', pipelineUrl(id, `/revisions/${encodeURIComponent(rev)}`));
+  if (!editor || editor.id !== id || editor.history.open?.rev !== rev) return;
+  editor.history.open = answer.ok ? { rev, diff: answer.body.revision.diff, text: answer.body.revision.text } : { rev, failed: answer.error };
+  renderNow();
+}
+
+async function revertTo(rev) {
+  if (!editor || !globalThis.confirm?.(`Revert to revision ${rev}? This makes a new revision with its text.`)) return;
+  const answer = await ownWrite(() => request('POST', pipelineUrl(editor.id, '/revert'), { rev, version: editor.pipeline.version }));
+  if (!editor) return;
+  if (!answer.ok) {
+    if (answer.code === 'PIPELINE_CONFLICT') editor.conflict = { text: conflictText(answer.details), keep: false };
+    else editor.notice = `Not reverted: ${answer.error}`;
+    renderNow();
+    return;
+  }
+  // Our own revision: its socket event is no change from elsewhere.
+  editor.pipeline = { ...editor.pipeline, version: answer.body.version };
+  editor.notice = `Reverted to revision ${rev} (now revision ${answer.body.version}).`;
+  editor.history.open = null;
+  await reload({ keepNotice: true });
+}
+
+// ─── Opening and leaving ─────────────────────────────────────────────────────
+
+/**
+ * Before another view or a transcript takes the view's place: false when the
+ * owner keeps an editor with unsaved changes (asked as Back asks).
+ */
+export function mayLeavePipelinesView() {
+  if (!active || !editor?.dirty) return true;
+  if (!globalThis.confirm?.(LEAVE_EDITOR)) return false;
+  // Asked once: the leave that follows (the transcript opened on the way) does not ask again.
+  editor.dirty = false;
+  return true;
+}
+
+export function leavePipelinesView() {
+  if (!active) return false;
+  active = false;
+  editor = null;
+  creating = null;
+  runs.reset('');
+  clearTimeout(textTimer);
+  document.body.classList.remove('pipelines-view-active', 'pipeline-editor-open');
+  document.getElementById('input-area')?.removeAttribute('hidden');
+  document.getElementById('pending-question-banner')?.removeAttribute('hidden');
+  syncButton();
+  window.renderConvList?.();
+  return true;
+}
+
+async function showNothingOpen() {
+  const { clearOpenConversation } = await import('./journal-view.js');
+  clearOpenConversation({ history: false });
+}
+
+/**
+ * Opens the Pipelines view, or leaves it for the conversation it was opened
+ * from (else `returnTo`). `focus` (a pipeline's id or key) opens its editor.
+ */
+export async function togglePipelinesView({ returnTo = '', focus = '', run = '' } = {}) {
+  const focusId = String(focus || '').trim();
+  // With focus: that run of it, in the Runs tab (a session's pipeline pill).
+  const runId = String(run || '').trim();
+  let cameFrom = '';
+  if (active && !viewShown()) {
+    cameFrom = previousConversationId;
+    leavePipelinesView();
+  }
+  if (active && focusId) {
+    // Another pipeline (or run) replaces the editor: its unsaved changes are asked about first.
+    if (!mayLeavePipelinesView()) return null;
+    return openPipeline(focusId, { run: runId });
+  }
+  if (active) {
+    if (!mayLeavePipelinesView()) return null;
+    const restoreId = previousConversationId || String(returnTo || '').trim();
+    previousConversationId = '';
+    const opening = restoreId ? window.openConversation?.(restoreId, { restoreScroll: true }) : null;
+    leavePipelinesView();
+    await opening;
+    if (!restoreId) await showNothingOpen();
+    return null;
+  }
+  addStyle();
+  previousConversationId = String(currentConvId || '').trim() || cameFrom;
+  active = true;
+  setCurrentConv(null);
+  window.renderConvList?.();
+  if (previousConversationId) localStorage.setItem('copilot_last_conv', previousConversationId);
+  document.body.classList.add('pipelines-view-active');
+  document.getElementById('pending-question-banner')?.setAttribute('hidden', '');
+  document.getElementById('input-area')?.setAttribute('hidden', '');
+  for (const id of ['chat-title-cwd', 'chat-title-session-usage']) {
+    const node = document.getElementById(id);
+    if (node) {
+      node.textContent = '';
+      node.hidden = true;
+    }
+  }
+  syncButton();
+  const host = document.getElementById('messages');
+  if (host) host.scrollTop = 0;
+  document.getElementById('sidebar')?.classList.remove('open');
+  document.getElementById('sidebar-overlay')?.classList.remove('visible');
+  renderNow();
+  void loadSchema();
+  if (focusId) {
+    void loadList();
+    return openPipeline(focusId, { run: runId });
+  }
+  await loadList();
+  return null;
+}
+
+/** Back, Escape and the other closers: leave it if it is open. */
+export function closePipelinesView({ returnTo = '' } = {}) {
+  if (active) void togglePipelinesView({ returnTo });
+}
+
+/** Boot, last: `?pipeline=<id or key>` opens that pipeline's editor; the parameter leaves the address first. */
+export async function openPipelineFromAddress({ location = window.location, history = window.history } = {}) {
+  const { pipelineId, runId, cleanedPath } = readPipelineDeepLink(location?.href);
+  if (cleanedPath !== null) history?.replaceState?.(history?.state ?? null, document.title, cleanedPath);
+  if (!pipelineId || IS_SHARED_VIEW || !window.togglePipelinesView) return false;
+  await window.togglePipelinesView({ focus: pipelineId });
+  // `&run=`: that run, in the Runs tab of the editor just opened.
+  if (runId && editor?.pipeline) {
+    editor.tab = 'runs';
+    runs.openRun(runId, editor.pipeline);
+  }
+  return true;
+}
+
+/**
+ * Socket (pipelines_changed): a pipeline of this relay changed. The list
+ * reloads; an open editor with nothing unsaved loads the new revision, one
+ * with unsaved changes shows the conflict banner. The engine's run edges
+ * (action 'run') are not revisions; they reload the list for its run facts.
+ */
+export function notePipelinesChanged(detail) {
+  if (!active) return;
+  flips.noteChange(detail);
+  if (editor?.pipeline && !editor.saving && isNewRevision(detail, editor.pipeline)) {
+    if (editor.dirty) {
+      editor.conflict = { text: conflictText({ version: detail.version, by: null }), keep: true };
+      renderNow();
+    } else {
+      void reload();
+    }
+  }
+  if (editor?.pipeline) runs.noteChange(detail, editor.pipeline);
+  // A flip's event carries the switches: no list load (its repaint would take the focused switch's node).
+  if (detail?.action === 'control') return;
+  clearTimeout(changeTimer);
+  changeTimer = setTimeout(() => { if (active) void loadList(); }, CHANGE_DEBOUNCE_MS);
+}
+
+// ─── Boot ────────────────────────────────────────────────────────────────────
+
+function onClick(event) {
+  if (!active || !(event.target instanceof Element)) return;
+  const target = event.target;
+  const host = document.getElementById('messages');
+  if (!host?.contains(target)) return;
+  const hit = (selector) => target.closest(selector);
+  let node;
+  if ((node = hit('[data-pipeline-control]'))) {
+    void flips.flip(node.dataset.pipelineControlOf, node.dataset.pipelineControl);
+  } else if ((node = hit('[data-pipeline-new]'))) {
+    creating = { key: '', title: '' };
+    createError = '';
+    renderNow();
+  } else if ((node = hit('[data-pipeline-new-cancel]'))) {
+    creating = null;
+    createError = '';
+    renderNow();
+  } else if ((node = hit('[data-pipeline-back]'))) {
+    backToList();
+  } else if ((node = hit('[data-pipeline-tab]'))) {
+    editor.tab = node.dataset.pipelineTab;
+    renderNow();
+    if (editor.tab === 'history') void loadHistory();
+    if (editor.tab === 'triggers') void triggerActions.load();
+    if (editor.tab === 'runs') runs.show(editor.pipeline);
+  } else if (triggerActions.click(hit)) {
+    // Run…, its Close, and the hooks' actions.
+  } else if ((node = hit('[data-pipeline-save]'))) {
+    void save();
+  } else if ((node = hit('[data-pipeline-state]'))) {
+    void save({ state: node.dataset.pipelineState });
+  } else if ((node = hit('[data-pipeline-discard]'))) {
+    void reload();
+  } else if ((node = hit('[data-pipeline-delete]'))) {
+    void deletePipeline();
+  } else if ((node = hit('[data-pipeline-reload]'))) {
+    void reload();
+  } else if ((node = hit('[data-pipeline-keep-mine]'))) {
+    // Keep editing; the next Save is against the newest revision (theirs is in the history).
+    void request('GET', pipelineUrl(editor.id)).then((answer) => {
+      if (!editor || !answer.ok) return;
+      editor.pipeline = { ...answer.body.pipeline };
+      editor.conflict = null;
+      editor.notice = `Saving now replaces revision ${answer.body.pipeline.version}; it stays in the history.`;
+      renderNow();
+    });
+  } else if ((node = hit('[data-pipeline-mirror]'))) {
+    void mirrorAction(node.dataset.pipelineMirror);
+  } else if ((node = hit('[data-pipeline-rev]'))) {
+    void openRevision(Number(node.dataset.pipelineRev));
+  } else if ((node = hit('[data-pipeline-revert]'))) {
+    void revertTo(Number(node.dataset.pipelineRevert));
+  } else if ((node = hit('[data-pipeline-older]'))) {
+    void loadHistory({ before: Number(node.dataset.pipelineOlder) });
+  } else if ((node = hit('[data-pipeline-line]'))) {
+    const area = host.querySelector('[data-pipeline-text]');
+    if (!area) return;
+    const { start, end } = lineRange(area.value, Number(node.dataset.pipelineLine));
+    area.focus();
+    area.setSelectionRange(start, end);
+    const line = Number(node.dataset.pipelineLine) || 1;
+    if (area.parentElement) area.parentElement.scrollTop = Math.max(0, (line - 4) * 20);
+  } else if (editor?.tab === 'runs' && runs.handleClick(target, editor.pipeline)) {
+    // The run viewer's: a run, a step, a log, Open session.
+  } else if (!editor && (node = hit('.pipeline-row[data-pipeline-id]'))) {
+    if (hit('a, button, input, select, textarea')) return;
+    void openPipeline(node.dataset.pipelineId);
+  } else {
+    return;
+  }
+  event.preventDefault();
+}
+
+function bindHost() {
+  const host = document.getElementById('messages');
+  if (hostBound || !host) return;
+  hostBound = true;
+  host.addEventListener('click', onClick);
+  host.addEventListener('keydown', (event) => {
+    if (active && editor?.tab === 'runs' && runs.handleKey(event, editor.pipeline)) return;
+    const own = event.target instanceof Element && !event.target.closest('[data-pipeline-control]');
+    const row = active && !editor && own ? event.target.closest('.pipeline-row[data-pipeline-id]') : null;
+    if (row && (event.key === 'Enter' || event.key === ' ')) {
+      event.preventDefault();
+      void openPipeline(row.dataset.pipelineId);
+    }
+  });
+  host.addEventListener('submit', (event) => {
+    const own = active && editor && event.target instanceof Element ? event.target.closest('form') : null;
+    if (own && triggerActions.submit(own)) return event.preventDefault();
+    const form = active && event.target instanceof Element ? event.target.closest('[data-pipeline-new-form]') : null;
+    if (!form) return;
+    event.preventDefault();
+    const key = String(form.elements.key?.value || '').trim().toLowerCase();
+    const title = String(form.elements.title?.value || '').trim();
+    creating = { key, title };
+    void createPipeline(key, title);
+  });
+  host.addEventListener('input', (event) => {
+    if (active && editor && event.target instanceof Element && event.target.matches('[data-pipeline-text]')) textEdited(event.target.value);
+    else if (active && editor && event.target instanceof Element) triggerActions.input(event.target);
+  });
+  // A pointer held on the canvas or the palette: a drag (see takePendingPicker).
+  // Let go is seen first (capture on the window), so the repaint it brings takes the lists.
+  host.addEventListener('pointerdown', (event) => {
+    if (event.target instanceof Element && event.target.closest('.pipeline-canvas-svg, .pipeline-palette-item')) pointerHeld = true;
+  }, true);
+  for (const type of ['pointerup', 'pointercancel']) globalThis.addEventListener(type, () => { pointerHeld = false; }, true);
+  bindCanvas(host, () => (editor?.view ? canvasState() : { view: { x: 0, y: 0, k: 1 }, readOnly: true, positionOf: () => null }), {
+    onView: (view) => {
+      if (!editor) return;
+      editor.view = view;
+      renderNow();
+    },
+    onFit: (width, height) => {
+      if (!editor) return;
+      editor.view = fitView(boxes(), width, height);
+      renderNow();
+    },
+    onSelect: (selection) => {
+      if (!editor) return;
+      if (editor.tab === 'runs') return runs.selectSegment(selection?.segment);
+      editor.selection = selection;
+      renderNow();
+    },
+    onMove: (node, at) => {
+      if (!editor?.model || canvasState().readOnly) return;
+      changeModel(moveNode(editor.model, node, at));
+    },
+    onConnect: (from, to) => {
+      if (!editor?.model || canvasState().readOnly) return;
+      const check = checkWire(editor.model, schema, from, to);
+      if (!check.ok) {
+        showTransientRelayNotice(`Not wired: ${check.reason}`, 6000);
+        return;
+      }
+      changeModel(connectWire(editor.model, schema, from, to), { selection: { wire: { node: to.node, port: check.name } } });
+    },
+    onRemoveSelectedWire: () => {
+      const wire = editor?.selection?.wire;
+      if (!wire || canvasState().readOnly) return;
+      changeModel(disconnectWire(editor.model, wire.node, wire.port), { selection: null });
+    },
+    onAdd: (type, at) => {
+      if (!editor?.model || canvasState().readOnly) return;
+      const { model, key } = addSegment(editor.model, schema, type, at);
+      changeModel(model, { selection: { segment: key } });
+      // Added by a tap: it goes next to the others, and the view follows so it shows.
+      if (!at) fitToCanvas();
+    },
+  });
+  document.addEventListener('keydown', (event) => {
+    if (!active || !editor || isNarrow() || event.key !== 'Delete' && event.key !== 'Backspace') return;
+    if (event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable="true"]')) return;
+    if (editor.tab !== 'canvas' || canvasState().readOnly) return;
+    if (editor.selection?.wire) {
+      event.preventDefault();
+      changeModel(disconnectWire(editor.model, editor.selection.wire.node, editor.selection.wire.port), { selection: null });
+    } else if (editor.selection?.segment) {
+      event.preventDefault();
+      deleteSelected();
+    }
+  });
+}
+
+/** Boot: the header button follows what fills the transcript's place. */
+export function startPipelines() {
+  if (started || IS_SHARED_VIEW) return;
+  started = true;
+  narrowQuery = window.matchMedia?.(PIPELINES_NARROW_QUERY) || null;
+  narrowQuery?.addEventListener?.('change', () => renderNow());
+  bindHost();
+  syncButton();
+  const messages = document.getElementById('messages');
+  if (messages && typeof MutationObserver === 'function') new MutationObserver(syncButton).observe(messages, { childList: true });
+  window.addEventListener?.('beforeunload', (event) => {
+    if (active && editor?.dirty) {
+      event.preventDefault();
+      event.returnValue = '';
+    }
+  });
+}

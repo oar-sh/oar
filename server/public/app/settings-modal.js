@@ -87,6 +87,8 @@ import { refreshAgentSdkRows } from './agent-sdk-ui.js';
 import { refreshUpdateSection } from './update-ui.js';
 import { refreshRemoteRelaysSection } from './remote-relays-settings.js';
 import { hideSigninQr, refreshSecuritySection } from './security-settings.js';
+import { refreshSecretsSection } from './secrets-settings.js';
+import { refreshPipelineFolderSection } from './pipeline-folder-settings.js';
 import { clearPairingCode, refreshBrowserLinkSection } from './browser-link-settings.js';
 import { clearBotStartCodes, refreshBotsSection } from './bots-settings.js';
 import { refreshAgentSessionsSection } from './agent-sessions-settings-ui.js';
@@ -2023,6 +2025,8 @@ export function openSettingsModal(tab, providerTab) {
   void refreshSharedConversationsSection();
   void refreshRemoteRelaysSection();
   void refreshSecuritySection();
+  void refreshSecretsSection();
+  void refreshPipelineFolderSection();
   void refreshBrowserLinkSection();
   void refreshBotsSection();
   void refreshAgentSessionsSection();

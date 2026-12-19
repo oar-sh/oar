@@ -124,7 +124,7 @@ test('selfIdentity reports the injected platform and version, the protocol and t
     version: '0.9.4',
     platform: 'win32',
     publicUrl: 'https://relay-a.example.test',
-    remoteRelays: { protocol: 2, inbound: true, imageInputs: true, peerKeys: true, inboundKeys: true, projects: 3, browser: 1 },
+    remoteRelays: { protocol: 2, inbound: true, imageInputs: true, peerKeys: true, inboundKeys: true, projects: 5, browser: 1, pipelineScripts: 1 },
     capabilities: { answerLink: true },
   });
 });
@@ -266,6 +266,34 @@ test('browserAccess: off by default, a boolean only, and the one thing an inboun
   assert.equal(registry.get(holder.id).browserAccess, true);
 });
 
+test('pipelineScripts: off by default, a boolean only, and taken by an inbound-only entry too', () => {
+  const { registry, events } = setup();
+  const entry = registry.add({ name: 'linux-test', url: 'https://relay-b.example.test' });
+  assert.equal(registry.get(entry.id).pipelineScripts, undefined);
+  assert.equal(registry.listPublic()[0].pipelineScripts, undefined);
+  const before = events.length;
+  const on = registry.update(entry.id, { pipelineScripts: true });
+  assert.equal(on.ok, true);
+  assert.equal(on.relay.pipelineScripts, true);
+  assert.equal(registry.get(entry.id).pipelineScripts, true);
+  assert.equal(registry.get(entry.id).browserAccess, undefined, 'one switch does not turn on the other');
+  assert.equal(events.length, before + 1);
+  assert.equal(registry.update(entry.id, { pipelineScripts: 'yes' }).status, 400);
+  assert.equal(registry.update(entry.id, { pipelineScripts: 1 }).status, 400);
+  assert.equal(registry.update(entry.id, { pipelineScripts: true }).ok, true);
+  assert.equal(events.length, before + 1, 'no change, no event');
+  assert.equal(registry.update(entry.id, { pipelineScripts: false }).relay.pipelineScripts, undefined);
+  assert.equal(registry.get(entry.id).pipelineScripts, undefined);
+
+  const { entry: holder } = registry.upsertInboundHolder({ relayId: 'relay-c-0003', name: 'mac-test', protocol: 2 });
+  const allowed = registry.update(holder.id, { pipelineScripts: true });
+  assert.equal(allowed.ok, true);
+  assert.equal(allowed.relay.inboundOnly, true);
+  assert.equal(registry.listInboundPublic()[0].pipelineScripts, true);
+  assert.equal(registry.update(holder.id, { pipelineScripts: false, url: 'https://x.example.test' }).status, 409, 'nothing else on an inbound-only entry');
+  assert.equal(registry.get(holder.id).pipelineScripts, true);
+});
+
 test('remove deletes the entry, forgets its unlocks and watch approvals, and hands the entry on', () => {
   const db = new Database(':memory:');
   applySchema(db);
@@ -387,6 +415,47 @@ test('check keeps whether the relay\'s page answers `?answer=` (answerLink), and
   assert.equal(registry.listPublic()[0].answerLink, undefined);
 });
 
+test('check keeps the relay\'s tracker level (projectsLevel), left out below 1 and after a downgrade', async () => {
+  const answers = { 'https://relay-b.example.test': identity({ projects: 4 }) };
+  const { registry } = setup({ answers });
+  const entry = registry.add({ name: 'linux-test', url: 'https://relay-b.example.test', token: CUSTOM_TOKEN });
+  assert.equal('projectsLevel' in entry, false, 'not known before a probe');
+  assert.equal((await registry.check(entry.id)).projectsLevel, 4);
+  assert.equal(registry.listPublic()[0].projectsLevel, 4);
+  assert.equal(registry.list()[0].projectsLevel, 4);
+  for (const projects of [0, undefined, 2.5, -1]) {
+    answers['https://relay-b.example.test'] = identity({ projects });
+    assert.equal('projectsLevel' in await registry.check(entry.id), false, String(projects));
+    assert.equal('projectsLevel' in registry.listPublic()[0], false);
+  }
+});
+
+test('the tracker level (projectsLevel) is stored and kept across a registry reload; a stored 0 or a hand-edited bad value reads as unknown', async () => {
+  const answers = { 'https://relay-b.example.test': identity({ projects: 4 }) };
+  const first = setup({ answers });
+  const entry = first.registry.add({ name: 'linux-test', url: 'https://relay-b.example.test', token: CUSTOM_TOKEN });
+  await first.registry.check(entry.id);
+  const KEY = REMOTE_RELAY_SETTING_KEYS.relays;
+  const reload = (values = first.store.values) => setup({ settings: Object.fromEntries(values), answers }).registry;
+  const again = reload();
+  assert.equal(again.list()[0].id, entry.id);
+  assert.equal(again.list()[0].projectsLevel, 4, 'list() after a reload');
+  assert.equal(again.listPublic()[0].projectsLevel, 4, 'listPublic() after a reload');
+  // A downgrade leaves no level in the stored entry, so a reload reads it as unknown too.
+  answers['https://relay-b.example.test'] = identity({ projects: 0 });
+  await first.registry.check(entry.id);
+  assert.equal('projectsLevel' in JSON.parse(first.store.values.get(KEY))[0], false, 'no level stored after a downgrade');
+  assert.equal('projectsLevel' in reload().list()[0], false, 'unknown after a reload');
+  // Hand-edited settings: only a whole level above 0 is kept.
+  for (const [level, kept] of [[5, 5], [0, undefined], [2.5, undefined], [-1, undefined], ['x', undefined], [null, undefined]]) {
+    const stored = JSON.parse(first.store.values.get(KEY));
+    stored[0].projectsLevel = level;
+    const values = new Map(first.store.values);
+    values.set(KEY, JSON.stringify(stored));
+    assert.equal(reload(values).list()[0].projectsLevel, kept, String(level));
+  }
+});
+
 test('check maps failures to a status and keeps the entry', async () => {
   const answers = {};
   const { registry } = setup({ answers });
@@ -446,6 +515,35 @@ test('an address that answers with our own relayId is flagged, not trusted', asy
   assert.match(checked.lastError, /itself/);
   assert.equal(checked.name, 'loop');
   assert.equal(checked.relayId, null);
+});
+
+test('a relay id reserved for this relay (\'\', self, this in any case) is never stored for a paired relay', async () => {
+  const { registry } = setup({ answers: { 'https://relay-b.example.test': identity({ relayId: ' This ' }) } });
+  for (const relayId of ['THIS', 'Self', ' this ']) {
+    assert.throws(() => registry.upsertFromPairing({ relayId, name: 'linux-test', url: 'https://relay-b.example.test' }), (error) => error.status === 400, `pairing as ${JSON.stringify(relayId)}`);
+    assert.throws(() => registry.upsertInboundHolder({ relayId, name: 'mac-test' }), (error) => error.status === 400, `inbound key for ${JSON.stringify(relayId)}`);
+  }
+  assert.deepEqual(registry.list(), [], 'nothing was stored');
+  const entry = registry.add({ name: 'linux-test', url: 'https://relay-b.example.test', relayId: 'self' });
+  assert.equal(entry.relayId, null, 'a reserved id given with a link reads as unknown');
+  const checked = await registry.check(entry.id);
+  assert.equal(checked.lastStatus, 'error', 'a probe that reports a reserved id is not trusted');
+  assert.match(checked.lastError, /reserved/);
+  assert.equal(checked.relayId, null);
+});
+
+test('an ordinary relay id that merely contains those words (thisrelay, self-host) is stored as it is', async () => {
+  const { registry } = setup({ answers: { 'https://relay-c.example.test': identity({ relayId: 'This-Self-3' }) } });
+  const paired = registry.upsertFromPairing({ relayId: 'thisrelay', name: 'linux-test', url: 'https://relay-b.example.test' });
+  assert.equal(paired.relayId, 'thisrelay');
+  const { entry: holder } = registry.upsertInboundHolder({ relayId: 'self-host', name: 'mac-test' });
+  assert.equal(holder.relayId, 'self-host');
+  const linked = registry.add({ name: 'lan-test', url: 'https://relay-c.example.test', relayId: 'Self-Host-2' });
+  assert.equal(linked.relayId, 'Self-Host-2');
+  const checked = await registry.check(linked.id);
+  assert.equal(checked.lastStatus, 'online');
+  assert.equal(checked.relayId, 'This-Self-3', 'the probe\'s id is taken');
+  assert.deepEqual(registry.listAll().map((entry) => entry.relayId).sort(), ['This-Self-3', 'self-host', 'thisrelay']);
 });
 
 test('the health loop checks every remote on an unref-ed interval and emits once per change', async () => {
@@ -536,7 +634,7 @@ test('agent sessions are off by default, wait 600 s at most, and say so in one s
     maxWaitSeconds: 600,
     agentPromptsBeforeAsking: 30,
     loopGuard: { off: [] },
-    rights: { levels: { groups: 'ask', projects: 'ask', slices: 'ask', milestones: 'ask' }, grants: [] },
+    rights: { levels: { groups: 'ask', projects: 'ask', slices: 'ask', milestones: 'ask', pipelines: 'ask' }, grants: [] },
     limits: { minWaitSeconds: 120, maxWaitSeconds: 3600, stepSeconds: 60, minAgentPrompts: 10, maxAgentPrompts: 500, agentPromptsStep: 10 },
     maxActiveSessions: 4,
   });
@@ -939,7 +1037,7 @@ test('rights in the settings: GET lists levels and live grants with titles, POST
   const before = events.length;
   const saved = registry.setAgentSessionsSettings({ rights: { levels: { groups: 'always' }, revoke: [{ conversationId: 'c-1', right: 'groups' }] } });
   assert.equal(saved.ok, true);
-  assert.deepEqual(saved.rights.levels, { groups: 'always', projects: 'ask', slices: 'ask', milestones: 'ask' });
+  assert.deepEqual(saved.rights.levels, { groups: 'always', projects: 'ask', slices: 'ask', milestones: 'ask', pipelines: 'ask' });
   assert.deepEqual(saved.rights.grants.map((grant) => grant.conversationId), ['c-2']);
   assert.equal(events.length, before + 1, 'one event for the whole patch');
   assert.deepEqual(events.at(-1).payload.rights, saved.rights);
@@ -983,4 +1081,55 @@ test('with getConversation the loop guard\'s off-list drops archived and deleted
   conversations['c-1'].archived = 1;
   delete conversations['c-2'];
   assert.deepEqual(registry.getAgentSessionsSettings().loopGuard.off, []);
+});
+
+test('a permission hand-edited away or to an unknown value reads as read; a new entry and an inbound-only holder are full', () => {
+  const KEY = REMOTE_RELAY_SETTING_KEYS.relays;
+  const { registry, store } = setup();
+  const added = registry.add({ relayId: 'relay-b-0002', name: 'linux-test', url: 'https://relay-b.example.test', token: CUSTOM_TOKEN });
+  const { entry: holder } = registry.upsertInboundHolder({ relayId: 'relay-c-0003', name: 'mac-test', protocol: 2 });
+  assert.equal(added.permission, 'full');
+  assert.equal(holder.permission, 'full');
+  assert.deepEqual(JSON.parse(store.values.get(KEY)).map((entry) => entry.permission), ['full', 'full'], 'both stored with the permission named');
+  const edit = (patch) => store.values.set(KEY, JSON.stringify(JSON.parse(store.values.get(KEY)).map((entry) => (entry.id === added.id ? patch(entry) : entry))));
+  edit(({ permission: _permission, ...rest }) => rest);
+  assert.equal(registry.get(added.id).permission, 'read', 'a missing permission never widens');
+  edit((entry) => ({ ...entry, permission: 'admin' }));
+  assert.equal(registry.get(added.id).permission, 'read', 'an unknown permission never widens');
+  edit((entry) => ({ ...entry, permission: 'PROMPT' }));
+  assert.equal(registry.get(added.id).permission, 'prompt');
+  assert.equal(registry.get(holder.id).permission, 'full');
+});
+
+test('the start writes full into stored entries without a permission, once; a stored read stays read', () => {
+  const KEY = REMOTE_RELAY_SETTING_KEYS.relays;
+  const stored = [
+    { id: 'rr_old', relayId: 'relay-b-0002', name: 'linux-test', url: 'https://relay-b.example.test', tokenMode: 'custom', token: CUSTOM_TOKEN },
+    { id: 'rr_ro', relayId: 'relay-c-0003', name: 'mac-test', url: 'https://relay-c.example.test', tokenMode: 'none', permission: 'read' },
+  ];
+  const boot = (value) => {
+    const store = createSettingsStore({ [KEY]: value });
+    const writes = [];
+    const lines = [];
+    const registry = createRemoteRelayRegistry({
+      readSetting: store.readSetting,
+      writeSetting: (key, text) => { writes.push(key); store.writeSetting(key, text); },
+      client: createFakeClient(),
+      logger: { log: (line) => lines.push(String(line)), warn: (line) => lines.push(String(line)) },
+      randomUUID: () => 'uuid-self',
+    });
+    return { registry, store, writes, lines };
+  };
+  const first = boot(JSON.stringify(stored));
+  assert.deepEqual(first.writes, [KEY]);
+  assert.deepEqual(JSON.parse(first.store.values.get(KEY)), [{ ...stored[0], permission: 'full' }, stored[1]], 'only the missing field is written');
+  assert.deepEqual(first.lines, ['[remote-relays] 1 paired relay stored without a permission now keeps "full" written in.']);
+  assert.equal(first.registry.get('rr_old').permission, 'full');
+  assert.equal(first.registry.get('rr_ro').permission, 'read');
+  const second = boot(first.store.values.get(KEY));
+  assert.deepEqual(second.writes, [], 'a second start changes nothing');
+  assert.deepEqual(second.lines, []);
+  assert.equal(second.registry.get('rr_old').permission, 'full');
+  assert.equal(second.registry.get('rr_ro').permission, 'read');
+  assert.deepEqual(boot(undefined).writes, [], 'nothing stored: nothing written');
 });

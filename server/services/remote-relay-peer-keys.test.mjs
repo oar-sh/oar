@@ -293,6 +293,24 @@ test('pairing both ways with keys: each relay holds the other\'s key, drops the 
   assert.equal(onB.unconfirmed, false, 'the key check proved who answers at that address');
 });
 
+test('paired back: the row B\'s pairing check left "no token configured" is online once A\'s key is confirmed, with no health check, and B\'s first Inbox read reaches A', async (t) => {
+  const { a, b, added } = await pairedRelays();
+  t.after(async () => { await a.close(); await b.close(); });
+  assert.equal(added.pairedBack, true);
+  // B checked A when A paired back, before A's key reached it; the call
+  // that confirmed the key counts as the next check (no health loop runs here).
+  const onB = await until(() => {
+    const entry = b.entryFor(a);
+    return entry?.lastStatus === 'online' ? entry : null;
+  }, 'B\'s row for A online');
+  assert.equal(onB.lastError, null);
+  assert.ok(onB.lastSeenAt);
+  assert.equal(onB.relayId, a.registry.instanceId());
+  assert.equal(onB.tokenMode, 'peer');
+  // The Inbox read takes a caller signed in with the key A gave it.
+  assert.deepEqual(await b.client.request(b.entryFor(a), 'GET', '/api/relay-asks/remote/inbox'), { items: [] });
+});
+
 test('a two-way add never writes the other relay\'s token to the database or its write-ahead file', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oar-pairing-db-'));
   const file = path.join(dir, 'oar.db');

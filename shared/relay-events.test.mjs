@@ -42,6 +42,7 @@ test('the default takes sub-agent ends, not every task end; task_finished is opt
   assert.deepEqual([...RELAY_EVENT_SUBSCRIBABLE_TYPES], [
     'question_asked', 'error', 'turn_end', 'task_started', 'task_finished', 'subagent_finished', 'task_failed', 'stalled', 'all_idle',
     'board_settled', 'relay_restarted', 'project_changed', 'browser_tab_shared', 'browser_tab_unshared',
+    'pipeline_changed', 'pipeline_step_changed',
   ]);
   assert.ok(!RELAY_EVENT_TYPES.includes('subagent_finished'), 'never an event of its own');
   const finished = (kind) => event('task_finished', { kind, description: 'x', status: 'completed' });
@@ -393,9 +394,10 @@ test('a line break in any field never starts a line without the prefix', () => {
   assert.equal(parseRelayEventMessageText(text).count, events.length);
 });
 
-test('a relay event and a scheduled prompt are the relay\'s automated deliveries; other kinds are not', () => {
+test('a relay event, a scheduled prompt and a pipeline step\'s prompt are the relay\'s automated deliveries; other kinds are not', () => {
   assert.equal(isRelayAutomatedDelivery({ messageKind: 'relay-event' }), true);
   assert.equal(isRelayAutomatedDelivery({ messageKind: 'relay-schedule' }), true);
+  assert.equal(isRelayAutomatedDelivery({ messageKind: 'pipeline-step' }), true);
   assert.equal(isRelayAutomatedDelivery({ messageKind: 'claude-usage-limit' }), false);
   assert.equal(isRelayAutomatedDelivery({}), false);
   assert.equal(isRelayEventDelivery({ messageKind: 'relay-schedule' }), false, 'the narrower check stays about events');

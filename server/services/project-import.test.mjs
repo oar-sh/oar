@@ -442,6 +442,13 @@ const REFUSED_CALLS = {
   withdraw: { question_id: 'q-1' },
   propose_rule: { project: 'walnut', text: 'Run the tests before a commit.' },
   browser: { relay: 'this', op: 'tabs' },
+  list_pipelines: {},
+  read_pipeline: { pipeline: 'nightly' },
+  update_pipeline: { pipeline: 'fresh', create: true },
+  run_pipeline: { pipeline: 'nightly', inputs: { topic: 'soil' } },
+  read_run: { run: 'run_fixture1' },
+  control_run: { run: 'run_fixture1', control: 'send_back', segment: 'draft' },
+  step_result: { run: 'run_fixture1', step: 'stp_fixture1', outputs: { summary: 'Done' } },
 };
 
 // Every service a refused call could reach records each use.

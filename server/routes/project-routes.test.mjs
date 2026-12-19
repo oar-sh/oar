@@ -157,6 +157,38 @@ test('?scope=self asks no paired relay', async () => {
   assert.equal(answer.status, 200);
   assert.equal(answer.body.relays.length, 1);
   assert.equal(fx.calls.length, 0);
+  assert.equal('remoteGroupLinks' in answer.body.relays[0], false, 'no field without a mirror row');
+});
+
+test('this relay lists its groups attached to a paired relay\'s projects; a home no longer paired is greyed', async () => {
+  const paired = [PAIRED];
+  const fx = boot({ client: async () => ({ ok: true, projects: [] }), paired });
+  const mirror = fx.parts.groupLinks().mirror();
+  mirror.apply(PAIRED.relayId, { projectId: 'prj_lab1', groupId: fx.group.id, attached: true, projectKey: 'pear', projectName: 'Pear', seq: 3 });
+  mirror.apply(OTHER.relayId, { projectId: 'prj_shed1', groupId: fx.group.id, attached: false, projectKey: 'fig', projectName: 'Fig', seq: 2 });
+  const link = { homeRelayId: PAIRED.relayId, homeName: 'lab-relay', projectId: 'prj_lab1', projectKey: 'pear', projectName: 'Pear', groupId: fx.group.id, greyed: false };
+  const self = async (query) => (await fx.call('GET', '/api/projects', { query })).body.relays[0];
+  assert.deepEqual((await self({ scope: 'self' })).remoteGroupLinks, [link]);
+  assert.deepEqual((await self({})).remoteGroupLinks, [link]);
+  assert.equal(fx.calls.length, 1, '?scope=self still asks no paired relay');
+  paired.length = 0;
+  assert.deepEqual((await self({ scope: 'self' })).remoteGroupLinks, [{ ...link, homeName: null, greyed: true }]);
+  assert.equal(typeof mirror.read(PAIRED.relayId, 'prj_lab1', fx.group.id).unpaired_since, 'string');
+});
+
+test('a second GET with the same paired set writes nothing', async () => {
+  const fx = boot({ client: async () => ({ ok: true, projects: [] }), paired: [] });
+  const mirror = fx.parts.groupLinks().mirror();
+  mirror.apply(PAIRED.relayId, { projectId: 'prj_lab1', groupId: fx.group.id, attached: true, projectKey: 'pear', projectName: 'Pear', seq: 3 });
+  const changes = () => fx.db.prepare('SELECT total_changes() AS n').get().n;
+  await fx.call('GET', '/api/projects', { query: { scope: 'self' } });
+  assert.equal(typeof mirror.read(PAIRED.relayId, 'prj_lab1', fx.group.id).unpaired_since, 'string', 'the first GET marks the unpaired home');
+  const before = changes();
+  for (const query of [{ scope: 'self' }, {}]) {
+    const [self] = (await fx.call('GET', '/api/projects', { query })).body.relays;
+    assert.equal(self.remoteGroupLinks[0].greyed, true);
+  }
+  assert.equal(changes(), before);
 });
 
 test('a paired relay that does not answer is not reachable; an older one without the tracker says so; the others still list', async () => {
@@ -221,6 +253,49 @@ test('each paired section carries its relay\'s online state: online and seen now
   assert.deepEqual([gone.status, gone.lastSeenAt], ['offline', seen]);
   assert.deepEqual([one.status, one.lastSeenAt], ['unknown', null], 'an unknown state reads unknown, no time null');
   assert.equal('status' in relays[0], false, 'this relay\'s own section carries none');
+});
+
+test('each paired section names its relay\'s instance id and tracker level; the ops its home allows here pass whitelisted', async () => {
+  const fx = boot({
+    paired: [{ ...PAIRED, projectsLevel: 4 }, { ...OTHER, projectsLevel: 2.5 }],
+    client: async (relay) => (relay.id === 'r-lab'
+      ? { ok: true, projects: [remoteRow()], remoteAllowed: { ops: ['slice.reopen', 'not.an.op', 7, 'milestone.park'] } }
+      : { ok: true, projects: [] }),
+  });
+  const [, lab, shed] = (await fx.call('GET', '/api/projects')).body.relays;
+  assert.deepEqual([lab.relayId, lab.projectsLevel, shed.relayId, shed.projectsLevel], ['instance-lab', 4, 'instance-shed', 0]);
+  assert.deepEqual(lab.remoteAllowed.ops.slice().sort(), ['milestone.park', 'slice.reopen']);
+  assert.equal(shed.remoteAllowed, null, 'an older home says nothing: null');
+});
+
+test('a paired relay\'s page opened here is the person\'s alone: an agent and a paired relay are refused before any call', async () => {
+  const fx = boot({ client: async () => { throw new Error('must not be asked'); } });
+  for (const principal of [agentPrincipal('c-one'), peerPrincipal(PAIRED), CLI_AGENT_PRINCIPAL]) {
+    for (const [method, path] of [['GET', '/api/projects/remote/:relayId/:projectId'], ['POST', '/api/projects/remote/:relayId/:projectId/write']]) {
+      const refused = await fx.call(method, path, { params: { relayId: 'instance-lab', projectId: 'prj_lab1' }, body: { op: 'slice.reopen' }, principal });
+      assert.equal(refused.status, 403, `${method} ${path}`);
+      assert.equal(refused.body.code, CODES.forbidden);
+    }
+  }
+  assert.equal(fx.calls.length, 0);
+});
+
+test('the person opens a paired relay\'s page and writes through it (project-remote-page.mjs behind both routes)', async () => {
+  const fx = boot({
+    paired: [{ ...PAIRED, projectsLevel: 4 }],
+    client: async (_relay, _method, path, options) => (path === REMOTE_RELAY_PROJECT_PEER_PATHS.owner_page
+      ? { ok: true, relay: 'lab-relay', projectId: 'prj_lab1', page: { project: { id: 'prj_lab1' }, milestones: [], activity: [], home: { name: 'lab-relay' } } }
+      : { ok: true, relay: 'lab-relay', op: options.body.args.op, projectId: 'prj_lab1' }),
+  });
+  const params = { relayId: 'instance-lab', projectId: 'prj_lab1' };
+  const opened = await fx.call('GET', '/api/projects/remote/:relayId/:projectId', { params });
+  assert.equal(opened.status, 200, JSON.stringify(opened.body));
+  assert.deepEqual([opened.body.homeRelayId, opened.body.home.self, opened.body.activity[0].self], ['instance-lab', false, true]);
+  const wrote = await fx.call('POST', '/api/projects/remote/:relayId/:projectId/write', { params, body: { op: 'slice.reopen', params: { sliceId: 's1' } } });
+  assert.deepEqual(wrote.body, { ok: true, op: 'slice.reopen', projectId: 'prj_lab1', homeRelayId: 'instance-lab' });
+  assert.equal(typeof fx.calls.at(-1).body.args.writeId, 'string');
+  const unknown = await fx.call('GET', '/api/projects/remote/:relayId/:projectId', { params: { relayId: 'instance-nobody', projectId: 'prj_lab1' } });
+  assert.deepEqual([unknown.status, unknown.body.code], [409, CODES.projectHomeUnpaired]);
 });
 
 test('a paired relay\'s rows pass whitelisted, clipped and counted: a huge name, a non-number progress, rows without id or key', async () => {
@@ -351,18 +426,25 @@ test('attaching a group of this relay passes the service\'s answer, unchanged:tr
   assert.equal(gone.body.unchanged, true);
 });
 
-test('a group of another relay is refused with 400, attaching an unknown group with 404, nothing written', async () => {
+test('a group of a paired relay that cannot be read now is refused (503), an unknown group here 404, nothing written', async () => {
   const fx = boot();
   const path = '/api/projects/:projectId/groups';
+  // The registry here reads no identity live: the paired relay counts as not answering.
   const foreign = await fx.call('POST', path, { params: { projectId: 'walnut' }, body: { groupId: fx.group.id, relayId: PAIRED.relayId } });
-  assert.equal(foreign.status, 400);
-  assert.equal(foreign.body.code, CODES.invalidInput);
+  assert.equal(foreign.status, 503);
+  assert.equal(foreign.body.code, CODES.offline);
+  const unpaired = await fx.call('POST', path, { params: { projectId: 'walnut' }, body: { groupId: fx.group.id, relayId: OTHER.relayId } });
+  assert.equal(unpaired.status, 409);
+  assert.equal(unpaired.body.code, CODES.unknown);
   const unknown = await fx.call('POST', path, { params: { projectId: 'walnut' }, body: { groupId: 'grp-nowhere' } });
   assert.equal(unknown.status, 404);
   const missing = await fx.call('POST', path, { params: { projectId: 'walnut' }, body: {} });
   assert.equal(missing.status, 400);
+  // A detach asks no relay: one never attached is the service's unchanged.
   const foreignDetach = await fx.call('DELETE', '/api/projects/:projectId/groups/:groupId', { params: { projectId: 'walnut', groupId: fx.group.id }, query: { relayId: PAIRED.relayId } });
-  assert.equal(foreignDetach.status, 400);
+  assert.equal(foreignDetach.status, 200);
+  assert.equal(foreignDetach.body.unchanged, true);
+  assert.deepEqual(fx.calls, []);
   assert.deepEqual(fx.attached('walnut'), []);
   assert.equal(fx.db.prepare(`SELECT COUNT(*) AS n FROM project_groups`).get().n, 0);
 });

@@ -227,6 +227,60 @@ test('running now: working sessions first, a paired relay that did not answer sh
   assert.deepEqual(pageModel(oneWay, { now: NOW }).blocks.running.notes, ['one-relay: Added one way: add it there too.']);
 });
 
+test('running now: a relay that did not answer greys its rows, "working" reads "was working" with when it was last seen; a live one keeps its look', () => {
+  const data = page();
+  data.activity[1].sessions[0] = { ...data.activity[1].sessions[0], working: true };
+  const model = pageModel(data, { now: NOW });
+  const far = model.blocks.running.sessions.find((row) => row.id === 'c-far');
+  assert.deepEqual([far.stateText, far.stale, far.seenText, far.lastText], ['was working', true, 'last seen 40 min ago', 'last activity 45 min ago']);
+  const soil = model.blocks.running.sessions.find((row) => row.id === 'c-soil');
+  assert.deepEqual([soil.stateText, 'stale' in soil, 'seenText' in soil], ['working', false, false]);
+  const rows = render(data).querySelectorAll('.project-page-session-row');
+  const row = [...rows].find((node) => node.dataset.sessionId === 'c-far');
+  assert.equal(row.className, 'project-page-session-row is-stale');
+  assert.equal(row.querySelector('.project-page-session-state').textContent, 'was working');
+  assert.equal(row.querySelector('.project-page-seen').textContent, 'last seen 40 min ago');
+  assert.equal([...rows].find((node) => node.dataset.sessionId === 'c-soil').className, 'project-page-session-row is-working');
+  // Its last answer too old to show (stale): no rows, and since when.
+  const hidden = page();
+  hidden.activity[1] = { ...hidden.activity[1], sessions: [], cards: [], stale: true, seenAt: new Date(NOW - 26 * 3_600_000).toISOString() };
+  assert.deepEqual(pageModel(hidden, { now: NOW }).blocks.running.notes, ['lab-relay: not reachable since 26 h ago (timed out).']);
+  hidden.activity[1] = { ...hidden.activity[1], reachable: true, error: undefined };
+  assert.deepEqual(pageModel(hidden, { now: NOW }).blocks.running.notes, ['lab-relay: not reachable since 26 h ago.']);
+});
+
+test('running now: a session of an attached group carries the group\'s name as a label, where its relay named it; a ref\'d one none', () => {
+  const data = page();
+  data.activity[0].groupNames = { grp_orchard: HOSTILE };
+  data.activity[0].sessions.push({ id: 'c-group', title: 'Grouped', working: false, lastActivityAt: ago(5), via: 'group', groupId: 'grp_orchard' });
+  data.activity[1].sessions.push({ id: 'c-third', title: 'Unnamed', working: false, lastActivityAt: ago(5), via: 'group', groupId: 'grp_far' });
+  data.activity[1].groupNames = { grp_other: 'Other' };
+  const by = Object.fromEntries(pageModel(data, { now: NOW }).blocks.running.sessions.map((row) => [row.id, row]));
+  assert.equal(by['c-group'].groupName, HOSTILE);
+  assert.equal('groupName' in by['c-soil'], false, 'a ref\'d session');
+  assert.equal('groupName' in by['c-third'], false, 'a group its relay did not name');
+  const root = render(data);
+  const label = [...root.querySelectorAll('.project-page-session-row')].find((node) => node.dataset.sessionId === 'c-group').querySelector('.project-page-session-group');
+  assert.equal(label.textContent, HOSTILE, 'as text');
+  assert.equal(label.children.length, 0);
+});
+
+test('running now on a paired relay\'s page: the home\'s rows age by its clock, this relay\'s own rows and cards by this relay\'s', () => {
+  const at = new Date(NOW - 10 * 60_000).toISOString();
+  const data = page({
+    activity: [
+      { id: 'self', self: true, sessions: [{ id: 'c-mine', title: 'Mine', lastActivityAt: at }], cards: [{ kind: 'ask', id: 'ask-1', filedAt: at }] },
+      { id: 'r-home', name: 'lab-relay', home: true, self: false, reachable: true, sessions: [{ id: 'c-home', title: 'Home', lastActivityAt: at }], cards: [{ kind: 'ask', id: 'ask-2', conversationId: 'c-home', filedAt: at }] },
+    ],
+  });
+  // The home's clock runs an hour ahead of this relay's.
+  const model = pageModel(data, { now: NOW + 3_600_000, selfNow: NOW });
+  assert.deepEqual(model.blocks.running.sessions.map((row) => [row.id, row.lastText]), [['c-mine', 'last activity 10 min ago'], ['c-home', 'last activity 1 h ago']]);
+  assert.deepEqual(model.blocks.waiting.cards.map((card) => [card.id, card.age]), [['ask-1', '10 min'], ['ask-2', '1 h']]);
+  // Without selfNow every row goes by `now`, as on this relay's own page.
+  assert.deepEqual(pageModel(data, { now: NOW }).blocks.running.sessions.map((row) => row.lastText), ['last activity 10 min ago', 'last activity 10 min ago']);
+});
+
 test('the changes: newest first, by whom, and how many since the last visit; older ones on request', () => {
   const first = pageModel(page(), { now: NOW });
   assert.equal(first.blocks.changes.headText, 'Recent changes');
@@ -244,6 +298,25 @@ test('the changes: newest first, by whom, and how many since the last visit; old
   assert.equal(root.querySelectorAll('.project-page-change.is-new').length, 2);
   assert.equal(root.querySelector('[data-page-action="older"]').dataset.before, '10');
   assert.equal(render(page({ history: { ...page().history, more: false } })).querySelector('[data-page-action="older"]'), null);
+});
+
+test('the owner writing from a paired relay\'s page reads "You, from <relay>" in the changes; without via plain "You"', () => {
+  const rows = [
+    { seq: 30, at: NOW, action: 'slice.add', who: 'owner', sliceId: 'slc_s3', before: null, after: { key: 's3' } },
+    { seq: 31, at: NOW, action: 'slice.add', who: 'owner', via: 'instance-lab', viaRelayName: 'lab-relay', sliceId: 'slc_s3', before: null, after: { key: 's3' } },
+    { seq: 32, at: NOW, action: 'slice.add', who: 'owner', via: 'instance-lab', viaRelayName: null, sliceId: 'slc_s3', before: null, after: { key: 's3' } },
+    // via goes with the owner only: an agent's row keeps its own words.
+    { seq: 33, at: NOW, action: 'slice.add', who: 'paired_agent', via: 'instance-lab', viaRelayName: 'lab-relay', sliceId: 'slc_s3', before: null, after: { key: 's3' } },
+  ];
+  const data = page({ history: { entries: rows, before: 30, more: false } });
+  assert.deepEqual(pageModel(data, { now: NOW }).blocks.changes.rows.map((row) => [row.seq, row.who]), [
+    [33, 'An agent on a paired relay'],
+    [32, 'You, from a paired relay'],
+    [31, 'You, from lab-relay'],
+    [30, 'You'],
+  ]);
+  const who = [...render(data).querySelectorAll('.project-page-change-who')].map((node) => node.textContent);
+  assert.deepEqual(who, ['An agent on a paired relay', 'You, from a paired relay', 'You, from lab-relay', 'You']);
 });
 
 test('archiving and moving a project read as words in the changes', () => {

@@ -864,6 +864,73 @@ test('an agent right\'s card fails closed without a running turn', async () => {
   assert.equal(db.prepare(`SELECT COUNT(*) AS n FROM relay_questions`).get().n, 0);
 });
 
+// ─── A pipeline grant's card ─────────────────────────────────────────────────
+
+/** A pipeline grant's card on q-1, answered with `answer` on the first poll. */
+async function answeredPipelineCard(answer, { pipelineGrant = { key: 'chain', level: 'run', scripts: [] }, relay = { id: 'self', name: 'relay-a', local: true } } = {}) {
+  let harness;
+  harness = setup({
+    onSleep: () => harness.db.prepare(`UPDATE relay_questions SET status = 'answered', answer = ? WHERE id = 'question-1'`).run(answer),
+  });
+  seedConversation(harness.db, { title: 'Lead' });
+  seedTurn(harness.db, { id: 'q-1' });
+  const result = await harness.context.requestApproval({
+    conversationId: 'c-1',
+    callerContext: harness.context.getCallerContext('c-1'),
+    relay,
+    action: 'run_pipeline',
+    args: { pipeline: pipelineGrant.key },
+    pipelineGrant,
+  });
+  return { result, row: questionRow(harness.db, 'question-1') };
+}
+
+test('a pipeline card says what the level allows: an edit grant covers the script commands, a run grant runs them as they are', () => {
+  const caller = { conversationId: 'c-lead-123456', title: 'Lead' };
+  const scripts = ['render', 'publish'];
+  const edit = formatRemoteRelayApprovalPrompt({ relay: RELAY, action: 'update_pipeline', caller, pipelineGrant: { key: 'chain', level: 'edit', scripts } });
+  assert.match(edit, /^Allow this agent \(“Lead”\) to edit, run and control the pipeline “chain” on relay "linux-test"\?/);
+  assert.match(edit, /The pipeline has script segments \(render, publish\): the grant covers their commands, so the agent can set and change what they run without asking again\./);
+  const run = formatRemoteRelayApprovalPrompt({ relay: { local: true }, action: 'run_pipeline', caller, pipelineGrant: { key: 'chain', level: 'run', scripts } });
+  assert.match(run, /^Allow this agent \(“Lead”\) to run and control the pipeline “chain” on this relay\?/);
+  assert.match(run, /The pipeline has script segments \(render, publish\): a run runs their commands as they are; this grant does not let the agent change them\./);
+  assert.doesNotMatch(run, /set and change/);
+  const plain = formatRemoteRelayApprovalPrompt({ relay: { local: true }, action: 'control_run', caller, pipelineGrant: { key: 'chain', level: 'run', scripts: [] } });
+  assert.doesNotMatch(plain, /script segments/);
+  assert.match(plain, /Allow once allows this call only\. Allow for this session lets this conversation's agent do it until the session ends\. No refuses it\./);
+  assert.deepEqual(formatApprovalSummary({ relay: { local: true }, action: 'run_pipeline', caller, pipelineGrant: { key: 'chain', level: 'run', scripts } }),
+    { variant: 'pipeline_grant', summary: 'Run and control pipeline \'chain\' on this relay requested by \'Lead\'' });
+  assert.deepEqual(formatApprovalSummary({ relay: { name: 'relay-c' }, action: 'update_pipeline', caller, pipelineGrant: { key: 'chain', level: 'edit', scripts } }),
+    { variant: 'pipeline_grant', summary: 'Edit, run and control pipeline \'chain\' on relay "relay-c" requested by \'Lead\'' });
+});
+
+test('a pipeline card lists its calls of pipelines on paired relays as it lists script segments: a run starts them there, an edit grant covers them', () => {
+  const caller = { conversationId: 'c-lead-123456', title: 'Lead' };
+  const remoteCalls = ['call: render on build-box', 'pack: zip on relay-c'];
+  const run = formatRemoteRelayApprovalPrompt({ relay: { local: true }, action: 'run_pipeline', caller, pipelineGrant: { key: 'chain', level: 'run', scripts: [], remoteCalls } });
+  assert.match(run, /\n\nThe pipeline calls pipelines on paired relays \(call: render on build-box, pack: zip on relay-c\): a run starts them there\.\n\n/);
+  const edit = formatRemoteRelayApprovalPrompt({ relay: RELAY, action: 'update_pipeline', caller, pipelineGrant: { key: 'chain', level: 'edit', scripts: ['make'], remoteCalls } });
+  assert.match(edit, /The pipeline calls pipelines on paired relays \(call: render on build-box, pack: zip on relay-c\): the grant covers these calls, so the agent can add and change them without asking again\./);
+  assert.ok(edit.indexOf('script segments (make)') < edit.indexOf('calls pipelines on paired relays'), 'after the script segments');
+  const many = Array.from({ length: 12 }, (_, i) => `c${i}: k on relay-${i}`);
+  const long = formatRemoteRelayApprovalPrompt({ relay: { local: true }, action: 'run_pipeline', caller, pipelineGrant: { key: 'chain', level: 'run', scripts: [], remoteCalls: many } });
+  assert.match(long, / and \d+ more\): a run starts them there\./);
+  const none = formatRemoteRelayApprovalPrompt({ relay: { local: true }, action: 'run_pipeline', caller, pipelineGrant: { key: 'chain', level: 'run', scripts: [], remoteCalls: [] } });
+  assert.doesNotMatch(none, /paired relays/);
+});
+
+test('a pipeline card has no Always allow: once, for this session and No; Always allow typed is no answer', async () => {
+  const { row } = await answeredPipelineCard('Allow once');
+  assert.deepEqual(JSON.parse(row.choices), ['Allow once', 'Allow for this session', 'No']);
+  assert.equal(JSON.parse(row.request).context.header, 'Pipeline');
+  assert.deepEqual((await answeredPipelineCard('Allow once')).result, { approved: true, scope: 'once' });
+  assert.deepEqual((await answeredPipelineCard('Allow for this session')).result, { approved: true, scope: 'session' });
+  assert.deepEqual((await answeredPipelineCard('No')).result, { approved: false });
+  const always = await answeredPipelineCard('Always allow');
+  assert.equal(always.result.approved, false);
+  assert.equal(always.result.error, 'The approval question was answered with none of its choices.');
+});
+
 // ─── The action browser's card ───────────────────────────────────────────────
 
 /** The browser card on q-1, answered with `answer` on the first poll. */

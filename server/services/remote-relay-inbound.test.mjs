@@ -130,6 +130,16 @@ test('a paired relay\'s key binds the relay part of the origin to its entry; the
   assert.equal(bare.origin.verified, true);
 });
 
+test('a paired relay\'s origin never names this relay: a reserved id (self, this) on its key or in its claim gives way to the entry id', () => {
+  for (const [keyId, claimedId] of [['This', 'self'], ['', 'THIS'], ['self', '']]) {
+    const request = readRemoteRelayRequest(asPeer({
+      headers: {},
+      body: { origin: { ...ORIGIN, relayId: claimedId } },
+    }, { ...WIN_ENTRY, relayId: keyId }), makeInbound());
+    assert.equal(request.origin.relayId, 'r-win', `key ${JSON.stringify(keyId)}, claim ${JSON.stringify(claimedId)}`);
+  }
+});
+
 test('a paired relay\'s key cannot claim to be this relay\'s own agent, nor forge its binding', () => {
   const request = readRemoteRelayRequest(asPeer({
     headers: { 'x-oar-remote-origin': 'relay-id-win' },

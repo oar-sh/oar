@@ -11,6 +11,11 @@
 // root are never read, even inside the session's folder. Every check runs
 // before anything is stored: one refused path refuses the whole send.
 //
+// A pipeline's image step, sent by the relay's own executors, may also read
+// its run's in/ folder (<data>/pipelines/runs/<run>/in, where the files
+// copied from other relays wait): that run's alone, and only while no link
+// lies on the way from the data folder down to it (runId of the roots).
+//
 // A hard link is a file of its own to these rules: one in the session's
 // folder to a file elsewhere (the database, say) passes the path checks, as
 // the path is all the relay sees. What stops it is the content: only PNG,
@@ -111,23 +116,54 @@ function partsBelow(real, root, key, sep) {
   return real.slice(prefix.length).split(sep);
 }
 
+const RUN_ID = /^[A-Za-z0-9_-]{1,128}$/;
+
+/**
+ * The in/ folder of pipeline run `runId` below one of the denied folders (the
+ * data folder): a real folder whose real path is the one built from the
+ * denied folder's, so no link or junction lies on the way; else null.
+ */
+function runInputsRoot(fs, deniedDirs, runId, platform) {
+  if (typeof runId !== 'string' || !RUN_ID.test(runId)) return null;
+  const key = makePathKey(platform);
+  for (const dir of deniedDirs) {
+    const wanted = path.join(dir, 'pipelines', 'runs', runId, 'in');
+    let stat = null;
+    try {
+      stat = fs.lstatSync(wanted);
+    } catch {
+      continue;
+    }
+    if (!stat.isDirectory() || stat.isSymbolicLink()) continue;
+    const real = realPathOf(fs, wanted);
+    if (real && key(real) === key(wanted)) return real;
+  }
+  return null;
+}
+
 /**
  * The roots one send's paths are checked against, resolved once: the
  * session's folder, the session-state root, and the relay's own folders and
- * files. A root that does not resolve allows nothing (no fail-open).
+ * files. A root that does not resolve allows nothing (no fail-open). `runId`
+ * (a pipeline image step's own run, set by the caller for the relay's own
+ * executors alone) adds that run's in/ folder.
  */
 export function resolveImageInputRoots({
   cwd = '',
   sessionStateRoot = '',
   deniedDirs = [],
   deniedFiles = [],
+  runId = '',
+  platform = process.platform,
   fs = fsDefault,
 } = {}) {
+  const denied = (Array.isArray(deniedDirs) ? deniedDirs : []).map((dir) => realPathOf(fs, dir)).filter(Boolean);
   return {
     cwd: realPathOf(fs, cwd),
     cwdShown: String(cwd || '').trim(),
     sessionStateRoot: realPathOf(fs, sessionStateRoot),
-    deniedDirs: (Array.isArray(deniedDirs) ? deniedDirs : []).map((dir) => realPathOf(fs, dir)).filter(Boolean),
+    runInputs: runId ? runInputsRoot(fs, denied, runId, platform) : null,
+    deniedDirs: denied,
     deniedFiles: (Array.isArray(deniedFiles) ? deniedFiles : [])
       .map((file) => realPathOf(fs, file) || (String(file || '').trim() ? path.resolve(String(file)) : null))
       .filter(Boolean),
@@ -136,7 +172,7 @@ export function resolveImageInputRoots({
 
 /**
  * Where an image path may be read from: `{ ok:true, realPath, source }`
- * (`source` 'cwd' or 'generated') or `{ ok:false, error }`. The path and the
+ * (`source` 'cwd', 'generated' or 'run') or `{ ok:false, error }`. The path and the
  * roots are real paths; `isLiveConversation(id)` says whether a conversation
  * exists and is not deleted.
  */
@@ -183,6 +219,8 @@ export function resolveImageInputPath(raw, roots, {
       return { ok: true, realPath, source: 'generated', identity };
     }
   }
+  // Inside the data folder, so before its refusal: the step's own run's in/ (the file itself, a link resolved).
+  if (roots?.runInputs && partsBelow(realPath, roots.runInputs, key, sep)?.length) return { ok: true, realPath, source: 'run', identity };
   const own = (roots?.deniedDirs || []).some((dir) => partsBelow(realPath, dir, key, sep))
     || (roots?.deniedFiles || []).some((file) => key(file) === key(realPath));
   if (own) return refused(`"${shown(raw)}" is in this relay's own data (data, uploads, database or config), which is never attached`);

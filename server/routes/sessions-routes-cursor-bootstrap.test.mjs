@@ -68,6 +68,8 @@ function createBootstrapHarness({
   claudeSettings = { configured: false, enabled: false, model: 'claude-sonnet-5', models: [] },
   cursorSettings = { configured: false, enabled: false, model: 'composer-2.5', models: [] },
   grokSettings = { configured: false, enabled: false, model: 'grok-4.5', models: [] },
+  deepseekSettings = null,
+  claudeApiSettings = null,
   sessionWorkerSupervisor = fakeSessionWorkerSupervisor(),
   supportedRelayModes = ['agent'],
 } = {}) {
@@ -123,6 +125,8 @@ function createBootstrapHarness({
     getGrokProviderSettings: () => grokSettings,
     setGrokProviderSettings: () => ({ ok: true, ...grokSettings }),
     refreshGrokProviderModels: async () => ({ ok: true, models: [], error: null }),
+    ...(deepseekSettings ? { deepseekSettingsService: { getSettings: () => deepseekSettings } } : {}),
+    ...(claudeApiSettings ? { claudeApiSettingsService: { getSettings: () => claudeApiSettings } } : {}),
     resolveConversationWorkspaceState: () => ({}),
     updateConversationConfiguredWorkspaceRoot: () => ({ changed: false }),
     learnConversationWorkspaceRoot: () => ({ learned: false }),
@@ -501,6 +505,41 @@ test('an OpenAI Image chat without a model is refused with the image models on o
   const chatModel = await callBootstrap(app, { providerType: 'openai-image', model: 'gpt-4o' });
   assert.equal(chatModel.statusCode, 400);
   assert.equal(chatModel.body.code, 'OPENAI_IMAGE_MODEL_REQUIRED');
+});
+
+// Claude, Claude API and DeepSeek have no auto model: "auto" would start a
+// chat with no model of its own, so it is refused like no model at all.
+test('"auto" for Claude, Claude API or DeepSeek is refused with that provider\'s models', async () => {
+  const cases = [
+    ['claude', { claudeSettings: { configured: true, enabled: true, model: 'claude-sonnet-5-5', models: ['claude-sonnet-5-5', 'claude-opus-5-5'] } },
+      ['claude-sonnet-5-5', 'claude-opus-5-5']],
+    ['claude-api', { claudeApiSettings: { configured: true, enabled: true, model: 'claude-sonnet-5-5', models: ['claude-sonnet-5-5', 'claude-opus-5-5[1m]'], availableModels: ['claude-sonnet-5-5', 'claude-opus-5-5[1m]'], effortsByModel: {} } },
+      ['claude-sonnet-5-5', 'claude-opus-5-5[1m]']],
+    ['deepseek', { deepseekSettings: { configured: true, enabled: true, model: 'deepseek-flash', models: ['deepseek-flash', 'deepseek-v4-pro'], availableModels: ['deepseek-flash', 'deepseek-v4-pro'] } },
+      ['deepseek-flash', 'deepseek-v4-pro']],
+  ];
+  for (const [providerType, settings, offered] of cases) {
+    const { app, bindingCalls, insertedConversations } = createBootstrapHarness(settings);
+    for (const model of ['auto', 'AUTO']) {
+      const refused = await callBootstrap(app, { providerType, model });
+      assert.equal(refused.statusCode, 400, `${providerType} ${model}: ${JSON.stringify(refused.body)}`);
+      assert.deepEqual(refused.body, {
+        ok: false,
+        code: 'MODEL_REQUIRED',
+        error: `Name a model: ${offered.join(', ')}. No conversation was created.`,
+        supportedModels: offered,
+      });
+    }
+    assert.equal(bindingCalls.length, 0, `${providerType}: no chat was bound`);
+    assert.equal(insertedConversations.length, 0, `${providerType}: no chat was created`);
+  }
+});
+
+test('Copilot\'s "auto" still starts a chat', async () => {
+  const { app, bindingCalls } = createBootstrapHarness();
+  const copilot = await callBootstrap(app, { providerType: 'github', model: 'auto' });
+  assert.equal(copilot.statusCode, 200, JSON.stringify(copilot.body));
+  assert.equal(bindingCalls.length, 1);
 });
 
 test('the OpenAI settings name no default model, for chats or images', async () => {

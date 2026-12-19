@@ -94,6 +94,8 @@ export function pageHistoryRow(entry, selfRelayId) {
     before: historyValues(entry.before),
     after: afterValues(entry, who),
     queuedAt: entry.queuedAt || null,
+    // The owner writing from a paired relay's page: "you, from <relay>".
+    ...(text(entry.actor?.via) ? { via: text(entry.actor.via), viaRelayName: text(entry.actor.relayName) || null } : {}),
   };
 }
 
@@ -200,7 +202,9 @@ export function createProjectPage({ parts, sessionOf = () => null, relayNameOf =
       : parts.ownerCard({ sessionOf: (id) => sessionOf(id) || { id: text(id), title: null } }).items()
         .filter((item) => item.projectId === projectId);
     // This relay's sessions and cards: its own, so a card keeps its line.
-    const filed = parts.filings().ofProject({ homeRelayId: self, projectId, withActivity: true });
+    // With the sessions of this relay's groups attached to the project.
+    const groupIds = (Array.isArray(view.groups) ? view.groups : []).filter((group) => group?.relayId === self).map((group) => group.groupId);
+    const filed = parts.filings().ofProject({ homeRelayId: self, projectId, withActivity: true, ...(groupIds.length ? { groupIds } : {}) });
     const local = withSliceKeys(cleanActivity(filed), keys);
     const titles = new Map(filed.cards.map((card) => [card.id, text(card.title)]));
     local.cards = local.cards.map((card) => ({ ...card, title: titles.get(card.id) || null }));
@@ -234,7 +238,8 @@ export function createProjectPage({ parts, sessionOf = () => null, relayNameOf =
       // The project's warnings (project-warnings.mjs); each slice with any carries its own.
       warnings: view.warnings,
       links: view.links,
-      groups: view.groups,
+      // This relay's groups with their names; another relay's group by its id (that relay names it).
+      groups: view.groups.map((group) => (group.relayId === self && filed.groupNames?.[group.groupId] ? { ...group, name: filed.groupNames[group.groupId] } : group)),
       verifications,
       activity: [{ id: 'self', self: true, reachable: true, ...local, usage: shareOf(localUsage) }, ...paired],
       usage,

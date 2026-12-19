@@ -17,6 +17,7 @@ import { peerPrincipal } from './relay-principal-test-harness.mjs';
 import {
   PROJECT_ACTIVITY_ACTION,
   PROJECT_ACTIVITY_ASK_EVERY_MS,
+  PROJECT_ACTIVITY_STALE_HIDE_MS,
   PROJECT_ACTIVITY_TIMEOUT_MS,
   PROJECT_ACTIVITY_TITLE_MAX,
   cleanActivity,
@@ -220,6 +221,32 @@ test('a live refresh asks no relay; the page opening asks each, once per 30 s, a
   assert.equal(late.error, 'The relay did not answer in 5 s.');
   assert.equal(late.seenAt, first.seenAt);
   assert.deepEqual(late.sessions, first.sessions);
+});
+
+test('a kept answer older than 24 h shows no sessions, cards or group names, only when it came (stale); its usage stays', async () => {
+  const usage = { since: '2026-11-30', rows: [{ sliceId: 'slc_soil', week: '2026-11-30', provider: 'cursor', billing: '', inputTokens: 50 }], sliceTurns: [{ slices: ['slc_soil'], turns: 2 }] };
+  let fail = null;
+  const h = home({ relays: [lab], answer: async () => { if (fail) throw fail; return reply({ usage, groupNames: { grp_1: 'Orchard' } }); } });
+  const [first] = await h.gather.gather('prj_walnut', { ask: true });
+  assert.deepEqual([first.sessions.length, first.cards.length, first.groupNames, first.stale], [1, 1, { grp_1: 'Orchard' }, undefined]);
+  fail = Object.assign(new Error('The relay did not answer in 5 s.'), { code: 'REMOTE_RELAY_TIMEOUT' });
+  h.clock.now += PROJECT_ACTIVITY_STALE_HIDE_MS;
+  const [day] = await h.gather.gather('prj_walnut', { ask: true });
+  assert.deepEqual([day.sessions.length, day.stale], [1, undefined], 'at 24 h it still shows');
+  h.clock.now += 1;
+  const [late] = await h.gather.gather('prj_walnut');
+  assert.deepEqual(
+    { reachable: late.reachable, stale: late.stale, seenAt: late.seenAt, sessions: late.sessions, cards: late.cards, groupNames: late.groupNames, turns: late.usage.sliceTurns[0].turns, usageAt: late.usageAt },
+    { reachable: true, stale: true, seenAt: first.seenAt, sessions: [], cards: [], groupNames: undefined, turns: 2, usageAt: first.seenAt },
+  );
+  h.clock.now += PROJECT_ACTIVITY_ASK_EVERY_MS;
+  const [asked] = await h.gather.gather('prj_walnut', { ask: true });
+  assert.deepEqual([asked.reachable, asked.stale, asked.sessions, asked.error], [false, true, [], 'The relay did not answer in 5 s.']);
+  // It answers again: all of it shows.
+  fail = null;
+  h.clock.now += PROJECT_ACTIVITY_ASK_EVERY_MS;
+  const [back] = await h.gather.gather('prj_walnut', { ask: true });
+  assert.deepEqual([back.reachable, back.stale, back.sessions.length], [true, undefined, 1]);
 });
 
 test('a second page opened while the relays are asked waits for their answers; no relay is asked twice', async () => {

@@ -17,6 +17,15 @@
  * - verifications: the owner's Verify / Reject cards of the project, for a
  *   project whose home is this relay.
  *
+ * With `groupIds` (the groups of this relay attached to the project), the
+ * sessions of those groups come after the ref'd ones, marked
+ * `via: 'group'` with their `groupId`: not archived, not deleted, not a
+ * compacted predecessor (its successor shows), and not ref'd to another
+ * project. A session that is both ref'd and in a group shows once, as the
+ * ref'd one (a row without `via` is a ref'd one). `groupNames` then names
+ * the groups this relay has. Group sessions belong to no slice: a read of
+ * one slice has none.
+ *
  * A paired relay's session files its cards on that relay: they are read
  * there. Never throws on a database without the tables: the lists are empty.
  * A project that moves to another relay takes this relay's filings along:
@@ -29,6 +38,8 @@ import { hasProjectRefColumn } from '../migrations/0045-session-project-ref.mjs'
 import { PROJECT_USAGE_TURNS_TABLE } from '../migrations/0050-project-usage.mjs';
 
 export const PROJECT_FILINGS_LIST_MAX = 500;
+// Attached groups read at most per call.
+export const PROJECT_FILINGS_GROUPS_MAX = 200;
 const TITLE_MAX = 200;
 
 const text = (value) => (typeof value === 'string' ? value.trim() : '');
@@ -43,6 +54,20 @@ function tableExists(db, name) {
   return !!db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`).get(name);
 }
 
+function hasColumn(db, table, column) {
+  return tableExists(db, table) && db.prepare(`PRAGMA table_info(${table})`).all().some((row) => row.name === column);
+}
+
+function groupList(groupIds) {
+  const out = [];
+  for (const value of Array.isArray(groupIds) ? groupIds : []) {
+    const id = text(value);
+    if (id && !out.includes(id)) out.push(id);
+    if (out.length >= PROJECT_FILINGS_GROUPS_MAX) break;
+  }
+  return out;
+}
+
 /** `selfRelayId()` is this relay's instance id now. */
 export function createProjectFilings({ db, selfRelayId = () => '' } = {}) {
   let sql = null;
@@ -50,7 +75,19 @@ export function createProjectFilings({ db, selfRelayId = () => '' } = {}) {
     if (sql) return sql;
     const refs = hasProjectRefColumn(db);
     const filings = hasProjectFilings(db);
+    const grouped = hasColumn(db, 'conversations', 'group_id');
+    const compacted = hasColumn(db, 'conversations', 'compacted_into');
     sql = {
+      refs,
+      groupSessions: grouped ? db.prepare(`
+        SELECT id, title, status, group_id FROM conversations
+        WHERE group_id IN (SELECT value FROM json_each(?)) AND status <> 'deleted' AND archived = 0
+          ${compacted ? `AND (compacted_into IS NULL OR compacted_into = '')` : ''}
+          ${refs ? `AND (${refField('projectId')} IS NULL OR (${refField('homeRelayId')} = ? AND ${refField('projectId')} = ?))` : ''}
+        ORDER BY updated_at DESC, id LIMIT ${PROJECT_FILINGS_LIST_MAX}`) : null,
+      groupNames: tableExists(db, 'conversation_groups') ? db.prepare(`
+        SELECT g.id, COALESCE(NULLIF(TRIM(g.name), ''), (SELECT c.title FROM conversations c WHERE c.id = g.parent_conversation_id)) AS name
+        FROM conversation_groups g WHERE g.id IN (SELECT value FROM json_each(?))`) : null,
       sessions: refs ? db.prepare(`
         SELECT id, title, status, archived, ${refField('sliceId')} AS slice_id, ${refField('unverified')} AS unverified
         FROM conversations
@@ -81,12 +118,14 @@ export function createProjectFilings({ db, selfRelayId = () => '' } = {}) {
 
   /**
    * `{ sessions, cards, verifications }` of a project (`homeRelayId` and
-   * `projectId`, ids), or of one of its slices (`sliceId`).
+   * `projectId`, ids), or of one of its slices (`sliceId`); with
+   * `groupIds`, the attached groups' sessions too, and `groupNames`.
    */
-  function ofProject({ homeRelayId, projectId, sliceId = null, withActivity = false } = {}) {
+  function ofProject({ homeRelayId, projectId, sliceId = null, withActivity = false, groupIds = [] } = {}) {
     const home = text(homeRelayId);
     const project = text(projectId);
     const slice = text(sliceId) || null;
+    const groups = groupList(groupIds);
     const empty = { sessions: [], cards: [], verifications: [] };
     if (!db || !home || !project) return empty;
     const q = prepare();
@@ -98,6 +137,30 @@ export function createProjectFilings({ db, selfRelayId = () => '' } = {}) {
       sliceId: typeof row.slice_id === 'string' && row.slice_id ? row.slice_id : null,
       unverified: row.unverified === 1,
     })) : [];
+    let groupNames = null;
+    if (groups.length) {
+      const list = JSON.stringify(groups);
+      if (!slice && q.groupSessions) {
+        const seen = new Set(sessions.map((row) => row.id));
+        const rows = q.refs ? q.groupSessions.all(list, home, project) : q.groupSessions.all(list);
+        for (const row of rows) {
+          if (seen.has(row.id)) continue;
+          seen.add(row.id);
+          sessions.push({
+            id: row.id,
+            title: clipTitle(row.title) || null,
+            status: text(row.status) || null,
+            archived: false,
+            sliceId: null,
+            unverified: false,
+            via: 'group',
+            groupId: row.group_id,
+          });
+        }
+      }
+      groupNames = {};
+      for (const row of q.groupNames ? q.groupNames.all(list) : []) groupNames[row.id] = clipTitle(row.name) || null;
+    }
     if (withActivity) {
       for (const session of sessions) {
         const row = q.activity?.get(session.id);
@@ -123,7 +186,7 @@ export function createProjectFilings({ db, selfRelayId = () => '' } = {}) {
       createdAt: row.created_at,
       decidedAt: row.decided_at || null,
     })) : [];
-    return { sessions, cards, verifications };
+    return { sessions, cards, verifications, ...(groupNames ? { groupNames } : {}) };
   }
 
   /**

@@ -357,9 +357,9 @@ test('the settings payload lists the rights Settings shows, and the patch takes 
   const h = setup({ answers: [{ approved: true, scope: 'session' }, { approved: true, scope: 'session' }] });
   await ensure(h.service, 'groups', 'c-1');
   await ensure(h.service, 'projects', 'c-1');
-  assert.deepEqual(AGENT_RIGHTS_IN_SETTINGS, ['groups', 'projects', 'slices', 'milestones']);
+  assert.deepEqual(AGENT_RIGHTS_IN_SETTINGS, ['groups', 'projects', 'slices', 'milestones', 'pipelines']);
   const payload = h.service.settingsPayload();
-  assert.deepEqual(payload.levels, { groups: 'ask', projects: 'ask', slices: 'ask', milestones: 'ask' });
+  assert.deepEqual(payload.levels, { groups: 'ask', projects: 'ask', slices: 'ask', milestones: 'ask', pipelines: 'ask' });
   assert.deepEqual(payload.grants.map((grant) => grant.right).sort(), ['groups', 'projects']);
   for (const bad of [
     null, [], 'groups', { extra: 1 }, { levels: [] }, { levels: { groups: 'never' } }, { levels: { later_right: 'always' } },
@@ -373,7 +373,7 @@ test('the settings payload lists the rights Settings shows, and the patch takes 
   const patch = { levels: { groups: 'always' }, revoke: [{ conversationId: 'c-1', right: 'groups' }] };
   assert.deepEqual(h.service.validateSettingsPatch(patch), { ok: true });
   assert.equal(h.service.applySettingsPatch(patch), true);
-  assert.deepEqual(h.service.settingsPayload().levels, { groups: 'always', projects: 'ask', slices: 'ask', milestones: 'ask' });
+  assert.deepEqual(h.service.settingsPayload().levels, { groups: 'always', projects: 'ask', slices: 'ask', milestones: 'ask', pipelines: 'ask' });
   assert.deepEqual(h.service.settingsPayload().grants.map((grant) => grant.right), ['projects']);
   assert.equal(h.repository.hasUnlock('c-1', 'right:projects'), true, 'a right the patch does not name is untouched');
   const projects = { levels: { slices: 'always' }, revoke: [{ conversationId: 'c-1', right: 'projects' }] };

@@ -47,6 +47,9 @@ import { noteImportTurnEnded, noteInboxGroupsChanged, noteInboxQuestionsChanged,
 import { INBOX_REMOTE_CHANGED_EVENT, RELAY_ASK_SOCKET_EVENT } from './inbox-view.mjs';
 import { noteProjectPageCards, noteProjectPageTurn, noteProjectsChanged, refreshProjects } from './projects-ui.js';
 import { PROJECTS_CHANGED_EVENT } from './projects-view.mjs';
+import { notePipelinesChanged } from './pipelines-ui.js';
+import { PIPELINES_CHANGED_EVENT } from './pipelines-view.mjs';
+import { applyPipelineRunSessions } from './pipeline-active-pill.mjs';
 import {
   upsertRelayQuestion,
   loadRelayQuestions,
@@ -744,6 +747,11 @@ export async function connectSocket(overrideDeps) {
   socket.on(INBOX_REMOTE_CHANGED_EVENT, () => { noteInboxQuestionsChanged(); noteProjectPageCards(); });
   // A project of this relay changed: the Projects view and the sidebar's lines reload.
   socket.on(PROJECTS_CHANGED_EVENT, (detail) => noteProjectsChanged(detail));
+  socket.on(PIPELINES_CHANGED_EVENT, (detail) => {
+    notePipelinesChanged(detail);
+    // A run's sessions now: the pipeline pills of the list and the header follow.
+    if (applyPipelineRunSessions(conversations, detail).length) window.renderConvList?.();
+  });
   // Questions that don't block: one ask, after every change of it.
   socket.on(RELAY_ASK_SOCKET_EVENT, (payload) => {
     noteRelayAskUpdated(payload);

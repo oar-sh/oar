@@ -343,3 +343,22 @@ test('every new route refuses an agent token, a CLI token, a paired relay and a 
   }
   same(fx, before);
 });
+
+test('a local owner route never copies body actor fields: viaRelayId, relayId and kind in the body leave the stored actor this relay\'s plain person', async () => {
+  const fx = boot();
+  const spoof = { viaRelayId: PAIRED.relayId, relayId: PAIRED.relayId, kind: 'peer', relayName: 'lab-relay', conversationId: 'c-far' };
+  const stored = () => {
+    const { actor } = fx.lastHistory();
+    return { kind: actor.kind, relayId: actor.relayId, via: actor.via ?? null, conversationId: actor.conversationId ?? null };
+  };
+  const plain = { kind: 'person', relayId: SELF, via: null, conversationId: null };
+  const milestoneAdd = await fx.call('POST', `${P}/milestones`, { body: { ...spoof, key: 'm3', title: 'Hedge', version: fx.read().project.version } });
+  assert.equal(milestoneAdd.status, 200, JSON.stringify(milestoneAdd.body));
+  assert.deepEqual([fx.lastHistory().action, stored()], ['milestone.add', plain]);
+  const sliceAdd = await fx.call('POST', `${P}/slices`, { body: { ...spoof, milestone: 'm1', key: 's3', title: 'Water', milestoneVersion: fx.milestone('m1').version } });
+  assert.equal(sliceAdd.status, 200, JSON.stringify(sliceAdd.body));
+  assert.deepEqual([fx.lastHistory().action, stored()], ['slice.add', plain]);
+  const sliceChange = await fx.call('PATCH', S, { params: { sliceId: 's1' }, body: { ...spoof, title: 'Loam', version: fx.slice('s1').version } });
+  assert.equal(sliceChange.status, 200, JSON.stringify(sliceChange.body));
+  assert.deepEqual([fx.lastHistory().action, stored()], ['slice.update', plain]);
+});

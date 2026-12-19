@@ -7,6 +7,8 @@ import path from 'node:path';
 import Database from 'better-sqlite3';
 
 import { makeRouteDeps, captureRoutes, invokeRoute } from './messages-routes-test-harness.mjs';
+import { OWNER_PRINCIPAL, agentPrincipal } from '../services/relay-principal-test-harness.mjs';
+import { markRemoteRelayLoopbackRequest } from '../services/remote-relay-inbound.mjs';
 import { applySchema } from '../db-schema.mjs';
 import { createSessionRepository } from '../repositories/session-repository.mjs';
 import { createMessageRepository } from '../repositories/message-repository.mjs';
@@ -138,7 +140,7 @@ function boot(t, { provider = 'openai', model = 'gpt-image-2', cwd = null, refer
     uploads: db.prepare('SELECT COUNT(*) AS n FROM uploaded_files').get().n,
     files: fs.readdirSync(dirs.uploads).length,
   });
-  return { db, stmts, dirs, deps, send, agentSend, write, operation, assets, counts, workspaceCalls };
+  return { db, stmts, dirs, deps, routes, send, agentSend, write, operation, assets, counts, workspaceCalls };
 }
 
 function assertRefused(result, pattern) {
@@ -410,4 +412,49 @@ test('xhigh and max are checked against the session\'s model at send time, befor
   const composer = await newer.send({ text: 'a lighthouse', reasoningEffort: 'high', contextTier: '1024x1024', image: { size: '1024x1024', quality: 'max' } });
   assert.equal(composer.status, 200, JSON.stringify(composer.body));
   assert.equal(JSON.parse(newer.operation(composer.body.messageId).parameters_json).quality, 'max');
+});
+
+// The relay's own pipelines, as their executors send an image step's turn:
+// in-process (the loopback's mark), the internal caller, origin 'pipelines'.
+const PIPELINES_ORIGIN = Object.freeze({ relayId: 'relay-id-a', relayName: 'relay-a', conversationId: 'pipelines', conversationTitle: 'Pipeline pics', hops: 0, local: true });
+function pipelineSend(relay, imagePaths, { principal = { kind: 'internal' }, loopback = true, origin = PIPELINES_ORIGIN } = {}) {
+  return invokeRoute(relay.routes, 'POST', '/api/message', {
+    body: { clientId: 'client-1', conversationId: CONV, text: 'draw a cat', relayMode: 'agent', messageId: crypto.randomUUID(), origin, imagePaths },
+    principal,
+    prepare: loopback ? (req) => markRemoteRelayLoopbackRequest(req) : null,
+  });
+}
+
+test('a pipeline image step reads its own run\'s in/ only: sent in-process by the relay\'s pipelines, for a session of that run', async (t) => {
+  const relay = boot(t);
+  relay.db.prepare('UPDATE conversations SET pipeline_ref_json = ? WHERE id = ?')
+    .run(JSON.stringify({ pipelineId: 'pl_1', pipelineKey: 'pics', runId: 'run_1', seq: 3, stepId: 'stp_1', segment: 'draw' }), CONV);
+  const runs = path.join(relay.dirs.data, 'pipelines', 'runs');
+  const mine = relay.write(path.join('run_1', 'in', '0123456789abcdef-ref.png'), pngBytes(16, 16), runs);
+  const theirs = relay.write(path.join('run_2', 'in', '0123456789abcdef-ref.png'), pngBytes(17, 17), runs);
+
+  const sent = await pipelineSend(relay, [mine]);
+  assert.equal(sent.status, 200, JSON.stringify(sent.body));
+  assert.equal(sent.body.imageInputs, 1);
+  assert.equal(relay.assets(sent.body.messageId).length, 1);
+  assertRefused(await pipelineSend(relay, [theirs]), /own data/);
+  const dotted = [runs, 'run_2', 'in', '..', '..', 'run_1', 'in', '0123456789abcdef-ref.png'].join(path.sep);
+  assertRefused(await pipelineSend(relay, [dotted]), /\. or \.\. segments/);
+
+  const before = relay.counts();
+  // Anyone else: the run's in/ is the relay's own data.
+  assertRefused(await pipelineSend(relay, [mine], { principal: agentPrincipal('conv-lead') }), /own data/);
+  assertRefused(await pipelineSend(relay, [mine], { principal: OWNER_PRINCIPAL }), /own data/);
+  assertRefused(await relay.agentSend({ imagePaths: [mine] }), /own data/);
+  assertRefused(await pipelineSend(relay, [mine], { origin: { ...PIPELINES_ORIGIN, conversationId: 'conv-lead' } }), /own data/);
+  // The internal caller's claim without the loopback's mark is not believed.
+  assertRefused(await pipelineSend(relay, [mine], { loopback: false }), /own data/);
+  assert.deepEqual(relay.counts(), before, 'nothing stored for a refused send');
+
+  // A session that is no step of that run (another run's, or none) gets no in/.
+  relay.db.prepare('UPDATE conversations SET pipeline_ref_json = ? WHERE id = ?').run(JSON.stringify({ pipelineId: 'pl_1', runId: 'run_2' }), CONV);
+  assertRefused(await pipelineSend(relay, [mine]), /own data/);
+  assert.equal((await pipelineSend(relay, [theirs])).status, 200);
+  relay.db.prepare('UPDATE conversations SET pipeline_ref_json = NULL WHERE id = ?').run(CONV);
+  assertRefused(await pipelineSend(relay, [theirs]), /own data/);
 });

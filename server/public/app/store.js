@@ -245,7 +245,7 @@ export function setCurrentConv(id) {
 
 // The views that take the transcript's place (main-views.js), each by its
 // `<name>-view-active` class on <body>.
-export const TRANSCRIPT_VIEWS = Object.freeze(['inbox', 'media', 'status', 'projects']);
+export const TRANSCRIPT_VIEWS = Object.freeze(['inbox', 'media', 'status', 'projects', 'pipelines']);
 
 /**
  * True while one of them is up with no conversation open. A refresh of the

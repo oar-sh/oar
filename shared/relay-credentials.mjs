@@ -6,6 +6,8 @@
 //   oars1_<b64url 32 B>                      browser session (cookie)
 //   oarc1_<b64url 32 B>                      sign-in code (single use)
 //   oara1_<k>.<b64url subject>.<b64url mac>  agent token, k = s (one session) | c (cli)
+//   oart1_<b64url conversation>.<b64url mac> step token: step_result alone, for a
+//                                            session whose only tool that is (S3.7)
 //   oarp1_<b64url 32 B>                      peer key (a paired relay)
 //   oark1_<b64url 32 B>                      a browser session's proof key (page storage, header)
 //   oarb1_<b64url 32 B>                      browser link key (the linked Chrome extension)
@@ -14,7 +16,7 @@
 // Owner tokens from before the prefix (a UUID or any other text) stay valid:
 // the relay keeps only the SHA-256 of the trimmed value and compares hashes.
 // An agent token is never stored: it is an HMAC under the relay's agentKey,
-// recomputed and compared in constant time.
+// recomputed and compared in constant time; a step token likewise.
 
 import crypto from 'node:crypto';
 
@@ -22,6 +24,7 @@ export const OWNER_TOKEN_PREFIX = 'oaro1_';
 export const BROWSER_SESSION_PREFIX = 'oars1_';
 export const SIGNIN_CODE_PREFIX = 'oarc1_';
 export const AGENT_TOKEN_PREFIX = 'oara1_';
+export const STEP_TOKEN_PREFIX = 'oart1_';
 export const PEER_KEY_PREFIX = 'oarp1_';
 export const SESSION_PROOF_PREFIX = 'oark1_';
 export const BROWSER_LINK_KEY_PREFIX = 'oarb1_';
@@ -34,10 +37,13 @@ export const AGENT_TOKEN_KINDS = Object.freeze({ session: 's', cli: 'c' });
 export const CLI_AGENT_SUBJECT = 'cli';
 // The environment variable every session's processes get.
 export const AGENT_TOKEN_ENV = 'OAR_AGENT_TOKEN';
+// A step_result-only session's worker (S3.7): its policy and its step token.
+export const TOOLS_POLICY_ENV = 'OAR_TOOLS_POLICY';
+export const STEP_TOKEN_ENV = 'OAR_STEP_TOKEN';
 
 // Any prefixed relay credential, for log redaction and the preview proxy.
-export const RELAY_CREDENTIAL_PATTERN = /oar(?:[oascpkb]|bc)1_[A-Za-z0-9_\-.]+/g;
-const RELAY_CREDENTIAL_TEST = /^oar(?:[oascpkb]|bc)1_[A-Za-z0-9_\-.]+$/;
+export const RELAY_CREDENTIAL_PATTERN = /oar(?:[oascpkbt]|bc)1_[A-Za-z0-9_\-.]+/g;
+const RELAY_CREDENTIAL_TEST = /^oar(?:[oascpkbt]|bc)1_[A-Za-z0-9_\-.]+$/;
 
 const AGENT_SUBJECT_MAX = 200;
 const AGENT_KEY_BYTES = 32;
@@ -132,7 +138,8 @@ export function mintAgentTokenWithKey(agentKey, { kind, subject } = {}) {
   const k = normalizeKind(kind);
   if (!k) throw new Error('Unknown agent token kind');
   const sub = k === AGENT_TOKEN_KINDS.cli ? (toText(subject) || CLI_AGENT_SUBJECT) : toText(subject);
-  if (!sub || sub.length > AGENT_SUBJECT_MAX) throw new Error('Invalid agent token subject');
+  // No control character: verify refuses one, and none may sign another kind's bytes (step\0...).
+  if (!sub || sub.length > AGENT_SUBJECT_MAX || /[\u0000-\u001f]/.test(sub)) throw new Error('Invalid agent token subject');
   const mac = agentMac(key, k, sub);
   return `${AGENT_TOKEN_PREFIX}${k}.${Buffer.from(sub, 'utf8').toString('base64url')}.${mac.toString('base64url')}`;
 }
@@ -169,4 +176,41 @@ export function verifyAgentTokenWithKey(agentKey, value) {
   const expected = agentMac(key, parsed.kind, parsed.subject);
   if (expected.length !== parsed.mac.length || !crypto.timingSafeEqual(expected, parsed.mac)) return null;
   return { kind: parsed.kind, subject: parsed.subject };
+}
+
+// The step token's MAC: its own domain under the agentKey ("step", a NUL, the
+// conversation id), which no agent token's message (k‖subject, no control
+// characters) can equal.
+function stepMac(key, conversationId) {
+  return crypto.createHmac('sha256', key)
+    .update(Buffer.concat([Buffer.from('step\u0000', 'utf8'), Buffer.from(conversationId, 'utf8')]))
+    .digest();
+}
+
+/** `oart1_<b64url conversation id>.<b64url HMAC-SHA256(agentKey, "step\0"‖id)>`. */
+export function mintStepTokenWithKey(agentKey, conversationId) {
+  const key = agentKeyBytes(agentKey);
+  if (!key) throw new Error('No agent key');
+  const id = toText(conversationId);
+  if (!id || id.length > AGENT_SUBJECT_MAX || /[\u0000-\u001f]/.test(id)) throw new Error('Invalid step token conversation');
+  return `${STEP_TOKEN_PREFIX}${Buffer.from(id, 'utf8').toString('base64url')}.${stepMac(key, id).toString('base64url')}`;
+}
+
+/** `{ conversationId }` for a genuine step token under `agentKey`, else null. Canonical spelling only; constant-time MAC. */
+export function verifyStepTokenWithKey(agentKey, value) {
+  const key = agentKeyBytes(agentKey);
+  const text = toText(value);
+  if (!key || !text.startsWith(STEP_TOKEN_PREFIX)) return null;
+  const parts = text.slice(STEP_TOKEN_PREFIX.length).split('.');
+  if (parts.length !== 2) return null;
+  const [idPart, macPart] = parts;
+  if (!/^[A-Za-z0-9_-]+$/.test(idPart) || !/^[A-Za-z0-9_-]{43}$/.test(macPart)) return null;
+  const id = Buffer.from(idPart, 'base64url').toString('utf8');
+  if (!id || id.length > AGENT_SUBJECT_MAX || /[\u0000-\u001f]/.test(id)) return null;
+  if (Buffer.from(id, 'utf8').toString('base64url') !== idPart) return null;
+  const mac = Buffer.from(macPart, 'base64url');
+  if (mac.toString('base64url') !== macPart) return null;
+  const expected = stepMac(key, id);
+  if (!crypto.timingSafeEqual(expected, mac)) return null;
+  return { conversationId: id };
 }

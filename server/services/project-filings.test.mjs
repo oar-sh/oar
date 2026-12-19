@@ -143,3 +143,48 @@ test('a project that moved: its turns filed here name the new home too; another 
   s.filings.repoint({ oldHome: SELF, projectId: 'prj_walnut', newHome: PEER });
   assert.deepEqual(s.db.prepare('SELECT turn_id, home_relay_id FROM project_usage_turns ORDER BY turn_id').all().map((row) => [row.turn_id, row.home_relay_id]), [['t-hazel', SELF], ['t-walnut', PEER]]);
 });
+
+test('the attached groups\' sessions: after the ref\'d ones, once each, none archived, ref\'d elsewhere or compacted; their names', () => {
+  const s = setup();
+  const group = (id, name, head = null) => s.db.prepare(`INSERT INTO conversation_groups (id, name, parent_conversation_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`).run(id, name, head, AT, AT);
+  const join = (conv, groupId) => s.db.prepare('UPDATE conversations SET group_id = ? WHERE id = ?').run(groupId, conv);
+  group('grp_beds', 'Raised beds');
+  group('grp_shed', null, 'conv-head');
+  s.session('conv-parser', ref());
+  join('conv-parser', 'grp_beds');
+  s.session('conv-bed', null, { title: '  Bed\n one ' });
+  join('conv-bed', 'grp_beds');
+  s.session('conv-head', null, { title: 'Shed work' });
+  join('conv-head', 'grp_shed');
+  s.session('conv-hazel', ref({ projectId: 'prj_hazel' }));
+  join('conv-hazel', 'grp_beds');
+  s.session('conv-old', null);
+  join('conv-old', 'grp_beds');
+  s.db.prepare('UPDATE conversations SET archived = 1 WHERE id = ?').run('conv-old');
+  s.session('conv-before', null);
+  join('conv-before', 'grp_beds');
+  s.db.prepare('UPDATE conversations SET compacted_into = ? WHERE id = ?').run('conv-bed', 'conv-before');
+  s.session('conv-gone', null, { status: 'deleted' });
+  join('conv-gone', 'grp_beds');
+  s.session('conv-free', null);
+  join('conv-free', 'grp_other');
+
+  const read = s.filings.ofProject({ homeRelayId: SELF, projectId: 'prj_walnut', groupIds: ['grp_beds', 'grp_shed', 'grp_beds', ' ', 'grp_lost'] });
+  assert.deepEqual(read.sessions.map((row) => [row.id, row.via ?? null, row.groupId ?? null]), [
+    ['conv-parser', null, null],
+    ['conv-bed', 'group', 'grp_beds'],
+    ['conv-head', 'group', 'grp_shed'],
+  ]);
+  const bed = read.sessions.find((row) => row.id === 'conv-bed');
+  assert.deepEqual(bed, { id: 'conv-bed', title: 'Bed one', status: 'active', archived: false, sliceId: null, unverified: false, via: 'group', groupId: 'grp_beds' });
+  assert.deepEqual(read.groupNames, { grp_beds: 'Raised beds', grp_shed: 'Shed work' }, 'a group without a name: its head\'s title; one not here: none');
+  // A slice read has no group sessions; without groups the answer is as before.
+  const slice = s.filings.ofProject({ homeRelayId: SELF, projectId: 'prj_walnut', sliceId: 'slc_parser', groupIds: ['grp_beds'] });
+  assert.deepEqual(slice.sessions.map((row) => row.id), ['conv-parser']);
+  const plain = s.filings.ofProject({ homeRelayId: SELF, projectId: 'prj_walnut', withActivity: true });
+  assert.deepEqual(Object.keys(plain).sort(), ['cards', 'sessions', 'verifications']);
+  assert.deepEqual(plain.sessions.map((row) => row.id), ['conv-parser']);
+  // With activity: group sessions say whether they work, too.
+  const busy = s.filings.ofProject({ homeRelayId: SELF, projectId: 'prj_walnut', withActivity: true, groupIds: ['grp_beds'] });
+  assert.deepEqual(busy.sessions.map((row) => [row.id, row.working]), [['conv-parser', false], ['conv-bed', false]]);
+});

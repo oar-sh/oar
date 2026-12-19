@@ -223,6 +223,17 @@ test.describe.serial("Settings → Relays with a second relay", () => {
     }).toBe(true);
     await expect(row.locator("input.remote-relay-browser-access-toggle")).toBeChecked();
 
+    // "run pipeline scripts for it": off by default, says what it lets in, stored on A.
+    const pipelineScripts = row.locator("input.remote-relay-pipeline-scripts-toggle");
+    await expect(pipelineScripts).not.toBeChecked();
+    await expect(row.locator("label.remote-relay-pipeline-scripts")).toHaveAttribute("title", /runs any command as this relay's user/);
+    await pipelineScripts.check();
+    await expect.poll(async () => {
+      const list = await listRelays(relayBaseUrl(), relayToken());
+      return (list.relays || []).find((relay) => relay.name === "linux-test")?.pipelineScripts === true;
+    }).toBe(true);
+    await expect(row.locator("input.remote-relay-pipeline-scripts-toggle")).toBeChecked();
+
     // Remove is local: B keeps its own entry for A.
     await row.locator(".remote-relay-remove").click();
     await expect(row).toHaveCount(0);

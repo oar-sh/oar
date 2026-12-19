@@ -14,7 +14,6 @@ import {
   REMOTE_RELAY_PROJECT_LINK_KINDS,
   REMOTE_RELAY_PROJECT_VIEWS,
   REMOTE_RELAY_SESSION_SCOPES,
-  REMOTE_RELAY_SLICE_STATES,
   REMOTE_RELAY_THINKING_DISPLAYS,
 } from '../../shared/remote-relay-contract.mjs';
 import { RELAY_ASK_URGENCIES } from '../../shared/relay-asks.mjs';
@@ -192,7 +191,8 @@ export const REMOTE_RELAY_TOOL_ZOD_SHAPE = {
     order: z.array(z.string()).optional().describe(FIELDS.slices.properties.order.description),
   }).optional().describe(FIELDS.slices.description),
   close_milestone: text('close_milestone'),
-  state: choice('state', REMOTE_RELAY_SLICE_STATES),
+  // A slice's states and a pipeline's (update_pipeline), as in the JSON schema.
+  state: choice('state', FIELDS.state.enum),
   note: text('note'),
   notes: text('notes'),
   append_note: text('append_note'),
@@ -207,6 +207,22 @@ export const REMOTE_RELAY_TOOL_ZOD_SHAPE = {
   commit: text('commit'),
   check_note: text('check_note'),
   version: number('version'),
+  pipeline: text('pipeline'),
+  rev: number('rev'),
+  delete: z.boolean().optional().describe(FIELDS.delete.description),
+  revert: number('revert'),
+  // Loose: the relay that keeps the pipeline checks the inputs and outputs
+  // against its ports.
+  inputs: z.looseObject({}).optional().describe(FIELDS.inputs.description),
+  dedupe_key: text('dedupe_key'),
+  run: text('run'),
+  control: choice('control', FIELDS.control.enum),
+  step: text('step'),
+  segment: text('segment'),
+  item: text('item'),
+  controls: z.looseObject({}).optional().describe(FIELDS.controls.description),
+  outputs: z.looseObject({}).optional().describe(FIELDS.outputs.description),
+  status: choice('status', FIELDS.status.enum),
 };
 
 // What the tool registers: the shape as a loose object. A raw shape becomes a

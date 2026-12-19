@@ -6,7 +6,8 @@ import {
   parseOpenAISettingsUpdateRequest,
   parseDefaultSessionWorkspaceRootUpdateRequest,
 } from './settings-routes.mjs';
-import { resolveBootstrapModelSelection } from './conversation-bootstrap-routes.mjs';
+import { BOOTSTRAP_WINDOW_PROVIDERS, bootstrapWindowPreference, resolveBootstrapModelSelection } from './conversation-bootstrap-routes.mjs';
+import { PIPELINE_WINDOW_PROVIDERS } from '../services/pipeline-executors.mjs';
 import { normalizePreferredReasoningEffort } from './sessions-helpers.mjs';
 
 test('parseOpenAISettingsUpdateRequest accepts save and remove requests, without a model', () => {
@@ -100,4 +101,18 @@ test('normalizePreferredReasoningEffort trims and lowercases the value', () => {
   assert.equal(normalizePreferredReasoningEffort(' HIGH '), 'high');
   assert.equal(normalizePreferredReasoningEffort(''), '');
   assert.equal(normalizePreferredReasoningEffort(null), '');
+});
+
+test('the bootstrap keeps a pipeline executor\'s auto-compact window only for a provider that applies it', () => {
+  assert.deepEqual([...BOOTSTRAP_WINDOW_PROVIDERS], [...PIPELINE_WINDOW_PROVIDERS], 'the providers the executors ask for');
+  for (const provider of PIPELINE_WINDOW_PROVIDERS) {
+    assert.deepEqual(bootstrapWindowPreference({ autoCompactWindow: 500000 }, provider), { autoCompactWindow: 500000 }, provider);
+  }
+  // An executor that names no provider asks anyway; Copilot and the others keep none.
+  for (const provider of ['github', 'openai', 'cursor', 'grok', 'claude-cloud', '']) {
+    assert.deepEqual(bootstrapWindowPreference({ autoCompactWindow: 500000 }, provider), {}, provider);
+  }
+  for (const body of [{}, null, { autoCompactWindow: 0 }, { autoCompactWindow: -1 }, { autoCompactWindow: 'many' }]) {
+    assert.deepEqual(bootstrapWindowPreference(body, 'claude'), {}, JSON.stringify(body));
+  }
 });

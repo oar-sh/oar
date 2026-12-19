@@ -11,8 +11,9 @@ import { startRelayServer } from "./relay-server-harness.mjs";
  * relay A (where the browser is) and relay B, paired with keys.
  *
  * - The sidebar's Projects button opens the view in the transcript's place:
- *   A's projects first, then B's, read-only, each with "Open there" to its
- *   page on B; B's section shows it online, its rows name B as their home.
+ *   A's projects first, then B's, each with "Open there" to its page on B;
+ *   B's section shows it online, its rows name B as their home, and a row
+ *   opens its page here, read from B; its Back shows the list at that row.
  * - A project's text is plain text: HTML in its name shows as written.
  * - Attaching a group of A from its menu draws the line under the group's
  *   head; the line opens that project's page, whose Back shows the list at
@@ -105,7 +106,7 @@ test.describe.serial("the Projects view", () => {
     relayB = null;
   });
 
-  test("desktop: both relays, text stays text, the paired one online, read-only, homed there with Open there", async ({ page }) => {
+  test("desktop: both relays, text stays text, the paired one online, homed there, its rows open here, Open there beside", async ({ page }) => {
     await openApp(page, DESKTOP);
     const view = await openProjects(page);
     await expect(page.locator("#projects-btn")).toHaveAttribute("aria-pressed", "true");
@@ -127,17 +128,43 @@ test.describe.serial("the Projects view", () => {
     await expect(state).toHaveAttribute("data-status", "online");
     await expect(state.locator('.remote-relay-dot[data-status="online"]')).toHaveCount(1);
     await expect(there.locator(".projects-problem")).toHaveCount(0);
-    await expect(there.locator(".project-row.is-read-only .project-name")).toHaveText("Hedge");
-    // The row's own "Open there": that project's page on B, its home, where it is edited.
+    // B is at tracker level 4 or more: its row opens its page here, read
+    // from B; it carries no control, and is not the read-only row of a lower level.
     const hedge = there.locator(".project-row", { hasText: "Hedge" });
+    await expect(hedge.locator(".project-name")).toHaveText("Hedge");
+    await expect(hedge).not.toHaveClass(/is-read-only/);
+    await expect(hedge).toHaveAttribute("data-open-relay-name", "lab-relay");
+    expect(await hedge.getAttribute("data-open-relay-id")).toBeTruthy();
     await expect(hedge.locator(".project-home")).toHaveText("Home: lab-relay");
-    await expect(hedge).toHaveAttribute("title", "Hedge is homed on lab-relay; edits open there.");
+    await expect(hedge).toHaveAttribute("title", "Hedge is homed on lab-relay; its page opens here, read from there.");
+    // "Open there" stays beside: that project's page on B, its home.
     await expect(hedge.locator("button, input, select, textarea, [draggable=\"true\"]")).toHaveCount(0);
     await expect(hedge.locator(".projects-open-there")).toHaveAttribute("aria-label", "Open Hedge on lab-relay, its home, to edit it");
     const href = new URL(await hedge.locator(".projects-open-there").getAttribute("href"));
     expect(href.host).toBe(new URL(relayB.baseUrl).host);
     expect(href.searchParams.get("project")).toBe(await hedge.getAttribute("data-project-id"));
     await expect(there.locator(".projects-section-head .projects-open-there")).toHaveCount(0);
+  });
+
+  test("desktop: the paired relay's row opens its page here, read from B; Back shows the list at it", async ({ page }) => {
+    await openApp(page, DESKTOP);
+    const view = await openProjects(page);
+    const hedge = view.locator(".projects-section.is-paired .project-row", { hasText: "Hedge" });
+    const hedgeId = await hedge.getAttribute("data-project-id");
+    await hedge.locator(".project-name").click();
+    const projectPage = page.locator(".project-page");
+    await expect(projectPage.locator(".project-page-name")).toHaveText("Hedge");
+    expect(await projectPage.getAttribute("data-project-id")).toBe(hedgeId);
+    await expect(projectPage.locator(".project-state").first()).toHaveText("Active");
+    await expect(projectPage).toContainText("North side");
+    // Online: no offline line; what only the home does links there.
+    await expect(projectPage.locator(".project-page-read-only")).toHaveCount(0);
+    const home = projectPage.locator(".project-page-home-link");
+    await expect(home).toHaveText("Do this on lab-relay");
+    expect(new URL(await home.getAttribute("href")).host).toBe(new URL(relayB.baseUrl).host);
+    await projectPage.locator('[data-page-action="back"]').click();
+    await expect(view).toBeVisible();
+    await expect(view.locator(".project-row.is-focused .project-name")).toHaveText("Hedge");
   });
 
   test("desktop: attach a group, its line opens the project's page, Back shows the list at it, detach takes it away", async ({ page }) => {

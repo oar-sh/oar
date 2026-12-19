@@ -90,7 +90,7 @@ async function openRelaysSettings(browser, layout) {
 
 const levelRadio = (page, level) => page.locator(`#agent-sessions-rights-levels input[name="agent-right-level-groups"][value="${level}"]`);
 // Every right in Settings starts at Ask; the groups right is the one these tests change.
-const LEVELS_ASK = { groups: "ask", projects: "ask", slices: "ask", milestones: "ask" };
+const LEVELS_ASK = { groups: "ask", projects: "ask", slices: "ask", milestones: "ask", pipelines: "ask" };
 const groupsChoice = (page, text) => page.getByRole("radiogroup", { name: "Create session groups" }).locator(".agent-sessions-right-choice", { hasText: text });
 
 test.describe.serial("agent rights in Settings → Agent sessions", () => {

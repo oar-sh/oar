@@ -367,6 +367,13 @@ export function registerRelayAskRoutes(app, deps) {
   const importCard = projects?.importCard?.() || null;
   const pendingCard = projects?.commitPendingCard?.() || null;
   const ruleCard = projects?.ruleCard?.({ sessionOf: (id) => sessionOf(id) }) || null;
+  // The card answers run as owner ops (project-owner-ops.mjs): the ones the
+  // project routes set, read per answer since those register after these.
+  const ownerOps = () => projects.ownerOps({
+    registry: remoteRelayRegistry,
+    client: remoteRelayClient,
+    relayName: () => remoteRelayRegistry?.selfName?.() || '',
+  });
   const repoCard = projects?.repoCard?.({ sessionOf: (id) => sessionOf(id) }) || null;
   // Projects paired relays move here, until this relay's person answers.
   const moveOffers = () => {
@@ -804,12 +811,12 @@ export function registerRelayAskRoutes(app, deps) {
   // POST /api/projects/:projectId/verifications/:verificationId/answer —
   // `{ decision: 'verify' | 'reject', note, version }`, by this relay's person
   // only. Already decided or withdrawn: 409 PROJECT_ALREADY_DECIDED.
-  app.post('/api/projects/:projectId/verifications/:verificationId/answer', auth, (req, res) => {
+  app.post('/api/projects/:projectId/verifications/:verificationId/answer', auth, async (req, res) => {
     if (refuseRemote(req, res)) return;
     if (!ownerCard) return res.status(503).json({ error: 'Projects are not available on this relay.', code: REMOTE_RELAY_ERROR_CODES.unsupported });
     const body = asObject(req.body);
     try {
-      const out = ownerCard.answer({ projectId: req.params.projectId, verificationId: req.params.verificationId, decision: body.decision, note: body.note, version: body.version });
+      const out = await ownerOps().run('verification.answer', { kind: 'person' }, req.params.projectId, { verificationId: req.params.verificationId }, body);
       res.status(out.status).json(out.body);
     } catch (error) {
       res.status(500).json({ error: 'The answer failed on this relay; see its server log.', code: REMOTE_RELAY_ERROR_CODES.internal });
@@ -820,12 +827,12 @@ export function registerRelayAskRoutes(app, deps) {
   // POST /api/projects/:projectId/rule-proposals/:proposalId/answer —
   // `{ decision: 'add' | 'edit' | 'dismiss', text }`, by this relay's person
   // only. Already decided: 409 PROJECT_ALREADY_DECIDED.
-  app.post('/api/projects/:projectId/rule-proposals/:proposalId/answer', auth, (req, res) => {
+  app.post('/api/projects/:projectId/rule-proposals/:proposalId/answer', auth, async (req, res) => {
     if (refuseRemote(req, res)) return;
     if (!ruleCard) return res.status(503).json({ error: 'Projects are not available on this relay.', code: REMOTE_RELAY_ERROR_CODES.unsupported });
     const body = asObject(req.body);
     try {
-      const out = ruleCard.answer({ projectId: req.params.projectId, proposalId: req.params.proposalId, decision: body.decision, text: body.text });
+      const out = await ownerOps().run('rule_proposal.answer', { kind: 'person' }, req.params.projectId, { proposalId: req.params.proposalId }, body);
       res.status(out.status).json(out.body);
     } catch (error) {
       res.status(500).json({ error: 'The answer failed on this relay; see its server log.', code: REMOTE_RELAY_ERROR_CODES.internal });

@@ -19,12 +19,15 @@ import { createRelaySingletonGuard } from './relay-singleton-guard.mjs';
 import {
   AGENT_TOKEN_PREFIX,
   OWNER_TOKEN_PREFIX,
+  STEP_TOKEN_PREFIX,
   hashOwnerToken,
   isRelayCredential,
   mintAgentTokenWithKey,
+  mintStepTokenWithKey,
   parseAgentToken,
   redactRelayCredentials,
   verifyAgentTokenWithKey,
+  verifyStepTokenWithKey,
 } from '../../shared/relay-credentials.mjs';
 
 // Values built at run time: no credential-shaped literal lives in the source.
@@ -763,4 +766,152 @@ test('bot webhook secret hash: kept beside the token, lowercased, kept by a new 
   } finally {
     env.cleanup();
   }
+});
+
+// ─── Step tokens (S3.7) ───────────────────────────────────────────────────────
+
+const STEP_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+
+/** A step token built by hand: the same MAC the relay makes, for any id (also one it refuses to mint). */
+function handMadeStepToken(key, id) {
+  const mac = crypto.createHmac('sha256', key).update(Buffer.concat([Buffer.from('step\u0000', 'utf8'), Buffer.from(id, 'utf8')])).digest();
+  return `${STEP_TOKEN_PREFIX}${Buffer.from(id, 'utf8').toString('base64url')}.${mac.toString('base64url')}`;
+}
+
+/** `value` with the unused low bits of the character at `index` set: the same bytes, another spelling. */
+function respell(value, index, unused) {
+  const at = STEP_ALPHABET.indexOf(value[index]);
+  return `${value.slice(0, index)}${STEP_ALPHABET[at | unused]}${value.slice(index + 1)}`;
+}
+
+test('step tokens: minted by the store, verified back to their conversation; another key, a tampered MAC or id refused (S3.7)', () => {
+  const env = scratch();
+  try {
+    const store = createOwnerSecretStore({ dataDir: env.dataDir, logger: quiet });
+    store.bootstrap({ config: {}, configPath: env.configPath });
+    const token = store.mintStepToken('conv-123');
+    assert.ok(token.startsWith(STEP_TOKEN_PREFIX));
+    assert.equal(token.split('.').length, 2);
+    assert.deepEqual(store.verifyStepToken(token), { conversationId: 'conv-123' });
+    assert.equal(store.mintStepToken('conv-123'), token, 'derived: the same every time');
+    assert.notEqual(store.mintStepToken('conv-124'), token);
+
+    // Another subject with this MAC, a flipped MAC character.
+    const [idPart, macPart] = token.slice(STEP_TOKEN_PREFIX.length).split('.');
+    const otherId = `${STEP_TOKEN_PREFIX}${Buffer.from('conv-999').toString('base64url')}.${macPart}`;
+    assert.equal(store.verifyStepToken(otherId), null);
+    const middle = token.length - 20;
+    const flipped = `${token.slice(0, middle)}${token[middle] === 'A' ? 'B' : 'A'}${token.slice(middle + 1)}`;
+    assert.equal(store.verifyStepToken(flipped), null);
+    // Shape: one dot, no padding, no third part, nothing at all.
+    for (const bad of [`${token}.x`, `${STEP_TOKEN_PREFIX}${idPart}`, `${STEP_TOKEN_PREFIX}${idPart}=.${macPart}`, `${STEP_TOKEN_PREFIX}.${macPart}`, `${token.slice(0, -1)}`, STEP_TOKEN_PREFIX, '']) {
+      assert.equal(store.verifyStepToken(bad), null);
+    }
+    // A step token of another relay (another key) is not ours, and verifies under its own key.
+    const foreignKey = crypto.randomBytes(32);
+    const foreign = mintStepTokenWithKey(foreignKey, 'conv-123');
+    assert.notEqual(foreign, token);
+    assert.equal(store.verifyStepToken(foreign), null);
+    assert.deepEqual(verifyStepTokenWithKey(foreignKey, foreign), { conversationId: 'conv-123' });
+    assert.equal(verifyStepTokenWithKey(crypto.randomBytes(32), foreign), null);
+    // A step token is never an owner token.
+    assert.equal(store.verifyOwnerToken(token), false);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('step tokens: one spelling only; a MAC or id with its unused base64url bits set is refused (S3.7)', () => {
+  const key = crypto.randomBytes(32);
+  // 8 bytes of id and 32 of MAC: each part's last character carries two unused bits.
+  const token = mintStepTokenWithKey(key, 'conv-123');
+  assert.deepEqual(verifyStepTokenWithKey(key, token), { conversationId: 'conv-123' });
+  const [idPart, macPart] = token.slice(STEP_TOKEN_PREFIX.length).split('.');
+  assert.equal(STEP_ALPHABET.indexOf(macPart.at(-1)) & 3, 0, 'a minted MAC is canonical');
+  assert.equal(STEP_ALPHABET.indexOf(idPart.at(-1)) & 3, 0, 'a minted id is canonical');
+  const idEnd = STEP_TOKEN_PREFIX.length + idPart.length - 1;
+  for (const unused of [1, 2, 3]) {
+    const macRespelled = respell(token, token.length - 1, unused);
+    assert.deepEqual(Buffer.from(macRespelled.split('.').at(-1), 'base64url'), Buffer.from(macPart, 'base64url'), 'the same MAC bytes');
+    assert.equal(verifyStepTokenWithKey(key, macRespelled), null, `MAC respelled (${unused})`);
+    const idRespelled = respell(token, idEnd, unused);
+    const respelledIdPart = idRespelled.slice(STEP_TOKEN_PREFIX.length).split('.')[0];
+    assert.equal(Buffer.from(respelledIdPart, 'base64url').toString('utf8'), 'conv-123', 'the same id bytes');
+    assert.equal(verifyStepTokenWithKey(key, idRespelled), null, `id respelled (${unused})`);
+  }
+  // Standard base64 in place of base64url is another spelling too.
+  const slashed = mintStepTokenWithKey(key, 'ÿÿÿ');
+  assert.match(slashed.slice(STEP_TOKEN_PREFIX.length).split('.')[0], /[-_]/, 'this id needs a base64url-only character');
+  const standard = `${STEP_TOKEN_PREFIX}${Buffer.from('ÿÿÿ', 'utf8').toString('base64')}.${slashed.split('.')[1]}`;
+  assert.equal(verifyStepTokenWithKey(key, standard), null);
+});
+
+test('step tokens and agent tokens never stand for each other under one key (S3.7)', () => {
+  const key = crypto.randomBytes(32);
+  const step = mintStepTokenWithKey(key, 'conv-1');
+  const agent = mintAgentTokenWithKey(key, { kind: 's', subject: 'conv-1' });
+  assert.equal(verifyAgentTokenWithKey(key, step), null);
+  assert.equal(verifyStepTokenWithKey(key, agent), null);
+  assert.equal(parseAgentToken(step), null);
+  // Their MACs differ, and neither one in the other's frame verifies.
+  const [stepId, stepMac] = step.slice(STEP_TOKEN_PREFIX.length).split('.');
+  const [, agentSubject, agentMac] = agent.slice(AGENT_TOKEN_PREFIX.length).split('.');
+  assert.equal(stepId, agentSubject, 'the same id, the same spelling');
+  assert.notEqual(stepMac, agentMac);
+  assert.equal(verifyAgentTokenWithKey(key, `${AGENT_TOKEN_PREFIX}s.${stepId}.${stepMac}`), null);
+  assert.equal(verifyAgentTokenWithKey(key, `${AGENT_TOKEN_PREFIX}c.${stepId}.${stepMac}`), null);
+  assert.equal(verifyStepTokenWithKey(key, `${STEP_TOKEN_PREFIX}${agentSubject}.${agentMac}`), null);
+  // The cli token's MAC neither.
+  const cli = mintAgentTokenWithKey(key, { kind: 'c' });
+  const [, cliSubject, cliMac] = cli.slice(AGENT_TOKEN_PREFIX.length).split('.');
+  assert.equal(verifyStepTokenWithKey(key, `${STEP_TOKEN_PREFIX}${cliSubject}.${cliMac}`), null);
+  // No agent subject signs a step token's bytes ('s' + 'tep\0' + id = 'step\0' + id): a control character is refused at the mint.
+  assert.throws(() => mintAgentTokenWithKey(key, { kind: 's', subject: 'tep\u0000conv-1' }), /Invalid agent token subject/);
+  assert.throws(() => mintAgentTokenWithKey(key, { kind: 's', subject: 'conv\n1' }), /Invalid agent token subject/);
+
+  // Through the store: its own tokens of each kind, each refused as the other.
+  const env = scratch();
+  try {
+    const store = createOwnerSecretStore({ dataDir: env.dataDir, logger: quiet });
+    store.bootstrap({ config: {}, configPath: env.configPath });
+    const ownStep = store.mintStepToken('conv-a');
+    const ownAgent = store.mintAgentToken({ kind: 's', subject: 'conv-a' });
+    assert.equal(store.verifyAgentToken(ownStep), null);
+    assert.equal(store.verifyStepToken(ownAgent), null);
+    assert.equal(store.verifyStepToken(store.mintAgentToken({ kind: 'c' })), null);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('step tokens: an id with control characters, an empty or overlong one is neither minted nor accepted (S3.7)', () => {
+  const key = crypto.randomBytes(32);
+  // The hand-made token is the relay's own construction.
+  assert.equal(handMadeStepToken(key, 'conv-1'), mintStepTokenWithKey(key, 'conv-1'));
+  for (const id of ['conv\n1', 'a\u0000b', 'tab\there', '\u001fx', '\u0001']) {
+    assert.throws(() => mintStepTokenWithKey(key, id), /Invalid step token conversation/, JSON.stringify(id));
+    assert.equal(verifyStepTokenWithKey(key, handMadeStepToken(key, id)), null, `a genuine MAC over ${JSON.stringify(id)} is refused`);
+  }
+  for (const id of ['', '   ', null, undefined]) {
+    assert.throws(() => mintStepTokenWithKey(key, id), /Invalid step token conversation/);
+  }
+  assert.throws(() => mintStepTokenWithKey(key, 'x'.repeat(201)), /Invalid step token conversation/);
+  assert.equal(verifyStepTokenWithKey(key, handMadeStepToken(key, 'x'.repeat(201))), null);
+  assert.deepEqual(verifyStepTokenWithKey(key, mintStepTokenWithKey(key, 'x'.repeat(200))), { conversationId: 'x'.repeat(200) });
+  // No usable key: nothing minted, nothing verified.
+  assert.throws(() => mintStepTokenWithKey('', 'conv-1'), /No agent key/);
+  assert.throws(() => mintStepTokenWithKey(crypto.randomBytes(8), 'conv-1'), /No agent key/);
+  assert.equal(verifyStepTokenWithKey('', mintStepTokenWithKey(key, 'conv-1')), null);
+});
+
+test('a step token is a relay credential: recognised and redacted by its prefix (S3.7)', () => {
+  const step = mintStepTokenWithKey(crypto.randomBytes(32), 'conv-1');
+  assert.equal(isRelayCredential(step), true);
+  assert.equal(isRelayCredential(`${STEP_TOKEN_PREFIX}${'k'.repeat(20)}`), true);
+  assert.equal(isRelayCredential(`oarx1_${'k'.repeat(20)}`), false, 'an unknown kind letter is not');
+  const text = `OAR_STEP_TOKEN=${step}\nBearer ${step} done`;
+  const redacted = redactRelayCredentials(text);
+  assert.equal(redacted.includes(step), false);
+  assert.equal(redacted.includes(STEP_TOKEN_PREFIX), false);
+  assert.equal(redacted, 'OAR_STEP_TOKEN=[token]\nBearer [token] done');
 });

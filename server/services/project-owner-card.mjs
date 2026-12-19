@@ -84,6 +84,11 @@ export function ownerVerifyItem(entry, { session, forRemote = false } = {}) {
   };
 }
 
+/** A card answer's refusal body (no `ok` field, as the card routes answer). */
+export function refusalBody(error) {
+  return { error: error.message, code: error.code, details: error.details };
+}
+
 /**
  * `parts` from createProjectParts. `sessionOf(conversationId)` is the Inbox's
  * session of a conversation here; `relayName()` this relay's name.
@@ -142,7 +147,25 @@ export function createProjectOwnerCard({ parts, relayEvents = () => null, sessio
    * The person's answer: `{ status, body }`. `decision` verify or reject,
    * `note` (reject needs one), `version` the slice version the card showed.
    */
-  function answer({ projectId, verificationId, decision, note, version } = {}) {
+  function answer(input = {}) {
+    let out;
+    try {
+      out = decide({ kind: 'person' }, input);
+    } catch (error) {
+      if (error instanceof ProjectError) return { status: error.status, body: refusalBody(error) };
+      throw error;
+    }
+    out.after?.();
+    return { status: out.status, body: out.body };
+  }
+
+  /**
+   * The answer as `actor` (the person; from a paired relay's page too),
+   * telling nobody yet: { status, body, after? }. `after()` tells the asking
+   * session once the decision committed (project-owner-ops.mjs). A refusal
+   * of the service's is thrown (a ProjectError; `refusalBody` is its body).
+   */
+  function decide(actor, { projectId, verificationId, decision, note, version } = {}) {
     let service;
     let self;
     try {
@@ -154,13 +177,7 @@ export function createProjectOwnerCard({ parts, relayEvents = () => null, sessio
     if (!Number.isInteger(version)) {
       return { status: 400, body: { error: 'version must be the slice version the card shows.', code: 'PROJECT_INVALID', details: { field: 'version' } } };
     }
-    let result;
-    try {
-      result = service.decideVerification({ kind: 'person' }, toText(projectId), toText(verificationId), { decision, note: typeof note === 'string' ? note : '' }, { version });
-    } catch (error) {
-      if (error instanceof ProjectError) return { status: error.status, body: { error: error.message, code: error.code, details: error.details } };
-      throw error;
-    }
+    const result = service.decideVerification(actor, toText(projectId), toText(verificationId), { decision, note: typeof note === 'string' ? note : '' }, { version });
     if (result?.alreadyDecided) {
       return {
         status: 409,
@@ -168,9 +185,12 @@ export function createProjectOwnerCard({ parts, relayEvents = () => null, sessio
       };
     }
     const { requestedBy, ...answered } = result;
-    tell(answered, asObject(requestedBy), typeof note === 'string' ? note.trim() : '', self);
-    return { status: 200, body: { ok: true, ...answered } };
+    return {
+      status: 200,
+      body: { ok: true, ...answered },
+      after: () => tell(answered, asObject(requestedBy), typeof note === 'string' ? note.trim() : '', self),
+    };
   }
 
-  return { items, answer };
+  return { items, answer, decide };
 }

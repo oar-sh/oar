@@ -62,7 +62,15 @@ function rowToGroup(row) {
   };
 }
 
-export function createConversationGroupRepository(db) {
+/**
+ * `onGroupDeleted(groupId)` is told once for every group row that goes, by
+ * any path: the last member leaving (a move, a conversation delete, the
+ * create route's rollback), a dissolve, the sweep and the boot repair. It is
+ * told after the call that deleted the group has returned (a call that throws
+ * deleted nothing and tells nothing), never throws into the caller, and a
+ * failure in it is logged, so it can never undo or block the delete.
+ */
+export function createConversationGroupRepository(db, { onGroupDeleted = null, log = (line) => console.warn(line) } = {}) {
   const hasTable = !!db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'conversation_groups'`).get();
   const hasColumn = db.prepare(`PRAGMA table_info(conversations)`).all().some((column) => column.name === 'group_id');
   const enabled = hasTable && hasColumn;
@@ -118,7 +126,42 @@ export function createConversationGroupRepository(db) {
     FROM conversation_groups g LEFT JOIN conversations c ON c.id = g.parent_conversation_id
     WHERE g.parent_conversation_id IS NOT NULL
   `);
-  const deleteGroup = db.prepare(`DELETE FROM conversation_groups WHERE id = ?`);
+  const deleteGroupStatement = db.prepare(`DELETE FROM conversation_groups WHERE id = ?`);
+  // Groups deleted during the running call: told once it has returned.
+  let depth = 0;
+  let deleted = [];
+  const tell = (groupId) => {
+    try {
+      const result = onGroupDeleted(groupId);
+      if (typeof result?.catch === 'function') result.catch((error) => log(`[projects] group delete hook: ${error?.message || error}`));
+    } catch (error) {
+      log(`[projects] group delete hook: ${error?.message || error}`);
+    }
+  };
+  const deleteGroup = {
+    run: (groupId) => {
+      const info = deleteGroupStatement.run(groupId);
+      if (info.changes > 0 && typeof onGroupDeleted === 'function') deleted.push(groupId);
+      return info;
+    },
+  };
+  /** `fn`, telling the groups it deleted once the outermost call returns. */
+  const telling = (fn) => (...args) => {
+    depth += 1;
+    let ok = false;
+    try {
+      const result = fn(...args);
+      ok = true;
+      return result;
+    } finally {
+      depth -= 1;
+      if (depth === 0) {
+        const told = deleted;
+        deleted = [];
+        if (ok) for (const groupId of new Set(told)) tell(groupId);
+      }
+    }
+  };
   const positionSelect = hasPosition ? 'group_position' : 'NULL AS group_position';
   const getConversation = db.prepare(`SELECT id, title, archived, status, group_id, ${positionSelect}, updated_at FROM conversations WHERE id = ?`);
   // Every change of group sets the position too: NULL unless given.
@@ -439,33 +482,31 @@ export function createConversationGroupRepository(db) {
         groupPosition: positionValue(row),
       }));
     },
-    createGroup,
+    createGroup: telling(createGroup),
     renameGroup(groupId, name, nowIso = new Date().toISOString()) {
       const id = toText(groupId);
       if (!getGroup.get(id)) return null;
       updateName.run(normalizeGroupName(name), nowIso, id);
       return rowToGroup(getGroup.get(id));
     },
-    setMembership,
-    moveConversation,
+    setMembership: telling(setMembership),
+    moveConversation: telling(moveConversation),
     orderOf,
     positionsOf,
-    attachCreatedConversation,
+    attachCreatedConversation: telling(attachCreatedConversation),
     /** Every member leaves; the group row goes. Conversations are untouched otherwise. */
-    dissolveGroup(groupId) {
+    dissolveGroup: telling(db.transaction((groupId) => {
       const id = toText(groupId);
       if (!getGroup.get(id)) return false;
       clearGroup.run(id);
       deleteGroup.run(id);
       return true;
-    },
+    })),
     /**
      * Called before a conversation's rows are deleted: a head leaves its group
      * (name frozen), and a group left empty goes. Returns the group id it was in.
      */
-    forgetConversation(conversationId, nowIso = new Date().toISOString()) {
-      return leaveGroup(conversationId, nowIso, { anyStatus: true });
-    },
+    forgetConversation: telling((conversationId, nowIso = new Date().toISOString()) => leaveGroup(conversationId, nowIso, { anyStatus: true })),
     /** Compaction: the new conversation takes the old one's group, its place in it, and its head role. */
     carryToCompacted(sourceId, targetId, nowIso = new Date().toISOString()) {
       const source = liveConversation(sourceId);
@@ -478,14 +519,14 @@ export function createConversationGroupRepository(db) {
       if (toText(group?.parent_conversation_id) === source.id) updateParent.run(toText(targetId), nowIso, groupId);
       return groupId;
     },
-    deleteIfEmpty,
+    deleteIfEmpty: telling(deleteIfEmpty),
     /** Removes groups without a live member; returns how many. */
-    sweepEmpty() {
+    sweepEmpty: telling(db.transaction(() => {
       let removed = 0;
       for (const row of listEmptyGroups.all()) removed += deleteGroup.run(row.id).changes;
       return removed;
-    },
-    repair,
+    })),
+    repair: telling(repair),
     freezeNamesForHeads,
     membershipsOf,
     /**

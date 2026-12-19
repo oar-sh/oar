@@ -16,7 +16,7 @@ function seed(db, id, title, { origin = null } = {}) {
     .run(id, title, at, at, origin ? JSON.stringify(origin) : null);
 }
 
-function setup({ onSystemAnswer, onAnswered, checkAnswer } = {}) {
+function setup({ onSystemAnswer, onSystemClosed, onAnswered, checkAnswer } = {}) {
   const db = new Database(':memory:');
   applySchema(db);
   seed(db, LEAD, 'Lead');
@@ -36,6 +36,7 @@ function setup({ onSystemAnswer, onAnswered, checkAnswer } = {}) {
     },
     notifyAsk: (question) => pushed.push(question),
     ...(onSystemAnswer ? { onSystemAnswer } : {}),
+    ...(onSystemClosed ? { onSystemClosed } : {}),
     ...(onAnswered ? { onAnswered } : {}),
     ...(checkAnswer ? { checkAnswer } : {}),
     now: () => clock,
@@ -324,6 +325,78 @@ test('onSystemAnswer is called on the loop guard card\'s answer and dismissal, n
   service.dismiss(second.id);
   assert.equal(seen.length, 2);
   assert.equal(seen[1].status, 'dismissed');
+});
+
+test('a pipeline run\'s card is the relay\'s own: answers go to onSystemAnswer, the run withdraws it, a delete calls onSystemClosed', () => {
+  const seen = [];
+  const closed = [];
+  const { service, pushed } = setup({ onSystemAnswer: (ask) => seen.push(ask), onSystemClosed: (ask) => closed.push(ask) });
+  const id = service.createPipelineCard({ conversationId: LEAD, runId: 'run_1', stepId: 'stp_1', question: 'Step a failed', options: ['Retry step', 'Stop run'], detail: 'it broke' });
+  const card = service.get(id);
+  assert.deepEqual({ system: card.system, askedBy: card.askedBy, options: card.options, urgency: card.urgency }, { system: 'pipeline_hold', askedBy: null, options: ['Retry step', 'Stop run'], urgency: 'normal' });
+  assert.equal(pushed.at(-1).id, id);
+  // No agent may withdraw it; the run does.
+  assert.throws(() => service.withdraw(id, { byConversationId: LEAD }), (error) => error instanceof RelayAskError && error.code === 'forbidden');
+  service.answer(id, { choice: 'Retry step' });
+  assert.deepEqual(seen.map((ask) => [ask.system, ask.choice]), [['pipeline_hold', 'Retry step']]);
+  const next = service.createPipelineCard({ conversationId: LEAD, runId: 'run_1', question: 'Paused' });
+  assert.equal(service.withdrawPipelineCard(next), true);
+  assert.equal(service.get(next).status, 'withdrawn');
+  assert.equal(service.withdrawPipelineCard(next), false);
+  // A loop guard card is not the run's to withdraw.
+  const guard = service.createLoopGuardCard({ conversationId: LEAD, scheduleId: 'sch_1', ...LOOP_CARD });
+  assert.equal(service.withdrawPipelineCard(guard.id), false);
+  // The session goes: the card is cancelled and the run told, so it raises it elsewhere.
+  const third = service.createPipelineCard({ conversationId: WORKER, runId: 'run_2', question: 'Approve?', options: ['approve'] });
+  service.noteConversationGone(WORKER);
+  assert.deepEqual(closed.map((ask) => [ask.id, ask.status]), [[third, 'cancelled']]);
+});
+
+test('an owner_gate step\'s card is the relay\'s own pipeline_gate card; any other system named is a pipeline_hold card', () => {
+  const seen = [];
+  const closed = [];
+  const { service, db } = setup({ onSystemAnswer: (ask) => seen.push(ask), onSystemClosed: (ask) => closed.push(ask) });
+  const id = service.createPipelineCard({ conversationId: LEAD, runId: 'run_1', stepId: 'stp_1', system: 'pipeline_gate', question: 'Approve the board?', options: ['approve', 'redo'] });
+  assert.deepEqual(JSON.parse(db.prepare('SELECT creator_json FROM relay_asks WHERE id = ?').get(id).creator_json), { system: 'pipeline_gate', runId: 'run_1', stepId: 'stp_1' });
+  assert.equal(service.get(id).system, 'pipeline_gate');
+  assert.throws(() => service.withdraw(id, { byConversationId: LEAD }), (error) => error instanceof RelayAskError && error.code === 'forbidden');
+  service.answer(id, { choice: 'approve' });
+  assert.deepEqual(seen.map((ask) => [ask.system, ask.choice]), [['pipeline_gate', 'approve']]);
+  const next = service.createPipelineCard({ conversationId: LEAD, runId: 'run_1', stepId: 'stp_2', system: 'pipeline_gate', question: 'Again?' });
+  assert.equal(service.withdrawPipelineCard(next), true);
+  const other = service.createPipelineCard({ conversationId: WORKER, runId: 'run_2', system: 'loop_guard', question: 'Approve?' });
+  assert.equal(service.get(other).system, 'pipeline_hold');
+  const gone = service.createPipelineCard({ conversationId: WORKER, runId: 'run_2', system: 'pipeline_gate', question: 'Approve?' });
+  service.noteConversationGone(WORKER);
+  assert.deepEqual(closed.map((ask) => [ask.id, ask.system]).sort(), [[gone, 'pipeline_gate'], [other, 'pipeline_hold']].sort());
+});
+
+test('a pipeline card of no session is an Inbox card: listed, counted, answered and dismissed like any; a session-gone sweep leaves it', () => {
+  const seen = [];
+  const closed = [];
+  const { service, asked, answered, pushed } = setup({ onSystemAnswer: (ask) => seen.push(ask), onSystemClosed: (ask) => closed.push(ask) });
+  const id = service.createPipelineCard({ conversationId: null, runId: 'run_1', stepId: 'stp_1', system: 'pipeline_gate', question: 'Approve the board?', options: ['approve', 'redo'] });
+  const card = service.get(id);
+  assert.deepEqual({ session: card.session, conversationId: card.conversationId, system: card.system, status: card.status }, { session: { id: '', title: null, startedBy: 'owner' }, conversationId: '', system: 'pipeline_gate', status: 'pending' });
+  assert.deepEqual(service.listHere().map((ask) => ask.id), [id]);
+  assert.equal(service.pendingCount(), 1);
+  // No session to tell; the push and the bots still see it, without a session.
+  assert.equal(asked.length, 0);
+  assert.equal(pushed.at(-1).conversationId, null);
+  service.noteConversationGone(LEAD);
+  assert.equal(service.get(id).status, 'pending');
+  assert.deepEqual(closed, []);
+  service.answer(id, { choice: 'approve' });
+  assert.deepEqual(seen.map((ask) => [ask.id, ask.system, ask.choice]), [[id, 'pipeline_gate', 'approve']]);
+  assert.deepEqual(answered.at(-1).notify, []);
+  assert.throws(() => service.answer(id, { choice: 'redo' }), (error) => error instanceof RelayAskError && error.code === 'closed');
+  const next = service.createPipelineCard({ runId: 'run_2', question: 'Step a failed', options: ['Retry a', 'Stop run'] });
+  service.dismiss(next);
+  assert.deepEqual(seen.map((ask) => [ask.id, ask.status]).at(-1), [next, 'dismissed']);
+  const third = service.createPipelineCard({ runId: 'run_3', question: 'Paused' });
+  assert.equal(service.withdrawPipelineCard(third), true);
+  // A session named but gone is still refused: the run tries its next home.
+  assert.throws(() => service.createPipelineCard({ conversationId: 'conv-fixture-gone', runId: 'run_4', question: 'Q' }), (error) => error instanceof RelayAskError && error.code === 'notFound');
 });
 
 test('onAnswered is called on an agent\'s ask answered or dismissed, never for the loop guard\'s card or a withdrawal; its failure is logged and the answer stands', () => {

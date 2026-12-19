@@ -37,6 +37,8 @@ import { randomBytes } from 'node:crypto';
 
 import { LINEAGE_MAX, readLineage } from '../../shared/remote-relay-contract.mjs';
 import { createProjectRepository } from '../repositories/project-repository.mjs';
+import { createOwnerWrites } from './project-owner-writes.mjs';
+import { createSystemGroupDetach, historyWho } from './project-group-system.mjs';
 import {
   COMMIT_CHECK_LIMIT,
   COMMIT_CHECK_PENDING_REASONS,
@@ -179,12 +181,20 @@ const STATUS = Object.freeze({
   PROJECT_IMPORT_ONLY: 403,
   PROJECT_IMPORT_FULL: 409,
   PROJECT_PROPOSALS_FULL: 409,
+  // The owner's page from a paired relay (project-owner-peer.mjs).
+  AUTH_PERSON_REQUIRED: 403,
+  REMOTE_RELAY_PERMISSION: 403,
 });
 
 // Refusals that say where a project is or that it is busy, not what the
 // write asked: never stored as a write's outcome (a later try may land).
 const LOCATION_CODES = new Set(['PROJECT_NOT_FOUND', 'PROJECT_DELETED', 'PROJECT_MOVED', 'PROJECT_MOVING',
   'PROJECT_ARCHIVED']);
+
+/** Whether a refusal says where the project is or that it is busy (never stored as an outcome). */
+export function isProjectLocationError(error) {
+  return LOCATION_CODES.has(error?.code);
+}
 
 export class ProjectError extends Error {
   constructor(code, message, details = {}) {
@@ -779,6 +789,11 @@ export function createProjectService({
     }
     const relayId = given || (actor.kind === 'person' ? self : '');
     if (!relayId) fail(PROJECT_ERRORS.invalid, 'actor relayId is required', { field: 'actor.relayId' });
+    // The owner writing from a paired relay's page (project-owner-peer.mjs):
+    // the person still, with the relay the page was open on.
+    const viaRelayId = text(actor.viaRelayId);
+    if (viaRelayId && actor.kind !== 'person') fail(PROJECT_ERRORS.invalid, 'viaRelayId goes with the person only', { field: 'actor.viaRelayId' });
+    if (viaRelayId && viaRelayId === self) fail(PROJECT_ERRORS.invalid, 'viaRelayId names another relay', { field: 'actor.viaRelayId' });
     // A lineage that is missing or not well-formed is not known.
     const lineage = actor.lineage == null ? null : readLineage(actor.lineage);
     return Object.freeze({
@@ -788,6 +803,7 @@ export function createProjectService({
       lineageNote: text(actor.lineageNote).replace(/[\r\n]+/g, ' ').slice(0, LINEAGE_NOTE_MAX),
       kind: actor.kind,
       relayId,
+      viaRelayId,
       conversationId: actor.kind === 'person' ? '' : text(actor.conversationId),
       calledAs: text(actor.calledAs),
       relayName: text(actor.relayName),
@@ -804,6 +820,7 @@ export function createProjectService({
       conversationId: actor.conversationId || null,
       calledAs: actor.calledAs || null,
       relayName: actor.relayName || '',
+      ...(actor.viaRelayId ? { via: actor.viaRelayId } : {}),
       ...(actor.importFor ? { importer: true } : {}),
     };
   }
@@ -899,8 +916,7 @@ export function createProjectService({
         ? repo.lastHistoryOfMilestone(projectId, row.id)
         : repo.lastHistoryOfProject(projectId);
     const won = lastBy(last);
-    const who = !won.by ? 'someone' : won.by.kind === 'person' ? 'the owner'
-      : `session ${won.by.conversationId || '?'}${won.by.relayName ? ` on relay "${won.by.relayName}"` : ''}`;
+    const who = historyWho(won.by, self);
     fail(PROJECT_ERRORS.conflict, `the ${kind} changed since version ${wanted} (now ${row.version}): changed by ${who}${won.at ? ` at ${won.at}` : ''}; re-read and retry if still valid`, {
       [`${kind}Id`]: row.id,
       state: row.state,
@@ -1008,6 +1024,15 @@ export function createProjectService({
     }
     return result.answer;
   }
+
+  // The owner path's write ids (project-owner-writes.mjs).
+  const { ownerReplay, ownerStore, ownerWrite } = createOwnerWrites({
+    repo, transact, locateProject, iso, logger,
+    writeIdOf: (value) => limited(value, PROJECT_LIMITS.writeId, 'writeId', { required: true }),
+    otherWrite: () => fail(PROJECT_ERRORS.invalid, 'the write id was used by another write', { field: 'writeId' }),
+    storable: (error) => error instanceof ProjectError && !LOCATION_CODES.has(error.code),
+  });
+  const { detachGroupBySystem } = createSystemGroupDetach({ repo, transact, noteChange, iso, json });
 
   // -- positions --------------------------------------------------------------
 
@@ -1371,7 +1396,7 @@ export function createProjectService({
     return { projectId: project.id, state: next.state || project.state, version, ...(withdrawn ? { verificationsWithdrawn: withdrawn } : {}) };
   }
 
-  /** Delete a project and every row of it (the person's alone, confirmed); a tombstone stays. */
+  /** Delete a project and every row of it (the person's alone, confirmed); a tombstone stays. The change names its groups, read before the rows go. */
   function deleteProject(actorInput, ref, { confirm = false } = {}) {
     const actor = normalizeActor(actorInput);
     needPerson(actor, 'deleting a project');
@@ -1382,9 +1407,9 @@ export function createProjectService({
       if (project.moving_at) fail(PROJECT_ERRORS.moving, 'the project is moving to another relay; try again later', { projectId: project.id });
       // A draft's import card goes with it.
       moved(repo.pendingVerificationsOfProject(project.id).length || project.state === 'draft');
+      noteChange({ projectId: project.id, projectKey: project.key, historySeq: null, deleted: true, actor: actorRecord(actor), groups: repo.groupsOf(project.id) });
       repo.deleteProjectRows(project.id);
       repo.insertTombstone(project.id, project.key, at);
-      noteChange({ projectId: project.id, projectKey: project.key, historySeq: null, deleted: true, actor: actorRecord(actor) });
       return { ok: true, projectId: project.id, key: project.key, deleted: true, deletedAt: at };
     });
   }
@@ -2952,8 +2977,8 @@ export function createProjectService({
     // links and groups
     addLink,
     removeLink,
-    attachGroup,
-    detachGroup,
+    attachGroup, detachGroup, detachGroupBySystem, // the last for a group that is gone (project-group-system.mjs)
+    projectsWithGroup: (relayId, groupId) => repo.projectsWithGroup(text(relayId), text(groupId)),
     // standing rules
     proposeRule,
     decideRuleProposal,
@@ -2963,6 +2988,10 @@ export function createProjectService({
     pruneWriteResults: (olderThanMs, nowMs = now()) => repo.pruneWriteResults(olderThanMs, nowMs),
     // one transaction whose notifications wait for the outermost commit
     transact,
+    // the owner path's write ids (project-owner-ops.mjs)
+    ownerReplay,
+    ownerStore,
+    ownerWrite,
     // a move to another relay (project-move.mjs)
     moves,
     // an import's draft (project-import.mjs)

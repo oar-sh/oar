@@ -356,6 +356,145 @@ test('an OpenAI conversation keeps its own effort, clamped, when none is sent', 
   assert.equal(clamped.queueRow(second.body.messageId).reasoning_effort, 'xhigh');
 });
 
+// A Claude, Claude API or DeepSeek chat with no pinned model (one started on
+// "auto", or an old one that has only its saved preference) runs on that
+// preference and pins it; with none it is refused, and nothing is sent.
+const OWN_MODEL_PROVIDERS = {
+  claude: {
+    getter: 'getClaudeProviderSettings',
+    preferred: 'claude-opus-5-5',
+    settings: { enabled: true, model: 'claude-sonnet-5-5', models: ['claude-sonnet-5-5', 'claude-opus-5-5'], availableModels: ['claude-sonnet-5-5', 'claude-opus-5-5'], effortsByModel: {} },
+    offered: ['claude-sonnet-5-5', 'claude-opus-5-5'],
+  },
+  'claude-api': {
+    getter: 'getClaudeApiProviderSettings',
+    preferred: 'claude-opus-5-5',
+    settings: { configured: true, enabled: true, model: 'claude-sonnet-5-5', models: ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-opus-5-5[1m]'], availableModels: ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-opus-5-5[1m]'], effortsByModel: {} },
+    offered: ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-opus-5-5[1m]'],
+  },
+  deepseek: {
+    getter: 'getDeepSeekProviderSettings',
+    preferred: 'deepseek-v4-pro',
+    settings: { configured: true, enabled: true, model: 'deepseek-flash', models: ['deepseek-flash', 'deepseek-v4-pro'] },
+    offered: ['deepseek-flash', 'deepseek-v4-pro'],
+  },
+};
+
+function bootUnpinned(providerType, preferredModel, providerModel = null) {
+  const { getter, settings } = OWN_MODEL_PROVIDERS[providerType];
+  return boot({
+    preferredModel,
+    preferredEffort: null,
+    runtimeModel: null,
+    providerType,
+    providerModel,
+    providerDeps: { [getter]: () => settings },
+  });
+}
+
+const providerModelOf = (fx) => fx.db.prepare(`SELECT provider_model FROM runtime_sessions WHERE id = ?`).get(RUNTIME_SESSION_ID).provider_model;
+
+for (const providerType of Object.keys(OWN_MODEL_PROVIDERS)) {
+  const { preferred, offered } = OWN_MODEL_PROVIDERS[providerType];
+
+  test(`${providerType}: a chat's pinned model wins over its saved preference`, async () => {
+    const pinned = offered.find((id) => id !== preferred);
+    const fx = bootUnpinned(providerType, preferred, pinned);
+    const { status, body } = await fx.send({ text: 'carry on' });
+    assert.equal(status, 200, JSON.stringify(body));
+    assert.equal(fx.queueRow(body.messageId).model, pinned);
+    assert.equal(providerModelOf(fx), pinned);
+  });
+
+  test(`${providerType}: a chat with no pinned model runs on its saved preference and pins it`, async () => {
+    const fx = bootUnpinned(providerType, preferred);
+    const { status, body } = await fx.send({ text: 'carry on' });
+    assert.equal(status, 200, JSON.stringify(body));
+    assert.equal(body.selectedBaseModel, preferred);
+    assert.equal(fx.queueRow(body.messageId).model, preferred);
+    assert.equal(providerModelOf(fx), preferred);
+    assert.equal(fx.conversationRow().preferred_model, preferred);
+  });
+
+  test(`${providerType}: a chat with no model of its own is refused with "Choose a model in ⚙", and nothing is sent`, async () => {
+    const fx = bootUnpinned(providerType, null);
+    const { status, body } = await fx.send({ text: 'carry on' });
+    assert.equal(status, 409);
+    assert.deepEqual(body, {
+      error: 'This conversation has no model of its own. Choose a model in ⚙ and send again. Nothing was sent.',
+      code: 'CONVERSATION_MODEL_REQUIRED',
+      conversationId: CONV,
+      supportedModels: offered,
+    });
+    assert.equal(fx.queueCount(), 0);
+    assert.equal(fx.db.prepare(`SELECT COUNT(*) AS n FROM messages`).get().n, 0);
+    assert.equal(providerModelOf(fx), null);
+    assert.equal(fx.conversationRow().preferred_model, null);
+    // A model the chat offers, named, goes through and is pinned.
+    const named = await fx.send({ text: 'carry on', model: preferred });
+    assert.equal(named.status, 200, JSON.stringify(named.body));
+    assert.equal(fx.queueRow(named.body.messageId).model, preferred);
+    assert.equal(providerModelOf(fx), preferred);
+  });
+
+  test(`${providerType}: a saved "auto" is no model of its own: refused, nothing sent, nothing pinned`, async () => {
+    const fx = bootUnpinned(providerType, 'auto');
+    for (const sent of [{ text: 'carry on' }, { text: 'carry on', model: 'auto' }]) {
+      const { status, body } = await fx.send(sent);
+      assert.equal(status, 409, JSON.stringify(body));
+      assert.deepEqual(body, {
+        error: 'This conversation has no model of its own. Choose a model in ⚙ and send again. Nothing was sent.',
+        code: 'CONVERSATION_MODEL_REQUIRED',
+        conversationId: CONV,
+        supportedModels: offered,
+      });
+    }
+    assert.equal(fx.queueCount(), 0);
+    assert.equal(providerModelOf(fx), null);
+    assert.equal(fx.conversationRow().preferred_model, 'auto');
+  });
+
+  test(`${providerType}: a chat pinned to "auto" is refused the same way, and a model it offers, named, pins that one`, async () => {
+    const fx = bootUnpinned(providerType, null, 'auto');
+    // A chat the old bug pinned to "auto" has run turns already.
+    fx.stmts.insertMsg.run('msg-earlier', CONV, 'user', 'earlier', 'auto', 'agent', null, NOW, 'auto', null, 'auto');
+    const messageCount = () => fx.db.prepare(`SELECT COUNT(*) AS n FROM messages`).get().n;
+    const { status, body } = await fx.send({ text: 'carry on' });
+    assert.equal(status, 409, JSON.stringify(body));
+    assert.deepEqual(body, {
+      error: 'This conversation has no model of its own. Choose a model in ⚙ and send again. Nothing was sent.',
+      code: 'CONVERSATION_MODEL_REQUIRED',
+      conversationId: CONV,
+      supportedModels: offered,
+    });
+    assert.equal(fx.queueCount(), 0);
+    assert.equal(messageCount(), 1);
+    assert.equal(providerModelOf(fx), 'auto');
+    // The way out: the earlier turns do not hold it back (no AUTO_MODEL_REQUIRES_NEW_CONVERSATION).
+    const named = await fx.send({ text: 'carry on', model: preferred });
+    assert.equal(named.status, 200, JSON.stringify(named.body));
+    assert.equal(fx.queueRow(named.body.messageId).model, preferred);
+    assert.equal(messageCount(), 2);
+    assert.equal(providerModelOf(fx), preferred);
+  });
+}
+
+test('claude: a model the send names that the chat offers still wins over the pinned one and the preference', async () => {
+  const { getter, settings } = OWN_MODEL_PROVIDERS.claude;
+  const fx = boot({
+    preferredModel: 'claude-opus-5-5',
+    preferredEffort: null,
+    runtimeModel: 'claude-opus-5-5',
+    providerType: 'claude',
+    providerModel: 'claude-opus-5-5',
+    providerDeps: { [getter]: () => settings },
+  });
+  const { status, body } = await fx.send({ text: 'quicker', model: 'claude-sonnet-5-5' });
+  assert.equal(status, 200, JSON.stringify(body));
+  assert.equal(fx.queueRow(body.messageId).model, 'claude-sonnet-5-5');
+  assert.equal(providerModelOf(fx), 'claude-sonnet-5-5');
+});
+
 test('a Claude effort the model neither has nor clamps to keeps the provider default', async () => {
   const fx = bootProvider('claude', 'claude-sonnet-5', {
     enabled: true,

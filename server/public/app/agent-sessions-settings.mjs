@@ -114,12 +114,14 @@ export const AGENT_RIGHT_LABELS = Object.freeze({
   projects: 'Create projects',
   slices: 'Plan milestones and slices',
   milestones: 'Close, park and unpark milestones',
+  pipelines: 'Create pipelines',
 });
 export const AGENT_RIGHT_HELP = Object.freeze({
   groups: 'every agent on this relay may create session groups and place sessions in them without asking',
   projects: 'every agent on this relay may create a project without asking',
   slices: 'every agent on this relay may plan a project: add, change, reorder and drop its milestones and slices without asking',
   milestones: 'every agent on this relay may close, park and unpark a milestone without asking',
+  pipelines: 'every agent on this relay may create a pipeline without asking',
 });
 const AGENT_RIGHT_HELP_FALLBACK = 'every agent on this relay may do this without asking';
 const AGENT_RIGHT_LEVEL_VALUES = ['ask', 'always'];

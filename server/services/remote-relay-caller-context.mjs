@@ -5,6 +5,10 @@ import { randomUUID as nodeRandomUUID } from 'crypto';
 import {
   AGENT_RIGHT_ANSWERS,
   AGENT_RIGHT_DESCRIPTIONS,
+  PIPELINE_GRANT_ANSWERS,
+  PIPELINE_GRANT_CHOICES,
+  PIPELINE_GRANT_DESCRIPTIONS,
+  PIPELINE_GRANT_SCOPES,
   REMOTE_RELAY_APPROVAL_SOURCE,
   REMOTE_RELAY_APPROVAL_SUMMARY_MAX,
   REMOTE_RELAY_ERROR_CODES,
@@ -47,6 +51,11 @@ const AGENT_RIGHT_SCOPES = Object.freeze({
   [AGENT_RIGHT_ANSWERS.session]: 'session',
   [AGENT_RIGHT_ANSWERS.always]: 'always',
 });
+// A session's grant for one pipeline (pipeline-grants.mjs): its own header,
+// answers and text (the answers live in the contract, PIPELINE_GRANT_ANSWERS).
+const PIPELINE_GRANT_HEADER = 'Pipeline';
+// Script segments the card names before it says "and N more".
+const PIPELINE_GRANT_SCRIPTS_SHOWN = 5;
 const APPROVAL_ALLOW = 'Allow';
 // The loop guard's card only: Allow, and switch the guard off for the conversation.
 const APPROVAL_ALLOW_SESSION = 'Allow for this session';
@@ -254,6 +263,43 @@ function formatAgentRightPrompt(agentRight, where) {
   ].join('\n\n');
 }
 
+// A pipeline's calls of pipelines on paired relays ("<segment>: <key> on <relay>"), listed as its script segments are.
+function remoteCallLines(pipelineGrant) {
+  const calls = (Array.isArray(pipelineGrant.remoteCalls) ? pipelineGrant.remoteCalls : []).map(excerpt).filter(Boolean);
+  if (!calls.length) return [];
+  const shown = calls.slice(0, PIPELINE_GRANT_SCRIPTS_SHOWN).join(', ');
+  const more = calls.length > PIPELINE_GRANT_SCRIPTS_SHOWN ? ` and ${calls.length - PIPELINE_GRANT_SCRIPTS_SHOWN} more` : '';
+  return [pipelineGrant.level === 'run'
+    ? `The pipeline calls pipelines on paired relays (${shown}${more}): a run starts them there.`
+    : `The pipeline calls pipelines on paired relays (${shown}${more}): the grant covers these calls, so the agent can add and change them without asking again.`];
+}
+
+/**
+ * A pipeline grant's card (`{ key, level, scripts }`): which session wants
+ * what on which pipeline, whether the grant covers the commands of its script
+ * segments (`scripts`: their keys; edit does, run does not), and what each
+ * answer does.
+ */
+function formatPipelineGrantPrompt(pipelineGrant, where, caller) {
+  const key = excerpt(pipelineGrant.key) || 'a pipeline';
+  const what = PIPELINE_GRANT_DESCRIPTIONS[pipelineGrant.level] || 'change';
+  const title = excerpt(caller?.title);
+  const who = title ? `this agent (“${title}”)` : 'this agent';
+  const scripts = (Array.isArray(pipelineGrant.scripts) ? pipelineGrant.scripts : []).map(excerpt).filter(Boolean);
+  const shown = scripts.slice(0, PIPELINE_GRANT_SCRIPTS_SHOWN).join(', ');
+  const more = scripts.length > PIPELINE_GRANT_SCRIPTS_SHOWN ? ` and ${scripts.length - PIPELINE_GRANT_SCRIPTS_SHOWN} more` : '';
+  return [
+    `Allow ${who} to ${what} the pipeline “${key}” on ${where}?`,
+    ...(!scripts.length ? []
+      : pipelineGrant.level === 'run'
+        ? [`The pipeline has script segments (${shown}${more}): a run runs their commands as they are; this grant does not let the agent change them.`]
+        : [`The pipeline has script segments (${shown}${more}): the grant covers their commands, so the agent can set and change what they run without asking again.`]),
+    ...remoteCallLines(pipelineGrant),
+    `${PIPELINE_GRANT_ANSWERS.once} allows this call only. ${PIPELINE_GRANT_ANSWERS.session} lets this conversation's agent do it until the session ends. `
+      + `${PIPELINE_GRANT_ANSWERS.no} refuses it.`,
+  ].join('\n\n');
+}
+
 // `browser`: `{ op, tab, title, site, debug }`, the tab as the relay knows it from the shared tabs.
 function formatBrowserPrompt(browser, where) {
   const op = excerpt(browser.op) || 'an op';
@@ -278,12 +324,13 @@ function formatPausedProjectLine(pausedProject) {
   return `The project ${key ? `"${key}" ` : ''}is paused${until}. Allow starts this one session anyway; Deny refuses it.`;
 }
 
-export function formatRemoteRelayApprovalPrompt({ relay, action, args = {}, caller = null, agentPrompts = 0, localSessions = false, watch = null, group = null, sessionSettings = null, agentRight = null, pausedProject = null, browser = null } = {}) {
+export function formatRemoteRelayApprovalPrompt({ relay, action, args = {}, caller = null, agentPrompts = 0, localSessions = false, watch = null, group = null, sessionSettings = null, agentRight = null, pausedProject = null, browser = null, pipelineGrant = null } = {}) {
   if (watch && typeof watch === 'object') return formatWatchApprovalPrompt(watch);
   const local = relay?.local === true;
   const name = toText(relay?.name) || 'a remote relay';
   const where = local ? 'this relay' : `relay "${name}"`;
   if (agentRight && typeof agentRight === 'object') return formatAgentRightPrompt(agentRight, where);
+  if (pipelineGrant && typeof pipelineGrant === 'object') return formatPipelineGrantPrompt(pipelineGrant, where, caller);
   if (browser && typeof browser === 'object') return formatBrowserPrompt(browser, where);
   const verb = APPROVAL_VERBS[action] || toText(action).replace(/_/g, ' ') || 'act';
   const target = args.session ? ` (session ${shortId(args.session)})` : '';
@@ -359,14 +406,19 @@ function summaryName(value) {
  * prompt, the answer or the question the agent would send: those stay on
  * this relay, in the card itself. Same inputs as the card text.
  */
-export function formatApprovalSummary({ relay, action, args = {}, caller = null, agentPrompts = 0, localSessions = false, watch = null, sessionSettings = null, agentRight = null } = {}) {
+export function formatApprovalSummary({ relay, action, args = {}, caller = null, agentPrompts = 0, localSessions = false, watch = null, sessionSettings = null, agentRight = null, pipelineGrant = null } = {}) {
   const requester = `'${summaryName(caller?.title) || shortId(caller?.conversationId)}'`;
   const by = `requested by ${requester}`;
   const local = relay?.local === true;
   const where = local ? 'this relay' : `relay "${summaryName(relay?.name) || 'a remote relay'}"`;
   let variant;
   let summary;
-  if (agentRight && typeof agentRight === 'object') {
+  if (pipelineGrant && typeof pipelineGrant === 'object') {
+    // The pipeline's key and who asks; the script segments stay in the card.
+    variant = 'pipeline_grant';
+    const what = PIPELINE_GRANT_DESCRIPTIONS[pipelineGrant.level] || 'change';
+    summary = `${what.charAt(0).toUpperCase()}${what.slice(1)} pipeline '${summaryName(pipelineGrant.key) || 'unknown'}' on ${where} ${by}`;
+  } else if (agentRight && typeof agentRight === 'object') {
     // The right and who asks; the detail (a group's name) stays in the card.
     variant = 'agent_right';
     const what = AGENT_RIGHT_DESCRIPTIONS[agentRight.right] || summaryName(agentRight.right);
@@ -598,13 +650,17 @@ export function createRemoteRelayCallerContext({
    * `browser` (`{ op, tab, title, site, debug }`) makes it the action
    * `browser`'s card (Allow once / Allow for this session / No), asked in every
    * relay mode: `{ approved:true, scope:'once' | 'session' }` or `{ approved:false }`.
+   * `pipelineGrant` (`{ key, level, scripts }`) makes it a pipeline grant's
+   * card (PIPELINE_GRANT_CHOICES), asked in every relay mode: `{ approved:true,
+   * scope:'once' | 'session' }` or `{ approved:false }`; pipeline-grants.mjs
+   * acts on the scope.
    */
-  async function requestApproval({ conversationId, callerContext, relay, action, args = {}, signal, agentPrompts = 0, localSessions = false, watch = null, group = null, sessionSettings = null, agentRight = null, pausedProject = null, browser = null } = {}) {
+  async function requestApproval({ conversationId, callerContext, relay, action, args = {}, signal, agentPrompts = 0, localSessions = false, watch = null, group = null, sessionSettings = null, agentRight = null, pausedProject = null, browser = null, pipelineGrant = null } = {}) {
     const rowId = toText(callerContext?.processingRowId);
     const row = rowId ? getQueueRow.get(rowId) : null;
     if (!row || row.status !== 'processing') {
       let error = 'This write action needs the user\'s approval, but the conversation has no running turn to ask on.';
-      if (agentRight) error = 'This needs the owner\'s approval, but the conversation has no running turn to ask on.';
+      if (agentRight || pipelineGrant) error = 'This needs the owner\'s approval, but the conversation has no running turn to ask on.';
       else if (browser) error = 'Using the browser needs the user\'s approval, but the conversation has no running turn to ask on.';
       else if (watch) error = 'Watching sessions needs the user\'s approval, but the conversation has no running turn to ask on.';
       else if (localSessions) error = 'Starting sessions on this relay needs the user\'s approval once per conversation, but the conversation has no running turn to ask on.';
@@ -617,12 +673,19 @@ export function createRemoteRelayCallerContext({
     const relayMode = normalizeMode(row.relay_mode);
     const loopGuard = agentPrompts > 0;
     const rights = !!agentRight && typeof agentRight === 'object';
-    const browsing = !rights && !!browser && typeof browser === 'object';
-    const choices = rights ? AGENT_RIGHT_CHOICES : browsing ? BROWSER_CHOICES : (loopGuard ? [APPROVAL_ALLOW, APPROVAL_ALLOW_SESSION, APPROVAL_DENY] : [APPROVAL_ALLOW, APPROVAL_DENY]);
-    const prompt = formatRemoteRelayApprovalPrompt({ relay, action, args, caller: callerContext, agentPrompts, localSessions, watch, group, sessionSettings, agentRight, pausedProject, browser: browsing ? browser : null });
+    const granting = !rights && !!pipelineGrant && typeof pipelineGrant === 'object';
+    const browsing = !rights && !granting && !!browser && typeof browser === 'object';
+    const choices = rights ? AGENT_RIGHT_CHOICES : granting ? PIPELINE_GRANT_CHOICES : browsing ? BROWSER_CHOICES
+      : (loopGuard ? [APPROVAL_ALLOW, APPROVAL_ALLOW_SESSION, APPROVAL_DENY] : [APPROVAL_ALLOW, APPROVAL_DENY]);
+    const prompt = formatRemoteRelayApprovalPrompt({
+      relay, action, args, caller: callerContext, agentPrompts, localSessions, watch, group, sessionSettings, agentRight, pausedProject,
+      browser: browsing ? browser : null, pipelineGrant: granting ? pipelineGrant : null,
+    });
     const local = relay?.local === true;
     let rationale = `Write actions on ${local ? 'other sessions of this relay' : 'other relays'} need approval in ${relayMode} mode.`;
-    if (pausedProject && action === 'create_session') {
+    if (granting) {
+      rationale = 'A grant belongs to the session it is given to and ends with it (a compaction keeps it). Other sessions need their own.';
+    } else if (pausedProject && action === 'create_session') {
       rationale = 'A paused project takes no new agent session without your Allow, in any relay mode. Allow covers this one session only.';
     } else if (browsing) {
       rationale = 'The agent sees and acts only in the tabs you share with the OAR browser extension, in the mode you gave each. '
@@ -653,9 +716,10 @@ export function createRemoteRelayCallerContext({
       queueMessageId: row.id,
       conversationId: toText(conversationId) || row.conversation_id,
       relayMode,
-      header: rights ? AGENT_RIGHT_HEADER : browsing ? BROWSER_HEADER : watch ? WATCH_HEADER : (localSessions || (sessionSettings && local) ? LOCAL_SESSIONS_HEADER : APPROVAL_HEADER),
+      header: rights ? AGENT_RIGHT_HEADER : granting ? PIPELINE_GRANT_HEADER : browsing ? BROWSER_HEADER : watch ? WATCH_HEADER
+        : (localSessions || (sessionSettings && local) ? LOCAL_SESSIONS_HEADER : APPROVAL_HEADER),
       // What a paired relay's Inbox and push show of this card.
-      ...formatApprovalSummary({ relay, action, args, caller: callerContext, agentPrompts, localSessions, watch, sessionSettings, agentRight }),
+      ...formatApprovalSummary({ relay, action, args, caller: callerContext, agentPrompts, localSessions, watch, sessionSettings, agentRight, pipelineGrant: granting ? pipelineGrant : null }),
     }, { normalizeRelayMode: normalizeMode, defaultRelayMode });
     questionStatements.insertQuestion.run(
       questionId,
@@ -677,7 +741,8 @@ export function createRemoteRelayCallerContext({
     );
     const question = formatQuestion(questionId);
     try {
-      logger?.log?.(`${LOG_PREFIX} approval ${shortId(questionId)} conv=${shortId(row.conversation_id)} ${rights ? `right:${toText(agentRight.right)}` : action} ${toText(relay?.name) || '-'}`);
+      const kind = rights ? `right:${toText(agentRight.right)}` : granting ? `pipeline:${toText(pipelineGrant.level)}` : action;
+      logger?.log?.(`${LOG_PREFIX} approval ${shortId(questionId)} conv=${shortId(row.conversation_id)} ${kind} ${toText(relay?.name) || '-'}`);
     } catch {}
     try { emit('relay_question', { question }); } catch {}
     try { void notifyQuestion(question); } catch {}
@@ -690,6 +755,11 @@ export function createRemoteRelayCallerContext({
           const choice = matchQuestionChoice(current.answer, AGENT_RIGHT_CHOICES);
           if (AGENT_RIGHT_SCOPES[choice]) return { approved: true, scope: AGENT_RIGHT_SCOPES[choice] };
           if (choice === AGENT_RIGHT_ANSWERS.no) return { approved: false };
+          return { approved: false, error: 'The approval question was answered with none of its choices.' };
+        } else if (granting) {
+          const choice = matchQuestionChoice(current.answer, PIPELINE_GRANT_CHOICES);
+          if (PIPELINE_GRANT_SCOPES[choice]) return { approved: true, scope: PIPELINE_GRANT_SCOPES[choice] };
+          if (choice === PIPELINE_GRANT_ANSWERS.no) return { approved: false };
           return { approved: false, error: 'The approval question was answered with none of its choices.' };
         } else if (browsing) {
           const choice = matchQuestionChoice(current.answer, BROWSER_CHOICES);

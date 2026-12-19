@@ -13,25 +13,36 @@ import {
   REMOTE_RELAY_ERROR_CODES,
   REMOTE_RELAY_INBOUND_KEY_PATH,
   REMOTE_RELAY_PEER_KEY_PATHS,
+  REMOTE_RELAY_PIPELINE_FILE_PATHS,
+  REMOTE_RELAY_PIPELINE_PEER_PATH,
   REMOTE_RELAY_PROJECT_PEER_PATHS,
+  normalizeRemoteRelayPermission,
 } from '../../shared/remote-relay-contract.mjs';
 import { AUTH_ERROR_CODES } from '../../shared/relay-route-policy.mjs';
-import { readRemoteRelayRequest } from '../services/remote-relay-inbound.mjs';
-import { principalOf } from '../services/relay-principal.mjs';
+import { REMOTE_INBOUND_DISABLED_RESPONSE, readRemoteRelayRequest, remoteRelayInboundEnabled } from '../services/remote-relay-inbound.mjs';
+import { currentPeerPairing, principalOf } from '../services/relay-principal.mjs';
 
 /**
- * The conversation a relay_tool call acts for. A session's agent token is
- * bound to its conversation: a call that names another one is refused
- * (null), and one that names none acts for the token's. Every other caller
- * (the person, the cli token) names it in the body, as before.
+ * The conversation a relay_tool call acts for. A session's agent token (and
+ * a step token) is bound to its conversation: a call that names another one
+ * is refused (null), and one that names none acts for the token's. Every
+ * other caller (the person, the cli token) names it in the body, as before.
  */
 export function relayToolConversationOf(req) {
   const declared = String(req?.body?.conversationId ?? '').trim();
   const principal = principalOf(req);
-  if (principal?.kind !== 'agent' || principal.agentKind !== 's') return { conversationId: req?.body?.conversationId };
+  const bindsConversation = (principal?.kind === 'agent' && principal.agentKind === 's') || principal?.kind === 'step';
+  if (!bindsConversation) return { conversationId: req?.body?.conversationId };
   const bound = String(principal.conversationId || '').trim();
   if (!bound || (declared && declared !== bound)) return null;
   return { conversationId: bound };
+}
+
+/** A step token's call (S3.7) is step_result on this relay or nothing: true to refuse. */
+export function stepTokenRefusal(req) {
+  if (principalOf(req)?.kind !== 'step') return false;
+  const relay = String(req?.body?.args?.relay ?? '').trim().replace(/^@/, '').toLowerCase();
+  return req?.body?.action !== 'step_result' || !['', 'this', 'self'].includes(relay);
 }
 
 function sendResult(res, result, fallbackStatus = 400) {
@@ -58,6 +69,9 @@ export function registerRemoteRelayRoutes(app, deps) {
     // Peer keys (remote-relay-peer-keys.mjs): delivery, check, request, and
     // the owner's Renew, Revoke, confirm and the refusal notice.
     peerKeys = null,
+    // Pipeline files for a paired relay (pipeline-file-copy.mjs): `peerStat`,
+    // `peerOpen`.
+    pipelineFileCopy = null,
   } = deps;
 
   function peerKeysUnavailable(res) {
@@ -200,8 +214,12 @@ export function registerRemoteRelayRoutes(app, deps) {
         code: REMOTE_RELAY_ERROR_CODES.forbidden,
       });
     }
-    // A worker that gives up on the call (turn stopped, worker gone) closes
-    // the request: withdraw its approval card and stop waiting for the reply.
+    if (stepTokenRefusal(req)) {
+      return res.status(403).json({
+        error: 'A step token reports this session\'s step_result to this relay and does nothing else.',
+        code: REMOTE_RELAY_ERROR_CODES.forbidden,
+      });
+    }
     const target = relayToolConversationOf(req);
     if (!target) {
       return res.status(403).json({
@@ -209,6 +227,8 @@ export function registerRemoteRelayRoutes(app, deps) {
         code: AUTH_ERROR_CODES.conversationMismatch,
       });
     }
+    // A worker that gives up on the call (turn stopped, worker gone) closes
+    // the request: withdraw its approval card and stop waiting for the reply.
     const controller = new AbortController();
     res.on('close', () => {
       if (!res.writableFinished) controller.abort();
@@ -244,6 +264,87 @@ export function registerRemoteRelayRoutes(app, deps) {
       }
     });
   }
+
+  // POST /api/remote-pipelines/call — a paired relay's agent works on this
+  // relay's pipelines (pipeline-tool.mjs peer): only with a current
+  // pairing's key; the calling relay asked its owner for the rights.
+  app.post(REMOTE_RELAY_PIPELINE_PEER_PATH, auth, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!dispatcher?.pipelinePeer) {
+      return res.status(503).json({ ok: false, error: 'Pipelines are not available on this relay right now', code: REMOTE_RELAY_ERROR_CODES.unsupported });
+    }
+    // A caller that hangs up stops a run_pipeline's wait.
+    const controller = new AbortController();
+    res.on('close', () => {
+      if (!res.writableFinished) controller.abort();
+    });
+    try {
+      const result = await dispatcher.pipelinePeer({ req, inbound: remoteRelayInbound, signal: controller.signal });
+      if (controller.signal.aborted) return;
+      res.status(result.status).json(result.body);
+    } catch (error) {
+      internalError(res, error, 'The pipeline call');
+    }
+  });
+
+  // A file of a pipeline run for a paired relay that runs a step of it, or
+  // whose run a step here works for (pipeline-file-copy.mjs): its size and
+  // sha256, then its bytes. Only with a current pairing's key, and only for a
+  // relay this one gives full permission: the bytes are this relay's files.
+  function pipelineFileCaller(req, res) {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!pipelineFileCopy) {
+      res.status(503).json({ ok: false, error: 'Pipeline files are not available on this relay right now', code: REMOTE_RELAY_ERROR_CODES.unsupported });
+      return null;
+    }
+    const pairing = currentPeerPairing(registry, principalOf(req));
+    if (!pairing) {
+      res.status(403).json({ ok: false, code: REMOTE_RELAY_ERROR_CODES.peerKeyRequired, error: 'This route takes calls only with the key of a current pairing with this relay. Nothing was read.' });
+      return null;
+    }
+    if (!remoteRelayInboundEnabled(remoteRelayInbound)) {
+      res.status(403).json({ ok: false, ...REMOTE_INBOUND_DISABLED_RESPONSE });
+      return null;
+    }
+    const permission = normalizeRemoteRelayPermission(pairing.entry?.permission);
+    if (permission !== 'full') {
+      res.status(403).json({ ok: false, code: REMOTE_RELAY_ERROR_CODES.forbidden, error: `This relay gives yours the permission "${permission}"; pipeline files need "full". Nothing was read.`, permission, needed: 'full' });
+      return null;
+    }
+    return pairing.relayId;
+  }
+
+  app.post(REMOTE_RELAY_PIPELINE_FILE_PATHS.stat, auth, async (req, res) => {
+    const caller = pipelineFileCaller(req, res);
+    if (!caller) return;
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    try {
+      const result = await pipelineFileCopy.peerStat({ caller, run: body.run, fileId: body.fileId, path: body.path });
+      res.status(result.status).json(result.body);
+    } catch (error) {
+      internalError(res, error, 'The pipeline file stat');
+    }
+  });
+
+  app.get(REMOTE_RELAY_PIPELINE_FILE_PATHS.content, auth, async (req, res) => {
+    const caller = pipelineFileCaller(req, res);
+    if (!caller) return;
+    const one = (value) => (typeof value === 'string' ? value : '');
+    let result;
+    try {
+      result = await pipelineFileCopy.peerOpen({ caller, run: one(req.query?.run), fileId: one(req.query?.fileId), path: one(req.query?.path), sha256: one(req.query?.sha256) });
+    } catch (error) {
+      return internalError(res, error, 'The pipeline file read');
+    }
+    if (!result.stream) return res.status(result.status).json(result.body);
+    res.status(200);
+    res.setHeader('Content-Type', result.mime);
+    res.setHeader('Content-Length', String(result.bytes));
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.on('close', () => result.stream.destroy());
+    result.stream.on('error', () => res.destroy());
+    result.stream.pipe(res);
+  });
 
   // POST /api/remote-browser/call — a paired relay's agent calls a browser
   // linked to this relay (browser-link-tool.mjs): only with a current

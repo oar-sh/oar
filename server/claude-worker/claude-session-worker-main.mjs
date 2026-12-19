@@ -26,6 +26,9 @@ import {
 } from '../../shared/claude-background-command-limit.mjs';
 import { installWorkerCrashGuard } from '../../shared/worker-crash-guard.mjs';
 import { createClaudeSessionRunner } from './claude-session-process.mjs';
+import { startClaudeSession } from './claude-sdk-adapter.mjs';
+import { toolsPolicyFromEnv } from './claude-decision-tools.mjs';
+import { STEP_TOKEN_ENV } from '../../shared/relay-credentials.mjs';
 import { createRunnerLinkBridge, failSettlingRowsOnShutdown } from './claude-worker-link-wiring.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -68,6 +71,12 @@ export async function runClaudeSessionWorker({
   const serverUrl = resolveRelayServerUrl({ configPath });
   // This session's agent token (OAR_AGENT_TOKEN), bound to its conversation.
   const token = loadAgentToken({ env: process.env, configPath, conversationId: sdkSessionId });
+  // A step_result-only session (S3.7): its policy and its step token, read
+  // once at the start; the token then leaves the environment, so no child
+  // process inherits it.
+  const toolsPolicy = toolsPolicyFromEnv(process.env);
+  const stepToken = String(process.env[STEP_TOKEN_ENV] || '').trim();
+  delete process.env[STEP_TOKEN_ENV];
   const cwd = String(process.env.COPILOT_WORKSPACE_ROOT || '').trim() || process.cwd();
   const pathToClaudeCodeExecutable = String(process.env.CLAUDE_CODE_EXECUTABLE || '').trim();
   // How long background tasks alone may keep the CLI process alive (0 = no
@@ -88,16 +97,15 @@ export async function runClaudeSessionWorker({
   // same piggyback, applied when the CLI process is next spawned.
   let backgroundCommandLimitMs = DEFAULT_CLAUDE_BACKGROUND_COMMAND_LIMIT_MS;
 
-  const api = createApiClient({
-    serverUrl,
-    token,
-    getHeaders: () => ({
-      'X-Relay-Process-Pid': String(process.pid),
-      'X-Relay-Parent-Pid': String(process.ppid),
-      'X-Relay-Session-Id': sdkSessionId,
-      'X-Relay-Conversation-Id': sdkSessionId,
-    }),
+  const getHeaders = () => ({
+    'X-Relay-Process-Pid': String(process.pid),
+    'X-Relay-Parent-Pid': String(process.ppid),
+    'X-Relay-Session-Id': sdkSessionId,
+    'X-Relay-Conversation-Id': sdkSessionId,
   });
+  const api = createApiClient({ serverUrl, token, getHeaders });
+  // The step tool's client: the step token opens step_result alone.
+  const stepApi = toolsPolicy && stepToken ? createApiClient({ serverUrl, token: stepToken, getHeaders }) : null;
 
   const controlPoller = createControlPoller({
     api,
@@ -120,6 +128,7 @@ export async function runClaudeSessionWorker({
     controlPoller,
     pathToClaudeCodeExecutable,
     backend,
+    ...(toolsPolicy ? { startClaudeSessionImpl: (options) => startClaudeSession({ ...options, toolsPolicy, stepApi }) } : {}),
     idleShutdownMs: Number(process.env.CLAUDE_RELAY_IDLE_SHUTDOWN_MS) > 0
       ? Number(process.env.CLAUDE_RELAY_IDLE_SHUTDOWN_MS)
       : undefined,

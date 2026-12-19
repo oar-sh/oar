@@ -64,6 +64,15 @@ import { migrateBotMessages } from './migrations/0055-bot-messages.mjs';
 import { migrateOldChatModels, oldChatModelsLogLine } from './migrations/0056-old-chat-models.mjs';
 import { migrateClaimReleases } from './migrations/0059-project-claim-releases.mjs';
 import { migrateHeldAnswers } from './migrations/0060-relay-held-answers.mjs';
+import { migratePipelines } from './migrations/0061-pipelines.mjs';
+import { migratePipelineRuns } from './migrations/0062-pipeline-runs.mjs';
+import { migratePipelineExecutors } from './migrations/0063-pipeline-executors.mjs';
+import { migrateRelaySecrets } from './migrations/0064-relay-secrets.mjs';
+import { migratePipelineTriggers } from './migrations/0066-pipeline-triggers.mjs';
+import { migratePipelineFiles } from './migrations/0067-pipeline-files.mjs';
+import { migrateGroupLinks } from './migrations/0068-project-group-links.mjs';
+import { migrateConversationToolsPolicy } from './migrations/0070-conversation-tools-policy.mjs';
+import { migratePipelineControls } from './migrations/0072-pipeline-controls.mjs';
 import { noteCopilotSwitchMigrationFailed } from './services/copilot-settings-service.mjs';
 import { migrateImageConversationSchema } from './repositories/image-conversation-repository.mjs';
 
@@ -1207,8 +1216,8 @@ try {
 }
 
 // A move's offer on the relay it goes to, until its person answers the card.
-// Without it a move to this relay lands at once, as before 0049, so a
-// failure is logged and retried next boot.
+// Without it a move to this relay is refused (it never lands without the
+// card), so a failure is logged and retried next boot.
 try {
   migrateProjectMoveOffers(db);
 } catch (error) {
@@ -1282,6 +1291,79 @@ try {
   migrateHeldAnswers(db);
 } catch (error) {
   console.warn(`[relay-asks] migration 0060 failed; retrying on next boot: ${error?.message || error}`);
+}
+
+// Pipelines, their revisions and their grants. Without the tables no
+// pipeline can be stored; the rest of the relay runs. Logged, retried next boot.
+try {
+  migratePipelines(db);
+} catch (error) {
+  console.warn(`[pipelines] migration 0061 failed; retrying on next boot: ${error?.message || error}`);
+}
+
+// Pipeline runs and their steps, and the pipeline filter of relay event
+// subscriptions. Without them no run starts; the rest of the relay runs.
+try {
+  migratePipelineRuns(db);
+} catch (error) {
+  console.warn(`[pipelines] migration 0062 failed; retrying on next boot: ${error?.message || error}`);
+}
+
+// Executor sessions, the pipeline ref of a session and the resource queue.
+// Without them no executor session is made; the rest of the relay runs.
+try {
+  migratePipelineExecutors(db);
+} catch (error) {
+  console.warn(`[pipelines] migration 0063 failed; retrying on next boot: ${error?.message || error}`);
+}
+
+// The relay's secret store (HTTP segments' {{secret.NAME}}). Without it no
+// secret is set or filled; the rest of the relay runs.
+try {
+  migrateRelaySecrets(db);
+} catch (error) {
+  console.warn(`[secrets] migration 0064 failed; retrying on next boot: ${error?.message || error}`);
+}
+
+// Pipeline triggers: schedules that start runs, webhook secrets, the count
+// of events a pipeline caused itself. After 0022 (relay_schedules) and 0062.
+try {
+  migratePipelineTriggers(db);
+} catch (error) {
+  console.warn(`[pipelines] migration 0066 failed; retrying on next boot: ${error?.message || error}`);
+}
+
+// The file registry of pipeline runs, their copies between relays and the
+// pipeline columns of image bookings. Without them no file output is
+// registered; the rest of the relay runs.
+try {
+  migratePipelineFiles(db);
+} catch (error) {
+  console.warn(`[pipelines] migration 0067 failed; retrying on next boot: ${error?.message || error}`);
+}
+
+// The projects on paired relays that this relay's groups are attached to.
+// Without the table the sidebar shows no such line and notices are dropped.
+try {
+  migrateGroupLinks(db);
+} catch (error) {
+  console.warn(`[projects] migration 0068 failed; retrying on next boot: ${error?.message || error}`);
+}
+
+// A conversation's tools policy (decision-only executor sessions). Without it
+// no such session is made: its bootstrap write fails; the rest of the relay runs.
+try {
+  migrateConversationToolsPolicy(db);
+} catch (error) {
+  console.warn(`[pipelines] migration 0070 failed; retrying on next boot: ${error?.message || error}`);
+}
+
+// The values of the pipelines' controls and their flips. Without them every
+// control reads its default and a flip is refused; the rest of the relay runs.
+try {
+  migratePipelineControls(db);
+} catch (error) {
+  console.warn(`[pipelines] migration 0072 failed; retrying on next boot: ${error?.message || error}`);
 }
 
 const conversationColumns = db.prepare(`PRAGMA table_info(conversations)`).all().map((c) => c.name);

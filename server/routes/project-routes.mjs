@@ -10,8 +10,8 @@
 //                                            relay's only, no paired relay is
 //                                            asked (the sidebar). `?archived=1`:
 //                                            this relay's archived ones too.
-//   POST   /api/projects/:projectId/groups   attach a group of this relay
-//                                            ({ groupId })
+//   POST   /api/projects/:projectId/groups   attach a group ({ groupId,
+//                                            relayId? }: a paired relay's too)
 //   DELETE /api/projects/:projectId/groups/:groupId
 //                                            detach it (also a group deleted
 //                                            since)
@@ -22,6 +22,13 @@
 //                                            are asked (at most every 30 s);
 //                                            else their last answers
 //   GET    /api/projects/:projectId/history  older changes (`?before=<seq>`)
+//   GET    /api/projects/remote/:relayId/:projectId
+//                                            a paired relay's project page,
+//                                            opened here (`?historyBefore=`);
+//                                            `relayId` its home's instance id
+//   POST   /api/projects/remote/:relayId/:projectId/write
+//                                            an owner op there ({ op, params,
+//                                            body }; project-remote-page.mjs)
 //   POST   /api/projects/:projectId/slices/:sliceId/check-again
 //                                            the owner's "Check again" of a
 //                                            slice's pending commit check
@@ -85,7 +92,8 @@
 // online state (`status`, `lastSeenAt`): it is its projects' home, where
 // their owner writes happen; this relay never carries one there.
 
-import { REMOTE_RELAY_ERROR_CODES, REMOTE_RELAY_PROJECT_PEER_PATHS, remoteRelayOneWayAdvice, remoteRelayReAddAdvice } from '../../shared/remote-relay-contract.mjs';
+import { randomUUID } from 'node:crypto';
+import { REMOTE_OWNER_WRITE_OPS, REMOTE_RELAY_ERROR_CODES, REMOTE_RELAY_PROJECT_PEER_PATHS, remoteRelayOneWayAdvice, remoteRelayReAddAdvice } from '../../shared/remote-relay-contract.mjs';
 import { readRemoteRelayRequest } from '../services/remote-relay-inbound.mjs';
 import { notPerson } from '../services/relay-principal.mjs';
 import { isMissingRemoteRoute } from '../services/remote-relay-replies.mjs';
@@ -94,8 +102,9 @@ import { PROJECT_ERRORS, PROJECT_LIMITS, PROJECT_STATES, ProjectError } from '..
 import { TOO_OLD } from '../services/project-remote.mjs';
 import { createProjectRepository } from '../repositories/project-repository.mjs';
 import { createProjectActivityGather } from '../services/project-activity.mjs';
-import { createProjectReopenNotice } from '../services/project-reopen-notice.mjs';
+import { createProjectOwnerOps } from '../services/project-owner-ops.mjs';
 import { createProjectPage, pageHistory } from '../services/project-page.mjs';
+import { createProjectRemotePage } from '../services/project-remote-page.mjs';
 import { createMoveTargets, isUnresolvedMove, resolvedMove, settingsChanges, unresolvedMoveText } from '../services/project-settings.mjs';
 
 // A paired relay is asked this long before it counts as unreachable (the Inbox's).
@@ -108,8 +117,6 @@ const ID_MAX = 200;
 const TIME_MAX = 40;
 const LABEL_MAX = PROJECT_LIMITS.title;
 const ERROR_MAX = 200;
-// Where the owner's Reopen takes a verified slice (the service's reopen rows).
-const REOPEN_STATES = Object.freeze(['in_progress', 'implemented']);
 
 function toText(value) {
   return typeof value === 'string' ? value.trim() : '';
@@ -201,7 +208,10 @@ export function cleanRemoteList(body) {
     const clean = cleanRemoteProject(row);
     if (clean) projects.push(clean);
   }
-  return { projects, totals: cleanTotals(body?.totals) };
+  // The owner-page ops that home lets this relay do (its level for it).
+  const sent = Array.isArray(body?.remoteAllowed?.ops) ? body.remoteAllowed.ops : null;
+  const remoteAllowed = sent ? { ops: Object.keys(REMOTE_OWNER_WRITE_OPS).filter((op) => sent.includes(op)) } : null;
+  return { projects, totals: cleanTotals(body?.totals), remoteAllowed };
 }
 
 /**
@@ -247,10 +257,15 @@ export function registerProjectRoutes(app, {
   async function remoteProjects(relay) {
     const entry = {
       id: relay.id,
+      // Its instance id: its pages open at /api/projects/remote/<relayId>/….
+      relayId: toText(relay.relayId) || null,
       name: toText(relay.name) || relay.id,
       url: toText(relay.url) || null,
       status: registryStatus(relay),
       lastSeenAt: clip(relay.lastSeenAt, TIME_MAX) || null,
+      // Its tracker's level (remoteRelays.projects): 4 and up opens its
+      // pages here.
+      projectsLevel: Number.isInteger(relay.projectsLevel) && relay.projectsLevel > 0 ? relay.projectsLevel : 0,
     };
     const answered = () => ({ ...entry, status: 'online', lastSeenAt: new Date().toISOString() });
     if (UNREACHABLE_STATES.has(toText(relay.lastStatus).toLowerCase())) {
@@ -297,12 +312,17 @@ export function registerProjectRoutes(app, {
       } catch {}
       Object.assign(self, { error: 'unavailable (see the server log)', projects: [], totals: null });
     }
-    if (String(req.query?.scope || '') === 'self') return res.json({ relays: [self] });
     let paired = [];
     try {
-      paired = remoteRelayClient && remoteRelayRegistry?.list ? ((await remoteRelayRegistry.list()) || []) : [];
+      paired = remoteRelayRegistry?.list ? ((await remoteRelayRegistry.list()) || []) : [];
     } catch {}
-    const remote = await Promise.all(paired.map(remoteProjects));
+    // This relay's groups attached to a paired relay's projects (the mirror), when there are any.
+    try {
+      const links = parts.groupLinks?.()?.mirror?.()?.selfLinks?.(paired);
+      if (Array.isArray(links) && links.length) self.remoteGroupLinks = links;
+    } catch {}
+    if (String(req.query?.scope || '') === 'self') return res.json({ relays: [self] });
+    const remote = await Promise.all((remoteRelayClient ? paired : []).map(remoteProjects));
     res.json({ relays: [self, ...remote] });
   });
 
@@ -317,54 +337,37 @@ export function registerProjectRoutes(app, {
     return res.status(500).json({ ok: false, error: 'The change failed on this relay; see its server log.', code: REMOTE_RELAY_ERROR_CODES.internal });
   }
 
-  /**
-   * The group a request names, of this relay, or null with the answer sent.
-   * Attaching needs the group to exist; detaching does not, so a group
-   * deleted since can still be taken off its projects.
-   */
-  function groupOf(req, res, groupId, relayId, { mustExist = true } = {}) {
-    const self = parts.selfRelayId();
-    const relay = toText(relayId);
-    if (relay && relay !== self) {
-      res.status(400).json({ ok: false, error: 'Only a group of this relay can be attached or detached here.', code: REMOTE_RELAY_ERROR_CODES.invalidInput });
-      return null;
-    }
-    const id = toText(groupId);
-    if (!id) {
-      res.status(400).json({ ok: false, error: 'groupId is required.', code: REMOTE_RELAY_ERROR_CODES.invalidInput });
-      return null;
-    }
-    if (mustExist && !conversationGroups?.getGroup?.(id)) {
-      res.status(404).json({ ok: false, error: 'There is no such group on this relay.', code: REMOTE_RELAY_ERROR_CODES.notFound });
-      return null;
-    }
-    return { relayId: self, groupId: id };
-  }
-
-  // POST /api/projects/:projectId/groups — attach a group of this relay.
+  // POST /api/projects/:projectId/groups — attach a group (this relay's or a paired relay's).
   app.post('/api/projects/:projectId/groups', auth, (req, res) => {
     if (refuseRemote(req, res)) return;
-    try {
-      const body = isPlainObject(req.body) ? req.body : {};
-      const group = groupOf(req, res, body.groupId, body.relayId);
-      if (!group) return;
-      res.json(parts.service().attachGroup({ kind: 'person' }, req.params.projectId, group));
-    } catch (error) {
-      sendError(res, error);
-    }
+    return ownerOp(res, 'group.attach', req.params.projectId, {}, req.body, 'group change');
   });
 
   // DELETE /api/projects/:projectId/groups/:groupId — detach it.
   app.delete('/api/projects/:projectId/groups/:groupId', auth, (req, res) => {
     if (refuseRemote(req, res)) return;
-    try {
-      const group = groupOf(req, res, req.params.groupId, req.query?.relayId, { mustExist: false });
-      if (!group) return;
-      res.json(parts.service().detachGroup({ kind: 'person' }, req.params.projectId, group));
-    } catch (error) {
-      sendError(res, error);
-    }
+    return ownerOp(res, 'group.detach', req.params.projectId, { groupId: req.params.groupId, relayId: req.query?.relayId }, {}, 'group change');
   });
+
+  // The owner's page writes (project-owner-ops.mjs), shared with the card
+  // answers (relay-ask-routes.mjs) and a paired relay's owner path.
+  const ownerOps = createProjectOwnerOps({
+    parts,
+    registry: remoteRelayRegistry,
+    client: remoteRelayClient,
+    relayName: () => remoteRelayRegistry?.selfName?.() || '',
+    groupExists: (groupId) => !!conversationGroups?.getGroup?.(groupId),
+    logger,
+  });
+  parts.useOwnerOps?.(ownerOps);
+
+  // One owner op as this relay's person: its answer, or the route's 500.
+  // Answers the promise of the reply sent.
+  function ownerOp(res, op, projectRef, params, body, what) {
+    return ownerOps.run(op, { kind: 'person' }, projectRef, params, body)
+      .then((out) => res.status(out.status).json(out.body))
+      .catch((error) => sendError(res, error, what));
+  }
 
   // ─── A project's page ──────────────────────────────────────────────────────
 
@@ -398,6 +401,31 @@ export function registerProjectRoutes(app, {
     } catch {}
     return { homeRelayId, relay: entry ? { name: toText(entry.name) || null, url: toText(entry.url) || null } : null };
   }
+
+  // A paired relay's project page, opened here (project-remote-page.mjs).
+  const remotePage = createProjectRemotePage({
+    parts,
+    registry: remoteRelayRegistry,
+    client: remoteRelayClient,
+    selfName: () => toText(remoteRelayRegistry?.selfName?.()),
+    randomUUID,
+    logger,
+  });
+  const answer = (res, promise, what) => promise
+    .then((out) => res.status(out.status).json(out.body))
+    .catch((error) => sendError(res, error, what));
+
+  // GET /api/projects/remote/:relayId/:projectId?historyBefore=<seq>
+  app.get('/api/projects/remote/:relayId/:projectId', auth, (req, res) => {
+    if (refuseRemote(req, res)) return;
+    return answer(res, remotePage.read(req.params.relayId, req.params.projectId, { historyBefore: req.query?.historyBefore }), 'remote page read');
+  });
+
+  // POST /api/projects/remote/:relayId/:projectId/write { op, params, body }
+  app.post('/api/projects/remote/:relayId/:projectId/write', auth, (req, res) => {
+    if (refuseRemote(req, res)) return;
+    return answer(res, remotePage.write(req.params.relayId, req.params.projectId, req.body || {}), 'remote page write');
+  });
 
   // GET /api/projects/:projectId — the project's page.
   app.get('/api/projects/:projectId', auth, async (req, res) => {
@@ -437,133 +465,37 @@ export function registerProjectRoutes(app, {
     } catch {}
   };
   const outcomeOf = (error) => toText(error?.code) || 'error';
-  // The sessions that worked on a reopened slice are told (project-reopen-notice.mjs).
-  const reopenNotice = createProjectReopenNotice({
-    parts,
-    registry: remoteRelayRegistry,
-    client: remoteRelayClient,
-    relayName: () => remoteRelayRegistry?.selfName?.() || '',
-    logger,
-  });
-
-  // One check per slice at a time: a second click, or another tab, waits for it.
-  const checking = new Map();
 
   // POST /api/projects/:projectId/slices/:sliceId/check-again — the owner's "Check again".
-  app.post('/api/projects/:projectId/slices/:sliceId/check-again', auth, async (req, res) => {
+  app.post('/api/projects/:projectId/slices/:sliceId/check-again', auth, (req, res) => {
     if (refuseRemote(req, res)) return;
-    try {
-      const { project, milestones } = parts.service().readProject(req.params.projectId, { historyLimit: 0 });
-      const wanted = toText(req.params.sliceId);
-      const slice = milestones.flatMap((milestone) => milestone.slices).find((item) => item.id === wanted || item.key === wanted);
-      if (!slice) {
-        return res.status(404).json({ ok: false, error: 'There is no such slice in this project.', code: PROJECT_ERRORS.sliceNotFound });
-      }
-      const key = `${project.id}:${slice.id}`;
-      let running = checking.get(key);
-      if (!running) {
-        running = (async () => parts.checkAgain({ kind: 'person' }, project.id, slice.id))();
-        checking.set(key, running);
-        running.then(() => {}, () => {}).finally(() => {
-          if (checking.get(key) === running) checking.delete(key);
-        });
-      }
-      res.json({ ok: true, ...(await running) });
-    } catch (error) {
-      sendError(res, error, 'check again');
-    }
+    return ownerOp(res, 'slice.check_again', req.params.projectId, { sliceId: req.params.sliceId }, {}, 'check again');
   });
 
   // POST /api/projects/:projectId/slices/:sliceId/reopen — the owner's "Reopen"
-  // of a verified slice, by the service's own rule. The slice's version pins
-  // the state read here; what still runs for the old verify on this relay
-  // (its re-check job, its drift watch) ends with it.
-  // The sessions that implemented it and booked it verified are told once it
-  // is written: `told` lists them, this relay's as told or skipped, a paired
-  // relay's as pending (the answer never waits on them; how they ended goes
-  // to the log).
+  // of a verified slice; answers who is told (project-owner-ops.mjs).
   app.post('/api/projects/:projectId/slices/:sliceId/reopen', auth, (req, res) => {
     if (refuseRemote(req, res)) return;
-    try {
-      const body = isPlainObject(req.body) ? req.body : {};
-      const state = toText(body.state);
-      if (!REOPEN_STATES.includes(state)) throw new ProjectError(PROJECT_ERRORS.invalid, 'state is in_progress or implemented', { field: 'state' });
-      if (!Number.isSafeInteger(body.version)) throw new ProjectError(PROJECT_ERRORS.invalid, 'version is the slice\'s version as shown', { field: 'version' });
-      const service = parts.service();
-      const { project, milestones } = service.readProject(req.params.projectId, { historyLimit: 0 });
-      const wanted = toText(req.params.sliceId);
-      const slice = milestones.flatMap((milestone) => milestone.slices).find((item) => item.id === wanted || item.key === wanted);
-      if (!slice) throw new ProjectError(PROJECT_ERRORS.sliceNotFound, 'There is no such slice in this project.');
-      if (slice.state !== 'verified') {
-        throw new ProjectError(PROJECT_ERRORS.notVerified, 'only a verified slice is reopened', { sliceId: slice.id, state: slice.state, version: slice.version });
-      }
-      const answer = service.setSliceState({ kind: 'person' }, project.id, slice.id, { state, note: body.note }, { version: body.version });
-      try {
-        parts.outbox?.()?.endRechecks(parts.selfRelayId(), project.id, slice.id);
-      } catch (error) {
-        logged('reopen', project.id, `rechecks not ended: ${outcomeOf(error)}`);
-      }
-      let told = [];
-      try {
-        const notice = reopenNotice.tell({ project, slice, answer, note: body.note });
-        told = notice.told;
-        notice.done.catch(() => {});
-      } catch (error) {
-        logged('reopen', project.id, `not told: ${outcomeOf(error)}`);
-      }
-      logged('reopen', project.id, 'ok');
-      res.json({ ok: true, projectId: project.id, ...answer, told });
-    } catch (error) {
-      logged('reopen', req.params.projectId, outcomeOf(error));
-      sendError(res, error, 'reopen');
-    }
+    return ownerOp(res, 'slice.reopen', req.params.projectId, { sliceId: req.params.sliceId }, req.body, 'reopen');
   });
 
   // POST /api/projects/:projectId/slices/:sliceId/move — the owner's "Move to
-  // milestone…": the slice goes to another milestone of the project (after
-  // `after`, else at its end), by the service's own rules. The slice's version
-  // and the target milestone's pin what the dialog showed: a target parked or
-  // reordered since is a conflict, and the page reads it again.
+  // milestone…". The slice's version and the target milestone's pin what the
+  // dialog showed: a target parked or reordered since is a conflict, and the
+  // page reads it again.
   app.post('/api/projects/:projectId/slices/:sliceId/move', auth, (req, res) => {
     if (refuseRemote(req, res)) return;
-    try {
-      const body = isPlainObject(req.body) ? req.body : {};
-      const milestone = toText(body.milestone);
-      if (!milestone) throw new ProjectError(PROJECT_ERRORS.invalid, 'milestone names the milestone it goes to', { field: 'milestone' });
-      if (body.after != null && typeof body.after !== 'string') throw new ProjectError(PROJECT_ERRORS.invalid, 'after names a slice of that milestone', { field: 'after' });
-      if (!Number.isSafeInteger(body.version)) throw new ProjectError(PROJECT_ERRORS.invalid, 'version is the slice\'s version as shown', { field: 'version' });
-      if (!Number.isSafeInteger(body.milestoneVersion)) throw new ProjectError(PROJECT_ERRORS.invalid, 'milestoneVersion is the target milestone\'s version as shown', { field: 'milestoneVersion' });
-      const after = toText(body.after) || null;
-      const answer = parts.service().moveSlice({ kind: 'person' }, req.params.projectId, toText(req.params.sliceId), { milestone, after }, { version: body.version, milestoneVersion: body.milestoneVersion });
-      logged('move slice', req.params.projectId, answer.unchanged ? 'unchanged' : 'ok');
-      res.json({ ok: true, ...answer });
-    } catch (error) {
-      logged('move slice', req.params.projectId, outcomeOf(error));
-      sendError(res, error, 'move slice');
-    }
+    return ownerOp(res, 'slice.move', req.params.projectId, { sliceId: req.params.sliceId }, req.body, 'move slice');
   });
 
   // POST /api/projects/:projectId/milestones/:milestoneId/slices/order — the
   // owner's drag on the page: { order: every slice id of the milestone, in the
   // new order; version: the milestone's version as shown }. A stale version or
   // another list is a 409 conflict whose details carry the current order. A
-  // closed milestone keeps its order (409 PROJECT_MILESTONE_CLOSED); the check
-  // and the write run in one synchronous step.
+  // closed milestone keeps its order (409 PROJECT_MILESTONE_CLOSED).
   app.post('/api/projects/:projectId/milestones/:milestoneId/slices/order', auth, (req, res) => {
     if (refuseRemote(req, res)) return;
-    ownerChange(res, 'reorder slices', req.params.projectId, (service) => {
-      const body = bodyOf(req);
-      const version = versionOf(body, 'version', 'milestone\'s version as shown');
-      if (!Array.isArray(body.order) || body.order.some((item) => typeof item !== 'string')) {
-        throw new ProjectError(PROJECT_ERRORS.invalid, 'order is the milestone\'s full list of slices', { field: 'order' });
-      }
-      const milestoneRef = toText(req.params.milestoneId);
-      const [milestone] = service.readProject(req.params.projectId, { historyLimit: 0, milestone: milestoneRef }).milestones;
-      if (milestone?.state === 'closed') {
-        throw new ProjectError(PROJECT_ERRORS.milestoneClosed, 'the milestone is closed: its slices keep their order', { milestoneId: milestone.id });
-      }
-      return service.reorderSlices({ kind: 'person' }, req.params.projectId, milestoneRef, body.order, { version });
-    });
+    return ownerOp(res, 'slices.order', req.params.projectId, { milestoneId: req.params.milestoneId }, req.body, 'reorder slices');
   });
 
   // POST /api/projects/:projectId/milestones/order — the owner's drag of a
@@ -571,95 +503,36 @@ export function registerProjectRoutes(app, {
   // version: the project's version as shown }. Conflicts as above.
   app.post('/api/projects/:projectId/milestones/order', auth, (req, res) => {
     if (refuseRemote(req, res)) return;
-    ownerChange(res, 'reorder milestones', req.params.projectId, (service) => {
-      const body = bodyOf(req);
-      const version = versionOf(body, 'version', 'project\'s version as shown');
-      if (!Array.isArray(body.order) || body.order.some((item) => typeof item !== 'string')) {
-        throw new ProjectError(PROJECT_ERRORS.invalid, 'order is the full list of milestones', { field: 'order' });
-      }
-      return service.reorderMilestones({ kind: 'person' }, req.params.projectId, body.order, { version });
-    });
+    return ownerOp(res, 'milestones.order', req.params.projectId, {}, req.body, 'reorder milestones');
   });
 
   // ─── The owner's milestones, slices and links ──────────────────────────────
   // Each as the person, by the service's own rules, with the version the page
   // showed: a stale one is a 409 conflict (with the current state, version and
-  // who changed it last), and the page reads it again.
-
-  function versionOf(body, field = 'version', what = 'version as shown') {
-    if (!Number.isSafeInteger(body[field])) throw new ProjectError(PROJECT_ERRORS.invalid, `${field} is the ${what}`, { field });
-    return body[field];
-  }
-  // The text fields a body may carry: a string each, else refused; absent ones left out.
-  function textFields(body, names) {
-    const out = {};
-    for (const [field, as = field] of names.map((name) => (Array.isArray(name) ? name : [name]))) {
-      if (body[field] === undefined) continue;
-      if (typeof body[field] !== 'string') throw new ProjectError(PROJECT_ERRORS.invalid, `${field} is text`, { field });
-      out[as] = body[field];
-    }
-    return out;
-  }
-  function dependsOnOf(body) {
-    if (body.dependsOn === undefined) return {};
-    if (!Array.isArray(body.dependsOn) || body.dependsOn.some((item) => typeof item !== 'string')) {
-      throw new ProjectError(PROJECT_ERRORS.invalid, 'dependsOn is a list of slices (keys or ids)', { field: 'dependsOn' });
-    }
-    return { dependsOn: body.dependsOn };
-  }
-  const bodyOf = (req) => (isPlainObject(req.body) ? req.body : {});
-  // One owner change: the answer, or the error, and one log line.
-  function ownerChange(res, what, projectRef, run) {
-    try {
-      const answer = run(parts.service());
-      logged(what, answer.projectId || projectRef, answer.unchanged ? 'unchanged' : 'ok');
-      res.json({ ok: true, ...answer });
-    } catch (error) {
-      logged(what, projectRef, outcomeOf(error));
-      sendError(res, error, what);
-    }
-  }
+  // who changed it last), and the page reads it again. The bodies are the
+  // ops of project-owner-ops.mjs, which a paired relay's page runs too.
 
   // POST /api/projects/:projectId/milestones — add one ({ key, title, goal?,
   // after?, version: the project's }).
   app.post('/api/projects/:projectId/milestones', auth, (req, res) => {
     if (refuseRemote(req, res)) return;
-    ownerChange(res, 'add milestone', req.params.projectId, (service) => {
-      const body = bodyOf(req);
-      const version = versionOf(body, 'version', 'project\'s version as shown');
-      return service.addMilestone({ kind: 'person' }, req.params.projectId, textFields(body, ['key', 'title', 'goal', 'after']), { version });
-    });
+    return ownerOp(res, 'milestone.add', req.params.projectId, {}, req.body, 'add milestone');
   });
 
   // PATCH /api/projects/:projectId/milestones/:milestoneId — its key, title or
   // goal ({ version, key?, title?, goal? }; a closed one keeps its key).
   app.patch('/api/projects/:projectId/milestones/:milestoneId', auth, (req, res) => {
     if (refuseRemote(req, res)) return;
-    ownerChange(res, 'change milestone', req.params.projectId, (service) => {
-      const body = bodyOf(req);
-      const version = versionOf(body, 'version', 'milestone\'s version as shown');
-      const changes = textFields(body, ['key', 'title', 'goal']);
-      if (!Object.keys(changes).length) throw new ProjectError(PROJECT_ERRORS.invalid, 'key, title or goal: what to change', { field: 'title' });
-      return service.updateMilestone({ kind: 'person' }, req.params.projectId, toText(req.params.milestoneId), changes, { version });
-    });
+    return ownerOp(res, 'milestone.change', req.params.projectId, { milestoneId: req.params.milestoneId }, req.body, 'change milestone');
   });
 
   // POST /api/projects/:projectId/milestones/:milestoneId/{close,reopen,park,unpark}
   // ({ version }). A close refused for open slices answers 409
   // PROJECT_MILESTONE_NOT_DONE with details.open [{ id, key, title, state }].
-  const MILESTONE_STEPS = Object.freeze({
-    close: (service, ...rest) => service.closeMilestone(...rest),
-    reopen: (service, ...rest) => service.reopenMilestone(...rest),
-    park: (service, ...rest) => service.parkMilestone(...rest),
-    unpark: (service, ...rest) => service.unparkMilestone(...rest),
-  });
-  for (const [step, call] of Object.entries(MILESTONE_STEPS)) {
+  for (const step of ['close', 'reopen', 'park', 'unpark']) {
     app.post(`/api/projects/:projectId/milestones/:milestoneId/${step}`, auth, (req, res) => {
       if (refuseRemote(req, res)) return;
-      ownerChange(res, `${step} milestone`, req.params.projectId, (service) => {
-        const version = versionOf(bodyOf(req), 'version', 'milestone\'s version as shown');
-        return call(service, { kind: 'person' }, req.params.projectId, toText(req.params.milestoneId), { version });
-      });
+      return ownerOp(res, `milestone.${step}`, req.params.projectId, { milestoneId: req.params.milestoneId }, req.body, `${step} milestone`);
     });
   }
 
@@ -668,47 +541,16 @@ export function registerProjectRoutes(app, {
   // milestoneVersion: the milestone's }).
   app.post('/api/projects/:projectId/slices', auth, (req, res) => {
     if (refuseRemote(req, res)) return;
-    ownerChange(res, 'add slice', req.params.projectId, (service) => {
-      const body = bodyOf(req);
-      const version = versionOf(body, 'milestoneVersion', 'milestone\'s version as shown');
-      const input = { ...textFields(body, ['milestone', 'key', 'title', 'notes', 'specRef', 'after', 'state']), ...dependsOnOf(body) };
-      if (input.state !== undefined && !['planned', 'ready'].includes(input.state)) {
-        throw new ProjectError(PROJECT_ERRORS.invalid, 'a new slice is planned or ready', { field: 'state' });
-      }
-      return service.addSlice({ kind: 'person' }, req.params.projectId, input, { version });
-    });
+    return ownerOp(res, 'slice.add', req.params.projectId, {}, req.body, 'add slice');
   });
 
   // PATCH /api/projects/:projectId/slices/:sliceId — its title, notes, spec
   // and dependencies, and its state among planned, ready and dropped (with a
   // note): { version, title?, notes?, specRef?, dependsOn?, state?, note? }.
   // All of it or nothing: the edit, then the state, in one transaction.
-  const EDIT_STATES = Object.freeze(['planned', 'ready', 'dropped']);
   app.patch('/api/projects/:projectId/slices/:sliceId', auth, (req, res) => {
     if (refuseRemote(req, res)) return;
-    ownerChange(res, 'change slice', req.params.projectId, (service) => {
-      const body = bodyOf(req);
-      const version = versionOf(body, 'version', 'slice\'s version as shown');
-      const changes = { ...textFields(body, ['title', 'notes', 'specRef']), ...dependsOnOf(body) };
-      const { state, note } = textFields(body, ['state', 'note']);
-      if (state !== undefined && !EDIT_STATES.includes(state)) {
-        throw new ProjectError(PROJECT_ERRORS.invalid, `state is one of ${EDIT_STATES.join(', ')} here`, { field: 'state' });
-      }
-      if (note !== undefined && state === undefined) throw new ProjectError(PROJECT_ERRORS.invalid, 'note goes with state (the move it explains)', { field: 'note' });
-      if (!Object.keys(changes).length && state === undefined) {
-        throw new ProjectError(PROJECT_ERRORS.invalid, 'title, notes, specRef, dependsOn or state: what to change', { field: 'title' });
-      }
-      const sliceRef = toText(req.params.sliceId);
-      return service.transact(() => {
-        const person = { kind: 'person' };
-        const edited = Object.keys(changes).length ? service.editSlice(person, req.params.projectId, sliceRef, changes, { version }) : null;
-        const moved = state !== undefined
-          ? service.setSliceState(person, req.params.projectId, sliceRef, { state, note }, { version: edited ? edited.version : version })
-          : null;
-        const { unchanged: _unchanged, ...answer } = { ...edited, ...moved };
-        return [edited, moved].every((part) => !part || part.unchanged) ? { ...answer, unchanged: true } : answer;
-      });
-    });
+    return ownerOp(res, 'slice.change', req.params.projectId, { sliceId: req.params.sliceId }, req.body, 'change slice');
   });
 
   // DELETE /api/projects/:projectId/links/:linkId — remove a link. A link is
@@ -716,11 +558,7 @@ export function registerProjectRoutes(app, {
   // PROJECT_LINK_NOT_FOUND, and the page reads the project again.
   app.delete('/api/projects/:projectId/links/:linkId', auth, (req, res) => {
     if (refuseRemote(req, res)) return;
-    ownerChange(res, 'remove link', req.params.projectId, (service) => {
-      const linkId = Number(req.params.linkId);
-      if (!Number.isSafeInteger(linkId) || linkId < 1) throw new ProjectError(PROJECT_ERRORS.invalid, 'linkId is a link\'s number', { field: 'linkId' });
-      return service.removeLink({ kind: 'person' }, req.params.projectId, linkId);
-    });
+    return ownerOp(res, 'link.remove', req.params.projectId, { linkId: req.params.linkId }, {}, 'remove link');
   });
 
   // ─── The settings and the home relay ───────────────────────────────────────

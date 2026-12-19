@@ -1256,6 +1256,10 @@
     font-size: var(--fs-meta-sm);
   }
   .inbox-item-outcome { color: var(--success); font-size: var(--fs-meta-sm); overflow-wrap: anywhere; }
+  /* A pipeline gate's images (S4.3), in the Inbox and the answer-there view. */
+  .pipeline-card-images { display: flex; flex-wrap: wrap; gap: calc(6px * var(--ui-scale)); }
+  .pipeline-card-image { margin: 0; max-width: calc(240px * var(--ui-scale)); font-size: var(--fs-meta-sm); color: var(--muted); overflow-wrap: anywhere; }
+  .pipeline-card-image img { display: block; max-width: 100%; max-height: calc(240px * var(--ui-scale)); border-radius: calc(6px * var(--ui-scale)); background: var(--bg3); }
   .inbox-item-options, .inbox-item-actions { display: flex; flex-wrap: wrap; gap: calc(4px * var(--ui-scale)); }
   .inbox-relay-notice { border-left: 3px solid #f85149; }
   /* A verification waiting on the owner: the agent's evidence, Verify / Reject. */
@@ -1680,6 +1684,25 @@
     color: var(--muted); font-size: var(--fs-ui-chip); font-weight: 600; line-height: 1.3;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis; vertical-align: middle;
   }
+  /* The pipeline a session works for now (pipeline-active-pill.mjs): in the
+     row's meta line and first among the header's chips. A long name ends in
+     "…" (its title names it whole); "+N" for more runs is never cut. */
+  .conv-pipeline-pill {
+    display: inline-flex; align-items: center; flex: 0 1 auto; min-width: 2.5em; max-width: 100%;
+    margin: 0; padding: 0 calc(4px * var(--ui-scale)); border-radius: 999px;
+    border: 1px solid color-mix(in srgb, currentColor 40%, transparent);
+    background: color-mix(in srgb, currentColor 12%, transparent);
+    color: var(--accent); font: inherit; font-size: var(--fs-ui-chip); font-weight: 600; line-height: 1.3;
+    white-space: nowrap; cursor: pointer; vertical-align: middle;
+  }
+  .conv-pipeline-pill:hover, .conv-pipeline-pill:focus-visible { border-color: currentColor; outline: none; }
+  /* The text clips, not the button: the phone header's 28px target (::before) reaches past it. */
+  .conv-pipeline-pill-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .conv-pipeline-pill-more { flex: none; }
+  :root[data-theme="light"] .conv-pipeline-pill { color: #0550ae; }
+  #chat-title-pipeline { display: inline-flex; min-width: 0; max-width: 100%; }
+  #chat-title-pipeline[hidden] { display: none; }
+  #chat-title-pipeline .chat-title-pipeline-pill { max-width: min(16em, 100%); }
   .conv-group-summary-running { color: var(--conversation-title-ready); }
   .conv-group-summary-waiting { color: var(--conversation-title-question); cursor: pointer; }
   .conv-group-summary-error { color: var(--conversation-title-error); }
@@ -5613,6 +5636,7 @@
   .security-session-meta { margin-top: calc(2px * var(--ui-scale)); overflow-wrap: anywhere; }
   .security-session-row .summary-btn { flex: 0 0 auto; }
   .security-actions { display: flex; flex-wrap: wrap; gap: calc(5px * var(--ui-scale)); }
+  .secrets-field-label { align-self: center; color: var(--muted); font-size: var(--fs-meta-sm); }
   .security-copy-row { display: flex; gap: calc(5px * var(--ui-scale)); align-items: center; width: 100%; }
   .security-copy-row input {
     flex: 1 1 auto; min-width: 0;
@@ -8599,6 +8623,7 @@
       align-items: center;
       min-height: calc(28px * var(--ui-scale));
     }
+    #chat-title-pipeline .chat-title-pipeline-pill,
     #chat-title-origin .conv-origin-agent,
     #chat-title-relay-events .relay-watch-chip,
     #chat-title-relay-events .conv-watched-badge,
@@ -8607,6 +8632,7 @@
       position: relative;
       min-width: calc(28px * var(--ui-scale));
     }
+    #chat-title-pipeline .chat-title-pipeline-pill::before,
     #chat-title-origin .conv-origin-agent::before,
     #chat-title-relay-events .relay-watch-chip::before,
     #chat-title-relay-events .conv-watched-badge::before,
@@ -9299,7 +9325,7 @@
     <div id="chat-header">
       <button id="sidebar-toggle" class="header-icon-btn" type="button" title="Toggle conversations sidebar" aria-label="Toggle conversations sidebar">☰</button>
       <div id="chat-title-wrap">
-        <span id="chat-title-slot"><span id="chat-title-primary"><span id="chat-title-watch-indicator" hidden>👁️ </span><span id="chat-title">Select or start a conversation</span></span><span id="chat-title-meta"><span id="chat-title-origin" hidden></span><span id="chat-title-cwd" hidden></span><span id="chat-title-session-usage" hidden></span></span></span>
+        <span id="chat-title-slot"><span id="chat-title-primary"><span id="chat-title-watch-indicator" hidden>👁️ </span><span id="chat-title">Select or start a conversation</span></span><span id="chat-title-meta"><span id="chat-title-pipeline" hidden></span><span id="chat-title-origin" hidden></span><span id="chat-title-cwd" hidden></span><span id="chat-title-session-usage" hidden></span></span></span>
         <form id="chat-title-editor" hidden>
           <input id="chat-title-input" type="text" maxlength="120" autocomplete="off" spellcheck="false">
           <button id="chat-title-save-btn" class="chat-title-action-btn" type="submit">Save</button>
@@ -9315,6 +9341,7 @@
         <button id="context-btn" class="header-icon-btn" onclick="showContext()" title="Check current context" aria-label="Check current context">🧠</button>
         <button id="usage-btn" class="header-icon-btn" type="button" title="Check usage" aria-label="Check usage" hidden>📊</button>
         <button id="projects-btn" class="header-icon-btn" type="button" onclick="window.toggleProjectsView()" title="Projects" aria-label="Projects" aria-pressed="false">📁</button>
+        <button id="pipelines-btn" class="header-icon-btn" type="button" onclick="window.togglePipelinesView()" title="Pipelines" aria-label="Pipelines" aria-pressed="false">🔀</button>
         <button id="theme-toggle-btn" class="header-icon-btn" type="button" title="Day/Night mode" aria-label="Day/Night mode" hidden>☀️</button>
         <button id="fullscreen-btn" class="header-icon-btn" onclick="toggleFullscreen()" title="Toggle fullscreen" aria-label="Toggle fullscreen">⛶</button>
         <button id="view-close-btn" class="header-icon-btn" type="button" title="Close" aria-label="Close" hidden>✕</button>
@@ -9336,6 +9363,7 @@
             <button id="chat-menu-theme-toggle" class="chat-actions-menu-item chat-menu-twin" type="button" role="menuitem" hidden>🌙/☀️ Day/Night mode</button>
             <button id="chat-menu-usage" class="chat-actions-menu-item chat-menu-twin" type="button" role="menuitem">📊 Check Usage</button>
             <button id="chat-menu-projects" class="chat-actions-menu-item chat-menu-twin" type="button" role="menuitem" hidden>📁 Projects</button>
+            <button id="chat-menu-pipelines" class="chat-actions-menu-item chat-menu-twin" type="button" role="menuitem" hidden>🔀 Pipelines</button>
             <button id="chat-menu-fullscreen" class="chat-actions-menu-item chat-menu-twin" type="button" role="menuitem" hidden>⛶ Fullscreen</button>
             <button id="chat-menu-compact" class="chat-actions-menu-item" type="button" role="menuitem" hidden disabled aria-hidden="true" tabindex="-1" style="display:none">🗜️ Compact</button>
             <button id="chat-menu-share-conversation" class="chat-actions-menu-item" type="button" role="menuitem">➡️ Share conversation</button>
@@ -10909,6 +10937,35 @@
             <span id="security-token-recommended" class="remote-relay-tag security-recommended-tag" title="A new relay token is recommended" hidden>Recommended</span>
           </div>
           <div class="settings-help settings-gap">The relay token signs a browser in and pairs other relays. A new one is shown once, and the current one stops working at once. Signed-in browsers stay signed in and agents keep working; paired relays need the new one.</div>
+        </section>
+        <!-- Settings → Security → Secrets (secrets-settings.js): names and times only; a value is write-only. -->
+        <section class="settings-section" id="secrets-section" aria-labelledby="secrets-title">
+          <h3 class="settings-section-title" id="secrets-title">Secrets</h3>
+          <div class="settings-help">Values an http pipeline step fills in as {{ secret.NAME }}, in its URL, headers or body only. A value is never shown again, and is replaced from the step's output and errors.</div>
+          <div id="secrets-list" class="settings-gap"></div>
+          <div id="secrets-status" class="settings-help settings-provider-status" role="status" aria-live="polite">Loading the secrets…</div>
+          <form id="secrets-form" class="security-actions settings-gap" autocomplete="off">
+            <label for="secrets-name-input" class="secrets-field-label">Name</label>
+            <input id="secrets-name-input" type="text" autocomplete="off" spellcheck="false" placeholder="NAME" maxlength="64">
+            <label for="secrets-value-input" class="secrets-field-label">Value</label>
+            <input id="secrets-value-input" type="password" autocomplete="new-password" spellcheck="false" placeholder="Value" maxlength="8192">
+            <button id="secrets-save-btn" class="summary-btn" type="submit">Save</button>
+          </form>
+          <div id="secrets-form-status" class="settings-help" role="status" aria-live="polite" hidden></div>
+          <div class="settings-help settings-gap-xs">Saving an existing name replaces its value.</div>
+        </section>
+        <!-- Settings → Security → Pipeline folder (pipeline-folder-settings.js): where pipeline steps may work. -->
+        <section class="settings-section" id="pipeline-folder-section" aria-labelledby="pipeline-folder-title">
+          <h3 class="settings-section-title" id="pipeline-folder-title">Pipeline folder</h3>
+          <div class="settings-help">The folder pipeline work is confined to on this relay: a script step's working directory, an executor cwd with placeholders and a pipeline's mirror must lie inside it (links out of it are refused). Empty: the workspace root. A script itself may still be called by an absolute path. Sessions, the file browser and previews are not affected.</div>
+          <form id="pipeline-folder-form" class="security-actions settings-gap" autocomplete="off">
+            <label for="pipeline-folder-input" class="secrets-field-label">Folder</label>
+            <input id="pipeline-folder-input" type="text" autocomplete="off" spellcheck="false" placeholder="Absolute path of an existing folder" maxlength="4096">
+            <button id="pipeline-folder-save-btn" class="summary-btn" type="submit">Save</button>
+          </form>
+          <div id="pipeline-folder-status" class="settings-help settings-provider-status" role="status" aria-live="polite">Loading…</div>
+          <div id="pipeline-folder-form-status" class="settings-help" role="status" aria-live="polite" hidden></div>
+          <div class="settings-help settings-gap-xs">Steps that start after a change use the new folder; running steps keep theirs. A pipeline whose cwd lies outside the folder fails with cwd_refused.</div>
         </section>
       </div>
       <!-- Settings → Browser link (browser-link-settings.js): whether agents may

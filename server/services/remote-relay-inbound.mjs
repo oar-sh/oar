@@ -25,7 +25,7 @@
 // request that claims a remote origin is stored `verified: false` and carries
 // no weight: it opens nothing (originCarriesWeight), and the answer says why.
 
-import { principalOf } from './relay-principal.mjs';
+import { isReservedRelayId, principalOf } from './relay-principal.mjs';
 import {
   REMOTE_RELAY_ERROR_CODES,
   REMOTE_RELAY_HEADERS,
@@ -167,7 +167,7 @@ function readPeerRequest(req, principal, body) {
   const { local: _local, verified: _verified, entryId: _entryId, epoch: _epoch, ...claimed } = facts.origin || {};
   const origin = normalizeRemoteRelayOrigin({
     ...claimed,
-    relayId: principal.relayId || claimed.relayId || principal.entryId,
+    relayId: [principal.relayId, claimed.relayId].find((id) => !isReservedRelayId(id)) || principal.entryId,
     relayName: principal.name,
     relayUrl: principal.url,
     hops: Math.max(Number(claimed.hops) || 0, 1),

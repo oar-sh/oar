@@ -398,6 +398,13 @@ test('a write id past the limit is refused and changes nothing: over 120 sent ch
   });
   assert.equal(sent.status, 400);
   assert.equal(sent.body.code, E.invalid);
+  // The owner path's namespace (`<relay>:owner:<sent>`) is not a re-check's.
+  const owner = await w.tin.peerFrom('oak', RECHECK_ACTION, {
+    args: { project: w.quince.id, slice: w.s1.id }, commit: COMMIT, check: { result: 'ok', checkedAt: AT }, writeId: 'owner:w-1', origin: { conversationId: 'c-b' },
+  });
+  assert.equal(owner.status, 400);
+  assert.equal(owner.body.code, E.invalid);
+  assert.equal(owner.body.details?.field, 'writeId');
   const peer = { kind: 'peer', relayId: IDS.oak, conversationId: 'c-b', relayName: 'oak-test', rights: [] };
   assert.throws(
     () => w.tin.parts.service().applyCommitRecheck(peer, w.quince.id, w.s1.id, { commit: COMMIT, check: { result: 'ok', checkedAt: AT } }, { writeId: `${IDS.oak}:${'w'.repeat(200 - IDS.oak.length)}` }),

@@ -10,7 +10,7 @@
 // to the service's limit, and the browser shows it as plain text.
 
 import { PROJECT_LIMITS, ProjectError, cleanRuleText } from './project-service.mjs';
-import { PROJECT_ALREADY_DECIDED } from './project-owner-card.mjs';
+import { PROJECT_ALREADY_DECIDED, refusalBody } from './project-owner-card.mjs';
 
 export const RULE_PROPOSAL_KIND = 'rule_proposal';
 // At most this many proposals in one Inbox.
@@ -86,25 +86,33 @@ export function createProjectRuleCard({ parts, sessionOf = (id) => ({ id: toText
    * The person's answer: `{ status, body }`. `decision` add, edit (with
    * `text`, the owner's rule) or dismiss.
    */
-  function answer({ projectId, proposalId, decision, text } = {}) {
+  function answer(input = {}) {
+    try {
+      return decide({ kind: 'person' }, input);
+    } catch (error) {
+      if (error instanceof ProjectError) return { status: error.status, body: refusalBody(error) };
+      throw error;
+    }
+  }
+
+  /**
+   * The answer as `actor` (the person; from a paired relay's page too):
+   * `{ status, body }`; a refusal of the service's is thrown (a
+   * ProjectError). It tells nobody.
+   */
+  function decide(actor, { projectId, proposalId, decision, text } = {}) {
     let service;
     try {
       service = parts.service();
     } catch {
       return { status: 503, body: { error: 'Projects are not available on this relay right now.', code: 'PROJECT_UNAVAILABLE' } };
     }
-    let result;
-    try {
-      result = service.decideRuleProposal({ kind: 'person' }, toText(projectId), toText(proposalId), { decision: toText(decision), text: typeof text === 'string' ? text : '' });
-    } catch (error) {
-      if (error instanceof ProjectError) return { status: error.status, body: { error: error.message, code: error.code, details: error.details } };
-      throw error;
-    }
+    const result = service.decideRuleProposal(actor, toText(projectId), toText(proposalId), { decision: toText(decision), text: typeof text === 'string' ? text : '' });
     if (result?.alreadyDecided) {
       return { status: 409, body: { error: 'This rule proposal was already decided; nothing changed.', code: PROJECT_ALREADY_DECIDED, alreadyDecided: true } };
     }
     return { status: 200, body: { ok: true, ...result } };
   }
 
-  return { items, answer };
+  return { items, answer, decide };
 }

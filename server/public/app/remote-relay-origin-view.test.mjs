@@ -323,3 +323,29 @@ test('every field of a local origin renders inertly', () => {
     }
   }
 });
+
+test('a pipeline executor session shows its pipeline, run and step in the header and the row\'s ⓘ, linking the run', () => {
+  const pipelineRef = { pipelineId: 'ppl_1', pipelineKey: 'nightly', runId: 'run_9', run: 3, stepId: 'stp_2', segment: 'review' };
+  // Its origin is the relay's own (local, conversation "pipelines"): the pipeline line stands in for "via agent".
+  const conversation = { id: 'c1', origin: { local: true, conversationId: 'pipelines' }, pipelineRef };
+  assert.deepEqual(conversationOriginInfo(conversation), {
+    kind: 'pipeline', label: 'Pipeline nightly, run 3, step review', pipelineId: 'ppl_1', runId: 'run_9', href: '/?pipeline=ppl_1&run=run_9',
+  });
+  assert.equal(conversationOriginInfo(conversation, { linkable: false }).href, '');
+  const header = parse(renderConversationHeaderOriginHtml(conversation)).querySelector('a.conv-origin-pipeline');
+  assert.equal(header.getAttribute('href'), '/?pipeline=ppl_1&run=run_9');
+  assert.equal(header.dataset.pipelineId, 'ppl_1');
+  assert.equal(header.querySelector('.chat-meta-long').textContent, 'Pipeline nightly, run 3, step review');
+  assert.equal(header.querySelector('.chat-meta-short').textContent, '⚙ nightly #3');
+  assert.match(header.title, /^Started by pipeline nightly for run 3, step review\. Opens the pipeline\.$/);
+  // The shared view: the same words, no link.
+  const shared = parse(renderConversationHeaderOriginHtml(conversation, { linkable: false }));
+  assert.equal(shared.querySelector('a'), null);
+  assert.equal(shared.querySelector('span.conv-origin-pipeline .chat-meta-long').textContent, 'Pipeline nightly, run 3, step review');
+  // Without a reference (or a broken one) the origin shows as before.
+  assert.equal(conversationOriginInfo({ id: 'c1', origin: conversation.origin, pipelineRef: { pipelineKey: 'x' } }).kind, 'local');
+  // Every field renders inertly.
+  const hostile = parse(renderConversationHeaderOriginHtml({ id: 'c1', pipelineRef: { ...pipelineRef, pipelineKey: '<img src=x onerror=alert(1)>', pipelineId: '" onclick="alert(1)' } }));
+  assert.equal(hostile.querySelector('img'), null);
+  assert.equal(hostile.querySelector('a').dataset.pipelineId, '" onclick="alert(1)');
+});

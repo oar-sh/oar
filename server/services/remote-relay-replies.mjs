@@ -219,6 +219,20 @@ export function failure(status, code, error, extra = {}) {
   return { status, body: { ok: false, code, error, ...extra } };
 }
 
+// A paired relay that refused a call on the permission it gives this relay
+// (its pipelines' and projects' peer routes): the refusal in this side's
+// words, or null for any other answer.
+export function homePermissionRefusal(error, relay, action) {
+  const body = isPlainObject(error?.remoteBody) ? error.remoteBody : null;
+  if (toText(body?.code) !== REMOTE_RELAY_ERROR_CODES.forbidden) return null;
+  const permission = toText(body.permission);
+  const needed = toText(body.needed);
+  if (!permission || !needed) return null;
+  return failure(403, REMOTE_RELAY_ERROR_CODES.forbidden,
+    `Relay "${relay.name}" gives this relay the permission "${permission}"; ${action} needs "${needed}" there. Nothing was read or changed there. Its owner can change this in Settings → Relays on that relay.`,
+    { relay: relay.name, remoteCode: REMOTE_RELAY_ERROR_CODES.forbidden, permission, needed });
+}
+
 export function invalidInput(error) {
   return new DispatchFailure(400, REMOTE_RELAY_ERROR_CODES.invalidInput, error);
 }

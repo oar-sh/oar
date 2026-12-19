@@ -56,9 +56,14 @@ const CEILINGS = new Map([
   // -324: the worker launch environment, the launch, the OpenAI model rebind and the bound CLI paths' config accessors moved to their own modules in server/services/.
   // -298: the queued relay restart's wiring, the host activity and suspend and the share viewers' presence moved to their own modules in server/services/.
   // +1: the lifecycle routes get the project claims, which end with their session.
-  ['server/server-runtime.mjs', 5598],
+  // +2: message search runs in a worker thread (message-search-service.mjs: import, service; deps and shutdown on existing lines).
+  // +13: the pipelines: their parts, the run engine's boot recovery and the
+  // relay events' taps (+8), the Pipelines view's routes on the one pipeline
+  // service and its pipelines_changed to the browsers (+5).
+  ['server/server-runtime.mjs', 5613],
   // -36: Select Models keeps no default model on; Grok's model save went.
-  ['server/public/app/bootstrap.js', 6454],
+  // +6: the Pipelines view (its import, open entry and view wiring).
+  ['server/public/app/bootstrap.js', 6460],
   // -10: the rail's resize observer moved to transcript-rail.mjs.
   ['server/public/app/conversation-view.js', 5262],
   // -9: the BYOK session options and the switch's rebuild decision moved to
@@ -96,7 +101,13 @@ const CEILINGS = new Map([
   // -14: create_session without a model mirrors this session's or is refused; no default model.
   // -1: the model check passes no default model along.
   // 0: list_relays' note for a bare relay is bareRelayNote in remote-relay-replies.mjs.
-  ['server/services/remote-relay-dispatcher.mjs', 3687],
+  // -7: the pipeline actions' delegation, the peer route's handler and the
+  // pipeline scope of subscribe (+14); the actions are in pipeline-tool.mjs.
+  // The Claude usage-limit state moved to remote-relay-info.mjs (-21).
+  // -15: the pipeline executors' bootstrap-only create (+6) and a session's
+  // pipeline step (+3); the new session's effort choice moved to
+  // remote-relay-session-create.mjs (-24).
+  ['server/services/remote-relay-dispatcher.mjs', 3665],
   // -9: the quiet-turn watchdog went to claude-quiet-turn.mjs with what it grew
   // by (ending a silent turn, the bound on an interrupt the CLI ignores);
   // what is left here is its wiring.
@@ -111,7 +122,12 @@ const CEILINGS = new Map([
   // from bot-session-menu.mjs (+3: two imports and the spread).
   // -43: New Chat preselects the last used model, else the first listed; no
   // provider default or image default model.
-  ['server/public/app/journal-view.js', 3687],
+  // +1: opening a conversation stops when a pipeline editor's owner keeps its
+  // unsaved changes.
+  // -90: New Chat's provider and model rules went to provider-model-picker.mjs,
+  // shared with the pipeline editor's Executor box.
+  // +3: a row's pipeline pill (pipeline-active-pill.mjs builds it).
+  ['server/public/app/journal-view.js', 3601],
   ['server/public/app/attachments-view.js', 3267],
 ]);
 

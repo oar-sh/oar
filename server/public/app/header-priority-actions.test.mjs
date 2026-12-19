@@ -22,10 +22,10 @@ import { CHAT_ACTIONS_MENU_ENTRY_IDS, CHAT_ACTIONS_MENU_TWIN_IDS } from './chat-
 const ALL = Object.fromEntries(HEADER_PRIORITY_ACTION_KEYS.map((key) => [key, true]));
 const WIDTHS = Object.fromEntries(HEADER_PRIORITY_ACTION_KEYS.map((key) => [key, 30]));
 
-test('the priority order is questions, pins, hidden, search, context, usage, projects, theme, fullscreen', () => {
-  assert.deepEqual(HEADER_PRIORITY_ACTION_KEYS, ['questions', 'pins', 'hidden', 'search', 'context', 'usage', 'projects', 'theme', 'fullscreen']);
+test('the priority order is questions, pins, hidden, search, context, usage, projects, pipelines, theme, fullscreen', () => {
+  assert.deepEqual(HEADER_PRIORITY_ACTION_KEYS, ['questions', 'pins', 'hidden', 'search', 'context', 'usage', 'projects', 'pipelines', 'theme', 'fullscreen']);
   assert.deepEqual(HEADER_PRIORITY_ACTIONS.map((action) => action.inlineId), [
-    'questions-btn', 'pinned-messages-btn', 'hidden-messages-btn', 'message-search-btn', 'context-btn', 'usage-btn', 'projects-btn', 'theme-toggle-btn', 'fullscreen-btn',
+    'questions-btn', 'pinned-messages-btn', 'hidden-messages-btn', 'message-search-btn', 'context-btn', 'usage-btn', 'projects-btn', 'pipelines-btn', 'theme-toggle-btn', 'fullscreen-btn',
   ]);
   // 📁 right after 📊, in the header and in ︙.
   const projects = HEADER_PRIORITY_ACTIONS.find((action) => action.key === 'projects');
@@ -35,15 +35,20 @@ test('the priority order is questions, pins, hidden, search, context, usage, pro
   assert.match(html, /<button id="chat-menu-usage"[^\n]*\n\s*<button id="chat-menu-projects"/, 'the twin right after Check Usage');
   assert.match(html, /<button id="projects-btn" class="header-icon-btn" type="button" onclick="window\.toggleProjectsView\(\)" title="Projects" aria-label="Projects" aria-pressed="false">📁<\/button>/);
   assert.match(html, /<button id="chat-menu-projects" class="chat-actions-menu-item chat-menu-twin" type="button" role="menuitem" hidden>📁 Projects<\/button>/);
+  // 🔀 right after 📁, in the header and in ︙.
+  const pipelines = HEADER_PRIORITY_ACTIONS.find((action) => action.key === 'pipelines');
+  assert.deepEqual(pipelines, { key: 'pipelines', inlineId: 'pipelines-btn', menuId: 'chat-menu-pipelines' });
+  assert.match(html, /<button id="projects-btn"[^\n]*\n\s*<button id="pipelines-btn" class="header-icon-btn" type="button" onclick="window\.togglePipelinesView\(\)" title="Pipelines" aria-label="Pipelines" aria-pressed="false">🔀<\/button>/);
+  assert.match(html, /<button id="chat-menu-projects"[^\n]*\n\s*<button id="chat-menu-pipelines" class="chat-actions-menu-item chat-menu-twin" type="button" role="menuitem" hidden>🔀 Pipelines<\/button>/);
 });
 
 test('📁 falls into ︙ in its priority order: after 📊, before Day/Night', () => {
   // Six of 30 + 6 fit in 216: up to 📊; 📁 is the next to go.
   const fit = fitHeaderPriorityActions({ widths: WIDTHS, gap: 6, available: 216, availability: ALL });
   assert.deepEqual(fit.inline, ['questions', 'pins', 'hidden', 'search', 'context', 'usage']);
-  assert.deepEqual(fit.menu, ['projects', 'theme', 'fullscreen']);
+  assert.deepEqual(fit.menu, ['projects', 'pipelines', 'theme', 'fullscreen']);
   const one = fitHeaderPriorityActions({ widths: WIDTHS, gap: 6, available: 252, availability: ALL });
-  assert.deepEqual(one.menu, ['theme', 'fullscreen']);
+  assert.deepEqual(one.menu, ['pipelines', 'theme', 'fullscreen']);
   assert.deepEqual(headerPriorityMenuIdsFor(['projects']), ['chat-menu-projects']);
 });
 
@@ -54,19 +59,19 @@ test('the twins are the ︙ menu resolver\'s twins, and entries it decides', () 
 
 test('everything fits: every available action sits inline', () => {
   const fit = fitHeaderPriorityActions({ widths: WIDTHS, gap: 6, available: 1000, availability: ALL });
-  assert.deepEqual(fit, { inline: HEADER_PRIORITY_ACTION_KEYS, menu: [], unavailable: [], used: 9 * 36 });
+  assert.deepEqual(fit, { inline: HEADER_PRIORITY_ACTION_KEYS, menu: [], unavailable: [], used: 10 * 36 });
 });
 
 test('the lowest priorities overflow first, and nothing after an overflow comes back', () => {
   // Three buttons of 30 + 6 fit in 108; the fourth does not.
   const fit = fitHeaderPriorityActions({ widths: WIDTHS, gap: 6, available: 108, availability: ALL });
   assert.deepEqual(fit.inline, ['questions', 'pins', 'hidden']);
-  assert.deepEqual(fit.menu, ['search', 'context', 'usage', 'projects', 'theme', 'fullscreen']);
+  assert.deepEqual(fit.menu, ['search', 'context', 'usage', 'projects', 'pipelines', 'theme', 'fullscreen']);
   // A narrow later action that would fit still goes to the menu after the first overflow.
   const widths = { ...WIDTHS, search: 80, context: 1 };
   const strict = fitHeaderPriorityActions({ widths, gap: 0, available: 100, availability: ALL });
   assert.deepEqual(strict.inline, ['questions', 'pins', 'hidden']);
-  assert.deepEqual(strict.menu, ['search', 'context', 'usage', 'projects', 'theme', 'fullscreen']);
+  assert.deepEqual(strict.menu, ['search', 'context', 'usage', 'projects', 'pipelines', 'theme', 'fullscreen']);
 });
 
 test('an action that exactly fills the room still fits', () => {
@@ -94,7 +99,7 @@ test('an unavailable action takes no room and never shows in the menu', () => {
   const availability = { ...ALL, questions: false, pins: false, hidden: false, fullscreen: false };
   const fit = fitHeaderPriorityActions({ widths: WIDTHS, gap: 0, available: 90, availability });
   assert.deepEqual(fit.inline, ['search', 'context', 'usage']);
-  assert.deepEqual(fit.menu, ['projects', 'theme']);
+  assert.deepEqual(fit.menu, ['projects', 'pipelines', 'theme']);
   assert.deepEqual(fit.unavailable, ['questions', 'pins', 'hidden', 'fullscreen']);
 });
 
@@ -111,7 +116,7 @@ test('a missing or bad width counts as zero', () => {
 
 test('availability: counts decide questions, pins and hidden, pwa-install decides fullscreen', () => {
   assert.deepEqual(resolveHeaderActionAvailability({}), {
-    questions: false, pins: false, hidden: false, search: true, context: true, usage: true, projects: true, theme: true, fullscreen: false,
+    questions: false, pins: false, hidden: false, search: true, context: true, usage: true, projects: true, pipelines: true, theme: true, fullscreen: false,
   });
   const busy = resolveHeaderActionAvailability({ pinCount: 3, hiddenCount: 1, fullscreenAvailable: true });
   assert.equal(busy.pins, true);
@@ -128,21 +133,24 @@ test('availability: the shared view offers Day/Night only', () => {
   assert.equal(resolveHeaderActionAvailability({ sharedMode: true, projectsView: true }).projects, false);
 });
 
-test('availability: 📁 always; in Projects only 📁 shows, whatever the counts, and the rest comes back outside it', () => {
+test('availability: 📁 always; in Projects only 📁 and 🔀 show, whatever the counts, and the rest comes back outside it', () => {
   const projects = resolveHeaderActionAvailability({
     projectsView: true, questionCount: 1, pinCount: 2, hiddenCount: 3, fullscreenAvailable: true,
   });
   assert.deepEqual(projects, {
-    questions: false, pins: false, hidden: false, search: false, context: false, usage: false, projects: true, theme: false, fullscreen: false,
+    questions: false, pins: false, hidden: false, search: false, context: false, usage: false, projects: true, pipelines: true, theme: false, fullscreen: false,
   });
+  // Pipelines likewise.
+  assert.deepEqual(resolveHeaderActionAvailability({ pipelinesView: true, questionCount: 1, fullscreenAvailable: true }), projects);
+  assert.equal(resolveHeaderActionAvailability({ sharedMode: true, pipelinesView: true }).pipelines, false);
   const conversation = resolveHeaderActionAvailability({
     projectsView: false, questionCount: 1, pinCount: 2, hiddenCount: 3, fullscreenAvailable: true,
   });
   assert.deepEqual(Object.keys(conversation).filter((key) => conversation[key]), HEADER_PRIORITY_ACTION_KEYS);
-  // In Projects the twins are unavailable too: only 📁 can go into ︙.
+  // In Projects the twins are unavailable too: only 📁 and 🔀 can go into ︙.
   const fit = fitHeaderPriorityActions({ widths: WIDTHS, gap: 0, available: 0, availability: projects });
-  assert.deepEqual(fit.menu, ['projects']);
-  assert.deepEqual(fit.unavailable, HEADER_PRIORITY_ACTION_KEYS.filter((key) => key !== 'projects'));
+  assert.deepEqual(fit.menu, ['projects', 'pipelines']);
+  assert.deepEqual(fit.unavailable, HEADER_PRIORITY_ACTION_KEYS.filter((key) => key !== 'projects' && key !== 'pipelines'));
 });
 
 test('menu ids follow the priority order, whatever order the keys come in', () => {

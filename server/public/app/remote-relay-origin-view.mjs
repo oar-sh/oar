@@ -12,6 +12,7 @@
 
 import { remoteConversationUrl } from './remote-relay-shared.mjs';
 import { chatMetaLabelHtml } from './chat-header-meta.mjs';
+import { pipelineSessionRefAnswer } from './pipeline-session-ref.mjs';
 
 function escapeHtml(value) {
   return String(value ?? '')
@@ -177,9 +178,16 @@ export function renderRemoteOriginBadgeHtml(origin, { linkable = true, conversat
  *   while linkable, the line opens that conversation;
  * - another relay's agent: `{ kind: 'remote', label: 'Started by an agent on
  *   relay “name”', href }`; with an href, the line opens its session there.
+ * - a pipeline's executor session: `{ kind: 'pipeline', label: 'Pipeline
+ *   key, run n, step segment', pipelineId, runId, href }`; the line opens the
+ *   pipeline's run.
  * `linkable: false` (the shared view) gives lines without an action.
  */
 export function conversationOriginInfo(conversation, { conversations = null, linkable = true } = {}) {
+  const pipeline = pipelineSessionRefAnswer(conversation?.pipelineRef);
+  if (pipeline) {
+    return { kind: 'pipeline', label: pipeline.text, pipelineId: pipeline.pipelineId, runId: pipeline.runId, href: linkable !== false ? pipeline.link : '' };
+  }
   const local = localAgentOriginModel(conversation?.origin, { conversations, linkable, ownId: conversation?.id });
   if (local) {
     return {
@@ -212,9 +220,18 @@ export function conversationHeaderOriginShortText(model) {
 /**
  * The same marker for the conversation header, with room for more of the
  * title. Only a local origin has one; '' for everything else. It carries a
- * long and a short label (chat-header-meta.mjs); CSS shows one of them.
+ * long and a short label (chat-header-meta.mjs); CSS shows one of them. A
+ * pipeline's executor session shows its pipeline, run and step instead,
+ * a link that opens the pipeline here.
  */
 export function renderConversationHeaderOriginHtml(conversation, { conversations = null, linkable = true } = {}) {
+  const pipeline = pipelineSessionRefAnswer(conversation?.pipelineRef);
+  if (pipeline) {
+    const labelHtml = chatMetaLabelHtml(escapeHtml(pipeline.text), escapeHtml(`⚙ ${pipeline.pipelineKey}${pipeline.run ? ` #${pipeline.run}` : ''}`));
+    const tooltip = `Started by pipeline ${pipeline.pipelineKey} for ${pipeline.text.replace(/^Pipeline [^,]*, /, '')}.`;
+    if (linkable === false) return `<span class="conv-origin-agent conv-origin-pipeline" title="${escapeHtml(tooltip)}">${labelHtml}</span>`;
+    return `<a class="conv-origin-agent conv-origin-pipeline" href="${escapeHtml(pipeline.link)}" data-pipeline-id="${escapeHtml(pipeline.pipelineId)}" title="${escapeHtml(`${tooltip} Opens the pipeline.`)}" onclick="if(window.togglePipelinesView){event.preventDefault();window.togglePipelinesView({focus:this.dataset.pipelineId});}">${labelHtml}</a>`;
+  }
   const local = localAgentOriginModel(conversation?.origin, { conversations, linkable, ownId: conversation?.id });
   if (!local) return '';
   const labelHtml = chatMetaLabelHtml(escapeHtml(local.text), escapeHtml(conversationHeaderOriginShortText(local)));

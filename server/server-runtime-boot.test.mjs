@@ -10,7 +10,8 @@
 // It runs on Windows and Linux. The file-mode checks are POSIX only (the
 // runtime sets no modes on Windows). A second start launches one worker, a
 // stand-in script, through the runtime's own launch path (POSIX only). A
-// third reads and works the restart queue, host suspend and share presence.
+// third reads and works the restart queue, host suspend and share presence,
+// and searches a message through the search worker.
 
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -70,6 +71,15 @@ describe('server-runtime boot', () => {
     assert.equal(run.probe.atExit.serverListening, false);
     // What is still set at exit holds no process open.
     assert.deepEqual(run.probe.atExit.timers.filter((timer) => timer.ref), []);
+  });
+
+  // A bare start makes no relay id and no pipeline row: nothing references
+  // this relay yet, and an earlier version's start can set such a database
+  // aside (database-file.mjs holdsStartupOnly). The id comes with first use.
+  it('makes no relay id and no pipeline row on a new database', () => {
+    const { settingKeys, filledTables } = run.databaseAfter;
+    assert.ok(!settingKeys.includes('relay_instance_id'), `a bare boot wrote relay_instance_id; app_settings: ${settingKeys.join(', ')}`);
+    assert.deepEqual(filledTables.filter((name) => name.startsWith('pipeline')), [], `tables with rows: ${filledTables.join(', ')}`);
   });
 
   it('sets owner-only modes on its data folder, database and config (POSIX)', { skip: process.platform === 'win32' && 'no file modes on Windows' }, () => {
@@ -307,6 +317,7 @@ describe('server-runtime boot: restart, suspend and share presence', () => {
       try {
         const now = new Date().toISOString();
         db.prepare('INSERT INTO conversations (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)').run(conversationId, 'Boot test chat', now, now);
+        db.prepare('INSERT INTO messages (id, conversation_id, role, text, timestamp) VALUES (?, ?, ?, ?, ?)').run('boot-search-1', conversationId, 'user', 'A kumquat for the boot test.', now);
       } finally {
         db.close();
       }
@@ -315,6 +326,7 @@ describe('server-runtime boot: restart, suspend and share presence', () => {
       const firstViewer = await call('POST', `/api/shared/${token}/presence`, { viewerId: 'viewer-a' });
       const secondViewer = await call('POST', `/api/shared/${token}/presence`, { viewerId: 'viewer-b' });
       const shared = await call('GET', `/api/shared/${token}`);
+      const search = await call('GET', '/api/search/messages?q=kumquat');
       const stop = await handle.shutdown();
       controls = {
         shutdownState,
@@ -328,6 +340,7 @@ describe('server-runtime boot: restart, suspend and share presence', () => {
         firstViewer,
         secondViewer,
         shared,
+        search,
         stop,
         probe: handle.readProbe(),
         output: handle.output(),
@@ -391,6 +404,13 @@ describe('server-runtime boot: restart, suspend and share presence', () => {
     assert.deepEqual(controls.secondViewer.body, { ok: true, conversationId, watcherCount: 2, capped: false });
     assert.equal(controls.shared.status, 200, JSON.stringify(controls.shared.body));
     assert.equal(controls.shared.body.shared.watcherCount, 2);
+  });
+
+  it('finds a message written to its database, through the search worker', () => {
+    assert.equal(controls.search.status, 200, JSON.stringify(controls.search.body));
+    assert.equal(controls.search.body.pageInfo.total, 1);
+    assert.deepEqual(controls.search.body.results.map((item) => [item.messageId, item.conversationTitle, item.snippet]), [['boot-search-1', 'Boot test chat', 'A <mark>kumquat</mark> for the boot test.']]);
+    assert.doesNotMatch(controls.output, /message search runs in the relay's process|message search worker stopped/);
   });
 
   it('stops through its own shutdown with no timer left holding the process', () => {

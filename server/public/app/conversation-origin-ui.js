@@ -7,6 +7,7 @@
 
 import { conversations, currentConvId, IS_SHARED_VIEW } from './store.js';
 import { conversationOriginInfo, renderConversationHeaderOriginHtml } from './remote-relay-origin-view.mjs';
+import { pipelinePillHtml, pipelinePillModel } from './pipeline-active-pill.mjs';
 
 /**
  * The ︙ entry that stands in for the line where the meta line is hidden
@@ -25,8 +26,25 @@ export function conversationOriginMenuEntry() {
 }
 
 let renderedHtml = '';
+let renderedPipelineHtml = '';
+
+/** The header's first chip: the pipeline the conversation on screen works for now. */
+export function syncConversationPipelineHeader() {
+  const chip = document.getElementById('chat-title-pipeline');
+  if (!chip) return;
+  const id = String(currentConvId || '').trim();
+  const conversation = id && !IS_SHARED_VIEW ? (conversations[id] || null) : null;
+  const html = conversation ? pipelinePillHtml(pipelinePillModel(conversation), { className: 'conv-pipeline-pill chat-title-pipeline-pill' }) : '';
+  // Not rebuilt under a tap: only when it changes.
+  if (html !== renderedPipelineHtml) {
+    chip.innerHTML = html;
+    renderedPipelineHtml = html;
+  }
+  chip.hidden = !html;
+}
 
 export function syncConversationOriginHeader() {
+  syncConversationPipelineHeader();
   const line = document.getElementById('chat-title-origin');
   if (!line) return;
   const id = String(currentConvId || '').trim();

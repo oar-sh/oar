@@ -1425,6 +1425,9 @@ export function registerMessagesWorkerOutputRoutes(app, deps, shared) {
           });
         }
       } catch {}
+    } else if (settledKind === 'absorbed') {
+      // A pipeline step's prompt steered into a turn ends with that turn.
+      try { relayEventService?.noteAbsorbed?.({ conversationId: targetConversationId, queueMessageId: messageId }); } catch {}
     }
     cancelPendingRelayQuestionsForMessage(messageId);
     res.json({ ok: true });

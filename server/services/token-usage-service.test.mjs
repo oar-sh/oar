@@ -358,3 +358,32 @@ test('days: backfill rows marked, NULL stays null, each billing group its own da
   const groups = service.readPeriods({ provider: 'github' }).groups;
   assert.deepEqual(groups.map((group) => [group.billing, group.days.map((row) => row.inputTokens)]), [['', [7]], ['byok-openai', [9]]]);
 });
+
+test('a pipeline booking carries its run, step and images; a re-post changes nothing; without 0067 it books untagged', () => {
+  const tagged = (db) => db.prepare('SELECT turn_id, pipeline_run_id, pipeline_step_id, images FROM turn_token_usage ORDER BY turn_id').all().map((row) => ({ ...row }));
+  const { db, service } = setup();
+  const body = { models: [{ model: 'gpt-image-2', costUsd: 0.2 }] };
+  const pipeline = { runId: 'run-7', stepId: 'draw', images: 2 };
+  service.recordTurn({ conversationId: 'conv-1', provider: 'openai', billing: 'image', report: { ...report(body), pipeline } });
+  service.recordTurn({ conversationId: 'conv-1', provider: 'openai', billing: 'image', report: { ...report(body), pipeline } });
+  service.recordTurn({ conversationId: 'conv-1', provider: 'openai', billing: 'image', report: report({ turnId: 'turn-2', ...body }) });
+  service.recordTurn({ conversationId: 'conv-1', provider: 'openai', billing: 'image', report: { ...report({ turnId: 'turn-3', ...body }), pipeline: { runId: 'run-7', images: 1.5 } } });
+  assert.deepEqual(tagged(db), [
+    { turn_id: 'turn-1', pipeline_run_id: 'run-7', pipeline_step_id: 'draw', images: 2 },
+    { turn_id: 'turn-2', pipeline_run_id: null, pipeline_step_id: null, images: null },
+    { turn_id: 'turn-3', pipeline_run_id: 'run-7', pipeline_step_id: null, images: null },
+  ]);
+  assert.equal(day(db)[0].turn_count, 3);
+
+  const old = new Database(':memory:');
+  applySchema(old);
+  old.exec('DROP INDEX idx_turn_token_usage_pipeline_run');
+  for (const column of ['pipeline_run_id', 'pipeline_step_id', 'images']) old.exec(`ALTER TABLE turn_token_usage DROP COLUMN ${column}`);
+  const warnings = [];
+  const untagged = createTokenUsageService({ db: old, timeZone: 'UTC', logger: { warn: (line) => warnings.push(line) } });
+  for (const turnId of ['turn-1', 'turn-2']) {
+    assert.ok(untagged.recordTurn({ conversationId: 'conv-1', provider: 'openai', billing: 'image', report: { ...report({ turnId, ...body }), pipeline } }));
+  }
+  assert.equal(old.prepare('SELECT COUNT(*) AS n FROM turn_token_usage').get().n, 2);
+  assert.equal(warnings.length, 1);
+});

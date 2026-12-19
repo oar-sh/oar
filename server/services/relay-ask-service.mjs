@@ -56,6 +56,12 @@ const LOG_PREFIX = '[relay-asks]';
 const SELF = 'self';
 const PRUNE_INTERVAL_MS = 60 * 60_000;
 const LOOP_GUARD_SYSTEM = 'loop_guard';
+// A pipeline run's owner card (pipeline-engine.mjs PIPELINE_CARD_SYSTEM), and
+// an owner_gate step's card (PIPELINE_GATE_SYSTEM): both the run's to answer.
+const PIPELINE_SYSTEM = 'pipeline_hold';
+const PIPELINE_GATE_SYSTEM = 'pipeline_gate';
+const PIPELINE_SYSTEMS = new Set([PIPELINE_SYSTEM, PIPELINE_GATE_SYSTEM]);
+const SYSTEMS = new Set([LOOP_GUARD_SYSTEM, ...PIPELINE_SYSTEMS]);
 
 function toText(value) {
   return String(value ?? '').trim();
@@ -98,12 +104,12 @@ export function normalizeRelayAskCreator(raw) {
   return creator.relayId ? creator : null;
 }
 
-/** 'loop_guard' for the relay's own card (no asker, the system marker), else null. */
+/** 'loop_guard', 'pipeline_hold' or 'pipeline_gate' for the relay's own card (no asker, the system marker), else null. */
 function systemOf(row) {
   if (!row || toText(row.created_by)) return null;
   const raw = parseJson(row.creator_json, null);
   if (!raw || typeof raw !== 'object' || Array.isArray(raw) || toText(raw.relayId)) return null;
-  return raw.system === LOOP_GUARD_SYSTEM ? LOOP_GUARD_SYSTEM : null;
+  return SYSTEMS.has(raw.system) ? raw.system : null;
 }
 
 export function createRelayAskService({
@@ -118,6 +124,9 @@ export function createRelayAskService({
   // The relay's own cards (the loop guard's): called with the ask once the
   // person answered or dismissed it.
   onSystemAnswer = () => {},
+  // A pipeline card cancelled with its session (archive with withdraw,
+  // delete): called with the ask, so the run raises it elsewhere.
+  onSystemClosed = () => {},
   // An agent's card here, once the person answered or dismissed it (a plan
   // stub's slice takes the answer, project-service.mjs answerStub).
   onAnswered = () => {},
@@ -439,6 +448,54 @@ export function createRelayAskService({
     return shape(row);
   }
 
+  /**
+   * A pipeline run's owner card (a hold), in `conversationId`: the relay's
+   * own card like the loop guard's, `creator_json` { system, runId, stepId }
+   * (system 'pipeline_gate' for an owner_gate step's card, else
+   * 'pipeline_hold'). Answers go to onSystemAnswer. Returns the ask id.
+   * No `conversationId`: a run no session started (Run…, a schedule, a
+   * webhook): the card belongs to no session ('' in conversation_id) and
+   * shows in the Inbox only.
+   */
+  function createPipelineCard({ conversationId, runId = null, stepId = null, system = PIPELINE_SYSTEM, question, options = [], detail = '' } = {}) {
+    requireAvailable();
+    const inboxOnly = !toText(conversationId);
+    const session = inboxOnly ? { id: '' } : conversation(conversationId);
+    if (!inboxOnly && !isLive(session)) throw new RelayAskError('notFound', `No live session ${toText(conversationId)} on this relay.`);
+    const checked = normalizeRelayAskInput({ question, options, detail });
+    if (!checked.ok) throw new RelayAskError('invalid', checked.error);
+    const id = newId();
+    const at = isoNow();
+    const values = [
+      id, SELF, null, session.id, null, null,
+      JSON.stringify({ system: system === PIPELINE_GATE_SYSTEM ? PIPELINE_GATE_SYSTEM : PIPELINE_SYSTEM, runId: clip(runId, 200) || null, stepId: clip(stepId, 200) || null }),
+      checked.value.question, checked.value.options.length ? JSON.stringify(checked.value.options) : null, null,
+      checked.value.detail || null, checked.value.urgency, at, at,
+    ];
+    if (sql.insertWithQueue) sql.insertWithQueue.run(...values, null);
+    else sql.insert.run(...values);
+    const row = sql.get.get(id);
+    log(`${id} ${inboxOnly ? 'in the Inbox' : `in ${shortId(session.id)}`} by pipeline run ${shortId(runId)}`);
+    changed(row);
+    if (!inboxOnly) {
+      try { relayEvents?.noteQuestion?.({ id, conversationId: session.id, prompt: checked.value.question, choices: checked.value.options, kind: RELAY_ASK_KIND }); } catch {}
+    }
+    try { void notifyAsk({ id, conversationId: session.id || null, prompt: checked.value.question, choices: checked.value.options, urgency: checked.value.urgency }); } catch {}
+    return id;
+  }
+
+  /** The run no longer holds: the relay takes its pipeline card back. */
+  function withdrawPipelineCard(id) {
+    if (!available) return false;
+    const row = sql.get.get(toText(id));
+    if (!row || row.relay_id !== SELF || !PIPELINE_SYSTEMS.has(systemOf(row))) return false;
+    const at = isoNow();
+    if (!sql.close.run('withdrawn', null, null, at, null, at, row.id).changes) return false;
+    log(`${row.id} withdrawn by its pipeline run`);
+    changed(sql.get.get(row.id));
+    return true;
+  }
+
   function pendingSystemRows(conversationId) {
     if (!available) return [];
     return sql.listPendingSystemIn.all(toText(conversationId)).filter((row) => systemOf(row) === LOOP_GUARD_SYSTEM);
@@ -618,7 +675,13 @@ export function createRelayAskService({
     const pending = sql.listPendingIn.all(id);
     const at = isoNow();
     const cancelled = sql.cancelIn.run(at, id).changes + sql.cancelMirrorsBy.run(at, id).changes;
-    for (const row of pending) changed(sql.get.get(row.id));
+    for (const row of pending) {
+      const closed = sql.get.get(row.id);
+      changed(closed);
+      if (PIPELINE_SYSTEMS.has(systemOf(row))) {
+        try { onSystemClosed(shape(closed)); } catch (error) { warn(`${row.id} closed hook failed: ${toText(error?.message || error).slice(0, 200)}`); }
+      }
+    }
     if (cancelled) log(`conv=${shortId(id)} gone: ${cancelled} pending question${cancelled === 1 ? '' : 's'} cancelled`);
     return cancelled;
   }
@@ -830,6 +893,8 @@ export function createRelayAskService({
     problem: () => problem,
     create,
     createLoopGuardCard,
+    createPipelineCard,
+    withdrawPipelineCard,
     pendingLoopGuardCard,
     withdrawLoopGuardCards,
     get,

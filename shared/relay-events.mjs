@@ -73,6 +73,16 @@ export const PROJECT_CHANGED_LAST_KINDS = Object.freeze(['deleted', 'moved']);
 // relay, an agent of a paired relay, or the relay itself (a warning). Never a
 // name or a title.
 export const PROJECT_CHANGED_ACTORS = Object.freeze(['owner', 'home_agent', 'paired_agent', 'relay']);
+// Events of a pipeline's runs on this relay (services/pipeline-changed-events.mjs):
+// pipeline_changed is a run's edge (started, holding, resumed, ended), and
+// pipeline_step_changed a step's, a type of its own. Named only, with their
+// `pipeline` (relay_tool subscribe), never the default; they watch no
+// sessions and come from this relay only.
+export const RELAY_EVENT_PIPELINE_CHANGED_TYPE = 'pipeline_changed';
+export const RELAY_EVENT_PIPELINE_STEP_CHANGED_TYPE = 'pipeline_step_changed';
+export const RELAY_EVENT_PIPELINE_LEVEL_TYPES = Object.freeze([RELAY_EVENT_PIPELINE_CHANGED_TYPE, RELAY_EVENT_PIPELINE_STEP_CHANGED_TYPE]);
+// A pipeline subscription's last event: the pipeline was deleted.
+export const PIPELINE_CHANGED_LAST_KINDS = Object.freeze(['deleted']);
 // Events of the browsers linked to this relay (services/browser-tab-events.mjs):
 // a tab the user shares in a linked browser, and one no longer shared. Only a
 // subscription that names them gets them (never the default); they watch no
@@ -108,7 +118,7 @@ export const PROJECT_VERIFICATION_NOTE_CHARS = 200;
 export const RELAY_EVENT_DELIVERY_TYPES = Object.freeze([RELAY_EVENT_LATE_REPLY_TYPE, RELAY_EVENT_REPLY_UNDELIVERED_TYPE,
   RELAY_EVENT_PROJECT_OUTBOX_TYPE, RELAY_EVENT_PROJECT_VERIFICATION_TYPE, RELAY_EVENT_PROJECT_REOPENED_TYPE]);
 const ALL_EVENT_TYPES = Object.freeze([...RELAY_EVENT_TYPES, RELAY_EVENT_HEARTBEAT_TYPE, ...LINK_EVENT_TYPES, ...RELAY_EVENT_RELAY_LEVEL_TYPES,
-  ...RELAY_EVENT_PROJECT_LEVEL_TYPES, ...RELAY_EVENT_BROWSER_LEVEL_TYPES, ...RELAY_EVENT_DELIVERY_TYPES]);
+  ...RELAY_EVENT_PROJECT_LEVEL_TYPES, ...RELAY_EVENT_BROWSER_LEVEL_TYPES, ...RELAY_EVENT_DELIVERY_TYPES, ...RELAY_EVENT_PIPELINE_LEVEL_TYPES]);
 
 // Not an event of its own but a narrower task_finished a subscription can
 // name: the end of a task other than a shell command (a sub-agent's). Its
@@ -122,8 +132,8 @@ export const RELAY_EVENT_QUESTION_ANSWERED_TYPE = 'question_answered';
 const NAMED_EVENT_TYPES = RELAY_EVENT_TYPES.filter((type) => type !== RELAY_EVENT_QUESTION_ANSWERED_TYPE);
 
 // What `events` may name: the event types, the narrower subagent_finished,
-// the relay's own relay_restarted, a project's project_changed and the linked
-// browsers' tab events.
+// the relay's own relay_restarted, a project's project_changed, the linked
+// browsers' tab events and a pipeline's run events.
 export const RELAY_EVENT_SUBSCRIBABLE_TYPES = Object.freeze([
   ...NAMED_EVENT_TYPES.slice(0, NAMED_EVENT_TYPES.indexOf('task_finished') + 1),
   RELAY_EVENT_SUBAGENT_FINISHED_TYPE,
@@ -131,6 +141,7 @@ export const RELAY_EVENT_SUBSCRIBABLE_TYPES = Object.freeze([
   ...RELAY_EVENT_RELAY_LEVEL_TYPES,
   ...RELAY_EVENT_PROJECT_LEVEL_TYPES,
   ...RELAY_EVENT_BROWSER_LEVEL_TYPES,
+  ...RELAY_EVENT_PIPELINE_LEVEL_TYPES,
 ]);
 
 // What a subscription gets when it names no events: everything but the
@@ -138,10 +149,11 @@ export const RELAY_EVENT_SUBSCRIBABLE_TYPES = Object.freeze([
 // (subagent_finished, not task_finished): the start of a task and every
 // shell command's end a watcher asks for explicitly. relay_restarted is
 // never a default: a wake-up after each restart is asked for by name, and
-// project_changed and the browser tab events too.
+// project_changed, the browser tab events and the pipeline events too.
 export const RELAY_EVENT_DEFAULT_TYPES = Object.freeze(RELAY_EVENT_SUBSCRIBABLE_TYPES
   .filter((type) => type !== 'task_started' && type !== 'task_finished' && !RELAY_EVENT_RELAY_LEVEL_TYPES.includes(type)
-    && !RELAY_EVENT_PROJECT_LEVEL_TYPES.includes(type) && !RELAY_EVENT_BROWSER_LEVEL_TYPES.includes(type)));
+    && !RELAY_EVENT_PROJECT_LEVEL_TYPES.includes(type) && !RELAY_EVENT_BROWSER_LEVEL_TYPES.includes(type)
+    && !RELAY_EVENT_PIPELINE_LEVEL_TYPES.includes(type)));
 
 /** Whether `events` names relay-level events only (then no sessions are needed). */
 export function isRelayLevelOnly(types) {
@@ -161,9 +173,15 @@ export function isBrowserLevelOnly(types) {
   return list.length > 0 && list.every((type) => RELAY_EVENT_BROWSER_LEVEL_TYPES.includes(type));
 }
 
-/** Whether `events` needs no sessions: relay-level only, project-level only, or browser tab events only. */
+/** Whether `events` names a pipeline's events only (a pipeline's subscription: no sessions). */
+export function isPipelineLevelOnly(types) {
+  const list = (Array.isArray(types) ? types : []).map(toText).filter(Boolean);
+  return list.length > 0 && list.every((type) => RELAY_EVENT_PIPELINE_LEVEL_TYPES.includes(type));
+}
+
+/** Whether `events` needs no sessions: relay-level only, project-level only, pipeline-level only, or browser tab events only. */
 export function needsNoSessions(types) {
-  return isRelayLevelOnly(types) || isProjectLevelOnly(types) || isBrowserLevelOnly(types);
+  return isRelayLevelOnly(types) || isProjectLevelOnly(types) || isPipelineLevelOnly(types) || isBrowserLevelOnly(types);
 }
 
 // The default before subagent_finished: every type of then but task_started.
@@ -369,7 +387,9 @@ export function isRelayEventDelivery(pending) {
 // The relay's own automated messages that reach a worker as a turn: event
 // messages and scheduled prompts (shared/relay-schedules.mjs). The dequeue
 // payload names their kind, and the workers push them without the steer note.
-export const RELAY_AUTOMATED_MESSAGE_KINDS = Object.freeze([RELAY_EVENT_MESSAGE_KIND, RELAY_SCHEDULE_MESSAGE_KIND]);
+// A pipeline step's prompt (server/services/pipeline-executors.mjs) is one too.
+export const PIPELINE_STEP_MESSAGE_KIND = 'pipeline-step';
+export const RELAY_AUTOMATED_MESSAGE_KINDS = Object.freeze([RELAY_EVENT_MESSAGE_KIND, RELAY_SCHEDULE_MESSAGE_KIND, PIPELINE_STEP_MESSAGE_KIND]);
 
 export function isRelayAutomatedMessageKind(kind) {
   return RELAY_AUTOMATED_MESSAGE_KINDS.includes(toText(kind));
@@ -782,6 +802,32 @@ function projectChangedLine(prefix, detail) {
 }
 
 /**
+ * An edge of a pipeline's run or step (services/pipeline-changed-events.mjs):
+ * ids, keys, the change, the old and the new state and the actor class only.
+ */
+function pipelineChangedLine(prefix, type, detail) {
+  const plain = (value) => String(value ?? '').replace(FORMAT_CHARS, ' ');
+  const id = (value) => oneLine(plain(value), 80).replace(/[()]/g, '');
+  const word = (value) => oneLine(value, 40).replace(/[^a-z_]/g, '');
+  const key = oneLine(plain(detail.pipelineKey), 80);
+  const pipeline = `pipeline ${key ? `${quote(key, 80)}${id(detail.pipelineId) ? ` (${id(detail.pipelineId)})` : ''}` : id(detail.pipelineId) || 'unknown'}`;
+  const change = word(detail.change) || 'changed';
+  if (PIPELINE_CHANGED_LAST_KINDS.includes(change)) {
+    return `${prefix}${type}: ${pipeline} deleted${detail.actor ? ` by ${word(detail.actor) || 'someone'}` : ''}; this subscription has ended`;
+  }
+  const seq = Number.isSafeInteger(detail.runSeq) ? ` #${detail.runSeq}` : '';
+  const run = `run${seq}${id(detail.runId) ? ` (${id(detail.runId)})` : ''}`;
+  const root = id(detail.rootRunId) && id(detail.rootRunId) !== id(detail.runId) ? ` of root run ${id(detail.rootRunId)}` : '';
+  const step = id(detail.stepId)
+    ? `, step ${id(detail.stepId)}${oneLine(plain(detail.segment), 80) ? ` of segment ${quote(oneLine(plain(detail.segment), 80), 80)}` : ''}`
+      + `${oneLine(plain(detail.itemKey), 80) ? ` item ${quote(oneLine(plain(detail.itemKey), 80), 80)}` : ''}`
+    : '';
+  const states = word(detail.from) || word(detail.to) ? ` (${word(detail.from) || '?'} → ${word(detail.to) || '?'})` : '';
+  const by = word(detail.actor) ? `, by ${word(detail.actor)}` : '';
+  return `${prefix}${type}: ${pipeline} ${run}${root}${step}: ${change}${states}${by}`;
+}
+
+/**
  * A tab of a linked browser shared or no longer shared
  * (services/browser-tab-events.mjs): the link, the tab, its address, title
  * and site, the mode, and why it went. The title and the address are the
@@ -863,6 +909,7 @@ export function formatRelayEventLine(event) {
   if (type === RELAY_EVENT_PROJECT_REOPENED_TYPE) return projectReopenedLine(prefix, detail);
   if (type === RELAY_EVENT_RELAY_RESTARTED_TYPE) return relayRestartedLine(prefix, detail);
   if (type === RELAY_EVENT_PROJECT_CHANGED_TYPE) return projectChangedLine(prefix, detail);
+  if (RELAY_EVENT_PIPELINE_LEVEL_TYPES.includes(type)) return pipelineChangedLine(prefix, type, detail);
   if (RELAY_EVENT_BROWSER_LEVEL_TYPES.includes(type)) return browserTabLine(prefix, type, detail);
   if (type === RELAY_EVENT_LINK_LOST_TYPE) {
     const since = oneLine(detail.since, 40);

@@ -7,13 +7,15 @@
 //   { kind: 'agent', agentKind: 's', conversationId }   one session's agent token
 //   { kind: 'agent', agentKind: 'c' }         the cli agent token (the `oar` CLI, tools started by hand)
 //   { kind: 'peer', entryId, relayId, epoch } a paired relay's key (remote-relay-peer-keys.mjs)
+//   { kind: 'step', conversationId }          a step token: that session's step_result alone (S3.7)
 //   { kind: 'internal' }                      a call the relay makes to itself
+//   { kind: 'internal', origin: 'pipelines', conversationId }  a pipeline image step's call: that step's session alone
 //
 // The tag lives in a WeakMap, so nothing sent over HTTP can claim it, and the
 // lookup walks the prototype chain: a route that re-dispatches with
 // `Object.create(req)` (the billing switch) keeps the caller it had.
 
-export const PRINCIPAL_KINDS = Object.freeze(['owner', 'browser', 'agent', 'peer', 'internal']);
+export const PRINCIPAL_KINDS = Object.freeze(['owner', 'browser', 'agent', 'peer', 'internal', 'step']);
 const PERSON_KINDS = new Set(['owner', 'browser']);
 const MAX_PROTOTYPE_DEPTH = 32;
 
@@ -61,6 +63,16 @@ export function notPerson(req, remoteFacts = null) {
 }
 
 /**
+ * A relay id no paired relay may have: '' and the names a step or target uses
+ * for this relay itself ('self', 'this'), in any case. Stored or accepted as
+ * a peer's id, it would read as this relay's own.
+ */
+export function isReservedRelayId(value) {
+  const id = typeof value === 'string' ? value.trim().toLowerCase() : '';
+  return id === '' || id === 'self' || id === 'this';
+}
+
+/**
  * The pairing behind a paired relay's key while it is current (not gone,
  * held or re-keyed since): `{ entry, relayId }` from `registry.get`, or null.
  */
@@ -76,7 +88,7 @@ export function currentPeerPairing(registry, principal) {
   if (!entry || entry.identityHold) return null;
   if ((Number(entry.epoch) || 0) !== (Number(principal.epoch) || 0)) return null;
   const relayId = text(entry.relayId);
-  if (!relayId || (text(principal.relayId) && text(principal.relayId) !== relayId)) return null;
+  if (isReservedRelayId(relayId) || (text(principal.relayId) && text(principal.relayId) !== relayId)) return null;
   return { entry, relayId };
 }
 

@@ -366,3 +366,60 @@ test('a parent folder swapped for a link before the checks and back after the op
   // Without any swap the same file reads fine.
   assert.equal(resolveImageInputs([target], { roots, isLiveConversation: () => true, platform: process.platform }).ok, true); // host-platform: as above
 });
+
+test('a pipeline run\'s in/ is readable only with that run named: not another run\'s, not through a climbing id, .. or a link', (t) => {
+  const dirs = tempTree(t);
+  const write = (file, bytes = pngBytes(8, 8)) => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, bytes);
+    return file;
+  };
+  const runs = path.join(dirs.data, 'pipelines', 'runs');
+  const mine = write(path.join(runs, 'run_1', 'in', '0123456789abcdef-a.png'));
+  const theirs = write(path.join(runs, 'run_2', 'in', '0123456789abcdef-b.png'));
+  const runOwn = write(path.join(runs, 'run_1', 'state.png'));
+  const climbed = write(path.join(dirs.data, 'pipelines', 'run_3', 'in', 'c.png'));
+  const options = { isLiveConversation: () => true, platform: process.platform }; // host-platform: real temp folders
+  const rootsFor = (runId) => resolveImageInputRoots({ cwd: dirs.project, sessionStateRoot: dirs.state, deniedDirs: [dirs.data], runId });
+
+  // No run named (any caller but the relay's own executors): the data folder's, never attached.
+  assert.equal(rootsFor('').runInputs, null);
+  assert.match(resolveImageInputPath(mine, rootsFor(''), options).error, /own data/);
+  const own = rootsFor('run_1');
+  assert.equal(resolveImageInputPath(mine, own, options).source, 'run');
+  assert.equal(resolveImageInputs([mine], { roots: own, isLiveConversation: () => true, platform: process.platform }).ok, true); // host-platform: real temp folders
+  assert.match(resolveImageInputPath(theirs, own, options).error, /own data/, 'another run\'s in/');
+  assert.match(resolveImageInputPath(runOwn, own, options).error, /own data/, 'the run\'s folder beside in/');
+
+  // A run id that climbs names no in/.
+  for (const runId of ['../run_3', '..', 'run_1/../run_2', 'run_1\\..\\run_2', '.']) assert.equal(rootsFor(runId).runInputs, null, runId);
+  assert.match(resolveImageInputPath(climbed, rootsFor('../run_3'), options).error, /own data/);
+  // A path that climbs out of another run's in/ into this one's: refused by its shape.
+  const dotted = [runs, 'run_2', 'in', '..', '..', 'run_1', 'in', '0123456789abcdef-a.png'].join(path.sep);
+  assert.match(resolveImageInputPath(dotted, own, options).error, /\. or \.\. segments/);
+
+  // in/ a link (a junction on Windows) to a folder elsewhere: no run's in/.
+  const kind = process.platform === 'win32' ? 'junction' : 'dir'; // host-platform: a real folder link on this host's filesystem
+  write(path.join(dirs.outside, 'in', 'd.png'));
+  fs.mkdirSync(path.join(runs, 'run_4'), { recursive: true });
+  fs.symlinkSync(path.join(dirs.outside, 'in'), path.join(runs, 'run_4', 'in'), kind);
+  const linked = rootsFor('run_4');
+  assert.equal(linked.runInputs, null);
+  assert.match(resolveImageInputPath(path.join(runs, 'run_4', 'in', 'd.png'), linked, options).error, /outside this session's folder/);
+  // A link on the way down (the run's folder): no run's in/ either.
+  write(path.join(dirs.outside, 'run5', 'in', 'e.png'));
+  fs.symlinkSync(path.join(dirs.outside, 'run5'), path.join(runs, 'run_5'), kind);
+  const onTheWay = rootsFor('run_5');
+  assert.equal(onTheWay.runInputs, null);
+  assert.match(resolveImageInputPath(path.join(runs, 'run_5', 'in', 'e.png'), onTheWay, options).error, /outside this session's folder/);
+  // A file link inside the run's own in/ to a file elsewhere: read at its real path, outside.
+  const away = write(path.join(dirs.outside, 'f.png'));
+  try {
+    fs.symlinkSync(away, path.join(runs, 'run_1', 'in', 'f.png'), 'file');
+  } catch (error) {
+    if (error?.code !== 'EPERM') throw error;
+    t.diagnostic('file links need a privilege on this host: that case is not checked');
+    return;
+  }
+  assert.match(resolveImageInputPath(path.join(runs, 'run_1', 'in', 'f.png'), own, options).error, /outside this session's folder/);
+});

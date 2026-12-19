@@ -142,6 +142,42 @@ export function createProjectReopenNotice({ parts, registry = null, client = nul
     }
   }
 
+  const nobody = Object.freeze({ told: [], send: () => ({ told: [], done: Promise.resolve([]) }) });
+
+  /**
+   * Whom a reopen of `slice` (its view before the reopen) will tell, sending
+   * nothing yet: { told, send }. `told` lists each session as `pending`;
+   * `send()` tells them (`tell` below) and answers its { told, done }. The
+   * owner path plans inside the reopen's transaction and sends once it
+   * committed (project-owner-ops.mjs). Never throws.
+   */
+  function plan({ project, slice, answer, note }) {
+    let self = '';
+    try {
+      self = text(parts.selfRelayId());
+    } catch {
+      return nobody;
+    }
+    const recipients = reopenRecipients(slice);
+    if (!recipients.length) return nobody;
+    const detail = noticeDetail({ project, slice, answer, note });
+    const told = recipients.map((recipient) => ({
+      relay: recipient.relayId === self ? 'this' : 'paired',
+      relayId: recipient.relayId,
+      conversationId: recipient.conversationId,
+      roles: [...recipient.roles],
+      outcome: 'pending',
+    }));
+    let sent = null;
+    return {
+      told: told.map((entry) => ({ ...entry })),
+      send: () => {
+        sent ??= sendAll(self, detail, told);
+        return sent;
+      },
+    };
+  }
+
   /**
    * Tells the sessions of `slice` (its view before the reopen) that the
    * owner reopened it (`answer`: setSliceState's, `note` the owner's
@@ -151,23 +187,11 @@ export function createProjectReopenNotice({ parts, registry = null, client = nul
    * a paired relay's `pending` while its call runs); `done` settles with
    * the list as it ended.
    */
-  function tell({ project, slice, answer, note }) {
-    let self = '';
-    try {
-      self = text(parts.selfRelayId());
-    } catch {
-      return { told: [], done: Promise.resolve([]) };
-    }
-    const recipients = reopenRecipients(slice);
-    if (!recipients.length) return { told: [], done: Promise.resolve([]) };
-    const detail = noticeDetail({ project, slice, answer, note });
-    const told = recipients.map((recipient) => ({
-      relay: recipient.relayId === self ? 'this' : 'paired',
-      relayId: recipient.relayId,
-      conversationId: recipient.conversationId,
-      roles: [...recipient.roles],
-      outcome: 'pending',
-    }));
+  function tell(notice) {
+    return plan(notice).send();
+  }
+
+  function sendAll(self, detail, told) {
     const here = told.filter((entry) => entry.relay === 'this');
     if (here.length) {
       let results = [];
@@ -197,7 +221,7 @@ export function createProjectReopenNotice({ parts, registry = null, client = nul
     return { told: told.map((entry) => ({ ...entry })), done };
   }
 
-  return { tell };
+  return { plan, tell };
 }
 
 /**

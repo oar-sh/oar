@@ -7,6 +7,7 @@ import { createSessionRepository } from '../repositories/session-repository.mjs'
 import { createMessageRepository } from '../repositories/message-repository.mjs';
 import { createSessionWorkerRegistry } from '../services/session-worker-registry-service.mjs';
 import { registerSessionsRoutes } from './sessions-routes.mjs';
+import { MessageSearchError } from '../services/message-search-service.mjs';
 
 // GET /api/search/messages on a real schema: the query language of
 // message-search-query.mjs as FTS5 answers it (messages_fts), and the scope
@@ -28,7 +29,7 @@ function createMockApp() {
   };
 }
 
-function setup() {
+function setup(extraDeps = {}) {
   const db = new Database(':memory:');
   applySchema(db);
   const stmts = { ...createSessionRepository(db), ...createMessageRepository(db) };
@@ -94,6 +95,7 @@ function setup() {
     },
     sdkSessionImportService: null,
     statusEventService: { recordSharedAccess: () => ({ event: null }) },
+    ...extraDeps,
   });
 
   const call = async (routeKey, { params = {}, body = {}, query = {} } = {}) => {
@@ -324,4 +326,39 @@ test('an unknown or deleted conversation is not found; a query with no word is r
   assert.equal(empty.status, 400);
   assert.equal(empty.body.error, 'Search query is empty');
   assert.equal((await fx.search('a')).status, 400);
+});
+
+test('with a search service the route asks it and answers alike; its timeout or lost worker is a 503 with the reason', async () => {
+  const calls = [];
+  let answer = null;
+  const messageSearch = {
+    async search(params) {
+      calls.push(params);
+      if (answer) throw answer;
+      return { total: 41, results: [{ conversationId: 'conv-a', conversationTitle: 'Translations', messageId: 'm-1', role: 'user', timestamp: null, score: -1.5, snippet: 'a <mark>hit</mark>' }] };
+    },
+  };
+  const fx = setup({ messageSearch });
+  seed(fx);
+  const found = await fx.search('target "exact words"', { conversationId: 'conv-a', limit: '1', offset: '3' });
+  assert.equal(found.status, 200);
+  assert.deepEqual(calls, [{ matchQuery: '"target"* AND "exact words"', conversationId: 'conv-a', limit: 1, offset: 3 }]);
+  assert.deepEqual(found.body, {
+    query: 'target "exact words"',
+    conversationId: 'conv-a',
+    results: [{ conversationId: 'conv-a', conversationTitle: 'Translations', messageId: 'm-1', role: 'user', timestamp: null, score: -1.5, snippet: 'a <mark>hit</mark>' }],
+    pageInfo: { limit: 1, offset: 3, total: 41, hasMore: true, nextOffset: 4 },
+  });
+
+  answer = new MessageSearchError('SEARCH_TIMEOUT', 'Search took longer than 20 s and was stopped. Try more specific words.');
+  const slow = await fx.search('target');
+  assert.equal(slow.status, 503);
+  assert.deepEqual(slow.body, { error: 'Search took longer than 20 s and was stopped. Try more specific words.' });
+
+  answer = new MessageSearchError('SEARCH_WORKER_FAILED', 'Search stopped unexpectedly. Try again.');
+  assert.deepEqual(await fx.search('target'), { status: 503, body: { error: 'Search stopped unexpectedly. Try again.' } });
+
+  // Any other error is the route's own failure, as before.
+  answer = new Error('SQLITE_ERROR: fts5: syntax error');
+  await assert.rejects(fx.search('target'), /fts5: syntax error/);
 });

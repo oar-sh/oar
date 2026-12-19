@@ -187,6 +187,15 @@ test('a card here is answered in place unless it needs its session; a paired rel
   assert.equal(root.querySelector('[data-item-id="card-4"] button[data-inbox-action="card-choice"]'), null);
 });
 
+test('a card of no session says so and has nothing to open; its choices answer it here', () => {
+  const gate = ask('g1', { session: { id: '', title: null }, question: 'Pipeline gated, run 1: approve — Ship the release?', options: ['Ship it', 'Hold'] });
+  const root = renderInbox(doc, { relays: [{ ...SELF, items: [gate] }], now: NOW });
+  const card = root.querySelector('[data-item-id="g1"]');
+  assert.equal(card.querySelector('.inbox-item-session').textContent, 'Not in a session');
+  assert.equal(card.querySelector('.inbox-open-session, .inbox-open-session-button, .inbox-open-there'), null);
+  assert.deepEqual([...card.querySelectorAll('.inbox-choice')].map((node) => node.dataset.choice), ['Ship it', 'Hold']);
+});
+
 test('a refresh asked for while one runs runs once more after it, never twice at once', async () => {
   const releases = [];
   let running = 0;

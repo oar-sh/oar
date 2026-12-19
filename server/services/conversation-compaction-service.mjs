@@ -11,6 +11,7 @@ import { randomUUID } from 'node:crypto';
 
 import { buildCloudSourceRecord, CLAUDE_CLOUD_PROVIDER_TYPE, parseCloudSourceJson } from './claude-cloud-session-service.mjs';
 import { carryPlanOnlyToCompacted } from './conversation-preferences-service.mjs';
+import { carryToolsPolicyToCompacted } from './conversation-tools-policy.mjs';
 import { isCopilotProviderType } from './copilot-settings-service.mjs';
 import { createSessionProjectRefs } from './session-project-ref.mjs';
 import { createBotSessionLinkRepository } from '../repositories/bot-session-link-repository.mjs';
@@ -84,6 +85,8 @@ export function createConversationCompactionService({
   getRelayScheduleService = () => null,
   getRelayAskService = () => null,
   getRemoteRelayRegistry = () => null,
+  // (source, target): a pipeline step in the source goes on in the target.
+  onCompacted = () => {},
   now = () => new Date().toISOString(),
   newId = randomUUID,
 } = {}) {
@@ -194,6 +197,8 @@ export function createConversationCompactionService({
       conversationGroups.carryToCompacted(sourceConversationId, targetConversationId, createdAt);
       // A plan-only conversation's lock goes along, with its saved mode.
       carryPlanOnlyToCompacted({ db, stmts, source, targetConversationId, updatedAt: createdAt });
+      // A step_result-only session's tools policy (S3.7): its successor is held the same.
+      carryToolsPolicyToCompacted(db, sourceConversationId, targetConversationId);
       // And the project slice it works on.
       projectRefs?.carryToCompacted(sourceConversationId, targetConversationId);
       // And its bot links, a bot's default with them: the archived source
@@ -244,6 +249,7 @@ export function createConversationCompactionService({
     try { getRemoteRelayRegistry()?.carryLoopGuardOff(sourceConversationId, targetConversationId, { title: nextTitle }); } catch {}
     // And the agent rights' "Allow for this session" grants.
     try { getRemoteRelayRegistry()?.agentRights?.carryGrants(sourceConversationId, targetConversationId); } catch {}
+    try { onCompacted(sourceConversationId, targetConversationId); } catch {}
 
     return {
       sourceConversationId,

@@ -214,7 +214,7 @@ test('Security is a deep-linkable settings tab after Relays', () => {
   assert.equal(el('settings-panel-security').hidden, false);
   assert.equal(el('settings-panel-relays').hidden, true);
   const titles = [...el('settings-panel-security').querySelectorAll('.settings-section-title')].map((node) => node.textContent);
-  assert.deepEqual(titles, ['Browsers signed in', 'Sign in another device', 'Relay token']);
+  assert.deepEqual(titles, ['Browsers signed in', 'Sign in another device', 'Relay token', 'Secrets', 'Pipeline folder']);
 });
 
 test('the browsers signed in: this one first and tagged, created, last seen, address and how it signed in', async () => {

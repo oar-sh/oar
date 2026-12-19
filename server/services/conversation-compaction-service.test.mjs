@@ -79,6 +79,7 @@ function setup({ settings = readySettings(), binding = null } = {}) {
       carryLoopGuardOff: (from, to) => carried.push(['loop-guard', from, to]),
       agentRights: { carryGrants: (from, to) => carried.push(['agent-rights', from, to]) },
     }),
+    onCompacted: (from, to) => carried.push(['pipeline-steps', from, to]),
     now: () => NOW,
     newId: () => TARGET,
   });
@@ -167,8 +168,8 @@ for (const kind of PROVIDER_KINDS) {
     assert.equal(conversation(ctx, SOURCE).compacted_into, TARGET);
     assert.deepEqual(ctx.bindingCalls.map((call) => [call.options.assignConfiguredProvider, call.options.providerType, call.sdkSessionId]),
       [[true, kind.runtime.provider_type, null]]);
-    assert.deepEqual(ctx.carried.map(([what]) => what), ['schedules', 'asks', 'loop-guard', 'agent-rights']);
-    assert.deepEqual(ctx.carried.at(-1), ['agent-rights', SOURCE, TARGET]);
+    assert.deepEqual(ctx.carried.map(([what]) => what), ['schedules', 'asks', 'loop-guard', 'agent-rights', 'pipeline-steps']);
+    assert.deepEqual(ctx.carried.at(-1), ['pipeline-steps', SOURCE, TARGET]);
   });
 }
 
@@ -338,6 +339,20 @@ test('the project slice goes along; a chat without one leaves none', () => {
   seedSource(plain);
   plain.service.createCompactedConversation(SOURCE);
   assert.equal(conversation(plain, TARGET).project_ref_json, null);
+});
+
+test('S3.7: a step_result-only session\'s tools policy goes along; a chat without one leaves none', () => {
+  for (const policy of ['decision', 'none']) {
+    const ctx = setup();
+    seedSource(ctx);
+    ctx.db.prepare('UPDATE conversations SET tools_policy = ? WHERE id = ?').run(policy, SOURCE);
+    ctx.service.createCompactedConversation(SOURCE);
+    assert.equal(conversation(ctx, TARGET).tools_policy, policy);
+  }
+  const plain = setup();
+  seedSource(plain);
+  plain.service.createCompactedConversation(SOURCE);
+  assert.equal(conversation(plain, TARGET).tools_policy, '');
 });
 
 test('a paused project does not hold the successor: compaction carries its slice without asking', () => {

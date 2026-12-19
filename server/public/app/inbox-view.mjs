@@ -30,6 +30,7 @@ import {
   inboxSections,
 } from './inbox-sections.mjs';
 import { inboxItemKey, normalizeInboxView } from './inbox-view-state.mjs';
+import { appendPipelineCardImages } from './pipeline-card-images.mjs';
 import {
   buildHeldLine,
   buildHeldList,
@@ -100,6 +101,7 @@ export const INBOX_APPROVAL_VARIANT_LABELS = Object.freeze({
   watch: 'Watch',
   local_sessions: 'Start sessions',
   agent_right: 'Agent right',
+  pipeline_grant: 'Pipeline',
 });
 
 function toText(value) {
@@ -268,6 +270,12 @@ function headLine(doc, item, { relay, now, label }) {
 function sessionLine(doc, item, relay, { withLink = true } = {}) {
   const line = el(doc, 'div', 'inbox-item-session');
   const title = toText(item?.session?.title) || 'Untitled session';
+  // A card that belongs to no session (a pipeline run nobody started from a
+  // chat; its question names the run): nothing to open.
+  if (!toText(item?.session?.id)) {
+    line.append(el(doc, 'span', 'inbox-session-title', 'Not in a session'));
+    return line;
+  }
   if (withLink && relay?.self) {
     line.append(button(doc, 'inbox-open-session', title, { inboxAction: 'open', sessionId: item?.session?.id }));
   } else if (withLink && relay && !relay.self) {
@@ -432,6 +440,8 @@ export function buildAskCard(doc, item, { relay = null, mode = 'inbox', now = Da
     details.append(el(doc, 'pre', 'inbox-item-detail-text', item.detail));
     if (mode === 'panel') details.open = true;
     card.append(details);
+    // A pipeline gate's images, outside the folded detail (S4.3).
+    appendPipelineCardImages(doc, card, item);
   }
   const outcome = outcomeLine(doc, item, mode);
   if (outcome) card.append(outcome);

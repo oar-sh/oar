@@ -31,6 +31,20 @@
  * - Its messages carry the provenance of the turn that set it
  *   (`origin_json`, with that turn's hops): a schedule passes no prompt on
  *   with fewer hops than it came with.
+ *
+ * Pipeline schedules (plan S7.2, migration 0066, `target_kind = 'pipeline'`):
+ * a schedule entry of a pipeline's `triggers:` is a row that starts a run of
+ * the pipeline (`firePipeline`, the triggers service) instead of queueing a
+ * prompt. The pipeline text is the source: `syncPipeline` makes the rows
+ * match its entries (by `trigger_key`) on every save, pause and delete and at
+ * boot, and ends the rows of a pipeline that is paused, a draft or deleted,
+ * so those never fire. The timers, the grid, the one firing for slots missed
+ * while the relay was down, and the skip while the run of the firing before
+ * still waits in the queue are the same as for prompts. They belong to no
+ * conversation (`conversation_id` ''), so the 20 per conversation do not
+ * count them and archiving ends none; a pipeline holds at most
+ * RELAY_SCHEDULE_PIPELINE_LIMIT. listActive and list show conversation
+ * schedules only; listPipeline shows a pipeline's.
  */
 
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -55,6 +69,8 @@ const MAX_TIMER_MS = 6 * 60 * 60_000;
 const ENDED_KEEP_MS = 7 * 24 * 60 * 60_000;
 const ENDED_LISTED_MS = 60 * 60_000;
 const TEXT_PREVIEW_CHARS = 200;
+// Live schedule rows per pipeline (S7.2; the property check refuses more).
+export const RELAY_SCHEDULE_PIPELINE_LIMIT = 10;
 // A firing held for the user's approval is looked at again this often.
 export const RELAY_SCHEDULE_HOLD_RECHECK_MS = 60_000;
 
@@ -107,6 +123,14 @@ export function createRelayScheduleService({
   // another session may go: the agents' loop guard of the conversation that
   // set it counts it (remote-relay-dispatcher.mjs admitScheduledFiring).
   admitFiring = () => true,
+  // A pipeline row came due: `({ scheduleId, pipelineId, inputs, title, dueAt })`
+  // → `{ runId, state }` (a run or a skipped row), or `{ gone: true }` when
+  // the pipeline is no more. Runs inside the firing's transaction. The
+  // pipelines may hand it in later (usePipelines), before the timers fire.
+  firePipeline: firePipelineOption = null,
+  // `(runId)` → the run's state, or '' (a repeat waits while the run of the
+  // firing before is still queued).
+  pipelineRunState: pipelineRunStateOption = () => '',
   logger = console,
 } = {}) {
   if (!db) throw new Error('db is required');
@@ -120,6 +144,15 @@ export function createRelayScheduleService({
     }
   })();
   const available = !problem;
+  // Migration 0066's target kind; without it there are no pipeline rows.
+  const pipelineRows = available && (() => {
+    try {
+      return db.prepare(`PRAGMA table_info(relay_schedules)`).all().some((column) => column.name === 'target_kind');
+    } catch {
+      return false;
+    }
+  })();
+  const onlyConversations = pipelineRows ? ` AND target_kind = 'conversation'` : '';
 
   const sql = available ? {
     insert: db.prepare(`
@@ -128,10 +161,12 @@ export function createRelayScheduleService({
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `),
     get: db.prepare(`SELECT * FROM relay_schedules WHERE id = ?`),
-    listActive: db.prepare(`SELECT * FROM relay_schedules WHERE ended_at IS NULL ORDER BY created_at ASC, rowid ASC`),
+    listActive: db.prepare(`SELECT * FROM relay_schedules WHERE ended_at IS NULL${onlyConversations} ORDER BY created_at ASC, rowid ASC`),
+    // Every live row, pipeline rows too: the timers.
+    listArmed: db.prepare(`SELECT * FROM relay_schedules WHERE ended_at IS NULL ORDER BY created_at ASC, rowid ASC`),
     listOf: db.prepare(`
       SELECT * FROM relay_schedules
-      WHERE (conversation_id = ? OR created_by_conversation_id = ?) AND (ended_at IS NULL OR ended_at >= ?)
+      WHERE (conversation_id = ? OR created_by_conversation_id = ?) AND (ended_at IS NULL OR ended_at >= ?)${onlyConversations}
       ORDER BY created_at ASC, rowid ASC
     `),
     listActiveOf: db.prepare(`
@@ -165,7 +200,32 @@ export function createRelayScheduleService({
     setMessageOrigin: db.prepare(`PRAGMA table_info(messages)`).all().some((column) => column.name === 'origin_json')
       ? db.prepare(`UPDATE messages SET origin_json = ? WHERE id = ?`)
       : null,
+    ...(pipelineRows ? {
+      pipelineLive: db.prepare(`SELECT * FROM relay_schedules WHERE target_kind = 'pipeline' AND pipeline_id = ? AND ended_at IS NULL ORDER BY created_at ASC, rowid ASC`),
+      pipelineLatest: db.prepare(`
+        SELECT * FROM relay_schedules WHERE target_kind = 'pipeline' AND pipeline_id = ? AND trigger_key = ?
+        ORDER BY created_at DESC, rowid DESC LIMIT 1
+      `),
+      pipelineListed: db.prepare(`
+        SELECT * FROM relay_schedules WHERE target_kind = 'pipeline' AND pipeline_id = ? AND (ended_at IS NULL OR ended_at >= ?)
+        ORDER BY created_at ASC, rowid ASC
+      `),
+      insertPipeline: db.prepare(`
+        INSERT INTO relay_schedules
+          (id, conversation_id, created_by_conversation_id, title, text, at, every_minutes, once, next_fire_at, created_at,
+           target_kind, pipeline_id, inputs_json, trigger_key)
+        VALUES (?, '', '', ?, ?, ?, ?, ?, ?, ?, 'pipeline', ?, ?, ?)
+      `),
+    } : {}),
   } : null;
+
+  let firePipeline = firePipelineOption;
+  let pipelineRunState = pipelineRunStateOption;
+  /** The pipelines' side of pipeline rows (pipeline-parts.mjs hands it in when it is made). */
+  function usePipelines({ fire = null, runState = null } = {}) {
+    if (typeof fire === 'function') firePipeline = fire;
+    if (typeof runState === 'function') pipelineRunState = runState;
+  }
 
   // schedule id → timer
   const timers = new Map();
@@ -207,8 +267,30 @@ export function createRelayScheduleService({
     return toText(conversation(id)?.title) || null;
   }
 
+  /** A pipeline's schedule row as its views see it. */
+  function shapePipeline(row) {
+    return {
+      id: row.id,
+      pipelineId: row.pipeline_id,
+      key: row.trigger_key,
+      title: toText(row.title) || null,
+      at: row.at || null,
+      everyMinutes: row.every_minutes ? Number(row.every_minutes) : null,
+      once: Number(row.once) === 1,
+      inputs: parseJson(row.inputs_json) || {},
+      nextFireAt: row.next_fire_at || null,
+      lastFiredAt: row.last_fired_at || null,
+      lastRunId: row.last_message_id || null,
+      firedCount: Number(row.fired_count || 0),
+      skippedCount: Number(row.skipped_count || 0),
+      createdAt: row.created_at,
+      ...(row.ended_at ? { endedAt: row.ended_at, endReason: row.end_reason || null } : {}),
+    };
+  }
+
   /** A schedule as agents and the browser see it. */
   function shape(row) {
+    if (row.target_kind === 'pipeline') return shapePipeline(row);
     const own = row.conversation_id === row.created_by_conversation_id;
     const text = String(row.text || '');
     return {
@@ -473,6 +555,7 @@ export function createRelayScheduleService({
       arm(row);
       return null;
     }
+    if (row.target_kind === 'pipeline') return firePipelineRow(row, dueMs);
     const target = conversation(row.conversation_id);
     const forOther = row.created_by_conversation_id !== row.conversation_id;
     // The session it fires into, and the one that set it, must still be
@@ -562,6 +645,150 @@ export function createRelayScheduleService({
     return { fired: true, skipped: false, held: false, ended: once, messageId: queued.messageId };
   }
 
+  // ─── Pipeline schedules ──────────────────────────────────────────────────
+
+  /**
+   * A pipeline row that came due: one run (or one skipped row) through
+   * `firePipeline`, its mark and its next time in one transaction, so a
+   * restart neither loses the firing nor repeats it (the run's dedupe key is
+   * the schedule and the slot as well).
+   */
+  function firePipelineRow(row, dueMs) {
+    const dueAt = new Date(dueMs).toISOString();
+    const every = row.every_minutes ? Number(row.every_minutes) : null;
+    const once = Number(row.once) === 1;
+    const next = once ? null : nextRelayScheduleFire({ dueAt, everyMinutes: every, now: now() });
+    let waiting = '';
+    try {
+      waiting = row.last_message_id ? toText(pipelineRunState(row.last_message_id)) : '';
+    } catch {}
+    // The run of the firing before still waits to start: this one is skipped.
+    const skip = !once && waiting === 'queued';
+    let answer = null;
+    let ended = false;
+    try {
+      db.transaction(() => {
+        if (skip) {
+          sql.markSkipped.run(next, row.id);
+          return;
+        }
+        answer = typeof firePipeline === 'function'
+          ? firePipeline({ scheduleId: row.id, pipelineId: row.pipeline_id, inputs: parseJson(row.inputs_json) || {}, title: toText(row.title) || null, dueAt })
+          : { gone: true };
+        if (answer?.gone) {
+          ended = sql.end.run(isoNow(), 'deleted', row.id).changes > 0;
+          return;
+        }
+        sql.markFired.run(isoNow(), toText(answer?.runId) || null, next, once ? isoNow() : null, once ? 'fired' : null, row.id);
+      })();
+    } catch (error) {
+      // The run could not be made (the engine refused): the slot is passed
+      // over like a skip, so a broken pipeline does not fire in a loop.
+      warn(`schedule ${row.id} of pipeline ${row.pipeline_id} did not start a run: ${toText(error?.message || error).slice(0, 200)}`);
+      sql.markSkipped.run(next, row.id);
+      answer = null;
+    }
+    const after = sql.get.get(row.id);
+    if (after && !after.ended_at) arm(after);
+    else disarm(row.id);
+    if (ended) {
+      log(`${row.id} ended: pipeline ${row.pipeline_id} is gone`);
+      return { fired: false, skipped: false, held: false, ended: true, messageId: null };
+    }
+    if (skip || !answer) {
+      log(`${row.id} skipped for pipeline ${row.pipeline_id}${skip ? ': the run before still waits' : ''}; next ${next}`);
+      return { fired: false, skipped: true, held: false, ended: false, messageId: null };
+    }
+    log(`${row.id} fired pipeline ${row.pipeline_id}: run ${toText(answer.runId)} ${toText(answer.state)}${once ? ' (ended: once)' : `; next ${next}`}`);
+    return { fired: true, skipped: false, held: false, ended: once, messageId: null, runId: toText(answer.runId) || null, state: toText(answer.state) || null };
+  }
+
+  const sameInputs = (a, b) => JSON.stringify(a ?? {}) === JSON.stringify(b ?? {});
+  const sameSpec = (row, entry) => (row.at || null) === (entry.at || null)
+    && (row.every_minutes ? Number(row.every_minutes) : null) === (entry.everyMinutes ?? null)
+    && (Number(row.once) === 1) === entry.once
+    && sameInputs(parseJson(row.inputs_json), entry.inputs);
+
+  // When a new row fires first: at a future `at`; on the grid of a past `at`
+  // (`at` plus whole intervals) for a repeat; `every_minutes` from now
+  // without `at`. A once row whose time has passed is not made.
+  function firstPipelineFire(entry) {
+    const atMs = msOf(entry.at);
+    if (atMs !== null && atMs > now()) return new Date(atMs).toISOString();
+    if (atMs !== null) return entry.once ? null : nextRelayScheduleFire({ dueAt: new Date(atMs).toISOString(), everyMinutes: entry.everyMinutes, now: now() });
+    return entry.everyMinutes ? firstRelayScheduleFire({ everyMinutes: entry.everyMinutes, now: now() }) : null;
+  }
+
+  /**
+   * Make a pipeline's live rows match its schedule entries:
+   * `entries` [{ key, title, at, everyMinutes, once, inputs }] (none when the
+   * pipeline is a draft, unusable or deleted; `reason` is then the end reason;
+   * a paused pipeline keeps its rows and its triggers record the skips).
+   * A row whose entry is unchanged is kept with its grid and counts; a changed
+   * or removed entry ends its row; a once entry that fired already is not made
+   * again. Idempotent. Answers { kept, added, ended }.
+   */
+  function syncPipeline(pipelineId, entries = [], { reason = 'removed' } = {}) {
+    if (!pipelineRows) return { kept: 0, added: 0, ended: 0 };
+    const id = toText(pipelineId);
+    if (!id) return { kept: 0, added: 0, ended: 0 };
+    const wanted = (Array.isArray(entries) ? entries : []).filter((entry) => toText(entry?.key)).slice(0, RELAY_SCHEDULE_PIPELINE_LIMIT);
+    if (entries.length > RELAY_SCHEDULE_PIPELINE_LIMIT) warn(`pipeline ${id}: only the first ${RELAY_SCHEDULE_PIPELINE_LIMIT} schedules are kept`);
+    const byKey = new Map(wanted.map((entry) => [toText(entry.key), {
+      ...entry,
+      at: msOf(entry.at) === null ? null : new Date(msOf(entry.at)).toISOString(),
+      everyMinutes: entry.everyMinutes ? Number(entry.everyMinutes) : null,
+      once: entry.once === undefined || entry.once === null ? !entry.everyMinutes : entry.once === true,
+      inputs: entry.inputs && typeof entry.inputs === 'object' && !Array.isArray(entry.inputs) ? entry.inputs : {},
+    }]));
+    const counts = { kept: 0, added: 0, ended: 0 };
+    const armed = [];
+    const ended = [];
+    db.transaction(() => {
+      for (const row of sql.pipelineLive.all(id)) {
+        const entry = byKey.get(toText(row.trigger_key));
+        if (entry && sameSpec(row, entry)) {
+          counts.kept += 1;
+          byKey.delete(toText(row.trigger_key));
+          continue;
+        }
+        if (sql.end.run(isoNow(), entry ? 'changed' : reason, row.id).changes > 0) {
+          counts.ended += 1;
+          ended.push(row.id);
+        }
+      }
+      for (const [key, entry] of byKey) {
+        const latest = sql.pipelineLatest.get(id, key);
+        // A once entry that already fired, unchanged, stays done.
+        if (latest && entry.once && latest.end_reason === 'fired' && sameSpec(latest, entry)) continue;
+        const next = firstPipelineFire(entry);
+        if (!next) continue;
+        const rowId = newId();
+        const title = normalizeRelayScheduleTitle(entry.title || '') || null;
+        sql.insertPipeline.run(rowId, title, `pipeline ${id}`, entry.at, entry.everyMinutes, entry.once ? 1 : 0, next, isoNow(),
+          id, JSON.stringify(entry.inputs), key);
+        counts.added += 1;
+        armed.push(rowId);
+      }
+    })();
+    for (const rowId of ended) disarm(rowId);
+    for (const rowId of armed) arm(sql.get.get(rowId));
+    if (counts.added || counts.ended) log(`pipeline ${id}: schedules kept ${counts.kept}, added ${counts.added}, ended ${counts.ended}`);
+    return counts;
+  }
+
+  /** A pipeline's schedule rows: the live ones and those that ended within the last hour. */
+  function listPipeline(pipelineId) {
+    if (!pipelineRows) return [];
+    return sql.pipelineListed.all(toText(pipelineId), new Date(now() - ENDED_LISTED_MS).toISOString()).map(shapePipeline);
+  }
+
+  /** The pipelines that have live schedule rows (the boot sync ends those of pipelines gone meanwhile). */
+  function scheduledPipelines() {
+    if (!pipelineRows) return [];
+    return [...new Set(sql.listArmed.all().filter((row) => row.target_kind === 'pipeline').map((row) => row.pipeline_id))];
+  }
+
   function pruneEnded() {
     if (!available) return 0;
     return sql.pruneEnded.run(new Date(now() - ENDED_KEEP_MS).toISOString()).changes;
@@ -576,7 +803,7 @@ export function createRelayScheduleService({
     if (started) return;
     started = true;
     try { pruneEnded(); } catch {}
-    for (const row of sql.listActive.all()) arm(row);
+    for (const row of sql.listArmed.all()) arm(row);
   }
 
   function stop() {
@@ -595,6 +822,10 @@ export function createRelayScheduleService({
     noteConversationGone,
     carryToCompacted,
     fireIfDue,
+    usePipelines,
+    syncPipeline,
+    listPipeline,
+    scheduledPipelines,
     pruneEnded,
     start,
     stop,

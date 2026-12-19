@@ -4,7 +4,7 @@ import Database from 'better-sqlite3';
 
 import { applySchema } from '../db-schema.mjs';
 import { createRemoteRelayRepository } from '../repositories/remote-relay-repository.mjs';
-import { registerRemoteRelayRoutes } from './remote-relay-routes.mjs';
+import { registerRemoteRelayRoutes, relayToolConversationOf, stepTokenRefusal } from './remote-relay-routes.mjs';
 import { createRemoteRelayRegistry } from '../services/remote-relay-registry-service.mjs';
 import { createRemoteRelayPairing } from '../services/remote-relay-pairing.mjs';
 import { RemoteRelayError } from '../services/remote-relay-client.mjs';
@@ -140,6 +140,7 @@ test('every route is behind auth and static paths come before /:id', () => {
   assert.deepEqual(keys.sort(), [
     'DELETE /api/remote-relays/:id',
     'GET /api/relay/identity',
+    'GET /api/remote-pipelines/file-content',
     'GET /api/remote-relays',
     'GET /api/remote-relays/inflight',
     'GET /api/remote-relays/peer-key/check',
@@ -148,14 +149,19 @@ test('every route is behind auth and static paths come before /:id', () => {
     'GET /api/settings/remote-relays',
     'PATCH /api/remote-relays/:id',
     'POST /api/remote-browser/call',
+    'POST /api/remote-pipelines/call',
+    'POST /api/remote-pipelines/file-stat',
     'POST /api/remote-projects/activity',
     'POST /api/remote-projects/check-commit',
     'POST /api/remote-projects/commit-check-result',
+    'POST /api/remote-projects/group-link',
     'POST /api/remote-projects/import',
     'POST /api/remote-projects/list',
     'POST /api/remote-projects/move-check',
     'POST /api/remote-projects/move-status',
     'POST /api/remote-projects/next-slice',
+    'POST /api/remote-projects/owner-page',
+    'POST /api/remote-projects/owner-write',
     'POST /api/remote-projects/propose-rule',
     'POST /api/remote-projects/read',
     'POST /api/remote-projects/release-claims',
@@ -215,6 +221,7 @@ test('the project routes: 503 without the tracker, else the call and its answer 
     project_activity: 'POST /api/remote-projects/activity',
     project_reopened: 'POST /api/remote-projects/reopened',
     release_claims: 'POST /api/remote-projects/release-claims',
+    group_link: 'POST /api/remote-projects/group-link',
   };
   for (const [action, key] of Object.entries(paths)) {
     const req = { body: { args: { project: 'quince' } } };
@@ -243,7 +250,7 @@ test('GET /api/relay/identity describes this relay', async () => {
     version: '0.9.4',
     platform: 'win32',
     publicUrl: null,
-    remoteRelays: { protocol: 2, inbound: true, imageInputs: true, peerKeys: true, inboundKeys: true, projects: 3, browser: 1 },
+    remoteRelays: { protocol: 2, inbound: true, imageInputs: true, peerKeys: true, inboundKeys: true, projects: 5, browser: 1, pipelineScripts: 1 },
     capabilities: { answerLink: true },
   });
 });
@@ -323,6 +330,143 @@ test('POST /api/remote-browser/call: 503 without the dispatcher; the request and
   assert.equal(gone.body, null, 'nothing is written to a closed request');
 });
 
+test('POST /api/remote-pipelines/call: 503 without the dispatcher; the request goes to pipelinePeer, its answer as it is', async () => {
+  const none = setup();
+  const missing = await callRoute(none.route('POST /api/remote-pipelines/call'), { body: { action: 'list_pipelines', args: {} } });
+  assert.equal(missing.statusCode, 503);
+  assert.equal(missing.body.code, REMOTE_RELAY_ERROR_CODES.unsupported);
+  const seen = [];
+  const { route } = setup({
+    dispatcher: {
+      pipelinePeer: async ({ req, inbound }) => {
+        seen.push({ body: req.body, inbound });
+        if (req.body.action === 'list_pipelines') return { status: 200, body: { ok: true, relay: 'relay-b', pipelines: [] } };
+        if (req.body.action === 'read_run') throw new Error('engine down');
+        return { status: 403, body: { ok: false, code: REMOTE_RELAY_ERROR_CODES.pipelineGrantRequired, error: 'no grant' } };
+      },
+    },
+  });
+  const listed = await callRoute(route('POST /api/remote-pipelines/call'), { body: { action: 'list_pipelines', args: {} } });
+  assert.equal(listed.statusCode, 200);
+  assert.equal(listed.headers['cache-control'], 'no-store');
+  assert.deepEqual(listed.body, { ok: true, relay: 'relay-b', pipelines: [] });
+  assert.ok(seen[0].inbound, 'the inbound facts go along');
+  const refused = await callRoute(route('POST /api/remote-pipelines/call'), { body: { action: 'run_pipeline', args: { pipeline: 'p' } } });
+  assert.equal(refused.statusCode, 403);
+  assert.equal(refused.body.code, REMOTE_RELAY_ERROR_CODES.pipelineGrantRequired);
+  const broken = await callRoute(route('POST /api/remote-pipelines/call'), { body: { action: 'read_run', args: { run: 'r' } } });
+  assert.equal(broken.statusCode, 500);
+  assert.match(broken.body.error, /^The pipeline call failed/);
+});
+
+test('POST /api/remote-pipelines/call: a calling relay that hangs up aborts the call\'s signal; nothing is written', async () => {
+  let release;
+  let seenSignal = null;
+  const { route } = setup({
+    dispatcher: {
+      pipelinePeer: ({ signal }) => {
+        seenSignal = signal;
+        return new Promise((resolve) => { release = () => resolve({ status: 200, body: { ok: true, status: 'running' } }); });
+      },
+    },
+  });
+  let response;
+  const pending = callRoute(route('POST /api/remote-pipelines/call'), { body: { action: 'run_pipeline', args: { pipeline: 'p', wait_seconds: 10 } } }, { onResponse: (res) => { response = res; } });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(seenSignal?.aborted, false);
+  response.close();
+  assert.equal(seenSignal.aborted, true);
+  release();
+  const gone = await pending;
+  assert.equal(gone.body, null, 'nothing is written to a closed request');
+});
+
+test('pipeline file routes: 503 without the service; a current pairing\'s key, inbound on and full permission; the caller is the pairing\'s relay', async () => {
+  const none = setup();
+  const missing = await callRoute(none.route('POST /api/remote-pipelines/file-stat'), { body: { run: 'run_one', fileId: 'pf_1' } });
+  assert.equal(missing.statusCode, 503);
+  assert.equal(missing.body.code, REMOTE_RELAY_ERROR_CODES.unsupported);
+
+  const seen = [];
+  const content = Buffer.from('the bytes');
+  const pipelineFileCopy = {
+    async peerStat(args) {
+      seen.push(['stat', args]);
+      return args.fileId === 'pf_1' ? { status: 200, body: { ok: true, bytes: 9, sha256: 'a'.repeat(64), mime: 'text/plain', mtimeMs: 1 } } : { status: 404, body: { ok: false, code: 'not_found', error: 'No such file for this run' } };
+    },
+    async peerOpen(args) {
+      seen.push(['open', args]);
+      if (args.fileId !== 'pf_1') return { status: 409, body: { ok: false, code: 'changed', error: 'changed' } };
+      return { status: 200, stream: opened, bytes: content.length, mime: 'text/plain' };
+    },
+  };
+  // The opened file: what it is piped into, and whether it was closed.
+  const opened = {
+    piped: null,
+    destroyed: false,
+    listeners: {},
+    pipe(dest) { this.piped = dest; return dest; },
+    on(event, listener) { this.listeners[event] = listener; return this; },
+    destroy() { this.destroyed = true; },
+  };
+  const entries = {
+    'entry-full': { id: 'entry-full', relayId: 'relay-b', permission: 'full', epoch: 1 },
+    'entry-prompt': { id: 'entry-prompt', relayId: 'relay-c', permission: 'prompt', epoch: 1 },
+  };
+  let inboundOn = true;
+  const app = createMockApp();
+  registerRemoteRelayRoutes(app, {
+    auth: (_req, _res, next) => next(),
+    registry: { get: (id) => entries[id] || null },
+    pairing: {},
+    remoteRelayInbound: { listRelays: () => [], inboundEnabled: () => inboundOn },
+    pipelineFileCopy,
+  });
+  const stat = app.routes.get('POST /api/remote-pipelines/file-stat');
+  const content_ = app.routes.get('GET /api/remote-pipelines/file-content');
+  const peer = (entryId, extra) => tagPrincipal({ headers: {}, ...extra }, { kind: 'peer', entryId, relayId: entries[entryId]?.relayId, epoch: 1 });
+
+  const owner = await callRoute(stat, tagPrincipal({ body: { run: 'run_one', fileId: 'pf_1' }, headers: {} }, { kind: 'owner' }));
+  assert.deepEqual([owner.statusCode, owner.body.code], [403, REMOTE_RELAY_ERROR_CODES.peerKeyRequired]);
+  const stale = await callRoute(stat, tagPrincipal({ body: { run: 'run_one', fileId: 'pf_1' }, headers: {} }, { kind: 'peer', entryId: 'entry-full', relayId: 'relay-b', epoch: 0 }));
+  assert.deepEqual([stale.statusCode, stale.body.code], [403, REMOTE_RELAY_ERROR_CODES.peerKeyRequired]);
+  const low = await callRoute(stat, peer('entry-prompt', { body: { run: 'run_one', fileId: 'pf_1' } }));
+  assert.deepEqual([low.statusCode, low.body.code, low.body.permission, low.body.needed], [403, REMOTE_RELAY_ERROR_CODES.forbidden, 'prompt', 'full']);
+  inboundOn = false;
+  const off = await callRoute(stat, peer('entry-full', { body: { run: 'run_one', fileId: 'pf_1' } }));
+  assert.deepEqual([off.statusCode, off.body.code], [403, REMOTE_RELAY_ERROR_CODES.inboundDisabled]);
+  inboundOn = true;
+  assert.deepEqual(seen, [], 'no refused call reached the service');
+
+  const ok = await callRoute(stat, peer('entry-full', { body: { run: 'run_one', fileId: 'pf_1', caller: 'relay-x' } }));
+  assert.equal(ok.statusCode, 200);
+  assert.equal(ok.headers['cache-control'], 'no-store');
+  assert.equal(ok.body.sha256, 'a'.repeat(64));
+  assert.deepEqual(seen.pop(), ['stat', { caller: 'relay-b', run: 'run_one', fileId: 'pf_1', path: undefined }], 'the caller comes from the pairing, never the body');
+  const gone = await callRoute(stat, peer('entry-full', { body: { run: 'run_one', fileId: 'pf_2' } }));
+  assert.deepEqual([gone.statusCode, gone.body.code], [404, 'not_found']);
+
+  const refused = await callRoute(content_, peer('entry-full', { query: { run: 'run_one', fileId: 'pf_2', sha256: 'a'.repeat(64) } }));
+  assert.deepEqual([refused.statusCode, refused.body.code], [409, 'changed']);
+  // The bytes: piped into the response with their length and type; the file
+  // is closed when the caller goes away, the response when the read fails.
+  let destroyed = false;
+  const streamed = await callRoute(content_, peer('entry-full', { query: { run: 'run_one', fileId: 'pf_1', sha256: 'a'.repeat(64), path: ['x', 'y'] } }), {
+    onResponse: (response) => { response.destroy = () => { destroyed = true; }; },
+  });
+  assert.equal(streamed.statusCode, 200);
+  assert.equal(streamed.headers['content-type'], 'text/plain');
+  assert.equal(streamed.headers['content-length'], String(content.length));
+  assert.equal(streamed.headers['x-content-type-options'], 'nosniff');
+  assert.equal(streamed.headers['cache-control'], 'no-store');
+  assert.equal(opened.piped, streamed);
+  assert.deepEqual(seen.pop(), ['open', { caller: 'relay-b', run: 'run_one', fileId: 'pf_1', path: '', sha256: 'a'.repeat(64) }], 'a repeated query value is no value');
+  opened.listeners.error(new Error('EIO'));
+  assert.equal(destroyed, true);
+  streamed.close();
+  assert.equal(opened.destroyed, true);
+});
+
 test('agent sessions settings: off and 600 s by default, with the slider\'s range', async () => {
   const { route } = setup();
   const read = await callRoute(route('GET /api/settings/agent-sessions'));
@@ -332,7 +476,7 @@ test('agent sessions settings: off and 600 s by default, with the slider\'s rang
     maxWaitSeconds: 600,
     agentPromptsBeforeAsking: 30,
     loopGuard: { off: [] },
-    rights: { levels: { groups: 'ask', projects: 'ask', slices: 'ask', milestones: 'ask' }, grants: [] },
+    rights: { levels: { groups: 'ask', projects: 'ask', slices: 'ask', milestones: 'ask', pipelines: 'ask' }, grants: [] },
     limits: { minWaitSeconds: 120, maxWaitSeconds: 3600, stepSeconds: 60, minAgentPrompts: 10, maxAgentPrompts: 500, agentPromptsStep: 10 },
     maxActiveSessions: 4,
   });
@@ -365,7 +509,7 @@ test('agent sessions settings carry the agent rights: levels, grants with titles
   const { route, values } = setup({ repository, getConversation: (id) => (titles[id] ? { id, title: titles[id], archived: 0 } : null) });
   const post = route('POST /api/settings/agent-sessions');
   assert.deepEqual((await callRoute(route('GET /api/settings/agent-sessions'))).body.rights, {
-    levels: { groups: 'ask', projects: 'ask', slices: 'ask', milestones: 'ask' },
+    levels: { groups: 'ask', projects: 'ask', slices: 'ask', milestones: 'ask', pipelines: 'ask' },
     grants: [
       { conversationId: 'c-lead', title: 'Lead', right: 'projects', since: '2026-11-20T10:02:00.000Z' },
       { conversationId: 'c-worker', title: 'Worker', right: 'groups', since: '2026-11-20T10:01:00.000Z' },
@@ -375,7 +519,7 @@ test('agent sessions settings carry the agent rights: levels, grants with titles
   const saved = await callRoute(post, { body: { rights: { levels: { groups: 'always' }, revoke: [{ conversationId: 'c-lead', right: 'groups' }] } } });
   assert.equal(saved.statusCode, 200);
   assert.equal(saved.body.ok, true);
-  assert.deepEqual(saved.body.rights.levels, { groups: 'always', projects: 'ask', slices: 'ask', milestones: 'ask' });
+  assert.deepEqual(saved.body.rights.levels, { groups: 'always', projects: 'ask', slices: 'ask', milestones: 'ask', pipelines: 'ask' });
   assert.deepEqual(saved.body.rights.grants.map((grant) => `${grant.conversationId} ${grant.right}`), ['c-lead projects', 'c-worker groups']);
   assert.equal(values.get(REMOTE_RELAY_SETTING_KEYS.agentRightLevels), JSON.stringify({ groups: 'always' }));
   for (const rights of [
@@ -404,7 +548,7 @@ test('agent sessions settings are saved one field at a time and answer the whole
     maxWaitSeconds,
     agentPromptsBeforeAsking: 30,
     loopGuard: { off: [] },
-    rights: { levels: { groups: 'ask', projects: 'ask', slices: 'ask', milestones: 'ask' }, grants: [] },
+    rights: { levels: { groups: 'ask', projects: 'ask', slices: 'ask', milestones: 'ask', pipelines: 'ask' }, grants: [] },
     limits: { minWaitSeconds: 120, maxWaitSeconds: 3600, stepSeconds: 60, minAgentPrompts: 10, maxAgentPrompts: 500, agentPromptsStep: 10 },
     maxActiveSessions: 4,
   });
@@ -666,4 +810,76 @@ test('an inbound-only entry shows apart in GET /api/remote-relays, counts as no 
   const removed = await callRoute(route('DELETE /api/remote-relays/:id'), { params: { id: holder.id } });
   assert.equal(removed.statusCode, 200);
   assert.deepEqual((await callRoute(route('GET /api/remote-relays'))).body.inbound, []);
+});
+
+// ─── Step tokens (S3.7) ───────────────────────────────────────────────────────
+
+const stepReq = (body, conversationId = 'c-step') => tagPrincipal({ body, headers: {} }, { kind: 'step', conversationId, via: 'bearer' });
+
+test('stepTokenRefusal: a step token may send step_result for this relay, and nothing else (S3.7)', () => {
+  const result = { run: 'r-1', step: 's-1', status: 'failed' };
+  // Allowed: step_result with no relay, or one naming this relay.
+  for (const relay of [undefined, '', '  ', 'this', 'self', 'THIS', '@this', '@Self', ' this ']) {
+    const args = relay === undefined ? result : { ...result, relay };
+    assert.equal(stepTokenRefusal(stepReq({ action: 'step_result', args })), false, `relay ${JSON.stringify(relay)}`);
+  }
+  assert.equal(stepTokenRefusal(stepReq({ action: 'step_result' })), false, 'no args at all');
+  // Refused: another relay named, or any other action.
+  for (const relay of ['linux-test', '@linux-test', 'relay-b-0002', 'thisrelay', 'all']) {
+    assert.equal(stepTokenRefusal(stepReq({ action: 'step_result', args: { ...result, relay } })), true, `relay ${relay}`);
+  }
+  assert.equal(stepTokenRefusal(stepReq({ action: 'step_result', args: { ...result, relay: { name: 'this' } } })), true, 'a relay that is no text');
+  for (const action of ['list_sessions', 'send', 'run_pipeline', 'update_pipeline', 'list_pipelines', 'subscribe', 'wait', 'STEP_RESULT', '', undefined]) {
+    assert.equal(stepTokenRefusal(stepReq({ action, args: { relay: 'this' } })), true, `action ${action}`);
+  }
+  assert.equal(stepTokenRefusal(tagPrincipal({ headers: {} }, { kind: 'step', conversationId: 'c-step' })), true, 'no body: no step_result');
+  // Every other caller: not this check's business.
+  assert.equal(stepTokenRefusal(tagPrincipal({ body: { action: 'send', args: { relay: 'linux-test' } }, headers: {} }, { kind: 'agent', agentKind: 's', conversationId: 'c-1' })), false);
+  assert.equal(stepTokenRefusal(tagPrincipal({ body: { action: 'send' }, headers: {} }, { kind: 'owner' })), false);
+  assert.equal(stepTokenRefusal({ body: { action: 'send' }, headers: {} }), false, 'an untagged request');
+  assert.equal(stepTokenRefusal(null), false);
+});
+
+test('relayToolConversationOf binds a step token to its conversation like a session agent token (S3.7)', () => {
+  assert.deepEqual(relayToolConversationOf(stepReq({ action: 'step_result' })), { conversationId: 'c-step' }, 'none named: the token\'s');
+  assert.deepEqual(relayToolConversationOf(stepReq({ conversationId: 'c-step', action: 'step_result' })), { conversationId: 'c-step' });
+  assert.deepEqual(relayToolConversationOf(stepReq({ conversationId: ' c-step ', action: 'step_result' })), { conversationId: 'c-step' }, 'trimmed');
+  assert.equal(relayToolConversationOf(stepReq({ conversationId: 'c-other', action: 'step_result' })), null, 'another one named: refused');
+  assert.equal(relayToolConversationOf(stepReq({ action: 'step_result' }, '')), null, 'a step principal without a conversation acts for none');
+  // Through Object.create (a re-dispatch keeps the principal).
+  assert.deepEqual(relayToolConversationOf(Object.create(stepReq({ action: 'step_result' }))), { conversationId: 'c-step' });
+  // The cli token and the person still name it in the body.
+  assert.deepEqual(relayToolConversationOf(tagPrincipal({ body: { conversationId: 'c-any' }, headers: {} }, { kind: 'agent', agentKind: 'c' })), { conversationId: 'c-any' });
+  assert.deepEqual(relayToolConversationOf(tagPrincipal({ body: { conversationId: 'c-any' }, headers: {} }, { kind: 'owner' })), { conversationId: 'c-any' });
+});
+
+test('the tool endpoint: a step token reaches the dispatcher with step_result for its own conversation only (S3.7)', async () => {
+  const calls = [];
+  const dispatcher = { async dispatch(input) { calls.push(input); return { status: 200, body: { ok: true } }; }, inflight: () => 0 };
+  const { route } = setup({ dispatcher });
+  const tool = route('POST /api/remote-relays/tool');
+  const result = { run: 'r-1', step: 's-1', outputs: { x: 'v' } };
+
+  const own = await callRoute(tool, stepReq({ action: 'step_result', args: result }));
+  assert.equal(own.statusCode, 200);
+  const named = await callRoute(tool, stepReq({ conversationId: 'c-step', action: 'step_result', args: { ...result, relay: 'this' } }));
+  assert.equal(named.statusCode, 200);
+  assert.deepEqual(calls.map((call) => [call.conversationId, call.action]), [['c-step', 'step_result'], ['c-step', 'step_result']]);
+
+  // Another action, another relay: 403 forbidden, nothing dispatched.
+  for (const body of [
+    { action: 'list_sessions' },
+    { action: 'send', args: { relay: 'this', session: 'c-x', text: 'hi' } },
+    { action: 'run_pipeline', args: { pipeline: 'chain' } },
+    { action: 'step_result', args: { ...result, relay: 'linux-test' } },
+  ]) {
+    const refused = await callRoute(tool, stepReq(body));
+    assert.equal(refused.statusCode, 403, JSON.stringify(body));
+    assert.equal(refused.body.code, REMOTE_RELAY_ERROR_CODES.forbidden);
+  }
+  // Another conversation named: the binding refuses it.
+  const other = await callRoute(tool, stepReq({ conversationId: 'c-other', action: 'step_result', args: result }));
+  assert.equal(other.statusCode, 403);
+  assert.equal(other.body.code, 'AUTH_CONVERSATION_MISMATCH');
+  assert.equal(calls.length, 2, 'none of the refused calls reached the dispatcher');
 });

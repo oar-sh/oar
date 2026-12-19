@@ -22,6 +22,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+import Database from 'better-sqlite3';
+
 import { createScratchRelayEnv } from './scratch-relay-env.mjs';
 import { repoRoot, reserveFreePort, waitForServerReady } from '../relay-server-harness.mjs';
 import { resolveDataDir, resolveUploadDir } from '../../server/services/data-dir-resolution.mjs';
@@ -253,10 +255,28 @@ function posixMode(file) {
   try { return (fs.statSync(file).mode & 0o777).toString(8); } catch { return null; }
 }
 
+/** What the stopped runtime left in its database: the app_settings keys and the tables with a row. */
+function databaseRows(file) {
+  const db = new Database(file, { readonly: true, fileMustExist: true });
+  try {
+    const tables = db.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all();
+    const virtual = tables.filter((table) => /^\s*CREATE\s+VIRTUAL\s+TABLE/i.test(table.sql || '')).map((table) => table.name);
+    const filled = tables
+      .map((table) => table.name)
+      .filter((name) => !virtual.some((table) => name === table || name.startsWith(`${table}_`)))
+      .filter((name) => db.prepare(`SELECT 1 FROM "${name.replace(/"/g, '""')}" LIMIT 1`).get());
+    const settingKeys = db.prepare('SELECT key FROM app_settings ORDER BY key').all().map((row) => row.key);
+    return { settingKeys, filledTables: filled };
+  } finally {
+    db.close();
+  }
+}
+
 /**
  * One whole cycle, the same for the boot test and the inventory script:
  * start; GET /api/status with and without the token; a socket handshake with
- * and without it; the runtime's own stop; the probe's record. The state root
+ * and without it; the runtime's own stop; the probe's record; what the
+ * database holds after the stop (databaseAfter). The state root
  * is removed at the end, whatever happened.
  */
 export async function runBootCycle(options = {}) {
@@ -283,6 +303,7 @@ export async function runBootCycle(options = {}) {
       socketWithoutToken,
       stop,
       probe: handle.readProbe(),
+      databaseAfter: databaseRows(handle.databasePath),
       output: handle.output(),
       statePaths: statePaths(handle.stateRoot),
       modes: process.platform === 'win32' ? null : {

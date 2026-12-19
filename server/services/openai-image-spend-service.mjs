@@ -296,9 +296,13 @@ export function createOpenAIImageSpendService({
     return false;
   }
 
-  function bookingEntry({ conversationId, turnId, runId, model, atMs, charge }) {
+  // `pipeline`: { runId, stepId, images } of a pipeline step's try, or null.
+  function bookingEntry({ conversationId, turnId, runId, model, atMs, charge, pipeline = null }) {
     const nowMs = now();
     const dayMs = Number.isFinite(atMs) && Math.abs(atMs - nowMs) <= AT_SKEW_MS ? atMs : nowMs;
+    const tag = pipeline?.runId
+      ? { pipeline: { runId: String(pipeline.runId), stepId: String(pipeline.stepId || ''), images: Number.isInteger(pipeline.images) ? pipeline.images : null } }
+      : {};
     return {
       day: localDay(dayMs),
       usd: usd(charge.costUsd),
@@ -325,6 +329,7 @@ export function createOpenAIImageSpendService({
             costSource: charge.costSource,
             costUnknown: charge.costUnknown === true,
           }],
+          ...tag,
         },
       },
     };
@@ -333,12 +338,13 @@ export function createOpenAIImageSpendService({
   /**
    * A try ended: its reservation dropped and its cost (openAIImageTryCharge;
    * null books nothing) booked, synchronously. Returns whether a row was
-   * written (false: none, or kept in memory).
+   * written (false: none, or kept in memory). A pipeline step's try names
+   * `pipeline` ({ runId, stepId, images }); its row carries them.
    */
-  function settleTry(reservation, { conversationId, turnId, runId, model, charge = null } = {}) {
+  function settleTry(reservation, { conversationId, turnId, runId, model, charge = null, pipeline = null } = {}) {
     releaseTry(reservation);
     if (!charge) return false;
-    const written = book(bookingEntry({ conversationId, turnId, runId, model, atMs: reservation?.startedAtMs, charge }));
+    const written = book(bookingEntry({ conversationId, turnId, runId, model, atMs: reservation?.startedAtMs, charge, pipeline }));
     notifyImageSpendChanged();
     return written;
   }

@@ -10,6 +10,7 @@ import {
 } from '../../shared/remote-relay-contract.mjs';
 import { RemoteRelayError, remoteRelayHttpError } from './remote-relay-client.mjs';
 import { markRemoteRelayLoopbackRequest } from './remote-relay-inbound.mjs';
+import { tagPrincipal } from './relay-principal.mjs';
 
 // The client for the local target: this relay as a relay its own agents work
 // on. It has the outbound client's `request(relay, method, path, options)`,
@@ -92,7 +93,7 @@ export function createRemoteRelayLoopbackClient({
   clearTimeoutImpl = clearTimeout,
 } = {}) {
   /** Runs one request through the handler. Resolves `{ status, text }`. */
-  function inject({ method, url, headers, body, hasBody, timeoutMs, via }) {
+  function inject({ method, url, headers, body, hasBody, timeoutMs, via, internal = false, internalScope = null }) {
     return new Promise((resolve, reject) => {
       const socket = createNullSocket();
       const req = new IncomingMessage(socket);
@@ -112,6 +113,7 @@ export function createRemoteRelayLoopbackClient({
       req.complete = true;
       req.push(null);
       markRemoteRelayLoopbackRequest(req, { via });
+      if (internal) tagPrincipal(req, { kind: 'internal', ...(internalScope || {}) });
 
       const res = new ServerResponse(req);
       res.assignSocket(socket);
@@ -190,15 +192,24 @@ export function createRemoteRelayLoopbackClient({
     if (typeof handle !== 'function') {
       throw new RemoteRelayError(REMOTE_RELAY_ERROR_CODES.unsupported, 'This relay cannot call its own API', { detail: 'no handler' });
     }
+    // The relay's own call (the pipeline engine's executors): no token, the
+    // request is tagged `internal` in-process (relay-principal.mjs).
+    const internal = caller?.internal === true;
+    // A pipeline image step's call (pipeline-executors.mjs sendImage): the step's own session, in the tag
+    // alone, so relay-auth lets it read and prompt that session and no other (INTERNAL_STEP_ROUTES).
+    const stepConversation = internal && isPlainObject(caller.pipelineStep) ? toText(caller.pipelineStep.conversationId) : '';
+    const internalScope = stepConversation ? { origin: 'pipelines', conversationId: stepConversation } : null;
     let token = '';
-    try { token = toText(getCallerToken?.(caller || {})); } catch { token = ''; }
-    if (!token) {
+    if (!internal) {
+      try { token = toText(getCallerToken?.(caller || {})); } catch { token = ''; }
+    }
+    if (!internal && !token) {
       throw new RemoteRelayError(REMOTE_RELAY_ERROR_CODES.unauthorized, 'This relay has no agent token for the calling session');
     }
     const hopCount = Number.isInteger(Number(hops)) && Number(hops) >= 0 ? Number(hops) : 0;
     const hasBody = body !== undefined;
     const headers = {
-      authorization: `Bearer ${token}`,
+      ...(internal ? {} : { authorization: `Bearer ${token}` }),
       accept: 'application/json',
       host: 'localhost',
       [REMOTE_RELAY_HEADERS.origin]: toText(getOwnRelayId?.()) || 'self',
@@ -219,6 +230,8 @@ export function createRemoteRelayLoopbackClient({
         hasBody,
         timeoutMs: effectiveTimeoutMs,
         via,
+        internal,
+        internalScope,
       });
     } catch (error) {
       if (error instanceof RemoteRelayError) throw error;

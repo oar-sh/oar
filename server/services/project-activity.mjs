@@ -14,9 +14,14 @@
 //   (project-usage.mjs): counts per slice, week, provider and billing.
 // - The home side: each paired relay asked the Inbox's way (5 s, four at a
 //   time), with the last answer kept, so a relay that sleeps shows what it
-//   said last and when. The answers pass only the listed fields. The usage
-//   of an answer is kept in the database too (project_usage_peers), so after
-//   a restart a sleeping relay's last known usage still shows.
+//   said last and when (its sessions and cards for 24 h at most). The
+//   answers pass only the listed fields. The usage of an answer is kept in
+//   the database too (project_usage_peers), so after a restart a sleeping
+//   relay's last known usage still shows.
+// - Groups (tracker level 5, project-group-activity.mjs): a level-5 relay is
+//   sent the project's groups attached there, heals its mirror from them and
+//   answers their sessions (`via: 'group'`, `groupId`) and names; the home
+//   detaches the ones it answers missing. A ref'd session has no `via`.
 
 import { REMOTE_RELAY_ERROR_CODES, REMOTE_RELAY_PROJECT_PEER_PATHS, remoteRelayOneWayAdvice } from '../../shared/remote-relay-contract.mjs';
 import { PROJECT_ERRORS, ProjectError } from './project-service.mjs';
@@ -24,6 +29,7 @@ import { cleanHintValue } from './project-session-hint.mjs';
 import { TOO_OLD } from './project-remote.mjs';
 import { isMissingRemoteRoute } from './remote-relay-replies.mjs';
 import { cleanUsage, peerKey } from './project-usage.mjs';
+import { ACTIVITY_GROUPS_MAX, activityGroupsFor, healActivityGroups, readActivityGroups } from './project-group-activity.mjs';
 
 export const PROJECT_ACTIVITY_ACTION = 'project_activity';
 // Sessions and cards one relay answers at most.
@@ -35,6 +41,9 @@ export const PROJECT_ACTIVITY_CONCURRENCY = 4;
 export const PROJECT_ACTIVITY_ASK_EVERY_MS = 30_000;
 // Answers kept (a project on one relay each), the oldest dropped first.
 export const PROJECT_ACTIVITY_KEPT_MAX = 200;
+// A kept answer older than this shows no sessions and cards, only when the
+// relay answered last (`stale: true`); its usage is kept all the same.
+export const PROJECT_ACTIVITY_STALE_HIDE_MS = 24 * 3600_000;
 
 const ID_MAX = 200;
 const TIME_MAX = 40;
@@ -71,7 +80,38 @@ function cleanSession(row) {
     sliceId: clip(row?.sliceId, ID_MAX) || null,
     working: row?.working === true,
     lastActivityAt: time(row?.lastActivityAt),
+    ...groupOf(row),
   };
+}
+
+// A group session's mark; a ref'd one has none.
+function groupOf(row) {
+  const groupId = clip(row?.groupId, ID_MAX);
+  return row?.via === 'group' && groupId ? { via: 'group', groupId } : {};
+}
+
+function cleanGroupNames(value) {
+  if (!isPlainObject(value)) return null;
+  const out = {};
+  let count = 0;
+  for (const [id, name] of Object.entries(value)) {
+    if (count >= ACTIVITY_GROUPS_MAX) break;
+    const key = clip(id, ID_MAX);
+    if (!key || key === '__proto__') continue;
+    out[key] = cleanHintValue(name, PROJECT_ACTIVITY_TITLE_MAX) || null;
+    count += 1;
+  }
+  return count ? out : null;
+}
+
+function cleanGroupIds(value) {
+  const out = [];
+  for (const id of Array.isArray(value) ? value : []) {
+    if (out.length >= ACTIVITY_GROUPS_MAX) break;
+    const clean = clip(id, ID_MAX);
+    if (clean && !out.includes(clean)) out.push(clean);
+  }
+  return out;
 }
 
 function cleanCard(row) {
@@ -101,15 +141,21 @@ function cleanRows(rows, clean, keep = () => true) {
 /**
  * One relay's activity under a project, only the listed fields: the
  * sessions (not archived), the open cards and the usage (left out when it
- * sent none). What a relay answers, and all the home keeps of an answer.
+ * sent none); the group names, the missing groups or `groupsUnknown`, each
+ * only when sent. What a relay answers, and all the home keeps of an answer.
  */
 export function cleanActivity(value) {
   const body = isPlainObject(value) ? value : {};
   const usage = cleanUsage(body.usage);
+  const groupNames = cleanGroupNames(body.groupNames);
+  const missingGroups = body.groupsUnknown === true ? [] : cleanGroupIds(body.missingGroups);
   return {
     sessions: cleanRows(body.sessions, cleanSession, (row) => row?.archived !== true),
     cards: cleanRows(body.cards, cleanCard, (row) => row?.status === 'pending'),
     ...(usage ? { usage } : {}),
+    ...(groupNames ? { groupNames } : {}),
+    ...(missingGroups.length ? { missingGroups } : {}),
+    ...(body.groupsUnknown === true ? { groupsUnknown: true } : {}),
   };
 }
 
@@ -117,7 +163,7 @@ export function cleanActivity(value) {
  * The peer side: `handlers` for createProjectPeer. `parts` from
  * createProjectParts (its filings read this relay's sessions and cards).
  */
-export function createProjectActivityHandlers({ parts }) {
+export function createProjectActivityHandlers({ parts, logger = console }) {
   return {
     async [PROJECT_ACTIVITY_ACTION]({ relayId, body }) {
       const args = isPlainObject(body?.args) ? body.args : {};
@@ -127,14 +173,17 @@ export function createProjectActivityHandlers({ parts }) {
       if (text(args.homeRelayId) !== text(relayId)) {
         throw new ProjectError(PROJECT_ERRORS.ownerOnly, 'a relay asks only about the projects it keeps', { field: 'homeRelayId' });
       }
-      const filed = parts.filings().ofProject({ homeRelayId: relayId, projectId, withActivity: true });
+      const groupCall = readActivityGroups(args);
+      // The caller's own mirror rows only (relayId is the caller's key).
+      const { groupIds, extra } = healActivityGroups(parts, text(relayId), projectId, groupCall, { logger });
+      const filed = parts.filings().ofProject({ homeRelayId: relayId, projectId, withActivity: true, ...(groupIds.length ? { groupIds } : {}) });
       let usage = null;
       try {
         usage = parts.usage?.()?.peerAnswer({ homeRelayId: relayId, projectId }) || null;
       } catch {
         usage = null;
       }
-      return { projectId, ...cleanActivity({ ...filed, usage }) };
+      return { projectId, ...cleanActivity({ ...filed, usage, ...extra }) };
     },
   };
 }
@@ -142,13 +191,16 @@ export function createProjectActivityHandlers({ parts }) {
 /**
  * The home side. `registry` lists the paired relays, `client` asks them;
  * `selfRelayId()` this relay's id; `usage()` keeps their usage answers
- * (project-usage.mjs).
+ * (project-usage.mjs); `groupLinks` the project's attached groups and the
+ * detach of missing ones (project-group-activity.mjs createHomeGroupView;
+ * without it every relay gets the call without groups).
  */
 export function createProjectActivityGather({
   registry,
   client,
   selfRelayId,
   usage = () => null,
+  groupLinks = null,
   now = () => Date.now(),
   timeoutMs = PROJECT_ACTIVITY_TIMEOUT_MS,
   concurrency = PROJECT_ACTIVITY_CONCURRENCY,
@@ -188,18 +240,48 @@ export function createProjectActivityGather({
 
   function fromKept(projectId, relay, extra = {}) {
     const last = kept.get(`${projectId} ${relayKey(relay)}`);
+    const shown = last && now() - last.at <= PROJECT_ACTIVITY_STALE_HIDE_MS ? last : null;
     return {
       ...entryOf(relay),
       reachable: true,
       seenAt: last ? new Date(last.at).toISOString() : null,
-      sessions: last ? last.sessions : [],
-      cards: last ? last.cards : [],
+      ...(last && !shown ? { stale: true } : {}),
+      sessions: shown ? shown.sessions : [],
+      cards: shown ? shown.cards : [],
+      ...(shown?.groupNames ? { groupNames: shown.groupNames } : {}),
       ...usageOf(projectId, relay, last),
       ...extra,
     };
   }
 
-  async function ask(projectId, relay) {
+  function groupViewOf(projectId) {
+    try {
+      return groupLinks?.of?.(projectId) || null;
+    } catch {
+      return null;
+    }
+  }
+
+  // The group part of the call; a relay below level 5 gets the call as before.
+  async function ask(projectId, relay, view = null) {
+    const groups = activityGroupsFor(view, relay);
+    return withGroupNote(await askOnce(projectId, relay, groups), groups);
+  }
+
+  function withGroupNote(row, groups) {
+    return groups.note && !row.note ? { ...row, note: groups.note } : row;
+  }
+
+  // A relay answered groups it does not have: detached here, those of the
+  // ones named only, and not when it could not read its groups.
+  function noteMissing(projectId, relay, groups, answer) {
+    if (!groups.args || answer.groupsUnknown || !answer.missingGroups?.length) return;
+    const named = answer.missingGroups.filter((id) => groups.named.includes(id));
+    if (!named.length) return;
+    try { groupLinks?.missing?.(projectId, relay, named); } catch {}
+  }
+
+  async function askOnce(projectId, relay, groups) {
     const state = text(relay?.lastStatus).toLowerCase();
     if (UNREACHABLE_STATES.has(state)) {
       return fromKept(projectId, relay, { reachable: false, error: clip(relay?.lastError, ERROR_MAX) || state });
@@ -210,10 +292,12 @@ export function createProjectActivityGather({
     }
     try {
       const body = await client.request(relay, 'POST', REMOTE_RELAY_PROJECT_PEER_PATHS[PROJECT_ACTIVITY_ACTION], {
-        body: { args: { projectId, homeRelayId: selfRelayId() } },
+        body: { args: { projectId, homeRelayId: selfRelayId(), ...(groups.args || {}) } },
         timeoutMs,
       });
-      const answer = { at: now(), ...cleanActivity(body) };
+      const { missingGroups: _missing, groupsUnknown: _unknown, ...cleaned } = cleanActivity(body);
+      const answer = { at: now(), ...cleaned };
+      noteMissing(projectId, relay, groups, { missingGroups: _missing, groupsUnknown: _unknown });
       remember(kept, `${projectId} ${relayKey(relay)}`, answer);
       if (answer.usage) store()?.keepPeer(projectId, relayKey(relay), answer.usage, answer.at);
       return fromKept(projectId, relay);
@@ -245,10 +329,11 @@ export function createProjectActivityGather({
    * Each paired relay's part of a project's page. `ask`: the page opened or
    * was refreshed by hand: the relays are asked, unless they were less than
    * `askEveryMs` ago; otherwise (a live refresh) none is asked and the kept
-   * answers are given.
+   * answers are given. `keptOnly`: the kept answers at once, even while an
+   * asking is under way (a paired relay's owner page never waits on them).
    */
-  async function gather(projectId, { ask: wantAsk = false } = {}) {
-    const pending = running.get(projectId);
+  async function gather(projectId, { ask: wantAsk = false, keptOnly = false } = {}) {
+    const pending = keptOnly ? null : running.get(projectId);
     if (pending) return pending;
     let relays = [];
     let listed = false;
@@ -259,17 +344,21 @@ export function createProjectActivityGather({
       relays = [];
     }
     // A gather started in the same tick may have begun asking meanwhile.
-    const started = running.get(projectId);
+    const started = keptOnly ? null : running.get(projectId);
     if (started) return started;
     const last = asked.get(projectId);
-    const due = wantAsk && (last == null || now() - last >= askEveryMs);
-    if (!due) return relays.map((relay) => fromKept(projectId, relay));
+    const due = !keptOnly && wantAsk && (last == null || now() - last >= askEveryMs);
+    if (!due) {
+      const view = relays.length ? groupViewOf(projectId) : null;
+      return relays.map((relay) => withGroupNote(fromKept(projectId, relay), activityGroupsFor(view, relay)));
+    }
     remember(asked, projectId, now());
     // A relay no longer paired leaves no usage behind.
     if (listed) {
       try { store()?.prunePeers(projectId, relays.map(relayKey)); } catch {}
     }
-    const run = pool(relays, (relay) => ask(projectId, relay)).finally(() => running.delete(projectId));
+    const view = groupViewOf(projectId);
+    const run = pool(relays, (relay) => ask(projectId, relay, view)).finally(() => running.delete(projectId));
     running.set(projectId, run);
     return run;
   }

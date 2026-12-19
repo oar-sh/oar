@@ -56,6 +56,8 @@ export const PROJECT_CHANGED_DETAIL_FIELDS = Object.freeze({
   toRelayId: 'text',
   warning: 'text',
   count: 'int',
+  // The relay the owner wrote from (a paired relay's page), when not here.
+  via: 'text',
 });
 
 const text = (value) => (typeof value === 'string' ? value.trim() : '');
@@ -72,14 +74,24 @@ function parseJson(value, fallback = null) {
 /**
  * The class of a history row's actor: one of PROJECT_CHANGED_ACTORS. The
  * person and the owner's CLI token are the owner; a paired relay's agent
- * writes as `peer` (project-peer.mjs), or as an agent of another relay.
+ * writes as `peer` (project-peer.mjs), or as an agent of another relay. A
+ * group's relay detaching a group that is gone is `relay`
+ * (project-group-system.mjs).
  */
 export function actorClass(actor, selfRelayId) {
   const record = actor && typeof actor === 'object' ? actor : {};
+  if (record.kind === 'relay') return PROJECT_CHANGED_ACTORS[3];
   if (record.kind === 'peer') return PROJECT_CHANGED_ACTORS[2];
   if (record.kind !== 'agent') return PROJECT_CHANGED_ACTORS[0];
   const relay = text(record.relayId);
   return !relay || relay === SELF_RELAY_ID || relay === text(selfRelayId) ? PROJECT_CHANGED_ACTORS[1] : PROJECT_CHANGED_ACTORS[2];
+}
+
+/** `{ actorSessionId }` when an agent of this relay made the change, else {}. */
+export function actorSessionOf(actor, selfRelayId) {
+  if (actorClass(actor, selfRelayId) !== PROJECT_CHANGED_ACTORS[1]) return {};
+  const id = text(actor.conversationId);
+  return id ? { actorSessionId: id } : {};
 }
 
 /**
@@ -160,6 +172,7 @@ export function createProjectChangedFeed({ db, selfRelayId = () => '', record, l
         const change = projectChangeOf(row);
         if (!change) continue;
         const milestoneKey = (id) => q.milestone.get(project, id)?.key || '';
+        const actor = parseJson(row.actor_json, {});
         // A move's from and to are the milestones' keys (their ids when a key is gone).
         if (change.fromMilestoneId) {
           change.from = milestoneKey(change.fromMilestoneId) || change.fromMilestoneId;
@@ -172,10 +185,13 @@ export function createProjectChangedFeed({ db, selfRelayId = () => '', record, l
           ...(change.sliceId ? { sliceId: change.sliceId, sliceKey: q.slice.get(project, change.sliceId)?.key || '' } : {}),
           change: change.change,
           ...(change.from ? { from: change.from, to: change.to } : {}),
-          actor: actorClass(parseJson(row.actor_json, {}), selfRelayId()),
+          actor: actorClass(actor, selfRelayId()),
+          ...(text(actor.via) ? { via: text(actor.via) } : {}),
           historySeq: Number(row.seq),
         };
-        made += record(detail) ? 1 : 0;
+        // The agent of this relay that made the change: for the pipelines'
+        // self check (relay-event-observers.mjs), never in the detail.
+        made += record(detail, actorSessionOf(parseJson(row.actor_json, {}), selfRelayId())) ? 1 : 0;
       }
     } catch (error) {
       logger?.warn?.(`[projects] project_changed feed failed: ${error?.message || error}`);

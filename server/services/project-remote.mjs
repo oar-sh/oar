@@ -45,7 +45,7 @@ import {
   remoteRelayActionPermission,
   remoteRelayPermissionAllows,
 } from '../../shared/remote-relay-contract.mjs';
-import { failure, isRemoteRelayError, isTransientRemoteError, isMissingRemoteRoute, shortId } from './remote-relay-replies.mjs';
+import { failure, homePermissionRefusal, isRemoteRelayError, isTransientRemoteError, isMissingRemoteRoute, shortId } from './remote-relay-replies.mjs';
 import { PROJECT_ERRORS, ProjectError, normalizeProjectKey } from './project-service.mjs';
 import { creatorLineageField, requestedProjectRef } from './session-project-ref.mjs';
 import { compactRead, findSliceIn, logCode, neededRights, planProjectWrite, projectRefusal, readAction, refusePeerOwnerStep, withCommitCheck } from './project-peer.mjs';
@@ -57,6 +57,9 @@ export const PROJECTS_CAPABILITY = 'remoteRelays.projects';
 // The tracker level that checks a write's version and refuses another
 // session's claim (PROJECT_CLAIMED).
 export const PROJECTS_WITH_VERSIONS = 3;
+// The tracker level that answers owner_page and owner_write: a paired
+// relay's person can open this relay's projects and act on them.
+export const PROJECTS_WITH_OWNER_PAGE = 4;
 const PROJECT_ID_RE = /^prj_[A-Za-z0-9_-]{1,190}$/;
 const SLICE_ID_RE = /^slc_[A-Za-z0-9_-]{1,190}$/;
 const LIST_TIMEOUT_MS = 5000;
@@ -471,7 +474,7 @@ export function createProjectRemote({
         ...(isPlainObject(body.details) ? { details: body.details } : {}),
       });
     }
-    return mapRemoteError(error, relay, { action, args });
+    return homePermissionRefusal(error, relay, action) || mapRemoteError(error, relay, { action, args });
   }
 
   // Without a mention the session's own project only: by its id, or by its

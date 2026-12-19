@@ -312,7 +312,13 @@ test('an absorbed steering turn settles the real queue rows through the real rou
 });
 
 test('a steered delivered turn persists kind=absorbed on the interrupted reply', async (t) => {
-  const { db, stmts, deps, api } = bootRelayRoutes();
+  // The relay events hear the absorbed row before the turn it joined ends (pipeline steps find their turn).
+  const heard = [];
+  const relayEventService = {
+    noteAbsorbed: ({ queueMessageId }) => heard.push(['absorbed', queueMessageId]),
+    noteTurnEnd: ({ queueMessageId }) => heard.push(['turn_end', queueMessageId]),
+  };
+  const { db, stmts, deps, api } = bootRelayRoutes({ depsOverrides: { relayEventService } });
   const cwd = fsSync.mkdtempSync(nodePathModule.join(osModule.tmpdir(), 'claude-routes-absorb-'));
   t.after(() => { fsSync.rmSync(cwd, { recursive: true, force: true }); });
 
@@ -391,6 +397,7 @@ test('a steered delivered turn persists kind=absorbed on the interrupted reply',
   const assistant2 = db.prepare(`SELECT * FROM messages WHERE id = ?`).get(row2.response_message_id);
   assert.equal(assistant2?.text, 'did both things');
   assert.notEqual(assistant2?.kind, 'absorbed', 'the steered row owns the real answer, not the merge marker');
+  assert.deepEqual(heard, [['absorbed', msg1Id], ['turn_end', msg2Id]]);
 
   assert.equal(
     db.prepare(`SELECT COUNT(*) AS cnt FROM queue WHERE status = 'processing'`).get().cnt,

@@ -1,0 +1,206 @@
+// The pipeline actions' arguments of relay_tool (shared/remote-relay-contract.mjs,
+// which imports this and re-exports the lists): their states, run controls
+// and step_result statuses, and the checks of each action's arguments.
+// SDK-free and side-effect free, like the contract.
+
+import { CONTROL_LIMITS, switchValue } from './pipeline-controls.mjs';
+
+// A pipeline's states (server/services/pipeline-service.mjs PIPELINE_STATES).
+export const REMOTE_RELAY_PIPELINE_STATES = Object.freeze(['draft', 'active']);
+// What control_run does to a run (pipeline-engine.mjs PIPELINE_CONTROL_ACTIONS
+// without the owner's `continue` of a route-loop hold).
+export const REMOTE_RELAY_PIPELINE_CONTROLS = Object.freeze(['pause', 'resume', 'cancel', 'stop', 'retry_step', 'send_back', 'cancel_step', 'retry_item', 'drop_item']);
+// The controls of one fanout item (S13.5): they take item, an item key.
+const ITEM_CONTROLS = Object.freeze(['retry_item', 'drop_item']);
+// step_result's status (S2.3).
+export const REMOTE_RELAY_STEP_RESULT_STATUSES = Object.freeze(['ok', 'failed']);
+
+function toText(value) {
+  return String(value ?? '').trim();
+}
+
+function isPlainObject(value) {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+// The checks of the pipeline actions' arguments; what a pipeline's text,
+// inputs and outputs must hold the relay that keeps it checks.
+const PIPELINE_REF_MAX = 200;
+const PIPELINE_NOTE_MAX = 2000;
+const PIPELINE_DEDUPE_MAX = 500;
+
+function pipelineText(input, key, max = PIPELINE_REF_MAX) {
+  const value = input?.[key];
+  if (value === undefined || value === null || value === '') return { ok: true };
+  if (typeof value !== 'string') return { ok: false, error: `${key} must be a string` };
+  const text = value.trim();
+  if (text.length > max) return { ok: false, error: `${key} is longer than ${max} characters` };
+  return { ok: true, value: text || undefined };
+}
+
+function pipelineNumber(input, key, { min = 1, max = Number.MAX_SAFE_INTEGER } = {}) {
+  const value = input?.[key];
+  if (value === undefined || value === null || value === '') return { ok: true };
+  const number = typeof value === 'string' && /^\s*\d+\s*$/.test(value) ? Number(value) : value;
+  if (typeof number !== 'number' || !Number.isInteger(number) || number < min || number > max) {
+    return { ok: false, error: `${key} must be a whole number from ${min}${max < Number.MAX_SAFE_INTEGER ? ` to ${max}` : ''}` };
+  }
+  return { ok: true, value: number };
+}
+
+function pipelineFlag(input, key) {
+  const value = input?.[key];
+  return value === true || toText(value).toLowerCase() === 'true';
+}
+
+/**
+ * The checks of one pipeline action's arguments, put into `args`. `invalid`
+ * makes the contract's refusal, `views` are its read views, and `runsPageMax`
+ * is the longest page of runs (the contract's list limit). `waitMax`: the
+ * longest run_pipeline wait_seconds (the relay's, as send's; unset: no cut).
+ */
+export function validatePipelineArgs(action, input, args, { invalid, views, runsPageMax, waitMax }) {
+  if (action === 'list_pipelines') return { ok: true, action, args };
+  const take = (key, check) => {
+    const result = check(input, key);
+    if (!result.ok) return result.error;
+    if (result.value !== undefined) args[key] = result.value;
+    return null;
+  };
+  const takeAll = (pairs) => pairs.map(([key, check]) => take(key, check)).find(Boolean) || null;
+  const object = (key) => {
+    const value = input?.[key];
+    if (value === undefined || value === null) return null;
+    if (!isPlainObject(value)) return `${key} must be a JSON object`;
+    args[key] = value;
+    return null;
+  };
+  const done = () => ({ ok: true, action, args });
+  let error;
+
+  if (action === 'read_pipeline') {
+    error = takeAll([['pipeline', pipelineText], ['view', pipelineText], ['rev', pipelineNumber], ['before', pipelineNumber]]);
+    if (error) return invalid(error);
+    if (!args.pipeline) return invalid('read_pipeline needs pipeline (its key or id from list_pipelines)');
+    if (args.view !== undefined) {
+      args.view = args.view.toLowerCase();
+      if (!views.includes(args.view)) return invalid(`view must be one of: ${views.join(', ')}`);
+      if (args.view === 'full') delete args.view;
+    }
+    if (args.rev !== undefined && args.before !== undefined) return invalid('read_pipeline takes rev (one revision) or before (a page of the history), not both');
+    return done();
+  }
+
+  if (action === 'update_pipeline') {
+    error = takeAll([['pipeline', pipelineText], ['state', pipelineText], ['revert', pipelineNumber], ['version', pipelineNumber]])
+      || take('note', (source, key) => pipelineText(source, key, PIPELINE_NOTE_MAX));
+    if (error) return invalid(error);
+    const text = input?.text;
+    if (text !== undefined && text !== null && text !== '') {
+      if (typeof text !== 'string') return invalid('text must be a string: the whole pipeline file');
+      args.text = text;
+    }
+    if (pipelineFlag(input, 'create')) args.create = true;
+    if (pipelineFlag(input, 'delete')) args.delete = true;
+    if (args.state !== undefined) {
+      args.state = args.state.toLowerCase();
+      if (!REMOTE_RELAY_PIPELINE_STATES.includes(args.state)) return invalid(`state must be one of: ${REMOTE_RELAY_PIPELINE_STATES.join(', ')}`);
+    }
+    const kinds = [args.create && 'create', args.delete && 'delete', args.revert !== undefined && 'revert'].filter(Boolean);
+    if (kinds.length > 1) return invalid(`update_pipeline does one thing per call, not ${kinds.join(' and ')}. Nothing was changed.`);
+    if (args.create) {
+      if (args.version !== undefined) return invalid('update_pipeline with create takes no version (a new pipeline has none). Nothing was created.');
+      if (!args.text && !args.pipeline) return invalid('update_pipeline with create needs text (the pipeline file) or pipeline (the key of an empty draft). Nothing was created.');
+      return done();
+    }
+    if (!args.pipeline) return invalid('update_pipeline needs pipeline (its key or id; with create: true the new pipeline\'s key)');
+    if (args.version === undefined) return invalid('update_pipeline needs version (the pipeline\'s version as read_pipeline showed it): a pipeline changed since is not overwritten. Nothing was changed.');
+    if (args.delete && (args.text !== undefined || args.state !== undefined)) return invalid('update_pipeline with delete takes no text or state. Nothing was changed.');
+    if (args.revert !== undefined && args.text !== undefined) return invalid('update_pipeline with revert takes the text of that revision, not text. Nothing was changed.');
+    if (!kinds.length && args.text === undefined && args.state === undefined) {
+      return invalid('update_pipeline needs something to do: text, state, delete, revert, or create');
+    }
+    return done();
+  }
+
+  if (action === 'run_pipeline') {
+    error = take('pipeline', pipelineText)
+      || take('dedupe_key', (source, key) => pipelineText(source, key, PIPELINE_DEDUPE_MAX))
+      || object('inputs');
+    if (error) return invalid(error);
+    if (!args.pipeline) return invalid('run_pipeline needs pipeline (its key or id from list_pipelines)');
+    // wait_seconds: 0 (left out) answers at once; more is cut to the relay's longest wait, as for send.
+    const wait = input?.wait_seconds;
+    if (wait !== undefined && wait !== null && toText(wait) !== '') {
+      const number = Number(wait);
+      if (!Number.isFinite(number)) return invalid('wait_seconds must be a number of seconds');
+      const asked = Math.max(0, Math.trunc(number));
+      const seconds = Math.min(asked, Number.isInteger(waitMax) && waitMax >= 0 ? waitMax : asked);
+      if (seconds > 0) args.wait_seconds = seconds;
+      if (seconds < asked) return { ...done(), waitLimitedFrom: Math.min(asked, Number.MAX_SAFE_INTEGER) };
+    }
+    return done();
+  }
+
+  if (action === 'read_run') {
+    error = takeAll([['run', pipelineText], ['pipeline', pipelineText], ['view', pipelineText], ['before', pipelineNumber]])
+      || take('limit', (source, key) => pipelineNumber(source, key, { max: runsPageMax }));
+    if (error) return invalid(error);
+    if (args.run && args.pipeline) return invalid('read_run takes run (one run) or pipeline (its runs, newest first), not both');
+    if (!args.run && !args.pipeline) return invalid('read_run needs run (a run id) or pipeline (to list its runs)');
+    if (args.view !== undefined) {
+      args.view = args.view.toLowerCase();
+      if (!views.includes(args.view)) return invalid(`view must be one of: ${views.join(', ')}`);
+      if (!args.run) return invalid('view goes with run');
+      if (args.view === 'full') delete args.view;
+    }
+    if (args.run && (args.before !== undefined || args.limit !== undefined)) return invalid('before and limit go with pipeline (a page of its runs)');
+    return done();
+  }
+
+  if (action === 'control_run') {
+    error = takeAll([['run', pipelineText], ['control', pipelineText], ['step', pipelineText], ['segment', pipelineText], ['item', pipelineText], ['pipeline', pipelineText]])
+      || object('controls');
+    if (error) return invalid(error);
+    // The other form: a pipeline's controls (the switches its file declares under controls:), not a run.
+    if (args.controls !== undefined || args.pipeline !== undefined) {
+      if (['run', 'control', 'step', 'segment', 'item'].some((key) => args[key] !== undefined)) {
+        return invalid('control_run takes pipeline with controls (set its switches) or run with control (one run), not both. Nothing was changed.');
+      }
+      if (!args.pipeline) return invalid('control_run with controls needs pipeline (its key or id from list_pipelines)');
+      const entries = Object.entries(args.controls || {});
+      if (!entries.length) return invalid('control_run with pipeline needs controls: { <key>: "on" | "off" } (read_pipeline lists its controls)');
+      if (entries.length > CONTROL_LIMITS.controls) return invalid(`controls holds at most ${CONTROL_LIMITS.controls} keys`);
+      const values = {};
+      for (const [key, raw] of entries) {
+        const value = switchValue(raw);
+        if (!value) return invalid(`controls.${key} must be on or off. Nothing was changed.`);
+        values[key] = value;
+      }
+      args.controls = values;
+      return done();
+    }
+    if (!args.run) return invalid('control_run needs run (a run id)');
+    if (!args.control) return invalid(`control_run needs control: one of ${REMOTE_RELAY_PIPELINE_CONTROLS.join(', ')}`);
+    args.control = args.control.toLowerCase();
+    if (!REMOTE_RELAY_PIPELINE_CONTROLS.includes(args.control)) return invalid(`control must be one of: ${REMOTE_RELAY_PIPELINE_CONTROLS.join(', ')}`);
+    if (args.control === 'cancel_step' && !args.step) return invalid('control_run cancel_step needs step (a step id from read_run)');
+    if (args.control === 'send_back' && !args.segment) return invalid('control_run send_back needs segment (the segment to send the work back to)');
+    if (args.segment !== undefined && args.control !== 'send_back') return invalid('segment goes with control send_back');
+    if (ITEM_CONTROLS.includes(args.control) && !args.item) return invalid(`control_run ${args.control} needs item (an item key such as split#3, as read_run lists it)`);
+    if (args.item !== undefined && !ITEM_CONTROLS.includes(args.control)) return invalid('item goes with control retry_item or drop_item');
+    if (args.control === 'drop_item' && args.step !== undefined) return invalid('control_run drop_item takes no step: it drops the whole item');
+    return done();
+  }
+
+  // step_result
+  error = takeAll([['run', pipelineText], ['step', pipelineText], ['status', pipelineText]])
+    || take('note', (source, key) => pipelineText(source, key, PIPELINE_NOTE_MAX))
+    || object('outputs');
+  if (error) return invalid(error);
+  if (!args.run || !args.step) return invalid('step_result needs run and step (the ids your step\'s prompt names)');
+  args.status = (args.status || 'ok').toLowerCase();
+  if (!REMOTE_RELAY_STEP_RESULT_STATUSES.includes(args.status)) return invalid(`status must be one of: ${REMOTE_RELAY_STEP_RESULT_STATUSES.join(', ')}`);
+  if (args.status === 'ok' && !args.outputs) return invalid('step_result with status ok needs outputs: a JSON object keyed by your step\'s output port names');
+  return done();
+}
