@@ -9,6 +9,7 @@ import { recordClaudeCliStart } from '../services/claude-session-leftovers.mjs';
 import { normalizeClaudeBilling } from '../services/claude-billing-switch-service.mjs';
 import { normalizeTurnTokenUsageReport } from '../../shared/turn-token-usage.mjs';
 import { normalizeClaudeApiUsageReport } from '../services/claude-api-usage-service.mjs';
+import { buildMayHaveRunFailure, mayHaveRunFailureText, turnStartLedgerFor } from '../services/turn-start-ledger.mjs';
 import {
   SESSION_WORKER_OWNER_LEASE_MS,
   addMsToIso,
@@ -68,7 +69,9 @@ export function registerMessagesWorkerReportRoutes(app, deps, shared) {
     normalizeRelayMode,
     DEFAULT_RELAY_MODE,
     relayActivityForQueueMessage,
+    MAX_REQUEUE_RETRIES = 5,
   } = deps;
+  const turnStarts = turnStartLedgerFor(db);
   const {
     backgroundWorkView,
     noteRestartTurnOutcome,
@@ -110,12 +113,31 @@ export function registerMessagesWorkerReportRoutes(app, deps, shared) {
         processing_at = NULL,
         attempt_id = NULL,
         next_attempt_at = ?,
-        owner_lease_expires_at = NULL
+        owner_lease_expires_at = NULL,
+        retry_count = COALESCE(retry_count, 0) + 1
     WHERE id = ?
       AND owner_sdk_session_id = ?
       AND status = 'processing'
       AND consumed_at IS NULL
   `);
+
+  // A heartbeat requeue past the retry budget, worded as the sweeps word it
+  // (turn-recovery-wiring.mjs, failRecoveredRowTerminally).
+  function recoveryLimitFailure(row, reason) {
+    const retryCount = Number(row?.retry_count || 0) + 1;
+    return {
+      failureRecord: {
+        kind: 'recovery-limit',
+        error: 'recovery-limit',
+        code: 'recovery-limit',
+        stableCode: 'relay.recovery-limit',
+        reason: String(reason || 'owner-heartbeat'),
+        retryCount,
+        failedAt: new Date().toISOString(),
+      },
+      failureText: `Relay recovery limit reached after ${retryCount} attempts (${reason}). The worker kept dying before completing this turn, so the message was failed to keep the queue moving. Send it again to retry.`,
+    };
+  }
 
   function recoverOwnedProcessingRowsForSession(
     sdkSessionId,
@@ -143,6 +165,9 @@ export function registerMessagesWorkerReportRoutes(app, deps, shared) {
     if (!rows.length) return [];
     const rowsToFail = [];
     const rowsToRecover = [];
+    // Failed with their own record: a tool had started (may have run), or
+    // the retry budget is spent (this requeue counts like every other).
+    const rowsToEnd = [];
     for (const row of rows) {
       if (String(row.kind || '') === 'continuation') {
         // A background continuation whose worker stopped claiming it has no
@@ -156,6 +181,20 @@ export function registerMessagesWorkerReportRoutes(app, deps, shared) {
       if (row.consumed_at) {
         failConsumedQueueRow(row, { reason });
         noteRestartTurnOutcome(row, 'cut');
+        continue;
+      }
+      if (turnStarts.toolStarted(row)) {
+        rowsToEnd.push({ row, failureRecord: buildMayHaveRunFailure({ reason, retryCount: Number(row.retry_count || 0) }), failureText: mayHaveRunFailureText() });
+        continue;
+      }
+      if (Number(row.retry_count || 0) + 1 >= MAX_REQUEUE_RETRIES) {
+        rowsToEnd.push({ row, ...recoveryLimitFailure(row, reason) });
+        continue;
+      }
+      // A worker that reports its turns' starts said whether a tool ran; the
+      // activity rows are the guess for one that does not.
+      if (turnStarts.started(row)) {
+        rowsToRecover.push(row);
         continue;
       }
       const relayActivityRows = stmts.listActivityByQueueMessage?.all?.(row.id);
@@ -222,10 +261,26 @@ export function registerMessagesWorkerReportRoutes(app, deps, shared) {
         noteRestartTurnOutcome(row, 'cut');
       }
     }
-    if (rowsToRecover.length || rowsToFail.length) {
+    for (const { row, failureRecord, failureText } of rowsToEnd) {
+      const failed = failQueueMessage({
+        queueRow: row,
+        messageId: row.id,
+        conversationId: row.conversation_id,
+        relayMode: normalizeRelayMode(row.relay_mode) || DEFAULT_RELAY_MODE,
+        model: row.model || null,
+        responseText: failureText,
+        failureRecord,
+        markWorkerError: false,
+      });
+      if (!failed) continue;
+      settleRelayAbortControlsForQueueMessage(row.id, { ok: false, error: failureRecord.code });
+      settleRelaySubagentAbortControlsForQueueMessage(row.id, { ok: false, error: failureRecord.code });
+      noteRestartTurnOutcome(row, failureRecord.code === 'recovery-limit' ? 'failed' : 'cut');
+    }
+    if (rowsToRecover.length || rowsToFail.length || rowsToEnd.length) {
       io.emit('queue_updated', {
         recovered: rowsToRecover.length,
-        replayBlocked: rowsToFail.length,
+        replayBlocked: rowsToFail.length + rowsToEnd.length,
         ownerSessionId: normalizedSessionId,
       });
     }
@@ -250,6 +305,14 @@ export function registerMessagesWorkerReportRoutes(app, deps, shared) {
         ...(Array.isArray(req.body?.activeQueueMessageIds) ? req.body.activeQueueMessageIds : []),
       ].map((value) => String(value || '').trim()).filter(Boolean),
     )];
+    // Rows whose finished result the worker holds and posts again until the
+    // relay takes it (shared/worker-runtime/finished-turns.mjs): they are
+    // neither requeued nor failed, and their lease is kept like a running
+    // turn's, so no sweep hands the row to another attempt meanwhile.
+    const heldResultIds = [...new Set(
+      (Array.isArray(req.body?.heldResultIds) ? req.body.heldResultIds : [])
+        .map((value) => String(value || '').trim()).filter(Boolean),
+    )].slice(0, 500);
     if (requesterSessionId) {
       const existingRequesterWorker = sessionWorkerRegistry?.getWorker?.(requesterSessionId) || null;
       const requesterPid = Number(requester?.pid);
@@ -394,6 +457,11 @@ export function registerMessagesWorkerReportRoutes(app, deps, shared) {
         });
         settleFailedHandled.push(id);
       }
+      if (heldResultIds.length) {
+        const now = new Date().toISOString();
+        const leaseExpiresAt = addMsToIso(now, SESSION_WORKER_OWNER_LEASE_MS);
+        for (const id of heldResultIds) refreshProcessingLeaseForOwnedMessage.run(leaseExpiresAt, now, id, requesterSessionId);
+      }
       if (activeQueueMessageIds.length) {
         const now = new Date().toISOString();
         const leaseExpiresAt = addMsToIso(now, SESSION_WORKER_OWNER_LEASE_MS);
@@ -404,11 +472,12 @@ export function registerMessagesWorkerReportRoutes(app, deps, shared) {
           noteRestartTurnOutcome({ id }, 'claimed');
         }
         recoverOwnedProcessingRowsForSession(requesterSessionId, {
-          excludeMessageIds: activeQueueMessageIds,
+          excludeMessageIds: [...activeQueueMessageIds, ...heldResultIds],
           reason: 'owner-heartbeat-mismatch',
         });
       } else {
         recoverOwnedProcessingRowsForSession(requesterSessionId, {
+          excludeMessageIds: heldResultIds,
           reason: 'owner-heartbeat-idle',
         });
       }

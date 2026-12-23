@@ -2,11 +2,17 @@ import { apiFetch } from './api-client.js';
 import { mountMediaGallery } from './media-gallery-ui.js';
 import { MEDIA_TEXT } from './media-gallery-model.mjs';
 import { closeSummaryModal, escHtml, summaryModalState } from './store.js';
+import { conversationToolsOffCount, handleSessionToolsEvent, renderSessionToolsPanel } from './session-tools-tab.js';
+import { TOOLS_TEXT } from './session-tools-view.mjs';
 
-// The 🧠 modal's two categories: Context (what the modal always showed, and
-// what it opens on) and Media (this session's gallery, with its count on the
-// tab). The modal body is re-rendered as one string on every refresh, so the
-// tab choice lives here and the gallery is mounted again into its panel.
+// The 🧠 modal's three categories: Context (what the modal always showed, and
+// what it opens on), Media (this session's gallery, with its count on the
+// tab) and Tools (this session's tool selection). The modal body is
+// re-rendered as one string on every refresh, so the tab choice lives here
+// and the gallery is mounted again into its panel.
+
+const CONTEXT_TABS = ['context', 'media', 'tools'];
+const knownTab = (name) => (CONTEXT_TABS.includes(name) ? name : 'context');
 
 const state = {
   conversationId: '',
@@ -17,10 +23,10 @@ const state = {
   fetchJson: (url) => apiFetch(url),
 };
 
-/** A fresh open of 🧠 starts on Context. */
-export function resetContextTab(conversationId = '') {
+/** A fresh open of 🧠 starts on Context, or on the tab asked for (the composer's tools count opens Tools). */
+export function resetContextTab(conversationId = '', tab = 'context') {
   destroyGallery();
-  state.tab = 'context';
+  state.tab = knownTab(tab);
   state.conversationId = String(conversationId || '');
   state.count = null;
 }
@@ -37,11 +43,12 @@ export function wrapContextBody(contextHtml, conversationId) {
     state.count = null;
   }
   if (!id) return contextHtml;
-  const tab = state.tab === 'media' ? 'media' : 'context';
+  const tab = knownTab(state.tab);
   const tabButton = (name, label, extra = '') => `<button type="button" class="context-tab" role="tab" data-context-tab="${name}" aria-selected="${tab === name}">${label}${extra}</button>`;
-  return `<div class="context-tab-strip" role="tablist">${tabButton('context', `🧠 ${escHtml(MEDIA_TEXT.tabContext)}`)}${tabButton('media', `🖼️ ${escHtml(MEDIA_TEXT.tabMedia)}`, `<span class="context-tab-count" data-context-media-count>${escHtml(countLabel(state.count))}</span>`)}</div>`
+  return `<div class="context-tab-strip" role="tablist">${tabButton('context', `🧠 ${escHtml(MEDIA_TEXT.tabContext)}`)}${tabButton('media', `🖼️ ${escHtml(MEDIA_TEXT.tabMedia)}`, `<span class="context-tab-count" data-context-media-count>${escHtml(countLabel(state.count))}</span>`)}${tabButton('tools', `🧰 ${escHtml(TOOLS_TEXT.tabTools)}`)}</div>`
     + `<div data-context-panel="context"${tab === 'context' ? '' : ' hidden'}>${contextHtml}</div>`
-    + `<div data-context-panel="media"${tab === 'media' ? '' : ' hidden'}></div>`;
+    + `<div data-context-panel="media"${tab === 'media' ? '' : ' hidden'}></div>`
+    + `<div data-context-panel="tools"${tab === 'tools' ? '' : ' hidden'}>${renderSessionToolsPanel(id)}</div>`;
 }
 
 function body() {
@@ -114,7 +121,7 @@ export function afterContextRender({ fetchJson = (url) => apiFetch(url) } = {}) 
 function selectTab(name) {
   const root = body();
   if (!root) return;
-  state.tab = name === 'media' ? 'media' : 'context';
+  state.tab = knownTab(name);
   root.querySelectorAll('[data-context-tab]').forEach((node) => {
     node.setAttribute('aria-selected', String(node.getAttribute('data-context-tab') === state.tab));
   });
@@ -130,13 +137,28 @@ export function initContextTabs() {
   const root = body();
   if (!root) return;
   state.bound = true;
+  root.addEventListener('change', (event) => {
+    if (summaryModalState.kind === 'context') handleSessionToolsEvent(event);
+  });
   root.addEventListener('click', (event) => {
     if (summaryModalState.kind !== 'context') return;
+    if (handleSessionToolsEvent(event)) return;
     const target = event.target instanceof Element ? event.target.closest('[data-context-tab]') : null;
     if (!target) return;
     selectTab(target.getAttribute('data-context-tab'));
   });
 }
+
+/** A session's tools or the defaults changed: the Tools panel is drawn again if it shows that session. */
+export function refreshContextToolsPanel(conversationId = '') {
+  if (summaryModalState.kind !== 'context' || !state.conversationId) return;
+  if (conversationId && String(conversationId) !== state.conversationId) return;
+  const panel = body()?.querySelector('[data-context-panel="tools"]');
+  if (panel) panel.innerHTML = renderSessionToolsPanel(state.conversationId);
+}
+
+/** How many tools a session has off: the composer label's "🧰 N off". */
+export const contextToolsOffCount = conversationToolsOffCount;
 
 export function contextTabState() {
   return { ...state };

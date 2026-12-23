@@ -1,4 +1,4 @@
-// The Pipelines view in the page (S9 items 1–5 and 7): the list of this
+// The Pipelines view in the page : the list of this
 // relay's pipelines in the transcript's place, and a pipeline's editor with
 // three tabs: the canvas (palette, SVG canvas, properties panel), the text
 // (the Markdown file with its errors at their lines) and the history
@@ -16,13 +16,17 @@
 // a 409 on Save) shows a banner to load theirs or keep editing.
 //
 // The socket also carries the engine's run edges as pipelines_changed with
-// action 'run' (lane A's contract); those never count as a new revision.
+// action 'run'; those never count as a new revision.
 //
 // Narrow screens get a read-only editor (open point 9): pan, zoom and
 // select on the canvas, the text and the history to read.
 //
-// The Runs tab is the run viewer (S9.6, pipeline-run-viewer-ui.mjs): it gets
+// The Runs tab is the run viewer (pipeline-run-viewer-ui.mjs): it gets
 // the requests, the clicks, the canvas picks and the run edges.
+//
+// The Scripts tab is the pipeline's own scripts (pipeline-script-editor.mjs),
+// each with its own Save, unsaved mark and conflict banner; leaving the
+// editor asks when a script's code or the pipeline's text is unsaved.
 
 import {
   apiFetch,
@@ -54,6 +58,7 @@ import {
   withAutoLayout,
 } from './pipeline-model-edit.mjs';
 import { PIPELINE_PROPERTIES_CSS, renderPropertiesPanel } from './pipeline-properties-panel.mjs';
+import { createScriptEditor, PIPELINE_SCRIPTS_CSS, scriptSegmentStart } from './pipeline-script-editor.mjs';
 import { createPickerSourceHold } from './provider-model-picker.mjs';
 import { createPipelineTriggerActions } from './pipeline-triggers-ui.mjs';
 import { PIPELINE_TRIGGERS_CSS } from './pipeline-triggers-view.mjs';
@@ -123,7 +128,7 @@ function addStyle() {
   if (document.getElementById('pipelines-style')) return;
   const style = document.createElement('style');
   style.id = 'pipelines-style';
-  style.textContent = `${PIPELINES_CSS}\n${PIPELINE_CANVAS_CSS}\n${PIPELINE_PROPERTIES_CSS}\n${PIPELINE_TRIGGERS_CSS}\n${PIPELINE_RUN_VIEWER_CSS}`;
+  style.textContent = `${PIPELINES_CSS}\n${PIPELINE_CANVAS_CSS}\n${PIPELINE_PROPERTIES_CSS}\n${PIPELINE_TRIGGERS_CSS}\n${PIPELINE_RUN_VIEWER_CSS}\n${PIPELINE_SCRIPTS_CSS}`;
   document.head.append(style);
 }
 
@@ -146,7 +151,7 @@ async function request(method, url, body = undefined) {
 }
 
 const pipelineUrl = (id, rest = '') => `/api/pipelines/${encodeURIComponent(id)}${rest}`;
-// Run… and the Triggers tab (S7): state on the editor, calls to the person's routes.
+// Run… and the Triggers tab: state on the editor, calls to the person's routes.
 const triggerActions = createPipelineTriggerActions({ request, pipelineUrl, editor: () => editor, renderNow: () => renderNow() });
 // The switches in the list and the editor's head: a tap flips one.
 const flips = createControlFlips({
@@ -166,9 +171,26 @@ const runs = createRunViewer({
   request,
   pipelineUrl,
   repaint: () => renderNow(),
-  // A parent or child run of another pipeline (S14.7): its editor, asked as Back asks.
-  openPipelineRun: (id, run) => { if (!editor?.dirty || globalThis.confirm?.(LEAVE_EDITOR)) void openPipeline(id, { run }); },
+  // A parent or child run of another pipeline: its editor, asked as Back asks.
+  openPipelineRun: (id, run) => { if (!unsaved() || globalThis.confirm?.(LEAVE_EDITOR)) void openPipeline(id, { run }); },
 });
+const scripts = createScriptEditor({
+  request,
+  pipelineUrl,
+  editor: () => editor,
+  renderNow: () => renderNow(),
+  ownWrite: (run) => scriptWrite(run),
+  scriptsChanged: (change) => scriptsChanged(change),
+  assignScript: (segment, name) => {
+    if (editor?.model?.segments?.[segment]) changeModel(setAt(editor.model, ['segments', segment, 'script'], name));
+  },
+  narrow: () => isNarrow(),
+});
+
+/** Whether the open editor holds anything unsaved: the pipeline's text or a script's code. */
+function unsaved() {
+  return !!editor && (editor.dirty || scripts.dirty());
+}
 
 // ─── Painting ────────────────────────────────────────────────────────────────
 
@@ -194,6 +216,7 @@ function editorBody() {
     return renderHistory(document, { ...editor.history, version: editor.pipeline.version, readOnly: readOnly || editor.dirty });
   }
   if (editor.tab === 'triggers') return triggerActions.body({ readOnly });
+  if (editor.tab === 'scripts') return scripts.body({ readOnly });
   const textBroken = editor.errors.length > 0 || !editor.model;
   const canvas = renderCanvas(document, {
     model: editor.model || {},
@@ -216,6 +239,18 @@ function editorBody() {
     onDelete: () => deleteSelected(),
     onRenameControl: (from, to) => changeModel(renameControl(editor.model, from, to)),
     onRemoveControl: (key) => removeControlAsked(key),
+    scripts: scripts.list(),
+    scriptPrograms: editor.scriptPrograms,
+    scriptPlatform: editor.scriptPlatform,
+    onNewScript: (segment) => {
+      editor.tab = 'scripts';
+      scripts.startNew({ segment });
+    },
+    onEditScript: (name) => {
+      editor.tab = 'scripts';
+      renderNow();
+      void scripts.edit(name);
+    },
   }) : null;
   const palette = readOnly || textBroken ? null : renderPalette(document, schema);
   return renderCanvasTab(document, { palette, canvas, panel });
@@ -287,7 +322,9 @@ function renderNow() {
   const area = editor.tab === 'text' ? host.querySelector('[data-pipeline-text]') : null;
   const caret = area && document.activeElement === area ? { start: area.selectionStart, end: area.selectionEnd, scroll: area.parentElement?.scrollTop || 0 } : null;
   const typing = editor.tab === 'canvas' ? focusedPanelControl(host) : null;
-  host.replaceChildren(renderEditorFrame(document, {
+  // The Scripts tab's code field stays the same element too.
+  const code = editor.tab === 'scripts' ? scripts.keep(host) : null;
+  const next = renderEditorFrame(document, {
     pipeline: editor.pipeline,
     tab: editor.tab,
     dirty: editor.dirty,
@@ -301,9 +338,13 @@ function renderNow() {
     mirror: editor.pipeline.mirror,
     runForm: triggerActions.runForm(),
     body: editorBody(),
-  }));
+    agentAccessBusy: !!editor.agentAccessBusy,
+  });
+  // Around the kept code field, which never leaves the page (its undo stays).
+  if (!scripts.repaint(host, next, code)) host.replaceChildren(next);
   host.scrollTop = top;
   restorePanelControl(host, typing);
+  scripts.restore(host, code);
   restoreSwitch(host, flipped);
   runs.restoreFocus();
   const fresh = area ? host.querySelector('[data-pipeline-text]') : null;
@@ -412,6 +453,12 @@ function freshEditor(id) {
     notice: '',
     conflict: null,
     history: { revisions: [], nextBefore: null, loading: false, failed: '', open: null },
+    // The Scripts tab (pipeline-script-editor.mjs), and what this relay finds of each program (null: unknown).
+    scripts: null,
+    scriptPrograms: null,
+    scriptPlatform: '',
+    scriptWrites: 0,
+    heardVersion: 0,
   };
 }
 
@@ -447,6 +494,8 @@ export async function openPipeline(id, { tab = 'canvas', run = '' } = {}) {
   fitToCanvas();
   if (editor.tab === 'history') void loadHistory();
   if (editor.tab === 'triggers') void triggerActions.load();
+  if (editor.tab === 'scripts') void scripts.load();
+  void loadScriptPrograms();
   runs.reset(editor.id);
   if (run) runs.openRun(run, editor.pipeline);
   if (editor.tab === 'runs') runs.show(editor.pipeline);
@@ -476,6 +525,17 @@ export async function openPipeline(id, { tab = 'canvas', run = '' } = {}) {
   return answer;
 }
 
+// What this relay finds of each program, for the panel's "Automatic (python3)";
+// a relay without the route (404) or a failed call leaves plain "Automatic".
+async function loadScriptPrograms() {
+  const open = editor;
+  const answer = await request('GET', '/api/pipelines/script-programs');
+  if (editor !== open || !editor) return;
+  editor.scriptPrograms = answer.ok && answer.body?.programs && typeof answer.body.programs === 'object' ? answer.body.programs : null;
+  editor.scriptPlatform = answer.ok && typeof answer.body?.platform === 'string' ? answer.body.platform : '';
+  if (editor.scriptPrograms && editor.tab === 'canvas' && !typingInPanel() && !pointerHeld) renderNow();
+}
+
 function initialView() {
   const host = document.getElementById('messages');
   const width = Math.max(320, (host?.clientWidth || 800) * (isNarrow() ? 1 : 0.62));
@@ -499,7 +559,7 @@ function fitToCanvas() {
 }
 
 function backToList() {
-  if (editor?.dirty && !globalThis.confirm?.(LEAVE_EDITOR)) return;
+  if (unsaved() && !globalThis.confirm?.(LEAVE_EDITOR)) return;
   editor = null;
   clearTimeout(textTimer);
   renderNow();
@@ -531,7 +591,8 @@ async function checkDraft(payload) {
   const seq = ++editor.checkSeq;
   const id = editor.id;
   editor.checking = true;
-  const answer = await request('POST', '/api/pipelines/check', payload);
+  // Checked against this pipeline's scripts (an unknown or empty one is a problem).
+  const answer = await request('POST', '/api/pipelines/check', { ...payload, pipeline: id });
   if (!editor || editor.id !== id || seq !== editor.checkSeq) return false;
   editor.checking = false;
   if (!answer.ok) {
@@ -585,6 +646,7 @@ async function save({ state = editor.state } = {}) {
     if (answer.code === 'PIPELINE_CONFLICT') editor.conflict = { text: conflictText(answer.details), keep: true };
     else editor.notice = `Not saved: ${answer.error}`;
     renderNow();
+    if (!editor.scriptWrites) settleHeardRevision(editor);
     return;
   }
   // Our own revision: its socket event is no conflict.
@@ -592,6 +654,51 @@ async function save({ state = editor.state } = {}) {
   editor.dirty = false;
   editor.notice = answer.body.unchanged ? 'Nothing to save.' : `Saved as revision ${answer.body.version}.`;
   await reload({ keepNotice: true });
+}
+
+// A script write of the Scripts tab: its own socket event is no change from
+// elsewhere (a rename makes a pipeline revision too). A revision heard while
+// it runs waits for its answer: one past the rename's own is from elsewhere.
+async function scriptWrite(run) {
+  const open = editor;
+  if (!open) return run();
+  open.scriptWrites += 1;
+  let answer = null;
+  try {
+    answer = await run();
+    return answer;
+  } finally {
+    open.scriptWrites -= 1;
+    const own = Number(answer?.body?.pipelineRev);
+    if (editor === open && open.pipeline && own > Number(open.pipeline.version)) open.pipeline = { ...open.pipeline, version: own };
+    // The pipeline's own Save still out: its event is among the heard ones, weighed once it answers.
+    if (!open.scriptWrites && !open.saving) settleHeardRevision(open);
+  }
+}
+
+function settleHeardRevision(open) {
+  const heard = Number(open.heardVersion);
+  open.heardVersion = 0;
+  if (editor !== open || !open.pipeline || !(heard > Number(open.pipeline.version))) return;
+  if (open.dirty) {
+    open.conflict = { text: conflictText({ version: heard, by: null }), keep: true };
+    renderNow();
+  } else {
+    void reload();
+  }
+}
+
+// A script was made, saved, renamed, deleted or restored: the pipeline's
+// problems change with it, and a rename rewrote its text (its new revision
+// is ours). Unsaved text is checked again instead of read again.
+function scriptsChanged({ pipelineVersion = null } = {}) {
+  if (!editor?.pipeline) return;
+  if (Number(pipelineVersion) > Number(editor.pipeline.version)) editor.pipeline = { ...editor.pipeline, version: Number(pipelineVersion) };
+  if (!editor.dirty) {
+    void reload({ keepNotice: true });
+    return;
+  }
+  void checkDraft(editor.lastEdit === 'model' && editor.model ? { model: editor.model, base: editor.text } : { text: editor.text });
 }
 
 async function reload({ keepNotice = false } = {}) {
@@ -621,6 +728,29 @@ async function ownWrite(run) {
   } finally {
     if (editor) editor.saving = false;
   }
+}
+
+// The owner's "Agents may run and control": the relay's answer is what shows.
+async function setAgentsMayRun(id) {
+  if (!editor?.pipeline || editor.pipeline.id !== id || editor.agentAccessBusy) return;
+  const on = editor.pipeline.agentsMayRun !== true;
+  editor.agentAccessBusy = true;
+  renderNow();
+  const answer = await request('POST', pipelineUrl(id, '/agents-may-run'), { on });
+  if (!editor || editor.id !== id) return;
+  editor.agentAccessBusy = false;
+  if (answer.ok) takeAgentAccess(answer.body);
+  else editor.notice = `Agents may run and control stays ${on ? 'off' : 'on'}: ${answer.error || 'the relay refused it'}`;
+  renderNow();
+}
+
+function takeAgentAccess(detail) {
+  if (!editor?.pipeline || detail?.pipelineId !== editor.pipeline.id || typeof detail.agentsMayRun !== 'boolean') return;
+  editor.pipeline = {
+    ...editor.pipeline,
+    agentsMayRun: detail.agentsMayRun,
+    ...(detail.agentsMayRunChange ? { agentsMayRunChange: detail.agentsMayRunChange } : {}),
+  };
 }
 
 async function deletePipeline() {
@@ -743,10 +873,11 @@ async function revertTo(rev) {
  * owner keeps an editor with unsaved changes (asked as Back asks).
  */
 export function mayLeavePipelinesView() {
-  if (!active || !editor?.dirty) return true;
+  if (!active || !unsaved()) return true;
   if (!globalThis.confirm?.(LEAVE_EDITOR)) return false;
   // Asked once: the leave that follows (the transcript opened on the way) does not ask again.
   editor.dirty = false;
+  if (editor.scripts?.current) editor.scripts.current.dirty = false;
   return true;
 }
 
@@ -857,7 +988,10 @@ export async function openPipelineFromAddress({ location = window.location, hist
 export function notePipelinesChanged(detail) {
   if (!active) return;
   flips.noteChange(detail);
-  if (editor?.pipeline && !editor.saving && isNewRevision(detail, editor.pipeline)) {
+  scripts.noteChange(detail);
+  if (editor?.pipeline && editor.scriptWrites && isNewRevision(detail, editor.pipeline)) {
+    editor.heardVersion = Math.max(Number(editor.heardVersion) || 0, Number(detail.version));
+  } else if (editor?.pipeline && !editor.saving && !editor.scriptWrites && isNewRevision(detail, editor.pipeline)) {
     if (editor.dirty) {
       editor.conflict = { text: conflictText({ version: detail.version, by: null }), keep: true };
       renderNow();
@@ -866,6 +1000,10 @@ export function notePipelinesChanged(detail) {
     }
   }
   if (editor?.pipeline) runs.noteChange(detail, editor.pipeline);
+  if (detail?.action === 'agents_may_run' && editor?.pipeline && !editor.agentAccessBusy) {
+    takeAgentAccess(detail);
+    renderNow();
+  }
   // A flip's event carries the switches: no list load (its repaint would take the focused switch's node).
   if (detail?.action === 'control') return;
   clearTimeout(changeTimer);
@@ -883,6 +1021,8 @@ function onClick(event) {
   let node;
   if ((node = hit('[data-pipeline-control]'))) {
     void flips.flip(node.dataset.pipelineControlOf, node.dataset.pipelineControl);
+  } else if ((node = hit('[data-pipeline-agents-may-run]'))) {
+    void setAgentsMayRun(node.dataset.pipelineAgentsMayRun);
   } else if ((node = hit('[data-pipeline-new]'))) {
     creating = { key: '', title: '' };
     createError = '';
@@ -898,9 +1038,17 @@ function onClick(event) {
     renderNow();
     if (editor.tab === 'history') void loadHistory();
     if (editor.tab === 'triggers') void triggerActions.load();
+    if (editor.tab === 'scripts') void scripts.load();
     if (editor.tab === 'runs') runs.show(editor.pipeline);
   } else if (triggerActions.click(hit)) {
     // Run…, its Close, and the hooks' actions.
+  } else if (editor && scripts.click(hit)) {
+    // The Scripts tab's: a script, New, Rename, Delete, Save, its history.
+  } else if (editor && (node = hit('[data-run-script]'))) {
+    // A step's script in a run: the Scripts tab at the revision the run used.
+    editor.tab = 'scripts';
+    renderNow();
+    void scripts.openAt({ id: node.dataset.runScript, rev: Number(node.dataset.runScriptRev) || null });
   } else if ((node = hit('[data-pipeline-save]'))) {
     void save();
   } else if ((node = hit('[data-pipeline-state]'))) {
@@ -954,6 +1102,7 @@ function bindHost() {
   host.addEventListener('click', onClick);
   host.addEventListener('keydown', (event) => {
     if (active && editor?.tab === 'runs' && runs.handleKey(event, editor.pipeline)) return;
+    if (active && editor?.tab === 'scripts' && scripts.key(event)) return;
     const own = event.target instanceof Element && !event.target.closest('[data-pipeline-control]');
     const row = active && !editor && own ? event.target.closest('.pipeline-row[data-pipeline-id]') : null;
     if (row && (event.key === 'Enter' || event.key === ' ')) {
@@ -964,6 +1113,7 @@ function bindHost() {
   host.addEventListener('submit', (event) => {
     const own = active && editor && event.target instanceof Element ? event.target.closest('form') : null;
     if (own && triggerActions.submit(own)) return event.preventDefault();
+    if (own && scripts.submit(own)) return event.preventDefault();
     const form = active && event.target instanceof Element ? event.target.closest('[data-pipeline-new-form]') : null;
     if (!form) return;
     event.preventDefault();
@@ -974,6 +1124,7 @@ function bindHost() {
   });
   host.addEventListener('input', (event) => {
     if (active && editor && event.target instanceof Element && event.target.matches('[data-pipeline-text]')) textEdited(event.target.value);
+    else if (active && editor && event.target instanceof Element && scripts.input(event.target)) return;
     else if (active && editor && event.target instanceof Element) triggerActions.input(event.target);
   });
   // A pointer held on the canvas or the palette: a drag (see takePendingPicker).
@@ -1020,6 +1171,8 @@ function bindHost() {
     onAdd: (type, at) => {
       if (!editor?.model || canvasState().readOnly) return;
       const { model, key } = addSegment(editor.model, schema, type, at);
+      // A script segment starts as a script of this pipeline, not a placeholder command.
+      if (type === 'script') model.segments[key] = scriptSegmentStart(model.segments[key], scripts.list());
       changeModel(model, { selection: { segment: key } });
       // Added by a tap: it goes next to the others, and the view follows so it shows.
       if (!at) fitToCanvas();
@@ -1050,7 +1203,7 @@ export function startPipelines() {
   const messages = document.getElementById('messages');
   if (messages && typeof MutationObserver === 'function') new MutationObserver(syncButton).observe(messages, { childList: true });
   window.addEventListener?.('beforeunload', (event) => {
-    if (active && editor?.dirty) {
+    if (active && unsaved()) {
       event.preventDefault();
       event.returnValue = '';
     }

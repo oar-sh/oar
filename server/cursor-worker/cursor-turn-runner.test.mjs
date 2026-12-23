@@ -956,7 +956,7 @@ test('a delivered attemptId is echoed on write lanes and absent for legacy rows'
   assert.ok(!('attemptId' in legacyStream.body));
 });
 
-test('a stale_attempt 409 on the response is dropped; other failures still requeue with the fence', async () => {
+test('a stale_attempt 409 on the response is dropped; a result the relay cannot store is kept, never requeued', async () => {
   const staleCalls = [];
   const staleApi = async (method, routePath, body) => {
     staleCalls.push({ method, routePath, body });
@@ -989,9 +989,16 @@ test('a stale_attempt 409 on the response is dropped; other failures still reque
     startCursorRunImpl: queuedTurns([[evInit(), evDelta('retry me.'), evFinished()]]),
   }));
   await failRunner.handlePendingPayload({ message: { ...baseMessage, attemptId: 'attempt-1' } });
-  const requeue = failCalls.find((call) => call.routePath === '/api/requeue');
-  assert.ok(requeue, 'a non-stale response failure still falls back to requeue');
-  assert.deepEqual(requeue.body, { messageId: 'q-1', attemptId: 'attempt-1' }, 'the requeue itself is fenced');
+  assert.ok(!failCalls.find((call) => call.routePath === '/api/requeue'), 'a turn that ran is never requeued');
+  assert.deepEqual(failRunner.finishedTurns.heldIds(), ['q-1']);
+  // The row comes back (the relay requeued it on its own): the kept result
+  // goes under the new attempt.
+  assert.equal(failRunner.finishedTurns.redeliver({ id: 'q-1', attemptId: 'attempt-2' }), true);
+  await new Promise((resolve) => setImmediate(resolve));
+  const reposts = failCalls.filter((call) => call.routePath === '/api/response');
+  assert.equal(reposts.at(-1).body.attemptId, 'attempt-2');
+  assert.equal(reposts.at(-1).body.text, reposts[0].body.text);
+  failRunner.finishedTurns.stop();
 });
 
 test('a mode nudge swallowed by a failed turn is re-injected on the next attempt', async () => {
@@ -1065,4 +1072,204 @@ test('an agent that fails to start because the folder went away meanwhile is put
     assert.equal(failure.message, `The working directory of this conversation no longer exists: ${folder}.`);
     assert.match(failure.guidance || '', /Change CWD/);
   }
+});
+
+test('a delivered turn reports its start and its first tool call once each, under its attempt', async () => {
+  const stub = makeApiStub();
+  const events = [
+    { actions: [{ channel: 'init', payload: { model: 'sonnet-4.5' } }] },
+    { actions: [{ channel: 'stream', payload: { text: 'Looking.', done: false, subagentRunId: null } }] },
+    { actions: [{ channel: 'activity', payload: { text: 'Tool (shell): ls', subagentRunId: null, toolCall: true } }] },
+    { actions: [{ channel: 'activity', payload: { text: 'Tool (read): a.txt', subagentRunId: 'call-9', toolCall: true } }] },
+    { actions: [{ channel: 'result', payload: { text: 'Done.', isError: false, subtype: 'finished', usage: null, totalCostUsd: null } }] },
+  ];
+  const runner = createCursorTurnRunner(baseRunnerOptions(stub, {
+    createAgentHandleImpl: recordingHandleFactory({ createCalls: [], closes: [] }),
+    startCursorRunImpl: queuedTurns([events]),
+    createNormalizerImpl: () => ({
+      normalize: (event) => (Array.isArray(event?.actions) ? event.actions : []),
+      finalStreamText: () => '',
+      get model() { return 'sonnet-4.5'; },
+    }),
+  }));
+
+  await runner.handlePendingPayload({ message: { ...baseMessage, attemptId: 'att-7' } });
+  const reports = stub.calls.filter((call) => call.routePath === '/api/turn-started');
+  assert.deepEqual(reports.map((call) => call.body), [
+    { messageId: 'q-1', attemptId: 'att-7', conversationId: 'conv-1' },
+    { messageId: 'q-1', attemptId: 'att-7', conversationId: 'conv-1', toolStarted: true },
+  ]);
+  const firstTool = stub.calls.findIndex((call) => call.routePath === '/api/activity');
+  const toolReport = stub.calls.findIndex((call) => call.routePath === '/api/turn-started' && call.body.toolStarted);
+  assert.ok(toolReport < firstTool, 'the tool report goes out before the tool line');
+});
+
+test('after a tool ran, a crash requeue and a no-output requeue both say toolStarted', async () => {
+  const stub = makeApiStub();
+  // The SDK can report a call first as completed: it still ran.
+  const toolDone = { source: 'stream', message: { type: 'tool_call', call_id: 'call-2', name: 'shell', status: 'completed', args: { command: 'ls' } } };
+  let midTurnAttempt = 'unset';
+  const runner = createCursorTurnRunner(baseRunnerOptions(stub, {
+    createAgentHandleImpl: recordingHandleFactory({ createCalls: [], closes: [] }),
+    startCursorRunImpl: queuedTurns([() => ({
+      async* [Symbol.asyncIterator]() {
+        yield evInit();
+        yield toolDone;
+        midTurnAttempt = runner.getActiveQueueAttempt();
+      },
+      async cancel() {},
+      get runId() { return 'run-1'; },
+    })]),
+  }));
+  await runner.handlePendingPayload({ message: { ...baseMessage, attemptId: 'att-9' } });
+  assert.deepEqual(midTurnAttempt, { id: 'q-1', attemptId: 'att-9', toolStarted: true }, 'what the crash guard sends');
+  const requeue = stub.calls.find((call) => call.routePath === '/api/requeue');
+  assert.deepEqual(requeue.body, { messageId: 'q-1', attemptId: 'att-9', toolStarted: true });
+});
+
+test('the real normalizer marks a running tool call so the turn reports it', async () => {
+  const stub = makeApiStub();
+  const toolRunning = { source: 'stream', message: { type: 'tool_call', call_id: 'call-1', name: 'shell', status: 'running', args: { command: 'ls' } } };
+  const runner = createCursorTurnRunner(baseRunnerOptions(stub, {
+    createAgentHandleImpl: recordingHandleFactory({ createCalls: [], closes: [] }),
+    startCursorRunImpl: queuedTurns([[evInit(), toolRunning, evDelta('done.'), evFinished()]]),
+  }));
+  await runner.handlePendingPayload({ message: { ...baseMessage, attemptId: 'att-8' } });
+  const reports = stub.calls.filter((call) => call.routePath === '/api/turn-started');
+  assert.deepEqual(reports.map((call) => Boolean(call.body.toolStarted)), [false, true]);
+});
+
+// ---------------------------------------------------------- tool selection --
+
+const toolsMap = (overrides = {}) => ({
+  relay_tool: true, preview: true, 'builtin.shell': true, 'builtin.edit': true, 'builtin.read': true,
+  'builtin.web': true, 'builtin.subagents': true, 'builtin.skills': true, ...overrides,
+});
+
+test('the tool selection: OAR tools that are off are left out of the handle, ask_user stays', async () => {
+  const stub = makeApiStub();
+  const createCalls = [];
+  const runner = createCursorTurnRunner(baseRunnerOptions(stub, {
+    createAgentHandleImpl: recordingHandleFactory({ createCalls, closes: [] }),
+    startCursorRunImpl: queuedTurns([[evInit(), evDelta('ok.'), evFinished()]]),
+    getSessionTools: () => toolsMap({ relay_tool: false, preview: false }),
+  }));
+  await runner.handlePendingPayload({ message: { ...baseMessage } });
+  assert.deepEqual(Object.keys(createCalls[0].customTools), ['ask_user']);
+});
+
+test('the tool selection: every tool on or no map registers ask_user, preview and relay_tool', async () => {
+  for (const tools of [null, toolsMap()]) {
+    const stub = makeApiStub();
+    const createCalls = [];
+    const runner = createCursorTurnRunner(baseRunnerOptions(stub, {
+      createAgentHandleImpl: recordingHandleFactory({ createCalls, closes: [] }),
+      startCursorRunImpl: queuedTurns([[evInit(), evDelta('ok.'), evFinished()]]),
+      getSessionTools: () => tools,
+    }));
+    await runner.handlePendingPayload({ message: { ...baseMessage } });
+    assert.deepEqual(Object.keys(createCalls[0].customTools), ['ask_user', 'preview', 'relay_tool'], JSON.stringify(tools));
+  }
+});
+
+test('a changed tool selection rebuilds the handle on the same durable agent; skills alone does not (Cursor has none)', async () => {
+  const stub = makeApiStub();
+  const createCalls = [];
+  const closes = [];
+  let tools = toolsMap();
+  const runner = createCursorTurnRunner(baseRunnerOptions(stub, {
+    createAgentHandleImpl: recordingHandleFactory({ createCalls, closes, agentIds: ['agent-a'] }),
+    startCursorRunImpl: queuedTurns([
+      [evInit(), evDelta('one.'), evFinished()],
+      [evInit(), evDelta('two.'), evFinished()],
+      [evInit(), evDelta('three.'), evFinished()],
+      [evInit(), evDelta('four.'), evFinished()],
+    ]),
+    getSessionTools: () => tools,
+  }));
+  await runner.handlePendingPayload({ message: { ...baseMessage } });
+  assert.deepEqual(createCalls[0].disallowedTools, [], 'every tool on: nothing disallowed');
+  tools = toolsMap({ 'builtin.skills': false });
+  await runner.handlePendingPayload({ message: { ...baseMessage, id: 'q-2' } });
+  assert.equal(createCalls.length, 1, 'Cursor has no skills tool: nothing to rebuild');
+
+  tools = toolsMap({ 'builtin.skills': false, 'builtin.shell': false, 'builtin.web': false });
+  await runner.handlePendingPayload({ message: { ...baseMessage, id: 'q-3' } });
+  assert.equal(createCalls.length, 2);
+  assert.deepEqual(closes, ['agent-a'], 'the old handle is closed');
+  assert.equal(createCalls[1].agentId, 'agent-a', 'resumed: the same durable agent, so the history stays');
+  assert.deepEqual(createCalls[1].disallowedTools, ['shell', 'webSearch', 'webFetch', 'fetch'], 'passed again on the resume');
+  assert.deepEqual(Object.keys(createCalls[1].customTools), ['ask_user', 'preview', 'relay_tool']);
+
+  tools = toolsMap({ 'builtin.shell': false, 'builtin.web': false, relay_tool: false });
+  await runner.handlePendingPayload({ message: { ...baseMessage, id: 'q-4' } });
+  assert.equal(createCalls.length, 3);
+  assert.equal(createCalls[2].agentId, 'agent-a');
+  assert.deepEqual(createCalls[2].disallowedTools, ['shell', 'webSearch', 'webFetch', 'fetch']);
+  assert.deepEqual(Object.keys(createCalls[2].customTools), ['ask_user', 'preview']);
+});
+
+test('the tool selection on create: the built-ins of the kinds that are off go to the SDK as disallowedTools', async () => {
+  const stub = makeApiStub();
+  const createCalls = [];
+  const runner = createCursorTurnRunner(baseRunnerOptions(stub, {
+    createAgentHandleImpl: recordingHandleFactory({ createCalls, closes: [] }),
+    startCursorRunImpl: queuedTurns([[evInit(), evDelta('ok.'), evFinished()]]),
+    getSessionTools: () => toolsMap({ 'builtin.edit': false, 'builtin.read': false, 'builtin.subagents': false }),
+  }));
+  await runner.handlePendingPayload({ message: { ...baseMessage } });
+  assert.deepEqual(createCalls[0].disallowedTools, ['edit', 'delete', 'applyAgentDiff', 'generateImage', 'read', 'grep', 'glob', 'ls', 'semSearch', 'readLints', 'task']);
+  assert.equal(createCalls[0].disallowedTools.includes('mcp'), false, 'mcp carries OAR tools and stays on');
+});
+
+test('the tool selection: when the durable agent cannot be resumed, the fresh agent gets the same selection', async () => {
+  const stub = makeApiStub();
+  const createCalls = [];
+  const runner = createCursorTurnRunner(baseRunnerOptions(stub, {
+    createAgentHandleImpl: async (options) => {
+      createCalls.push(options);
+      if (options.agentId) throw new Error('agent not found');
+      return { agent: {}, agentId: 'agent-fresh', close: async () => {} };
+    },
+    startCursorRunImpl: queuedTurns([[evInit(), evDelta('fresh.'), evFinished()]]),
+    getSessionTools: () => toolsMap({ 'builtin.shell': false, relay_tool: false }),
+  }));
+  await runner.handlePendingPayload({ message: { ...baseMessage, cursorAgentId: 'agent-gone' } });
+  assert.equal(createCalls.length, 2);
+  assert.equal(createCalls[1].agentId, '', 'the fallback is a fresh agent');
+  for (const call of createCalls) {
+    assert.deepEqual(call.disallowedTools, ['shell'], `agentId ${JSON.stringify(call.agentId)}`);
+    assert.deepEqual(Object.keys(call.customTools), ['ask_user', 'preview'], `agentId ${JSON.stringify(call.agentId)}`);
+  }
+});
+
+test('an unchanged tool selection keeps the same handle over the next turns', async () => {
+  const stub = makeApiStub();
+  const createCalls = [];
+  const closes = [];
+  const runner = createCursorTurnRunner(baseRunnerOptions(stub, {
+    createAgentHandleImpl: recordingHandleFactory({ createCalls, closes, agentIds: ['agent-a'] }),
+    startCursorRunImpl: queuedTurns([
+      [evInit(), evDelta('one.'), evFinished()],
+      [evInit(), evDelta('two.'), evFinished()],
+      [evInit(), evDelta('three.'), evFinished()],
+    ]),
+    // A fresh object each read, with something off: equal by value, not by identity.
+    getSessionTools: () => toolsMap({ 'builtin.web': false, preview: false }),
+  }));
+  for (const id of ['q-1', 'q-2', 'q-3']) await runner.handlePendingPayload({ message: { ...baseMessage, id } });
+  assert.equal(createCalls.length, 1, 'built once');
+  assert.deepEqual(closes, [], 'never closed for the selection');
+});
+
+// The worker runs only as a process linked to a relay (main() at import), so
+// its wiring is pinned by its text: the launch map from OAR_SESSION_TOOLS,
+// the runner reading the live variable, and each delivery's map taken before
+// the turn is handed on.
+test('the worker hands the runner its tool selection: OAR_SESSION_TOOLS at launch, then each delivery before its turn', () => {
+  const source = fs.readFileSync(new URL('./cursor-session-worker.mjs', import.meta.url), 'utf8');
+  assert.match(source, /\n\s+let sessionTools = sessionToolsFromEnv\(process\.env\);\n/);
+  assert.match(source, /\n\s+getSessionTools: \(\) => sessionTools,\n/);
+  assert.match(source, /onDeliver: async \(pending, reason\) => \{[\s\S]*?\n\s+sessionTools = resolveDeliveredSessionTools\(sessionTools, pending\?\.settings\);\n\s+try \{\n\s+return await turnRunner\.handlePendingPayload\(pending\);/);
+  assert.equal(source.match(/sessionTools = /g).length, 2, 'set at launch and on delivery, nowhere else');
 });

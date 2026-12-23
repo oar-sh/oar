@@ -8,6 +8,7 @@ import {
   BOT_FLAG_DEFAULTS,
   BOT_POLL_STATES,
   BotServiceError,
+  HELD_POLL_DELAY_MS,
   LINKED_REPLY_TEXT,
   LINK_CODE_MAX_TRIES,
   LINK_CODE_TTL_MS,
@@ -59,7 +60,7 @@ const message = (updateId, chatId, text, type = 'private') => ({
   message: { message_id: updateId, chat: { id: chatId, type }, from: { id: chatId }, text },
 });
 
-function setup({ answers = {}, onLinkedUpdate = null } = {}) {
+function setup({ answers = {}, onLinkedUpdate = null, isHeld = undefined, noteStorageError = undefined } = {}) {
   const db = new Database(':memory:');
   db.pragma('foreign_keys = ON');
   applySchema(db);
@@ -80,6 +81,8 @@ function setup({ answers = {}, onLinkedUpdate = null } = {}) {
     random: () => 0.5,
     pollSeconds: 0,
     onLinkedUpdate,
+    isHeld,
+    noteStorageError,
     setTimer: (fn, delay) => { const timer = { fn, delay, cleared: false }; timers.push(timer); return timer; },
     clearTimer: (timer) => { if (timer) timer.cleared = true; },
   });
@@ -128,6 +131,65 @@ test('/start CODE from a private chat links it, answers there, and the offset mo
   assert.equal(polls[0].body.offset, undefined);
   assert.equal(polls[1].body.offset, 11);
   assert.deepEqual(polls[1].body.allowed_updates, ['message', 'callback_query']);
+});
+
+test('on storage hold a round fetches nothing; a hold that starts mid-round leaves the rest for later', async () => {
+  let heldCalls = null; // null: held; a number: the isHeld call that holds again
+  let calls = 0;
+  const ctx = setup({ isHeld: () => { calls += 1; return heldCalls === null || calls >= heldCalls; } });
+  const id = seedBot(ctx);
+  const fake = setupAnswers(ctx, { getUpdates: [ok([message(10, STRANGER_CHAT, 'one'), message(11, STRANGER_CHAT, 'two')])] });
+  assert.equal(await ctx.service.pollOnce(id), HELD_POLL_DELAY_MS);
+  assert.deepEqual(fake.calls, [], 'no getUpdates while held');
+  // Free before the fetch, the first update and its offset; held before the second.
+  calls = 0;
+  heldCalls = 4;
+  assert.equal(await ctx.service.pollOnce(id), HELD_POLL_DELAY_MS);
+  assert.equal(ctx.repository.get(id).pollingOffset, 11, 'the second update is fetched again after the hold');
+});
+
+test('a storage error while an update is handled holds the round: noted, the rest comes again', async () => {
+  const seen = [];
+  const noted = [];
+  const ctx = setup({
+    onLinkedUpdate: ({ update }) => { seen.push(update.update_id); throw Object.assign(new Error('disk I/O error'), { code: 'SQLITE_IOERR' }); },
+    noteStorageError: (error, where) => { noted.push([error.code, where]); },
+  });
+  const id = seedBot(ctx);
+  ctx.repository.setChatId(id, String(OWNER_CHAT));
+  setupAnswers(ctx, { getUpdates: [ok([message(80, OWNER_CHAT, 'one'), message(81, OWNER_CHAT, 'two')])] });
+  assert.equal(await ctx.service.pollOnce(id), HELD_POLL_DELAY_MS);
+  assert.deepEqual(seen, [80], 'no further update is handled');
+  assert.deepEqual(noted, [['SQLITE_IOERR', `bot ${id}: an update`]]);
+  assert.equal(ctx.repository.get(id).pollingOffset, 0, 'the offset stays: the update comes again');
+});
+
+test('an offset that cannot be stored holds the round: noted, no update is handled twice', async () => {
+  const seen = [];
+  const noted = [];
+  const ctx = setup({
+    onLinkedUpdate: ({ update }) => { seen.push(update.update_id); },
+    noteStorageError: (error, where) => { noted.push([error.code, where]); },
+  });
+  const id = seedBot(ctx);
+  ctx.repository.setChatId(id, String(OWNER_CHAT));
+  ctx.repository.setPollingOffset = () => { throw Object.assign(new Error('database or disk is full'), { code: 'SQLITE_FULL' }); };
+  setupAnswers(ctx, { getUpdates: [ok([message(90, OWNER_CHAT, 'one'), message(91, OWNER_CHAT, 'two')])] });
+  assert.equal(await ctx.service.pollOnce(id), HELD_POLL_DELAY_MS);
+  assert.deepEqual(seen, [90], 'the second update waits for a stored offset');
+  assert.deepEqual(noted, [['SQLITE_FULL', `bot ${id}: the polling offset`]]);
+});
+
+test('a hold that starts while an update is handled leaves its offset unchanged', async () => {
+  let held = false;
+  const seen = [];
+  const ctx = setup({ isHeld: () => held, onLinkedUpdate: ({ update }) => { seen.push(update.update_id); held = true; } });
+  const id = seedBot(ctx);
+  ctx.repository.setChatId(id, String(OWNER_CHAT));
+  setupAnswers(ctx, { getUpdates: [ok([message(95, OWNER_CHAT, 'one'), message(96, OWNER_CHAT, 'two')])] });
+  assert.equal(await ctx.service.pollOnce(id), HELD_POLL_DELAY_MS);
+  assert.deepEqual(seen, [95]);
+  assert.equal(ctx.repository.get(id).pollingOffset, 0, 'the interrupted update comes again after the hold');
 });
 
 // New answers for the fake Telegram, and a clean call list.

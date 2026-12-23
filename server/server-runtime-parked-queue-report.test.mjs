@@ -24,7 +24,7 @@ test('the parked-queue report comes from the queue gate service and runs from on
 test('the report runs once at start, after the first stale recovery', () => {
   const call = runtimeSource.indexOf(BOOT_CALL);
   assert.notEqual(call, -1, 'a top-level call, not in a timer or a handler');
-  const firstRecovery = runtimeSource.indexOf('\nrecoverStaleMessages(); // run immediately on startup\n');
+  const firstRecovery = runtimeSource.indexOf('\nrecoverStaleMessagesUnlessHeld(); // run immediately on startup\n');
   assert.notEqual(firstRecovery, -1);
   assert.ok(firstRecovery < call, 'after the stale rows of the last run went back to the queue');
 });

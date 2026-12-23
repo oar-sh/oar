@@ -5,7 +5,9 @@
 
 const MAX_NAME_BYTES = 255;
 const WINDOWS_FORBIDDEN_CHARS = /[<>:"|?*\u0000-\u001f]/;
-const WINDOWS_RESERVED_NAMES = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
+// The device names, the console's CONIN$ and CONOUT$, and the COM and LPT
+// ports 1 to 9, the superscript ¹ ² ³ among them.
+const WINDOWS_RESERVED_NAMES = /^(con|prn|aux|nul|conin\$|conout\$|com[1-9\u00b9\u00b2\u00b3]|lpt[1-9\u00b9\u00b2\u00b3])(\..*)?$/i;
 
 /**
  * Validate a name. Returns `{ ok: true, name }` with the trimmed name, or

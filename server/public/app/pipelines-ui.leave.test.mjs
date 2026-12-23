@@ -1,0 +1,329 @@
+// The Pipelines view with only a script's code unsaved: every way out of
+// the editor asks (Back, reload, another pipeline, a run of another
+// pipeline), and a pipeline revision heard during a script write is weighed
+// once its answer is in. The page module itself, over a fake relay.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { JSDOM } from 'jsdom';
+
+import { pipelineSchema } from '../../routes/pipeline-routes.mjs';
+
+const dom = new JSDOM('<!doctype html><html><head></head><body><div id="chat-title"></div><div id="messages"></div></body></html>', { url: 'http://localhost/' });
+const { window } = dom;
+globalThis.window = window;
+globalThis.document = window.document;
+globalThis.localStorage = window.localStorage;
+globalThis.sessionStorage = window.sessionStorage;
+globalThis.Element = window.Element;
+globalThis.MutationObserver = window.MutationObserver;
+// The page's window is the event target the module listens on (pointerup, beforeunload).
+globalThis.addEventListener = window.addEventListener.bind(window);
+globalThis.removeEventListener = window.removeEventListener.bind(window);
+Object.defineProperty(globalThis, 'navigator', { value: window.navigator, configurable: true, writable: true });
+
+const SCRIPT = { id: 'psc_a', name: 'room.py', version: 3, lines: 1, size: 11, empty: false, usedBy: [] };
+const pipeline = (id, version = 7) => ({
+  id, key: id.replace('ppl_', 'demo-'), title: id, version, text: '---\npipeline: demo\n---\n', model: null,
+  errors: [], problems: [], state: 'draft', scripts: [SCRIPT],
+});
+
+// The relay: by "METHOD path", a body or a function giving one; else a 404.
+const routes = new Map();
+const calls = [];
+function route(key, answer) {
+  routes.set(key, answer);
+}
+function resetRoutes() {
+  routes.clear();
+  route('GET /api/pipelines', { ok: true, pipelines: [] });
+  route('GET /api/pipelines/schema', JSON.parse(JSON.stringify(pipelineSchema())));
+  for (const id of ['ppl_1', 'ppl_2']) route(`GET /api/pipelines/${id}`, { ok: true, pipeline: pipeline(id) });
+  route('GET /api/pipelines/ppl_1/scripts?deleted=1', { ok: true, scripts: [SCRIPT] });
+  route('GET /api/pipelines/ppl_1/scripts/psc_a', { ok: true, script: { ...SCRIPT, code: 'print("a")\n' } });
+}
+globalThis.fetch = async (target, options = {}) => {
+  const url = new URL(String(target), 'http://localhost/');
+  const key = `${options.method || 'GET'} ${url.pathname}${url.search}`;
+  calls.push(key);
+  const found = routes.get(key);
+  const body = typeof found === 'function' ? await found(options) : found;
+  if (body === undefined) return { ok: false, status: 404, json: async () => ({ error: 'not here' }) };
+  // A refusal: { status, refusal } with the relay's error body.
+  if (body?.refusal) return { ok: false, status: body.status, json: async () => body.refusal };
+  return { ok: true, status: 200, json: async () => body };
+};
+console.error = () => {};
+
+const asked = [];
+let answerYes = false;
+globalThis.confirm = (text) => { asked.push(text); return answerYes; };
+window.confirm = globalThis.confirm;
+
+const ui = await import('./pipelines-ui.js');
+ui.startPipelines();
+
+const LEAVE = 'Leave the editor? Your unsaved changes are lost.';
+const ticks = async (count = 4) => { for (let at = 0; at < count; at += 1) await new Promise((resolve) => setTimeout(resolve, 0)); };
+const messages = () => document.getElementById('messages');
+const openId = () => messages().querySelector('.pipeline-editor')?.dataset.pipelineId || '';
+const click = (selector) => {
+  const node = messages().querySelector(selector);
+  assert.ok(node, `${selector} in ${messages().innerHTML.slice(0, 400)} after ${calls.join(', ')}`);
+  node.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+};
+
+/** ppl_1's editor at the Scripts tab, room.py's code typed into and not saved; the pipeline itself unchanged. */
+async function unsavedScript() {
+  resetRoutes();
+  answerYes = true;
+  if (!ui.isPipelinesViewActive()) await ui.togglePipelinesView({ focus: 'ppl_1' });
+  else await ui.openPipeline('ppl_1');
+  await ticks();
+  click('[data-pipeline-tab="scripts"]');
+  await ticks();
+  click('[data-script-pick="psc_a"]');
+  await ticks();
+  const area = messages().querySelector('textarea[data-script-code]');
+  area.value = 'mine\n';
+  area.dispatchEvent(new window.Event('input', { bubbles: true }));
+  assert.equal(openId(), 'ppl_1');
+  assert.ok(![...messages().querySelectorAll('.pipeline-dirty')].some((mark) => mark.textContent === 'unsaved changes'), 'the pipeline itself is not unsaved');
+  asked.length = 0;
+  calls.length = 0;
+  answerYes = false;
+  return area;
+}
+
+test('Back with only a script unsaved asks; No keeps the editor and the code', async () => {
+  const area = await unsavedScript();
+  ui.closePipelineEditor();
+  click('[data-pipeline-back]');
+  assert.deepEqual(asked, [LEAVE, LEAVE]);
+  assert.equal(ui.isPipelineEditorOpen(), true);
+  assert.equal(messages().querySelector('textarea[data-script-code]'), area);
+  assert.equal(area.value, 'mine\n');
+  answerYes = true;
+  ui.closePipelineEditor();
+  assert.equal(ui.isPipelineEditorOpen(), false);
+});
+
+test('reload or closing the page with only a script unsaved: the browser asks', async () => {
+  await unsavedScript();
+  const leaving = new window.Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(leaving);
+  assert.equal(leaving.defaultPrevented, true);
+});
+
+test('another pipeline with only a script unsaved asks; No stays', async () => {
+  await unsavedScript();
+  assert.equal(ui.mayLeavePipelinesView(), false);
+  assert.equal(await ui.togglePipelinesView({ focus: 'ppl_2' }), null);
+  assert.deepEqual(asked, [LEAVE, LEAVE]);
+  assert.equal(openId(), 'ppl_1');
+  assert.ok(!calls.includes('GET /api/pipelines/ppl_2'), 'ppl_2 not even read');
+  answerYes = true;
+  await ui.togglePipelinesView({ focus: 'ppl_2' });
+  await ticks();
+  assert.equal(openId(), 'ppl_2');
+});
+
+test('a run of another pipeline, from the Runs tab, with only a script unsaved asks; No stays', async () => {
+  await unsavedScript();
+  click('[data-pipeline-tab="runs"]');
+  await ticks();
+  const link = document.createElement('button');
+  link.dataset.runOpenRun = 'run_9';
+  link.dataset.runOpenPipeline = 'ppl_2';
+  messages().querySelector('.pipeline-editor').append(link);
+  link.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  await ticks();
+  assert.deepEqual(asked, [LEAVE]);
+  assert.equal(openId(), 'ppl_1');
+  assert.ok(!calls.includes('GET /api/pipelines/ppl_2'));
+  answerYes = true;
+  messages().querySelector('.pipeline-editor').append(link);
+  link.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  await ticks();
+  assert.equal(openId(), 'ppl_2');
+});
+
+test('nothing unsaved: no question on the way out', async () => {
+  await unsavedScript();
+  const area = messages().querySelector('textarea[data-script-code]');
+  area.value = 'print("a")\n';
+  area.dispatchEvent(new window.Event('input', { bubbles: true }));
+  const leaving = new window.Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(leaving);
+  assert.equal(leaving.defaultPrevented, false);
+  assert.equal(ui.mayLeavePipelinesView(), true);
+  assert.deepEqual(asked, []);
+});
+
+test('a pipeline revision heard during a script save is from elsewhere once the answer is in: the banner over unsaved text', async () => {
+  await unsavedScript();
+  // The pipeline's own text unsaved too.
+  click('[data-pipeline-tab="text"]');
+  await ticks();
+  const text = messages().querySelector('[data-pipeline-text]');
+  text.value = `${text.value}# mine\n`;
+  text.dispatchEvent(new window.Event('input', { bubbles: true }));
+  click('[data-pipeline-tab="scripts"]');
+  await ticks();
+  let answer;
+  route('PATCH /api/pipelines/ppl_1/scripts/psc_a', () => new Promise((resolve) => { answer = resolve; }));
+  click('[data-script-save]');
+  await ticks();
+  ui.notePipelinesChanged({ action: 'update', pipelineId: 'ppl_1', key: 'demo-1', version: 8 });
+  assert.equal(messages().querySelector('.pipeline-editor > .pipeline-banner.is-warn'), null, 'not while the write runs');
+  answer({ ok: true, scriptId: 'psc_a', name: 'room.py', version: 4, rev: 4, pipeline: { version: 8 } });
+  await ticks();
+  const banner = messages().querySelector('.pipeline-editor > .pipeline-banner.is-warn');
+  assert.ok(banner, 'the pipeline\'s banner');
+  assert.match(banner.textContent, /revision 8/);
+  assert.equal(banner.getAttribute('role'), 'alert');
+});
+
+test('a rename\'s own pipeline revision heard during it is no change from elsewhere', async () => {
+  await unsavedScript();
+  answerYes = true;
+  // Saved code, so the rename has nothing unsaved to keep.
+  const area = messages().querySelector('textarea[data-script-code]');
+  area.value = 'print("a")\n';
+  area.dispatchEvent(new window.Event('input', { bubbles: true }));
+  let answer;
+  route('POST /api/pipelines/ppl_1/scripts/psc_a/rename', () => new Promise((resolve) => { answer = resolve; }));
+  click('[data-script-rename]');
+  await ticks();
+  const form = messages().querySelector('[data-script-rename-form]');
+  form.elements.name.value = 'hall.py';
+  form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+  await ticks();
+  ui.notePipelinesChanged({ action: 'update', pipelineId: 'ppl_1', key: 'demo-1', version: 8 });
+  ui.notePipelinesChanged({ action: 'script', pipelineId: 'ppl_1', version: 8, script: { id: 'psc_a', name: 'hall.py', action: 'rename', version: 4 } });
+  route('GET /api/pipelines/ppl_1', { ok: true, pipeline: pipeline('ppl_1', 8) });
+  route('GET /api/pipelines/ppl_1/scripts/psc_a', { ok: true, script: { ...SCRIPT, name: 'hall.py', version: 4, code: 'print("a")\n' } });
+  calls.length = 0;
+  answer({ ok: true, scriptId: 'psc_a', name: 'hall.py', version: 4, pipelineRev: 8 });
+  await ticks();
+  assert.equal(calls.filter((key) => key === 'GET /api/pipelines/ppl_1').length, 1, 'read once, for its new text');
+  assert.ok(!calls.includes('GET /api/pipelines/ppl_1/scripts/psc_a'), 'the script not read again');
+  assert.match(messages().textContent, /Renamed to hall\.py\.|the steps that use it now name hall\.py/);
+  assert.equal(messages().querySelector('.pipeline-banner.is-warn'), null);
+});
+
+test('a repaint while code is typed (another script changed elsewhere) keeps the field in the page, so its undo stays', async () => {
+  const area = await unsavedScript();
+  area.focus();
+  area.setSelectionRange(2, 2);
+  // Its ancestors, kept: a field taken out and put back in a new page would have new ones.
+  const above = [];
+  for (let node = area.parentNode; node && node !== messages(); node = node.parentNode) above.push(node);
+  const removed = [];
+  const watch = new window.MutationObserver((records) => records.forEach((record) => removed.push(...record.removedNodes)));
+  watch.observe(messages(), { childList: true, subtree: true });
+  ui.notePipelinesChanged({ action: 'script', pipelineId: 'ppl_1', version: 7, script: { id: 'psc_b', name: 'tidy.sh', action: 'create', version: 1 } });
+  await ticks();
+  watch.takeRecords().forEach((record) => removed.push(...record.removedNodes));
+  watch.disconnect();
+  assert.ok(calls.includes('GET /api/pipelines/ppl_1/scripts?deleted=1'), 'the list was read again and painted');
+  assert.ok(removed.length > 0, 'the page around it was repainted');
+  assert.ok(!removed.includes(area), 'the field never left the page');
+  assert.ok(above.every((node) => node.isConnected && node.contains(area)), 'nor did anything around it');
+  assert.equal(messages().querySelector('textarea[data-script-code]'), area);
+  assert.equal(document.activeElement, area);
+  assert.equal(area.value, 'mine\n');
+});
+
+/** Unsaved pipeline text and a script save out; then the pipeline's own Save, held too. */
+async function bothSavesOut() {
+  await unsavedScript();
+  click('[data-pipeline-tab="text"]');
+  await ticks();
+  const text = messages().querySelector('[data-pipeline-text]');
+  text.value = `${text.value}# mine\n`;
+  text.dispatchEvent(new window.Event('input', { bubbles: true }));
+  click('[data-pipeline-tab="scripts"]');
+  await ticks();
+  const held = {};
+  route('POST /api/pipelines/check', { ok: true, errors: [], problems: [], model: null });
+  route('PATCH /api/pipelines/ppl_1/scripts/psc_a', () => new Promise((resolve) => { held.script = resolve; }));
+  route('PATCH /api/pipelines/ppl_1', () => new Promise((resolve) => { held.pipeline = resolve; }));
+  click('[data-script-save]');
+  await ticks();
+  click('[data-pipeline-save]');
+  await ticks();
+  assert.ok(held.script && held.pipeline, 'both writes are out');
+  return held;
+}
+const pipelineBanner = () => messages().querySelector('.pipeline-editor > .pipeline-banner.is-warn');
+const scriptAnswer = { ok: true, scriptId: 'psc_a', name: 'room.py', version: 4, rev: 4 };
+
+test('the pipeline\'s Save during a script save: its own event is no change from elsewhere, whichever answers first', async () => {
+  for (const first of ['script', 'pipeline']) {
+    const held = await bothSavesOut();
+    ui.notePipelinesChanged({ action: 'update', pipelineId: 'ppl_1', key: 'demo-1', version: 8 });
+    route('GET /api/pipelines/ppl_1', { ok: true, pipeline: pipeline('ppl_1', 8) });
+    if (first === 'script') {
+      held.script(scriptAnswer);
+      await ticks();
+      assert.equal(pipelineBanner(), null, `${first} first: no banner before the pipeline answers`);
+      held.pipeline({ ok: true, version: 8, state: 'draft' });
+    } else {
+      held.pipeline({ ok: true, version: 8, state: 'draft' });
+      await ticks();
+      held.script(scriptAnswer);
+    }
+    await ticks(8);
+    assert.equal(pipelineBanner(), null, `${first} first: no banner`);
+    assert.match(messages().textContent, /Saved as revision 8\./);
+  }
+});
+
+test('a revision from elsewhere after the pipeline\'s own, during both saves: read, not lost', async () => {
+  const held = await bothSavesOut();
+  ui.notePipelinesChanged({ action: 'update', pipelineId: 'ppl_1', key: 'demo-1', version: 8 });
+  ui.notePipelinesChanged({ action: 'update', pipelineId: 'ppl_1', key: 'demo-1', version: 9 });
+  held.script(scriptAnswer);
+  await ticks();
+  assert.equal(pipelineBanner(), null, 'not before the pipeline answers');
+  route('GET /api/pipelines/ppl_1', { ok: true, pipeline: { ...pipeline('ppl_1', 9), text: '---\npipeline: demo\n---\n# theirs\n' } });
+  calls.length = 0;
+  held.pipeline({ ok: true, version: 8, state: 'draft' });
+  await ticks(8);
+  assert.ok(calls.includes('GET /api/pipelines/ppl_1'), 'revision 9 read');
+  assert.match(messages().querySelector('[data-pipeline-version], .pipeline-editor').textContent, /revision 9/);
+});
+
+test('a revision from elsewhere before the pipeline\'s own, during both saves: the banner over the unsaved text', async () => {
+  const held = await bothSavesOut();
+  ui.notePipelinesChanged({ action: 'update', pipelineId: 'ppl_1', key: 'demo-1', version: 8 });
+  held.script(scriptAnswer);
+  await ticks();
+  held.pipeline({ status: 409, refusal: { code: 'PIPELINE_CONFLICT', error: 'changed elsewhere', details: { version: 8 } } });
+  await ticks(8);
+  const banner = pipelineBanner();
+  assert.ok(banner, 'the banner');
+  assert.match(banner.textContent, /revision 8/);
+});
+
+test('a revision from elsewhere during both saves, the pipeline\'s Save refused for another reason: the banner all the same, whichever answers first', async () => {
+  for (const first of ['script', 'pipeline']) {
+    const held = await bothSavesOut();
+    ui.notePipelinesChanged({ action: 'update', pipelineId: 'ppl_1', key: 'demo-1', version: 8 });
+    const refused = { status: 500, refusal: { code: 'WRITE_FAILED', error: 'disk full' } };
+    if (first === 'script') {
+      held.script(scriptAnswer);
+      await ticks();
+      held.pipeline(refused);
+    } else {
+      held.pipeline(refused);
+      await ticks();
+      assert.equal(pipelineBanner(), null, 'pipeline first: not while the script save is out');
+      held.script(scriptAnswer);
+    }
+    await ticks(8);
+    const banner = pipelineBanner();
+    assert.ok(banner, `${first} first: the banner`);
+    assert.match(banner.textContent, /revision 8/);
+  }
+});

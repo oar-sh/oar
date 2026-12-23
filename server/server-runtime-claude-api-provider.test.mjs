@@ -12,6 +12,48 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const runtimeSource = fs.readFileSync(path.join(__dirname, 'server-runtime.mjs'), 'utf8').replace(/\r\n/g, '\n');
 // The launch environment is built in its own module.
 const launchEnvSource = fs.readFileSync(path.join(__dirname, 'services', 'session-worker-launch-env.mjs'), 'utf8').replace(/\r\n/g, '\n');
+// The worker socket's delivery is built in its own module.
+const deliveryModuleSource = fs.readFileSync(path.join(__dirname, 'services', 'worker-socket-delivery.mjs'), 'utf8').replace(/\r\n/g, '\n');
+// The claim checks and the fenced rows' handlers are built in their own module.
+const claimChecksSource = fs.readFileSync(path.join(__dirname, 'services', 'worker-claim-checks.mjs'), 'utf8').replace(/\r\n/g, '\n');
+
+function claimChecksSlice(startMarker, endMarker) {
+  const start = claimChecksSource.indexOf(startMarker);
+  assert.notEqual(start, -1, `expected worker-claim-checks.mjs to contain ${startMarker}`);
+  const end = claimChecksSource.indexOf(endMarker, start);
+  assert.notEqual(end, -1, `expected ${endMarker} after ${startMarker}`);
+  return claimChecksSource.slice(start, end);
+}
+// The billing swap and its worker replacement are built in their own module.
+const replacementWiringSource = fs.readFileSync(path.join(__dirname, 'services', 'worker-replacement-wiring.mjs'), 'utf8').replace(/\r\n/g, '\n');
+
+function replacementWiringSlice(startMarker, endMarker) {
+  const start = replacementWiringSource.indexOf(startMarker);
+  assert.notEqual(start, -1, `expected worker-replacement-wiring.mjs to contain ${startMarker}`);
+  const end = replacementWiringSource.indexOf(endMarker, start);
+  assert.notEqual(end, -1, `expected ${endMarker} after ${startMarker}`);
+  return replacementWiringSource.slice(start, end);
+}
+
+function deliveryFunctionSource() {
+  const start = deliveryModuleSource.indexOf('async function requestSessionWorkerSocketDelivery(');
+  assert.notEqual(start, -1, 'expected worker-socket-delivery.mjs to contain requestSessionWorkerSocketDelivery');
+  const end = deliveryModuleSource.indexOf('\n  async function recoverUndeliveredSessionWorkerMessage(', start);
+  assert.notEqual(end, -1, 'expected recoverUndeliveredSessionWorkerMessage after it');
+  return deliveryModuleSource.slice(start, end);
+}
+
+// The primer is built in services/pending-worker-priming.mjs, which the
+// runtime makes once.
+const primingSource = fs.readFileSync(path.join(__dirname, 'services', 'pending-worker-priming.mjs'), 'utf8').replace(/\r\n/g, '\n');
+
+function primingSlice(start, end) {
+  const from = primingSource.indexOf(start);
+  assert.notEqual(from, -1, `missing ${start} in pending-worker-priming.mjs`);
+  const to = primingSource.indexOf(end, from);
+  assert.notEqual(to, -1, `missing ${end} after ${start}`);
+  return primingSource.slice(from, to);
+}
 
 function sliceBetween(startMarker, endMarker) {
   const start = runtimeSource.indexOf(startMarker);
@@ -59,10 +101,7 @@ test('a Claude API conversation launches the Claude API worker with the saved ke
 });
 
 test('a Claude API delivery carries Claude\'s attribution and background command limit', () => {
-  const deliverySource = sliceBetween(
-    'async function requestSessionWorkerSocketDelivery(',
-    '\nasync function recoverUndeliveredSessionWorkerMessage(',
-  );
+  const deliverySource = deliveryFunctionSource();
   assert.match(deliverySource, /const localClaude = deliveredProvider === 'claude' \|\| deliveredProvider === 'claude-api';/);
   assert.match(deliverySource, /if \(!localClaude && deliveredProvider !== 'claude-cloud'\) return \{\};/);
   assert.match(deliverySource, /relayFolderFallback: localClaude,/);
@@ -79,17 +118,22 @@ test('runtime binding knows claude-api, never folded into claude', () => {
 });
 
 test('the billing switch: the delivery fences by the worker\'s kind and fails a Claude API row closed when the key is unusable', () => {
-  const delivery = sliceBetween('async function requestSessionWorkerSocketDelivery(', '\nasync function recoverUndeliveredSessionWorkerMessage');
+  const delivery = deliveryFunctionSource();
   assert.match(delivery, /workerKind: workerKind \|\| sessionWorkerRegistry\?\.getWorker\?\.\(requesterSessionId\)\?\.kind \|\| null,/);
-  assert.match(delivery, /claudeApiClaimCheck,/);
-  assert.match(delivery, /onBillingFence: handleClaudeBillingFence,/);
+  assert.match(delivery, /claudeApiClaimCheck: deps\.claudeApiClaimCheck,/);
+  assert.match(delivery, /onBillingFence: deps\.handleClaudeBillingFence,/);
+  // The runtime hands the check, the fence and the swap in, read at each call.
+  const wiring = sliceBetween('} = createWorkerSocketDelivery({', '\n});');
+  assert.match(wiring, /\n  get claudeApiClaimCheck\(\) \{ return claudeApiClaimCheck; \},\n/);
+  assert.match(wiring, /\n  get handleClaudeBillingFence\(\) \{ return handleClaudeBillingFence; \},\n/);
+  assert.match(wiring, /\n  get claudeBillingSwapService\(\) \{ return claudeBillingSwapService; \},\n/);
   // The stated kind is registered with the worker on its first delivery request.
   assert.match(delivery, /const statedKind = normalizeWorkerKind\(workerKind\);/);
   assert.match(delivery, /\.\.\.\(statedKind \? \{ kind: statedKind \} : \{\}\),/);
   assert.match(delivery, /else if \(statedKind && existingWorker\.kind !== statedKind\)/);
   // The first delivery after a swap says so to the new worker.
-  assert.match(delivery, /claudeBillingSwapService\.takeSwapNote\(out\.ownerSessionId\)/);
-  const check = sliceBetween('function claudeApiClaimCheck() {', '\n}');
+  assert.match(delivery, /deps\.claudeBillingSwapService\.takeSwapNote\(out\.ownerSessionId\)/);
+  const check = claimChecksSlice('function claudeApiClaimCheck() {', '\n  }');
   assert.match(check, /settings\?\.configured !== true/);
   assert.match(check, /settings\?\.enabled !== true/);
   // Switched off (a key saved): its note says to switch it on, not to set it up.
@@ -117,7 +161,7 @@ test('the billing switch: the delivery fences by the worker\'s kind and fails a 
   assert.match(watch, /if \(!reached\) claudeApiStopLedger\.clearAll\(\);/);
   const switchService = sliceBetween('const claudeBillingSwitchService = createClaudeBillingSwitchService({', '\n});');
   assert.match(switchService, /getClaudeApiCapState: \(\) => getClaudeApiCapState\(\),/);
-  const fence = sliceBetween('function handleClaudeBillingFence(fence) {', '\n}');
+  const fence = claimChecksSlice('function handleClaudeBillingFence(fence) {', '\n  }\n');
   assert.match(fence, /fence\?\.reason === 'claude-api-unavailable'/);
   assert.match(fence, /failRecoveredRowTerminally\(row, 'claude-api-unavailable'/);
   assert.match(fence, /claudeApiRemedyText\(\{ code, switchedOff: fence\.refusal\?\.switchedOff === true \}\)/);
@@ -129,11 +173,11 @@ test('the billing swap stops the old worker with launches blocked, then launches
   // the killed marker on a failed stop and the no-reuse launch are tested
   // there); the runtime builds the swap's instance on the runtime's own
   // registry, supervisor and process tools, its warnings tagged BILLING SWAP.
-  const swap = sliceBetween('const claudeBillingSwapService = createClaudeBillingSwapService({', '\n});');
+  const swap = replacementWiringSlice('const claudeBillingSwapService = createClaudeBillingSwapService({', '\n  });');
   assert.match(swap, /stopWorker: billingSwapWorkerReplacement\.stopWorker,/);
   assert.match(swap, /launchWorker: billingSwapWorkerReplacement\.launchWorker,/);
-  assert.match(runtimeSource, /const billingSwapWorkerReplacement = createRuntimeWorkerReplacement\('BILLING SWAP'\);/);
-  const factory = sliceBetween('function createRuntimeWorkerReplacement(tag) {', '\n}\n');
+  assert.match(replacementWiringSource, /const billingSwapWorkerReplacement = createRuntimeWorkerReplacement\('BILLING SWAP'\);/);
+  const factory = replacementWiringSlice('function createRuntimeWorkerReplacement(tag) {', '\n  }\n');
   assert.match(factory, /registry: sessionWorkerRegistry,/);
   assert.match(factory, /supervisor: sessionWorkerSupervisor,/);
   assert.match(factory, /processInspector: sessionWorkerProcessInspector,/);
@@ -148,24 +192,28 @@ test('the billing swap stops the old worker with launches blocked, then launches
 test('the key removal counts live workers on the key', () => {
   const settings = sliceBetween('const claudeApiSettingsService = createClaudeApiSettingsService({', '\n});');
   assert.match(settings, /countLiveKeyWorkers: \(\) => \(sessionWorkerRegistry\?\.listWorkers\?\.\(\) \|\| \[\]\)\.filter\(\(worker\) => worker\?\.kind === 'claude-api'\)\.length,/);
-  const sockets = sliceBetween('const sessionWorkerWebSocketService = createSessionWorkerWebSocketService({', '\n});');
+  // The worker socket service is built in services/worker-socket-wiring.mjs.
+  const socketWiringSource = fs.readFileSync(path.join(__dirname, 'services', 'worker-socket-wiring.mjs'), 'utf8').replace(/\r\n/g, '\n');
+  const socketsFrom = socketWiringSource.indexOf('const sessionWorkerWebSocketService = createSessionWorkerWebSocketService({');
+  assert.notEqual(socketsFrom, -1, 'expected worker-socket-wiring.mjs to build the worker socket service');
+  const sockets = socketWiringSource.slice(socketsFrom, socketWiringSource.indexOf('\n  });', socketsFrom));
   assert.match(sockets, /onWorkerKind: \(sessionId, kind\) => \{/);
 });
 
 test('the primer launches no Claude API worker while Claude API cannot run a turn; its rows fail closed', () => {
   // The primer's loop is services/queue-waker.mjs (its test covers a throw
   // costing only that session its launch); the runtime hands it the check.
-  const wiring = sliceBetween('const pendingWorkerPrimer = createPendingWorkerPrimer({', '\n});');
+  const wiring = primingSlice('const pendingWorkerPrimer = createPendingWorkerPrimer({', '\n  });');
   // Claude API first; a Copilot chat while Copilot is off is the other case.
   assert.match(wiring, /failRowsWithoutLaunch: \(sid\) => failClaudeApiRowsWithoutLaunch\(sid\) \|\| failCopilotRowsWithoutLaunch\(sid\),/);
   const primerSource = fs.readFileSync(path.join(__dirname, 'services', 'queue-waker.mjs'), 'utf8');
   const loop = primerSource.slice(primerSource.indexOf('export function createPendingWorkerPrimer('), primerSource.indexOf('export function createQueueWaker('));
   assert.ok(loop.indexOf('failRowsWithoutLaunch(sdkSessionId)') < loop.indexOf('ensureWorker(sdkSessionId)'), 'checked before the launch');
   assert.match(loop, /try \{\n[^]*?if \(failRowsWithoutLaunch\(sdkSessionId\)\) continue;\n {6}\} catch \(error\) \{\n[^]*?continue;\n {6}\}/);
-  const skip = sliceBetween('function failClaudeApiRowsWithoutLaunch(sdkSessionId) {', '\n}');
+  const skip = claimChecksSlice('function failClaudeApiRowsWithoutLaunch(sdkSessionId) {', '\n  }');
   assert.match(skip, /normalizeClaudeBilling\(runtime\?\.provider_type\) !== 'claude-api'/);
   // A check that throws fails this session's key rows closed.
-  assert.match(skip, /try \{\n    refusal = claudeApiClaimCheck\(\);\n  \} catch \(error\) \{/);
+  assert.match(skip, /try \{\n      refusal = claudeApiClaimCheck\(\);\n    \} catch \(error\) \{/);
   assert.match(skip, /code: 'CLAUDE_API_NOT_CONFIGURED',/);
   assert.match(skip, /handleClaudeBillingFence\(\{ reason: 'claude-api-unavailable', messageId: row\.id, refusal \}\)/);
   // The unarchive's wake asks the same check before its launch

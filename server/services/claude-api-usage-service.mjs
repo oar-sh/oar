@@ -3,7 +3,7 @@
 /**
  * What a relay's turns on the saved Claude API key cost, booked from the
  * workers' reports (POST /api/claude-api-usage): the figures behind the Claude
- * API card and its monthly cap (plan decisions 10–12).
+ * API card and its monthly cap.
  *
  * Both Claude workers report after every turn, the subscription one and the
  * Claude API one, because a chat moves between the two and keeps its Claude

@@ -44,6 +44,9 @@ export function createWorkerWebSocketLink({
   token,
   dbg = () => {},
   onDeliver = async () => {},
+  // Optional: the worker's finished turns (finished-turns.mjs). A delivery of
+  // a row whose result they hold posts that result again and starts no turn.
+  finishedTurns = null,
   // Fire-and-forget control pushes from the server (e.g. stop a background
   // task). Never blocks delivery; failures are the handler's to log.
   onControl = () => {},
@@ -249,6 +252,13 @@ export function createWorkerWebSocketLink({
     // coalesces onto it rather than double-running the turn.
     const messageId = normalizeText(pending?.message?.id);
     if (messageId && deliveriesById.has(messageId)) return deliveriesById.get(messageId);
+    // A row this worker already ran (the relay requeued it while the result
+    // was on its way): the result goes again, the prompt does not.
+    if (messageId && finishedTurns?.redeliver(pending.message)) {
+      dbg(`DUPLICATE DELIVERY SKIPPED ${messageId}`, reason);
+      lastDeliveryAt = getNowMs();
+      return true;
+    }
     // A DIFFERENT message while one is in flight: a steering-capable worker's
     // runner decides — it steers the message into the live turn, or hands it
     // back to the queue when the turn is holding (the server's readiness can

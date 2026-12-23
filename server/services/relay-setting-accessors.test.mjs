@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { BACKGROUND_TASK_TIMEOUT_SETTING_KEY, createRelaySettingAccessors } from './relay-setting-accessors.mjs';
 import { RESTART_RESUME_SETTING_KEY } from './restart-resume-service.mjs';
 import { TASK_STALL_MINUTES_SETTING_KEY } from '../../shared/task-output-text.mjs';
+import { PROJECT_PLACEMENT_SETTING_KEY } from './project-placement.mjs';
 
 function make({ withStatements = true } = {}) {
   const settings = new Map();
@@ -41,9 +42,21 @@ test('background task timeout and task stall minutes round-trip; a bad value is 
   assert.equal(accessors.setTaskStallMinutes('x').ok, false);
 });
 
+test('project placement: bottom for both until set; one kind changes, the other stays; stored as JSON', () => {
+  const { settings, accessors } = make();
+  assert.deepEqual(accessors.getProjectPlacement(), { milestones: 'bottom', slices: 'bottom' });
+  assert.deepEqual(accessors.setProjectPlacement({ milestones: 'top' }), { ok: true, placement: { milestones: 'top', slices: 'bottom' } });
+  assert.deepEqual(JSON.parse(settings.get(PROJECT_PLACEMENT_SETTING_KEY).value), { milestones: 'top', slices: 'bottom' });
+  accessors.setProjectPlacement({ slices: 'top' });
+  assert.deepEqual(accessors.getProjectPlacement(), { milestones: 'top', slices: 'top' });
+  assert.equal(accessors.setProjectPlacement({ slices: 'first' }).ok, false);
+  assert.deepEqual(accessors.getProjectPlacement(), { milestones: 'top', slices: 'top' });
+});
+
 test('without the statements every write says unavailable', () => {
   const { accessors } = make({ withStatements: false });
   assert.deepEqual(accessors.setRestartResumeEnabled(true), { ok: false, error: 'Restart settings are unavailable' });
   assert.equal(accessors.setTaskStallMinutes(5).ok, false);
   assert.equal(accessors.setBackgroundTaskTimeoutMinutes(5).ok, false);
+  assert.deepEqual(accessors.setProjectPlacement({ milestones: 'top' }), { ok: false, error: 'Project settings are unavailable' });
 });

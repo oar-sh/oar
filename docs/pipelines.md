@@ -43,7 +43,7 @@ it with `relay_tool`.
   may hold problems and never runs; an active pipeline is free of problems and
   runs when a trigger fires.
 - **Segment**: one part of the work, with a type: `agent`, `check`, `script`,
-  `image`, `owner_gate`, `branch`, `http`, `fanout`, `join`, `pipeline`
+  `image`, `audio`, `owner_gate`, `branch`, `http`, `fanout`, `join`, `pipeline`
   (which runs another pipeline) or `wait_control` (which waits for a switch).
 - **Port**: a named, typed value a segment takes (an input) or gives (an
   output). A *wire* connects an input to a pipeline input or to another
@@ -113,15 +113,20 @@ Rules for the file:
   file starts with a line of three dashes (---) that opens its header*. The
   header ends at the next `---` line.
 - `pipeline` is the key: lowercase letters, digits, `-` and `_`, at most 40,
-  starting with a letter or digit. `version` is the file format's version and
-  is always `1`; it is not a revision number.
+  starting with a letter or digit. `check`, `schema` and `script-programs`
+  are reserved and cannot be a pipeline's key (`PIPELINE_KEY_RESERVED`).
+  `version` is the file format's version and is always `1`; it is not a
+  revision number.
 - The known header keys are `pipeline`, `title`, `version`, `executor`, `run`,
   `limits`, `triggers`, `inputs`, `outputs`, `segments`, `schemas`, `mirror`,
-  `layout` and `project`. Any other key is an error. `layout` holds the graph editor's
-  positions; nothing in it is checked.
+  `layout`, `project`, `controls` and `use`. Any other key is an error.
+  `layout` holds the graph editor's positions; nothing in it is checked.
+  `controls` declares the pipeline's switches, whose values are set on the
+  relay, not in the file (see [Controls](#controls)); `use` is one line for
+  agents on when to run the pipeline and with which inputs.
 - A segment key is letters, digits, `-` and `_`, at most 64, starting with a
-  letter or digit. `inputs`, `run` and `secret` cannot name a segment, since
-  placeholders use them.
+  letter or digit. `inputs`, `run`, `secret` and `controls` cannot name a
+  segment, since placeholders use them.
 - Only `##` opens a section. Use `###` or deeper for headings inside a prompt.
   Headings inside code fences are ignored. A `##` heading that names no
   segment is an error; a segment without a section simply has no prompt.
@@ -237,15 +242,26 @@ digits, `-` and `_`, starting with a letter or `_`, at most 64.
   checked by its step. A file the run did not register fails with `file_unknown`;
   a limit on a value the relay has not measured fails with
   `file_unmeasured` (*its media type is not known to this relay*).
-- `maxSeconds` is checked on the `seconds` the ref gives: the relay
-  measures no length of audio or video.
+- `maxSeconds` is checked on the length the relay measured where it could
+  (see below), else on the `seconds` the ref gives.
 - `mime` is one type or a list (`image/*` works). `extension` is written
   without the dot.
 - The relay reads a file's type from its first bytes. It knows images, PDF,
-  archives, WAV, AVI, MP4 and QuickTime video, but not yet MP3, OGG, FLAC,
-  WebM, text or 3D model files: a local file of those types on a port with
-  a `mime` limit fails with `file_unmeasured`. Use a `file` port with
-  `extension` there instead, or no limit.
+  archives, AVI, MP4 and QuickTime video, the audio formats MP3
+  (`audio/mpeg`), AAC in ADTS frames (`audio/aac`), OGG (`audio/ogg`; Theora
+  video is `video/ogg`), FLAC (`audio/flac`), WAV (`audio/wav`) and
+  WebM/Matroska (`audio/webm` when the header shows audio tracks only, else
+  `video/webm`; `…/x-matroska` for Matroska), and plain text: valid UTF-8
+  without a NUL byte is `text/plain`, whatever its name. 3D model files and
+  raw PCM have no type it knows: such a file on a port with a `mime` limit
+  fails with `file_unmeasured`. Use a `file` port with `extension` there
+  instead, or no limit.
+- The relay measures an audio file's length from its headers where that is
+  cheap: WAV (data size over byte rate), FLAC (its stream info), MP3 (a
+  Xing/Info or VBRI header; else the file size over the first frame's bit
+  rate, an estimate for a constant bit rate), OGG Vorbis and Opus (the last
+  page) and WebM/Matroska (its Duration, where it lies in the first 64 KB).
+  That length is the ref's `seconds` and wins over a claimed one.
 - `pattern` is a regular expression of at most 256 characters, without
   back-references and without parts that could take long on some texts; a
   value longer than 4096 characters is not tested against it and fails.
@@ -267,8 +283,8 @@ fills in the rest of the ref.
   Another path is refused with an error naming it; it is never silently
   dropped.
 - Files stay where the step wrote them. The relay notes their size and type
-  (and the size in pixels of an image) and computes their sha256 in the
-  background.
+  (and the size in pixels of an image, the length of an audio file) and
+  computes their sha256 in the background.
 - A file that changes or is removed after it was handed on is *gone*: a
   later step that reads it fails (*... changed after it was handed on*).
 - Before an agent or check step starts, its file inputs from a paired relay
@@ -532,7 +548,9 @@ collect:
 
 ### script
 
-See [Scripts and the GPU queue](#scripts-and-the-gpu-queue).
+Runs a program on the relay (`command`) or one of the pipeline's own
+scripts (`script`). See [Scripts and the GPU queue](#scripts-and-the-gpu-queue)
+and [The pipeline's own scripts](#the-pipelines-own-scripts).
 
 ### image
 
@@ -564,10 +582,71 @@ art:
 - The pictures stay in the session's generated-images folder; a later step
   reads them as file refs.
 - Before the turn is sent, the relay's daily image cap is checked: past it
-  the step fails with the cap's own text, and no card is raised. Then the
-  pipeline's image limits are checked (see [Limits](#limits)).
+  the step fails with the cap's own text. No limit card is raised: the step
+  fails as any step does, so its `failure` policy applies (by default the
+  run holds with the failed step's card: **Retry**, **Send back to**,
+  **Stop run**). Then the pipeline's image limits are checked (see
+  [Limits](#limits)).
 - An image step runs on this relay only; one on a paired relay fails with
   `executor_not_built`.
+
+### audio
+
+An audio step speaks its prompt with OpenAI's Realtime API (a WebSocket to
+`/v1/realtime`, with the relay's OpenAI key from **⚙️ Settings → Providers →
+OpenAI**) and gives the audio file as its output.
+
+```yaml
+narrate:
+  type: audio
+  outputs: [{ name: clip, type: audio }, { name: transcript, type: text }]
+  voice: marin
+  instructions: Warm and calm, a little slower than usual.
+```
+
+- The prompt (the section text, placeholders filled in) is the words, at
+  most 4096 characters; a longer one fails with `audio_prompt`. Split
+  longer text with a fanout.
+- `model` defaults to `gpt-realtime-2.1-mini`, the model OpenAI names in
+  place of its speech endpoint's models (`tts-1`, `tts-1-hd`,
+  `gpt-4o-mini-tts`), which shut down on 2027-01-06.
+- Realtime is a conversation model: the step tells it to read the words
+  aloud exactly. OpenAI warns that the speech may still not match the text
+  word for word. A `text` output port named `transcript` gets what the
+  model says it spoke, so a later step can compare.
+- `voice` is one of OpenAI's Realtime voices (default `marin`; e.g. `cedar`,
+  `coral`, `sage`, `verse`). `instructions` (placeholders filled in) say how
+  to speak: tone, emotion, pace. `speed` makes the speech faster or slower:
+  0.25 to 1.5, default 1 (OpenAI's own speed; 1.1 is a little faster). It
+  goes to the Realtime session's `audio.output.speed`, which OpenAI applies
+  to the audio after it is made; a value outside the range is a problem of
+  the pipeline file.
+- `format` is `wav` (default) or `pcm` (raw 24 kHz 16-bit mono, no header:
+  the relay knows no type or length for it). For MP3 or other formats,
+  convert in a script step (for example with ffmpeg).
+- One voice per step. A dialogue is a fanout of audio steps, one per line,
+  and a script step that joins the clips.
+- The clip is written into the run's folder (`audio/<step>-try<n>.wav`) and
+  handed to the first `audio` output port (a `file` port when there is
+  none). Its type and length are measured as for any file.
+- Before the request, the relay's daily audio cap is checked: past it the
+  step fails with `OPENAI_AUDIO_DAILY_CAP_REACHED` and the cap's own text.
+  No limit card is raised: the step fails as any step does, so its
+  `failure` policy applies (by default the run holds with the failed step's
+  card: **Retry**, **Send back to**, **Stop run**; a retry is stopped by the
+  cap again until you allow more today). Then `audio_per_run` (see
+  [Limits](#limits)).
+- The step books the usage OpenAI reports at the end of the response, priced
+  per token (text and audio apart), as one clip. The run's counters
+  (`read_run`) add up its audio tries: `audio: { clips, seconds, usd }`. A connection refused before anything was
+  sent, or an error from OpenAI before any response began, books nothing; an
+  error or a cut connection once the words went out books the estimate. A
+  response may take 120 s.
+- The Realtime API makes speech only, no music. Local audio models run as
+  script steps.
+- A response cut by a relay restart fails the step with `audio_interrupted`
+  (a retry speaks again). That try books nothing, though OpenAI may have
+  billed it.
 
 ### pipeline
 
@@ -966,11 +1045,14 @@ segments:
 ```
 
 The editor's properties panel has a **Controls** section to add, rename
-and remove switches and set their title and default.
+and remove switches and set their title. Its default field is kept in the
+file but turns no switch on.
 
 ## Scripts and the GPU queue
 
-A script segment runs a program on the relay, without a shell:
+A script segment runs a program on the relay, without a shell, or one of
+the pipeline's own scripts (see [The pipeline's own scripts](#the-pipelines-own-scripts)).
+With `command` it runs a program that is on the relay:
 
 ```yaml
 render:
@@ -1009,8 +1091,9 @@ render:
   `OAR_STEP_OUTPUTS` file, keyed by output port names, at most 64 KB. A file
   port takes a path (or `{path, mime, width, height, seconds}`), which must lie
   inside the working directory or `OAR_RUN_DIR`; the relay turns it into a
-  file ref with size and hash. Size, type and size in pixels are what the
-  relay measures, not what you give; only `seconds` is taken as you give it
+  file ref with size and hash. Size, type, size in pixels and an audio
+  file's length are what the relay measures, not what you give; `seconds`
+  is taken as you give it only where the relay could not measure the length
   (see `maxSeconds` in [Ports and types](#ports-and-types)).
 
   ```python
@@ -1022,9 +1105,135 @@ render:
 - Everything the script started ends with the step, also processes it left
   behind.
 - `relay:` runs the script on a paired relay. That needs permission *full*
-  for the pairing here, and the other relay's owner must turn on **run
-  pipeline scripts for \<this relay\>** in **⚙️ Settings → Relays** there.
+  for the pairing here, and the other relay's owner must tick **run
+  pipeline scripts for it** in this relay's row of **⚙️ Settings → Relays**
+  there (its checkbox reads *run pipeline scripts for \<name\>* to a screen
+  reader).
 - `read_run` shows the last 20 lines of a script's log.
+
+### The pipeline's own scripts
+
+A pipeline can keep its scripts itself, instead of relying on files on the
+relay's disk. A script segment then names one with `script` instead of
+`command`:
+
+```yaml
+render:
+  type: script
+  script: render_sheet.py
+  args: [--ref, "{{ inputs.ref }}", --out, sheet.png]
+  needs: [gpu]
+  outputs:
+    - name: sheet
+      type: image
+```
+
+- A script belongs to its pipeline: a name and its code, with revisions of
+  its own, apart from the pipeline's text. Saving a script does not make a
+  new pipeline revision; only a rename does, since it renames the script in
+  the segments too. You write scripts in the editor's
+  [Scripts tab](#the-scripts-tab), and agents write them with
+  `update_pipeline` and `script` (see [Scripts through relay_tool](#scripts-through-relay_tool)).
+  A pipeline has at most 50 scripts, each at most 256 KB of UTF-8 text;
+  line ends are kept as LF.
+- A name is at most 64 characters: letters, digits, `_` and `-`, with dots
+  between them, starting with a letter or digit (`render_sheet.py`,
+  `tools.sh`). It has no `..` and is no Windows device name (`con`, `nul`,
+  `com1`, ...), and it does not start with `psc_` in any case: that is how
+  a script's id starts. Two scripts of a pipeline differ in more than case. The
+  ending chooses the program (below) and the colours in the editor.
+- `script` is a name: never a placeholder and never a revision. A segment
+  that names no script of the pipeline is a problem (`script_unknown`; it
+  names the script when only the case differs), and so is one that names an
+  empty script (`script_empty`). `script` and `command` exclude each other;
+  `args` and `program` go with `script` only.
+- **Which code runs.** When a run starts, it takes the newest revision of
+  each script its segments name, together with the pipeline's revision. Its
+  steps run that code, also on a retry, a send-back or after a relay
+  restart; a change to a script counts from the next run. A run moved to a
+  newer pipeline revision keeps the scripts it has and takes the newest
+  revision only of a script it did not name before. The runs that a run
+  calls on this relay through `pipeline` segments take their scripts as
+  they were when the first run of the call tree started; a script that was
+  not taken then is taken at its newest when the called run starts. A
+  pipeline called on a paired relay takes its scripts there, when its run
+  starts.
+- **Values.** `args` are the script's arguments, a list filled with
+  placeholders like `command`. The code itself is never filled: a `{{ ... }}`
+  in a script stays as it is written. A script gets its values the way its
+  code reads them: as arguments, from the `OAR_STEP_INPUTS` file, or from the
+  environment listed above. It writes its result to `OAR_STEP_OUTPUTS`, like
+  any script step.
+- **Program.** `program` says what runs the script; the step runs
+  `<program> <script file> <args>`, without a shell:
+
+  | `program` | Runs |
+  | --------- | ---- |
+  | `auto` (default) | By the ending: `.py` python, `.sh` and `.bash` bash, `.js`, `.mjs` and `.cjs` node, `.ps1` powershell, `.cmd` and `.bat` cmd. On Linux and macOS a script with no known ending runs as its own program when it starts with `#!`. On Windows `auto` never picks bash (it could be WSL's, which sees other paths): choose it |
+  | `python` | `python3`, else `python`; on Windows `py -3`, else `python` |
+  | `bash` | `bash` |
+  | `node` | The relay's own Node.js |
+  | `powershell` | `pwsh`; on Windows `pwsh`, else `powershell`; always with `-NoProfile -NonInteractive -ExecutionPolicy Bypass -File` |
+  | `cmd` | `cmd /d /s /c`, on Windows only |
+  | a list | Your own command line: the program and its own arguments, such as `[/home/dev/venv/bin/python, -u]`; takes placeholders. The program is a name in the PATH or an absolute path |
+
+  Programs are looked for when the step starts, in the PATH a script step
+  gets. One that is not there fails the step with `script_program`, which
+  says what was looked for. What cannot run where the pipeline runs is a
+  problem at save, with the same code: `cmd` on a Linux or macOS relay, or
+  `auto` for an ending no program takes (*choose a program for ...*). In
+  the editor, **Automatic** shows what this relay finds for the script, such
+  as *Automatic (python3)*.
+- **cmd** reads its command line again, so for a script that cmd runs, no
+  argument, no argument of your own command line, and not the script's
+  path may hold `&`, `|`, `<`, `>`, `^`, `%`,
+  `!`, `"` or a line break; nothing is quoted by guess. Such a character in
+  a written argument is a problem at save, and in a filled one fails the
+  step when it starts; both are `script_args_cmd`. This holds for
+  `program: cmd`, for `auto` with a `.cmd` or `.bat` script, and for your
+  own command line whose program is `cmd` or `cmd.exe` (any case, with or
+  without a folder). Pass such values in
+  `OAR_STEP_INPUTS` instead.
+- **Files.** For each attempt, the scripts the run keeps are written fresh
+  to a folder `<step id>.scripts` in `OAR_RUN_DIR`, side by side, so a script
+  can call or import another one next to its own file. `.cmd` and `.bat`
+  files get CR LF line ends, `.ps1` files a byte order mark, and on Linux
+  and macOS every file is executable. The working directory stays the
+  pipeline's `cwd`.
+- **Relay.** A pipeline's scripts run on its own relay only. A segment that
+  names one and runs on another relay (its `relay:` or its executor's) is a
+  problem at save (`script_ref_relay`); when that relay is a placeholder,
+  the step fails with the same code when it starts, before anything is sent.
+  To run such work on a paired relay, give that relay a pipeline with the
+  script and call it there (see
+  [Calling a pipeline on a paired relay](#calling-a-pipeline-on-a-paired-relay)).
+
+A step that runs a script fails at its start with one of these codes:
+
+| Code | When |
+| ---- | ---- |
+| `script_unknown` | The run keeps no revision of the script; a new run takes the pipeline's scripts as they are then |
+| `script_program` | The program was not found in the PATH of a script step, or cannot run on this relay |
+| `script_args_cmd` | cmd would run the script, and a filled argument or the script's path holds one of the characters above |
+| `script_ref_relay` | The step's relay, a placeholder, turned out to be another relay |
+| `script_start` | A revision the run keeps could not be read, or the scripts folder could not be written |
+| `placeholder` | A placeholder in `args` or `program` could not be filled |
+
+Writing a script is refused with:
+
+| Code | Status | When |
+| ---- | ------ | ---- |
+| `script_name` | 400 | The name breaks the rules above |
+| `script_name_taken` | 409 | Another script of the pipeline has that name, in any case |
+| `script_code` | 400 | The code is not text (it holds a NUL character) |
+| `script_too_large` | 400 | The code is over 256 KB |
+| `script_limit` | 409 | The pipeline has 50 scripts already |
+| `script_in_use` | 409 | A delete while segments name the script; the answer lists them |
+| `script_not_found` | 404 | The pipeline has no such script |
+| `script_deleted` | 410 | The script was deleted; restore it first |
+| `script_not_deleted` | 409 | A restore of a script that is not deleted |
+| `script_revision_not_found` | 404 | The script has no such revision |
+| `PIPELINE_CONFLICT` | 409 | The script changed since the version the write names; read it again |
 
 ### The pipeline folder
 
@@ -1188,8 +1397,8 @@ render:
 ```
 
 - It takes the way of `relay:` scripts: permission *full* for that relay
-  here, and there its owner's **run pipeline scripts** for this relay
-  (**⚙️ Settings → Relays**). That relay checks both on every call. A relay
+  here, and there its owner's **run pipeline scripts for it** in this relay's
+  row (**⚙️ Settings → Relays**). That relay checks both on every call. A relay
   with it off refuses (`PIPELINE_SCRIPTS_OFF`); an OAR without remote calls
   fails the step too. Neither is retried.
 - The key is that relay's. One it does not have fails the step at the start
@@ -1301,7 +1510,9 @@ A webhook lets another program start a run with an HTTP `POST`:
   for a skipped run (paused, a draft, the queue is full), `413` for a body
   over 256 KB, `429` past 30 calls a minute per hook. A wrong or missing
   secret, an unknown or deleted hook, and a hook that no `webhook:` entry
-  names all get the same empty `401`.
+  names all get the same empty `401`. A `503` with code
+  `RELAY_STORAGE_HOLD` and `Retry-After` means the relay took nothing: send
+  it again after that many seconds.
 - **New secret** replaces the secret at once; **Delete…** ends the hook. A
   pipeline has at most 10 hooks.
 - The hook's URL is the relay's own address: to call it from outside your
@@ -1339,6 +1550,7 @@ events stops after 3, and each entry takes at most 30 events a minute. The
 | Pipeline sessions working at once per relay | 4 |
 | GPU slots per relay | 1 |
 | File size | 256 KB |
+| A pipeline's own scripts | 50, each at most 256 KB |
 | A run's inputs | 256 KB |
 | A step's result | 64 KB (a script's result file too) |
 | An http answer | 1 MB |
@@ -1368,7 +1580,30 @@ limits:
   page; **Stop run** counts from anywhere. Dismissing the card keeps the step
   held.
 - The relay's daily image cap (in the image settings) comes first: a step
-  that would pass it fails with the cap's text, with no card.
+  that would pass it fails with the cap's text, with no limit card; the
+  failed step's card follows its `failure` policy.
+
+Audio steps have one limit of their own:
+
+```yaml
+limits:
+  audio_per_run: 20
+```
+
+- `audio_per_run` counts the clips a run's audio steps make. A step that
+  would pass it holds the run with the same card as images: **Allow N more
+  audio clips for this run**, **Raise the pipeline limit to M audio clips**,
+  **Stop run**.
+- The relay's daily audio cap (**Daily audio cap (USD)** under **⚙️ Settings
+  → Providers → OpenAI**, USD 2 unless you change it, 0 for no cap) comes
+  first, with its own **Allow past the cap for today**: a step that would
+  pass it fails with `OPENAI_AUDIO_DAILY_CAP_REACHED`, with no limit card;
+  the failed step's card follows its `failure` policy. It is apart from the
+  image cap; only you can change it, a paired relay cannot. A cap is 0 (no
+  cap) or at least USD 0.01, for images and audio alike; a smaller positive
+  amount is refused. The section shows *Today USD x of y* as the image cap
+  does.
+  Another open window shows a changed audio cap after a reload.
 
 ## Rights
 
@@ -1390,8 +1625,25 @@ say:
   the pipeline has script segments, the card says so: a run grant runs
   their commands as they are and does not let the agent change them; an
   edit grant covers their commands, so the agent can change what they run
-  without asking again. The answers are **Allow once**, **Allow for this
+  without asking again. An edit grant also covers the pipeline's own
+  scripts: the agent can create, change, rename, revert and delete them
+  without asking again, and the card says so. The answers are **Allow once**, **Allow for this
   session** and **No**. A grant ends with the agent's session.
+- **Agents may run and control** is a switch on the pipeline's page, under
+  its title, off by default. With it on, agents run the pipeline and control
+  its runs without a card and without a grant: every agent on this relay, and
+  the agents of paired relays whose pairing has *prompt* or *full*
+  permission. Changing, deleting and reverting still need an edit grant, and
+  reading stays free. When the pipeline has script segments, the page says
+  so: agents then run their commands as they are. Only you set the switch,
+  in the browser; no agent can, and no field in the pipeline's file does.
+  When an agent changes, deletes or reverts the pipeline, or a pipeline it
+  calls on this relay, the switch turns off, and the page says which session
+  did it and when; your own changes keep it on. Running a pipeline with the
+  switch on gives no new rights on the pipelines it calls: a local call was
+  checked when the pipeline was saved, and a call on a paired relay is
+  checked by that relay on every run, as without the switch.
+  `list_pipelines` and `read_pipeline` show it as `agentsMayRun`.
 - **Saving a pipeline that calls others** also needs a run grant on each
   called pipeline (see [pipeline](#pipeline)).
 - **Linking a pipeline to a project** (adding or changing `project:`) also
@@ -1403,7 +1655,9 @@ Only a session's own agent may change or run pipelines through `relay_tool`.
 The CLI token may read them. Paired relays follow the pairing's permission:
 *read* lets the other relay's agents list and read pipelines and runs,
 *prompt* lets them also run and control runs, and *full* lets them also edit
-pipelines; the grants above apply to them as well.
+pipelines; the grants above apply to them as well, and so does **Agents may
+run and control**: the other relay skips its card when this relay says the
+switch is on, and this relay checks the switch again on every call.
 
 ## Agents and relay_tool
 
@@ -1412,8 +1666,8 @@ An agent works with pipelines through `relay_tool`:
 | Action | Arguments | What it does |
 | ------ | --------- | ------------ |
 | `list_pipelines` | | The relay's pipelines, each with its `use` line when the file has one |
-| `read_pipeline` | `pipeline`, `view?`, `rev?`, `before?` | The version, the problems, your grant and the revisions; the text, the model and the property table unless `view` is `compact`; `rev` reads one revision with its diff. `calls` and `calledBy` list the pipelines it calls and those that call it |
-| `update_pipeline` | `pipeline` or `create`, `text`, `version`, `state?`, `note?`, `delete?`, `revert?` | Create, change, activate, delete or revert |
+| `read_pipeline` | `pipeline`, `view?`, `rev?`, `before?`, `script?` | The version, the problems, your grant and the revisions; the text, the model and the property table unless `view` is `compact`; `rev` reads one revision with its diff. `calls` and `calledBy` list the pipelines it calls and those that call it |
+| `update_pipeline` | `pipeline` or `create`, `text`, `version`, `state?`, `note?`, `delete?`, `revert?`, `script?`, `name?` | Create, change, activate, delete or revert; with `script`, one of the pipeline's own scripts (see [Scripts through relay_tool](#scripts-through-relay_tool)) |
 | `run_pipeline` | `pipeline`, `inputs?`, `dedupe_key?`, `wait_seconds?` | Start a run; the same `dedupe_key` starts one run only. With `autostart: false` the run waits for a manual start. `wait_seconds` waits for its end or hold (see below) |
 | `read_run` | `run`, `view?`, or `pipeline`, `before?`, `limit?` | With `pipeline`: a page of its runs. With `run`: the run and its steps; `compact` folds fan-out items into counts, `full` lists every step, its files and the end of each script's log. A called run also names its `parent` and `root`, a calling run its `children` |
 | `control_run` | `run`, `control`, `step?`, `segment?`, `item?` | See [Controlling a run](#controlling-a-run) |
@@ -1421,6 +1675,42 @@ An agent works with pipelines through `relay_tool`:
 
 `update_pipeline` names the version it read; if the pipeline changed since, it
 is refused with who changed it, and the agent reads it again.
+
+### Scripts through relay_tool
+
+An agent works on the [pipeline's own scripts](#the-pipelines-own-scripts)
+with `script` (a script's name or id) on the same two actions:
+
+- `read_pipeline` lists the scripts under `scripts`: each with its id, name,
+  version, size, lines and `usedBy` (the segments that name it), and
+  `deletedAt` when it was deleted.
+- `read_pipeline {pipeline, script}` answers that script with its code and
+  a page of its revisions (`before` for older ones; `compact` leaves the
+  code out). With `rev` it answers that revision's code and its diff from
+  the one before.
+- `update_pipeline {pipeline, script, version, ...}` writes that script
+  only, never the pipeline's text. `version` is the script's, as
+  `read_pipeline {pipeline, script}` showed it, and the call does one of:
+  `text` (the whole new code), `name` (a new name; the segments that name it
+  are renamed with it, in one pipeline revision), `revert` (a revision of
+  the script) or `delete: true`. `create: true` with `script` as the new
+  name and `text` as its code makes a script (no `version`). `note` is kept
+  with the revision.
+- The pipeline's edit grant covers its scripts. The card for a script write
+  says that the grant covers the pipeline's own scripts, and names the
+  script the call changes. A new script's name, and the version of the one
+  to change, are checked before the card: a bad or taken name, a script
+  that changed since or was deleted, is refused with no card.
+- An agent cannot restore a deleted script (you do, in the
+  [Scripts tab](#the-scripts-tab)), and cannot empty a script's code: an
+  empty `text` counts as none.
+- On a paired relay, `script` needs OAR 0.9.46 or later there; a relay on an
+  older version (or one whose version is unknown) is refused with 409
+  `REMOTE_RELAY_UNSUPPORTED` before anything is sent, since it would read or
+  write the whole pipeline instead.
+- The refusals are those of [writing a script](#the-pipelines-own-scripts)
+  (`script_name`, `script_name_taken`, `script_in_use`, `script_deleted`,
+  `PIPELINE_CONFLICT`, ...).
 
 An agent can also watch a pipeline: `subscribe` with
 `events: ["pipeline_changed", "pipeline_step_changed"]` and
@@ -1467,7 +1757,7 @@ paused*), revision, problems and when it changed. **+ New pipeline** asks for
 a key and a title and makes an empty draft. A pipeline also opens from an
 address with `?pipeline=<key>`.
 
-The editor has five tabs:
+The editor has six tabs:
 
 - **Canvas**: the segments as a graph. Add a segment from the palette (tap,
   or drag it onto the canvas), draw a wire from an output port to an input
@@ -1477,6 +1767,7 @@ The editor has five tabs:
 - **Text**: the file itself, checked as you type, with each error and problem
   marked on its line. Text with errors cannot be edited on the canvas until
   it reads again.
+- **Scripts**: the pipeline's own scripts (see [The Scripts tab](#the-scripts-tab)).
 - **History**: every revision with its diff and who made it, and **Revert to
   revision N**.
 - **Triggers**: the schedules, the webhooks with their secrets, and the
@@ -1496,6 +1787,38 @@ header (*Started by pipeline K for run n, step s*), which opens the
 pipeline.
 
 On a narrow screen the editor is read-only; **Run…** still works.
+
+### The Scripts tab
+
+The **Scripts** tab holds the pipeline's own scripts (see
+[The pipeline's own scripts](#the-pipelines-own-scripts)):
+
+- The list shows each script with its lines and the segments that use it
+  (*used by render, pack* or *not used*). **+ New script** asks for a name,
+  such as `build.py`.
+- Pick a script to edit its code. **Tab** indents and **Shift+Tab** takes
+  the indent away; press **Escape**, then **Tab**, to leave the field. The
+  code is coloured by the name's ending, up to 100 KB.
+- **Save script** keeps the code as the script's next revision, with an
+  optional note; the pipeline's own **Save** is apart from it. If someone
+  else changed the script in between, the tab offers **Load theirs (drop
+  mine)** or **Keep mine**.
+- **History** lists the script's revisions with their diffs; reverting to
+  one makes its code a new revision.
+- **Rename…** renames the script and the segments that name it, in one new
+  pipeline revision; save the pipeline's own changes first. **Delete…** is
+  refused while a segment uses the script: point it at another script or a
+  program first.
+- A deleted script keeps its history. It is listed under **Deleted (n)** at
+  the end of the list, with the day it was deleted; **Restore** brings it
+  back under its name while no other script has taken it.
+
+In a script segment's properties, choose **Script of this pipeline** or
+**Program on this relay**. For a script, **Script** picks one (with **New
+script** and **Edit script** beside it) and **Program** offers
+**Automatic**, **Python**, **Bash**, **Node.js**, **PowerShell**,
+**Windows batch** or **Own** (your own command line, one argument per
+line, the program first).
 
 ### Watching runs
 
@@ -1901,7 +2224,7 @@ inclusive; a property without a default is unset.
 | `limits` | See [limits](#limits-1) |
 | `triggers` | A list of at most 32 entries: `manual`, `schedule`, `webhook`, `event` |
 | `inputs` | A list of ports |
-| `controls` | A map of at most 32 keys to `{type: switch, title, default: on \| off}`; see [Controls](#controls) |
+| `controls` | A map of at most 32 keys to `{type: switch, title}` (a `default` is accepted but every switch starts off); see [Controls](#controls) |
 | `outputs` | A list of ports, each with `from: <segment>.<port>`: what a run gives back when another pipeline calls it (see [pipeline](#pipeline)) |
 | `segments` | A map of segment keys to segments |
 | `schemas` | A map of names to JSON schemas (the subset in [Schemas](#schemas)) |
@@ -1941,6 +2264,7 @@ inclusive; a property without a default is unset.
 | -------- | ----- |
 | `images_per_run` | A whole number ≥ 0 |
 | `image_spend_per_day_usd` | A number ≥ 0 |
+| `audio_per_run` | A whole number ≥ 0 |
 
 ### Every segment
 
@@ -1957,13 +2281,22 @@ inclusive; a property without a default is unset.
 | Type | Property | Value |
 | ---- | -------- | ----- |
 | `agent` | `timeout_minutes` | 1–1440 |
-| `script` | `command` | Required. The program and its arguments, a list; takes placeholders |
+| `script` | `command` | Required unless `script`. The program and its arguments, a list; takes placeholders |
+| | `script` | One of the pipeline's own scripts, by name; no placeholders. Excludes `command`, see [The pipeline's own scripts](#the-pipelines-own-scripts) |
+| | `args` | With `script`: its arguments, a list of texts; takes placeholders |
+| | `program` | With `script`: `auto` (default), `python`, `bash`, `node`, `powershell`, `cmd`, or a list (the program and its own arguments; takes placeholders) |
 | | `relay` | A paired relay to run on |
 | | `needs` | `[gpu]` |
 | | `offline` | `fail` (default) or `skip`; with a paired `relay` only, see [When the relay is offline](#when-the-relay-is-offline) |
 | | `timeout_minutes` | 1–1440, default 1440 |
 | `image` | `preset`, `size`, `quality` | Text |
 | | `count` | ≥ 1 |
+| | `timeout_minutes` | 1–1440 |
+| `audio` | `model` | Text, default `gpt-realtime-2.1-mini` |
+| | `voice` | Text, default `marin` |
+| | `format` | `wav` (default) or `pcm` |
+| | `instructions` | Text, at most 4096 characters; takes placeholders |
+| | `speed` | 0.25–1.5, default 1 |
 | | `timeout_minutes` | 1–1440 |
 | `check` | `executor_must_differ_from` | A segment |
 | | `on` | Routes |

@@ -21,6 +21,7 @@ import {
 import { AUTH_ERROR_CODES } from '../../shared/relay-route-policy.mjs';
 import { REMOTE_INBOUND_DISABLED_RESPONSE, readRemoteRelayRequest, remoteRelayInboundEnabled } from '../services/remote-relay-inbound.mjs';
 import { currentPeerPairing, principalOf } from '../services/relay-principal.mjs';
+import { createSessionToolGate } from '../services/session-tool-gate.mjs';
 
 /**
  * The conversation a relay_tool call acts for. A session's agent token (and
@@ -38,7 +39,7 @@ export function relayToolConversationOf(req) {
   return { conversationId: bound };
 }
 
-/** A step token's call (S3.7) is step_result on this relay or nothing: true to refuse. */
+/** A step token's call is step_result on this relay or nothing: true to refuse. */
 export function stepTokenRefusal(req) {
   if (principalOf(req)?.kind !== 'step') return false;
   const relay = String(req?.body?.args?.relay ?? '').trim().replace(/^@/, '').toLowerCase();
@@ -60,7 +61,7 @@ export function registerRemoteRelayRoutes(app, deps) {
     auth,
     registry,
     pairing,
-    // WP2's dispatcher: `{ dispatch({ conversationId, action, args, req }) →
+    // The remote action dispatcher: `{ dispatch({ conversationId, action, args, req }) →
     // Promise<{ status, body }>, inflight(conversationId) → number }`.
     dispatcher = null,
     // The inbound facts (remote-relay-inbound.mjs): which requests come from
@@ -72,6 +73,10 @@ export function registerRemoteRelayRoutes(app, deps) {
     // Pipeline files for a paired relay (pipeline-file-copy.mjs): `peerStat`,
     // `peerOpen`.
     pipelineFileCopy = null,
+    // The relay database: a session's agent token is refused for a tool its
+    // stored selection has off (session-tool-gate.mjs).
+    db = null,
+    sessionToolRefusal = createSessionToolGate(db),
   } = deps;
 
   function peerKeysUnavailable(res) {
@@ -227,6 +232,8 @@ export function registerRemoteRelayRoutes(app, deps) {
         code: AUTH_ERROR_CODES.conversationMismatch,
       });
     }
+    const switchedOff = sessionToolRefusal(req, 'relay_tool');
+    if (switchedOff) return res.status(switchedOff.status).json(switchedOff.body);
     // A worker that gives up on the call (turn stopped, worker gone) closes
     // the request: withdraw its approval card and stop waiting for the reply.
     const controller = new AbortController();

@@ -122,6 +122,8 @@ export function createSdkMessageNormalizer() {
         lastEmittedStreamText: '',
         openThought: null,
         thoughtIndex: 0,
+        startedToolIds: new Set(),
+        unkeyedToolStarts: 0,
       });
     }
     return subagentDeltas.get(runId);
@@ -282,10 +284,25 @@ export function createSdkMessageNormalizer() {
       }
       if (nestedType === 'tool-call-started' || nestedType === 'tool-call-completed') {
         const nestedName = String(nested.name || nested.toolName || nested.title || 'tool').trim() || 'tool';
-        if (nestedType === 'tool-call-started') {
+        const nestedId = String(nested.callId || nested.toolCallId || '').trim();
+        let countsAsStart = nestedType === 'tool-call-started';
+        if (countsAsStart) {
+          if (nestedId) state.startedToolIds.add(nestedId);
+          else state.unkeyedToolStarts += 1;
+        } else if (nestedId) {
+          // A call seen first as completed still ran a tool.
+          countsAsStart = !state.startedToolIds.has(nestedId);
+          state.startedToolIds.add(nestedId);
+        } else if (state.unkeyedToolStarts > 0) {
+          state.unkeyedToolStarts -= 1;
+        } else {
+          countsAsStart = true;
+        }
+        if (countsAsStart) {
           actions.push({
             channel: 'activity',
-            payload: { text: formatToolActivityText(nestedName, nested.args || nested.input || null), subagentRunId: runId },
+            // toolCall: a tool call starts here (shared/worker-runtime/turn-started.mjs).
+            payload: { text: formatToolActivityText(nestedName, nested.args || nested.input || null), subagentRunId: runId, toolCall: true },
           });
         }
         return actions;
@@ -311,6 +328,15 @@ export function createSdkMessageNormalizer() {
 
     const toolName = String(message?.name || '').trim() || 'unknown';
     const args = message?.args && typeof message.args === 'object' ? message.args : {};
+    // A call seen first as completed or failed still ran a tool: say so once.
+    const startUnseen = status !== 'running' && !seenToolFrames.has(`${callId}\u0000running`);
+    if (startUnseen && (status === 'completed' || status === 'error')) {
+      seenToolFrames.add(`${callId}\u0000running`);
+      actions.push({
+        channel: 'activity',
+        payload: { text: formatToolActivityText(toolName, args), subagentRunId: null, toolCall: true },
+      });
+    }
 
     if (status === 'running') {
       if (isSubagentToolName(toolName)) {
@@ -334,7 +360,7 @@ export function createSdkMessageNormalizer() {
       }
       actions.push({
         channel: 'activity',
-        payload: { text: formatToolActivityText(toolName, args), subagentRunId: null },
+        payload: { text: formatToolActivityText(toolName, args), subagentRunId: null, toolCall: true },
       });
       return actions;
     }

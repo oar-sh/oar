@@ -813,6 +813,14 @@ export async function updateOpenAIImageSpendSettings({ imageDailyCapUsd = undefi
   return settingsRequest('/api/settings/openai', payload, 'Failed to update the image cap');
 }
 
+/** The daily audio cap and today's override (POST /api/settings/openai with only these fields). */
+export async function updateOpenAIAudioSpendSettings({ audioDailyCapUsd = undefined, allowAudioToday = undefined } = {}) {
+  const payload = {};
+  if (audioDailyCapUsd !== undefined) payload.audioDailyCapUsd = Number(audioDailyCapUsd);
+  if (typeof allowAudioToday === 'boolean') payload.allowAudioToday = allowAudioToday;
+  return settingsRequest('/api/settings/openai', payload, 'Failed to update the audio cap');
+}
+
 /** Today's image spend; with a conversation, that chat's cost too. Null on any failure. */
 export async function loadOpenAIImageUsage({ conversationId = '' } = {}) {
   const id = String(conversationId || '').trim();
@@ -2246,6 +2254,35 @@ export function renameExplorerEntry({ root, path: entryPath, newName, conversati
 
 export function deleteExplorerEntry({ root, path: entryPath, conversationId = null, dryRun = false }) {
   return apiMutate(explorerMutationRoute(root, 'delete'), { path: String(entryPath || ''), dryRun: dryRun === true, ...explorerScope(root, conversationId) });
+}
+
+/**
+ * Upload one file into a folder of the explorer. Answers the relay's JSON
+ * with `status` added; a refusal does not throw, so the caller can tell
+ * `exists` (ask to replace) from `directory` and other errors. Only a
+ * relay that cannot be reached throws.
+ */
+export async function uploadExplorerFile({ root, path: parentPath, file, name = '', overwrite = false, conversationId = null }) {
+  if (!networkRequestsEnabled) throw new Error('Network requests are paused');
+  const params = new URLSearchParams({ path: String(parentPath || ''), name: String(name || file?.name || '') });
+  if (overwrite) params.set('overwrite', '1');
+  const scope = explorerScope(root, conversationId);
+  if (scope.conversationId) params.set('conversationId', scope.conversationId);
+  const url = `${explorerMutationRoute(root, 'upload')}?${params.toString()}`;
+  let response;
+  try {
+    response = await fetch(`${BASE}${url}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream', ...authHeaders(`${BASE}${url}`) },
+      body: file,
+    });
+  } catch (error) {
+    noteFetchFailure(url, error);
+    throw new Error('The relay could not be reached');
+  }
+  const payload = await response.json().catch(() => null);
+  noteFetchSuccess();
+  return { ...(payload && typeof payload === 'object' ? payload : {}), status: response.status, ok: response.ok && payload?.ok === true };
 }
 
 export async function loadRepoTree(includeHidden = false, includeHeavy = false, conversationId = null) {

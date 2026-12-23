@@ -25,7 +25,7 @@
  * by the next step, copied from a paired relay when they lie there
  * (pipeline-file-copy.mjs). Other handlers and routes register on `engine()`.
  *
- * The triggers (pipeline-triggers.mjs, plan S7) are made with them: every
+ * The triggers (pipeline-triggers.mjs) are made with them: every
  * committed change re-syncs the pipeline's schedule rows, and every event
  * the relay records reaches `triggers().observe` (after the recording, on a
  * later tick, so an event never starts a run inside another write).
@@ -51,8 +51,9 @@ import { createPipelineExecutors } from './pipeline-executors.mjs';
 import { createPipelineFileCopy, PIPELINE_FILE_COPY_CODES } from './pipeline-file-copy.mjs';
 import { createPipelineFiles, pipelineRunDir } from './pipeline-files.mjs';
 import { createPipelineGrants } from './pipeline-grants.mjs';
-import { createPipelineImageHold } from './pipeline-image-hold.mjs';
-import { createPipelineImageLimits } from './pipeline-image-limits.mjs';
+import { AUDIO_HOLD_KIND, createPipelineImageHold } from './pipeline-image-hold.mjs';
+import { createPipelineImageLimits, PIPELINE_AUDIO_LIMITS } from './pipeline-image-limits.mjs';
+import { OPENAI_AUDIO_BOOKING_BILLING, OPENAI_AUDIO_DAILY_CAP_REACHED_CODE } from '../../shared/openai-audio-spend.mjs';
 import { createPipelineProjectLink } from './pipeline-project-link.mjs';
 import { createPipelineRootSetting, pipelineRootOf } from './pipeline-root.mjs';
 import { createRelayNameCheck } from './pipeline-relay-names.mjs';
@@ -121,7 +122,7 @@ export function createPipelineParts({
   // Each committed change of a pipeline, after the engine heard it (the
   // Pipelines view's `pipelines_changed` to the browsers).
   onPipelinesChanged = null,
-  // The relay schedule service: pipeline schedules are its rows (S7.2).
+  // The relay schedule service: pipeline schedules are its rows.
   schedules = () => null,
   later = (fn) => setImmediate(fn),
   // The caller context's approval card (remote-relay-caller-context
@@ -151,10 +152,17 @@ export function createPipelineParts({
   pipelineCalls = () => null,
   // The image spend service, for the pipelines' image limits.
   imageSpend = null,
+  // The audio spend service (the same service, billing 'audio') and the OpenAI
+  // provider settings ({ configured, apiKey, baseUrl }): the audio segment. Without
+  // the settings there is no audio segment.
+  audioSpend = null,
+  openAISettings = null,
   // The session-state root (as the conversation read route gets it): where an image step's pictures are.
   resolveSessionStateRoot = null,
   // The timers of run_pipeline's waits (tests give fake ones).
   runWaiterTimers = null,
+  // The storage hold (storage-hold.mjs): while it holds, the engine starts and times out no step.
+  isHeld = () => false,
   logger = console,
 } = {}) {
   let built = null;
@@ -240,10 +248,12 @@ export function createPipelineParts({
       relayCheck: createRelayNameCheck({ selfName: () => relays?.selfName?.() || '', registry: relays, facts: (relay, key) => remoteCallFacts?.(relay, key) ?? null }),
       logger,
       onChange: (change) => {
-        try { engine?.pipelineChanged(change); } catch (error) { logger?.warn?.(`[pipelines] run engine missed a change: ${error?.message || error}`); }
+        // The owner's "Agents may run and control" changes no run and no trigger: the browsers hear it.
+        const access = change?.action === 'agents_may_run';
+        if (!access) try { engine?.pipelineChanged(change); } catch (error) { logger?.warn?.(`[pipelines] run engine missed a change: ${error?.message || error}`); }
         try { onPipelinesChanged?.(change); } catch (error) { logger?.warn?.(`[pipelines] change not told: ${error?.message || error}`); }
         // A run edge or a control's flip changes no trigger.
-        if (change?.action !== 'run' && change?.action !== 'control') triggers?.pipelineChanged(change);
+        if (!access && change?.action !== 'run' && change?.action !== 'control') triggers?.pipelineChanged(change);
         if (change?.action === 'delete') {
           try {
             relayEvents?.endPipelineSubscriptions?.(change.pipelineId, { detail: { pipelineId: change.pipelineId, pipelineKey: change.key || '' } });
@@ -253,7 +263,7 @@ export function createPipelineParts({
         }
       },
     });
-    // S14: the `pipeline` segment; a child run's changes reach its parent step through the onChange chain (ruling a).
+    // The `pipeline` segment; a child run's changes reach its parent step through the onChange chain.
     const calls = createPipelineCalls({ db, engine: () => engine, selfRelayId: () => self, logger });
     engine = createPipelineEngine({
       db,
@@ -279,6 +289,7 @@ export function createPipelineParts({
         const place = pipelineRootOf(pipelineRoot());
         return files.measureRef(ref, { roots: [...new Set([place.root, place.workspace].filter(Boolean))] });
       },
+      isHeld,
       logger,
     });
     calls.register();
@@ -386,6 +397,24 @@ export function createPipelineParts({
       // The image segment (pipeline-image-segment.mjs). Without an image spend there is no relay cap to stop at,
       // as for imageLimits; the run's own limits still hold.
       image: { imageHold, imageSpend, db, files, ownPresets: ownImagePresets, resolveSessionStateRoot, logger },
+      // The audio segment (pipeline-audio-segment.mjs): its clips and the audio cap, as the image segment's.
+      audio: typeof openAISettings === 'function' ? {
+        audioHold: createPipelineImageHold({
+          imageLimits: createPipelineImageLimits({ db, imageSpend: audioSpend, billing: OPENAI_AUDIO_BOOKING_BILLING, names: PIPELINE_AUDIO_LIMITS, logger }),
+          pipelines: service,
+          stopRun: (runId, options) => engine.controlRun(runId, options),
+          db,
+          selfRelayId: () => self,
+          what: AUDIO_HOLD_KIND,
+          cap: { code: OPENAI_AUDIO_DAILY_CAP_REACHED_CODE, label: 'audio' },
+          logger,
+        }),
+        audioSpend,
+        openAISettings,
+        runDir: (runId) => pipelineRunDir(dataDir, runId),
+        files,
+        logger,
+      } : null,
     });
     relayEvents?.usePipelineBus?.({ bus, watches: (conversationId) => engine.watches(conversationId) });
     relayEvents?.usePipelines?.({
@@ -499,6 +528,8 @@ export function createPipelineParts({
     engine: () => current().engine,
     bus: () => current().bus,
     triggers: () => current().triggers,
+    /** After a storage hold: every live run's scheduler runs again (what waited starts). */
+    poke: () => built?.engine?.poke(),
     /** run_pipeline's waits on a run's end or hold (pipeline-run-waiter.mjs). */
     runWaiter: () => runWaiter,
     /** The relay's data directory (a step's run log is under it), or null. */

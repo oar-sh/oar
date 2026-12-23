@@ -8,12 +8,12 @@ export const PIPELINES_CHANGED_EVENT = 'pipelines_changed';
 export const PIPELINE_PARAM = 'pipeline';
 // The run a session's pipeline link names (pipeline-session-ref.mjs).
 const PIPELINE_RUN_PARAM = 'run';
-// Narrower than this, the editor is read-only (S9.7): the list, the canvas
+// Narrower than this, the editor is read-only: the list, the canvas
 // to look at, the text and the history. A phone held upright is narrow; a
 // phone turned sideways (about 700 to 900 px) can edit.
 export const PIPELINES_NARROW_QUERY = '(max-width: 600px)';
-export const PIPELINE_TABS = Object.freeze(['canvas', 'text', 'history', 'triggers', 'runs']);
-export const PIPELINE_TAB_LABELS = Object.freeze({ canvas: 'Canvas', text: 'Text', history: 'History', triggers: 'Triggers', runs: 'Runs' });
+export const PIPELINE_TABS = Object.freeze(['canvas', 'text', 'scripts', 'history', 'triggers', 'runs']);
+export const PIPELINE_TAB_LABELS = Object.freeze({ canvas: 'Canvas', text: 'Text', scripts: 'Scripts', history: 'History', triggers: 'Triggers', runs: 'Runs' });
 
 const toText = (value) => (typeof value === 'string' ? value.trim() : '');
 
@@ -75,7 +75,7 @@ export function shortTime(iso) {
  * (action 'control'): the text stays as it is.
  */
 export function isNewRevision(detail, pipeline) {
-  if (!detail || detail.action === 'run' || detail.action === 'control' || !pipeline) return false;
+  if (!detail || detail.action === 'run' || detail.action === 'control' || detail.action === 'agents_may_run' || !pipeline) return false;
   const same = (detail.pipelineId && detail.pipelineId === pipeline.id) || (detail.key && detail.key === pipeline.key);
   return !!same && Number(detail.version) > Number(pipeline.version);
 }
@@ -305,6 +305,47 @@ export function renderPipelineList(doc, { pipelines = [], loading = false, faile
   return root;
 }
 
+// ─── Agents may run and control ──────────────────────────────────────────────
+
+/** The keys of a pipeline's script segments (its model), for the note. */
+function scriptKeys(pipeline) {
+  const segments = pipeline?.model?.segments;
+  if (!segments || typeof segments !== 'object' || Array.isArray(segments)) return [];
+  return Object.entries(segments).filter(([, segment]) => segment?.type === 'script').map(([key]) => key);
+}
+
+/**
+ * The owner's "Agents may run and control" on the pipeline's page: a switch
+ * (data-pipeline-agents-may-run, the pipeline's id), one line on what it
+ * does, a note when the pipeline has script segments, and who turned it off
+ * when an agent's change did.
+ */
+export function renderAgentAccess(doc, pipeline, { busy = false } = {}) {
+  if (!pipeline?.id) return null;
+  const on = pipeline.agentsMayRun === true;
+  const box = el(doc, 'div', 'pipeline-agent-access');
+  const item = button(doc, 'pipeline-switch', '', { pipelineAgentsMayRun: toText(pipeline.id) });
+  item.setAttribute('role', 'switch');
+  item.setAttribute('aria-checked', on ? 'true' : 'false');
+  item.disabled = !!busy;
+  const track = el(doc, 'span', 'pipeline-switch-track');
+  track.setAttribute('aria-hidden', 'true');
+  track.append(el(doc, 'span', 'pipeline-switch-thumb'));
+  item.append(track, el(doc, 'span', 'pipeline-switch-label', 'Agents may run and control'));
+  box.append(item);
+  box.append(el(doc, 'p', 'pipeline-agent-access-note', 'On: agents here, and agents of paired relays with prompt or full permission, run it and control its runs without asking you. Changes still ask, and an agent\'s change turns this off.'));
+  const scripts = scriptKeys(pipeline);
+  if (scripts.length) {
+    box.append(el(doc, 'p', 'pipeline-agent-access-note is-warn', `It has script segments (${scripts.join(', ')}): agents run its commands as they are.`));
+  }
+  const change = pipeline.agentsMayRunChange;
+  if (!on && change?.reason === 'agent_edit') {
+    const when = shortTime(change.at);
+    box.append(el(doc, 'p', 'pipeline-agent-access-note is-warn', `Turned off by a change from ${actorText(change.by)}${when ? ` at ${when}` : ''}.`));
+  }
+  return box;
+}
+
 // ─── The editor's frame ──────────────────────────────────────────────────────
 
 /**
@@ -326,6 +367,7 @@ export function renderEditorFrame(doc, {
   mirror = null,
   runForm = null,
   body = null,
+  agentAccessBusy = false,
 } = {}) {
   const root = el(doc, 'section', 'pipeline-editor');
   root.dataset.pipelineId = toText(pipeline?.id);
@@ -344,7 +386,7 @@ export function renderEditorFrame(doc, {
   if (counts.problems) status.append(el(doc, 'span', 'pipeline-warn-badge', plural(counts.problems, 'problem', 'problems')));
   if (!counts.errors && !counts.problems) status.append(el(doc, 'span', 'pipeline-ok', 'no problems'));
   head.append(status);
-  // Run… works on a narrow screen too: it starts a run, it edits nothing (S7.1).
+  // Run… works on a narrow screen too: it starts a run, it edits nothing.
   const run = button(doc, 'chat-title-action-btn pipeline-run-btn', 'Run…', { pipelineRun: '1' });
   run.disabled = !pipeline?.id || pipeline?.state !== 'active' || !!runForm;
   if (pipeline?.state !== 'active') run.title = 'Only an active pipeline runs; save it as active first.';
@@ -367,10 +409,15 @@ export function renderEditorFrame(doc, {
   // Flipping a switch edits nothing: it works on a narrow screen too.
   const switches = renderControlSwitches(doc, pipeline);
   if (switches) root.append(switches);
+  // So does the owner's "Agents may run and control": it changes no text.
+  const agentAccess = renderAgentAccess(doc, pipeline, { busy: agentAccessBusy });
+  if (agentAccess) root.append(agentAccess);
   if (narrow) root.append(el(doc, 'p', 'pipeline-banner', 'Read-only on a narrow screen: open this pipeline on a wider one to edit it.'));
   if (notice) root.append(el(doc, 'p', 'pipeline-banner is-notice', notice));
   if (conflict) {
     const banner = el(doc, 'div', 'pipeline-banner is-warn');
+    // Said at once by a screen reader: it came from elsewhere, not from a key.
+    banner.setAttribute('role', 'alert');
     banner.append(el(doc, 'span', '', conflict.text));
     banner.append(button(doc, 'chat-title-action-btn', 'Load theirs (drop mine)', { pipelineReload: '1' }));
     if (conflict.keep) banner.append(button(doc, 'chat-title-action-btn', 'Keep mine', { pipelineKeepMine: '1' }));
@@ -490,7 +537,9 @@ export function renderTextView(doc, { text = '', errors = [], problems = [], rea
 
 // ─── The history ─────────────────────────────────────────────────────────────
 
-const ACTION_TEXT = Object.freeze({ create: 'created', update: 'changed', delete: 'deleted', revert: 'reverted', import: 'imported from the file' });
+const ACTION_TEXT = Object.freeze({ create: 'created', update: 'changed', delete: 'deleted', revert: 'reverted', import: 'imported from the file', rename: 'renamed', restore: 'restored' });
+// The data attributes of the history's buttons: the pipeline's, or a script's (pipeline-script-editor.mjs).
+const HISTORY_DATA = Object.freeze({ rev: 'pipelineRev', revert: 'pipelineRevert', older: 'pipelineOlder' });
 
 /** One diff line's kind: added, removed, hunk or context. */
 export function diffLineKind(line) {
@@ -505,14 +554,15 @@ export function diffLineKind(line) {
  * The history: one row per revision, newest first (who, when, what, note),
  * "Load older" while there are more; the open revision shows its diff and
  * "Revert to this revision" (not for the newest, not when read-only).
+ * A script's history is built here too, with its own `data` attributes.
  */
-export function renderHistory(doc, { revisions = [], version = 0, nextBefore = null, loading = false, failed = '', open = null, readOnly = false } = {}) {
+export function renderHistory(doc, { revisions = [], version = 0, nextBefore = null, loading = false, failed = '', open = null, readOnly = false, data = HISTORY_DATA, noChange = '(no change in the text)' } = {}) {
   const root = el(doc, 'div', 'pipeline-history');
   if (failed) root.append(el(doc, 'p', 'pipelines-problem', `The history could not be loaded: ${failed}`));
   const list = el(doc, 'ol', 'pipeline-revisions');
   for (const entry of revisions) {
     const item = el(doc, 'li', `pipeline-revision${open?.rev === entry.rev ? ' is-open' : ''}`);
-    const head = button(doc, 'pipeline-revision-head', '', { pipelineRev: String(entry.rev) });
+    const head = button(doc, 'pipeline-revision-head', '', { [data.rev]: String(entry.rev) });
     head.append(el(doc, 'span', 'pipeline-revision-rev', `#${entry.rev}`));
     head.append(el(doc, 'span', '', `${ACTION_TEXT[entry.action] || toText(entry.action)} by ${actorText(entry.actor)}`));
     head.append(el(doc, 'span', 'pipeline-revision-time', shortTime(entry.at)));
@@ -525,14 +575,14 @@ export function renderHistory(doc, { revisions = [], version = 0, nextBefore = n
       else {
         const pre = el(doc, 'pre', 'pipeline-diff');
         const diff = String(open.diff || '');
-        if (!diff.trim()) pre.append(el(doc, 'span', 'pipeline-diff-line is-context', '(no change in the text)'));
+        if (!diff.trim()) pre.append(el(doc, 'span', 'pipeline-diff-line is-context', noChange));
         for (const line of diff.split('\n')) {
           if (!line && pre.childElementCount) continue;
           pre.append(el(doc, 'span', `pipeline-diff-line is-${diffLineKind(line)}`, line));
         }
         item.append(pre);
         if (!readOnly && entry.rev !== version && entry.action !== 'delete') {
-          item.append(button(doc, 'chat-title-action-btn', `Revert to revision ${entry.rev}`, { pipelineRevert: String(entry.rev) }));
+          item.append(button(doc, 'chat-title-action-btn', `Revert to revision ${entry.rev}`, { [data.revert]: String(entry.rev) }));
         }
       }
     }
@@ -540,7 +590,7 @@ export function renderHistory(doc, { revisions = [], version = 0, nextBefore = n
   }
   root.append(list);
   if (loading) root.append(el(doc, 'p', 'pipelines-empty', 'Loading…'));
-  else if (nextBefore) root.append(button(doc, 'chat-title-action-btn', 'Load older', { pipelineOlder: String(nextBefore) }));
+  else if (nextBefore) root.append(button(doc, 'chat-title-action-btn', 'Load older', { [data.older]: String(nextBefore) }));
   return root;
 }
 
@@ -571,6 +621,10 @@ export const PIPELINES_CSS = `
   .pipeline-switch[aria-checked="true"] .pipeline-switch-track { border-color: var(--accent); background: var(--accent); }
   .pipeline-switch[aria-checked="true"] .pipeline-switch-thumb { transform: translateX(16px); background: var(--bg); }
   .pipeline-switch-label { min-width: 0; overflow-wrap: anywhere; }
+  .pipeline-switch:disabled { cursor: default; opacity: 0.6; }
+  .pipeline-agent-access { display: grid; gap: calc(2px * var(--ui-scale)); min-width: 0; }
+  .pipeline-agent-access-note { margin: 0; color: var(--muted); font-size: var(--fs-meta-sm); overflow-wrap: anywhere; }
+  .pipeline-agent-access-note.is-warn { color: var(--warn); }
   @media (prefers-reduced-motion: reduce) { .pipeline-switch-track, .pipeline-switch-thumb { transition: none; } }
   .pipeline-key, .pipeline-version { color: var(--muted); font-size: var(--fs-meta-sm); font-family: var(--font-mono, monospace); }
   .pipeline-state { padding: 0 calc(6px * var(--ui-scale)); border: 1px solid var(--border); border-radius: 999px; font-size: var(--fs-meta-xs); color: var(--muted); }
@@ -585,7 +639,7 @@ export const PIPELINES_CSS = `
   .chat-title-action-btn.is-danger { color: #d0453b; }
   .pipeline-banner { display: flex; flex-wrap: wrap; align-items: center; gap: calc(8px * var(--ui-scale)); margin: 0; padding: calc(6px * var(--ui-scale)) calc(10px * var(--ui-scale)); border: 1px solid var(--border); border-radius: calc(8px * var(--ui-scale)); background: var(--bg3); color: var(--muted); font-size: var(--fs-meta-sm); }
   .pipeline-banner.is-warn { border-color: var(--warn); color: var(--text); }
-  .pipeline-tabs { display: flex; gap: calc(4px * var(--ui-scale)); border-bottom: 1px solid var(--border); }
+  .pipeline-tabs { display: flex; flex-wrap: wrap; gap: calc(4px * var(--ui-scale)); border-bottom: 1px solid var(--border); }
   .pipeline-tab { min-height: 36px; padding: 0 calc(12px * var(--ui-scale)); border: 0; border-bottom: 2px solid transparent; background: none; color: var(--muted); cursor: pointer; }
   .pipeline-tab.is-active { color: var(--text); border-bottom-color: var(--accent); }
   .pipeline-canvas-tab { display: grid; gap: calc(8px * var(--ui-scale)); }

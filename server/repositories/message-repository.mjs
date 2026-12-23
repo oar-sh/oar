@@ -104,6 +104,10 @@ export function createMessageRepository(db) {
         .some((column) => column.name === 'usage_limit_pause');
     const queueHasProvider = db.prepare(`PRAGMA table_info(queue)`).all()
         .some((column) => column.name === 'provider');
+    // What the worker reported of the attempt (migration 0074): a claim
+    // starts a new attempt, so it clears both.
+    const queueHasTurnStarted = db.prepare(`PRAGMA table_info(queue)`).all()
+        .some((column) => column.name === 'tool_started_at');
     // When a processing row is due for the stale sweep; one rule for the
     // listings and the requeue, so the UPDATE can never take a row the
     // listing did not. Inactivity is measured from the last heartbeat, the
@@ -398,7 +402,7 @@ export function createMessageRepository(db) {
             owner_sdk_session_id = COALESCE(NULLIF(owner_sdk_session_id, ''), ?),
             owner_assigned_at = COALESCE(owner_assigned_at, ?),
             owner_lease_expires_at = ?,
-            owner_last_claimed_at = ?
+            owner_last_claimed_at = ?${queueHasTurnStarted ? ',\n            started_at = NULL,\n            tool_started_at = NULL' : ''}
           WHERE id = ?
         `),
         setQueueRuntimeSession: db.prepare(`UPDATE queue SET runtime_session_id = ? WHERE id = ?`),
@@ -440,7 +444,7 @@ export function createMessageRepository(db) {
         // ceiling the moment the last answer arrived (live 2026-10-10: a
         // five-question interview lost its reply that way).
         listRecoverableProcessing: db.prepare(`
-          SELECT id, conversation_id, kind, relay_mode, model, retry_count, consumed_at
+          SELECT id, conversation_id, kind, relay_mode, model, retry_count, consumed_at, attempt_id${queueHasTurnStarted ? ', tool_started_at' : ''}
           FROM queue
           WHERE status = 'processing'
             AND COALESCE(kind, '') != 'continuation'
@@ -475,7 +479,7 @@ export function createMessageRepository(db) {
         // worker can never collect its answer, so holding the row would leak
         // both the row and the question.
         listProcessingRowsForOwner: db.prepare(`
-          SELECT id, conversation_id, kind, retry_count, consumed_at, relay_mode, model
+          SELECT id, conversation_id, kind, retry_count, consumed_at, relay_mode, model, attempt_id${queueHasTurnStarted ? ', tool_started_at' : ''}
           FROM queue
           WHERE status = 'processing'
             AND NULLIF(owner_sdk_session_id, '') = ?

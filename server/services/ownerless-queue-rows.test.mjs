@@ -193,3 +193,32 @@ test('at boot, rows of a conversation that is gone are left to the sweep, which 
   assert.deepEqual(failStaleOwnerlessRowsAtBoot(fx.deps), { count: 0, oldestAt: null, failed: 0 });
   assert.equal(failRowsOfGoneConversations(fx.deps), 1);
 });
+
+test('at boot, a failed ownerless row writes its error event and gives back its events inside its own transaction', () => {
+  const fx = boot();
+  fx.conversation('conv-unbound-h8');
+  fx.queue('q-old-h8', 'conv-unbound-h8', { at: iso(2 * OWNERLESS_ROW_MAX_AGE_MS) });
+  const inTx = [];
+  const after = [];
+  const relayEventService = {
+    recordInTx: (kind, args) => { inTx.push({ step: kind, inTransaction: fx.db.inTransaction, args }); return () => after.push(kind); },
+    releaseForFailedRowInTx: (messageId) => { inTx.push({ step: 'release', inTransaction: fx.db.inTransaction, messageId }); return () => after.push('release'); },
+  };
+  assert.equal(failStaleOwnerlessRowsAtBoot({ ...fx.deps, relayEventService }).failed, 1);
+  assert.deepEqual(inTx.map(({ step, inTransaction }) => [step, inTransaction]), [['error', true], ['release', true]]);
+  assert.equal(inTx[0].args.queueMessageId, 'q-old-h8');
+  assert.equal(inTx[0].args.kind, 'turn_failed');
+  assert.equal(inTx[1].messageId, 'q-old-h8');
+  assert.deepEqual(after, ['error', 'release'], 'told after the commit');
+});
+
+test('at boot, an event write that fails takes the row\'s failure back with it', () => {
+  const fx = boot();
+  fx.conversation('conv-unbound-i9');
+  fx.queue('q-old-i9', 'conv-unbound-i9', { at: iso(2 * OWNERLESS_ROW_MAX_AGE_MS) });
+  const relayEventService = { recordInTx: () => { throw new Error('disk I/O error'); } };
+  assert.throws(() => failStaleOwnerlessRowsAtBoot({ ...fx.deps, relayEventService }), /disk I\/O error/);
+  assert.equal(fx.row('q-old-i9').status, 'pending');
+  assert.equal(fx.stmts.getMessages.all('conv-unbound-i9').length, 0);
+  assert.deepEqual(fx.events, []);
+});

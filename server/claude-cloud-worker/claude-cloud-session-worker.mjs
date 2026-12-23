@@ -128,6 +128,10 @@ async function main() {
     // (runner.attachOnStart below), so the turns the session starts by
     // itself are still followed.
     getSteeringState: () => buildClaudeCloudSteeringState(runner),
+    // Results the relay could not take yet: named on every beat, and posted
+    // again as soon as the relay answers one.
+    getHeldResultIds: () => runner.finishedTurns.heldIds(),
+    onAnswered: () => runner.finishedTurns.retryNow(),
   });
 
   // One timer for the heartbeat and the socket's readiness refresh: 10 s
@@ -144,6 +148,7 @@ async function main() {
     getSessionId: () => sdkSessionId,
     getPid: () => process.pid,
     workerKind: WORKER_KIND,
+    finishedTurns: runner.finishedTurns,
     onDeliver: async (pending, reason) => {
       dbg('queue.deliver received', `reason=${reason}`, `msgId=${pending?.message?.id || 'none'}`);
       try {

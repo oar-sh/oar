@@ -80,6 +80,7 @@ test('normalizePushPreferences fills safe defaults', () => {
     hostSuspend: true,
     relayRestart: true,
     newSignIn: true,
+    storageHold: true,
   });
   assert.deepEqual(prefs.content, { includeTitle: false, preview: 'none', previewChars: 80 });
 });
@@ -434,7 +435,7 @@ test('dispatch rejects unknown event types without touching subscriptions', asyn
   assert.equal(sends.length, 0);
 });
 
-// ── Turns another relay's agent started (remote relays, decision 22) ──────
+// ── Turns another relay's agent started (remote relays) ──────
 
 function addMessagesTable(db) {
   db.exec(`CREATE TABLE messages (id TEXT PRIMARY KEY, conversation_id TEXT, role TEXT, text TEXT, origin_json TEXT)`);

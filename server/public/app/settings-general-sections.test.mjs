@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
 
 // Settings › General reads as headed groups. Rendered against the real
-// index.html: the five sections in order, every control in exactly one of
+// index.html: the six sections in order, every control in exactly one of
 // them, nothing loose in the panel.
 const indexHtml = await readFile(fileURLToPath(new URL('../index.html', import.meta.url)), 'utf8');
 const { document } = new JSDOM(indexHtml).window;
@@ -21,6 +21,7 @@ const EXPECTED = [
     'subagent-record-retention-select',
   ]],
   ['models', 'Models', ['model-refresh-auto-toggle', 'model-refresh-interval-select', 'model-refresh-providers']],
+  ['projects', 'Projects', ['project-new-milestones-select', 'project-new-slices-select']],
   ['computer', 'This computer', [
     'default-session-workspace-root-input',
     'windows-autostart-setting',
@@ -29,7 +30,7 @@ const EXPECTED = [
   ['updates', 'Updates', ['update-auto-check-toggle', 'update-check-now-btn', 'update-available-card', 'update-outcome']],
 ];
 
-test('General holds the five sections in order, each with its title', () => {
+test('General holds the six sections in order, each with its title', () => {
   const sections = [...panel().children];
   assert.deepEqual(sections.map((el) => el.id), EXPECTED.map(([name]) => `settings-section-${name}`));
   for (const [index, [name, title]] of EXPECTED.entries()) {

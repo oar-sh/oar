@@ -20,6 +20,7 @@ import { createPipelineActiveSessions } from '../services/pipeline-active-sessio
 import { parseAutoCompactWindow } from '../../shared/auto-compact-window.mjs';
 import { CLAUDE_ATTRIBUTION_MODES, DEFAULT_CLAUDE_ATTRIBUTION_MODE, claudeAttributionModelLabel, claudeAttributionTrailer, normalizeClaudeAttributionMode, resolveClaudeAttributionMode } from '../../shared/claude-attribution.mjs';
 import { parseThinkingDisplay, parseThinkingEnabled } from '../../shared/claude-thinking.mjs';
+import { readSessionTools, readToolsSetBy } from '../../shared/session-tools.mjs';
 import { mapUsageSnapshotRow } from '../services/usage-snapshot-helpers.mjs';
 import { readStoredClaudeContextUsage, resolveAutoCompactWindowStatus } from '../services/claude-context-usage.mjs';
 import { buildContextUsageView } from '../services/context-usage-view.mjs';
@@ -446,6 +447,10 @@ export function registerConversationReadRoutes(app, deps, shared) {
         // The owner let this agent-started session's agents start sessions.
         mayCreateSessions: readMayCreateSessions(r),
         planOnly: readPlanOnly(r),
+        // The session's tool selection, every key ('' reads all on).
+        tools: readSessionTools(r.tools_json),
+        // The agent's session that set it last (null: the owner or the defaults).
+        toolsSetBy: readToolsSetBy(r.tools_json),
         // The project slice it works on (null for none).
         projectRef: projectRefAnswer(r.project_ref_json),
         // The pipeline step it works for (null for none).
@@ -944,6 +949,8 @@ export function registerConversationReadRoutes(app, deps, shared) {
       origin: parseRemoteRelayOriginJson(conv.origin_json),
       mayCreateSessions: readMayCreateSessions(conv),
       planOnly: readPlanOnly(conv),
+      tools: readSessionTools(conv.tools_json),
+      toolsSetBy: readToolsSetBy(conv.tools_json),
       projectRef: projectRefAnswer(conv.project_ref_json),
       pipelineRef: pipelineSessionRefAnswer(conv.pipeline_ref_json),
       pipelineActive: pipelineActiveSessions.bySession().get(String(conv.id)) || null,
@@ -1218,6 +1225,8 @@ export function registerConversationReadRoutes(app, deps, shared) {
       origin: parseRemoteRelayOriginJson(conv.origin_json),
       mayCreateSessions: readMayCreateSessions(conv),
       planOnly: readPlanOnly(conv),
+      tools: readSessionTools(conv.tools_json),
+      toolsSetBy: readToolsSetBy(conv.tools_json),
       projectRef: projectRefAnswer(conv.project_ref_json),
       pipelineRef: pipelineSessionRefAnswer(conv.pipeline_ref_json),
       pipelineActive: pipelineActiveSessions.bySession().get(String(conv.id)) || null,

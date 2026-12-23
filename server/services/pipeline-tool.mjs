@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * relay_tool's pipeline actions (plan S8.2, S8.3), for the dispatcher:
+ * relay_tool's pipeline actions, for the dispatcher:
  * list_pipelines, read_pipeline, update_pipeline, run_pipeline, read_run,
  * control_run and step_result.
  *
@@ -35,7 +35,7 @@
  * - A save that links a pipeline to a project, or changes its link (create,
  *   text, revert), needs the agent right `slices` too, asked on the calling
  *   relay; the home sees the change itself and takes that relay's word.
- * - Every save (not a delete) of a pipeline that calls others here (S14.6)
+ * - Every save (not a delete) of a pipeline that calls others here
  *   needs the saver's run grant on each one, a kept call too; a call to a
  *   key not here refuses it (PIPELINE_UNUSABLE, call_missing), a draft too.
  *   A paired relay's save that adds a call is refused, as the home cannot
@@ -67,6 +67,9 @@ import { failure, homePermissionRefusal, isMissingRemoteRoute, isRemoteRelayErro
 import { currentPeerPairing, principalOf } from './relay-principal.mjs';
 import { REMOTE_INBOUND_DISABLED_RESPONSE, readRemoteRelayRequest, remoteRelayInboundEnabled } from './remote-relay-inbound.mjs';
 import { PIPELINE_ERRORS, PipelineError } from './pipeline-service.mjs';
+import { PIPELINE_SCRIPT_ERRORS } from './pipeline-script-service.mjs';
+import { scriptNameProblem } from '../../shared/pipeline-local-segments.mjs';
+import { compareSemverIsh, parseSemverIsh } from '../../shared/update-semver.mjs';
 import { PIPELINE_RUN_ERRORS, PipelineRunError } from './pipeline-engine.mjs';
 import { pipelineGrantLevelsFor, pipelineScriptSegments } from './pipeline-grants.mjs';
 import { pairedMirrorState } from './pipeline-mirror.mjs';
@@ -80,15 +83,22 @@ const INTERNAL_TEXT = 'The pipeline action failed on this relay; see its server 
 export const PIPELINE_WRITE_ACTIONS = Object.freeze(['update_pipeline', 'run_pipeline', 'control_run', 'step_result']);
 // The actions a pipeline grant covers (the rest: create needs the right, step_result the step).
 const GRANTED_ACTIONS = Object.freeze(['update_pipeline', 'run_pipeline', 'control_run']);
+// The actions "Agents may run and control" lets an agent do without a grant.
+const RUN_ACTIONS = Object.freeze(['run_pipeline', 'control_run']);
 // The agent right a paired relay says it granted for a create.
 const CREATE_RIGHT = 'pipelines';
 // The agent right a save needs that links the pipeline to a project, or
 // changes its link: its runs write milestones and slices there.
 const LINK_RIGHT = 'slices';
+// The first OAR that takes `script` on read_pipeline and update_pipeline. An
+// older one lists it as ignored and reads or writes the whole pipeline, so a
+// paired relay below it gets no call with `script` at all.
+export const PIPELINE_SCRIPT_ARG_MIN_VERSION = '0.9.46';
 // The codes a home relay answers that reach the agent as they are.
 const HOME_CODES = new Set([
   ...Object.values(PIPELINE_ERRORS),
   ...Object.values(PIPELINE_RUN_ERRORS),
+  ...Object.values(PIPELINE_SCRIPT_ERRORS),
   REMOTE_RELAY_ERROR_CODES.pipelineGrantRequired,
   REMOTE_RELAY_ERROR_CODES.agentRightRequired,
   REMOTE_RELAY_ERROR_CODES.invalidInput,
@@ -145,7 +155,7 @@ class Reply extends Error {
  *
  * - `actor`: `{ kind, relayId, conversationId, ... }` for the service and
  *   the engine;
- * - `needCreate(key)`, `needGrant(action, view, scripts)`, `needLink(link)`,
+ * - `needCreate(key)`, `needGrant(action, view, scripts, remoteCalls?, script?)`, `needLink(link)`,
  *   `needCall(child, added)`: throw a Refusal when the caller may not;
  * - `levels(view)`: the grant levels the caller holds (read_pipeline);
  * - `created(pipelineId)`: the creator's grant, after a create.
@@ -162,6 +172,8 @@ function createPipelineActions({ parts, logger = console } = {}) {
       updatedAt: view.updatedAt,
       ...(view.deletedAt ? { deletedAt: view.deletedAt } : {}),
       ...(typeof view.problemCount === 'number' ? { problemCount: view.problemCount } : {}),
+      // The owner's "Agents may run and control": run_pipeline and control_run need no grant then.
+      agentsMayRun: view.agentsMayRun === true,
       // The header's use line: when to run it and with which inputs.
       ...(useLineOf(view) ? { use: useLineOf(view) } : {}),
     };
@@ -189,7 +201,46 @@ function createPipelineActions({ parts, logger = console } = {}) {
     return call.actor?.kind === 'peer' ? pairedMirrorState(mirror, call.relayName) : mirror;
   }
 
+  // A script as read_pipeline lists it (pipeline-script-service.mjs summary): no code, no row facts.
+  function scriptSummary(script) {
+    return {
+      id: script.id,
+      name: script.name,
+      version: script.version,
+      size: script.size,
+      lines: script.lines,
+      usedBy: Array.isArray(script.usedBy) ? script.usedBy : [],
+      ...(script.deletedAt ? { deletedAt: script.deletedAt } : {}),
+    };
+  }
+
+  /**
+   * read_pipeline {pipeline, script}: the script with its code and a page of
+   * its revisions (before: further back; compact: no code), or with rev one
+   * revision with its code and its diff from the one before.
+   */
+  function readScript(call, args) {
+    const service = parts.service();
+    const view = service.read(args.pipeline);
+    const scripts = service.scripts;
+    if (args.rev) {
+      const found = scripts.revision(view.id, args.script, args.rev);
+      const { pipelineId: _pipelineId, scriptId, ...revision } = found;
+      return { pipeline: pipelineSummary(view), script: { id: scriptId, name: found.name }, revision };
+    }
+    const one = scripts.read(view.id, args.script);
+    const history = scripts.revisions(view.id, one.id, { ...(args.before ? { before: args.before } : {}) });
+    return {
+      pipeline: pipelineSummary(view),
+      grant: call.levels(view),
+      script: { ...scriptSummary(one), ...(args.view === 'compact' ? {} : { code: one.code }) },
+      revisions: history.revisions,
+      nextBefore: history.nextBefore,
+    };
+  }
+
   function readPipeline(call, args) {
+    if (args.script) return readScript(call, args);
     const service = parts.service();
     const view = service.read(args.pipeline);
     if (args.rev) return { pipeline: pipelineSummary(view), revision: service.revision(view.id, args.rev) };
@@ -199,8 +250,10 @@ function createPipelineActions({ parts, logger = console } = {}) {
       grant: call.levels(view),
       errors: view.errors,
       problems: view.problems,
-      // S14.10: the pipelines it calls and the ones calling it.
+      // The pipelines it calls and the ones calling it.
       ...service.callsOf(view),
+      // Its own scripts (read_pipeline {pipeline, script} reads one).
+      scripts: (Array.isArray(view.scripts) ? view.scripts : []).map(scriptSummary),
       // The switches it declares with their values here (control_run {pipeline, controls} sets them).
       controls: (view.controls || []).map(({ key, type, title, value }) => ({ key, type, title, value })),
       revisions: history.revisions,
@@ -281,7 +334,7 @@ function createPipelineActions({ parts, logger = console } = {}) {
   }
 
   // Every save of a pipeline that calls others needs the saver's run grant on
-  // each of them (S14.6), a kept call too: its runs start them unasked. A call
+  // each of them, a kept call too: its runs start them unasked. A call
   // names a key, taken as the pipeline under it now. One not here (or
   // deleted) refuses the save, a draft too: its grant cannot be asked yet.
   // `needCall` gets the pipeline and whether the save brings that call in.
@@ -307,7 +360,65 @@ function createPipelineActions({ parts, logger = console } = {}) {
     for (const label of remoteCallsAdded(oldModel, newModel)) await call.needRemoteCall?.(label);
   }
 
+  // The script's version the agent read, checked before any card (the service checks it again).
+  function checkScriptVersion(view, script, version) {
+    return scriptAtVersion(view.id, parts.service().scripts.read(view.id, script), version);
+  }
+
+  // A new script's name before the card: its form, and no live script of the pipeline has it.
+  function checkNewScriptName(view, name) {
+    const lower = name.toLowerCase();
+    refuseNewScriptName(view.id, name, parts.service().scripts.list(view.id).scripts.find((one) => one.name.toLowerCase() === lower));
+  }
+
+  /**
+   * update_pipeline {pipeline, script, ...}: one write of one of the
+   * pipeline's own scripts, on the pipeline's edit grant (the card names the
+   * script). The pipeline's text and version stay, but for a rename, which
+   * rewrites the segments that name it (at the pipeline version read before
+   * the card).
+   */
+  async function updateScript(call, args) {
+    const service = parts.service();
+    const scripts = service.scripts;
+    const view = service.read(args.pipeline);
+    if (args.create) checkNewScriptName(view, args.script);
+    const seen = args.create ? null : checkScriptVersion(view, args.script, args.version);
+    await call.needGrant('update_pipeline', view, pipelineScriptSegments(view.model), remoteCallLabels(view.model), seen?.name || args.script);
+    const opts = { ...(args.note ? { note: args.note } : {}) };
+    const ref = seen?.id;
+    let done;
+    let how = {};
+    if (args.create) {
+      done = scripts.create(call.actor, view.id, { ...opts, name: args.script, ...(args.text ? { code: args.text } : {}) });
+      how = { created: true };
+    } else if (args.delete) {
+      done = scripts.remove(call.actor, view.id, ref, { ...opts, version: args.version });
+      how = { deleted: true };
+    } else if (args.revert) {
+      done = scripts.revert(call.actor, view.id, ref, { ...opts, version: args.version, rev: args.revert });
+      how = { revertedTo: args.revert };
+    } else if (args.name) {
+      done = scripts.rename(call.actor, view.id, ref, { ...opts, version: args.version, name: args.name, pipelineVersion: view.version });
+      how = done.unchanged ? {} : { renamedFrom: seen.name };
+    } else {
+      done = scripts.update(call.actor, view.id, ref, { ...opts, version: args.version, code: args.text });
+    }
+    return {
+      pipeline: {
+        id: view.id,
+        key: view.key,
+        version: done.pipeline?.version ?? view.version,
+        ...(done.pipeline ? { problems: done.pipeline.problems, usable: done.pipeline.usable } : {}),
+      },
+      script: { id: done.scriptId, name: done.name, version: done.version, ...(done.deletedAt ? { deletedAt: done.deletedAt } : {}) },
+      ...(done.unchanged ? { unchanged: true } : how),
+      ...(done.pipelineRev ? { pipelineRev: done.pipelineRev } : {}),
+    };
+  }
+
   async function updatePipeline(call, args) {
+    if (args.script) return updateScript(call, args);
     const service = parts.service();
     if (args.create) {
       let key = text(args.pipeline);
@@ -355,7 +466,7 @@ function createPipelineActions({ parts, logger = console } = {}) {
 
   /**
    * The one place a run is started for an agent: the triggers service
-   * (pipeline-triggers.mjs, S7), so a run started from a step's session
+   * (pipeline-triggers.mjs), so a run started from a step's session
    * carries that run's chain and the event loop guard sees it. The engine
    * reads `source.actor.conversationId` for where the run's cards go.
    */
@@ -375,9 +486,17 @@ function createPipelineActions({ parts, logger = console } = {}) {
     };
   }
 
+  // run_pipeline and control_run: the grant, unless the owner let agents run
+  // and control this pipeline (a paired relay's agent got here only with
+  // permission prompt or full, which peer() checks first).
+  async function needRunGrant(call, action, view) {
+    if (view.agentsMayRun === true) return;
+    await call.needGrant(action, view, pipelineScriptSegments(view.model));
+  }
+
   async function runPipeline(call, args) {
     const view = parts.service().read(args.pipeline);
-    await call.needGrant('run_pipeline', view, pipelineScriptSegments(view.model));
+    await needRunGrant(call, 'run_pipeline', view);
     const started = startRun({
       pipelineId: view.id,
       inputs: args.inputs,
@@ -433,7 +552,7 @@ function createPipelineActions({ parts, logger = console } = {}) {
   async function setControls(call, args) {
     const service = parts.service();
     const view = service.read(args.pipeline);
-    await call.needGrant('control_run', view, pipelineScriptSegments(view.model));
+    await needRunGrant(call, 'control_run', view);
     const done = service.setControls(call.actor, view.id, args.controls);
     return {
       pipeline: { id: view.id, key: view.key },
@@ -445,7 +564,7 @@ function createPipelineActions({ parts, logger = console } = {}) {
   async function controlRun(call, args) {
     if (args.controls) return setControls(call, args);
     const { run, view } = pipelineOfRun(args.run);
-    await call.needGrant('control_run', view, pipelineScriptSegments(view.model));
+    await needRunGrant(call, 'control_run', view);
     const done = parts.engine().controlRun(run.id, {
       action: controlOf(args.control),
       ...(args.step ? { step: args.step } : {}),
@@ -480,6 +599,28 @@ function createPipelineActions({ parts, logger = console } = {}) {
   });
 
   return { act: (call, action, args) => ACTIONS[action](call, args || {}) };
+}
+
+/** A script as read before the card (here or on a paired relay): refused when deleted or not at `version`. */
+function scriptAtVersion(pipelineId, one, version) {
+  if (one.deletedAt) {
+    throw new PipelineError(PIPELINE_SCRIPT_ERRORS.deleted, `the script ${one.name} was deleted`, { pipelineId, scriptId: one.id, name: one.name, deletedAt: one.deletedAt });
+  }
+  if (Number(version) !== one.version) {
+    throw new PipelineError(PIPELINE_ERRORS.conflict, `the script ${one.name} changed since version ${version} (now ${one.version}); re-read it and retry if the change still fits`, {
+      pipelineId, scriptId: one.id, name: one.name, version: one.version,
+    });
+  }
+  return one;
+}
+
+/** A new script's name: refused for its form, or when `holder`, a live script of that name (case aside), has it. A deleted one does not. */
+function refuseNewScriptName(pipelineId, name, holder) {
+  const problem = scriptNameProblem(name);
+  if (problem) throw new PipelineError(PIPELINE_SCRIPT_ERRORS.name, problem, { field: 'name', name });
+  if (holder) {
+    throw new PipelineError(PIPELINE_SCRIPT_ERRORS.nameTaken, `the pipeline has a script ${holder.name} already (names differ in more than case)`, { pipelineId, name, scriptId: holder.id });
+  }
 }
 
 /** A refusal, a pipeline's or a run's error as the agent reads it. Null for anything else. */
@@ -549,7 +690,7 @@ export function createPipelineTool({
   }
 
   // Only a session's own agent token writes, for its own conversation, while
-  // that conversation is on this relay; a step token (S3.7) reports its
+  // that conversation is on this relay; a step token reports its
   // conversation's step_result and nothing else.
   function needWriter(call, action) {
     const principal = principalOf(call.req);
@@ -601,11 +742,12 @@ export function createPipelineTool({
   // The grant for one pipeline, kept under `grantId`; `scripts`: its script
   // segments' keys, for the card; `where`: `{ name, local }`.
   // `remoteCalls`: its calls of pipelines on paired relays ("<segment>: <key> on <relay>"), for the card.
-  async function needGrant(call, action, { grantId, key, id }, scripts, where, remoteCalls = []) {
+  // `script`: the name of the pipeline's own script the call writes, for the card.
+  async function needGrant(call, action, { grantId, key, id }, scripts, where, remoteCalls = [], script = '') {
     const store = grants();
     if (!store) throw new Refusal(403, REMOTE_RELAY_ERROR_CODES.pipelineGrantRequired, 'Pipeline grants are not available on this relay. Nothing was changed.');
     const decision = await store.ensure({
-      pipeline: { id: grantId, key, scripts, ...(remoteCalls.length ? { remoteCalls } : {}) },
+      pipeline: { id: grantId, key, scripts, ...(remoteCalls.length ? { remoteCalls } : {}), ...(text(script) ? { script: text(script) } : {}) },
       action,
       conversationId: call.conversationId,
       callerContext: await callerOf(call),
@@ -713,7 +855,7 @@ export function createPipelineTool({
       actor: { kind: 'agent', relayId: selfRelayId(), conversationId: call.conversationId, calledAs: call.conversationId, relayName: call.relayName },
       needCreate: (key) => needCreateRight(call, key, where),
       needLink: (link) => needLinkRight(call, link, where),
-      needGrant: (action, view, scripts, remote = remoteCallLabels(view.model)) => needGrant(call, action, { grantId: view.id, key: view.key, id: view.id }, scripts, where, remote),
+      needGrant: (action, view, scripts, remote = remoteCallLabels(view.model), script = '') => needGrant(call, action, { grantId: view.id, key: view.key, id: view.id }, scripts, where, remote, script),
       // A call is checked at save time; its runs then start the child without asking.
       needCall: async (child) => {
         await needGrant(call, 'run_pipeline', { grantId: child.id, key: child.key, id: child.id }, pipelineScriptSegments(child.model), where, remoteCallLabels(child.model));
@@ -846,6 +988,8 @@ export function createPipelineTool({
       key: text(pipeline.key),
       version: Number(pipeline.version),
       deletedAt: pipeline.deletedAt || null,
+      // That relay's owner lets agents run and control it: no card here (an older relay never says so).
+      agentsMayRun: pipeline.agentsMayRun === true,
       scripts: segments.filter((segment) => segment?.type === 'script').map((segment) => text(segment.key)).filter(Boolean),
       remoteCalls: segments.filter((segment) => segment?.type === 'pipeline' && text(segment.relay) && text(segment.pipeline))
         .map((segment) => `${text(segment.key)}: ${text(segment.pipeline)} on ${text(segment.relay)}`),
@@ -867,13 +1011,39 @@ export function createPipelineTool({
     return projectLinkChanged(isPlainObject(stored?.model) ? stored.model : null, newModel);
   }
 
+  // A script write on a paired relay, before the card: the script as that
+  // relay answers it, refused as here when stale, deleted, or (create) its
+  // name is taken by a live one. Only that relay's own script_not_found makes
+  // a new name free; any other failure refuses. Answers the name for the card.
+  async function homeScriptCheck(ctx, head, args) {
+    const name = text(args.script);
+    if (args.create) refuseNewScriptName(head.id, name, null);
+    let answer;
+    try {
+      answer = await post(ctx, 'read_pipeline', { pipeline: head.id, script: name, view: 'compact' });
+    } catch (error) {
+      if (args.create && Number(error?.status) === 404 && text(error?.remoteBody?.code) === PIPELINE_SCRIPT_ERRORS.notFound) return name;
+      throw error;
+    }
+    const one = isPlainObject(answer?.script) ? answer.script : null;
+    if (!text(one?.id) || !text(one?.name)) {
+      throw new Refusal(502, REMOTE_RELAY_ERROR_CODES.internal, `Relay "${ctx.relay.name}" did not answer the script ${name}. Nothing was changed.`);
+    }
+    if (!args.create) return scriptAtVersion(head.id, one, args.version).name;
+    if (!one.deletedAt && text(one.name).toLowerCase() === name.toLowerCase()) refuseNewScriptName(head.id, name, one);
+    return name;
+  }
+
   async function remoteAct(call, ctx, action, args) {
     const relay = ctx.relay;
     const where = { name: relay.name, local: false };
     const { relay: _relay, ...sent } = args;
     const grantIdOf = (pipelineId) => pairedPipelineGrantId(relay.relayId, pipelineId);
     let extra = {};
-    if (action === 'update_pipeline' && args.create) {
+    // A script write is a write of an existing pipeline: its version is the script's, its text the script's code.
+    const scriptWrite = action === 'update_pipeline' && !!text(args.script);
+    const pipelineText = action === 'update_pipeline' && !scriptWrite ? args.text : '';
+    if (action === 'update_pipeline' && args.create && !scriptWrite) {
       let key = text(args.pipeline);
       if (args.text) {
         try { key = text(parsePipelineText(args.text)?.model?.pipeline) || key; } catch {}
@@ -884,19 +1054,35 @@ export function createPipelineTool({
       extra = { rightsAllowed: link ? [CREATE_RIGHT, LINK_RIGHT] : [CREATE_RIGHT] };
     } else if (GRANTED_ACTIONS.includes(action)) {
       const head = await homeHead(ctx, action, args);
-      if (action === 'update_pipeline' && args.version !== undefined && args.version !== null && Number(args.version) !== head.version) {
+      if (action === 'update_pipeline' && !scriptWrite && args.version !== undefined && args.version !== null && Number(args.version) !== head.version) {
         throw new Refusal(409, PIPELINE_ERRORS.conflict,
           `the pipeline changed since version ${args.version} (now ${head.version}); re-read it and retry if the change still fits. Nothing was changed.`,
           { details: { pipelineId: head.id, version: head.version } });
       }
-      const scripts = [...new Set([...head.scripts, ...(action === 'update_pipeline' && args.text ? pipelineScriptSegments(safeModel(args.text)) : [])])];
-      const remote = [...new Set([...head.remoteCalls, ...(action === 'update_pipeline' && args.text ? remoteCallLabels(safeModel(args.text)) : [])])];
-      await needGrant(call, action, { grantId: grantIdOf(head.id), key: head.key, id: head.id }, scripts, where, remote);
+      const scripts = [...new Set([...head.scripts, ...(pipelineText ? pipelineScriptSegments(safeModel(pipelineText)) : [])])];
+      const remote = [...new Set([...head.remoteCalls, ...(pipelineText ? remoteCallLabels(safeModel(pipelineText)) : [])])];
+      const grant = { grantId: grantIdOf(head.id), key: head.key, id: head.id };
       // What the owner allowed: that pipeline, at the version read before the card.
       if (action !== 'control_run' || args.controls) sent.pipeline = head.id;
-      if (action === 'update_pipeline') sent.version = head.version;
+      // A script's version stays the agent's: that relay checks it.
+      if (action === 'update_pipeline' && !scriptWrite) sent.version = head.version;
+      if (head.agentsMayRun && RUN_ACTIONS.includes(action)) {
+        // That relay decides: this one only shows no card, and sends the levels
+        // this session holds anyway. Switched off meanwhile, it refuses; then
+        // the card is asked here and the call sent once more.
+        const held = levelsHeld(grant.grantId, call.conversationId).filter((level) => pipelineGrantLevelsFor(action).includes(level));
+        const unasked = held.length ? { grantLevels: held } : {};
+        try {
+          return await answered(action === 'run_pipeline' ? await postRunAndWait(ctx, sent, unasked) : await post(ctx, action, sent, unasked));
+        } catch (error) {
+          if (held.length || text(error?.remoteBody?.code) !== REMOTE_RELAY_ERROR_CODES.pipelineGrantRequired) throw error;
+        }
+      }
+      // A script write: that relay's script before the card, which names it.
+      const cardScript = scriptWrite ? await homeScriptCheck(ctx, head, args) : '';
+      await needGrant(call, action, grant, scripts, where, remote, cardScript);
       extra = { grantLevels: pipelineGrantLevelsFor(action) };
-      if (action === 'update_pipeline' && (args.revert || (args.text && !args.delete))) {
+      if (action === 'update_pipeline' && !scriptWrite && (args.revert || (args.text && !args.delete))) {
         const link = await homeLinkChange(ctx, head, args);
         if (link) {
           await needLinkRight(call, link, where);
@@ -904,20 +1090,39 @@ export function createPipelineTool({
         }
       }
     }
-    const answer = action === 'run_pipeline' ? await postRunAndWait(ctx, sent, extra) : await post(ctx, action, sent, extra);
-    const body = isPlainObject(answer) ? { ...answer } : {};
-    delete body.ok;
-    const pipelineId = text(body.pipeline?.id);
-    if (action === 'read_pipeline' && pipelineId && !args.rev) body.grant = levelsHeld(grantIdOf(pipelineId), call.conversationId);
-    if (action === 'update_pipeline' && pipelineId) {
-      try {
-        if (body.created) body.grant = grants()?.grantCreator?.({ pipelineId: grantIdOf(pipelineId), conversationId: call.conversationId }) ? ['edit'] : [];
-        else if (body.deleted) grants()?.revokePipeline?.(grantIdOf(pipelineId));
-      } catch (error) {
-        logger?.warn?.(`${LOG_PREFIX} the grant of a pipeline on a paired relay was not kept: ${error?.message || error}`);
+    return answered(action === 'run_pipeline' ? await postRunAndWait(ctx, sent, extra) : await post(ctx, action, sent, extra));
+
+    // The home's answer as the agent reads it: the grant it holds or was given there.
+    function answered(answer) {
+      const body = isPlainObject(answer) ? { ...answer } : {};
+      delete body.ok;
+      const pipelineId = text(body.pipeline?.id);
+      if (action === 'read_pipeline' && pipelineId && !args.rev) body.grant = levelsHeld(grantIdOf(pipelineId), call.conversationId);
+      // A script's created or deleted is that script's: the pipeline's grants stay as they are.
+      if (action === 'update_pipeline' && pipelineId && !scriptWrite) {
+        try {
+          if (body.created) body.grant = grants()?.grantCreator?.({ pipelineId: grantIdOf(pipelineId), conversationId: call.conversationId }) ? ['edit'] : [];
+          else if (body.deleted) grants()?.revokePipeline?.(grantIdOf(pipelineId));
+        } catch (error) {
+          logger?.warn?.(`${LOG_PREFIX} the grant of a pipeline on a paired relay was not kept: ${error?.message || error}`);
+        }
       }
+      return { status: 200, body: { ok: true, ...body, relay: relay.name } };
     }
-    return { status: 200, body: { ok: true, ...body, relay: relay.name } };
+  }
+
+  // `script` to a paired relay older than PIPELINE_SCRIPT_ARG_MIN_VERSION (or
+  // of a version not known here) is refused before anything is sent: that
+  // relay would drop it and read or write the whole pipeline.
+  function refuseOldScriptRelay(relay, action, args) {
+    if (!text(args?.script)) return;
+    const version = text(relay?.version);
+    if (parseSemverIsh(version) && compareSemverIsh(version, PIPELINE_SCRIPT_ARG_MIN_VERSION) >= 0) return;
+    const runs = version ? `runs OAR ${version}` : 'runs an OAR whose version this relay does not know';
+    const would = action === 'read_pipeline' ? 'answer with the whole pipeline' : 'write the whole pipeline';
+    throw new Refusal(409, REMOTE_RELAY_ERROR_CODES.unsupported,
+      `Relay "${relay.name}" ${runs}, which does not know the script argument: it would ${would} instead. A pipeline's scripts there need OAR ${PIPELINE_SCRIPT_ARG_MIN_VERSION} or later. Nothing was sent.`,
+      { version: version || null, needed: PIPELINE_SCRIPT_ARG_MIN_VERSION, note: 'Ask the user to update that relay.' });
   }
 
   async function runThere(call, action, args, relay) {
@@ -928,6 +1133,7 @@ export function createPipelineTool({
     }
     permit(relay, action);
     if (write) needWriter(call, action);
+    refuseOldScriptRelay(relay, action, args);
     needRate(call, write, relay.name);
     const ctx = await startCtx(call, relay);
     try {

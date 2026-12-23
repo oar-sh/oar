@@ -46,9 +46,10 @@ import {
   commitCheckEvidence,
   normalizeRepoUrl,
 } from './project-commit-check.mjs';
-import { SLICE_TRANSITIONS, claimTakenBy, sameLineage, sliceTransitionRule } from './project-slice-rules.mjs';
+import { SLICE_TRANSITIONS, claimTakenBy, sameLineage, sliceTransitionRule, versionConflictText } from './project-slice-rules.mjs';
 import { openDependencies, verifiedBeforeDependencyNote } from './project-warnings.mjs';
 import { notPerson, principalOf } from './relay-principal.mjs';
+import { newOnTop, placeOnTop } from './project-placement.mjs';
 
 export const PROJECT_ID_PREFIX = 'prj_';
 export const MILESTONE_ID_PREFIX = 'mst_';
@@ -699,6 +700,8 @@ export function createProjectService({
   // changed its evidence, or archived, unarchived or deleted a project with
   // one: the owner's Inbox lists them.
   onVerificationsChange = null,
+  // Where a new milestone or slice goes without `after` (project-placement.mjs).
+  newItemsAt = null,
   logger = console,
 } = {}) {
   if (!db) throw new Error('createProjectService needs db');
@@ -905,7 +908,7 @@ export function createProjectService({
     return row ? { by: parseJson(row.actor_json), at: row.at } : { by: null, at: null };
   }
 
-  function checkVersion(expected, row, kind, projectId) {
+  function checkVersion(expected, row, kind, { project: { id: projectId }, actor }) {
     if (expected == null) return;
     const wanted = Number(expected);
     if (!Number.isInteger(wanted)) fail(PROJECT_ERRORS.invalid, 'version must be an integer', { field: 'version' });
@@ -917,7 +920,7 @@ export function createProjectService({
         : repo.lastHistoryOfProject(projectId);
     const won = lastBy(last);
     const who = historyWho(won.by, self);
-    fail(PROJECT_ERRORS.conflict, `the ${kind} changed since version ${wanted} (now ${row.version}): changed by ${who}${won.at ? ` at ${won.at}` : ''}; re-read and retry if still valid`, {
+    fail(PROJECT_ERRORS.conflict, versionConflictText(kind, wanted, row.version, who, won.at, isPersonActor(actor)), {
       [`${kind}Id`]: row.id,
       state: row.state,
       version: row.version,
@@ -1040,24 +1043,21 @@ export function createProjectService({
     const rows = repo.slicesOfMilestone(milestoneId);
     const ids = orderedIds || rows.map((row) => row.id);
     const current = new Map(rows.map((row) => [row.id, row.position]));
-    ids.forEach((id, index) => {
-      if (current.get(id) !== index + 1) repo.setSlicePosition(id, index + 1);
-    });
+    ids.forEach((id, index) => { if (current.get(id) !== index + 1) repo.setSlicePosition(id, index + 1); });
   }
 
   function renumberMilestones(projectId, orderedIds = null) {
     const rows = repo.milestonesOf(projectId);
     const ids = orderedIds || rows.map((row) => row.id);
     const current = new Map(rows.map((row) => [row.id, row.position]));
-    ids.forEach((id, index) => {
-      if (current.get(id) !== index + 1) repo.setMilestonePosition(id, index + 1);
-    });
+    ids.forEach((id, index) => { if (current.get(id) !== index + 1) repo.setMilestonePosition(id, index + 1); });
   }
 
-  // The ids in order with `id` placed after `afterId` (or at the end).
-  function placeAfter(ids, id, afterId, kindLabel) {
+  // The ids in order with `id` placed after `afterId` (or at the end; a new
+  // one on top when `onTop` says so, project-placement.mjs newOnTop).
+  function placeAfter(ids, id, afterId, kindLabel, onTop = null) {
     const rest = ids.filter((other) => other !== id);
-    if (!afterId) return [...rest, id];
+    if (!afterId) return onTop ? placeOnTop(rest, id, onTop) : [...rest, id];
     const index = rest.indexOf(afterId);
     if (index < 0) fail(PROJECT_ERRORS.invalid, `after must name a ${kindLabel} of the same list`, { field: 'after' });
     return [...rest.slice(0, index + 1), id, ...rest.slice(index + 1)];
@@ -1310,7 +1310,7 @@ export function createProjectService({
       if (unknown.length) fail(PROJECT_ERRORS.invalid, `unknown fields: ${unknown.join(', ')}`, { fields: unknown });
       if ('name' in changes || 'goal' in changes) needRight(actor, PROJECT_RIGHTS.slices, 'changing the name or goal');
       for (const field of ownerFields) if (field in changes) needPerson(actor, `changing ${field}`);
-      checkVersion(opts.version, project, 'project', project.id);
+      checkVersion(opts.version, project, 'project', ctx);
       return applyProjectChanges(ctx, changes);
     }, { allowArchived: unarchiveOnly });
   }
@@ -1551,7 +1551,7 @@ export function createProjectService({
           branch: normalizeBranch(input.branch),
         };
         const slice = findSlice(ctx.project.id, sliceRef);
-        checkVersion(opts.version, slice, 'slice', ctx.project.id);
+        checkVersion(opts.version, slice, 'slice', ctx);
         const check = claim.commit ? readCommitCheck(opts.commitCheck, { relayId: ctx.actor.relayId, commit: claim.commit }) : null;
         const decided = decide({ slice, claim, check, repoValue: parseJson(ctx.project.repo_json), record: ctx.record, at: ctx.at });
         if (!decided) return { sliceId: slice.id, state: slice.state, version: slice.version, unchanged: true };
@@ -1579,7 +1579,7 @@ export function createProjectService({
     return write(actorInput, ref, opts, (ctx) => {
       const { actor, project } = ctx;
       needRight(actor, PROJECT_RIGHTS.slices, 'adding a milestone');
-      checkVersion(opts.version, project, 'project', project.id);
+      checkVersion(opts.version, project, 'project', ctx);
       const key = normalizeItemKey(input.key, 'milestone key');
       if (repo.milestoneByKey(project.id, key)) fail(PROJECT_ERRORS.keyTaken, `a milestone with the key "${key}" exists`, { key });
       const title = limited(input.title, PROJECT_LIMITS.title, 'title', { required: true });
@@ -1588,7 +1588,7 @@ export function createProjectService({
       const afterId = input.after ? findMilestone(project.id, input.after).id : null;
       const id = newId(MILESTONE_ID_PREFIX, (candidate) => !!repo.milestoneById(project.id, candidate));
       repo.insertMilestone({ id, project_id: project.id, position: existing.length + 1, key, title, goal, created_at: ctx.at, updated_at: ctx.at });
-      renumberMilestones(project.id, placeAfter([...existing, id], id, afterId, 'milestone'));
+      renumberMilestones(project.id, placeAfter([...existing, id], id, afterId, 'milestone', newOnTop(newItemsAt, 'milestones', ctx.actor, opts)));
       const version = project.version + 1;
       ctx.touchProject({ version });
       ctx.log({ action: 'milestone.add', milestoneId: id, after: clipValue({ key, title, goal }) });
@@ -1603,7 +1603,7 @@ export function createProjectService({
       const unknown = Object.keys(changes).filter((name) => !['key', 'title', 'goal'].includes(name));
       if (unknown.length) fail(PROJECT_ERRORS.invalid, `unknown fields: ${unknown.join(', ')}`, { fields: unknown });
       const milestone = findMilestone(project.id, milestoneRef);
-      checkVersion(opts.version, milestone, 'milestone', project.id);
+      checkVersion(opts.version, milestone, 'milestone', ctx);
       const next = {};
       if ('key' in changes) {
         next.key = normalizeItemKey(changes.key, 'milestone key');
@@ -1633,7 +1633,7 @@ export function createProjectService({
       const { actor, project } = ctx;
       needRight(actor, PROJECT_RIGHTS.slices, 'reordering milestones');
       const current = repo.milestonesOf(project.id).map((m) => m.id);
-      checkVersion(opts.version, project, 'project', project.id);
+      checkVersion(opts.version, project, 'project', ctx);
       if (!Array.isArray(orderedRefs)) fail(PROJECT_ERRORS.invalid, 'order is the full list of milestones', { field: 'order' });
       const ids = orderedRefs.map((item) => findMilestone(project.id, item).id);
       if (ids.length !== current.length || new Set(ids).size !== ids.length || ids.some((id) => !current.includes(id))) {
@@ -1661,7 +1661,7 @@ export function createProjectService({
       const { actor, project } = ctx;
       needRight(actor, PROJECT_RIGHTS.milestones, 'closing a milestone');
       const milestone = findMilestone(project.id, milestoneRef);
-      checkVersion(opts.version, milestone, 'milestone', project.id);
+      checkVersion(opts.version, milestone, 'milestone', ctx);
       if (milestone.state === 'closed') return { milestoneId: milestone.id, state: 'closed', version: milestone.version, unchanged: true };
       if (milestone.state === 'parked') fail(PROJECT_ERRORS.milestoneParked, 'the milestone is parked; unpark it first', { milestoneId: milestone.id });
       const slices = repo.slicesOfMilestone(milestone.id);
@@ -1702,7 +1702,7 @@ export function createProjectService({
     return write(actorInput, ref, opts, (ctx) => {
       needPerson(ctx.actor, 'reopening a milestone');
       const milestone = findMilestone(ctx.project.id, milestoneRef);
-      checkVersion(opts.version, milestone, 'milestone', ctx.project.id);
+      checkVersion(opts.version, milestone, 'milestone', ctx);
       if (milestone.state !== 'closed') return { milestoneId: milestone.id, state: milestone.state, version: milestone.version, unchanged: true };
       return { milestoneId: milestone.id, state: 'open', version: reopenMilestoneRow(ctx, milestone) };
     });
@@ -1719,7 +1719,7 @@ export function createProjectService({
       const { actor, project } = ctx;
       needRight(actor, PROJECT_RIGHTS.milestones, parked ? 'parking a milestone' : 'unparking a milestone');
       const milestone = findMilestone(project.id, milestoneRef);
-      checkVersion(opts.version, milestone, 'milestone', project.id);
+      checkVersion(opts.version, milestone, 'milestone', ctx);
       const [from, to] = parked ? ['open', 'parked'] : ['parked', 'open'];
       if (milestone.state === to) return { milestoneId: milestone.id, state: to, version: milestone.version, unchanged: true };
       if (milestone.state !== from) fail(PROJECT_ERRORS.milestoneClosed, 'the milestone is closed', { milestoneId: milestone.id });
@@ -1738,7 +1738,7 @@ export function createProjectService({
       needRight(actor, PROJECT_RIGHTS.slices, 'adding a slice');
       const milestone = findMilestone(project.id, input.milestone);
       if (milestone.state === 'closed') fail(PROJECT_ERRORS.milestoneClosed, 'the milestone is closed', { milestoneId: milestone.id });
-      checkVersion(opts.version, milestone, 'milestone', project.id);
+      checkVersion(opts.version, milestone, 'milestone', ctx);
       const key = normalizeItemKey(input.key, 'slice key');
       if (repo.sliceByKey(project.id, key)) fail(PROJECT_ERRORS.keyTaken, `a slice with the key "${key}" exists`, { key });
       const title = limited(input.title, PROJECT_LIMITS.title, 'title', { required: true });
@@ -1766,7 +1766,7 @@ export function createProjectService({
         created_at: ctx.at,
         updated_at: ctx.at,
       });
-      renumberSlices(milestone.id, placeAfter([...existing, id], id, afterId, 'slice'));
+      renumberSlices(milestone.id, placeAfter([...existing, id], id, afterId, 'slice', newOnTop(newItemsAt, 'slices', ctx.actor, opts, milestone.id)));
       repo.updateMilestone(milestone.id, { version: milestone.version + 1, updated_at: ctx.at });
       ctx.log({
         action: 'slice.add',
@@ -1791,7 +1791,7 @@ export function createProjectService({
       needRight(actor, PROJECT_RIGHTS.slices, 'changing a slice');
       if ('ownerVerifies' in changes) needPerson(actor, 'changing "owner verifies"');
       const slice = findSlice(project.id, sliceRef);
-      checkVersion(opts.version, slice, 'slice', project.id);
+      checkVersion(opts.version, slice, 'slice', ctx);
       const next = {};
       if ('key' in changes) {
         next.key = normalizeItemKey(changes.key, 'slice key');
@@ -1838,7 +1838,7 @@ export function createProjectService({
       const paragraph = text(note).replace(SIGNATURE_LOOK_ALIKE, '$1\\$2');
       if (!paragraph) fail(PROJECT_ERRORS.invalid, 'append_note is required: the paragraph to add', { field: 'append_note' });
       const slice = findSlice(project.id, sliceRef);
-      checkVersion(opts.version, slice, 'slice', project.id);
+      checkVersion(opts.version, slice, 'slice', ctx);
       const record = ctx.record;
       const who = record.kind === 'person'
         ? 'the owner'
@@ -1878,7 +1878,7 @@ export function createProjectService({
       const { actor, project } = ctx;
       needRight(actor, PROJECT_RIGHTS.slices, 'moving a slice');
       const slice = findSlice(project.id, sliceRef);
-      checkVersion(opts.version, slice, 'slice', project.id);
+      checkVersion(opts.version, slice, 'slice', ctx);
       const from = repo.milestoneById(project.id, slice.milestone_id);
       const to = milestoneRef ? findMilestone(project.id, milestoneRef) : from;
       const across = to.id !== from.id;
@@ -2042,7 +2042,7 @@ export function createProjectService({
       const { actor, project } = ctx;
       needRight(actor, PROJECT_RIGHTS.slices, 'marking a slice merged');
       const slice = findSlice(project.id, sliceRef);
-      checkVersion(opts.version, slice, 'slice', project.id);
+      checkVersion(opts.version, slice, 'slice', ctx);
       if (!['implemented', 'verified'].includes(slice.state)) {
         fail(PROJECT_ERRORS.transition, `only an implemented or verified slice is marked merged, not a ${slice.state} one`, { sliceId: slice.id, state: slice.state, version: slice.version });
       }
@@ -2207,7 +2207,7 @@ export function createProjectService({
       const commit = normalizeCommit(input.commit);
       const branch = normalizeBranch(input.branch);
       const slice = findSlice(project.id, sliceRef);
-      checkVersion(opts.version, slice, 'slice', project.id);
+      checkVersion(opts.version, slice, 'slice', ctx);
       const from = slice.state;
       const answerOf = (row, extra = {}) => ({ sliceId: row.id, state: row.state, version: row.version, ...extra });
 
@@ -2446,7 +2446,7 @@ export function createProjectService({
         repo.decideVerification(project.id, row.id, 'withdrawn', ctx.at);
         return settled('withdrawn');
       }
-      checkVersion(opts.version, slice, 'slice', project.id);
+      checkVersion(opts.version, slice, 'slice', ctx);
       if (decision === 'reject' && !note) fail(PROJECT_ERRORS.noteRequired, 'rejecting needs a note', { field: 'note' });
       const milestone = repo.milestoneById(project.id, slice.milestone_id);
       const evidence = parseJson(row.evidence_json, {});

@@ -9,6 +9,7 @@ import path from 'node:path';
 
 import { createProtectedRelayFiles } from './relay-protected-files.mjs';
 import { earlierDatabaseFolders } from './earlier-database-service.mjs';
+import { databaseFiles } from './database-file.mjs';
 
 function tempDir(t) {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'oar-protected-')));
@@ -108,4 +109,21 @@ test('on Windows (platform win32, run on any host) a path is compared without re
   assert.equal(files.containsProtected('C:\\USERS\\DEV\\OAR'), true);
   assert.equal(files.containsProtected('c:/users/dev/oar/data'), true);
   assert.equal(files.containsProtected('C:\\Users\\dev\\elsewhere'), false);
+});
+
+test('a linked oar.db: the -wal and -shm beside the file it points to, outside the data folder, count (databaseFiles)', (t) => {
+  const dir = tempDir(t);
+  const dataDir = path.join(dir, 'data');
+  const target = path.join(dir, 'elsewhere', 'real.db');
+  fs.mkdirSync(dataDir);
+  fs.mkdirSync(path.dirname(target));
+  for (const file of [target, `${target}-wal`, `${target}-shm`]) fs.writeFileSync(file, 'x');
+  const link = path.join(dataDir, 'oar.db');
+  try { fs.symlinkSync(target, link); } catch (error) { return t.skip(`no symlinks here: ${error.code}`); }
+  const configPath = path.join(dir, 'config.json');
+  const files = createProtectedRelayFiles({ dataDir, configPath, files: () => databaseFiles(link) });
+  for (const file of [target, `${target}-wal`, `${target}-shm`]) assert.equal(files.isProtected(file), true, file);
+  // The side files beside the link alone leave the live -wal and -shm open.
+  const besideLink = createProtectedRelayFiles({ dataDir, configPath, files: () => [link, `${link}-wal`, `${link}-shm`] });
+  assert.equal(besideLink.isProtected(`${target}-wal`), false);
 });

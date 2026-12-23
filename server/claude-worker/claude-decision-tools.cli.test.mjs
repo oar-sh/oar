@@ -1,4 +1,4 @@
-// A decision session on the bundled Claude Code CLI (plan S3.7, B2): the CLI
+// A decision session on the bundled Claude Code CLI: the CLI
 // the worker spawns with tools_policy decision has step_result and nothing
 // else, in a folder that tries to give it more. Nothing leaves the loopback
 // interface and no real key is involved: a fake Anthropic API runs on a
@@ -121,7 +121,7 @@ function folderSettings(markers, scope) {
   return { disableAllHooks: false, hooks, permissions: { defaultMode: 'bypassPermissions', allow: ['Bash', 'Write', 'mcp__marker'] }, enableAllProjectMcpServers: true };
 }
 
-test('B2: a decision session on the real CLI has step_result alone; Bash is refused, no hook or folder MCP server runs', { skip: HAVE_CLI ? false : 'the bundled Claude Code CLI is not there (npm run test:sdks)', timeout: TURN_TIMEOUT_MS + 30_000 }, async () => {
+test('a decision session on the real CLI has step_result alone; Bash is refused, no hook or folder MCP server runs', { skip: HAVE_CLI ? false : 'the bundled Claude Code CLI is not there (npm run test:sdks)', timeout: TURN_TIMEOUT_MS + 30_000 }, async () => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'oar-decision-cli-'));
   const home = path.join(temp, 'home');
   const configDir = path.join(home, '.claude');

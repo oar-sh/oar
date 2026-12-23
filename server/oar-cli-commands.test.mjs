@@ -21,6 +21,7 @@ import { generatedCopilotWrapperSources } from './services/oar-cli-helpers.mjs';
 import { needsSourceBuild } from './services/native-addon-build-service.mjs';
 import { OWNER_HASH_SETTING_KEY, createOwnerSecretStore } from './services/owner-secret-store.mjs';
 import { processIdentity } from './services/relay-singleton-guard.mjs';
+import { SCHEMA_VERSION } from './db-schema.mjs';
 import { useTestSdkStore } from '../tests/helpers/test-sdk-store.mjs';
 import { agentKeyBytes, hashOwnerToken, mintAgentTokenWithKey, verifyAgentTokenWithKey } from '../shared/relay-credentials.mjs';
 
@@ -86,6 +87,9 @@ function fakeRelay(install, { port, lan = false, running = true, busy = false, f
           relayShutdown: { status: relay.shutdown },
           readyBanner: relay.readyBanner,
           remotePath: '',
+          // A relay of this release: the version gate lets every command through.
+          version: '9.9.9',
+          schemaVersion: SCHEMA_VERSION,
         }),
       };
     }
@@ -261,6 +265,8 @@ function makeInstall(t, { config = null, relayRan = true } = {}) {
 }
 
 const TTY = { isTTY: true };
+// The dispatch tests run without an install: the version gate lets them through.
+const passGate = async () => ({ ok: true });
 // A config of this version: no token in it (the relay keeps the hash).
 const EXISTING = { port: 4100, localhostOnly: true, pollIntervalMs: 3000 };
 
@@ -286,7 +292,7 @@ test('main runs the command the arguments name, wherever it stands', async () =>
     ['service', 'remove'],
     [],
   ]) {
-    assert.equal((await main({ argv, commands, logger })).code, 0);
+    assert.equal((await main({ argv, commands, logger, versionGate: passGate })).code, 0);
   }
   assert.deepEqual(calls, [
     ['setup', ['--port', '3339']],
@@ -302,7 +308,7 @@ test('oar copilot and a bare "--" part say the command was removed, exit 2 and r
   for (const argv of [['copilot'], ['--', '--allow-all'], ['--no-install-extension', '--', '--allow-all'], ['--install-extension']]) {
     const { calls, commands } = recordingCommands();
     const lines = [];
-    const result = await main({ argv, commands, logger: { log() {}, error: (line) => lines.push(line) } });
+    const result = await main({ argv, commands, logger: { log() {}, error: (line) => lines.push(line) }, versionGate: passGate });
     assert.deepEqual(result, { code: 2, reason: 'usage' });
     assert.deepEqual(calls, []);
     assert.match(lines[0], /^\[oar\] oar copilot was removed: .*oar start$/);
@@ -313,7 +319,7 @@ test('an unknown command or option prints the usage, exits 2 and runs nothing', 
   for (const argv of [['strat'], ['--port', '3339'], ['setup', '--tunnel'], ['--frobnicate'], ['start', '--port', '1']]) {
     const { calls, commands } = recordingCommands();
     const lines = [];
-    const result = await main({ argv, commands, logger: { log() {}, error: (line) => lines.push(line) } });
+    const result = await main({ argv, commands, logger: { log() {}, error: (line) => lines.push(line) }, versionGate: passGate });
     assert.deepEqual(result, { code: 2, reason: 'usage' });
     assert.deepEqual(calls, []);
     assert.match(lines[0], /^\[oar\] /);
@@ -324,11 +330,11 @@ test('an unknown command or option prints the usage, exits 2 and runs nothing', 
 test('help prints the usage; Ctrl+C in a prompt ends the command with 130', async () => {
   const lines = [];
   const logger = { log: (line) => lines.push(line), error: (line) => lines.push(line) };
-  assert.equal((await main({ argv: ['help'], logger })).code, 0);
+  assert.equal((await main({ argv: ['help'], logger, versionGate: passGate })).code, 0);
   assert.match(lines.join('\n'), /oar service install \| remove \| status/);
 
   lines.length = 0;
-  const result = await main({ argv: ['setup'], logger, commands: { setup: async () => { throw new PromptAborted(); } } });
+  const result = await main({ argv: ['setup'], logger, versionGate: passGate, commands: { setup: async () => { throw new PromptAborted(); } } });
   assert.deepEqual(result, { code: 130, reason: 'interrupted' });
   assert.deepEqual(lines, [], 'no message on Ctrl+C');
 });
@@ -553,6 +559,52 @@ test('--new-token records the new hash in the relay database itself: its next st
   const store = createOwnerSecretStore({ dataDir: install.dataDir, logger: { log() {}, warn() {} } });
   store.bootstrap({ config: {}, configPath: install.configPath });
   assert.equal(store.reconcileWithSettings({ readSetting: (key) => settings.get(key) ?? null, writeSetting: (key, value) => settings.set(key, value) }).alert, null);
+});
+
+// A better-sqlite3 that notes the file each open names.
+function recordingDatabase() {
+  const opened = [];
+  class RecordingDatabase extends Database {
+    constructor(file, options) { super(file, options); opened.push(String(file)); }
+  }
+  return { RecordingDatabase, opened };
+}
+
+test('the owner hash and the backup open the file a linked oar.db points to', () => {
+  const source = fs.readFileSync(new URL('../bin/oar.js', import.meta.url), 'utf8');
+  assert.match(source, /db = new Database\(sqliteFilePath\(file\.path\), \{ fileMustExist: true, timeout: 5000 \}\);/);
+  assert.match(source, /source = new Database\(sqliteFilePath\(file\.path\), \{ readonly: true, fileMustExist: true \}\);/);
+  assert.doesNotMatch(source, /new Database\(file\.path\b/);
+});
+
+test('--new-token writes through a linked oar.db at the file it points to, where the relay keeps its -wal', async (t) => {
+  const install = makeInstall(t, { config: EXISTING });
+  const relay = fakeRelay(install, { port: 4100 });
+  const target = path.join(install.stateRoot, 'elsewhere', 'real.db');
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  {
+    const db = new Database(target);
+    db.exec('CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT NOT NULL)');
+    db.close();
+  }
+  try { fs.symlinkSync(target, path.join(install.dataDir, 'oar.db')); } catch (error) { return t.skip(`no symlinks here: ${error.code}`); }
+  const { RecordingDatabase, opened } = recordingDatabase();
+  const result = await runSetup(install.options({ argv: ['--new-token'], stdin: TTY, stdout: TTY, prompter: scripted(['NEW', false]), fetchImpl: relay.fetch, DatabaseImpl: RecordingDatabase }));
+  assert.equal(result.code, 0);
+  assert.deepEqual(opened, [fs.realpathSync(target)]);
+  const db = new Database(target, { readonly: true });
+  const row = db.prepare('SELECT value FROM app_settings WHERE key = ?').get(OWNER_HASH_SETTING_KEY);
+  db.close();
+  assert.equal(JSON.parse(row.value).hash, install.readSecrets().owner.hash);
+
+  // A -wal with changes beside the link (an earlier relay on Windows): the file is not written over them.
+  fs.writeFileSync(path.join(install.dataDir, 'oar.db-wal'), 'x'.repeat(4096));
+  install.lines.length = 0;
+  const again = await runSetup(install.options({ argv: ['--new-token'], stdin: TTY, stdout: TTY, prompter: scripted(['NEW', false]), fetchImpl: relay.fetch, DatabaseImpl: RecordingDatabase }));
+  assert.equal(again.code, 0, 'the rotation stands');
+  assert.equal(opened.length, 1, 'not opened again');
+  assert.ok(install.lines.some((line) => line.includes('could not record it') && line.includes('oar.db-wal beside the link')), install.lines.join('\n'));
+  assert.notEqual(install.readSecrets().owner.hash, JSON.parse(row.value).hash);
 });
 
 test('a new port is asked for on the old port and awaited on the new one', async (t) => {
@@ -1062,7 +1114,8 @@ test('status tells running, stopped, a foreign port holder and a missing config 
   const systemd = fakeSystemd(install);
   assert.deepEqual(await runStatus(install.options({ fetchImpl: relay.fetch, spawnSyncImpl: systemd.impl })), { code: 0, reason: 'relay-running' });
   assert.deepEqual(install.lines, [
-    '[oar] OAR 9.9.9',
+    `[oar] OAR 9.9.9, schema ${SCHEMA_VERSION}`,
+    `[oar] Relay: 9.9.9, schema ${SCHEMA_VERSION}`,
     '[oar] The relay is running on port 4100 (this machine only): http://localhost:4100/',
     '[oar] Service: not installed',
     '[oar] Owner token: set (hashed)',
@@ -1602,6 +1655,8 @@ test('a checkout service waits for the lock of the data folder its config names'
   const systemd = fakeSystemd(install, { relay });
   writeUnit(install, await unitFor(install, { checkout: true }));
   // No relay answers and the lock's process is alive: the leftover lock goes first.
+  // runStart is called directly here, past the version gate, which refuses
+  // `oar start` beside a live lock without a format (oar-cli-version-gate.test.mjs).
   const result = await runStart(install.options({ fetchImpl: relay.fetch, spawnSyncImpl: systemd.impl, isProcessAliveImpl: (pid) => pid === 4242 }));
   assert.equal(result.code, 0);
   assert.match(install.output(), new RegExp(`Removing a leftover relay lock \\(${lockPath.replace(/[\\.]/g, '\\$&')}\\)`));
@@ -1965,6 +2020,28 @@ test('oar backup with no database fails and creates none; with both names it bac
   assert.equal((await runBackup(install.options({ argv: [], fsImpl: roomyDisk }))).code, 0);
   const copy = new Database(path.join(current.backupDir, backupFiles(current.backupDir)[0]), { readonly: true });
   assert.equal(copy.prepare('SELECT COUNT(*) AS n FROM conversations').get().n, 2, 'oar.db, not copilot.db');
+  copy.close();
+});
+
+test('oar backup through a linked oar.db reads the file it points to, where the relay keeps its -wal', async (t) => {
+  const install = makeInstall(t, { config: EXISTING });
+  const dataDir = path.join(install.stateRoot, 'data');
+  const target = path.join(install.stateRoot, 'elsewhere', 'real.db');
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.mkdirSync(dataDir, { recursive: true });
+  {
+    const db = new Database(target);
+    db.exec('CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT); CREATE TABLE conversations (id TEXT PRIMARY KEY)');
+    db.prepare("INSERT INTO conversations VALUES ('c-linked')").run();
+    db.close();
+  }
+  try { fs.symlinkSync(target, path.join(dataDir, 'oar.db')); } catch (error) { return t.skip(`no symlinks here: ${error.code}`); }
+  const { RecordingDatabase, opened } = recordingDatabase();
+  assert.equal((await runBackup(install.options({ argv: [], fsImpl: roomyDisk, DatabaseImpl: RecordingDatabase }))).code, 0);
+  assert.equal(opened[0], fs.realpathSync(target), 'the source is opened at the file the link points to');
+  const backupDir = path.join(install.stateRoot, 'backups');
+  const copy = new Database(path.join(backupDir, backupFiles(backupDir)[0]), { readonly: true });
+  assert.equal(copy.prepare('SELECT id FROM conversations').get().id, 'c-linked');
   copy.close();
 });
 

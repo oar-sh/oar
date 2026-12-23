@@ -1,9 +1,9 @@
-// The image segment (plan S6 item 3): a step that makes images with the
+// The image segment: a step that makes images with the
 // relay's OpenAI image turn, the one a session gets from relay_tool send with
 // `images` and `image` (no second image path). The step:
 //
 //   1. fills its prompt (placeholders, and a rerun's feedback);
-//   2. takes its input images (lane A's attachableImages: the run's inputs
+//   2. takes its input images (attachableImages: the run's inputs
 //      that are images on this relay, its in/ copies included);
 //   3. stops at the relay's daily cap before anything else (the image
 //      spend's own words and code, no card);
@@ -12,7 +12,7 @@
 //   5. sends the turn through the executors (session, cap place, window card);
 //   6. on its turn's end reads the images the reply made, where the image
 //      route wrote them, and registers them in place as the step's outputs
-//      (lane A's files.beforeResult): an `image` port takes the one image,
+//      (files.beforeResult): an `image` port takes the one image,
 //      a `list<image>` port all of them.
 //
 // The images stay in the session's generated-images folder, which a later
@@ -66,7 +66,7 @@ export function imageEstimate({ model = '', image = null, inputImages = 0, ownPr
   return { count, estimateUsd: Number.isFinite(costUsd) && costUsd > 0 ? costUsd : 0 };
 }
 
-/** lane A's attachableImages answer, either shape: { paths, refused }. */
+/** The attachableImages answer, either shape: { paths, refused }. */
 function attachedOf(answer) {
   const list = Array.isArray(answer) ? answer : (Array.isArray(answer?.images) ? answer.images : []);
   const refused = Array.isArray(answer?.refused) ? answer.refused : [];
@@ -105,8 +105,8 @@ export function imageOutputs(ports, refs) {
  * @param {object}   deps.imageHold           createPipelineImageHold(): { reserve, release, onAnswer }
  * @param {object}   deps.imageSpend          the relay's image spend: sendRefusal({ nowMs })
  * @param {object}   deps.db                  the relay's database (the reply's row)
- * @param {Function} [deps.attachableImages]  async (inputs, ctx) => images to attach (lane A)
- * @param {object}   [deps.files]             lane A's pipeline files: beforeResult({ runId, stepId, cwd, ports, outputs })
+ * @param {Function} [deps.attachableImages]  async (inputs, ctx) => images to attach
+ * @param {object}   [deps.files]             the pipeline files: beforeResult({ runId, stepId, cwd, ports, outputs })
  * @param {Function} [deps.steps]             (ctx) => the run's steps (readRun's list)
  * @param {Function} [deps.ownPresets]        () => this relay's own image presets
  * @param {Function} [deps.resolveSessionStateRoot] () => the session-state root, as the conversation read route

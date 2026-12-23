@@ -17,6 +17,7 @@ import { REMOTE_RELAY_ERROR_CODES } from '../../shared/remote-relay-contract.mjs
 import { BROWSER_ERROR_CODES } from '../../shared/browser-link-protocol.mjs';
 import { admitRemoteRelayRequest, readRemoteRelayRequest } from '../services/remote-relay-inbound.mjs';
 import { RelayEventError, cleanSubscriberRelayId } from '../services/relay-event-service.mjs';
+import { publicStorageHold } from '../services/storage-hold-signals.mjs';
 
 const RELAY_EVENT_ERROR_STATUS = Object.freeze({
   invalid: [400, REMOTE_RELAY_ERROR_CODES.invalidInput],
@@ -45,7 +46,12 @@ export function registerRelayEventRoutes(app, deps) {
     auth,
     relayEventService = null,
     remoteRelayInbound = null,
+    // services/storage-hold.mjs: the fetch answers its state (`storageHold`).
+    storageHold = null,
   } = deps;
+  const holdState = () => {
+    try { return publicStorageHold(storageHold?.state?.()); } catch { return null; }
+  };
 
   function refuseRemote(req, res) {
     const request = readRemoteRelayRequest(req, remoteRelayInbound || {});
@@ -136,14 +142,23 @@ export function registerRelayEventRoutes(app, deps) {
   });
 
   // POST /api/relay-events/remote/pull — a paired relay fetches its events:
-  // `{ after, subscriptions: [{ id, watcher }], ended: [ids] }`.
+  // `{ after, subscriptions: [{ id, watcher }], ended: [ids] }`. The answer
+  // carries this relay's storage hold (`storageHold`: null or its state);
+  // while held it carries only that, with no write here: nothing is acked,
+  // the events wait for the resume.
   app.post('/api/relay-events/remote/pull', auth, (req, res) => {
     const subscriber = admitPairedRelay(req, res);
     if (!subscriber) return;
     const body = asObject(req.body);
+    const hold = holdState();
+    if (hold) {
+      const after = Math.max(0, Math.trunc(Number(body.after) || 0));
+      return res.json({ ok: true, events: [], cursor: after, more: false, subscriptions: [], ended: [], dropped: {}, storageHold: hold });
+    }
     try {
       res.json({
         ok: true,
+        storageHold: null,
         ...relayEventService.pullServed({
           subscriberRelayId: subscriber,
           after: body.after,

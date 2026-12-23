@@ -904,6 +904,20 @@ test('a pipeline card says what the level allows: an edit grant covers the scrip
     { variant: 'pipeline_grant', summary: 'Edit, run and control pipeline \'chain\' on relay "relay-c" requested by \'Lead\'' });
 });
 
+test('an edit card says the grant covers the pipeline\'s own scripts and names the one a call changes; a run card says nothing of them', () => {
+  const caller = { conversationId: 'c-lead-123456', title: 'Lead' };
+  const own = /The grant covers the pipeline's own scripts as well, so the agent can create, change, rename, revert and delete them without asking again\./;
+  const named = formatRemoteRelayApprovalPrompt({ relay: RELAY, action: 'update_pipeline', caller, pipelineGrant: { key: 'demo', level: 'edit', scripts: ['room'], script: 'room.py' } });
+  assert.match(named, own);
+  assert.match(named, /without asking again\. This call changes its script “room\.py”\.\n\n/);
+  assert.ok(named.indexOf('script segments (room)') < named.indexOf('own scripts'), 'after the script segments');
+  const plain = formatRemoteRelayApprovalPrompt({ relay: { local: true }, action: 'update_pipeline', caller, pipelineGrant: { key: 'demo', level: 'edit', scripts: [] } });
+  assert.match(plain, own);
+  assert.doesNotMatch(plain, /This call changes its script/);
+  const run = formatRemoteRelayApprovalPrompt({ relay: { local: true }, action: 'run_pipeline', caller, pipelineGrant: { key: 'demo', level: 'run', scripts: ['room'], script: 'room.py' } });
+  assert.doesNotMatch(run, /own scripts|room\.py/);
+});
+
 test('a pipeline card lists its calls of pipelines on paired relays as it lists script segments: a run starts them there, an edit grant covers them', () => {
   const caller = { conversationId: 'c-lead-123456', title: 'Lead' };
   const remoteCalls = ['call: render on build-box', 'pack: zip on relay-c'];

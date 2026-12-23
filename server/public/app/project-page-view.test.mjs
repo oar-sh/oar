@@ -1439,15 +1439,28 @@ test('page search: whether it leaves a slice out, by the slice\'s id or key', ()
   assert.equal(searchHidesSlice(finishedPage(), 'beds', 'slc_nope'), false, 'not on the page');
 });
 
-test('the pinned bar: ← Projects on the left; the funnel and 🔄 on the right, square icon buttons with their names; nothing of the filter in the head; only ← Projects while the page loads', () => {
+test('the pinned bar: ← Projects on the left; Add milestone, the funnel and 🔄 on the right, the last two square icon buttons with their names; nothing of the filter in the head; only ← Projects while the page loads', () => {
   const root = renderProjectPage(doc, finishedPage(), { now: NOW });
   const bar = root.querySelector(':scope > .project-page-toolbar');
   assert.deepEqual([...bar.children].map((node) => node.className), ['project-page-back', 'project-page-toolbar-actions']);
-  const icons = [...bar.querySelectorAll('.project-page-toolbar-actions > button')];
-  assert.deepEqual(icons.map((node) => [node.dataset.pageAction, node.getAttribute('aria-label'), node.type]), [['page-filter', 'Filter', 'button'], ['refresh', 'Refresh', 'button']]);
+  const buttons = [...bar.querySelectorAll('.project-page-toolbar-actions > button')];
+  assert.deepEqual(buttons.map((node) => [node.dataset.pageAction, node.getAttribute('aria-label'), node.type]), [['add-milestone', 'Add milestone', 'button'], ['page-filter', 'Filter', 'button'], ['refresh', 'Refresh', 'button']]);
+  const [add, ...icons] = buttons;
   assert.ok(icons.every((node) => node.classList.contains('project-page-icon')));
   assert.equal(icons[1].textContent, '🔄');
   assert.equal(icons[1].title, 'Refresh');
+  // A + and its words; the + is not read out, the words are its name.
+  assert.equal(add.textContent, '+Add milestone');
+  assert.equal(add.querySelector('.project-page-add-icon').getAttribute('aria-hidden'), 'true');
+  assert.equal(add.getAttribute('aria-haspopup'), 'dialog');
+  assert.equal(root.querySelector('.project-page-milestones [data-page-action="add-milestone"]'), null, 'not under the list');
+  // On a phone the + alone, the bar's 44 px applies to it.
+  const phone = PROJECT_PAGE_CSS.slice(PROJECT_PAGE_CSS.indexOf('@media (max-width: 680px)'));
+  assert.match(phone, /\.project-page-add-text \{ display: none; \}/);
+  assert.match(phone, /\.project-page-toolbar button, \.project-reopen-actions button \{ min-height: 44px; min-width: 44px; \}/);
+  // Read-only: none.
+  const shut = renderProjectPage(doc, { ...finishedPage(), readOnly: true, readOnlyReason: 'archived' }, { now: NOW });
+  assert.equal(shut.querySelector('[data-page-action="add-milestone"]'), null);
   const funnel = funnelOf(root);
   assert.equal(funnel.querySelector('svg').getAttribute('aria-hidden'), 'true', 'a drawn funnel, no emoji');
   assert.deepEqual([funnel.getAttribute('aria-haspopup'), funnel.getAttribute('aria-expanded'), funnel.getAttribute('aria-controls')], ['dialog', 'false', PAGE_FILTER_POPOVER_ID]);
@@ -1468,7 +1481,7 @@ test('the ⚙ sits between the funnel and 🔄 when the project has settings her
   const settings = (d, p) => { calls.push(p); return { gear: { moving: false }, status: null }; };
   const root = renderProjectPage(doc, finishedPage(), { now: NOW, settings });
   assert.equal(calls.length, 1);
-  const icons = [...root.querySelectorAll('.project-page-toolbar-actions > button')];
+  const icons = [...root.querySelectorAll('.project-page-toolbar-actions > button.project-page-icon')];
   assert.deepEqual(icons.map((node) => node.dataset.pageAction), ['page-filter', 'settings', 'refresh']);
   const gear = icons[1];
   assert.deepEqual([gear.getAttribute('aria-label'), gear.getAttribute('aria-haspopup'), gear.type], ['Project settings', 'dialog', 'button']);
@@ -1790,7 +1803,7 @@ test('both menus show ⋮, at the same size; their names stay', () => {
   // One rule sizes both ⋮, one draws them; the slice's has no size of its own
   // (the phone's larger targets apart).
   assert.match(PROJECT_PAGE_CSS, /\.project-milestone-menu, \.project-milestone-filter, \.project-milestone-fold-all, \.project-slice-menu \{[^}]*min-width: calc\(28px \* var\(--ui-scale\)\);[^}]*height: calc\(24px \* var\(--ui-scale\)\);/);
-  assert.match(PROJECT_PAGE_CSS, /\.project-milestone-menu, \.project-milestone-filter, \.project-milestone-fold-all, \.project-slice-menu, \.project-page-add-milestone \{[^}]*padding: calc\(3px \* var\(--ui-scale\)\) calc\(8px \* var\(--ui-scale\)\);[^}]*font-size: var\(--fs-meta-sm\);/);
+  assert.match(PROJECT_PAGE_CSS, /\.project-milestone-menu, \.project-milestone-filter, \.project-milestone-fold-all, \.project-slice-menu \{[^}]*padding: calc\(3px \* var\(--ui-scale\)\) calc\(8px \* var\(--ui-scale\)\);[^}]*font-size: var\(--fs-meta-sm\);/);
   const desktop = PROJECT_PAGE_CSS.split('@media')[0];
   assert.doesNotMatch(desktop, /(^|\})\s*\.project-slice-menu \{/);
 });

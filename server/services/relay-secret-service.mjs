@@ -1,6 +1,6 @@
 'use strict';
 
-// The relay's secret store (plan S4.7, decision 21). The owner sets,
+// The relay's secret store. The owner sets,
 // replaces and deletes secrets in Settings → Secrets; the list shows names
 // and times only. No route, relay_tool action or peer route returns a value:
 // an HTTP segment's url, headers and body get `{{secret.NAME}}` filled at
@@ -8,7 +8,7 @@
 // back has each value replaced by `[secret NAME]` (redactSecretValues).
 //
 // Values are kept as they are in the relay's database, as the saved provider
-// keys are (Overseer ruling O2).
+// keys are.
 
 import { RELAY_SECRETS_TABLE } from '../migrations/0064-relay-secrets.mjs';
 

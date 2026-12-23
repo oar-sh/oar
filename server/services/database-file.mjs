@@ -14,6 +14,8 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
+import { guardedDb, PROBE_SETTING_KEY } from './storage-health-service.mjs';
+
 export const DB_FILE_NAME = 'oar.db';
 export const LEGACY_DB_FILE_NAME = 'copilot.db';
 // In the order the resolver prefers them.
@@ -54,6 +56,8 @@ export const STARTUP_SETTING_KEYS = Object.freeze([
   'claude_api_model_state',
   'model_refresh_last',
   'copilot_enabled',
+  // The storage preflight's probe write, at every start (storage-health-service.mjs).
+  PROBE_SETTING_KEY,
 ]);
 // And the tables such a start fills that hold no one's work: the model
 // catalog and its refresh state, the one row an earlier version's restart
@@ -63,6 +67,45 @@ export const STARTUP_SETTING_KEYS = Object.freeze([
 // message search are left out too: they follow messages.) Any other table
 // with a row makes the start refuse.
 export const STARTUP_TABLES = Object.freeze(['model_variants', 'model_selector_state', 'relay_restart_orchestrator', 'media_index_meta']);
+
+/**
+ * The file SQLite opens for a database path: the one a link points to, so
+ * its -wal and -shm sit beside that file on every platform (Unix SQLite
+ * follows the link itself, Windows SQLite does not). The relay's open and the
+ * read-only checks of the database go through here, so they read the same
+ * files. The path itself when it does not resolve.
+ */
+export function sqliteFilePath(dbPath, { fsImpl = fs } = {}) {
+  try { return fsImpl.realpathSync(dbPath); } catch { return dbPath; }
+}
+
+/**
+ * The files of the database at `dbPath` that hold its rows, once each: the
+ * path and its -wal, -shm and -journal, beside it and beside the file SQLite
+ * opens (sqliteFilePath). The relay's protected and never-read file lists.
+ */
+export function databaseFiles(dbPath, { fsImpl = fs } = {}) {
+  const real = sqliteFilePath(dbPath, { fsImpl });
+  return [...new Set([dbPath, real].flatMap((file) => [file, `${file}-wal`, `${file}-shm`, `${file}-journal`]))];
+}
+
+/**
+ * A linked database with a non-empty -wal beside the link but none beside the
+ * file it points to: changes an earlier relay (on Windows, where SQLite keeps
+ * the -wal beside the path it opened) did not write into the database, and
+ * that sqliteFilePath's open would not read. What to do (a sentence that
+ * names both files), or null. A zero-byte -wal holds nothing, nor does a -shm;
+ * an empty -wal beside the target (a read-only open leaves one) hides nothing.
+ * settleDatabaseFile and checkDatabaseFile refuse the start with it, the `oar`
+ * gate (start, restart, update) too, before anything opens the database.
+ */
+export function linkWalRefusal(dbPath, { fsImpl = fs } = {}) {
+  const real = sqliteFilePath(dbPath, { fsImpl });
+  const size = (file) => { try { return fsImpl.statSync(file).size; } catch { return 0; } };
+  if (real === dbPath || size(`${real}-wal`) || !size(`${dbPath}-wal`)) return null;
+  return `${dbPath}-wal lies beside the link ${dbPath} and holds changes not yet written into ${real}, the file it points to, which has no -wal with changes. `
+    + `Start the previous version once so it writes them in, or move ${dbPath}-wal (and ${dbPath}-shm) beside ${real}, then start again.`;
+}
 
 /** A database's files: the main file, its -wal and its -shm. */
 export function sideFiles(name) {
@@ -99,11 +142,92 @@ export function renameWithRetry(fsImpl, from, to, sleep = sleepSync) {
 
 // What SQLite answers while another process still holds the files.
 const HELD_DATABASE_CODE = /^SQLITE_(?:IOERR|BUSY|LOCKED|CANTOPEN)/;
+// better-sqlite3's default wait on a held database, which the open relay keeps.
+const BUSY_TIMEOUT_MS = 5000;
+
+// SQLite's temp files (sorts, statement journals, temp tables) go to the
+// data folder's tmp/, on the database's own volume: a RAM disk, a full TEMP
+// or a TEMP switched off no longer breaks the database (card
+// ask_339dbc901357). Windows reads TMP/TEMP through GetTempPathW at each
+// temp file; POSIX reads SQLITE_TMPDIR once, when SQLite starts in the
+// process, so there it must be set before the process's first open.
+export const SQLITE_TEMP_DIR_NAME = 'tmp';
+const pointedTempEnvs = new WeakMap();
+
+export function sqliteTempEnvKeys(platform = process.platform) {
+  return platform === 'win32' ? ['TMP', 'TEMP'] : ['SQLITE_TMPDIR'];
+}
+
+// SQLite names its temp files etilqs_<random> on every platform.
+const SQLITE_TEMP_FILE = /^etilqs_/;
 
 /**
- * The relay's database at boot: opened, in WAL mode, read once. On Windows
+ * Removes the temp files a dead SQLite left in `dir`: regular files named
+ * etilqs_* only, not recursively, and nothing when `dir` is a symlink or not
+ * a directory (the data folder may be `/` or a home folder).
+ */
+function removeStaleSqliteTempFiles(dir, fsImpl) {
+  let removed = 0;
+  try {
+    if (!fsImpl.lstatSync(dir).isDirectory()) return 0;
+    for (const entry of fsImpl.readdirSync(dir, { withFileTypes: true })) {
+      if (!entry.isFile() || !SQLITE_TEMP_FILE.test(entry.name)) continue;
+      // A file another live process holds open stays (Windows refuses).
+      try { fsImpl.unlinkSync(path.join(dir, entry.name)); removed += 1; } catch {}
+    }
+  } catch {}
+  return removed;
+}
+
+/**
+ * Creates `<dataDir>/tmp`, removes the SQLite temp files a dead process
+ * left in it, and points SQLite's temp folder there for this process
+ * (`env`). The first call keeps the values it replaced
+ * (restoreSqliteTempEnv gives them back to children); a later call for the
+ * same folder changes nothing.
+ */
+export function pointSqliteTempDir(dataDir, {
+  platform = process.platform,
+  env = process.env,
+  fsImpl = fs,
+  logger = console,
+} = {}) {
+  const dir = path.join(String(dataDir || ''), SQLITE_TEMP_DIR_NAME);
+  const pointed = pointedTempEnvs.get(env);
+  if (pointed?.dir === dir) return dir;
+  fsImpl.mkdirSync(dir, { recursive: true });
+  const stale = removeStaleSqliteTempFiles(dir, fsImpl);
+  if (stale) logger?.log?.(`[data] removed ${stale} stale temp file(s) from ${dir}.`);
+  const keys = sqliteTempEnvKeys(platform);
+  const originals = pointed?.originals || Object.fromEntries(keys.map((key) => [key, env[key]]));
+  for (const key of keys) env[key] = dir;
+  pointedTempEnvs.set(env, { dir, originals });
+  return dir;
+}
+
+/** The values pointSqliteTempDir replaced, put back into a child's `childEnv`. */
+export function restoreSqliteTempEnv(childEnv, { env = process.env } = {}) {
+  const pointed = pointedTempEnvs.get(env);
+  if (!pointed) return childEnv;
+  for (const [key, value] of Object.entries(pointed.originals)) {
+    // A copied Windows environment can spell a name in any case.
+    for (const name of Object.keys(childEnv)) {
+      if (name.toUpperCase() === key) delete childEnv[name];
+    }
+    if (value !== undefined) childEnv[key] = value;
+  }
+  return childEnv;
+}
+
+/**
+ * The relay's database at boot: opened, in WAL mode, read once, with the
+ * storage guard on (guardedDb) and SQLite's temp folder in the data folder
+ * (pointSqliteTempDir; `pointTempDir: false` for a test's fake). On Windows
  * a relay just ended can hold its files (the -shm mapped) for a moment: an
  * open they refuse is tried again every 100 ms for `waitMs`, then thrown.
+ * `check(db)`, before the WAL switch writes anything, may answer a
+ * `refusal` (db-schema.mjs checkSchemaVersion): the database is closed and
+ * `refuse(line)` stops the start; it is thrown if `refuse` returns.
  */
 export function openRelayDatabase(Database, dbPath, {
   platform = process.platform,
@@ -111,16 +235,31 @@ export function openRelayDatabase(Database, dbPath, {
   clock = Date.now,
   sleep = sleepSync,
   logger = console,
+  pointTempDir = true,
+  env = process.env,
+  onStorageError = null,
+  check = null,
+  refuse = null,
 } = {}) {
+  if (pointTempDir) pointSqliteTempDir(path.dirname(dbPath), { platform, env, logger });
   const started = clock();
   for (let tries = 1; ; tries += 1) {
     let db;
     try {
-      db = new Database(dbPath);
+      // SQLite's own wait on a held database (better-sqlite3's timeout) ends with a given waitMs too; without one it stays 5 s.
+      const timeout = waitMs > 0 ? Math.max(0, Math.min(BUSY_TIMEOUT_MS, waitMs - (clock() - started))) : BUSY_TIMEOUT_MS;
+      db = new Database(sqliteFilePath(dbPath), { timeout });
+      const refusal = check?.(db)?.refusal;
+      if (refusal) {
+        db.close();
+        refuse?.(refusal);
+        throw Object.assign(new Error(refusal), { code: 'START_REFUSED' });
+      }
       db.pragma('journal_mode = WAL');
       db.prepare('SELECT COUNT(*) FROM sqlite_master').get();
+      db.pragma(`busy_timeout = ${BUSY_TIMEOUT_MS}`);
       if (tries > 1) logger?.warn?.(`[data] ${dbPath} opened after ${clock() - started} ms (${tries} tries): another process held it.`);
-      return db;
+      return guardedDb(db, { onStorageError });
     } catch (error) {
       try { db?.close(); } catch {}
       if (!HELD_DATABASE_CODE.test(String(error?.code || '')) || clock() - started >= waitMs) throw error;
@@ -142,7 +281,7 @@ export function oneLine(text) {
 export function holdsStartupOnly(Database, dbPath) {
   let db;
   try {
-    db = new Database(dbPath, { readonly: true, fileMustExist: true });
+    db = new Database(sqliteFilePath(dbPath), { readonly: true, fileMustExist: true });
     const tables = db.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'table'").all();
     const virtual = tables.filter((table) => /^\s*CREATE\s+VIRTUAL\s+TABLE/i.test(table.sql || '')).map((table) => table.name);
     for (const { name } of tables) {
@@ -169,7 +308,7 @@ function parseStamp(value) {
 }
 
 export function readDatabase(Database, dbPath, { readonly = false, singleFile = false, tick = () => {} } = {}) {
-  const db = new Database(dbPath, readonly ? { readonly: true, fileMustExist: true } : { fileMustExist: true });
+  const db = new Database(sqliteFilePath(dbPath), readonly ? { readonly: true, fileMustExist: true } : { fileMustExist: true });
   try {
     const integrity = String(db.pragma('quick_check', { simple: true }) || '');
     const has = (table) => !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table);
@@ -261,10 +400,13 @@ export function resolveDatabaseFile(dataDir, { fsImpl = fs } = {}) {
  * nothing, or an `oar.db-wal`/`-shm` without `oar.db` (whatever name the
  * relay runs on): a database renamed to `oar.db` later, or a new one, would
  * take that -wal's pages in, and rows written since would be lost without a
- * trace. `warnings` for the other strays (a `copilot.db-wal` without its
- * database), which nothing deletes.
+ * trace, or a -wal left beside a linked database (linkWalRefusal).
+ * `warnings` for the other strays (a `copilot.db-wal` without its
+ * database), which nothing deletes. `schemaRefusal(path)`, for a database
+ * that is there, answers a refusal of its own (db-schema.mjs
+ * newerSchemaRefusal: one a newer OAR stamped) or null.
  */
-export function checkDatabaseFile(file) {
+export function checkDatabaseFile(file, { schemaRefusal = null } = {}) {
   const dir = path.dirname(file.path);
   if (file.dangling.length) {
     return {
@@ -282,8 +424,9 @@ export function checkDatabaseFile(file) {
       warnings: [],
     };
   }
+  const linkWal = file.created ? null : linkWalRefusal(file.path);
   return {
-    refusal: null,
+    refusal: (linkWal && `[data] Not starting: ${linkWal}`) || (!file.created && schemaRefusal?.(sqliteFilePath(file.path))) || null,
     warnings: file.orphans.map((orphan) => `[data] WARNING: ${orphan} is there without its database; it is not used. `
       + `If ${path.basename(orphan).replace(/-(wal|shm)$/, '')} was renamed by hand without it, its latest changes may be in that file. `
       + 'Nothing deletes it; move it away before anything is renamed to that name.'),
@@ -332,7 +475,7 @@ export function cliDbPath(given, serverDir, { fsImpl = fs } = {}) {
 export function setAsideDatabase({ dir, name, suffix, Database, rename, fsImpl = fs }) {
   const exists = (target) => fileState(fsImpl, target) !== 'absent';
   try {
-    const db = new Database(path.join(dir, name), { fileMustExist: true });
+    const db = new Database(sqliteFilePath(path.join(dir, name), { fsImpl }), { fileMustExist: true });
     try {
       const [result] = db.pragma('wal_checkpoint(TRUNCATE)');
       // Another reader keeps frames in the -wal: they would move apart from it.
@@ -399,6 +542,9 @@ export function settleDatabaseFile({
   logger = console,
 } = {}) {
   const file = resolveDatabaseFile(dataDir, { fsImpl });
+  // Before any open (the adoption's too): a read-only one would leave an empty -wal beside the target.
+  const linkWal = file.created ? null : linkWalRefusal(file.path, { fsImpl });
+  if (linkWal) return { status: 'refused', error: `[data] Not starting: ${linkWal}` };
   // Copies a kill left: only ever copies.
   removeCheckDirs(fsImpl, dataDir);
   if (!file.both) return { status: file.created ? 'none' : 'single', path: file.path };
@@ -436,8 +582,10 @@ export function settleDatabaseFile({
     for (const name of DB_FILE_NAMES) {
       const copyDir = path.join(checkDir, name);
       fsImpl.mkdirSync(copyDir, { recursive: true });
-      for (const side of sideFiles(name)) {
-        if (exists(path.join(dataDir, side))) fsImpl.copyFileSync(path.join(dataDir, side), path.join(copyDir, side));
+      // A link's -wal and -shm lie beside the file it points to, where the relay keeps them.
+      const from = sideFiles(sqliteFilePath(path.join(dataDir, name), { fsImpl }));
+      for (const [i, side] of sideFiles(name).entries()) {
+        if (exists(from[i])) fsImpl.copyFileSync(from[i], path.join(copyDir, side));
       }
       read[name] = readDatabase(Database, path.join(copyDir, name), { tick });
     }

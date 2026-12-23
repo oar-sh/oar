@@ -7,7 +7,7 @@
 //   oarc1_<b64url 32 B>                      sign-in code (single use)
 //   oara1_<k>.<b64url subject>.<b64url mac>  agent token, k = s (one session) | c (cli)
 //   oart1_<b64url conversation>.<b64url mac> step token: step_result alone, for a
-//                                            session whose only tool that is (S3.7)
+//                                            session whose only tool that is
 //   oarp1_<b64url 32 B>                      peer key (a paired relay)
 //   oark1_<b64url 32 B>                      a browser session's proof key (page storage, header)
 //   oarb1_<b64url 32 B>                      browser link key (the linked Chrome extension)
@@ -37,7 +37,7 @@ export const AGENT_TOKEN_KINDS = Object.freeze({ session: 's', cli: 'c' });
 export const CLI_AGENT_SUBJECT = 'cli';
 // The environment variable every session's processes get.
 export const AGENT_TOKEN_ENV = 'OAR_AGENT_TOKEN';
-// A step_result-only session's worker (S3.7): its policy and its step token.
+// A step_result-only session's worker: its policy and its step token.
 export const TOOLS_POLICY_ENV = 'OAR_TOOLS_POLICY';
 export const STEP_TOKEN_ENV = 'OAR_STEP_TOKEN';
 

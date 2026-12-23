@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import os from "node:os";
+import path from "node:path";
 
 import { expect, test } from "@playwright/test";
 
@@ -11,6 +13,8 @@ import { localhostOrigin } from "./helpers/browser-signin.mjs";
  *
  * - signed in with the relay token, the tab lists this browser, tagged;
  * - Rename stores a name;
+ * - a safe folder is added with its label and removed again; a root is
+ *   refused with the relay's reason;
  * - a sign-in link signs a second browser in, once: a third one gets the
  *   sign-in box;
  * - signing that second browser out from here gives it "This browser was
@@ -112,6 +116,32 @@ test.describe.serial("Settings → Security", () => {
       return (await response.json()).sessions.map((row) => row.label);
     });
     expect(names).toEqual(["Desk browser"]);
+  });
+
+  test("safe folders: added with a label, a root refused with the reason, removed again", async () => {
+    const folder = path.join(os.tmpdir(), `oar-safe-folder-${randomUUID()}`, "trees");
+    const rows = mainPage.locator("#safe-folders-list .safe-folder-row");
+    await expect(mainPage.locator("#safe-folders-status")).toHaveText("No safe folders: every Safety check shows its card.");
+    await mainPage.locator("#safe-folders-path-input").fill(folder);
+    await mainPage.locator("#safe-folders-label-input").fill("Trees");
+    await mainPage.locator("#safe-folders-add-btn").click();
+    await expect(rows).toHaveCount(1);
+    await expect(rows.first().locator(".security-session-name")).toHaveText(`Trees — ${folder}`);
+    await expect(mainPage.locator("#safe-folders-path-input")).toHaveValue("");
+    // The relay refuses a root and says why; the list stays as it was.
+    await mainPage.locator("#safe-folders-path-input").fill("/");
+    await mainPage.locator("#safe-folders-add-btn").click();
+    await expect(mainPage.locator("#safe-folders-status")).toHaveText(/^Not saved: /);
+    await expect(rows).toHaveCount(1);
+    // Stored by the relay: a fresh read has it.
+    const stored = await mainPage.evaluate(async () => {
+      const response = await fetch("api/settings/claude", { credentials: "same-origin", headers: { "X-OAR-Session-Proof": localStorage.getItem("oar_session_proof") || "" } });
+      return (await response.json()).safeFolders;
+    });
+    expect(stored).toEqual([{ path: folder, label: "Trees" }]);
+    await rows.first().locator(".safe-folder-remove").click();
+    await expect(rows).toHaveCount(0);
+    await expect(mainPage.locator("#safe-folders-status")).toHaveText("No safe folders: every Safety check shows its card.");
   });
 
   test("a sign-in link signs a second browser in, once", async ({ browser }) => {

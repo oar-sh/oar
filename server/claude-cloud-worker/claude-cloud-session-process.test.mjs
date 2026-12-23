@@ -190,6 +190,22 @@ test('the first message creates the session, streams the turn and publishes the 
   await runner.dispose();
 });
 
+test('a reply the relay cannot store is kept for the row, never requeued', async () => {
+  const api = makeApi({
+    '/api/response': () => { throw Object.assign(new Error('HTTP 503 /api/response: RELAY_STORAGE_HOLD'), { status: 503 }); },
+  });
+  const cloud = makeCloud();
+  const { runner } = makeRunner({ api, cloud });
+  const done = runner.handlePendingPayload({ message: relayMessage() });
+  const [stream] = await waitFor(() => cloud.streams.length && cloud.streams, 'stream opened');
+  stream.emit(turnResult(3, { result: 'Done.' }));
+  assert.equal(await done, true);
+  assert.equal(api.posts('/api/requeue').length, 0, 'a turn that ran is never requeued');
+  assert.deepEqual(runner.finishedTurns.heldIds(), ['queue-message-1']);
+  runner.finishedTurns.stop();
+  await runner.dispose();
+});
+
 test('a create the cloud refuses for a known reason becomes a reply that says what to do', async () => {
   const expectations = {
     login_expired: /Log in again on Settings → Providers → Claude,/,

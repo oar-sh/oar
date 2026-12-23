@@ -361,9 +361,15 @@ test('a worker fed over its socket gets the hint too, as a worker that claims ov
     return source.slice(from, to);
   };
   const wired = 'projectHint: (conversationId, messageId) => projectParts.sessionHint(conversationId, messageId),';
-  const socket = between('async function requestSessionWorkerSocketDelivery(', '\nasync function recoverUndeliveredSessionWorkerMessage');
+  // The socket delivery is built in worker-socket-delivery.mjs, with the
+  // project parts the runtime hands it.
+  const deliverySource = readFileSync(fileURLToPath(new URL('./worker-socket-delivery.mjs', import.meta.url)), 'utf8').replace(/\r\n/g, '\n');
+  const socketFrom = deliverySource.indexOf('async function requestSessionWorkerSocketDelivery(');
+  assert.notEqual(socketFrom, -1);
+  const socket = deliverySource.slice(socketFrom, deliverySource.indexOf('\n  async function recoverUndeliveredSessionWorkerMessage', socketFrom));
   assert.match(socket, /buildDequeuedRelayMessage\(\{/);
-  assert.ok(socket.includes(wired), 'the socket delivery hands the hint on');
+  assert.ok(socket.includes('projectHint: (conversationId, messageId) => deps.projectParts.sessionHint(conversationId, messageId),'), 'the socket delivery hands the hint on');
+  assert.ok(between('} = createWorkerSocketDelivery({', '\n});').includes('\n  get projectParts() { return projectParts; },\n'), 'the runtime hands it the project parts');
   const routes = between('const sharedRouteDeps = {', '\n};');
   assert.ok(routes.includes(wired), 'the HTTP claim hands the hint on');
 });

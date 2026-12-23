@@ -65,6 +65,16 @@ function setText(node, text) {
   if (node && node.textContent !== text) node.textContent = text;
 }
 
+// How many tools the open session has off (bootstrap.js knows the session).
+function readToolsOff() {
+  try {
+    const count = deps.readToolsOff?.();
+    return Number.isInteger(count) && count > 0 ? count : 0;
+  } catch {
+    return 0;
+  }
+}
+
 function readLabelInput() {
   const mode = el('mode-select');
   const model = el('model-select');
@@ -87,6 +97,7 @@ function readLabelInput() {
     tierValue: tier ? String(tier.value || '') : '',
     billing: billing.billing,
     cloud: document.body?.classList?.contains('claude-cloud-conversation') === true,
+    toolsOff: readToolsOff(),
     hidden: {
       model: !!model?.hidden,
       effort: !!effort?.hidden,
@@ -116,10 +127,8 @@ function partNode(part) {
     node.append(lock, ' ');
   }
   // The billing word: "Code" (subscription) or "API" (key), in its colour.
-  if (part.field === 'billing') {
-    node.dataset.billing = part.billing;
-    if (part.title) node.title = part.title;
-  }
+  if (part.field === 'billing') node.dataset.billing = part.billing;
+  if ((part.field === 'billing' || part.field === 'tools') && part.title) node.title = part.title;
   node.append(part.text);
   return node;
 }
@@ -384,6 +393,11 @@ function bindEvents() {
   el('composer-settings-label')?.addEventListener('click', (event) => {
     event.preventDefault();
     const part = event.target instanceof Element ? event.target.closest('[data-field]') : null;
+    // The tools count opens the 🧠 modal on its Tools tab, not the panel.
+    if (part?.dataset?.field === 'tools') {
+      try { void deps.showContext?.({ tab: 'tools' }); } catch {}
+      return;
+    }
     openComposerSettings({ field: part?.dataset?.field || '' });
   });
   el('composer-settings-close')?.addEventListener('click', (event) => {

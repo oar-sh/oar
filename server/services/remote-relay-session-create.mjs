@@ -45,7 +45,7 @@ export function createEffortChoice(ctx, args, { catalog, provider, model, cloud,
  * What a pipeline executor asks of the bootstrap: its context window, and
  * on a paired relay the step the session works for (`pipeline_ref`, kept
  * there only for a pairing with permission full; peerPipelineRef), on this
- * relay its tools policy (S3.7; the bootstrap keeps it from an internal
+ * relay its tools policy (the bootstrap keeps it from an internal
  * caller only). Nothing for any other create_session.
  */
 export function bootstrapExecutorFields(ctx) {

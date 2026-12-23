@@ -17,7 +17,7 @@ import { createSessionWorkerRegistry } from '../services/session-worker-registry
 import { applySchema } from '../db-schema.mjs';
 
 // Un-steer for the queued lane (docs/plans/copilot-sdk-steering-background-
-// parity.md, decision 8) against the REAL routes and REAL SQLite schema:
+// parity.md) against the REAL routes and REAL SQLite schema:
 //
 //   heartbeat `steering.{supported,cancellableIds}` → session worker registry
 //   cancel-queued-turn on a processing row the owner lists → worker control

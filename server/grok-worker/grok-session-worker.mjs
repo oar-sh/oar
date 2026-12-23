@@ -20,6 +20,7 @@ import { installWorkerCrashGuard } from '../../shared/worker-crash-guard.mjs';
 import { createGrokTurnRunner } from './grok-turn-runner.mjs';
 import { buildGrokSteeringState } from './grok-worker-steering.mjs';
 import { createGrokTaskPublisher } from './grok-background-tasks.mjs';
+import { resolveDeliveredSessionTools, sessionToolsFromEnv } from '../claude-worker/claude-session-tools.mjs';
 
 // Windows console launch: the launcher names the worker log, this copies
 // stdout/stderr into it. A no-op wherever the launcher redirects instead.
@@ -90,8 +91,13 @@ async function main() {
     api,
     sdkSessionId,
     onBackgroundTaskSetStale: () => heartbeat?.requestPulse(),
+    // Late-bound: the runner is built next.
+    activeTurnId: () => turnRunner.getActiveQueueMessageId(),
     dbg,
   });
+  // The session's tool selection: OAR_SESSION_TOOLS at launch, then the map
+  // of every delivery; a changed one restarts the CLI before its turn.
+  let sessionTools = sessionToolsFromEnv(process.env);
   const turnRunner = createGrokTurnRunner({
     api,
     sdkSessionId,
@@ -101,6 +107,7 @@ async function main() {
     alwaysApprove,
     controlPoller,
     taskPublisher,
+    getSessionTools: () => sessionTools,
     dbg,
   });
 
@@ -118,8 +125,13 @@ async function main() {
     // ride every beat, and a relay that is out of step asks for the set again.
     getBackgroundTaskIds: () => turnRunner.backgroundTaskIds(),
     onResyncBackgroundTasks: () => turnRunner.resyncBackgroundTasks(),
-    onAnswered: () => turnRunner.flushKeptTaskSettles(),
+    onAnswered: () => {
+      // The relay answers again: results it could not take go now.
+      turnRunner.finishedTurns.retryNow();
+      return turnRunner.flushKeptTaskSettles();
+    },
     getKeptPostCount: () => turnRunner.keptTaskSettleCount?.() || 0,
+    getHeldResultIds: () => turnRunner.finishedTurns.heldIds(),
     // No steering here; the snapshot tells the relay when it may replace
     // this worker: no turn, and no open terminal (they end with the worker).
     getSteeringState: () => buildGrokSteeringState(turnRunner),
@@ -142,12 +154,14 @@ async function main() {
     getSessionId: () => sdkSessionId,
     getPid: () => process.pid,
     workerKind: WORKER_KIND,
+    finishedTurns: turnRunner.finishedTurns,
     onDeliver: async (pending, reason) => {
       dbg('queue.deliver received', `reason=${reason}`, `msgId=${pending?.message?.id || 'none'}`);
       const deliveredCeiling = Number(pending?.settings?.turnCeilingMs);
       if (Number.isFinite(deliveredCeiling) && deliveredCeiling >= 0) {
         turnRunner.setTurnCeilingMs?.(deliveredCeiling);
       }
+      sessionTools = resolveDeliveredSessionTools(sessionTools, pending?.settings);
       try {
         return await turnRunner.handlePendingPayload(pending);
       } catch (error) {

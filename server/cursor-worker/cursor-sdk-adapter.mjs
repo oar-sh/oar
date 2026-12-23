@@ -48,6 +48,7 @@ export async function createCursorAgentHandle({
   sdkSessionId,
   agentId = '',
   customTools = {},
+  disallowedTools = [],
   agents = null,
   agentFactoryImpl = null,
   storeFactoryImpl = null,
@@ -66,10 +67,14 @@ export async function createCursorAgentHandle({
   // "unspecified" anyway, so there is no way to express "no subagents" that
   // clears the persisted set.
   const hasAgents = !!agents && Object.keys(agents).length > 0;
+  // The built-ins the tool selection turns off. The SDK does not persist them,
+  // so they ride on every resume too; an unknown name throws at create/resume.
+  const denied = Array.isArray(disallowedTools) ? disallowedTools.filter(Boolean) : [];
   const options = {
     apiKey,
     model: { id: model },
     ...(hasAgents ? { agents } : {}),
+    ...(denied.length ? { disallowedTools: [...denied] } : {}),
     local: { cwd, store, customTools, autoReview: false },
   };
   const resumeId = String(agentId || '').trim();

@@ -489,9 +489,9 @@ test('Move: a refusal stays in the dialog; a stale answer closes it, says so and
   await wait(50);
 });
 
-test('Back, the funnel and 🔄 stay pinned at the top; an edge once the page has scrolled under them, kept through a reload', async () => {
+test('Back, Add milestone, the funnel and 🔄 stay pinned at the top; an edge once the page has scrolled under them, kept through a reload', async () => {
   const toolbar = () => host.querySelector(':scope > .project-page > .project-page-toolbar');
-  assert.deepEqual([...toolbar().querySelectorAll('button')].map((node) => node.dataset.pageAction), ['back', 'page-filter', 'refresh'], 'no ⚙ where the project has no settings here');
+  assert.deepEqual([...toolbar().querySelectorAll('button')].map((node) => node.dataset.pageAction), ['back', 'add-milestone', 'page-filter', 'refresh'], 'no ⚙ where the project has no settings here');
   assert.equal(host.querySelector('.project-page .project-settings'), null, 'no settings fold on the page');
   const css = document.getElementById('project-page-style').textContent;
   assert.match(css, /\.project-page-toolbar \{[^}]*position: sticky;[^}]*background: var\(--bg\)/);
@@ -1784,7 +1784,47 @@ test('drag a slice: the page holds its repaints while the row moves and paints o
   }
 });
 
-test('drag a slice: a 409 says the milestone changed and reloads; another refusal says what it was and reloads; a filtered list drags nothing and says to clear the filter', async () => {
+test('drag a milestone under a search: it lands right next to its target, a hidden open one keeps its order, a closed one left out its place', async () => {
+  window.localStorage.clear();
+  // Beds, Shed (parked), Raised beds, Done (closed).
+  moreMilestones = [SHED, BEDS, SHUT];
+  const frames = [window.requestAnimationFrame, window.cancelAnimationFrame];
+  window.requestAnimationFrame = () => 1;
+  window.cancelAnimationFrame = () => {};
+  try {
+    host.replaceChildren();
+    await ui.openProjectPage('prj_walnut', { repaint });
+    openFunnel();
+    choose('unfinished');
+    typeSearch('be');
+    await wait(DEBOUNCE + 20);
+    const folds = () => [...host.querySelectorAll('.project-milestone-fold[data-milestone-id]')];
+    assert.deepEqual(folds().map((fold) => fold.dataset.milestoneId), ['mil_1', 'mil_b'], 'Shed left out by the search, Done by Unfinished');
+    host.getBoundingClientRect = () => BOX(0, 0, 600, 4000);
+    folds().forEach((fold, i) => {
+      const row = fold.parentElement.matches('.project-milestone') ? fold.parentElement : fold;
+      row.getBoundingClientRect = () => BOX(0, 100 + i * 60, 600, 50);
+    });
+    const head = host.querySelector('.project-milestone-fold[data-milestone-id="mil_b"] > summary');
+    assert.equal(head.dataset.milestoneDrag, 'on');
+    clear();
+    pointer(head, 'pointerdown', 40, 170);
+    pointer(head, 'pointermove', 40, 180);
+    pointer(document, 'pointermove', 40, 105);
+    pointer(document, 'pointerup', 40, 105);
+    await wait(30);
+    const sent = requests.find((request) => request.path === '/api/projects/prj_walnut/milestones/order');
+    assert.deepEqual(sent?.body.order, ['mil_b', 'mil_1', 'mil_p', 'mil_c']);
+    ui.closeProjectPage();
+  } finally {
+    ui.closeProjectPage();
+    [window.requestAnimationFrame, window.cancelAnimationFrame] = frames;
+    moreMilestones = [];
+    window.localStorage.clear();
+  }
+});
+
+test('drag a slice: a 409 says the milestone changed and reloads; another refusal says what it was and reloads; on a filtered list it lands next to its target with the hidden ones in their order', async () => {
   window.localStorage.clear();
   moreMilestones = [{ ...MIL_MIXED, version: 7 }];
   const frames = [window.requestAnimationFrame, window.cancelAnimationFrame];
@@ -1811,14 +1851,16 @@ test('drag a slice: a 409 says the milestone changed and reloads; another refusa
 
     orderRefusal = null;
     openMilestoneFunnel('mil_mix');
-    chooseStates(['planned', 'in_progress', 'implemented', 'verified']);
-    assert.equal(host.querySelector('ol.project-slices[data-milestone-id="mil_mix"]').dataset.sliceDrag, 'filtered');
+    // In progress left out: o2 is hidden, o1, o3 and o4 are shown.
+    chooseStates(['planned', 'implemented', 'verified']);
+    assert.equal(host.querySelector('ol.project-slices[data-milestone-id="mil_mix"]').dataset.sliceDrag, 'on');
+    assert.deepEqual(sliceIdsIn('mil_mix'), ['slc_o1', 'slc_o3', 'slc_o4']);
     clear();
     dragO4OnO1();
     await wait(30);
-    assert.deepEqual(requests, [], 'nothing is sent');
-    assert.match(toast(), /Clear the filter to reorder\./);
-    assert.deepEqual(sliceIdsIn('mil_mix'), ['slc_o1', 'slc_o2', 'slc_o3', 'slc_o4']);
+    assert.deepEqual(requests.map((request) => [request.method, request.path]), [['POST', ORDER_PATH], ['GET', '/api/projects/prj_walnut']]);
+    assert.deepEqual(requests[0].body.order, ['slc_o4', 'slc_o1', 'slc_o2', 'slc_o3'], 'o4 right before o1; o2 keeps its place among the hidden');
+    assert.doesNotMatch(toast(), /Clear the filter/);
     ui.closeProjectPage();
   } finally {
     ui.closeProjectPage();

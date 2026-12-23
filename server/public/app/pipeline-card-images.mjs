@@ -1,4 +1,4 @@
-// The images of a pipeline gate's card, shown inline (plan S4.3). The gate's
+// The images of a pipeline gate's card, shown inline. The gate's
 // detail is plain text with a line per input; a registered image's line is
 // `<port> (image): <name> /api/pipelines/runs/<runId>/files/<fileId>`
 // (pipeline-segments.mjs gateCard). Only the relay's own pipeline cards

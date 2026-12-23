@@ -72,7 +72,7 @@ test("a held Claude turn offers Queue with the reason, and its Stop stays in vie
     const liveBubble = page.locator("#thinking-indicator");
     await expect(liveBubble).toBeVisible();
 
-    // Decision 3: enabled, reads Queue, and the tooltip names the reason.
+    // Enabled, reads Queue, and the tooltip names the reason.
     const sendButton = page.locator("#send-btn");
     await page.fill("#msg-input", "a follow-up for after the answer");
     await expect(sendButton).toHaveText("Queue");

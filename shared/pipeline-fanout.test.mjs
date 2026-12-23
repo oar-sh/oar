@@ -18,7 +18,7 @@ const text = (...segments) => [
   '',
 ].join('\n');
 
-// The plan's S13.2 example, with typed ports.
+// A fan-out example with typed ports.
 const EXAMPLE = [
   'split: { type: fanout, inputs: { items: inputs.refs }, max_parallel: 4 }',
   'sheet: { type: agent, inputs: { ref: split.item, at: split.index }, outputs: [{ name: image, type: image }] }',
@@ -82,7 +82,7 @@ test('a wire is checked against the derived types', () => {
   assert.ok(found.includes('wire_unknown_port segments.collect.inputs.refs'), found.join('\n'));
 });
 
-test('the count of a fanout is no port: a wire to it is refused (FANOUT ruling 4)', () => {
+test('the count of a fanout is no port: a wire to it is refused', () => {
   const model = modelOf(...EXAMPLE, 'tail: { type: agent, inputs: { n: split.count } }');
   assert.deepEqual(codes(model), ['wire_unknown_port segments.tail.inputs.n']);
 });

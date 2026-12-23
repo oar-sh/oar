@@ -13,11 +13,16 @@
 // - A `pipeline` segment's `relay:` is a paired relay (relay_unknown), not
 //   this one by its name (relay_self). Its key and ports are warned about
 //   from that relay's last answer, never refused (remoteCallWarnings).
+// - A script segment that runs one of the pipeline's own scripts (`script:`)
+//   on another relay (its relay, else its executor's, is not this one by
+//   `this`, `self` or its own name) is script_ref_relay. A relay that is a
+//   placeholder is known only at the start, which refuses it then.
 //
 // Answers { problems, warnings }, each with the line of its path.
 
 import { parseRelayCondition } from '../../shared/pipeline-conditions.mjs';
 import { parsePipelineText } from '../../shared/pipeline-format.mjs';
+import { SCRIPT_REF_RELAY, scriptRefRelayText } from '../../shared/pipeline-local-segments.mjs';
 import { RELAY_RULE_PROBLEMS, remoteCalls, segmentRelayName } from '../../shared/pipeline-relay-rules.mjs';
 import { isLocalRelayName, pairingOf } from './pipeline-relay-offline.mjs';
 
@@ -99,6 +104,14 @@ export function createRelayNameCheck({ selfName = () => '', registry = null, fac
         });
       }
     }
+    // A pipeline's own scripts run on its own relay only.
+    for (const [key, segment] of Object.entries(model.segments)) {
+      if (!isMap(segment) || segment.type !== 'script' || segment.script === undefined) continue;
+      const name = segmentRelayName(model, key);
+      if (!name || name.includes('{{') || isLocalRelayName(name, self)) continue;
+      const field = String(segment.relay ?? '').trim() ? ['relay'] : String(segment.executor?.relay ?? '').trim() ? ['executor', 'relay'] : ['script'];
+      problems.push({ code: SCRIPT_REF_RELAY, message: `segment ${key}: ${scriptRefRelayText(name)}`, path: ['segments', key, ...field] });
+    }
     // A branch's `relay <name> online|offline`: this relay, or a relay it is paired with.
     for (const [key, segment] of Object.entries(model.segments)) {
       if (!isMap(segment) || segment.type !== 'branch' || !Array.isArray(segment.when)) continue;
@@ -141,7 +154,7 @@ export function createRelayNameCheck({ selfName = () => '', registry = null, fac
     return { problems: problems.map(withLine), warnings: warnings.map(withLine) };
   }
   // offline_without_relay is the file's own too (no relay, relay: this); these name this relay by its name.
-  relayCheck.owns = (problem, model) => problem?.code === RELAY_NAME_PROBLEMS.unknown || problem?.code === RELAY_NAME_PROBLEMS.self
+  relayCheck.owns = (problem, model) => problem?.code === RELAY_NAME_PROBLEMS.unknown || problem?.code === RELAY_NAME_PROBLEMS.self || problem?.code === SCRIPT_REF_RELAY
     || (problem?.code === RELAY_RULE_PROBLEMS.offlineWithoutRelay && !!segmentRelayName(model, problem.path?.[1]));
   return relayCheck;
 }

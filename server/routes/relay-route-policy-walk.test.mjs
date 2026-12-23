@@ -49,6 +49,7 @@ import { registerAuthRoutes } from './auth-routes.mjs';
 import { registerBrowserLinkRoutes } from './browser-link-routes.mjs';
 import { registerBotRoutes } from './bot-routes.mjs';
 import { registerTelegramWebhookRoutes } from './telegram-webhook-routes.mjs';
+import { registerStorageHoldRoutes } from './storage-hold-routes.mjs';
 
 // The router walk (agent auth §10, test 5): every API route the relay
 // registers behind `auth` is in the route policy, every listed route still
@@ -56,6 +57,7 @@ import { registerTelegramWebhookRoutes } from './telegram-webhook-routes.mjs';
 
 // The same order and set of modules the runtime registers (server-runtime.mjs).
 const REGISTRARS = [
+  registerStorageHoldRoutes,
   registerMessagesRoutes,
   registerAgentSdkRoutes,
   registerSessionsRoutes,
@@ -246,11 +248,11 @@ test('person-only routes, group moves and the queued restart have the classifica
   }
   // A paired relay's agent uses this relay's linked browsers with its relay's
   // key; an agent token here has the action browser and never this route.
-  // A paired relay's agent works on this relay's pipelines the same way (S8.3);
+  // A paired relay's agent works on this relay's pipelines the same way;
   // an agent token here has the pipeline actions and never that route.
   // A paired relay's pipeline script step runs here with its relay's key
   // (pipeline-scripts.mjs), the same way, and a run's files go to the relay
-  // that runs a step (S6.2).
+  // that runs a step.
   for (const key of ['POST /api/remote-pipelines/call', 'POST /api/remote-browser/call', 'POST /api/remote-pipeline-script/call', 'POST /api/remote-pipelines/file-stat', 'GET /api/remote-pipelines/file-content']) {
     const policy = RELAY_ROUTE_POLICY.get(key);
     assert.deepEqual({ agent: policy?.agent, peer: policy?.peer }, { agent: ROUTE_ACCESS.deny, peer: ROUTE_ACCESS.allow }, key);

@@ -7,7 +7,13 @@ import {
 import { AcpClient, toAcpStdioMcpServer, withAcpMcpServers } from './acp-client.mjs';
 import { buildGrokContextUsage, resolveGrokContextWindow } from './grok-context-usage.mjs';
 import { extractGrokUsageFromPromptResult, normalizeGrokTurnUsage } from '../services/plan-usage-grok.mjs';
-import { OAR_MCP_SERVER_NAME, buildOarMcpServerLaunch, isOarMcpServerDisabled } from '../mcp/oar-mcp-server.mjs';
+import {
+  OAR_MCP_SERVER_NAME,
+  OAR_MCP_TOOL_NAMES,
+  buildOarMcpServerLaunch,
+  isOarMcpServerDisabled,
+  withOarMcpTools,
+} from '../mcp/oar-mcp-server.mjs';
 import { createPreviewInstructionsProvider } from '../../shared/preview-instructions.mjs';
 import { REMOTE_RELAY_TOOL_NAME, fetchRemoteRelayInflight } from '../../shared/remote-relay-tool-core.mjs';
 import { PREVIEW_TOOL_NAME } from '../../shared/preview-tool-core.mjs';
@@ -16,6 +22,8 @@ import { renderMediaEmbedInstructionBlock } from '../../shared/media-embed-instr
 import { countPlanLikeLines } from '../../shared/plan-lines.mjs';
 import { PLAN_BOARD_ACTIONS } from '../../shared/plan-board-actions.mjs';
 import { EMPTY_TURN_COMPLETION_NOTE } from '../../shared/empty-turn-completion.mjs';
+import { createFinishedTurnStore } from '../../shared/worker-runtime/finished-turns.mjs';
+import { createTurnStartReporter } from '../../shared/worker-runtime/turn-started.mjs';
 import { explainLaunchFailure, missingWorkingDirectoryError } from '../../shared/worker-runtime/working-directory.mjs';
 
 // Grok has no exit-plan tool, so the only board source is the plan-mode
@@ -44,17 +52,6 @@ export function buildGrokPlanReadyBoardPayload({
       relayMode: message?.relayMode || 'agent',
     },
   };
-}
-
-// Delivered rows carry an attemptId the worker echoes on every write so the
-// server can fence out a superseded attempt (HTTP 409 stale_attempt) instead
-// of letting two attempts interleave writes on the same row. The real api
-// client reports the rejection body as a string; tolerate a parsed object too.
-function isStaleAttemptRejection(error) {
-  if (error?.status !== 409) return false;
-  const detail = error?.detail;
-  const text = typeof detail === 'string' ? detail : String(detail?.error || '');
-  return text.includes('stale_attempt');
 }
 
 function buildGrokTerminalError(classified, message) {
@@ -95,13 +92,27 @@ const GROK_MCP_TOOL_NAME_SEPARATOR = '__';
 /**
  * The one-line note on how Grok reaches the relay's tools on OAR's MCP
  * server. Without it the model tends to guess the bare tool name first and
- * only gets the call right on the retry. The server lists both tools always.
+ * only gets the call right on the retry. It names the tools the server lists:
+ * both, or those the session's tool selection leaves on.
  */
-export function grokOarToolNamesNote(serverName = OAR_MCP_SERVER_NAME) {
+export function grokOarToolNamesNote(serverName = OAR_MCP_SERVER_NAME, tools = [PREVIEW_TOOL_NAME, REMOTE_RELAY_TOOL_NAME]) {
   const qualified = (tool) => `\`${serverName}${GROK_MCP_TOOL_NAME_SEPARATOR}${tool}\``;
-  const names = `their qualified names, ${qualified(PREVIEW_TOOL_NAME)} and ${qualified(REMOTE_RELAY_TOOL_NAME)}`;
-  return `The relay's tools live on the MCP server \`${serverName}\`: call them through use_tool by ${names}. `
-    + `A bare name such as \`${PREVIEW_TOOL_NAME}\` is refused.`;
+  const names = tools.length === 1
+    ? `its qualified name, ${qualified(tools[0])}`
+    : `their qualified names, ${tools.map(qualified).join(' and ')}`;
+  const tool = tools.length === 1 ? 'tool lives' : 'tools live';
+  return `The relay's ${tool} on the MCP server \`${serverName}\`: call ${tools.length === 1 ? 'it' : 'them'} through use_tool by ${names}. `
+    + `A bare name such as \`${tools[0]}\` is refused.`;
+}
+
+/** Whether two selections give the same OAR tools (null = every tool on); built-ins have no switch here. */
+function sameOarTools(a, b) {
+  return [PREVIEW_TOOL_NAME, REMOTE_RELAY_TOOL_NAME].every((name) => (a?.[name] !== false) === (b?.[name] !== false));
+}
+
+/** The OAR tools a session's tool selection leaves on, in the note's order (preview first). */
+function grokOarToolsOn(tools) {
+  return [PREVIEW_TOOL_NAME, REMOTE_RELAY_TOOL_NAME].filter((name) => tools?.[name] !== false);
 }
 
 export function buildGrokUserText(message = {}) {
@@ -144,8 +155,22 @@ export function createGrokTurnRunner({
   // The terminals' background-task rows (grok-background-tasks.mjs), built
   // by the worker entry; without one no terminal is published.
   taskPublisher = null,
+  // The turns this worker finished, kept until the relay has their result
+  // (shared/worker-runtime/finished-turns.mjs). The worker entry hands the
+  // same store to its socket link and heartbeat.
+  finishedTurns: finishedTurnsOption = null,
+  // Reports each delivered turn's start and first tool call to the relay
+  // (shared/worker-runtime/turn-started.mjs); built from `api` when absent.
+  turnStartReporter = null,
+  // The session's tool selection (shared/session-tools.mjs): the map of the
+  // latest delivery, or null for every tool on. The OAR MCP server lists only
+  // the tools that are on (--tools), and none on means no server; Grok's own
+  // tools have no switch.
+  getSessionTools = () => null,
   dbg = () => {},
 } = {}) {
+  const finishedTurns = finishedTurnsOption || createFinishedTurnStore({ api, dbg });
+  const turnStarts = turnStartReporter || createTurnStartReporter({ api, dbg });
   const terminalTasks = taskPublisher;
   // The OAR MCP server gives Grok the relay's real tools — `preview` and
   // `relay_tool` — bound to this conversation.
@@ -162,7 +187,17 @@ export function createGrokTurnRunner({
         return null;
       }
     })();
-  const acpMcpServers = oarMcpLaunch ? [toAcpStdioMcpServer(oarMcpLaunch, OAR_MCP_SERVER_NAME)] : [];
+  // The ACP server entries for a tool selection: the server with --tools
+  // when a selection is known, none when it leaves no OAR tool on.
+  const acpMcpServersFor = (tools) => {
+    if (!oarMcpLaunch) return [];
+    if (!tools) return [toAcpStdioMcpServer(oarMcpLaunch, OAR_MCP_SERVER_NAME)];
+    const on = OAR_MCP_TOOL_NAMES.filter((name) => tools[name] !== false);
+    return on.length ? [toAcpStdioMcpServer(withOarMcpTools(oarMcpLaunch, on), OAR_MCP_SERVER_NAME)] : [];
+  };
+  // The selection the running CLI's session was opened with, and its servers.
+  let handleSessionTools = getSessionTools() || null;
+  let acpMcpServers = acpMcpServersFor(handleSessionTools);
   let agentHandle = null;
   let grokNativeSessionId = '';
   let activeMessage = null;
@@ -188,7 +223,7 @@ export function createGrokTurnRunner({
   // requeue so it cannot yank back a row a successor attempt now owns.
   function getActiveQueueAttempt() {
     if (!waitingForTurn || !activeMessage?.id) return null;
-    return { id: String(activeMessage.id), attemptId: activeMessage.attemptId || null };
+    return { id: String(activeMessage.id), attemptId: activeMessage.attemptId || null, ...turnStarts.requeueFields(activeMessage) };
   }
 
   function isTurnActive() {
@@ -196,6 +231,7 @@ export function createGrokTurnRunner({
   }
 
   async function dispose() {
+    finishedTurns.stop();
     try {
       await agentHandle?.close?.();
     } catch (error) {
@@ -219,7 +255,23 @@ export function createGrokTurnRunner({
   }
 
   async function ensureAgentHandle(message, model) {
+    const sessionTools = getSessionTools() || null;
+    if (agentHandle && !sameOarTools(sessionTools, handleSessionTools)) {
+      // The MCP servers are fixed when the session opens: restart the CLI and
+      // load the same session with the new list (and tell the model again).
+      dbg('grok tool selection changed, restarting the CLI');
+      try {
+        await agentHandle.close?.();
+      } catch (error) {
+        dbg('grok agent close failed on tool selection change', error?.message || String(error));
+      }
+      agentHandle = null;
+      oarToolNamesSent = false;
+      previewInstructionsSent = false;
+    }
     if (agentHandle) return agentHandle;
+    handleSessionTools = sessionTools;
+    acpMcpServers = acpMcpServersFor(sessionTools);
     // The CLI is spawned in the conversation's folder; a folder that is gone
     // fails with ENOENT, which would otherwise read as a CLI that is not
     // installed (classifyGrokError).
@@ -323,8 +375,15 @@ export function createGrokTurnRunner({
         parentSubagentId: payload.parentSubagentId || undefined,
         displayName: payload.displayName || undefined,
         status: payload.status,
+        // A background run outlives its turn: the relay leaves it open.
+        ...(payload.background === true ? { background: true } : {}),
+        ...(payload.subagentType ? { subagentType: payload.subagentType } : {}),
         ...(message.attemptId ? { attemptId: message.attemptId } : {}),
       }).catch(() => {});
+      if (payload.status === 'completed' || payload.status === 'failed' || payload.status === 'cancelled') {
+        // The panel row of a run that ended here ends with it.
+        await terminalTasks?.subagentRunEnded?.(payload.subagentRunId, payload.status);
+      }
       return;
     }
     if (channel === 'result') {
@@ -436,8 +495,11 @@ export function createGrokTurnRunner({
     }).catch(() => {});
   }
 
+  // The turn ran: its result is kept until the relay takes it, posted again
+  // while the relay cannot store it, and never requeued (that ran the prompt
+  // a second time). A stale_attempt means a newer attempt owns the row.
   async function publishResponse(message, { text, model, terminalError = null, modelOrigin }) {
-    await api('POST', '/api/response', {
+    const outcome = await finishedTurns.post({
       messageId: message.id,
       conversationId: message.conversationId,
       text: String(text || ''),
@@ -446,18 +508,11 @@ export function createGrokTurnRunner({
         || (String(message?.model || '').trim().toLowerCase() === 'auto' ? 'auto' : 'manual'),
       ...(terminalError ? { terminalError } : {}),
       ...(message.attemptId ? { attemptId: message.attemptId } : {}),
-    }).catch(async (error) => {
-      // A stale_attempt rejection means the server already handed this row to
-      // a newer attempt; requeueing would yank it back, so drop instead.
-      if (isStaleAttemptRejection(error)) {
-        dbg('response rejected as stale_attempt; dropping superseded turn', message.id);
-        return;
-      }
-      await api('POST', '/api/requeue', {
-        messageId: message.id,
-        ...(message.attemptId ? { attemptId: message.attemptId } : {}),
-      }).catch(() => {});
+    }).catch((error) => {
+      dbg('response refused; not requeuing a turn that ran', message.id, error?.message || String(error));
+      return 'failed';
     });
+    if (outcome === 'stale') dbg('response rejected as stale_attempt; dropping superseded turn', message.id);
   }
 
   async function runTurn(message) {
@@ -490,7 +545,8 @@ export function createGrokTurnRunner({
     // Advisory: a preview lookup that fails costs the guidance, never the turn.
     // With the OAR MCP server wired in, `preview` is a real tool and the HTTP
     // instruction block (which says there is none) would contradict it.
-    const previewBlock = previewInstructionsSent || acpMcpServers.length
+    // With the tool selection's preview off there is no block either.
+    const previewBlock = previewInstructionsSent || acpMcpServers.length || handleSessionTools?.preview === false
       ? ''
       : await Promise.resolve()
         .then(() => getPreviewInstructions?.({ conversationId: message.conversationId || sdkSessionId || '' }))
@@ -498,7 +554,9 @@ export function createGrokTurnRunner({
     // The formula notation rides with the media block, once per worker.
     const mediaBlock = mediaInstructionsSent ? '' : `${renderMediaEmbedInstructionBlock()}\n\n${renderMathInstructionBlock()}`;
     // Only with OAR's MCP server attached, once per worker like the blocks above.
-    const oarToolNamesBlock = !oarToolNamesSent && acpMcpServers.length ? grokOarToolNamesNote(OAR_MCP_SERVER_NAME) : '';
+    const oarToolNamesBlock = !oarToolNamesSent && acpMcpServers.length
+      ? grokOarToolNamesNote(OAR_MCP_SERVER_NAME, grokOarToolsOn(handleSessionTools))
+      : '';
     const promptText = [previewBlock, mediaBlock, oarToolNamesBlock, modeNudge, userText].filter(Boolean).join('\n\n');
     const pendingNudgedRelayMode = String(message.relayMode || 'agent').trim().toLowerCase();
 
@@ -538,6 +596,7 @@ export function createGrokTurnRunner({
           });
           for await (const action of turn) {
             actionsDispatched = true;
+            turnStarts.noteAction(message, action);
             await dispatchAction(message, action, state);
           }
           lastNudgedRelayMode = pendingNudgedRelayMode;
@@ -603,6 +662,7 @@ export function createGrokTurnRunner({
         await api('POST', '/api/requeue', {
           messageId: message.id,
           ...(message.attemptId ? { attemptId: message.attemptId } : {}),
+          ...turnStarts.requeueFields(message),
         }).catch(() => {});
       }
       return true;
@@ -682,6 +742,7 @@ export function createGrokTurnRunner({
   }
 
   return {
+    finishedTurns,
     handlePendingPayload,
     getActiveQueueMessageId,
     getActiveQueueAttempt,

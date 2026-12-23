@@ -45,6 +45,56 @@ export const MCP_SERVER_READY_STATUS = 'ready';
 // ends with it, for a CLI build that sends this but not the per-server status.
 export const ACP_MCP_INITIALIZED_METHOD = '_x.ai/mcp_initialized';
 export const MCP_ALL_SERVERS_INITIALIZED_REASON = 'all servers initialized';
+// Grok's own session updates beside ACP's `session/update`, in the same
+// `{ sessionId, update: { sessionUpdate, … } }` shape: `subagent_spawned`,
+// `subagent_finished`, `turn_completed` (grok-subagents.mjs reads them).
+export const ACP_XAI_SESSION_UPDATE_METHOD = '_x.ai/session/update';
+
+// Sub-agent ids and child session ids a session remembers (see
+// sessionUpdateOf), the oldest dropped past this many.
+const MAX_KNOWN_SUBAGENT_IDS = 500;
+
+function subagentIdsOfUpdate(update) {
+  return [
+    update.subagent_id || update.subagentId,
+    update.child_session_id || update.childSessionId,
+  ].map((id) => String(id || '').trim()).filter(Boolean);
+}
+
+/**
+ * The update of a `session/update` or `_x.ai/session/update` notification
+ * for `sessionId`, or null. A sub-agent frame (`subagent_*`) sent on its
+ * child's session is the parent's when it names the parent session, or when
+ * its sub-agent or child session is one `knownSubagentIds` holds; no other
+ * frame of a child session is. `knownSubagentIds` (a Set, optional) learns
+ * the ids of every `subagent_spawned` taken.
+ */
+export function sessionUpdateOf(msg, sessionId, knownSubagentIds = null) {
+  if (msg?.method !== 'session/update' && msg?.method !== ACP_XAI_SESSION_UPDATE_METHOD) return null;
+  const update = msg.params?.update || msg.params;
+  if (!update || typeof update !== 'object') return null;
+  const kind = String(update.sessionUpdate || update.type || '').trim();
+  const subagentFrame = msg.method === ACP_XAI_SESSION_UPDATE_METHOD && kind.startsWith('subagent_');
+  const frameSession = msg.params?.sessionId;
+  if (frameSession && sessionId && frameSession !== sessionId) {
+    if (!subagentFrame) return null;
+    const parent = update.parent_session_id || update.parentSessionId;
+    const known = parent === sessionId
+      || (knownSubagentIds instanceof Set
+        && [frameSession, ...subagentIdsOfUpdate(update)].some((id) => knownSubagentIds.has(String(id))));
+    if (!known) return null;
+  }
+  if (subagentFrame && kind === 'subagent_spawned' && knownSubagentIds instanceof Set) {
+    for (const id of subagentIdsOfUpdate(update)) {
+      knownSubagentIds.delete(id);
+      knownSubagentIds.add(id);
+    }
+    while (knownSubagentIds.size > MAX_KNOWN_SUBAGENT_IDS) {
+      knownSubagentIds.delete(knownSubagentIds.values().next().value);
+    }
+  }
+  return update;
+}
 // Statuses that end a wait without a ready server: the prompt need not keep
 // waiting on a server whose start has failed.
 const MCP_SERVER_FAILED_STATUSES = new Set(['unavailable', 'failed', 'error', 'disabled']);
@@ -163,6 +213,20 @@ export class AcpClient extends EventEmitter {
     this.mcpServerStates = new Map();
     // Sessions the agent reported ACP_MCP_INITIALIZED_METHOD for.
     this.mcpInitializedSessions = new Set();
+    // Per session: the sub-agent and child session ids its sub-agent frames
+    // named (sessionUpdateOf), shared by every reader of that session.
+    this.knownSubagentIds = new Map();
+  }
+
+  /** The Set sessionUpdateOf keeps a session's sub-agent ids in. */
+  subagentIdsOf(sessionId) {
+    const key = String(sessionId || '');
+    let ids = this.knownSubagentIds.get(key);
+    if (!ids) {
+      ids = new Set();
+      this.knownSubagentIds.set(key, ids);
+    }
+    return ids;
   }
 
   _noteMcpInitialized(params) {
@@ -524,10 +588,9 @@ export class AcpClient extends EventEmitter {
       ? Number(watchdog.holdCheckTimeoutMs)
       : ACP_HOLD_CHECK_TIMEOUT_MS;
     const handler = (msg) => {
-      if (msg.method !== 'session/update') return;
-      if (msg.params?.sessionId && msg.params.sessionId !== sessionId) return;
-      const update = msg.params?.update || msg.params;
-      noteToolCall(update);
+      const update = sessionUpdateOf(msg, sessionId, this.subagentIdsOf(sessionId));
+      if (!update) return;
+      if (msg.method === 'session/update') noteToolCall(update);
       onUpdate?.(update);
     };
     // The agent's own tool calls (the ones it runs itself; client-hosted

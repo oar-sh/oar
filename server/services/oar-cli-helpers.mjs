@@ -117,7 +117,7 @@ const COPILOT_REMOVED = 'oar copilot was removed: Copilot runs in the relay\'s w
 const COMMAND_OPTIONS = { '--setup': 'setup', '--start': 'start', '--stop': 'stop', '--status': 'status' };
 const CLI_COMMANDS = {
   menu: {},
-  start: {},
+  start: { flags: ['--force'] },
   stop: { flags: ['--now', '--yes'] },
   restart: { flags: ['--now', '--yes'] },
   status: {},
@@ -141,12 +141,13 @@ export function usageText() {
     'Usage: oar [command] [options]',
     '',
     '  oar                    Menu in a terminal; status and this text elsewhere',
-    '  oar start              Start the relay in the background',
+    '  oar start [--force]    Start the relay in the background (--force: also beside an older running relay)',
     '  oar stop [--now [--yes]]',
     '                         Stop the relay (waits for running turns; --now does not, and asks first)',
     '  oar restart [--now [--yes]]',
     '                         Restart the relay (waits for running turns; --now does not, and asks first)',
-    '  oar status             Is the relay running, on which port, as a service',
+    '  oar status             Is the relay running, on which port, as a service, which versions;',
+    '                         exit 0 running, 3 stopped or not set up, 4 not answering',
     '  oar url [--sign-in]    Relay URL, with a QR code when a phone can reach it;',
     '                         --sign-in: a link (and QR code) that signs one browser in, once, for 10 minutes',
     '                         (in a terminal only; the other browsers are told)',
@@ -296,8 +297,9 @@ export function buildSystemdUnit({
     'KillMode=mixed',
     'Restart=on-failure',
     // 78 (RELAY_STOP_EXIT_CODE): the relay stopped on purpose, its database
-    // or data folder needs a decision; restarting it cannot help.
-    '# 78: stopped on purpose (database or data folder needs a decision).',
+    // or data folder needs a decision, or its data volume cannot take
+    // writes; restarting it cannot help.
+    '# 78: stopped on purpose (database or data folder needs a decision, or its data volume cannot take writes).',
     'RestartPreventExitStatus=78',
     ...(backoff ? ['RestartSec=2', 'RestartSteps=8', 'RestartMaxDelaySec=300'] : ['RestartSec=10']),
     '',
@@ -328,7 +330,8 @@ export function buildSystemdUnit0919({ nodeBin, packageRoot, configPath, dataDir
     ...(pathEnv ? [`Environment="PATH=${escapeSystemdValue(pathEnv)}"`] : []),
     'Restart=on-failure',
     // 78 (RELAY_STOP_EXIT_CODE): the relay stopped on purpose, its database
-    // or data folder needs a decision; restarting it cannot help.
+    // or data folder needs a decision, or its data volume cannot take
+    // writes; restarting it cannot help.
     'RestartPreventExitStatus=78',
     'RestartSec=5',
     '',

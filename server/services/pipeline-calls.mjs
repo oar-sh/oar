@@ -1,21 +1,22 @@
 'use strict';
 
-// Sub-pipelines on their relay (plan S14): the call-graph check at save,
+// Sub-pipelines on their relay: the call-graph check at save,
 // the pins of a root run's call tree, the run-time guard, the `pipeline`
 // segment's handler and the hooks that hand a child run's end back to its
 // parent step. The pure checks are shared/pipeline-calls.mjs.
 //
 // - checkSave runs inside the service's write transaction, so two saves
-//   that add calls to each other cannot both pass (S14.3). An active save
+//   that add calls to each other cannot both pass. An active save
 //   that closes a cycle or makes a chain too deep is refused; a draft keeps
 //   the problems and cannot be made active until they are fixed. The
 //   callers of the saved pipeline get their call problems written again:
 //   a port change that breaks an active caller makes it unusable, and the
 //   saver is warned with the callers' keys.
 // - A root run's call tree is pinned when it starts: { pins: { <id>: rev },
-//   keys: { <key>: <id> } }. A child run takes its pipeline and revision
-//   from there, also on retry, so a key deleted and used again meanwhile
-//   changes nothing (S2.10 E2, S14.4).
+//   keys: { <key>: <id> }, scripts: { <id>: { <name>: { id, rev } } } } (the
+//   engine adds the scripts). A child run takes its pipeline, revision and
+//   scripts from there, also on retry, so a key deleted and used again meanwhile
+//   changes nothing.
 // - A `pipeline` step starts its child with engine.trigger({ parent }) and
 //   waits as a container step; the child's end comes back through
 //   onRunEnded as a `child_run_ended` event; the child's other run changes
@@ -66,7 +67,7 @@ const parseJson = (value, fallback = null) => {
 };
 
 /**
- * The run-time guard (S14.3): null, or { code, message } when a run of
+ * The run-time guard: null, or { code, message } when a run of
  * `pipelineId` called from `parentRun` would be too deep, close a cycle
  * (walking parent_run_id; a cycle forced into the database stops at the
  * first repeat) or overfill the root's call tree. `runs` needs runById and
@@ -173,7 +174,7 @@ export function createPipelineCalls({
    * the ones that refuse an active save, `callers` the other pipelines whose
    * stored problems change ({ id, key, state, problems }; writeCallers
    * stores them), `warnings` are the saved pipeline's own (an output read
-   * from a route target, S14.1), then the active callers this save makes
+   * from a route target), then the active callers this save makes
    * unusable.
    */
   function checkSave({ id = null, key, previousKey = null, model = {}, text: textMd = '', state = 'draft', deleted = false } = {}) {
@@ -257,9 +258,9 @@ export function createPipelineCalls({
   }
 
   /**
-   * The pins of a root run's call tree, resolved once from the heads
-   * (S14.4): { pins: null } when the root calls nothing, { pins: { pins,
-   * keys } }, or { wait } with S2.2's reason when a pipeline in the tree
+   * The pins of a root run's call tree, resolved once from the heads:
+   * { pins: null } when the root calls nothing, { pins: { pins,
+   * keys } }, or { wait } with the reason a run waits when a pipeline in the tree
    * is a draft, deleted, has problems or no longer fits its caller.
    */
   function pinTree(model) {
@@ -303,13 +304,23 @@ export function createPipelineCalls({
     return head ? { pipelineId: head.id, rev: head.version, pinned: false } : null;
   }
 
-  /** A maintainer's graph-equal fix to a child (S16.6): the root's pin of that pipeline moves to `rev`. Answers whether it changed. */
+  /**
+   * A maintainer's graph-equal fix to a child: the root's pin of that pipeline
+   * moves to `rev`, with its scripts (those it keeps stay, one only `rev`
+   * names is taken now). Answers whether it changed.
+   */
   function updateRootPin(rootRunId, pipelineId, rev) {
     const root = runs.runById(rootRunId);
     const pins = parseJson(root?.pins_json, null);
     if (!root || ENDED.includes(root.state) || !isMap(pins?.pins) || !Object.hasOwn(pins.pins, pipelineId)) return false;
     if (pins.pins[pipelineId] === rev) return false;
-    runs.updateRun(root.id, { pins_json: JSON.stringify({ ...pins, pins: { ...pins.pins, [pipelineId]: rev } }) }, iso());
+    const moved = { ...pins, pins: { ...pins.pins, [pipelineId]: rev } };
+    const treeScriptPins = engineOf()?.treeScriptPins;
+    if (isMap(pins.scripts) && typeof treeScriptPins === 'function') {
+      const { [pipelineId]: kept, ...others } = pins.scripts;
+      moved.scripts = { ...others, ...treeScriptPins({ [pipelineId]: rev }, { [pipelineId]: kept }) };
+    }
+    runs.updateRun(root.id, { pins_json: JSON.stringify(moved) }, iso());
     return true;
   }
 
@@ -435,7 +446,7 @@ export function createPipelineCalls({
   }
 
   /**
-   * The relay's onChange chain (ruling a): a child's other run changes
+   * The relay's onChange chain: a child's other run changes
    * refresh its parent step's wait reason. A run that ends while queued (a
    * cancel by hand) has no onRunEnded, so that run_ended goes too.
    */

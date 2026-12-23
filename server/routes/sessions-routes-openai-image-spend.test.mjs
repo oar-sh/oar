@@ -8,12 +8,15 @@ import { createMessageRepository } from '../repositories/message-repository.mjs'
 import { createPlanUsageService } from '../services/plan-usage-service.mjs';
 import { buildOpenAIImagePlanCard } from '../services/plan-usage-openai-image.mjs';
 import {
+  OPENAI_DAILY_CAP_MIN_USD,
   OPENAI_IMAGE_DAILY_CAP_MAX_USD,
+  parseOpenAIAudioSpendSettingsRequest,
   parseOpenAIImageSpendSettingsRequest,
   parseOpenAISettingsUpdateRequest,
 } from './settings-routes.mjs';
 import { registerSessionsRoutes } from './sessions-routes.mjs';
 import { OPENAI_IMAGE_PRESETS_PATH, OPENAI_IMAGE_SPEND_SETTING_KEYS } from '../../shared/openai-image-spend.mjs';
+import { OPENAI_AUDIO_SPEND_SETTING_KEYS } from '../../shared/openai-audio-spend.mjs';
 import { OPENAI_IMAGE_PRESETS_SETTING_KEY, OPENAI_IMAGE_PRESET_LIMITS } from '../../shared/openai-image-presets.mjs';
 import { asOwner } from '../services/relay-principal-test-harness.mjs';
 
@@ -33,7 +36,7 @@ function createMockApp() {
   return { routes, get: record('GET'), post: record('POST'), patch: record('PATCH'), put: record('PUT'), delete: record('DELETE'), use() {} };
 }
 
-function setup({ openAISettings = OPENAI_ON, spendState = null, spendThrows = null, day = TODAY, withSpend = true } = {}) {
+function setup({ openAISettings = OPENAI_ON, spendState = null, spendThrows = null, day = TODAY, withSpend = true, periods = { groups: [] } } = {}) {
   const db = new Database(':memory:');
   applySchema(db);
   const stmts = { ...createSessionRepository(db), ...createMessageRepository(db) };
@@ -57,7 +60,7 @@ function setup({ openAISettings = OPENAI_ON, spendState = null, spendThrows = nu
     },
     refreshOpenAIProviderModels: async () => ({ ok: true, models: [] }),
     getModelCatalogState: () => ({ models: [] }),
-    tokenUsageService: { localDay: () => clock.day, readPeriods: () => ({ groups: [] }) },
+    tokenUsageService: { localDay: () => clock.day, readPeriods: () => periods },
     // The relay's own and its paired relays' agents carry the origin header.
     remoteRelayInbound: {},
     planUsageService: createPlanUsageService({ db, now: () => new Date(NOW) }),
@@ -209,6 +212,26 @@ test('a paired relay\'s request cannot lift the cap: 403, nothing written', asyn
   assert.equal((await fx.call('POST /api/settings/openai', { body: { enabled: true }, headers: PAIRED })).status, 200);
 });
 
+test('the audio cap: its own fields, default and keys next to the image cap, the owner\'s alone', async () => {
+  assert.deepEqual(parseOpenAIAudioSpendSettingsRequest({ audioDailyCapUsd: '1.234', allowAudioToday: true }), { ok: true, present: true, dailyCapUsd: 1.23, allowToday: true });
+  assert.deepEqual(parseOpenAIAudioSpendSettingsRequest({ imageDailyCapUsd: 3 }), { ok: true, present: false });
+  assert.match(parseOpenAIAudioSpendSettingsRequest({ audioDailyCapUsd: -1 }).error, /audioDailyCapUsd must be a number/);
+  const fx = setup();
+  const fresh = await fx.call('GET /api/settings/openai');
+  assert.deepEqual([fresh.body.audioDailyCapUsd, fresh.body.audioAllowedToday, fresh.body.audioAllowedAt], [2, false, null]);
+  const saved = await fx.call('POST /api/settings/openai', { body: { audioDailyCapUsd: 3.5, allowAudioToday: true } });
+  assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  assert.deepEqual([saved.body.audioDailyCapUsd, saved.body.audioAllowedToday, saved.body.imageDailyCapUsd], [3.5, true, 5]);
+  assert.equal(fx.setting(OPENAI_AUDIO_SPEND_SETTING_KEYS.dailyCapUsd), 3.5);
+  assert.equal(fx.setting(OPENAI_AUDIO_SPEND_SETTING_KEYS.overrideDay), TODAY);
+  assert.equal(fx.setting(OPENAI_IMAGE_SPEND_SETTING_KEYS.dailyCapUsd), undefined, 'the image cap is left alone');
+  assert.deepEqual(fx.providerWrites, []);
+  const refused = await fx.call('POST /api/settings/openai', { body: { allowAudioToday: false }, headers: PAIRED });
+  assert.equal(refused.status, 403);
+  assert.match(refused.body.error, /audio cap/);
+  assert.equal(fx.setting(OPENAI_AUDIO_SPEND_SETTING_KEYS.overrideDay), TODAY);
+});
+
 test('presets: the built-ins and the owner\'s, one change per call', async () => {
   const fx = setup();
   const listed = await fx.call(`GET ${OPENAI_IMAGE_PRESETS_PATH}`);
@@ -341,4 +364,44 @@ test('the OpenAI images card: reached, allowed, no cap, unreadable, and none whi
   // Without the seam (older wiring), no card.
   const older = setup({ withSpend: false });
   assert.equal((await older.call('GET /api/usage')).body.providers.some((entry) => entry.provider === 'openai'), false);
+});
+
+test('a positive cap below a cent is refused, never stored as 0 (no cap): image and audio alike', async () => {
+  assert.equal(OPENAI_DAILY_CAP_MIN_USD, 0.01);
+  for (const [parse, field] of [[parseOpenAIImageSpendSettingsRequest, 'imageDailyCapUsd'], [parseOpenAIAudioSpendSettingsRequest, 'audioDailyCapUsd']]) {
+    for (const value of [0.001, 0.004, 0.005, 0.0099, '0.001']) {
+      const parsed = parse({ [field]: value });
+      assert.equal(parsed.ok, false, `${field} ${value}`);
+      assert.equal(parsed.error, `${field} must be 0 (no cap) or at least 0.01 USD`);
+    }
+    assert.deepEqual(parse({ [field]: 0.01 }), { ok: true, present: true, dailyCapUsd: 0.01 });
+    assert.deepEqual(parse({ [field]: 0.014 }), { ok: true, present: true, dailyCapUsd: 0.01 });
+    assert.deepEqual(parse({ [field]: 0 }), { ok: true, present: true, dailyCapUsd: 0 }, '0 stays no cap');
+  }
+  const fx = setup();
+  for (const [field, key] of [['imageDailyCapUsd', OPENAI_IMAGE_SPEND_SETTING_KEYS.dailyCapUsd], ['audioDailyCapUsd', OPENAI_AUDIO_SPEND_SETTING_KEYS.dailyCapUsd]]) {
+    const refused = await fx.call('POST /api/settings/openai', { body: { [field]: 0.001 } });
+    assert.equal(refused.status, 400, field);
+    assert.match(refused.body.error, /at least 0\.01 USD/);
+    assert.equal(fx.setting(key), undefined, `${field}: nothing stored`);
+  }
+});
+
+test('the settings answer carries today\'s audio spend and the key\'s last call', async () => {
+  const periods = { groups: [{ billing: 'audio', periods: { today: { costUsd: 0.42 }, month: { costUsd: 1.5 } } }] };
+  const fx = setup({ periods, openAISettings: { ...OPENAI_ON, lastCall: { state: 'failed', at: NOW, source: 'audio', error: 'OpenAI answered: Incorrect API key provided: [key].' } } });
+  const got = await fx.call('GET /api/settings/openai');
+  assert.deepEqual(got.body.audioSpendToday, { day: TODAY, spentUsd: 0.42, monthUsd: 1.5, capUsd: 2, reached: false, warning: false, allowedToday: false });
+  assert.deepEqual(got.body.lastCall, { state: 'failed', at: NOW, source: 'audio', error: 'OpenAI answered: Incorrect API key provided: [key].' });
+  // An older settings service without lastCall: a saved key is untested, none is none.
+  assert.equal((await setup().call('GET /api/settings/openai')).body.lastCall.state, 'untested');
+  assert.equal((await setup({ openAISettings: { configured: false, enabled: false } }).call('GET /api/settings/openai')).body.lastCall.state, 'none');
+  // A changed audio cap sends the audio spend state to the owner's clients.
+  const saved = await fx.call('POST /api/settings/openai', { body: { audioDailyCapUsd: 0.4 } });
+  assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  assert.equal(saved.body.audioSpendToday.reached, true);
+  const sent = fx.emitted.filter((entry) => entry.event === 'audio_usage_updated');
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].payload.capUsd, 0.4);
+  assert.equal(sent[0].payload.spentUsd, 0.42);
 });

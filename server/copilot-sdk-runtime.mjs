@@ -304,6 +304,9 @@ export const COPILOT_SESSION_OPTION_GROUPS = Object.freeze({
   onEvent: 'events.onEvent',
   tools: 'tools.definitions',
   availableTools: 'tools.availableTools',
+  // The session's tool selection: the built-in names turned off (a name the
+  // runtime lacks is taken without an error).
+  excludedTools: 'tools.excludedTools',
   onPermissionRequest: 'permissions.onRequest',
   onUserInputRequest: 'interaction.onUserInputRequest',
   onExitPlanModeRequest: 'interaction.onExitPlanModeRequest',

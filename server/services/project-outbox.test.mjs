@@ -663,6 +663,12 @@ test('read_project from this relay lists the pending updates and marks their sli
   assert.deepEqual(read.body.pendingWrites, [{ writeId: queued, action: 'update_slice', sliceId: w.s2.id, state: 'in_progress', queuedAt: new Date(w.clock.now).toISOString(), status: 'queued', outcome: 'unknown' }]);
   const slices = read.body.milestones.flatMap((milestone) => milestone.slices);
   assert.deepEqual(slices.map((entry) => [entry.key, entry.updatePending === true]), [['s1', false], ['s2', true]]);
+  // A slice read lists only that slice's pending updates.
+  const two = await w.oak.run('read_project', { project: 'quince', slice: 's2' });
+  assert.equal(two.status, 200, JSON.stringify(two.body));
+  assert.deepEqual([two.body.slice.key, two.body.slice.updatePending, two.body.pendingWrites], ['s2', true, read.body.pendingWrites]);
+  const one = await w.oak.run('read_project', { project: 'quince', slice: 's1' });
+  assert.deepEqual([one.body.slice.key, one.body.slice.updatePending, one.body.pendingWrites], ['s1', undefined, undefined]);
 });
 
 // ─── A queued verified ───────────────────────────────────────────────────────

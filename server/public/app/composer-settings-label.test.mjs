@@ -106,3 +106,14 @@ test('the two lines: the model on top, the rest below', () => {
   assert.deepEqual(composerSettingsLabelLines(composerSettingsLabelParts({ ...base, cloud: true })).rest, []);
   assert.deepEqual(composerSettingsLabelLines(), { model: [], rest: [] });
 });
+
+test('tools off add "🧰 N off" at the end, with its field and title; none off, none shown', () => {
+  assert.equal(composerSettingsLabelText({ ...base, toolsOff: 0 }), 'Opus 5.5 · high · Auto');
+  const parts = composerSettingsLabelParts({ ...base, billing: 'claude', toolsOff: 1 });
+  assert.deepEqual(parts.map((part) => part.field), ['model', 'effort', 'mode', 'billing', 'tools']);
+  assert.deepEqual(parts.at(-1), { field: 'tools', text: '🧰 1 off', title: '1 tool off in this session' });
+  assert.equal(composerSettingsLabelText({ ...base, cloud: true, toolsOff: 3 }), 'Opus 5.5 · 🧰 3 off');
+  for (const toolsOff of [-1, 1.5, '2', null]) {
+    assert.equal(composerSettingsLabelParts({ ...base, toolsOff }).some((part) => part.field === 'tools'), false, String(toolsOff));
+  }
+});

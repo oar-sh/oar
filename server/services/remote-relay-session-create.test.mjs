@@ -17,7 +17,7 @@ test('bootstrapExecutorFields: the window when asked; the pipeline_ref only for 
   assert.deepEqual(bootstrapExecutorFields({ pipelineRef: REF, relay: { name: 'peer-b' }, autoCompactWindow: 0 }), { pipeline_ref: REF });
 });
 
-test('bootstrapExecutorFields: the tools policy only for this relay (S3.7)', () => {
+test('bootstrapExecutorFields: the tools policy only for this relay', () => {
   assert.deepEqual(bootstrapExecutorFields({ toolsPolicy: 'decision', relay: { local: true } }), { toolsPolicy: 'decision' });
   assert.deepEqual(bootstrapExecutorFields({ toolsPolicy: 'none', relay: { local: true }, autoCompactWindow: 300000 }), { autoCompactWindow: 300000, toolsPolicy: 'none' });
   assert.deepEqual(bootstrapExecutorFields({ toolsPolicy: 'decision', relay: { name: 'peer-b' }, pipelineRef: REF }), { pipeline_ref: REF }, 'never asked of a paired relay');

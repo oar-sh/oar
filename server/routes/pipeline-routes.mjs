@@ -3,7 +3,7 @@
 // The Pipelines view: the owner's list, editor, text view and history of
 // this relay's pipelines (pipeline-service.mjs). For the browser only: an
 // agent token, and another relay's request, are refused (agents get their
-// own actions with the per-pipeline grants, S8).
+// own actions with the per-pipeline grants).
 //
 //   GET    /api/pipelines                    every pipeline (no texts)
 //   POST   /api/pipelines                    create ({ text } or { key,
@@ -16,7 +16,10 @@
 //                                            base first; answers the text,
 //                                            the model, errors and problems
 //                                            with their lines, and warnings
-//                                            when there are any
+//                                            when there are any; with
+//                                            `pipeline` (its id or key) the
+//                                            script steps are checked against
+//                                            that pipeline's scripts
 //   GET    /api/pipelines/:pipelineId        one whole (text, model, errors,
 //                                            problems, mirror state)
 //   PATCH  /api/pipelines/:pipelineId        change it ({ text } or { model },
@@ -35,6 +38,13 @@
 //                                            "Overwrite file" ({ version }; a
 //                                            pipeline changed since is a
 //                                            conflict)
+//   POST   /api/pipelines/:pipelineId/agents-may-run
+//                                            the owner's "Agents may run and
+//                                            control" ({ on: true | false })
+//   .../:pipelineId/scripts...               its own scripts and their
+//                                            revisions (pipeline-stored-script-routes.mjs)
+//   GET    /api/pipelines/script-programs    what each script program finds
+//                                            here (pipeline-stored-script-routes.mjs)
 //
 // With `engine`, the run viewer's read-only routes too (pipeline-run-routes.mjs),
 // and the list's rows carry their run facts (`runs`).
@@ -62,6 +72,7 @@ import { readRemoteRelayRequest } from '../services/remote-relay-inbound.mjs';
 import { notPerson } from '../services/relay-principal.mjs';
 import { PIPELINE_ERRORS, PIPELINE_LIMITS, PipelineError, normalizePipelineText } from '../services/pipeline-service.mjs';
 import { registerPipelineRunRoutes, withRunFacts } from './pipeline-run-routes.mjs';
+import { registerPipelineStoredScriptRoutes, registerScriptProgramsRoute } from './pipeline-stored-script-routes.mjs';
 
 export const PIPELINES_CHANGED_EVENT = 'pipelines_changed';
 export const PIPELINE_ROUTE_PATHS = Object.freeze({
@@ -76,6 +87,7 @@ export const PIPELINE_ROUTE_PATHS = Object.freeze({
   mirrorImport: '/api/pipelines/:pipelineId/mirror/import',
   mirrorOverwrite: '/api/pipelines/:pipelineId/mirror/overwrite',
   controls: '/api/pipelines/:pipelineId/controls',
+  agentsMayRun: '/api/pipelines/:pipelineId/agents-may-run',
 });
 
 const OWNER = Object.freeze({ kind: 'person' });
@@ -107,8 +119,10 @@ export function pipelineSchema() {
  * problems, warnings?, usable }. A model is written over `base` (the text it came
  * from), so the text keeps the lines the model did not change; a model that
  * cannot be written as a file without a change is an error at line 1.
+ * `context`: the script checks' (pipeline-service.mjs scriptContext), else
+ * they are left out.
  */
-export function checkPipelineDraft(body) {
+export function checkPipelineDraft(body, context = null) {
   const input = isPlainObject(body) ? body : {};
   if (input.text != null && input.model != null) throw new PipelineError(PIPELINE_ERRORS.invalid, 'give text or model, not both', { field: 'model' });
   let text;
@@ -130,8 +144,8 @@ export function checkPipelineDraft(body) {
   if (Buffer.byteLength(text, 'utf8') > PIPELINE_LIMITS.text) {
     throw new PipelineError(PIPELINE_ERRORS.tooLong, `the pipeline file is larger than ${PIPELINE_LIMITS.text} bytes`, { field: 'text', max: PIPELINE_LIMITS.text });
   }
-  const result = validatePipelineText(text);
-  // S14.1: what a save answers as warnings; they do not make it unusable.
+  const result = validatePipelineText(text, context);
+  // What a save answers as warnings; they do not make it unusable.
   const warnings = result.ok ? outputWarnings(result.model).map((warning) => ({ line: result.lineOf(warning.path), ...warning })) : [];
   return {
     ok: true,
@@ -186,7 +200,7 @@ export function registerPipelineRoutes(app, {
   const bodyOf = (req) => (isPlainObject(req.body) ? req.body : {});
   const versionOf = (value) => (value === undefined || value === null || value === '' ? undefined : value);
   // A write on a pipeline names the version it was read at: without one it
-  // could overwrite a change it never saw (plan S1.4).
+  // could overwrite a change it never saw.
   const versionRead = (value) => {
     const version = versionOf(value);
     if (version === undefined) throw new PipelineError(PIPELINE_ERRORS.invalid, 'version is the pipeline\'s version as read', { field: 'version' });
@@ -220,9 +234,13 @@ export function registerPipelineRoutes(app, {
     });
   }));
 
-  // Before /:pipelineId, so "schema" and "check" are not read as pipeline ids.
+  // Before /:pipelineId, so "schema", "check" and "script-programs" are not read as pipeline ids.
   app.get(PIPELINE_ROUTE_PATHS.schema, auth, handle('schema', () => ({ ok: true, ...pipelineSchema() })));
-  app.post(PIPELINE_ROUTE_PATHS.check, auth, handle('check', (req) => checkPipelineDraft(req.body)));
+  app.post(PIPELINE_ROUTE_PATHS.check, auth, handle('check', (req) => {
+    const ref = toText(bodyOf(req).pipeline);
+    return checkPipelineDraft(req.body, ref ? service().scriptContext(ref) : null);
+  }));
+  registerScriptProgramsRoute(app, { auth, handle });
 
   app.get(PIPELINE_ROUTE_PATHS.one, auth, handle('read', (req) => ({ ok: true, pipeline: service().read(req.params.pipelineId) })));
 
@@ -281,6 +299,11 @@ export function registerPipelineRoutes(app, {
       : (body.key != null ? { [toText(body.key)]: body.value } : {});
     return service().setControls(OWNER, req.params.pipelineId, values);
   }));
+
+  // The owner lets agents run and control the pipeline without a grant, or not: { on: true | false }.
+  app.post(PIPELINE_ROUTE_PATHS.agentsMayRun, auth, handle('agents may run', (req) => service().setAgentsMayRun(OWNER, req.params.pipelineId, bodyOf(req).on)));
+
+  registerPipelineStoredScriptRoutes(app, { auth, scripts: () => service().scripts, handle });
 
   if (engine) registerPipelineRunRoutes(app, { auth, engine, dataDir, remoteRelayInbound, logger });
 }

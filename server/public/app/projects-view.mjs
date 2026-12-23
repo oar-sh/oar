@@ -14,6 +14,8 @@
 // socket event of shared/relay-asks.mjs is kept here, and
 // projects-view.test.mjs asserts it matches.
 
+import { milestoneDropOrder } from './project-page-drag.mjs';
+
 export const PROJECTS_CHANGED_EVENT = 'projects_changed';
 
 const STATE_TEXT = Object.freeze({ draft: 'Draft', active: 'Active', paused: 'Paused', done: 'Done' });
@@ -214,6 +216,134 @@ export function writeListScroll(storage, top, now = Date.now()) {
   keepScrollEntry(storage, LIST_SCROLL_KEY, top, now);
 }
 
+// ─── The order of the list ──────────────────────────────────────────────────
+
+/**
+ * This browser's order of the list: `{ v: 1, mode, sections: { <relayId>:
+ * { ids, at } } }`, one entry. `mode` manual, name-asc or name-desc; `ids`
+ * a section's manual order by project id; `at` its last write.
+ */
+export const PROJECT_ORDER_KEY = 'oar.projects.order';
+export const ORDER_MODES = Object.freeze(['manual', 'name-asc', 'name-desc']);
+/** The ids kept per section, and the sections kept; the least recently written sections go first. */
+export const PROJECT_ORDER_MAX_IDS = 1000;
+export const PROJECT_ORDER_MAX_SECTIONS = 50;
+const ORDER_MODE_TEXT = Object.freeze({ manual: 'Manual', 'name-asc': 'A–Z', 'name-desc': 'Z–A' });
+const nameCollator = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
+
+function idList(value) {
+  if (!Array.isArray(value) || !value.every((id) => typeof id === 'string')) return null;
+  return [...new Set(value.map(toText).filter(Boolean))];
+}
+
+function orderSections(value) {
+  const sections = {};
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return sections;
+  for (const [key, entry] of Object.entries(value)) {
+    const ids = idList(entry?.ids);
+    if (!key || key === '__proto__' || !ids) continue;
+    sections[key] = { ids, at: Number.isFinite(entry.at) ? entry.at : 0 };
+  }
+  return sections;
+}
+
+/**
+ * The order kept in this browser: `{ mode, sections }`. A missing or broken
+ * entry, another version, storage that throws: manual, nothing kept; a bad
+ * mode or section falls back on its own. Never throws.
+ */
+export function readProjectOrder(storage) {
+  let value = null;
+  try {
+    value = JSON.parse(storage?.getItem(PROJECT_ORDER_KEY) || 'null');
+  } catch {}
+  if (!value || typeof value !== 'object' || value.v !== 1) return { mode: 'manual', sections: {} };
+  return { mode: ORDER_MODES.includes(value.mode) ? value.mode : 'manual', sections: orderSections(value.sections) };
+}
+
+/**
+ * Keeps `order` (`{ mode, sections }`), capped: the sections written least
+ * recently go past PROJECT_ORDER_MAX_SECTIONS, a section's ids past
+ * PROJECT_ORDER_MAX_IDS (the bottom ones). Answers the capped order; storage
+ * that throws keeps nothing, without an error.
+ */
+export function writeProjectOrder(storage, order) {
+  const mode = ORDER_MODES.includes(order?.mode) ? order.mode : 'manual';
+  const entries = Object.entries(orderSections(order?.sections))
+    .sort((a, b) => b[1].at - a[1].at)
+    .slice(0, PROJECT_ORDER_MAX_SECTIONS)
+    .map(([key, entry]) => [key, { ids: entry.ids.slice(0, PROJECT_ORDER_MAX_IDS), at: entry.at }]);
+  const kept = { mode, sections: Object.fromEntries(entries) };
+  try {
+    storage?.setItem(PROJECT_ORDER_KEY, JSON.stringify({ v: 1, ...kept }));
+  } catch {}
+  return kept;
+}
+
+/** The mode a click on the order button goes to: Manual → A–Z → Z–A → Manual. */
+export function nextOrderMode(mode) {
+  const at = ORDER_MODES.indexOf(mode);
+  return ORDER_MODES[(at + 1) % ORDER_MODES.length];
+}
+
+/** "Manual", "A–Z" or "Z–A". */
+export function orderModeText(mode) {
+  return ORDER_MODE_TEXT[mode] || ORDER_MODE_TEXT.manual;
+}
+
+/**
+ * A section's rows in the order shown. manual: those in `keptIds` in that
+ * order, then the others (new to this browser) in the relay's order; nothing
+ * kept, the relay's order. name-asc / name-desc: by the shown name, ties by
+ * key then id; Z–A is the exact reverse of A–Z.
+ */
+export function orderRows(rows, keptIds, mode = 'manual') {
+  const list = Array.isArray(rows) ? [...rows] : [];
+  if (mode === 'name-asc' || mode === 'name-desc') {
+    list.sort((a, b) => nameCollator.compare(a.name, b.name) || nameCollator.compare(a.key, b.key) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    return mode === 'name-desc' ? list.reverse() : list;
+  }
+  const place = new Map();
+  for (const id of Array.isArray(keptIds) ? keptIds : []) if (!place.has(id)) place.set(id, place.size);
+  const kept = list.filter((row) => place.has(row.id)).sort((a, b) => place.get(a.id) - place.get(b.id));
+  return [...kept, ...list.filter((row) => !place.has(row.id))];
+}
+
+/**
+ * The section's new kept order after `dragged` lands on `target`'s `edge`:
+ * the kept ids, completed with the shown ones not in it (in the order shown),
+ * the shown ones moved among themselves; the ids not shown keep their
+ * places. Null when nothing changes.
+ */
+export function projectMoveOrder(keptIds, shownIds, dragged, target, edge) {
+  const kept = idList(keptIds) || [];
+  const shown = idList(shownIds) || [];
+  const known = new Set(kept);
+  const all = [...kept, ...shown.filter((id) => !known.has(id))];
+  const visible = new Set(shown);
+  return milestoneDropOrder(all, all.filter((id) => !visible.has(id)), dragged, target, edge);
+}
+
+/** Move up, down, to the top or bottom of `order` (the ids shown): `{ target, edge }`, or null at that end. */
+export function projectMoveStep(order, id, step) {
+  const ids = Array.isArray(order) ? order : [];
+  const at = ids.indexOf(id);
+  const last = ids.length - 1;
+  if (at < 0) return null;
+  if (step === 'up') return at > 0 ? { target: ids[at - 1], edge: 'before' } : null;
+  if (step === 'top') return at > 0 ? { target: ids[0], edge: 'before' } : null;
+  if (step === 'down') return at < last ? { target: ids[at + 1], edge: 'after' } : null;
+  if (step === 'bottom') return at < last ? { target: ids[last], edge: 'after' } : null;
+  return null;
+}
+
+/** The key a section's order is kept under: its relay's id, `self` when this relay gives none. */
+export function orderKeyOf(relay) {
+  const relayId = toText(relay?.relayId);
+  if (relayId) return relayId;
+  return relay?.self === true ? 'self' : `paired:${toText(relay?.id)}`;
+}
+
 // The answers that say a project is not here for good.
 const PROJECT_GONE_CODES = new Set(['PROJECT_NOT_FOUND', 'PROJECT_DELETED', 'PROJECT_MOVED', 'REMOTE_RELAY_UNKNOWN']);
 
@@ -290,9 +420,10 @@ export function relayStatusView(relay, { formatSeen = formatPausedUntil } = {}) 
  * emptyText, problem }`; `status` (relayStatusView) is a paired relay's
  * only. `loading` before the first answer, `failed` when it failed.
  */
-export function projectsModel({ relays = [], loading = false, failed = '', formatDate, formatSeen } = {}) {
+export function projectsModel({ relays = [], loading = false, failed = '', formatDate, formatSeen, order = null } = {}) {
   if (loading) return { message: 'Loading projects…', sections: [] };
   if (failed) return { message: `Projects could not be loaded: ${failed}`, sections: [] };
+  const mode = ORDER_MODES.includes(order?.mode) ? order.mode : 'manual';
   const sections = (Array.isArray(relays) ? relays : []).map((relay) => {
     const self = relay?.self === true;
     const name = toText(relay?.name) || (self ? 'This relay' : 'Paired relay');
@@ -300,11 +431,14 @@ export function projectsModel({ relays = [], loading = false, failed = '', forma
     // A paired relay at tracker level 4 or more: its rows open their page
     // here (read from it), "Open there" beside.
     const openRelayId = !self && Number(relay?.projectsLevel) >= REMOTE_PAGE_LEVEL ? toText(relay?.relayId) : '';
+    // This browser's order of the section (readProjectOrder), kept under its relay's id.
+    const orderKey = orderKeyOf(relay);
     // A paired relay's row: its page there, and that relay named as its home.
-    const rows = (Array.isArray(relay?.projects) ? relay.projects : [])
+    const listed = (Array.isArray(relay?.projects) ? relay.projects : [])
       .map((project) => rowModel(project, { formatDate }))
       .filter((row) => row.id)
       .map((row) => ({ ...row, url: self ? '' : projectThereUrl(relay?.url, row.id), home: self ? '' : name, openRelayId }));
+    const rows = orderRows(listed, order?.sections?.[orderKey]?.ids, mode);
     let problem = '';
     // Not reachable: when it was seen last, when known.
     if (relay?.reachable === false) problem = `Not reachable${toText(relay.error) ? `: ${toText(relay.error)}` : ''}${status?.seenText ? ` · ${status.seenText}` : ''}`;
@@ -313,6 +447,7 @@ export function projectsModel({ relays = [], loading = false, failed = '', forma
     const totals = relay?.totals && typeof relay.totals === 'object' ? relay.totals : null;
     return {
       id: toText(relay?.id) || (self ? 'self' : ''),
+      orderKey,
       name,
       self,
       status,
@@ -324,7 +459,7 @@ export function projectsModel({ relays = [], loading = false, failed = '', forma
       emptyText: problem || rows.length ? '' : (self ? 'No projects on this relay yet.' : 'No projects there.'),
     };
   });
-  return { message: '', sections };
+  return { message: '', sections, mode };
 }
 
 function el(doc, tag, className, text) {
@@ -346,9 +481,12 @@ function openThereLink(doc, href, label) {
 // A paired relay's row is read-only: no control here writes to it. Its home
 // is named, and "Open there" goes to the home's page, where the owner edits.
 // A row whose relay allows it (`openRelayId`) opens its page here instead.
-function renderRow(doc, row, { readOnly, focusProjectId }) {
+// In manual order a row moves (projects-ui.js): dragged by itself, ⋮ for Move…,
+// Alt+↑/↓ when focused; Enter opens it as a tap does.
+function renderRow(doc, row, { readOnly, focusProjectId, movable }) {
   const item = el(doc, 'li', 'project-row');
   item.dataset.projectId = row.id;
+  item.tabIndex = 0;
   if (row.openRelayId) {
     item.dataset.openRelayId = row.openRelayId;
     item.dataset.openRelayName = row.home;
@@ -361,6 +499,14 @@ function renderRow(doc, row, { readOnly, focusProjectId }) {
     item.title = row.openRelayId ? `${row.name} is homed on ${row.home}; its page opens here, read from there.` : `${row.name} is homed on ${row.home}; edits open there.`;
   }
   if (row.url) head.append(openThereLink(doc, row.url, row.home ? `Open ${row.name} on ${row.home}, its home, to edit it` : `Open ${row.name} there`));
+  if (movable) {
+    const menu = el(doc, 'button', 'project-row-menu', '⋮');
+    menu.type = 'button';
+    menu.setAttribute('aria-haspopup', 'menu');
+    menu.setAttribute('aria-label', `Move ${row.name}`);
+    menu.title = 'Move…';
+    head.append(menu);
+  }
   item.append(head);
   if (row.milestone) item.append(el(doc, 'div', 'project-milestone', `Milestone: ${row.milestone}`));
   if (row.progress) {
@@ -387,10 +533,19 @@ function renderRow(doc, row, { readOnly, focusProjectId }) {
   return item;
 }
 
-/** The view's DOM. `showArchived` ticks the box; `focusProjectId` marks a row. */
-export function renderProjects(doc, { relays = [], loading = false, failed = '', showArchived = false, focusProjectId = '', formatDate, formatSeen } = {}) {
+/**
+ * The view's DOM. `showArchived` ticks the box; `focusProjectId` marks a row;
+ * `order` (readProjectOrder) sorts the rows and names the order button's mode.
+ */
+export function renderProjects(doc, { relays = [], loading = false, failed = '', showArchived = false, focusProjectId = '', formatDate, formatSeen, order = null } = {}) {
   const root = el(doc, 'div', 'projects-view');
   const bar = el(doc, 'div', 'projects-toolbar');
+  const mode = ORDER_MODES.includes(order?.mode) ? order.mode : 'manual';
+  const toggle = el(doc, 'button', 'chat-title-action-btn projects-order-toggle',`Order: ${orderModeText(mode)}`);
+  toggle.type = 'button';
+  toggle.dataset.projectsOrder = mode;
+  toggle.setAttribute('aria-label', `Project order: ${orderModeText(mode)}. Change to ${orderModeText(nextOrderMode(mode))}.`);
+  bar.append(toggle);
   const label = el(doc, 'label', 'projects-archived-toggle');
   const box = doc.createElement('input');
   box.type = 'checkbox';
@@ -399,7 +554,12 @@ export function renderProjects(doc, { relays = [], loading = false, failed = '',
   label.append(box, doc.createTextNode(' Show archived (this relay)'));
   bar.append(label);
   root.append(bar);
-  const model = projectsModel({ relays, loading, failed, formatDate, formatSeen });
+  // Where a move is announced ("Moved … to position 3 of 7").
+  const live = el(doc, 'div', 'projects-live');
+  live.setAttribute('role', 'status');
+  live.setAttribute('aria-live', 'polite');
+  root.append(live);
+  const model = projectsModel({ relays, loading, failed, formatDate, formatSeen, order });
   if (model.message) {
     root.append(el(doc, 'p', 'projects-message', model.message));
     return root;
@@ -426,7 +586,11 @@ export function renderProjects(doc, { relays = [], loading = false, failed = '',
     if (section.emptyText) node.append(el(doc, 'p', 'projects-empty', section.emptyText));
     if (section.rows.length) {
       const list = el(doc, 'ul', 'projects-list');
-      for (const row of section.rows) list.append(renderRow(doc, row, { readOnly: !section.self, focusProjectId }));
+      // project-page-drag.mjs: "on" drags, "sorted" says why nothing moves.
+      list.dataset.projectDrag = mode === 'manual' ? 'on' : 'sorted';
+      list.dataset.relayId = section.orderKey;
+      const movable = mode === 'manual' && section.rows.length > 1;
+      for (const row of section.rows) list.append(renderRow(doc, row, { readOnly: !section.self, focusProjectId, movable }));
       node.append(list);
     }
     root.append(node);
@@ -562,7 +726,36 @@ export const PROJECTS_CSS = `
   #projects-btn[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
   body.projects-view-active #input-area, body.projects-view-active #pending-question-banner { display: none; }
   .projects-view { display: grid; gap: calc(10px * var(--ui-scale)); padding: calc(4px * var(--ui-scale)) 0 calc(12px * var(--ui-scale)); }
-  .projects-toolbar { display: flex; justify-content: flex-end; font-size: var(--fs-meta-sm); color: var(--muted); }
+  .projects-toolbar { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: calc(6px * var(--ui-scale)); font-size: var(--fs-meta-sm); color: var(--muted); }
+  .projects-order-toggle { white-space: nowrap; }
+  .projects-live { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+  .project-row-menu {
+    flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; align-self: center;
+    width: 44px; height: 44px; margin-left: auto; padding: 0; border: 0; border-radius: calc(6px * var(--ui-scale));
+    background: transparent; color: var(--muted); font-size: var(--fs-meta-md); cursor: pointer;
+  }
+  .projects-open-there + .project-row-menu { margin-left: 0; }
+  .project-row-menu:hover, .project-row-menu:focus-visible { color: var(--accent); background: var(--bg3); }
+  .project-row:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .projects-list[data-project-drag="on"] > .project-row { touch-action: pan-y; }
+  /* Drag and drop (project-page-drag.mjs), as on a project's page. */
+  .project-page-dragging, .project-page-dragging * { cursor: grabbing; user-select: none; -webkit-user-select: none; }
+  .project-row.project-drag-source { opacity: 0.35; }
+  .project-row.project-drag-lifted { box-shadow: 0 0 0 2px var(--accent); }
+  .project-row.project-drag-ghost {
+    position: fixed; z-index: 12900; margin: 0; pointer-events: none; list-style: none;
+    border-color: var(--accent); box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45); opacity: 0.95; will-change: transform;
+  }
+  .project-row.project-drop-before, .project-row.project-drop-after { position: relative; }
+  .project-row.project-drop-before::before, .project-row.project-drop-after::after {
+    content: ''; position: absolute; left: calc(4px * var(--ui-scale)); right: calc(4px * var(--ui-scale)); height: calc(3px * var(--ui-scale));
+    border-radius: calc(2px * var(--ui-scale)); background: var(--accent); pointer-events: none;
+  }
+  .project-row.project-drop-before::before { top: calc(-5px * var(--ui-scale)); }
+  .project-row.project-drop-after::after { bottom: calc(-5px * var(--ui-scale)); }
+  @media (pointer: coarse), (max-width: 640px) {
+    .projects-order-toggle { min-height: 44px; }
+  }
   .projects-archived-toggle { display: inline-flex; align-items: center; gap: calc(4px * var(--ui-scale)); cursor: pointer; }
   .projects-section { display: grid; gap: calc(6px * var(--ui-scale)); }
   .projects-section-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: calc(8px * var(--ui-scale)); }

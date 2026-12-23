@@ -7,6 +7,7 @@
 // be able to see and cancel a queued suspend.
 
 import { showTransientRelayNotice } from './store.js';
+import { applyStorageHoldFromStatus } from './storage-hold-ui.js';
 import { cancelHostSuspend } from './api-client.js';
 import {
   cancelQueuedRelayRestart,
@@ -244,9 +245,10 @@ export function applyRelayShutdownState(state) {
   renderPendingActionBanner();
 }
 
-/** GET /api/status carries both states; the poll keeps late clients honest. */
+/** GET /api/status carries both states (and the storage hold's); the poll keeps late clients honest. */
 export function applyPendingActionsFromStatus(status) {
   if (!status || typeof status !== 'object') return;
+  applyStorageHoldFromStatus(status);
   if ('hostSuspend' in status) hostSuspendState = status.hostSuspend || null;
   if ('relayShutdown' in status) {
     const next = status.relayShutdown ? { ...status.relayShutdown } : null;

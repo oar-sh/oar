@@ -13,6 +13,7 @@ const PUSH_EVENT_CONTROL_IDS = {
   hostSuspend: 'push-event-host-suspend-toggle',
   relayRestart: 'push-event-relay-restart-toggle',
   newSignIn: 'push-event-new-signin-toggle',
+  storageHold: 'push-event-storage-hold-toggle',
 };
 
 let pushUpdateInFlight = false;

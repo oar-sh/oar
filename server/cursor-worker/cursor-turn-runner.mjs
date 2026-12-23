@@ -22,10 +22,13 @@ import { createAskUserBridge } from '../../shared/ask-user-bridge.mjs';
 import { renderMathInstructionBlock } from '../../shared/math-instructions.mjs';
 import { renderMediaEmbedInstructionBlock } from '../../shared/media-embed-instructions.mjs';
 import { EMPTY_TURN_COMPLETION_NOTE } from '../../shared/empty-turn-completion.mjs';
+import { createFinishedTurnStore } from '../../shared/worker-runtime/finished-turns.mjs';
+import { createTurnStartReporter } from '../../shared/worker-runtime/turn-started.mjs';
 import { resolveFallbackContextLimitTokens } from '../../shared/context-window-fallbacks.mjs';
 import { countPlanLikeLines } from '../../shared/plan-lines.mjs';
 import { PLAN_BOARD_ACTIONS } from '../../shared/plan-board-actions.mjs';
 import { explainLaunchFailure, missingWorkingDirectoryError } from '../../shared/worker-runtime/working-directory.mjs';
+import { OAR_TOOL_KEYS, builtinToolNamesOff, switchableToolKeys } from '../../shared/session-tools.mjs';
 
 // Stale-auth recovery budget per turn: expiry is routine on long-lived
 // handles, and one retry proved too small in practice (an orchestrator turn
@@ -86,17 +89,6 @@ export function buildCursorPlanReadyBoardPayload({
   };
 }
 
-// Delivered rows carry an attemptId the worker echoes on every write so the
-// server can fence out a superseded attempt (HTTP 409 stale_attempt) instead
-// of letting two attempts interleave writes on the same row. The real api
-// client reports the rejection body as a string; tolerate a parsed object too.
-function isStaleAttemptRejection(error) {
-  if (error?.status !== 409) return false;
-  const detail = error?.detail;
-  const text = typeof detail === 'string' ? detail : String(detail?.error || '');
-  return text.includes('stale_attempt');
-}
-
 /**
  * Execute one delivered relay turn against the Cursor SDK, streaming
  * normalized events into the relay's activity channels and publishing the
@@ -122,8 +114,22 @@ export function createCursorTurnRunner({
   // The error an agent started in `cwd` fails with up front, or null
   // (shared/worker-runtime/working-directory.mjs).
   checkWorkingDirectoryImpl = missingWorkingDirectoryError,
+  // The turns this worker finished, kept until the relay has their result
+  // (shared/worker-runtime/finished-turns.mjs). The worker entry hands the
+  // same store to its socket link and heartbeat.
+  finishedTurns: finishedTurnsOption = null,
+  // Reports each delivered turn's start and first tool call to the relay
+  // (shared/worker-runtime/turn-started.mjs); built from `api` when absent.
+  turnStartReporter = null,
+  // The session's tool selection (shared/session-tools.mjs): the map of the
+  // latest delivery, or null for every tool on. OAR's tools that are off are
+  // left out of the handle's customTools, Cursor's own tools of the kinds that
+  // are off go to the SDK as disallowedTools (sub-agents keep their own).
+  getSessionTools = () => null,
   dbg = () => {},
 } = {}) {
+  const finishedTurns = finishedTurnsOption || createFinishedTurnStore({ api, dbg });
+  const turnStarts = turnStartReporter || createTurnStartReporter({ api, dbg });
   // Unlike the Claude worker, the agent handle (and the custom tools bound
   // into it) outlives a single turn, so the ask_user tool is built once here
   // and reaches the active turn's state through these closures.
@@ -132,6 +138,8 @@ export function createCursorTurnRunner({
   // The subagent roster is fixed when the handle is created, so the handle has
   // to be rebuilt when the user's model selection changes mid-conversation.
   let agentRosterFingerprint = null;
+  // The tool selection the handle's customTools were built with.
+  let agentSessionTools = null;
   let activeMessage = null;
   let waitingForTurn = false;
   let currentAbortController = null;
@@ -187,9 +195,10 @@ export function createCursorTurnRunner({
     getAbortSignal: () => (waitingForTurn ? currentAbortController?.signal || null : null),
     dbg,
   });
-  // Every handle carries the same set, `relay_tool` included: the relay
-  // refuses per call what this relay's pairings and settings do not allow.
-  const customTools = {
+  // Every handle carries the same set, `relay_tool` included, but for what the
+  // session's tool selection turns off: the relay refuses per call what this
+  // relay's pairings and settings do not allow.
+  const allCustomTools = {
     ask_user: {
       description: askUserTool.description,
       inputSchema: askUserTool.inputSchema,
@@ -213,6 +222,12 @@ export function createCursorTurnRunner({
       execute: remoteRelayTool.execute,
     },
   };
+  // ask_user is never in the selection; relay_tool and preview are, by name.
+  const customToolsFor = (tools) => Object.fromEntries(Object.entries(allCustomTools)
+    .filter(([name]) => !OAR_TOOL_KEYS.includes(name) || tools?.[name] !== false));
+  // The keys Cursor switches (OAR's tools and its built-in kinds): a change rebuilds the handle.
+  const CURSOR_TOOL_KEYS = switchableToolKeys('cursor');
+  const sameCursorTools = (a, b) => CURSOR_TOOL_KEYS.every((key) => (a?.[key] !== false) === (b?.[key] !== false));
 
   function hasPendingClientWork() {
     return pendingAskUserCalls > 0 || pendingRemoteRelayCalls > 0;
@@ -226,7 +241,7 @@ export function createCursorTurnRunner({
   // requeue so it cannot yank back a row a successor attempt now owns.
   function getActiveQueueAttempt() {
     if (!waitingForTurn || !activeMessage?.id) return null;
-    return { id: String(activeMessage.id), attemptId: activeMessage.attemptId || null };
+    return { id: String(activeMessage.id), attemptId: activeMessage.attemptId || null, ...turnStarts.requeueFields(activeMessage) };
   }
 
   function isTurnActive() {
@@ -234,6 +249,7 @@ export function createCursorTurnRunner({
   }
 
   async function dispose() {
+    finishedTurns.stop();
     try {
       await agentHandle?.close?.();
     } catch (error) {
@@ -288,6 +304,17 @@ export function createCursorTurnRunner({
       }
       agentHandle = null;
     }
+    const sessionTools = getSessionTools() || null;
+    if (agentHandle && !sameCursorTools(sessionTools, agentSessionTools)) {
+      // A new handle on the same durable agent: the history stays.
+      dbg('cursor tool selection changed, rebuilding agent handle');
+      try {
+        await agentHandle.close?.();
+      } catch (error) {
+        dbg('cursor agent close failed on tool selection change', error?.message || String(error));
+      }
+      agentHandle = null;
+    }
     if (!agentHandle) {
       // The agent works in the conversation's folder: a folder that is gone
       // fails the turn with its name (and is no reason to drop the agent).
@@ -295,7 +322,9 @@ export function createCursorTurnRunner({
       if (missingFolder) throw missingFolder;
       const durableId = String(message.cursorAgentId || '').trim() || cursorAgentId;
       const agents = buildCursorSubagentAgents(rosterModels);
-      const options = { apiKey, model, cwd, storeDir, sdkSessionId, customTools, agents, dbg };
+      const customTools = customToolsFor(sessionTools);
+      const disallowedTools = builtinToolNamesOff('cursor', sessionTools);
+      const options = { apiKey, model, cwd, storeDir, sdkSessionId, customTools, disallowedTools, agents, dbg };
       try {
         agentHandle = await createAgentHandleImpl({ ...options, agentId: durableId });
       } catch (error) {
@@ -313,6 +342,7 @@ export function createCursorTurnRunner({
     // Only recorded once a handle exists: a create that threw leaves the
     // fingerprint stale, and the null handle makes the next turn rebuild.
     agentRosterFingerprint = rosterFingerprint;
+    agentSessionTools = sessionTools;
     // Runs even when the handle is reused, so a persist that failed on an
     // earlier turn is retried here.
     if (agentHandle.agentId && agentHandle.agentId !== cursorAgentId) {
@@ -503,8 +533,11 @@ export function createCursorTurnRunner({
     }).catch(() => {});
   }
 
+  // The turn ran: its result is kept until the relay takes it, posted again
+  // while the relay cannot store it, and never requeued (that ran the prompt
+  // a second time). A stale_attempt means a newer attempt owns the row.
   async function publishResponse(message, { text, model, terminalError = null, modelOrigin }) {
-    await api('POST', '/api/response', {
+    const outcome = await finishedTurns.post({
       messageId: message.id,
       conversationId: message.conversationId,
       text: String(text || ''),
@@ -513,18 +546,11 @@ export function createCursorTurnRunner({
         || (String(message?.model || '').trim().toLowerCase() === 'auto' ? 'auto' : 'manual'),
       ...(terminalError ? { terminalError } : {}),
       ...(message.attemptId ? { attemptId: message.attemptId } : {}),
-    }).catch(async (error) => {
-      // A stale_attempt rejection means the server already handed this row to
-      // a newer attempt; requeueing would yank it back, so drop instead.
-      if (isStaleAttemptRejection(error)) {
-        dbg('response rejected as stale_attempt; dropping superseded turn', message.id);
-        return;
-      }
-      await api('POST', '/api/requeue', {
-        messageId: message.id,
-        ...(message.attemptId ? { attemptId: message.attemptId } : {}),
-      }).catch(() => {});
+    }).catch((error) => {
+      dbg('response refused; not requeuing a turn that ran', message.id, error?.message || String(error));
+      return 'failed';
     });
+    if (outcome === 'stale') dbg('response rejected as stale_attempt; dropping superseded turn', message.id);
   }
 
   async function runTurn(message) {
@@ -649,6 +675,7 @@ export function createCursorTurnRunner({
           for await (const event of turn) {
             const actions = normalizer.normalize(event);
             for (const action of actions) {
+              turnStarts.noteAction(message, action);
               await dispatchAction(message, action, state, normalizer);
             }
           }
@@ -745,6 +772,7 @@ export function createCursorTurnRunner({
         await api('POST', '/api/requeue', {
           messageId: message.id,
           ...(message.attemptId ? { attemptId: message.attemptId } : {}),
+          ...turnStarts.requeueFields(message),
         }).catch(() => {});
       }
       return true;
@@ -836,6 +864,7 @@ export function createCursorTurnRunner({
   }
 
   return {
+    finishedTurns,
     handlePendingPayload,
     getActiveQueueMessageId,
     getActiveQueueAttempt,

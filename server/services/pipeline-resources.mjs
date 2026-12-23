@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * The relay's resource line for pipeline steps (plan S5.3, S5.4): one GPU slot
+ * The relay's resource line for pipeline steps: one GPU slot
  * per relay, taken in order.
  *
  * A step whose segment needs the GPU takes the slot in the engine's

@@ -1,4 +1,4 @@
-// The Pipelines view's trigger parts (plan S7): the Run form built from the
+// The Pipelines view's trigger parts: the Run form built from the
 // pipeline's input ports, and the Triggers tab (its schedules, its webhooks
 // with their one-time secret, the events it ignored as its own). Plain
 // builders over plain data; pipelines-ui.js loads and calls the person's

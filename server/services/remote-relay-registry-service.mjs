@@ -21,6 +21,7 @@ import { remoteRelayAliases } from '../../shared/remote-relay-mentions.mjs';
 import { normalizePeerKeyFields } from './remote-relay-peer-keys.mjs';
 import { isReservedRelayId } from './relay-principal.mjs';
 import { createAgentRightsService } from './agent-rights-service.mjs';
+import { publicStorageHold } from './storage-hold-signals.mjs';
 
 // The list of OTHER OAR relays this relay is paired with, and this relay's own
 // identity towards them (plan §4, §5.1, §5.2). Everything lives in
@@ -266,6 +267,8 @@ export function createRemoteRelayRegistry({
   // The caller context's approval card, for the agent rights' card; called
   // only from a tool call, never while the registry is built.
   requestApproval = null,
+  // This relay's storage hold (null, or its state): the identity answers it.
+  storageHold = () => null,
 } = {}) {
   let cachedInstanceId = '';
   let healthTimer = null;
@@ -461,7 +464,28 @@ export function createRemoteRelayRegistry({
       // answerLink: this relay's page takes `?answer=<id>&option=<n>` (a
       // paired relay's Inbox opens it in a popup; the person confirms here).
       capabilities: { answerLink: true },
+      // null, or this relay's storage hold: a paired relay's list_relays shows it.
+      storageHold: publicStorageHold(ownStorageHold()),
     };
+  }
+
+  function ownStorageHold() {
+    try { return storageHold() || null; } catch { return null; }
+  }
+
+  // The storage hold each paired relay last answered (its identity, its event
+  // fetch), in memory: list_relays shows it. A relay that never said is absent.
+  const peerStorageHolds = new Map();
+
+  /** Notes a paired relay's storage hold (null: not held). */
+  function noteStorageHold(id, hold) {
+    const key = toText(id);
+    if (key) peerStorageHolds.set(key, publicStorageHold(hold));
+  }
+
+  /** A paired relay's storage hold as last answered: null when not held or never said. */
+  function storageHoldOf(id) {
+    return peerStorageHolds.get(toText(id)) || null;
   }
 
   // For this relay's own Settings only, never for other relays: `defaultName`
@@ -1120,6 +1144,7 @@ export function createRemoteRelayRegistry({
       if (identity?.platform) fields.platform = identity.platform;
       if (Number.isInteger(identity?.protocol)) fields.protocol = identity.protocol;
       if (typeof identity?.answerLink === 'boolean') fields.answerLink = identity.answerLink;
+      if (identity && 'storageHold' in identity) noteStorageHold(id, identity.storageHold);
       fields.projectsLevel = Number.isInteger(identity?.projects) && identity.projects > 0 ? identity.projects : 0;
       Object.assign(fields, review.fields || {});
     }
@@ -1291,6 +1316,8 @@ export function createRemoteRelayRegistry({
     setPeerKeys,
     onOnline,
     publicOf,
+    noteStorageHold,
+    storageHoldOf,
     check,
     checkAll,
     startHealthLoop,

@@ -274,8 +274,15 @@ function remoteCallLines(pipelineGrant) {
     : `The pipeline calls pipelines on paired relays (${shown}${more}): the grant covers these calls, so the agent can add and change them without asking again.`];
 }
 
+// An edit grant covers the pipeline's own scripts too; `script` names the one this call writes.
+function ownScriptLines(pipelineGrant) {
+  if (pipelineGrant.level === 'run') return [];
+  const script = excerpt(pipelineGrant.script);
+  return [`The grant covers the pipeline's own scripts as well, so the agent can create, change, rename, revert and delete them without asking again.${script ? ` This call changes its script “${script}”.` : ''}`];
+}
+
 /**
- * A pipeline grant's card (`{ key, level, scripts }`): which session wants
+ * A pipeline grant's card (`{ key, level, scripts, script? }`): which session wants
  * what on which pipeline, whether the grant covers the commands of its script
  * segments (`scripts`: their keys; edit does, run does not), and what each
  * answer does.
@@ -295,6 +302,7 @@ function formatPipelineGrantPrompt(pipelineGrant, where, caller) {
         ? [`The pipeline has script segments (${shown}${more}): a run runs their commands as they are; this grant does not let the agent change them.`]
         : [`The pipeline has script segments (${shown}${more}): the grant covers their commands, so the agent can set and change what they run without asking again.`]),
     ...remoteCallLines(pipelineGrant),
+    ...ownScriptLines(pipelineGrant),
     `${PIPELINE_GRANT_ANSWERS.once} allows this call only. ${PIPELINE_GRANT_ANSWERS.session} lets this conversation's agent do it until the session ends. `
       + `${PIPELINE_GRANT_ANSWERS.no} refuses it.`,
   ].join('\n\n');

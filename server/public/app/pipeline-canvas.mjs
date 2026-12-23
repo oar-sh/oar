@@ -10,12 +10,12 @@
 // Read-only (narrow screens, a text with errors): pan, zoom and select
 // only.
 //
-// Run state (PIPELINES-RUN-VIEWER): `stepStates`, node → { state, attempt,
+// Run state: `stepStates`, node → { state, attempt,
 // label }, puts `is-state-<state>` on the segment's card and a line under
 // its title; `activeWires` (keys `<from>.<port>><to>.<port>`) animate; an
 // owner gate that is held glows. The editor passes none.
 //
-// Fan-out (S13.10): a frame encloses each fanout, its body and its join,
+// Fan-out: a frame encloses each fanout, its body and its join,
 // labelled `fan-out <key>`; `fanoutProgress`, fanout → text (the run
 // view's hook), adds e.g. ` · items 3/10 done` to that label.
 
@@ -286,7 +286,7 @@ export function renderCanvas(doc, {
 
 /** A small icon beside each palette entry; an unknown type gets a plain square. */
 export const PALETTE_ICONS = Object.freeze({
-  agent: '🤖', script: '📜', image: '🖼️', check: '✅', owner_gate: '🙋',
+  agent: '🤖', script: '📜', image: '🖼️', audio: '🔊', check: '✅', owner_gate: '🙋',
   branch: '🔀', http: '🌐', fanout: '🔁', join: '🔗', pipeline: '🧩', wait_control: '🚦',
   resources: '📊', pick: '🎯',
 });

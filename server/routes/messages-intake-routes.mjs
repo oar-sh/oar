@@ -68,6 +68,7 @@ import {
   withRemoteRelayMentionHint,
 } from '../services/remote-relay-inbound.mjs';
 import { queueIntoConversation, unarchivedConversationEvent } from '../repositories/queue-insert.mjs';
+import { newSessionTools, writeConversationTools } from '../services/session-tools-service.mjs';
 
 const DUPLICATE_USER_MESSAGE_WINDOW_MS = 10 * 60 * 1000;
 
@@ -680,6 +681,9 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
       const offered = useOpenAIProvider ? [...availableOpenAIModels] : (getModelCatalogState?.()?.models || []).filter((id) => !isOpenAIImageModelId(id));
       return res.status(400).json(modelRequiredRefusal(offered));
     }
+    // A chat this send creates gets its tool map from the defaults, as a bootstrap does.
+    const createdSessionTools = shouldCreateConversation ? newSessionTools(db, { providerType: useOpenAIProvider ? 'openai' : 'github' }) : null;
+    if (createdSessionTools?.refusal) return res.status(createdSessionTools.refusal.status).json(createdSessionTools.refusal.body);
     const requestedOpenAIListedModel = configuredOpenAI?.enabled === true && requestedModelLooksOpenAI;
     if (shouldRequireNewOpenAIConversation({
       shouldCreateConversation,
@@ -1473,6 +1477,7 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
       // says who is talking, not what the conversation is about.
       const titleText = remoteRequest.remote ? stripRemotePromptHeader(trimmedText).trim() : trimmedText;
       getOrCreateConversation(convId, titleText || attachmentSummary(attachments) || 'Image');
+      if (createdSessionTools?.tools) writeConversationTools(db, convId, createdSessionTools.tools);
     }
     let conversationWorkspaceRootState = null;
     if (workspaceRootUpdate.changed && workspaceRootUpdate.resolvedPath) {
@@ -1540,7 +1545,7 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
           trimmedText || '(User sent image attachments only.)',
         ].join('\n')
       : trimmedText;
-    // Only what a human typed unlocks a remote relay by mention (decision 19);
+    // Only what a human typed unlocks a remote relay by mention;
     // a prompt from a relay's agent opens that one relay and no other. The hint
     // rides in the queued prompt only, so the stored message and the user's
     // bubble stay exactly what was typed.

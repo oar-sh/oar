@@ -1,37 +1,37 @@
 'use strict';
 
 /**
- * Pipeline triggers (plan S7): every way a run of a pipeline starts, turned
+ * Pipeline triggers: every way a run of a pipeline starts, turned
  * into one engine.trigger call (pipeline-engine.mjs), which records a run or
- * a skipped row with its reason (S7.5).
+ * a skipped row with its reason.
  *
- * - Manual (S7.1): `run({ kind: 'manual' })` for the owner's Run button,
- *   `run({ kind: 'agent', actor })` for relay_tool run_pipeline (lane B's
+ * - Manual: `run({ kind: 'manual' })` for the owner's Run button,
+ *   `run({ kind: 'agent', actor })` for relay_tool run_pipeline (its
  *   action calls it), `start(runId)` for the manual Start of a run that
  *   waits for one (autostart off). A `manual` entry in `triggers:` is
- *   documentation only; both always work (Overseer 18.12).
- * - Schedules (S7.2): the schedule entries of `triggers:` are rows of
+ *   documentation only; both always work.
+ * - Schedules: the schedule entries of `triggers:` are rows of
  *   relay_schedules (target kind pipeline, migration 0066). `sync(pipeline)`
  *   makes the rows match the text on every save, pause and delete, and
  *   `syncAll()` at boot; a pipeline that is a draft, unusable or deleted has
  *   none, so it never fires. `fireSchedule` is the schedule service's
  *   firePipeline.
- * - Paused (S2.6, S7.5; Overseer ruling 18.12): a paused pipeline keeps its
+ * - Paused: a paused pipeline keeps its
  *   schedule rows (on their grid) and its event entries. The first slot or
  *   event of an entry in a pause is a skipped row with code `paused` (dedupe
  *   key `paused:<entry>:<version>`); the later ones of that pause are counted
  *   under `<entry>#paused`, not rowed. An edit while paused is a new version,
  *   so at most one more row per entry. Resuming replays nothing: a schedule
  *   fires at its next slot; a once schedule due while paused ends with its skip.
- * - Webhooks (S7.3): hooks the owner makes (`createHook`, `rotateHook`,
+ * - Webhooks: hooks the owner makes (`createHook`, `rotateHook`,
  *   `deleteHook`; the secret is shown once, only its SHA-256 is kept), and
  *   `acceptHook` behind POST /api/pipelines/hooks/:hookId
  *   (routes/pipeline-hook-routes.mjs).
- * - OAR events (S7.4): `observe(event)` gets every event the relay records
+ * - OAR events: `observe(event)` gets every event the relay records
  *   (relay-event-service's observeEvents) and starts a run of each pipeline
  *   whose `event` entry matches.
  *
- * Loop protection for events (S7.4, as read by the Overseer 18.12 for S7.5):
+ * Loop protection for events:
  * - An event the pipeline caused itself is dropped WITHOUT a run row, and
  *   counted per trigger entry in `pipeline_trigger_counts` (so the owner
  *   sees "N self-caused events ignored", across restarts). Self-caused is
@@ -286,7 +286,7 @@ export function createPipelineTriggers({
    * A schedule slot or an event of a paused pipeline's entry `entryKey`: the
    * first one of a pause is a skipped row with code `paused` (the engine's
    * own); the later ones of the same pause and version are counted under
-   * `<entryKey>#paused` (S2.6 and S7.5 as ruled by the Overseer 18.12).
+   * `<entryKey>#paused`.
    * Answers { runId, made }: the row, and whether this call wrote it.
    */
   function pausedTrigger(view, entryKey, { inputs = {}, source }) {
@@ -304,7 +304,7 @@ export function createPipelineTriggers({
 
   /**
    * A run now: `kind` manual (the owner's Run; it ignores autostart) or agent
-   * (run_pipeline; it obeys autostart, decision 22). `actor` is
+   * (run_pipeline; it obeys autostart). `actor` is
    * { kind, relayId?, conversationId? }; an agent inside a run passes its chain on.
    */
   function run({ pipeline, inputs = {}, kind = 'manual', actor = null, dedupeKey = null } = {}) {
@@ -454,14 +454,14 @@ export function createPipelineTriggers({
 
   /**
    * A webhook call: `body` the raw bytes (the route already refused more
-   * than 256 KB with 413). Answers { status, json? }. Order (Overseer 17.12):
+   * than 256 KB with 413). Answers { status, json? }. Order:
    * the secret (every failure the same bodiless 401), then the rate (429),
    * then parse, map and the port check (422).
    *
-   * The rate is 30 calls a minute per hook (S7.3), counting only calls whose
+   * The rate is 30 calls a minute per hook, counting only calls whose
    * secret matched; 429 comes only after the match. A failed call never takes
-   * from that budget, so knowing a hook's URL does not let anyone block it
-   * (Overseer 18.12). Failed calls are counted on their own, per hook id
+   * from that budget, so knowing a hook's URL does not let anyone block it.
+   * Failed calls are counted on their own, per hook id
    * from the path (at most 64 chars, in at most hookBuckets buckets, so
    * unknown ids cannot grow them), and always answer the same bodiless 401;
    * past 30 in a minute the relay notes it once (no hook id in the line).
@@ -479,13 +479,14 @@ export function createPipelineTriggers({
     if (!matches) {
       // Counted per hook id; the answer stays 401, however many.
       countFailedCall(hookKey);
-      // The failure budget per client address (Overseer 17.12): every wrong
+      // The failure budget per client address: every wrong
       // secret is the same bodiless 401, under the budget or past it, so the
       // budget tells a caller nothing, and it never stops a call whose secret
       // is right. Past it the relay notes the client once per window (no
       // secret, no hook id in the line). What bounds guessing is the 256-bit
       // secret; refusing right secrets from a busy address would be the only
-      // stronger limit, and the ruling keeps those working.
+      // stronger limit, and it would let anyone behind that address block the
+      // hook, so right secrets keep working.
       if (!hookFailures.consume(client).ok && hookFailureNotes.consume(client).ok) {
         warn(`webhook: more than ${PIPELINE_TRIGGER_LIMITS.hookFailuresPerMinute} wrong secrets in a minute from one client`);
       }
@@ -596,7 +597,7 @@ export function createPipelineTriggers({
       entriesOf(view.model).forEach((entry, index) => {
         if (entry.kind !== 'event' || !eventMatches(entry.spec, event)) return;
         const key = eventKey(entry.spec, index);
-        // Self-caused: dropped without a row, counted (S7.4, Overseer 18.12).
+        // Self-caused: dropped without a row, counted.
         const own = (type === 'pipeline_changed' && text(event.detail.pipelineId) === view.id)
           || fromRuns.some((one) => one.pipelineId === view.id);
         const loop = chain.includes(view.id)

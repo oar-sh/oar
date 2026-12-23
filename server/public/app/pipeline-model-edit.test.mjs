@@ -197,7 +197,7 @@ test('addSegment: a free key, its required properties, a place on the canvas, a 
   assert.deepEqual(gate.model.segments['owner-gate'], { type: 'owner_gate', options: ['ok'] });
   assert.ok(Array.isArray(gate.model.layout['owner-gate']));
   const http = addSegment(gate.model, schema, 'http').model;
-  // A fanout and a join come as a wired pair (S13.10 adds both from the
+  // A fanout and a join come as a wired pair (the editor adds both from the
   // palette); alone each is a draft problem the editor shows.
   // A wait_control takes the first control the pipeline declares; with none
   // it names none yet, a draft problem the editor shows.

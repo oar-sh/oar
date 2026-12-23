@@ -1,6 +1,6 @@
 'use strict';
 
-// Script segments' routes (plan S5, pipeline-scripts.mjs):
+// Script segments' routes (pipeline-scripts.mjs):
 //
 //   POST /api/remote-pipeline-script/call   a paired relay's script step runs
 //        here (its key of a current pairing, and the owner's "run pipeline

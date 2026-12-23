@@ -13,7 +13,7 @@
 //   depend on R; else it is forward. A forward target of a routing
 //   segment runs only when a step of a router chose it ("route-gated").
 //   `failure.then` is always backward.
-// - The segments that depend on X (decision 29, E5): X and every segment
+// - The segments that depend on X: X and every segment
 //   reachable from X through wires and forward routes. Backward routes are
 //   no dependency: they lead back to what X depends on.
 
@@ -102,8 +102,8 @@ export function pipelineGraph(model) {
   }
 
   /**
-   * X and every segment reachable from X through wires and forward routes
-   * (E5, decision 29). `live(key)` names segments with a live step in the
+   * X and every segment reachable from X through wires and forward routes.
+   * `live(key)` names segments with a live step in the
    * scope: a route to one of them is a send-back and is not followed.
    * failure.then and routes to upstream segments are never followed.
    */

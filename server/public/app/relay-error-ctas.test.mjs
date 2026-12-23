@@ -90,7 +90,7 @@ test('a DeepSeek key or balance failure links to its settings and to the top-up 
 });
 
 test('a Claude API row that failed closed offers the tab and the subscription', () => {
-  // The claim's note (server-runtime.mjs handleClaudeBillingFence), as it ends.
+  // The claim's note (services/worker-claim-checks.mjs handleClaudeBillingFence), as it ends.
   const notConfigured = 'Claude API has no key, so this turn did not run. Switch this chat to the subscription, or set Claude API up in '
     + 'Settings → Providers → Claude API, then send the message again. Error code: relay.claude-api-not-configured.';
   assert.deepEqual(

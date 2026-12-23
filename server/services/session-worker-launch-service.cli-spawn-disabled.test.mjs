@@ -156,6 +156,18 @@ const runtimeSource = fs.readFileSync(path.join(__dirname, '..', 'server-runtime
 // The launch is its own module's (session-worker-spawn.mjs).
 const spawnModuleSource = fs.readFileSync(path.join(__dirname, 'session-worker-spawn.mjs'), 'utf8').replace(/\r\n/g, '\n');
 
+// The primer is built in services/pending-worker-priming.mjs, which the
+// runtime makes once.
+const primingSource = fs.readFileSync(path.join(__dirname, 'pending-worker-priming.mjs'), 'utf8').replace(/\r\n/g, '\n');
+
+function primingSlice(start, end) {
+  const from = primingSource.indexOf(start);
+  assert.notEqual(from, -1, `missing ${start} in pending-worker-priming.mjs`);
+  const to = primingSource.indexOf(end, from);
+  assert.notEqual(to, -1, `missing ${end} after ${start}`);
+  return primingSource.slice(from, to);
+}
+
 function sliceBetween(start, end) {
   const from = runtimeSource.indexOf(start);
   assert.notEqual(from, -1, `missing ${start}`);
@@ -178,6 +190,6 @@ test('the runtime defers the launch under the switch before the SDK gate and the
   const spawnCall = sliceBetween('const { spawnSessionWorkerCli } = createSessionWorkerSpawn({', '\n});');
   assert.match(spawnCall, /\n  deferLaunchWhileCliSpawnDisabled,\n/);
   assert.match(spawnCall, /\n  sessionWorkerLaunchEnv,\n/);
-  const primer = sliceBetween('const pendingWorkerPrimer = createPendingWorkerPrimer({', '\n});');
+  const primer = primingSlice('const pendingWorkerPrimer = createPendingWorkerPrimer({', '\n  });');
   assert.match(primer, /&& !isCliSpawnDisabled\(sessionWorkerLaunchEnv\)\n/);
 });

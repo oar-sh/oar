@@ -1026,6 +1026,53 @@ test('read_project view compact on a paired home: the home answers it; an older 
   assert.deepEqual(older.body.milestones, compact.body.milestones);
 });
 
+test('read_project slice on a paired home: by key and by id; unknown refused; an older home answers in full and this relay picks the slice out', async () => {
+  const w = world();
+  w.oak.unlock('c-b', 'tin');
+  // What the home sends over the link: the slice alone, not the whole project.
+  const wire = [];
+  w.after.push((record, reply) => { if (record.path === PEER_PATHS.read_project) wire.push([reply.body?.view, Array.isArray(reply.body?.milestones)]); });
+  const byKey = await w.oak.run('read_project', { relay: 'tin-test', project: 'quince', slice: 's1' });
+  assert.equal(byKey.status, 200, JSON.stringify(byKey.body));
+  assert.deepEqual(wire, [['slice', false]]);
+  assert.deepEqual([byKey.body.ok, byKey.body.relay, byKey.body.view, byKey.body.slice.id, byKey.body.slice.key, byKey.body.slice.version], [true, 'tin-test', 'slice', w.s1.id, 's1', w.s1.version]);
+  assert.deepEqual(Object.keys(byKey.body).sort(), ['milestone', 'ok', 'project', 'relay', 'slice', 'view']);
+  assert.equal(byKey.body.milestone.key, 'm1');
+  assert.deepEqual(w.sent({ to: 'tin', path: PEER_PATHS.read_project }).at(-1).body.args, { relay: 'tin-test', project: 'quince', slice: 's1' });
+  const byId = await w.oak.run('read_project', { relay: 'tin-test', project: 'quince', slice: w.s1.id });
+  assert.equal(byId.status, 200, JSON.stringify(byId.body));
+  assert.deepEqual(byId.body.slice, byKey.body.slice);
+
+  const unknown = await w.oak.run('read_project', { relay: 'tin-test', project: 'quince', slice: 'nope' });
+  assert.equal(unknown.status, 404, JSON.stringify(unknown.body));
+  assert.equal(unknown.body.code, E.sliceNotFound);
+  // Refused here, before anything is sent.
+  const sent = w.sent({ to: 'tin', path: PEER_PATHS.read_project }).length;
+  const both = await w.oak.run('read_project', { relay: 'tin-test', project: 'quince', slice: 's1', view: 'compact' });
+  assert.equal(both.status, 400, JSON.stringify(both.body));
+  assert.match(both.body.error, /^read_project with slice reads that one slice and takes no view/);
+  assert.equal(w.sent({ to: 'tin', path: PEER_PATHS.read_project }).length, sent);
+
+  w.before.push((record) => {
+    if (record.path === PEER_PATHS.read_project && record.body?.args) delete record.body.args.slice;
+  });
+  const older = await w.oak.run('read_project', { relay: 'tin-test', project: 'quince', slice: 's1' });
+  assert.equal(older.status, 200, JSON.stringify(older.body));
+  assert.deepEqual(older.body, byKey.body);
+  const olderUnknown = await w.oak.run('read_project', { relay: 'tin-test', project: 'quince', slice: 'nope' });
+  assert.equal(olderUnknown.status, 404, JSON.stringify(olderUnknown.body));
+  assert.equal(olderUnknown.body.code, E.sliceNotFound);
+
+  // An older home whose answer holds no slices: this relay says it could not.
+  w.after.push((record, reply) => {
+    if (record.path === PEER_PATHS.read_project && reply.body?.project) delete reply.body.milestones;
+  });
+  const empty = await w.oak.run('read_project', { relay: 'tin-test', project: 'quince', slice: 's1' });
+  assert.equal(empty.status, 409, JSON.stringify(empty.body));
+  assert.equal(empty.body.code, CODES.unsupported);
+  assert.match(empty.body.error, /is older and does not read one slice/);
+});
+
 test('an evidence correction from a paired relay asks the slices right on the caller; refused there, nothing is sent', async () => {
   const B = 'b'.repeat(40);
   const prepare = (w) => {
@@ -1192,6 +1239,9 @@ test('a write\'s version goes to a home that checks it: a stale one is refused t
   const stale = await w.oak.run('update_slice', { relay: 'tin-test', project: 'quince', slice: 's1', state: 'ready', version: version + 1 });
   assert.equal(stale.status, 409, JSON.stringify(stale.body));
   assert.equal(stale.body.code, E.conflict);
+  // The refusal carries the slice as it is now and says how to retry.
+  assert.deepEqual([stale.body.details.slice.key, stale.body.details.slice.version, stale.body.details.slice.state], ['s1', version, 'planned']);
+  assert.match(stale.body.error, new RegExp(`the slice as it is now is in details\\.slice: if your change still holds, retry with version ${version}\\. Nothing was changed\\.$`));
   assert.equal(w.tin.slice(w.quince.id, 's1').state, 'planned');
   assert.equal(w.tin.history(), before);
   const current = await w.oak.run('update_slice', { relay: 'tin-test', project: 'quince', slice: 's1', state: 'ready', version });

@@ -15,7 +15,7 @@ import {
   writeToolsPolicy,
 } from './conversation-tools-policy.mjs';
 
-// A conversation's tools policy (S3.7): what the bootstrap stores, what a
+// A conversation's tools policy: what the bootstrap stores, what a
 // compaction carries, when a step token counts, and which launches are refused.
 
 const STAMP = '2026-12-01T10:00:00.000Z';
@@ -33,7 +33,7 @@ function makeDb(conversations = []) {
 const asInternal = () => tagPrincipal({ body: {}, headers: {} }, { kind: 'internal' });
 const asKind = (principal) => tagPrincipal({ body: {}, headers: {} }, principal);
 
-test('readToolsPolicy and writeToolsPolicy: the two policies, nothing else, and \'\' for a missing conversation (S3.7)', () => {
+test('readToolsPolicy and writeToolsPolicy: the two policies, nothing else, and \'\' for a missing conversation', () => {
   const db = makeDb([{ id: 'c-plain' }, { id: 'c-decision', policy: 'decision' }, { id: 'c-none', policy: 'none' }, { id: 'c-odd', policy: 'everything' }]);
   try {
     assert.deepEqual(CONVERSATION_TOOLS_POLICIES, ['decision', 'none']);
@@ -54,7 +54,7 @@ test('readToolsPolicy and writeToolsPolicy: the two policies, nothing else, and 
   }
 });
 
-test('stepTokenConversation: only while the conversation is there, not archived, with a policy (S3.7)', () => {
+test('stepTokenConversation: only while the conversation is there, not archived, with a policy', () => {
   const db = makeDb([
     { id: 'c-decision', policy: 'decision' },
     { id: 'c-none', policy: 'none' },
@@ -83,12 +83,12 @@ test('stepTokenConversation: only while the conversation is there, not archived,
   }
 });
 
-test('enforcesToolsPolicy: the Claude-based providers only (S3.7)', () => {
+test('enforcesToolsPolicy: the Claude-based providers only', () => {
   for (const provider of ['claude', 'claude-api', 'deepseek', ' Claude ', 'DEEPSEEK']) assert.equal(enforcesToolsPolicy(provider), true, provider);
   for (const provider of ['github', 'openai', 'cursor', 'grok', 'claude-cloud', '', null, undefined]) assert.equal(enforcesToolsPolicy(provider), false, String(provider));
 });
 
-test('bootstrapToolsPolicy: only the relay\'s own call sets a policy; an unknown one or a provider that cannot enforce it is refused (S3.7)', () => {
+test('bootstrapToolsPolicy: only the relay\'s own call sets a policy; an unknown one or a provider that cannot enforce it is refused', () => {
   // The internal caller with an enforcing provider: stored as asked.
   assert.deepEqual(bootstrapToolsPolicy(asInternal(), { toolsPolicy: 'decision' }, 'claude'), { policy: 'decision' });
   assert.deepEqual(bootstrapToolsPolicy(asInternal(), { toolsPolicy: 'none' }, 'deepseek'), { policy: 'none' });
@@ -137,7 +137,7 @@ test('bootstrapToolsPolicy: only the relay\'s own call sets a policy; an unknown
   assert.equal(none.refusal.body.error, 'tools: false is not enforced by the default provider', '\'none\' is `tools: false` in the pipeline');
 });
 
-test('carryToolsPolicyToCompacted: the successor keeps its source\'s policy; none is none (S3.7)', () => {
+test('carryToolsPolicyToCompacted: the successor keeps its source\'s policy; none is none', () => {
   const db = makeDb([
     { id: 'c-source', policy: 'decision' },
     { id: 'c-target' },
@@ -167,7 +167,7 @@ test('carryToolsPolicyToCompacted: the successor keeps its source\'s policy; non
   }
 });
 
-test('toolsPolicyLaunchRefusal: a policy under a provider that cannot enforce it, and nothing else (S3.7)', () => {
+test('toolsPolicyLaunchRefusal: a policy under a provider that cannot enforce it, and nothing else', () => {
   for (const policy of ['decision', 'none']) {
     for (const provider of ['claude', 'claude-api', 'deepseek']) assert.equal(toolsPolicyLaunchRefusal(policy, provider), '', `${policy} ${provider}`);
     for (const provider of ['github', 'openai', 'cursor', 'grok', 'claude-cloud']) {

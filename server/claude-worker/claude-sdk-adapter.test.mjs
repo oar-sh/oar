@@ -78,6 +78,8 @@ test('startClaudeSession builds streaming-input query options', async () => {
   assert.equal(captured.options.permissionMode, 'plan');
   assert.equal(captured.options.includePartialMessages, true);
   assert.equal(captured.options.forwardSubagentText, true);
+  // The settings stay on argv, also once the SDK's default moves to 'initialize'.
+  assert.equal(captured.options.settingsDelivery, 'argv');
   assert.equal(captured.options.abortController, abortController);
   assert.equal(typeof captured.options.canUseTool, 'function');
 

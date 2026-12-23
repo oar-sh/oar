@@ -4,6 +4,11 @@
 // one shown once). Also the security notices banner under the header: a new
 // relay token recommended after the upgrade, and a token changed outside OAR.
 //
+// Safe folders: the folders in which a delete Claude Code marks as
+// person-only runs without the Safety check card (GET and POST
+// /api/settings/claude, `safeFolders`; shared/claude-safe-folders.mjs). The
+// relay checks each folder and answers why one cannot be safe.
+//
 // Every route here is the person's (a browser session or the owner token);
 // agents and paired relays are refused by the relay. Labels, user agents and
 // addresses go into the page as text only.
@@ -109,6 +114,10 @@ let recommendations = [];
 const signinOutcomes = new Map();
 // When the owner token's record of non-browser uses began (GET owner-token).
 let ownerTokenUseSince = null;
+// The safe folders as the relay last answered them: [{ path, label }].
+let safeFolders = [];
+let safeFoldersLoaded = false;
+let safeFoldersStatus = '';
 
 function el(id) {
   return document.getElementById(id);
@@ -877,7 +886,97 @@ export async function rotateOwnerToken() {
 
 // ─── The section ─────────────────────────────────────────────────────────────
 
+// ─── Safe folders ────────────────────────────────────────────────────────────
+
+/** A safe folder's row text: its label and path, or the path alone. */
+export function describeSafeFolder(folder) {
+  const folderPath = toText(folder?.path);
+  const label = toText(folder?.label);
+  return label ? `${label} — ${folderPath}` : folderPath;
+}
+
+export function renderSafeFolders() {
+  const list = el('safe-folders-list');
+  if (!list) return;
+  list.replaceChildren(...safeFolders.map((folder) => {
+    const row = document.createElement('div');
+    row.className = 'security-session-row safe-folder-row';
+    row.dataset.path = toText(folder.path);
+    const text = document.createElement('span');
+    text.className = 'security-session-name';
+    text.textContent = describeSafeFolder(folder);
+    const remove = rowButton('Remove', () => removeSafeFolder(folder.path), { disabled: busy.has('safe-folders'), className: 'safe-folder-remove' });
+    remove.setAttribute('aria-label', `Remove the safe folder ${describeSafeFolder(folder)}`);
+    row.append(text, remove);
+    return row;
+  }));
+  const status = safeFoldersStatus
+    || (!safeFoldersLoaded ? 'Loading the safe folders…' : (safeFolders.length ? '' : 'No safe folders: every Safety check shows its card.'));
+  setStatus('safe-folders-status', safeFoldersStatus ? 'error' : '', status);
+  const add = el('safe-folders-add-btn');
+  if (add) add.disabled = busy.has('safe-folders');
+}
+
+async function loadSafeFolders() {
+  try {
+    const payload = await apiFetchOrThrow('/api/settings/claude');
+    if (!payload) return;
+    safeFolders = Array.isArray(payload.safeFolders) ? payload.safeFolders : [];
+    safeFoldersLoaded = true;
+    safeFoldersStatus = '';
+  } catch (error) {
+    safeFoldersStatus = `Could not load the safe folders: ${error?.message || 'unknown error'}`;
+  }
+}
+
+/** Saves the whole list; the relay checks every folder and keeps the old list on a refusal. */
+export async function saveSafeFolders(next) {
+  busy.add('safe-folders');
+  renderSafeFolders();
+  try {
+    const payload = await apiFetchOrThrow('/api/settings/claude', {
+      method: 'POST',
+      body: JSON.stringify({ safeFolders: next.map((folder) => ({ path: toText(folder.path), label: toText(folder.label) })) }),
+    });
+    if (payload && Array.isArray(payload.safeFolders)) safeFolders = payload.safeFolders;
+    safeFoldersLoaded = true;
+    safeFoldersStatus = '';
+    return true;
+  } catch (error) {
+    safeFoldersStatus = `Not saved: ${error?.message || 'unknown error'}`;
+    return false;
+  } finally {
+    busy.delete('safe-folders');
+    renderSafeFolders();
+  }
+}
+
+export async function addSafeFolder(folderPath, label = '') {
+  if (!toText(folderPath)) return false;
+  return saveSafeFolders([...safeFolders, { path: folderPath, label }]);
+}
+
+export async function removeSafeFolder(folderPath) {
+  return saveSafeFolders(safeFolders.filter((folder) => folder.path !== folderPath));
+}
+
+function bindSafeFolderControls() {
+  const form = el('safe-folders-form');
+  if (!form || form.dataset.bound === 'true') return;
+  form.dataset.bound = 'true';
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const pathInput = el('safe-folders-path-input');
+    const labelInput = el('safe-folders-label-input');
+    if (await addSafeFolder(pathInput?.value, labelInput?.value)) {
+      if (pathInput) pathInput.value = '';
+      if (labelInput) labelInput.value = '';
+    }
+  });
+}
+
 function bindControls() {
+  bindSafeFolderControls();
   if (controlsBound) return;
   const others = el('security-signout-others-btn');
   if (!others) return;
@@ -896,13 +995,14 @@ export function renderSecuritySection() {
   renderBrowserSessions();
   renderSigninLink();
   renderOwnerToken();
+  renderSafeFolders();
 }
 
 /** Called when Settings opens and when the Security tab comes into view. */
 export async function refreshSecuritySection() {
   if (IS_SHARED_VIEW) return;
   renderSecuritySection();
-  await Promise.all([loadBrowserSessions(), loadOwnerToken()]);
+  await Promise.all([loadBrowserSessions(), loadOwnerToken(), loadSafeFolders()]);
   renderSecuritySection();
 }
 
@@ -1241,6 +1341,9 @@ export function resetSecuritySettingsForTests() {
   recommendations = [];
   signinOutcomes.clear();
   ownerTokenUseSince = null;
+  safeFolders = [];
+  safeFoldersLoaded = false;
+  safeFoldersStatus = '';
 }
 
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {

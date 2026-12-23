@@ -8,6 +8,7 @@ export const SEGMENT_HELP = Object.freeze({
   agent: 'Sends its prompt to an AI session and waits for that session to report the outputs.',
   script: 'Runs a program on the relay (e.g. a test or build script) and reads its outputs from a file.',
   image: 'Asks an image model for pictures; the pictures become its outputs.',
+  audio: 'Speaks its prompt with an OpenAI Realtime voice; the audio file becomes its output. One voice per step.',
   check: 'An AI session judges another step\'s work and answers ok or not, with findings. Not ok fails it, so its failure policy can send the work back.',
   owner_gate: 'Stops the run and asks you on a card; the option you pick decides where the run goes on.',
   branch: 'Picks one way on by a condition on its inputs (first rule that holds, else "else"). The other ways are skipped.',
@@ -66,6 +67,7 @@ export const FIELD_HELP = Object.freeze({
 
   'limits.images_per_run': 'The most pictures one run may make.',
   'limits.image_spend_per_day_usd': 'The most this pipeline may spend on pictures per day, in US dollars.',
+  'limits.audio_per_run': 'The most audio clips one run may make.',
 
   'project.key': 'The project the runs belong to.',
   'project.milestone': 'The milestone in that project.',
@@ -84,7 +86,10 @@ export const FIELD_HELP = Object.freeze({
   'when_rule.then': 'The segment to go on with when the condition holds.',
 
   'segment.agent.timeout_minutes': 'How long the step may take. Without one, a step whose agent never reports waits forever.',
-  'segment.script.command': 'The program and its arguments, one per row. Takes placeholders like {{ inputs.x }}.',
+  'segment.script.command': 'A program on this relay and its arguments, one per row. Takes placeholders like {{ inputs.x }}. Use either this or script.',
+  'segment.script.script': 'The name of one of this pipeline\'s own scripts. The step runs its newest revision. Use either this or command.',
+  'segment.script.args': 'Arguments for the script, one per row. Takes placeholders like {{ inputs.x }}.',
+  'segment.script.program': 'What runs the script: auto picks one from the file ending; or python, bash, node, powershell, cmd, or your own program as a list.',
   'segment.script.relay': 'Run the script on a paired relay instead of this one.',
   'segment.script.offline': 'With relay: skip makes the step skipped (not failed) when that relay is offline; its dependents are skipped too. Default fail.',
   'segment.script.needs': 'gpu: wait for the relay\'s single GPU slot, so GPU jobs run one at a time.',
@@ -94,6 +99,12 @@ export const FIELD_HELP = Object.freeze({
   'segment.image.quality': 'The picture quality, e.g. high.',
   'segment.image.count': 'How many pictures to make.',
   'segment.image.timeout_minutes': 'How long the step may take.',
+  'segment.audio.model': 'The OpenAI Realtime model, e.g. gpt-realtime-2.1-mini.',
+  'segment.audio.voice': 'The voice, e.g. marin, cedar, coral or sage.',
+  'segment.audio.format': 'wav, or pcm for raw 24 kHz 16-bit mono. Convert to mp3 or others with a script step.',
+  'segment.audio.instructions': 'How to speak: tone, emotion, pace.',
+  'segment.audio.speed': 'How fast to speak, 0.25 to 1.5 (1 is normal).',
+  'segment.audio.timeout_minutes': 'How long the step may take.',
   'segment.check.executor_must_differ_from': 'The segment whose session may not do this check, so work is never judged by the session that made it.',
   'segment.check.on': 'Accepted, but routes nothing yet; use the failure policy to send work back.',
   'segment.check.timeout_minutes': 'How long the check may take.',
@@ -129,7 +140,7 @@ export const FIELD_HELP = Object.freeze({
 
   'control.type': 'switch: on or off. Its value lives on the relay, not in the file.',
   'control.title': 'The label shown next to the switch.',
-  'control.default': 'The value before anyone flips it, and after its key is renamed.',
+  'control.default': 'Kept in the file but not used: every switch starts off, also after its key is renamed, until someone turns it on.',
 });
 
 /** The help for property `key` in `scope`, or ''. */

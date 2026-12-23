@@ -1,4 +1,4 @@
-// The request of an http segment (plan S4.5), once its url, headers and body
+// The request of an http segment, once its url, headers and body
 // are filled (shared/pipeline-placeholders.mjs; secrets included):
 //
 // - http: and https: only.

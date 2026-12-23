@@ -150,7 +150,7 @@ async function startRelay(t, { filePlatform = HOST_PLATFORM, drives = null } = {
   app.set('trust proxy', 'loopback');
   app.use(express.json());
   app.post('/api/auth/session', relayAuth.signIn);
-  const mutationRoutes = ['/api/drives/mkdir', '/api/drives/rename', '/api/drives/delete', '/api/repo/mkdir', '/api/repo/rename', '/api/repo/delete'];
+  const mutationRoutes = ['/api/drives/mkdir', '/api/drives/rename', '/api/drives/delete', '/api/drives/upload', '/api/repo/mkdir', '/api/repo/rename', '/api/repo/delete', '/api/repo/upload'];
   for (const key of ['GET /api/drives/file', 'GET /api/files/{*splat}', 'POST /api/files/capability', ...mutationRoutes.map((route) => `POST ${route}`)]) {
     const [method, routePath] = key.split(' ');
     const handler = routes.get(key);
@@ -161,10 +161,10 @@ async function startRelay(t, { filePlatform = HOST_PLATFORM, drives = null } = {
   const port = await listenOnFetchablePort(server, '127.0.0.1');
   t.after(() => new Promise((resolve) => server.close(resolve)));
   const base = `http://127.0.0.1:${port}`;
-  const call = (route, { method = 'GET', headers = {}, body } = {}) => fetch(`${base}${route}`, {
+  const call = (route, { method = 'GET', headers = {}, body, rawBody } = {}) => fetch(`${base}${route}`, {
     method,
     headers: { 'Sec-Fetch-Site': 'same-origin', ...(body ? { 'Content-Type': 'application/json' } : {}), ...headers },
-    body: body ? JSON.stringify(body) : undefined,
+    body: rawBody ?? (body ? JSON.stringify(body) : undefined),
   });
   async function signIn() {
     const response = await call('/api/auth/session', { method: 'POST', headers: { Authorization: `Bearer ${OWNER_TOKEN}` }, body: { deviceId: crypto.randomUUID() } });
@@ -362,6 +362,21 @@ test('the explorer changes: the relay\'s own files, and folders holding them, ar
     ['/api/repo/rename', { path: 'state', newName: 'moved' }],
     ['/api/repo/mkdir', { path: 'state/data', name: 'copilot.db' }],
   ];
+  // Uploads: the bytes in the body, the folder and name in the query; onto a
+  // protected file (overwrite or not), a protected name, through the link.
+  const refusedUploads = [
+    ['/api/drives/upload', { path: relay.dataDir, name: 'relay-secrets.json', overwrite: '1' }],
+    ['/api/drives/upload', { path: relay.dataDir, name: 'oar.db' }],
+    ['/api/drives/upload', { path: relay.dataDir, name: 'oar.db-shm' }],
+    ['/api/drives/upload', { path: path.dirname(relay.configPath), name: 'config.json', overwrite: '1' }],
+    ['/api/repo/upload', { path: 'state/data', name: 'oar.db-wal', overwrite: '1' }],
+    ['/api/repo/upload', { path: '', name: 'innocent.bin', overwrite: '1' }],
+  ];
+  const upload = (route, query, headers) => relay.call(`${route}?${new URLSearchParams(query)}`, {
+    method: 'POST',
+    headers: { ...headers, 'Content-Type': 'application/octet-stream' },
+    rawBody: 'replaced bytes',
+  });
   for (const [who, headers] of Object.entries(principals)) {
     for (const [route, body] of refused) {
       const response = await relay.call(route, { method: 'POST', headers, body });
@@ -369,6 +384,21 @@ test('the explorer changes: the relay\'s own files, and folders holding them, ar
       assert.equal(response.status, 403, label);
       assert.equal(await codeOf(response), 'FILE_PROTECTED', label);
     }
+    for (const [route, query] of refusedUploads) {
+      const response = await upload(route, query, headers);
+      const label = `${who} ${route} ${JSON.stringify(query)}`;
+      assert.equal(response.status, 403, label);
+      assert.equal(await codeOf(response), 'FILE_PROTECTED', label);
+    }
+  }
+  assert.equal(fs.readFileSync(relay.dbPath, 'utf8'), 'database bytes');
+  assert.equal(fs.readFileSync(`${relay.dbPath}-wal`, 'utf8'), 'wal bytes');
+  assert.ok(!fs.existsSync(path.join(relay.dataDir, 'oar.db-shm')));
+  assert.notEqual(fs.readFileSync(relay.configPath, 'utf8'), 'replaced bytes');
+  // A plain file uploads, for each of them.
+  for (const [who, headers] of Object.entries(principals)) {
+    const response = await upload('/api/repo/upload', { path: '', name: `from-${who}.txt` }, headers);
+    assert.equal(response.status, 200, who);
   }
   for (const kept of [secrets, relay.dbPath, `${relay.dbPath}-wal`, relay.configPath, path.join(relay.dataDir, 'notes.txt'), path.join(relay.dataDir, 'old', 'deeper', 'copy.db'), path.join(relay.workspace, 'innocent.bin')]) {
     assert.ok(fs.existsSync(kept), kept);

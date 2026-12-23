@@ -310,3 +310,18 @@ test('finalizeResult with an explicit text keeps that text', () => {
   assert.equal(done.payload.text, 'Given reply.');
   assert.equal(done.payload.done, true);
 });
+
+test('a tool call frame marks its activity line as a tool start; a plan line is no tool', async () => {
+  const { isToolStartAction } = await import('../../shared/worker-runtime/turn-started.mjs');
+  const normalizer = createSdkMessageNormalizer();
+  const [tool] = normalizer.normalizeAcpUpdate({
+    sessionUpdate: 'tool_call',
+    toolCallId: 'call-1',
+    title: 'Run ls',
+    kind: 'execute',
+    rawInput: { command: 'ls' },
+  });
+  assert.equal(isToolStartAction(tool), true);
+  const [plan] = normalizer.normalizeAcpUpdate({ sessionUpdate: 'plan', entries: [{ content: 'Step one' }] });
+  assert.equal(isToolStartAction(plan), false);
+});

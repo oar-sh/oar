@@ -17,6 +17,8 @@ import {
   isStaleAttemptError,
 } from '../claude-worker/claude-turn-publisher.mjs';
 import { summarizeToolInput } from '../claude-worker/sdk-message-normalizer.mjs';
+import { createFinishedTurnStore } from '../../shared/worker-runtime/finished-turns.mjs';
+import { registerContinuationRow } from '../../shared/worker-runtime/continuation-registration.mjs';
 import {
   cloudSessionTokenTotals,
   createClaudeCloudEventNormalizer,
@@ -189,6 +191,17 @@ export function createClaudeCloudSessionRunner({
   // How often a turn the session starts by itself (see followStrayTurn) is
   // registered again when the relay does not answer.
   continuationRetryDelayMs = 1_000,
+  // While the relay cannot be reached or answers 5xx, that registration goes
+  // on for this long, the pause doubling up to its cap; a relay that answers
+  // without a row gets three tries.
+  continuationOutageWindowMs = 30 * 60_000,
+  continuationOutageMaxDelayMs = 60_000,
+  // The turns this worker finished, kept until the relay has their result
+  // (shared/worker-runtime/finished-turns.mjs).
+  finishedTurns: finishedTurnsOption = null,
+  // Reports a delivered turn's start and first tool call to the relay
+  // (shared/worker-runtime/turn-started.mjs); the publisher builds one when absent.
+  turnStartReporter = null,
   // How long a turn stays open for background work of the cloud agent (a
   // subagent, a long command) after the agent ended its own turn; the relay's
   // background-task timeout replaces it when a delivery carries one.
@@ -209,7 +222,8 @@ export function createClaudeCloudSessionRunner({
   // does not answer (attachOnStart); three tries in all.
   bindingRetryMs = 5_000,
 } = {}) {
-  const publisher = createClaudeTurnPublisher({ api, dbg });
+  const finishedTurns = finishedTurnsOption || createFinishedTurnStore({ api, dbg });
+  const publisher = createClaudeTurnPublisher({ api, dbg, finishedTurns, turnStartReporter });
   // The account's usage limit as the sandbox's Claude Code reports it: the
   // same events as a local session's, so the same tracker decides when a
   // failed turn was refused at the limit (the relay then pauses the
@@ -312,7 +326,7 @@ export function createClaudeCloudSessionRunner({
   // Crash-guard shape: the attempt id fences the dying worker's requeue.
   function getActiveQueueAttempt() {
     if (!turn?.message?.id) return null;
-    return { id: String(turn.message.id), attemptId: turn.message.attemptId || null };
+    return { id: String(turn.message.id), attemptId: turn.message.attemptId || null, ...publisher.turnStarts.requeueFields(turn.message) };
   }
 
   function isTurnActive() {
@@ -379,7 +393,7 @@ export function createClaudeCloudSessionRunner({
   }
 
   async function requeue(message) {
-    await api('POST', '/api/requeue', { messageId: message.id, ...attemptFields(message) }).catch((error) => {
+    await api('POST', '/api/requeue', { messageId: message.id, ...attemptFields(message), ...publisher.turnStarts.requeueFields(message) }).catch((error) => {
       if (isStaleAttemptError(error)) dbg('requeue refused as stale_attempt', message.id);
     });
   }
@@ -586,22 +600,23 @@ export function createClaudeCloudSessionRunner({
    * until its `result`, which the next delivery's bookkeeping accounts for.
    */
   async function openStrayTurn(sequence, payload, type) {
-    const operationId = crypto.randomUUID();
-    let response = null;
-    for (let attempt = 0; attempt < 3 && !response?.messageId; attempt += 1) {
-      response = await api('POST', '/api/continuation-turn', {
+    const { response, outcome } = await registerContinuationRow({
+      api,
+      body: {
         conversationId: sdkSessionId,
         sdkSessionId,
         relayMode: 'agent',
         trigger: type === 'user' ? 'cloud_client_message' : 'cloud_turn',
-        operationId,
-      }).catch((error) => {
-        dbg('stray turn registration failed', error?.message || String(error));
-        return null;
-      });
-      if (!response?.messageId) await sleep(continuationRetryDelayMs);
-    }
-    if (!response?.messageId) {
+      },
+      retryDelayMs: continuationRetryDelayMs,
+      outageWindowMs: continuationOutageWindowMs,
+      outageMaxDelayMs: continuationOutageMaxDelayMs,
+      pauseAfterLastRefusal: true,
+      onFailure: (error) => dbg('stray turn registration failed', error?.message || String(error)),
+      now,
+      sleep,
+    });
+    if (outcome !== 'registered') {
       dbg('stray cloud turn not registered; skipping it until its result');
       session.unfinishedTurns += 1;
       // No turn here will end the wait on its `result`; the session's
@@ -753,6 +768,8 @@ export function createClaudeCloudSessionRunner({
 
   async function dispatchAction(t, action, { answered = null } = {}) {
     const { channel, payload } = action;
+    // A turn the session started by itself (a continuation row) reports nothing.
+    if (t.message.kind !== 'continuation') publisher.noteTurnAction(t.message, action);
     if (channel === 'push') {
       await reportSession(t.message, { pushedBranch: payload.branch });
       return;
@@ -1595,6 +1612,7 @@ export function createClaudeCloudSessionRunner({
   }
 
   return {
+    finishedTurns,
     handlePendingPayload,
     getActiveQueueMessageId,
     getActiveQueueAttempt,

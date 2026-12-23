@@ -1,4 +1,4 @@
-// The Pipelines view's run viewer (S9 items 6 and 7): a pipeline's run
+// The Pipelines view's run viewer: a pipeline's run
 // list, a run on the canvas (each segment's state and attempt, the wires
 // into a running step animated, a waiting gate glowing), the run's steps,
 // and a step's detail: its inputs and outputs as pretty-printed JSON, the
@@ -8,7 +8,7 @@
 // Every text from the server is drawn as text (textContent), never as markup.
 //
 // File values (file, image, model3d, … refs: { relay, path, bytes, … }) are
-// shown as JSON until FILES-IMAGES (S6) registers its view with
+// shown as JSON until the file view registers itself with
 // useFileRefView: images inline, file links with their size, 3D previews.
 
 import { edgesOf } from './pipeline-model-edit.mjs';
@@ -99,15 +99,15 @@ export function prettyJson(value) {
   }
 }
 
-/** Whether `value` is a file or folder ref (S6): { relay, path, … }. */
+/** Whether `value` is a file or folder ref: { relay, path, … }. */
 export function isFileRef(value) {
   return isMap(value) && typeof value.path === 'string' && typeof value.relay === 'string';
 }
 
-// FILES-IMAGES (S6) registers how a file ref shows: (doc, ref, { port }) => Element | null.
+// The file view registers how a file ref shows: (doc, ref, { port }) => Element | null.
 let fileRefView = null;
 
-/** The hook for S6: how a file ref is drawn in the step detail (null: as JSON). */
+/** The hook for the file view: how a file ref is drawn in the step detail (null: as JSON). */
 export function useFileRefView(view) {
   fileRefView = typeof view === 'function' ? view : null;
 }
@@ -122,12 +122,12 @@ export function runRefText(ref) {
   return `${toText(ref?.pipelineKey) || 'a pipeline'} run ${Number(ref?.seq) || '?'}`;
 }
 
-/** "child of render run 4": a child run's parent (S14.7). */
+/** "child of render run 4": a child run's parent. */
 export function childOfText(parent) {
   return `child of ${runRefText(parent)}`;
 }
 
-// A link to a run of this pipeline or of another one (S14.7).
+// A link to a run of this pipeline or of another one.
 function runLink(doc, ref, text) {
   const node = button(doc, 'pipeline-run-link', text, { runOpenRun: toText(ref?.runId), runOpenPipeline: toText(ref?.pipelineId) });
   node.title = `Open ${runRefText(ref)}`;
@@ -363,7 +363,7 @@ export function renderRunHead(doc, { run, tree = null, headVersion = null, loadi
 }
 
 /**
- * The call tree a run is in (S14.7), from its root down: each run a link
+ * The call tree a run is in, from its root down: each run a link
  * with its state, the open run marked. Null when the run calls no pipeline
  * and none calls it.
  */
@@ -476,7 +476,7 @@ function renderValue(doc, port, value) {
   return el(doc, 'pre', 'pipeline-json', prettyJson(value));
 }
 
-/** A port map as a list: each port's name, then its value as JSON (or S6's file view). */
+/** A port map as a list: each port's name, then its value as JSON (or the file view). */
 export function renderValues(doc, title, values, { empty = 'none' } = {}) {
   const root = el(doc, 'div', 'pipeline-run-values');
   root.append(el(doc, 'h3', 'pipeline-run-section', title));
@@ -501,9 +501,11 @@ export function renderValues(doc, title, values, { empty = 'none' } = {}) {
  * inputs and outputs, and its log tail. `log` is { loading, failed, exists,
  * text, hasMoreBefore } or null (not asked yet). `back` adds "← Steps"
  * (narrow screens). `children` are the child runs the step started
- * (childRunsOf), each opened from here (S14.7).
+ * (childRunsOf), each opened from here. `script` (stepScript) is the
+ * stored script the step ran, linked to that revision in the Scripts tab
+ * (by id: a script renamed or deleted since is found there too).
  */
-export function renderStepDetail(doc, { step, segmentType = '', log = null, back = false, children = [] } = {}) {
+export function renderStepDetail(doc, { step, segmentType = '', log = null, back = false, children = [], script = null } = {}) {
   const root = el(doc, 'div', 'pipeline-step-detail');
   const head = el(doc, 'div', 'pipeline-editor-title');
   if (back) head.append(button(doc, 'chat-title-action-btn', '← Steps', { runStepBack: '1' }));
@@ -521,6 +523,11 @@ export function renderStepDetail(doc, { step, segmentType = '', log = null, back
   const relay = toText(step?.executor?.relay);
   if (relay && relay !== 'this') facts.append(el(doc, 'span', '', `on relay ${relay}`));
   if (toText(step?.route)) facts.append(el(doc, 'span', '', `went on to ${toText(step.route)}`));
+  if (script) {
+    const link = button(doc, 'pipeline-run-script-link', `${script.name}, rev ${script.rev}`, { runScript: script.id, runScriptRev: String(script.rev) });
+    link.title = `Open revision ${script.rev} of ${script.name} in the Scripts tab`;
+    facts.append(link);
+  }
   for (const read of Array.isArray(step?.relays) ? step.relays : []) facts.append(el(doc, 'span', '', relayReadText(read)));
   if (step?.superseded) facts.append(el(doc, 'span', '', 'superseded by a later attempt'));
   if (facts.childElementCount) root.append(facts);
@@ -569,6 +576,18 @@ function renderLog(doc, log, stepId) {
 }
 
 /**
+ * The stored script a step ran: the step's segment names it (`script` in the
+ * run's own model) and the run keeps the revision it took (`run.scripts`,
+ * { <name>: { id, rev } }). { name, id, rev }, or null.
+ */
+export function stepScript(run, model, step) {
+  const name = toText(model?.segments?.[step?.segment]?.script);
+  const kept = name && isMap(run?.scripts) ? run.scripts[name] : null;
+  if (!isMap(kept) || !toText(kept.id) || !Number.isInteger(Number(kept.rev))) return null;
+  return { name, id: toText(kept.id), rev: Number(kept.rev) };
+}
+
+/**
  * An open run: its head, then (wide) the canvas with the steps or the
  * picked step's detail beside it, or (narrow, no canvas) the steps or the
  * picked step's detail below it.
@@ -583,6 +602,7 @@ export function renderRunBody(doc, { run, tree = null, steps = [], model = null,
     log,
     back: true,
     children: childRunsOf(tree, run.id, step.id),
+    script: stepScript(run, model, step),
   }) : null;
   if (narrow || !canvas) {
     root.append(detail || renderStepList(doc, { steps, model }));
@@ -604,6 +624,7 @@ export function isRunEdgeOf(detail, pipelineId) {
 
 // The run viewer's look; pipelines-ui.js adds it with the view's.
 export const PIPELINE_RUN_VIEWER_CSS = `
+  .pipeline-run-script-link { padding: 0; border: 0; background: none; color: var(--accent); font: inherit; text-decoration: underline; cursor: pointer; }
   .pipeline-runs, .pipeline-run-view, .pipeline-step-detail, .pipeline-run-head, .pipeline-run-steps { display: grid; gap: calc(8px * var(--ui-scale)); min-width: 0; }
   .pipeline-run-list, .pipeline-step-list { list-style: none; margin: 0; padding: 0; display: grid; gap: calc(6px * var(--ui-scale)); }
   .pipeline-run-row { display: grid; gap: calc(4px * var(--ui-scale)); padding: calc(8px * var(--ui-scale)); border: 1px solid var(--border); border-radius: calc(8px * var(--ui-scale)); background: var(--bg2); cursor: pointer; min-height: 44px; overflow-wrap: anywhere; }

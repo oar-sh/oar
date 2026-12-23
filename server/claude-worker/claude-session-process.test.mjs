@@ -75,15 +75,68 @@ test('a delivered attempt id is echoed on every write for the row', async () => 
   assert.equal(writes.every((call) => call.body.attemptId === 'attempt-1'), true);
 });
 
-test('a response rejected with a non-409 still requeues, fenced to the attempt', async () => {
-  const stub = makeApiStub({ failRoutes: new Set(['/api/response']) });
+test('a finished turn whose response the relay cannot store is kept, never requeued, and a redelivery posts it', async () => {
+  // The 17.12 duplicates: the relay could not write the result, the worker
+  // requeued the row, and the prompt ran a second time.
+  let relayDown = true;
+  const stub = makeApiStub({
+    routeResponses: {
+      '/api/response': () => {
+        if (relayDown) throw Object.assign(new Error('HTTP 500 /api/response: SQLITE_FULL'), { status: 500, detail: 'SQLITE_FULL' });
+        return { ok: true };
+      },
+    },
+  });
+  let starts = 0;
   const runner = makeRunner({
     stub,
-    startImpl: () => fakeTurn([initMessage('native-1'), resultMessage('done', 'native-1')]),
+    startImpl: () => { starts += 1; return fakeTurn([initMessage('native-1'), resultMessage('done', 'native-1')]); },
   });
   await runner.handlePendingPayload({ message: { ...baseMessage, attemptId: 'attempt-1' } });
-  const requeue = stub.calls.find((call) => call.routePath === '/api/requeue');
-  assert.deepEqual(requeue.body, { messageId: 'q-1', attemptId: 'attempt-1' });
+  assert.equal(stub.calls.some((call) => call.routePath === '/api/requeue'), false, 'a turn that ran is never requeued');
+  assert.deepEqual(runner.finishedTurns.heldIds(), ['q-1']);
+  // The relay requeued the row on its own and delivers it again.
+  relayDown = false;
+  assert.equal(runner.finishedTurns.redeliver({ id: 'q-1', attemptId: 'attempt-2' }), true);
+  const repost = await waitFor(
+    () => stub.calls.find((call) => call.routePath === '/api/response' && call.body.attemptId === 'attempt-2'),
+    { label: 'result posted under the new attempt' },
+  );
+  assert.equal(repost.body.text, 'done');
+  assert.deepEqual(runner.finishedTurns.heldIds(), []);
+  assert.equal(starts, 1, 'the prompt ran once');
+  runner.finishedTurns.stop();
+});
+
+test('continuation registration goes on while the relay answers 5xx, and is still discarded after three refusals', async () => {
+  let registrationCalls = 0;
+  const stub = makeApiStub({
+    routeResponses: {
+      '/api/continuation-turn': () => {
+        registrationCalls += 1;
+        if (registrationCalls <= 5) throw Object.assign(new Error('HTTP 503 /api/continuation-turn: RELAY_STORAGE_HOLD'), { status: 503 });
+        return { messageId: 'cont-held', attemptId: 'attempt-cont-held' };
+      },
+    },
+  });
+  const turn = scriptedTurn();
+  const runner = makeRunner({ stub, startImpl: () => turn, continuationRetryDelayMs: 1, continuationOutageWindowMs: 60_000, continuationOutageMaxDelayMs: 4 });
+  const pending = runner.handlePendingPayload({ message: { ...baseMessage } });
+  turn.emit(initMessage('native-1'));
+  turn.emit(backgroundTasksMessage([{ task_id: 'bash-1', task_type: 'local_bash', description: 'e2e suite' }]));
+  turn.emit(resultMessage('Started.', 'native-1'));
+  assert.equal(await pending, true);
+  turn.emit(backgroundTasksMessage([]));
+  turn.emit(taskNotificationMessage('bash-1'));
+  turn.emit(userReplay('<task-notification>bash-1 completed</task-notification>'));
+  turn.emit(assistantText('Done in the background.'));
+  turn.emit(resultMessage('Done in the background.', 'native-1'));
+  const answer = await waitFor(
+    () => stub.calls.find((call) => call.routePath === '/api/response' && call.body.messageId === 'cont-held'),
+    { label: 'continuation answered after the outage' },
+  );
+  assert.equal(answer.body.attemptId, 'attempt-cont-held');
+  assert.equal(registrationCalls, 6, 'five 503s were not three strikes');
 });
 
 test('a stale_attempt 409 on the response drops the reply instead of requeueing', async () => {
@@ -1345,7 +1398,8 @@ test('a handoff whose settle is retrying does not freeze the new turn’s stream
   );
   assert.equal(q1Attempts, 1, 'only the first settle attempt preceded the new turn’s output');
   assert.ok(runner.getActiveQueueMessageIds().some((entry) => entry.id === 'q-1'), 'q-1 stays owned while it retries');
-  const firstQ2Publish = stub.calls.findIndex((call) => call.body?.messageId === 'q-2' && call.routePath !== '/api/activity');
+  // The turn start report is no transcript write: it goes out when q-2's turn opens.
+  const firstQ2Publish = stub.calls.findIndex((call) => call.body?.messageId === 'q-2' && !['/api/activity', '/api/turn-started'].includes(call.routePath));
   const firstQ1Publish = stub.calls.findIndex((call) => call.routePath === '/api/response' && call.body.messageId === 'q-1');
   assert.ok(firstQ1Publish < firstQ2Publish, 'transcript order is kept: q-1’s settle attempt went first');
 
@@ -1400,7 +1454,7 @@ test('a terminal settle that cannot be posted is handed to the heartbeat, still 
 });
 
 test('Stop with steers in flight settles them as stopped, not merged, and never requeues', async () => {
-  // Decision 5: the Stop cut the turn short, so "Handled together with the
+  // The Stop cut the turn short, so "Handled together with the
   // previous reply" would claim an answer that never came. They settle
   // kind='stopped' (the client offers Resend) — still no requeue, since the
   // CLI saw the prompts.
@@ -2222,7 +2276,7 @@ function makeQuestionApi() {
 const askProceed = { questions: [{ question: 'Proceed?', options: [{ label: 'option A' }, { label: 'option B' }] }] };
 
 test('a message sent while a question card is open is held, then steers into the resumed turn', async () => {
-  // Decision 2 of the steering audit: a card is never dropped or bypassed by
+  // A card is never dropped or bypassed by
   // steering. The message is handed back to the queue (no retry penalty) while
   // the card is open, the card is left alone, and the moment it is answered
   // the runner re-arms readiness so the re-delivered message steers in.
@@ -4887,6 +4941,39 @@ test('a mode-append change recycles an idle process but spares one holding tasks
   assert.equal(spawns.length, 2, 'a task-holding process is never recycled for a mode change');
   turns[1].endInput();
   await settled(runner);
+});
+
+// Agent → plan → plan on one live process; `answer` is what the fake SDK's
+// setPermissionMode resolves to. Returns the modes it was asked for.
+async function permissionModeCalls(answer) {
+  const stub = makeApiStub();
+  const asked = [];
+  const turn = scriptedTurn({ echoPushes: true });
+  turn.setPermissionMode = async (mode) => {
+    asked.push(mode);
+    return answer;
+  };
+  const runner = makeRunner({ stub, startImpl: () => turn });
+  const modes = ['agent', 'plan', 'plan'];
+  for (let i = 0; i < modes.length; i += 1) {
+    const pending = runner.handlePendingPayload({ message: { ...baseMessage, id: `q-${i + 1}`, relayMode: modes[i] } });
+    await waitFor(() => turn.pushed.length === i + 1, { label: `push ${i + 1}` });
+    if (i === 0) turn.emit(initMessage('native-1'));
+    turn.emit(resultMessage(`turn ${i + 1}`, 'native-1'));
+    assert.equal(await pending, true);
+  }
+  turn.endInput();
+  await settled(runner);
+  return asked;
+}
+
+test('the mode setPermissionMode answers is the one recorded: another mode is asked for again', async () => {
+  // The SDK applied `default`, not `plan`: the next plan turn asks again.
+  assert.deepEqual(await permissionModeCalls({ mode: 'default' }), ['plan', 'plan']);
+});
+
+test('a setPermissionMode without an answer records the mode asked for', async () => {
+  assert.deepEqual(await permissionModeCalls(undefined), ['plan']);
 });
 
 test('the first import delivery to a process spawned without the import hold gets a fresh one, tasks or not', async () => {

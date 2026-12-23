@@ -164,7 +164,7 @@ import { loadKeepingLiveRows } from './transcript-reload-freshness.mjs';
 import { backgroundTasksSnapshotMark } from './background-tasks-view.mjs';
 import { newerPageReachesEnd } from './transcript-island.mjs';
 import { initPinnedMessagesView, openPinnedMessagesModal, setPinsConversation } from './pinned-messages-view.mjs';
-import { afterContextRender, initContextTabs, leaveContextTab, resetContextTab, wrapContextBody } from './context-media-tab.js';
+import { afterContextRender, contextToolsOffCount, initContextTabs, leaveContextTab, resetContextTab, wrapContextBody } from './context-media-tab.js';
 import { initHiddenMessagesView, openHiddenMessagesModal, setHiddenMessagesConversation } from './hidden-messages-view.mjs';
 import { bindChatSelectionGuard, chatSelectionGuard, isChatInteractionHeld } from './selection-guard.mjs';
 import { loadRepoBrowserTree, openRepoBrowser, closeRepoBrowser, setRepoBrowserSessionInfo, resetWorkspaceRepoBrowserForRootChange } from './attachments-view.js';
@@ -4238,7 +4238,7 @@ async function showUsage() {
   }
 }
 
-async function showContext() {
+async function showContext({ tab = 'context' } = {}) {
   const btn = document.getElementById('context-btn');
   const convId = String(currentConvId || '').trim();
   if (!convId) {
@@ -4252,9 +4252,9 @@ async function showContext() {
     });
     return;
   }
-  // A fresh open shows Context first; Media is one tap away.
+  // A fresh open shows Context first (the composer's tools count opens Tools).
   initContextTabs();
-  resetContextTab(convId);
+  resetContextTab(convId, tab);
   if (btn) {
     btn.textContent = '⏳';
     btn.disabled = true;
@@ -5685,7 +5685,7 @@ async function initApp() {
       },
     });
     // The ⚙ panel and the label row above the message box.
-    initComposerSettings({ isSharedReaderMode, showContext: () => showContext() });
+    initComposerSettings({ isSharedReaderMode, showContext, readToolsOff: () => contextToolsOffCount(currentConvId) });
     // A phone turned sideways: its typing mode folds the label row, with the
     // task chip in it, into floating buttons while the keyboard is up.
     initPhoneLandscape({ isSharedReaderMode });

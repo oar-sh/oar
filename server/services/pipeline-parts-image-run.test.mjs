@@ -286,7 +286,7 @@ test('an agent starts an image pipeline with its own token: the image step reach
   assert.deepEqual([trigger.kind, trigger.actor?.kind, trigger.actor?.conversationId], ['agent', 'agent', AGENT_CONV], 'the agent\'s run');
 });
 
-test('a run the person starts reaches the image provider the same way (E1)', async (t) => {
+test('a run the person starts reaches the image provider the same way', async (t) => {
   const world = await relayWorld(t);
   world.add(IMAGE_PIPE('lighthouse'));
   const { runId, state } = world.engine.trigger({ pipeline: 'lighthouse', source: { kind: 'manual', actor: { kind: 'person' } } });
@@ -295,7 +295,7 @@ test('a run the person starts reaches the image provider the same way (E1)', asy
   assertReachedProvider(world, runId);
 });
 
-test('an agent without the run grant cannot start the pipeline: no run, nothing reaches the provider (E2)', async (t) => {
+test('an agent without the run grant cannot start the pipeline: no run, nothing reaches the provider', async (t) => {
   const world = await relayWorld(t, { grant: false });
   world.add(IMAGE_PIPE('lighthouse'));
   const refused = await world.relayTool('run_pipeline', { pipeline: 'lighthouse' });
@@ -304,7 +304,7 @@ test('an agent without the run grant cannot start the pipeline: no run, nothing 
   assert.equal(world.provider.length, 0);
 });
 
-test('an agent-started run still stops at the image limit with its card, and at the relay\'s daily cap, before anything reaches the provider (E3)', async (t) => {
+test('an agent-started run still stops at the image limit with its card, and at the relay\'s daily cap, before anything reaches the provider', async (t) => {
   const world = await relayWorld(t);
   world.add(IMAGE_PIPE('capped', { limits: '{ images_per_run: 0 }' }));
   const held = await world.relayTool('run_pipeline', { pipeline: 'capped' });

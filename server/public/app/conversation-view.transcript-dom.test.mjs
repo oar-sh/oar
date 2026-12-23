@@ -979,8 +979,8 @@ test('a compaction that ends without a result, or a turn that ends during one, l
 });
 
 // ---------------------------------------------------------------------------
-// Worker-advertised steering (decision 9) and un-steer for the queued lane
-// (decision 8): the composer gate and the pushed rows' Cancel both derive
+// Worker-advertised steering and un-steer for the queued lane:
+// the composer gate and the pushed rows' Cancel both derive
 // from the session worker's heartbeat steering snapshot on the status payload.
 // ---------------------------------------------------------------------------
 

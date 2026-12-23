@@ -5,6 +5,7 @@ import Database from 'better-sqlite3';
 import { applySchema } from '../db-schema.mjs';
 import { createTokenUsageService } from './token-usage-service.mjs';
 import {
+  createOpenAIAudioSpendService,
   createOpenAIImageSpendService,
   openAIImageCapRefusalText,
   openAIImageRecoveredRunId,
@@ -287,4 +288,33 @@ test('the spend state: shares of estimates and unknown prices, the month, warnin
     tries: 2,
   });
   spend.releaseTry(held.reservation);
+});
+
+test('an audio try books its clip and seconds; the row\'s count column holds the clip, an image row its images', () => {
+  const db = new Database(':memory:');
+  applySchema(db);
+  const clock = { ms: Date.parse('2026-11-08T10:00:00.000Z') };
+  const tokens = createTokenUsageService({ db, now: () => clock.ms, timeZone: 'UTC', logger: silent });
+  const reports = [];
+  const record = tokens.recordTurn;
+  tokens.recordTurn = (args) => { reports.push(args.report.pipeline); return record(args); };
+  for (const id of ['run-a', 'run-i']) {
+    db.prepare(`INSERT INTO pipeline_runs (id, pipeline_id, seq, rev, created_at, updated_at) VALUES (?, 'pl-1', ?, 1, ?, ?)`).run(id, id === 'run-a' ? 1 : 2, '2026-11-08T10:00:00.000Z', '2026-11-08T10:00:00.000Z');
+  }
+  const audio = createOpenAIAudioSpendService({ tokenUsageService: tokens, db, now: () => clock.ms, timeZone: 'UTC', logger: silent });
+  const charge = { basis: 'usage', inputTokens: 10, outputTokens: 20, costUsd: 0.01, costSource: 'oar-openai-audio-table', costUnknown: false };
+  audio.settleTry(audio.reserveTry({ estimateUsd: 0.01 }).reservation, { turnId: 'pipeline:run-a:s1', runId: 'audio:s1:try1', model: 'gpt-realtime-2.1-mini', charge, pipeline: { runId: 'run-a', stepId: 's1', clips: 1, seconds: 2.5 } });
+  const image = createOpenAIImageSpendService({ tokenUsageService: tokens, db, now: () => clock.ms, timeZone: 'UTC', logger: silent });
+  image.settleTry(image.reserveTry({ estimateUsd: 0.2 }).reservation, { turnId: 'q-1', runId: 'image:x:try1', model: 'gpt-image-2', charge: openAIImageTryCharge({ tried: { ok: true, usage: USAGE }, request: REQUEST }), pipeline: { runId: 'run-i', stepId: 's2', images: 2 } });
+  assert.deepEqual(reports, [{ runId: 'run-a', stepId: 's1', clips: 1, seconds: 2.5 }, { runId: 'run-i', stepId: 's2', images: 2 }]);
+  const rows = db.prepare('SELECT billing, pipeline_run_id AS run, images FROM turn_token_usage ORDER BY billing').all().map((row) => ({ ...row }));
+  assert.deepEqual(rows, [{ billing: 'audio', run: 'run-a', images: 1 }, { billing: 'image', run: 'run-i', images: 2 }]);
+});
+
+test('a pipeline step\'s cap refusal speaks of the step, a chat\'s of the turn and the message', () => {
+  const refusal = { spentUsd: 0.21, estimateUsd: 0.2, capUsd: 0.3 };
+  assert.match(openAIImageCapRefusalText({ refusal, label: 'audio', unit: 'step' }), /^Today's estimated OpenAI audio spend on this relay, USD 0\.21, and this step's estimate, USD 0\.20, would pass/);
+  assert.match(openAIImageCapRefusalText({ refusal }), /and this turn's estimate/);
+  assert.match(openAIImageCapRefusalText({ refusal: { unreadable: true }, unit: 'step' }), /Retry the step\.$/);
+  assert.match(openAIImageCapRefusalText({ refusal: { unreadable: true } }), /Retry the message\.$/);
 });

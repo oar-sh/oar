@@ -18,7 +18,7 @@ import {
   pipelineRunDir,
 } from './pipeline-files.mjs';
 
-// The file registry of pipeline runs (S6.1) on a real directory and an
+// The file registry of pipeline runs on a real directory and an
 // in-memory database: what beforeResult reads and writes, the hash queue,
 // consumers, the boot re-hash and the event loop while hashing.
 
@@ -79,11 +79,13 @@ test('pipelineRunDir: <data>/pipelines/runs/<run>; a run id with a separator or 
 test('inspectFile: an image in the working directory, by absolute and by relative path', (t) => {
   const h = setup(t);
   const at = h.write(h.cwd, 'out/board.png', png(640, 480, 100));
-  const expected = { ok: true, path: at, bytes: 133, mtimeMs: Math.trunc(fs.statSync(at).mtimeMs), mime: 'image/png', width: 640, height: 480 };
+  const expected = { ok: true, path: at, bytes: 133, mtimeMs: Math.trunc(fs.statSync(at).mtimeMs), mime: 'image/png', width: 640, height: 480, seconds: null };
   assert.deepEqual(inspectFile(at, { roots: [h.cwd] }), expected);
   assert.deepEqual(inspectFile(path.join('out', 'board.png'), { roots: [h.cwd] }), expected);
   const text = h.write(h.cwd, 'notes.txt', 'hello');
-  assert.deepEqual(inspectFile(text, { roots: [h.cwd] }), { ok: true, path: text, bytes: 5, mtimeMs: Math.trunc(fs.statSync(text).mtimeMs), mime: null, width: null, height: null });
+  assert.deepEqual(inspectFile(text, { roots: [h.cwd] }), { ok: true, path: text, bytes: 5, mtimeMs: Math.trunc(fs.statSync(text).mtimeMs), mime: 'text/plain', width: null, height: null, seconds: null });
+  const blob = h.write(h.cwd, 'blob.bin', Buffer.from([0x00, 0x13, 0xfe, 0x80]));
+  assert.equal(inspectFile(blob, { roots: [h.cwd] }).mime, null, 'bytes no sniffer knows have no media type');
 });
 
 test('inspectFile refuses: outside the roots, missing, relative without a root, a folder as a file, a file as a folder', (t) => {
@@ -576,7 +578,7 @@ test('checkFileRef: file_unknown for no fileId, an id with no row, a row of anot
 test('checkFileRef fails closed: a limit on a value the row has none of is file_unmeasured, whatever the ref claims', async (t) => {
   const h = setup(t);
   addRun(h, RUN);
-  const at = h.write(h.cwd, 'note.png', 'not an image');
+  const at = h.write(h.cwd, 'note.png', Buffer.from([0x00, 0x6e, 0x6f, 0xfe, 0x80]));
   const { outputs } = h.files.beforeResult({ runId: RUN, stepId: STEP, cwd: h.cwd, ports: [{ name: 'doc', type: 'file' }], outputs: { doc: { relay: 'this', path: at } } });
   const [row] = h.rows();
   assert.deepEqual([row.mime, row.width, row.height], [null, null, null]);
@@ -611,15 +613,16 @@ test('checkFileRef: a claimed length is the one claim taken; it passes maxSecond
   assert.deepEqual(check({ maxSeconds: 2 }).problems, [{ code: 'port_value', message: 'is 3 s long, above the 2 allowed' }]);
 });
 
-test('checkFileRef: the media type comes from the bytes alone; an mp4 is video, an mp3 or ogg is unmeasured by its name, and passes a port without a media type limit', async (t) => {
+test('checkFileRef: the media type comes from the bytes alone; an mp4 is video, an mp3 or ogg is audio by its bytes, and unknown bytes stay unmeasured whatever the name', async (t) => {
   const h = setup(t);
   addRun(h, RUN);
   // An mp4 starts with its ftyp box: size, "ftyp", the major brand, a version and the compatible brands.
   const ftyp = Buffer.concat([Buffer.from([0, 0, 0, 0x18]), Buffer.from('ftypisom', 'latin1'), Buffer.from([0, 0, 2, 0]), Buffer.from('isomiso2mp41', 'latin1'), Buffer.alloc(200, 7)]);
-  // An mp3 with its ID3 tag and a first frame header; an ogg page.
+  // An mp3 with its ID3 tag and a first frame header; an ogg page; bytes no sniffer knows under an audio name.
   const mp3 = Buffer.concat([Buffer.from('ID3', 'latin1'), Buffer.from([3, 0, 0, 0, 0, 0, 0, 0xff, 0xfb, 0x90, 0x64]), Buffer.alloc(200, 0)]);
   const ogg = Buffer.concat([Buffer.from('OggS', 'latin1'), Buffer.from([0, 2]), Buffer.alloc(200, 0)]);
-  const files = { 'clip.mp4': ['video', ftyp], 'song.mp3': ['audio', mp3], 'song.ogg': ['audio', ogg] };
+  const blob = Buffer.concat([Buffer.from([0x00, 0x13, 0xfe, 0x80]), Buffer.alloc(200, 0)]);
+  const files = { 'clip.mp4': ['video', ftyp], 'song.mp3': ['audio', mp3], 'song.ogg': ['audio', ogg], 'song.flac': ['audio', blob] };
   // One port per file: a step's rows are replaced by step, port and position.
   const ports = Object.entries(files).map(([name, [type]]) => ({ name: name.replace('.', '_'), type }));
   const outputs = Object.fromEntries(Object.entries(files).map(([name, [, content]]) => [name.replace('.', '_'), { relay: 'this', path: h.write(h.cwd, name, content) }]));
@@ -628,13 +631,39 @@ test('checkFileRef: the media type comes from the bytes alone; an mp4 is video, 
   // (a) The ftyp header makes it video/mp4: a video limit passes, an audio limit does not.
   for (const mime of ['video/*', 'video/mp4']) assert.deepEqual(check('clip.mp4', 'video', { mime }).problems, [], `clip.mp4 passes ${mime}`);
   assert.deepEqual(check('clip.mp4', 'audio', { mime: 'audio/*' }).problems, [{ code: 'port_value', message: 'input media: is video/mp4; allowed: audio/*' }], 'clip.mp4 is refused at audio/*');
-  for (const name of ['song.mp3', 'song.ogg']) {
-    // (b) No signature the relay knows: the name gives no media type, so a media type limit fails closed.
-    for (const mime of ['audio/*', 'audio/mpeg', 'audio/ogg']) {
-      assert.deepEqual(check(name, 'audio', { mime }).problems, [{ code: 'file_unmeasured', message: 'input media: its media type is not known to this relay' }], `${name} at ${mime}: the media type is not taken from the extension`);
-    }
-    // (c) Without a media type limit it passes, its size checked on the row.
+  // (b) The bytes make them audio: their own type passes, another is refused.
+  for (const mime of ['audio/*', 'audio/mpeg']) assert.deepEqual(check('song.mp3', 'audio', { mime }).problems, [], `song.mp3 passes ${mime}`);
+  assert.deepEqual(check('song.mp3', 'audio', { mime: 'audio/ogg' }).problems, [{ code: 'port_value', message: 'input media: is audio/mpeg; allowed: audio/ogg' }]);
+  for (const mime of ['audio/*', 'audio/ogg']) assert.deepEqual(check('song.ogg', 'audio', { mime }).problems, [], `song.ogg passes ${mime}`);
+  // (c) No signature the relay knows: the name gives no media type, so a media type limit fails closed.
+  for (const mime of ['audio/*', 'audio/flac']) {
+    assert.deepEqual(check('song.flac', 'audio', { mime }).problems, [{ code: 'file_unmeasured', message: 'input media: its media type is not known to this relay' }], `song.flac at ${mime}: the media type is not taken from the extension`);
+  }
+  // (d) Without a media type limit every one passes, its size checked on the row.
+  for (const name of ['song.mp3', 'song.ogg', 'song.flac']) {
     assert.deepEqual(check(name, 'audio', {}).problems, [], `${name} passes a port without a media type limit`);
     assert.deepEqual(check(name, 'audio', { maxBytes: files[name][1].length }).problems, [], `${name} passes its own size`);
   }
+});
+
+test('checkFileRef: a length the relay measured wins over the claim, and maxSeconds is checked against it', async (t) => {
+  const h = setup(t);
+  addRun(h, RUN);
+  // A WAV of 2 s: 8 kHz, mono, 16 bit.
+  const data = Buffer.alloc(32000);
+  const head = Buffer.alloc(44);
+  head.write('RIFF', 0, 'latin1'); head.writeUInt32LE(36 + data.length, 4); head.write('WAVE', 8, 'latin1');
+  head.write('fmt ', 12, 'latin1'); head.writeUInt32LE(16, 16); head.writeUInt16LE(1, 20); head.writeUInt16LE(1, 22);
+  head.writeUInt32LE(8000, 24); head.writeUInt32LE(16000, 28); head.writeUInt16LE(2, 32); head.writeUInt16LE(16, 34);
+  head.write('data', 36, 'latin1'); head.writeUInt32LE(data.length, 40);
+  const at = h.write(h.cwd, 'line.wav', Buffer.concat([head, data]));
+  const port = (constraints) => ({ name: 'clip', type: 'audio', constraints });
+  const { outputs } = h.files.beforeResult({ runId: RUN, stepId: STEP, cwd: h.cwd, ports: [port({})], outputs: { clip: { relay: 'this', path: at } } });
+  const [row] = h.rows();
+  assert.deepEqual([row.mime, row.seconds], ['audio/wav', 2]);
+  const ref = { ...outputs.clip, seconds: 1 };
+  const check = (constraints) => h.files.checkFileRef(ref, port(constraints), { runId: RUN });
+  assert.deepEqual(check({ maxSeconds: 3, mime: 'audio/wav' }).problems, []);
+  assert.equal(check({ maxSeconds: 3 }).ref.seconds, 2, 'the measured length, not the claim');
+  assert.deepEqual(check({ maxSeconds: 1.5 }).problems, [{ code: 'port_value', message: 'is 2 s long, above the 1.5 allowed' }]);
 });

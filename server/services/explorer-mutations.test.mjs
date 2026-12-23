@@ -4,7 +4,17 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
 
-import { countEntries, createDirectory, removeEntry, renameEntry } from './explorer-mutations.mjs';
+import { Readable } from 'node:stream';
+
+import {
+  STALE_UPLOAD_TEMP_MS,
+  countEntries,
+  createDirectory,
+  removeEntry,
+  renameEntry,
+  sweepStaleUploadTemps,
+  writeUploadedFile,
+} from './explorer-mutations.mjs';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'oar-explorer-mutations-'));
 after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -100,4 +110,88 @@ test('symbolic links are refused by rename, delete and count', { skip: !canSymli
 
   // A link inside a counted folder is one entry and is not followed.
   assert.deepEqual(countEntries(dir), { ok: true, kind: 'dir', files: 2, dirs: 1, capped: false });
+});
+
+const upload = (target, text, options = {}) => writeUploadedFile(Readable.from([Buffer.from(text)]), target, { maxBytes: 1024, ...options });
+const coded = (code) => Object.assign(new Error(`${code}: failed, open '/home/dev/fixture-app/.oar-upload-1-x.tmp'`), { code });
+
+test('upload errors the filesystem raises are plain words, without the paths in their messages', async () => {
+  const dir = fixture('upload-errors');
+  const cases = [['ENOSPC', 'Disk full'], ['EDQUOT', 'Disk full'], ['EROFS', 'Read-only'], ['ENAMETOOLONG', 'Name too long'], ['EIO', 'Failed to save the file']];
+  for (const [code, words] of cases) {
+    const broken = { ...fs, createWriteStream: () => { throw coded(code); } };
+    const result = await upload(path.join(dir, 'a.txt'), 'x', { fs: broken });
+    assert.equal(result.error, words, code);
+    assert.doesNotMatch(result.error, /oar-upload|fixture-app/, code);
+  }
+  // The other mutations go through the same mapping.
+  const full = { ...fs, lstatSync: fs.lstatSync, mkdirSync: () => { throw coded('ENOSPC'); } };
+  assert.deepEqual(createDirectory(path.join(dir, 'new'), { fs: full }), { error: 'Disk full', statusCode: 507 });
+  const odd = { ...fs, rmSync: () => { throw coded('EIO'); } };
+  fs.writeFileSync(path.join(dir, 'gone.txt'), 'x');
+  assert.deepEqual(removeEntry(path.join(dir, 'gone.txt'), { fs: odd }), { error: 'Failed to delete', statusCode: 500 });
+});
+
+test('an upload sweeps its folder\'s upload temp files older than an hour, and only those', async () => {
+  const dir = fixture('upload-sweep');
+  const old = (Date.now() - STALE_UPLOAD_TEMP_MS - 60_000) / 1000;
+  const write = (name, mtime = null) => {
+    const file = path.join(dir, name);
+    fs.writeFileSync(file, 'x');
+    if (mtime !== null) fs.utimesSync(file, mtime, mtime);
+    return file;
+  };
+  const stale = write('.oar-upload-1-old.tmp', old);
+  const fresh = write('.oar-upload-2-new.tmp');
+  const foreign = write('notes.tmp', old);
+  const lookalike = write('.oar-upload-3-old.txt', old);
+  const nested = fixture('upload-sweep/inner');
+  const nestedStale = path.join(nested, '.oar-upload-4-old.tmp');
+  fs.writeFileSync(nestedStale, 'x');
+  fs.utimesSync(nestedStale, old, old);
+
+  assert.equal((await upload(path.join(dir, 'a.txt'), 'hello')).ok, true);
+  assert.equal(fs.existsSync(stale), false);
+  for (const kept of [fresh, foreign, lookalike, nestedStale]) assert.equal(fs.existsSync(kept), true, kept);
+  assert.equal(sweepStaleUploadTemps(path.join(dir, 'missing')), 0);
+});
+
+test('a replaced file\'s mode passes to the new one', { skip: process.platform === 'win32' }, async () => { // host-platform: POSIX mode bits
+  const dir = fixture('upload-mode');
+  const target = path.join(dir, 'run.sh');
+  fs.writeFileSync(target, 'echo old');
+  fs.chmodSync(target, 0o750);
+  assert.equal((await upload(target, 'echo new', { overwrite: true })).ok, true);
+  assert.equal(fs.readFileSync(target, 'utf8'), 'echo new');
+  assert.equal(fs.statSync(target).mode & 0o777, 0o750);
+});
+
+test('Windows: the rename into place is tried again while the file is held, then reported', async () => {
+  const dir = fixture('upload-rename');
+  const flaky = (failures, code) => {
+    let left = failures;
+    const calls = [];
+    return {
+      calls,
+      fs: { ...fs, renameSync: (from, to) => { calls.push(to); if (left > 0) { left -= 1; throw coded(code); } return fs.renameSync(from, to); } },
+    };
+  };
+  const delays = [1, 1, 1];
+  const held = flaky(2, 'EBUSY');
+  const ok = await upload(path.join(dir, 'a.txt'), 'hello', { fs: held.fs, platform: 'win32', renameRetryDelaysMs: delays });
+  assert.equal(ok.ok, true);
+  assert.equal(held.calls.length, 3);
+  assert.equal(fs.readFileSync(path.join(dir, 'a.txt'), 'utf8'), 'hello');
+
+  const stuck = flaky(10, 'EPERM');
+  const denied = await upload(path.join(dir, 'b.txt'), 'hello', { fs: stuck.fs, platform: 'win32', renameRetryDelaysMs: delays });
+  assert.deepEqual(denied, { error: 'Permission denied', statusCode: 403 });
+  assert.equal(stuck.calls.length, delays.length + 1);
+  // No temp file is left behind.
+  assert.deepEqual(fs.readdirSync(dir).filter((name) => name.startsWith('.oar-upload-')), []);
+
+  // Elsewhere a refused rename is reported at once.
+  const posix = flaky(1, 'EACCES');
+  assert.equal((await upload(path.join(dir, 'c.txt'), 'hello', { fs: posix.fs, platform: 'linux', renameRetryDelaysMs: delays })).statusCode, 403);
+  assert.equal(posix.calls.length, 1);
 });

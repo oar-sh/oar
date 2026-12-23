@@ -1,6 +1,7 @@
 import { deriveModelOrigin, normalizeSessionWorkerId } from './messages-helpers.mjs';
 import { createSubagentRunStatus } from './messages-subagent-status.mjs';
 import { createSessionWorkerTelemetry } from './messages-worker-telemetry.mjs';
+import { recordRelayEventInTx, releaseRelayEventsInTx, runAfterCommit } from '../services/relay-event-delivery.mjs';
 
 // The terminal failure of a queue row: the row is marked failed (fenced on
 // its attempt when one is named), a failure reply is stored with the turn's
@@ -47,6 +48,10 @@ export function createFailQueueMessage({
       || null;
     const modelActual = String(model || '').trim() || null;
     const fencedAttemptId = String(attemptId || '').trim() || null;
+    // Written in the failure's transaction: the turn's event (a Stop from
+    // the relay ends the turn; anything else failed it), and a failed event
+    // row's events, which go out again.
+    let afterCommit = [];
     const tx = db.transaction(() => {
       const result = fencedAttemptId
         ? stmts.setFailedFenced.run(JSON.stringify(failureRecord), messageId, fencedAttemptId)
@@ -81,6 +86,17 @@ export function createFailQueueMessage({
       // its card must not vanish with the error.
       stmts.linkPreviewCardsToResponse?.run(responseId, messageId);
       stmts.updateConvTime.run(now, conversationId);
+      afterCommit = [
+        String(failureRecord?.code || '') === 'turn-aborted'
+          ? recordRelayEventInTx(relayEventService, 'turn_end', { conversationId, queueMessageId: messageId, status: 'stopped' })
+          : recordRelayEventInTx(relayEventService, 'error', {
+            conversationId,
+            kind: 'turn_failed',
+            message: failureRecord?.message || failureRecord?.error || responseText,
+            queueMessageId: messageId,
+          }),
+        releaseRelayEventsInTx(relayEventService, messageId, failureRecord),
+      ];
       stmts.pruneQueue?.run();
       return true;
     });
@@ -109,19 +125,7 @@ export function createFailQueueMessage({
     if (String(failureRecord?.code || '') !== 'conversation-archived') {
       void pushDispatchService?.notifyTurnFailed?.({ conversationId, messageId: responseId, sourceMessageId: messageId, text: responseText });
     }
-    // A Stop from the relay ends the turn; anything else failed it.
-    try {
-      if (String(failureRecord?.code || '') === 'turn-aborted') {
-        relayEventService?.noteTurnEnd?.({ conversationId, queueMessageId: messageId, status: 'stopped' });
-      } else {
-        relayEventService?.noteError?.({
-          conversationId,
-          kind: 'turn_failed',
-          message: failureRecord?.message || failureRecord?.error || responseText,
-          queueMessageId: messageId,
-        });
-      }
-    } catch {}
+    runAfterCommit(afterCommit);
     cancelPendingRelayQuestionsForMessage(messageId);
     const ownerSessionId = normalizeSessionWorkerId(queueRow?.owner_sdk_session_id);
     if (ownerSessionId && settleWorker) {

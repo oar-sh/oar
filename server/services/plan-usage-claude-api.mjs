@@ -1,8 +1,7 @@
 'use strict';
 
 /**
- * Claude API spend for the Check Usage card and the monthly cap (plan
- * decisions 10 and 12).
+ * Claude API spend for the Check Usage card and the monthly cap.
  *
  * The figures are what claude-api-usage-service.mjs booked into
  * claude_api_usage_totals (migration 0034): per local day of the relay and

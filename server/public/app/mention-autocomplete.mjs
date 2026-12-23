@@ -1,7 +1,7 @@
 // The composer's @mention popup for remote relays: typing "@" at the start of a
 // word lists the relays this relay is paired with, and picking one inserts
 // "@name " — the mention that unlocks that relay for the conversation's agent
-// (docs/plans/2026-09-27-remote-relays.md, decisions 9 and 10).
+// (docs/plans/2026-09-27-remote-relays.md).
 //
 // A sibling of slash-autocomplete.mjs with the same key contract: nothing is
 // highlighted by default, so plain Enter keeps its newline and Ctrl/Cmd+Enter

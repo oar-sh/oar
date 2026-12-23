@@ -1,5 +1,5 @@
 /**
- * A pipeline's image limits (decision 14): `limits.images_per_run` and
+ * A pipeline's image limits: `limits.images_per_run` and
  * `limits.image_spend_per_day_usd`, read against the image bookings that
  * carry the run (turn_token_usage.pipeline_run_id, migration 0067).
  *
@@ -18,7 +18,7 @@
  * restart drops the holds with the tries in flight.
  *
  * What is crossed comes back by name, with the figures, for the step's hold
- * card (S6.3): "Allow N more for this run" passes `allow` ({ images, usd })
+ * card: "Allow N more for this run" passes `allow` ({ images, usd })
  * on the next check.
  */
 
@@ -31,6 +31,13 @@ export const PIPELINE_IMAGE_LIMITS = Object.freeze({
   spendPerDay: 'image_spend_per_day_usd',
   relayCap: 'relay_daily_cap',
 });
+// The audio segment's: clips per run (the booking's `images` column counts
+// them), no spend per pipeline and day of its own; the relay's audio cap.
+export const PIPELINE_AUDIO_LIMITS = Object.freeze({
+  imagesPerRun: 'audio_per_run',
+  spendPerDay: null,
+  relayCap: 'relay_daily_cap',
+});
 
 const EPSILON = 1e-9;
 const round6 = (value) => Math.round(Number(value || 0) * 1e6) / 1e6;
@@ -38,15 +45,18 @@ const wholeOrNull = (value) => (Number.isInteger(value) && value >= 0 ? value : 
 const amountOrNull = (value) => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null);
 
 /** A pipeline's `limits` map as numbers; a limit not set (or not valid) is null. */
-export function pipelineImageLimits(limits) {
+export function pipelineImageLimits(limits, names = PIPELINE_IMAGE_LIMITS) {
   return {
-    imagesPerRun: wholeOrNull(limits?.[PIPELINE_IMAGE_LIMITS.imagesPerRun]),
-    spendPerDayUsd: amountOrNull(limits?.[PIPELINE_IMAGE_LIMITS.spendPerDay]),
+    imagesPerRun: wholeOrNull(limits?.[names.imagesPerRun]),
+    spendPerDayUsd: names.spendPerDay ? amountOrNull(limits?.[names.spendPerDay]) : null,
   };
 }
 
 export function createPipelineImageLimits({
   db,
+  // The bookings counted (billing 'image', or 'audio') and the limits' names.
+  billing = OPENAI_IMAGE_BOOKING_BILLING,
+  names = PIPELINE_IMAGE_LIMITS,
   // The image spend service (openai-image-spend-service.mjs): its localDay and
   // its state for the relay cap; optional.
   imageSpend = null,
@@ -107,12 +117,12 @@ export function createPipelineImageLimits({
     try {
       s = ready();
     } catch (error) {
-      warnOnce(`[pipeline-images] the image bookings could not be read: ${error?.message || error}`);
+      warnOnce(`[pipeline-${billing}] the ${billing} bookings could not be read: ${error?.message || error}`);
       return null;
     }
     if (!s) return null;
     try {
-      const image = [OPENAI_IMAGE_BOOKING_PROVIDER, OPENAI_IMAGE_BOOKING_BILLING];
+      const image = [OPENAI_IMAGE_BOOKING_PROVIDER, billing];
       const run = s.run.get(String(runId || ''), ...image) || {};
       const today = s.pipelineDay.get(String(pipelineId || ''), day, ...image) || {};
       const runHeld = held((hold) => hold.runId === runId);
@@ -124,7 +134,7 @@ export function createPipelineImageLimits({
         pipelineDayUsd: round6(Number(today.usd || 0) + dayHeld.usd),
       };
     } catch (error) {
-      warnOnce(`[pipeline-images] the image bookings could not be read: ${error?.message || error}`);
+      warnOnce(`[pipeline-${billing}] the ${billing} bookings could not be read: ${error?.message || error}`);
       return null;
     }
   }
@@ -152,7 +162,7 @@ export function createPipelineImageLimits({
    * run past the pipeline's limits.
    */
   function check({ pipelineId, runId, limits = {}, images = 1, estimateUsd = 0, allow = {}, nowMs = now() } = {}) {
-    const own = pipelineImageLimits(limits);
+    const own = pipelineImageLimits(limits, names);
     const asking = { images: wholeOrNull(images) ?? 0, usd: amountOrNull(estimateUsd) ?? 0 };
     const cap = relayCap(nowMs);
     const used = usage({ pipelineId, runId, nowMs });
@@ -163,17 +173,17 @@ export function createPipelineImageLimits({
     if (own.imagesPerRun !== null) {
       const max = own.imagesPerRun + (wholeOrNull(allow.images) ?? 0);
       if (used.runImages + asking.images > max) {
-        crossed.push({ limit: PIPELINE_IMAGE_LIMITS.imagesPerRun, max, used: used.runImages, asking: asking.images });
+        crossed.push({ limit: names.imagesPerRun, max, used: used.runImages, asking: asking.images });
       }
     }
     if (own.spendPerDayUsd !== null) {
       const max = round6(own.spendPerDayUsd + (amountOrNull(allow.usd) ?? 0));
       if (used.pipelineDayUsd + asking.usd > max + EPSILON) {
-        crossed.push({ limit: PIPELINE_IMAGE_LIMITS.spendPerDay, max, used: used.pipelineDayUsd, asking: round6(asking.usd) });
+        crossed.push({ limit: names.spendPerDay, max, used: used.pipelineDayUsd, asking: round6(asking.usd) });
       }
     }
     if (cap && cap.usedUsd + asking.usd > cap.capUsd + EPSILON) {
-      crossed.push({ limit: PIPELINE_IMAGE_LIMITS.relayCap, max: cap.capUsd, used: cap.usedUsd, asking: round6(asking.usd) });
+      crossed.push({ limit: names.relayCap, max: cap.capUsd, used: cap.usedUsd, asking: round6(asking.usd) });
     }
     return crossed.length ? { ok: false, crossed, usage: used } : { ok: true, usage: used };
   }

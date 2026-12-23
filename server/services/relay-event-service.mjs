@@ -73,10 +73,10 @@
  *
  * relay_restarted is the relay's own event, opt-in by name: each start of
  * the runtime (noteRelayStarted) wakes the subscriptions of this relay's
- * watchers that name it, once, with how the run before ended
- * (noteRelayExit). A conversation whose turn answered relay_restarted when
- * the restart was requested (noteRestartRequested) is not woken by it: a
- * woken turn that restarts again ends the chain.
+ * watchers that name it, once, with how the run before ended (noteRelayExit);
+ * not a conversation whose turn answered it when the restart was requested
+ * (noteRestartRequested): a woken turn that restarts again ends the chain.
+ * storage_hold, opt-in by name too, is storage-hold-signals.mjs's.
  *
  * Across paired relays (migrations/0012-cross-relay-event-subscriptions.mjs)
  * this service plays both sides:
@@ -136,12 +136,15 @@ import { createLateReplyDelivery, createLateReplyService } from './relay-late-re
 import { queueIntoConversation, unarchivedConversationEvent } from '../repositories/queue-insert.mjs';
 import { PROJECT_CHANGED_DETAIL_FIELDS, createProjectEventHooks } from './project-changed-events.mjs';
 import { BROWSER_TAB_DETAIL_FIELDS, BROWSER_TAB_URL_MAX, createBrowserTabEventDrops, createBrowserTabEventHooks } from './browser-tab-events.mjs';
+import { STORAGE_HOLD_DETAIL_FIELDS, storageHoldEventApi } from './storage-hold-signals.mjs';
 import { createPipelineBusTaps } from './pipeline-bus-taps.mjs';
 import { createPipelineEventHooks } from './pipeline-changed-events.mjs';
-import { RELAY_EVENT_PRUNE_SQL } from './relay-event-prune-sql.mjs';
+import { RELAY_EVENT_PRUNE_SQL, RELAY_EVENT_SERVED_RETENTION_SQL } from './relay-event-prune-sql.mjs';
 import { createRelayEventObservers } from './relay-event-observers.mjs';
+import { RELAY_EVENT_DELIVERED_KEEP_MS, createRelayEventDelivery } from './relay-event-delivery.mjs';
+import { createSubscriptionShaper } from './relay-event-subscription-shape.mjs';
 
-export { RELAY_EVENT_PRUNE_SQL };
+export { RELAY_EVENT_PRUNE_SQL, RELAY_EVENT_SERVED_RETENTION_SQL, RELAY_EVENT_DELIVERED_KEEP_MS };
 
 export const RELAY_EVENT_SUBSCRIPTIONS_SOCKET_EVENT = 'relay_event_subscriptions';
 export const RELAY_EVENT_SELF_RELAY_ID = 'self';
@@ -159,38 +162,11 @@ export const RELAY_LAST_EXIT_MAX_AGE_MS = 30 * 24 * 60 * 60_000;
 const HOUR_MS = 60 * 60_000;
 const DAY_MS = 24 * HOUR_MS;
 const SWEEP_INTERVAL_MS = 30_000;
-// Delivered events are read for wake counting (the last hour) and to rebuild
-// a still-pending event row's text; past this they are of no use and go.
-export const RELAY_EVENT_DELIVERED_KEEP_MS = 2 * HOUR_MS;
 // An ended subscription is listed for an hour and, for a paired relay, its
 // end is sent for remoteKeepDays; past that it is history nobody reads.
 export const RELAY_EVENT_ENDED_SUBSCRIPTION_KEEP_MS = RELAY_EVENT_LIMITS.remoteKeepDays * DAY_MS;
 const PRUNE_INTERVAL_MS = 10 * 60_000;
 
-// Retention of what paired relays have not fetched. A served event is never
-// marked delivered (its fetch deletes it), and `delivered_at IS NULL` is the
-// partial index's condition: without it SQLite scanned the whole table on
-// every sweep. The watcher range is the served keys ('remote:' up to the
-// next character); LIKE could not use the index.
-const SERVED_RANGE = `watcher_conversation_id >= 'remote:' AND watcher_conversation_id < 'remote;' AND delivered_at IS NULL`;
-export const RELAY_EVENT_SERVED_RETENTION_SQL = Object.freeze({
-  listServedOverfull: `
-    SELECT subscription_id, COUNT(*) AS n FROM relay_events
-    WHERE ${SERVED_RANGE} GROUP BY subscription_id HAVING n > ?
-  `,
-  // Oldest first, questions and errors last.
-  deleteServedOldest: `
-    DELETE FROM relay_events WHERE id IN (
-      SELECT id FROM relay_events WHERE ${SERVED_RANGE} AND subscription_id = ?
-      ORDER BY urgent ASC, id ASC LIMIT ?
-    )
-  `,
-  countServedExpired: `
-    SELECT subscription_id, COUNT(*) AS n FROM relay_events
-    WHERE ${SERVED_RANGE} AND created_at < ? GROUP BY subscription_id
-  `,
-  deleteServedExpired: `DELETE FROM relay_events WHERE ${SERVED_RANGE} AND created_at < ?`,
-});
 // A turn_end held while the watcher waits for that turn's reply goes anyway
 // this long after the wait should have ended (a wait that never reported).
 const OWN_WAIT_GRACE_MS = 60_000;
@@ -279,6 +255,8 @@ export function createRelayEventService({
   // A mirror changed in a way the paired relay must learn (an end, a new
   // watcher): the link service fetches from that relay now.
   onRemoteChange = () => {},
+  // The storage hold: no sweep while true, and a failed flush is left for the resume (flushAllUndelivered).
+  isHeld = () => false,
 } = {}) {
   if (!db) throw new Error('db is required');
   if (!stmts) throw new Error('stmts is required');
@@ -290,7 +268,7 @@ export function createRelayEventService({
     .prepare(`PRAGMA table_info(relay_event_subscriptions)`).all().some((column) => column.name === 'subscriber_relay_id');
   const projectHooks = createProjectEventHooks({ db, error: (code, message) => new RelayEventError(code, message) });
   const browserTabHooks = createBrowserTabEventHooks({ error: (code, message) => new RelayEventError(code, message) });
-  // The pipeline engine's: its bus hears its steps' sessions (plan S2.7); its edges are pipeline_changed events.
+  // The pipeline engine's: its bus hears its steps' sessions; its edges are pipeline_changed events.
   const pipelineTaps = createPipelineBusTaps();
   const observers = createRelayEventObservers();
   const pipelineHooks = createPipelineEventHooks({ db, error: (code, message) => new RelayEventError(code, message) });
@@ -546,6 +524,10 @@ export function createRelayEventService({
 
   // watcher conversation id → { timer, dueAt }
   const flushTimers = new Map();
+  // Flush retry, the release of a failed event row's events, retention (relay-event-delivery.mjs);
+  // `deferred`, while recordInTx runs: the flushes and the broadcast its rows need after the commit.
+  const delivery = available ? createRelayEventDelivery({ db, messageKind: RELAY_EVENT_MESSAGE_KIND, isHeld, log, warn }) : null;
+  let deferred = null;
   // `${subscriptionId}:${sessionId}` → the activity time a stall was reported at
   const stallReported = new Map();
   // all_idle: subscription id → whether its watched set was busy at the last
@@ -630,54 +612,9 @@ export function createRelayEventService({
     return !!quiet && relayEventQuietWindowEnd(quiet, at) !== null;
   }
 
-  function shapeSubscription(row) {
-    if (!row) return null;
-    const options = optionsOf(row);
-    const scope = toText(row.scope) === 'all' ? 'all' : 'sessions';
-    const sessionIds = scope === 'all' ? [] : parseJson(row.session_ids_json, []).map(toText).filter(Boolean);
-    const mirror = isMirror(row);
-    const meta = mirror ? parseJson(row.remote_meta_json, {}) : null;
-    const remoteTitles = new Map((Array.isArray(meta?.sessions) ? meta.sessions : []).map((session) => [toText(session?.id), toText(session?.title) || null]));
-    return {
-      id: row.id,
-      watcher: row.watcher_conversation_id,
-      relay: toText(row.relay_id) || RELAY_EVENT_SELF_RELAY_ID,
-      ...(mirror ? {
-        relayName: toText(meta?.relayName) || null,
-        remoteId: row.remote_subscription_id,
-        ...(toText(row.remote_sync) ? { pendingSync: toText(row.remote_sync) } : {}),
-      } : {}),
-      ...(toText(row.subscriber_relay_id) ? {
-        subscriber: {
-          relayId: row.subscriber_relay_id,
-          name: toText(row.subscriber_relay_name) || null,
-          watcherId: toText(row.subscriber_watcher_id) || null,
-          watcherTitle: toText(row.subscriber_watcher_title) || null,
-        },
-      } : {}),
-      scope,
-      sessions: scope === 'all'
-        ? 'all'
-        : sessionIds.map((id) => ({ id, title: mirror ? (remoteTitles.get(id) || null) : (toText(conversation(id)?.title) || null) })),
-      // A mirror shows what the paired relay applies; a subscription here,
-      // stored with the old default, the default that applies now.
-      events: (mirror ? parseJson(row.events_json, []) : storedTypes(row))
-        .filter((type) => RELAY_EVENT_SUBSCRIBABLE_TYPES.includes(type)),
-      once: Number(row.once || 0) === 1,
-      ...(toText(row.match) ? { match: row.match } : {}),
-      stalledMinutes: Number(row.stalled_minutes) || RELAY_EVENT_LIMITS.stalledMinutesDefault,
-      ...(Number(row.heartbeat_minutes) > 0 ? { heartbeatMinutes: Number(row.heartbeat_minutes) } : {}),
-      ...(options.digest ? { digestMinutes: options.digest } : {}),
-      ...(options.quiet ? { quietHours: options.quiet } : {}),
-      ...(options.exclude.length ? { exclude: options.exclude } : {}),
-      ...projectHooks.shape(row),
-      ...pipelineHooks.shape(row),
-      createdAt: row.created_at,
-      ...(row.ended_at ? { endedAt: row.ended_at, endReason: row.end_reason || null } : {}),
-      firedCount: Number(row.fired_count || 0),
-      lastEventAt: row.last_event_at || null,
-    };
-  }
+  // The subscription as the tools and the browser see it (relay-event-subscription-shape.mjs).
+  const shapeSubscription = createSubscriptionShaper({ optionsOf, storedTypes, conversation, projectHooks, pipelineHooks, isMirror });
+
 
   function activeRows() {
     if (!available) return [];
@@ -694,9 +631,7 @@ export function createRelayEventService({
     } catch {}
   }
 
-  function listActive() {
-    return activeRows().map(shapeSubscription);
-  }
+  function listActive() { return activeRows().map(shapeSubscription); }
 
   /** The subscriptions whose sessions live here: this relay's watchers' and paired relays'. */
   function localWatchRows() {
@@ -1217,8 +1152,13 @@ export function createRelayEventService({
       sql.insertEvent.run(first.id, watcher, RELAY_EVENT_SELF_RELAY_ID, sessionId || '', event.type, urgent ? 1 : 0, JSON.stringify(payload), event.at);
       if (!heartbeat) for (const { row } of matches) sql.markFired.run(event.at, row.id);
       for (const subscriptionId of ending) endSubscription(subscriptionId, 'fired');
-      if (ending.length) broadcast();
-      scheduleFlush(watcher, { urgent });
+      if (deferred) {
+        deferred.broadcast ||= ending.length > 0;
+        deferred.flushes.set(watcher, deferred.flushes.get(watcher) || urgent);
+      } else {
+        if (ending.length) broadcast();
+        scheduleFlush(watcher, { urgent });
+      }
       recorded += 1;
     }
     return recorded;
@@ -1401,12 +1341,20 @@ export function createRelayEventService({
     if (current && current.dueAt <= dueAt) return;
     if (current) clearTimer(current.timer);
     const delay = Math.max(0, dueAt - now());
+    armFlush(watcher, dueAt, delay);
+  }
+
+  // A failed flush is tried again with backoff (30 s, doubling, up to 10 min).
+  function armFlush(watcher, dueAt, delay) {
     const timer = setTimer(() => {
       flushTimers.delete(watcher);
       try {
         flush(watcher);
+        delivery?.flushSucceeded(watcher);
       } catch (error) {
-        warn(`flush failed conv=${shortId(watcher)}: ${toText(error?.message || error).slice(0, 200)}`);
+        const retryMs = delivery?.flushFailed(watcher) ?? null;
+        warn(`flush failed conv=${shortId(watcher)}: ${toText(error?.message || error).slice(0, 200)}${retryMs === null ? '' : `; trying again in ${Math.round(retryMs / 1000)} s`}`);
+        if (retryMs !== null && !flushTimers.has(watcher)) armFlush(watcher, now() + retryMs, retryMs);
       }
     }, delay);
     flushTimers.set(watcher, { timer, dueAt });
@@ -1418,7 +1366,7 @@ export function createRelayEventService({
    * as a new message. Returns `{ messageId, merged, digest, count }` or null.
    */
   function flush(watcher) {
-    if (!available || isServedKey(watcher)) return null;
+    if (!available || isHeld() || isServedKey(watcher)) return null;
     const undelivered = dropWithheldTabEvents(watcher, sql.listUndelivered.all(watcher));
     if (!undelivered.length) return null;
     const target = conversation(watcher);
@@ -1920,7 +1868,7 @@ export function createRelayEventService({
     options: 'textList',
     busy: 'busyList',
     ...PROJECT_CHANGED_DETAIL_FIELDS,
-    ...BROWSER_TAB_DETAIL_FIELDS,
+    ...BROWSER_TAB_DETAIL_FIELDS, ...STORAGE_HOLD_DETAIL_FIELDS,
   });
   const REMOTE_TEXT_MAX = 2000;
 
@@ -2305,7 +2253,7 @@ export function createRelayEventService({
    * The watcher sent a prompt with send or create_session (`messageId` is
    * the prompt's, on this relay or a paired one). Returns whether it was noted.
    */
-  function noteOwnPrompt({ watcherConversationId, relayId = RELAY_EVENT_SELF_RELAY_ID, sessionId, messageId } = {}) {
+  function noteOwnPrompt({ watcherConversationId, relayId = RELAY_EVENT_SELF_RELAY_ID, sessionId, messageId, strict = false } = {}) {
     const watcher = toText(watcherConversationId);
     const id = toText(messageId);
     if (!ownSql || !watcher || !id) return false;
@@ -2317,6 +2265,7 @@ export function createRelayEventService({
       return true;
     } catch (error) {
       warn(`own prompt not noted conv=${shortId(watcher)}: ${toText(error?.message || error).slice(0, 200)}`);
+      if (strict) throw error; // the sender hears it (remote-relay-dispatcher.mjs)
       return false;
     }
   }
@@ -2493,6 +2442,48 @@ export function createRelayEventService({
 
   // ─── Hooks ─────────────────────────────────────────────────────────────────
 
+  /**
+   * noteTurnEnd (`kind` 'turn_end') or noteError ('error') inside the
+   * cause's transaction: the event rows commit or roll back with it, and a
+   * failed write throws with it. Returns what to run after the commit.
+   */
+  function recordInTx(kind, args = {}) {
+    const collected = { flushes: new Map(), broadcast: false };
+    const outer = deferred;
+    deferred = collected;
+    try {
+      if (available) recordRowsOf(kind, args);
+    } finally {
+      deferred = outer;
+    }
+    return () => {
+      pipelineTaps[kind === 'turn_end' ? 'turnEnd' : 'turnError'](args);
+      if (!available) return;
+      lateReplies?.nudge(RELAY_EVENT_SELF_RELAY_ID, args.conversationId);
+      if (collected.broadcast) broadcast();
+      for (const [watcher, urgent] of collected.flushes) scheduleFlush(watcher, { urgent });
+      afterStateChange(args.conversationId);
+    };
+  }
+
+  /** In a failure's transaction: a failed relay-event row gives its events back. Returns what to run after the commit. */
+  function releaseForFailedRowInTx(messageId, failureRecord = null) {
+    const watcher = delivery?.releaseForFailedRow(messageId, failureRecord) || null;
+    return () => { if (watcher) scheduleFlush(watcher); };
+  }
+
+  /** Every watcher with undelivered events, flushed now (the relay's writes work again). */
+  function flushAllUndelivered() {
+    if (!available) return 0;
+    const watchers = sql.listWatchersWithUndelivered.all().map((row) => toText(row.watcher_conversation_id));
+    for (const watcher of watchers) {
+      if (flushTimers.has(watcher)) clearTimer(flushTimers.get(watcher).timer);
+      flushTimers.delete(watcher);
+      scheduleFlush(watcher, { urgent: true });
+    }
+    return watchers.length;
+  }
+
   function isRelayEventTurn(queueMessageId) {
     const id = toText(queueMessageId);
     if (!id) return false;
@@ -2525,6 +2516,18 @@ export function createRelayEventService({
     // Its prompts' senders that no longer wait get the reply now; a steered
     // prompt's reply came with this turn too.
     lateReplies?.nudge(RELAY_EVENT_SELF_RELAY_ID, conversationId);
+    recordRowsOf('turn_end', { conversationId, queueMessageId, replyText, status });
+    afterStateChange(conversationId);
+  }
+
+  function recordRowsOf(kind, { conversationId, queueMessageId = '', replyText = '', status = 'done', message = '', kind: errorKind = 'turn_failed' } = {}) {
+    if (kind !== 'turn_end') {
+      return void record('error', conversationId, {
+        kind: errorKind,
+        message: String(message || '').slice(0, 1000),
+        ...(queueMessageId ? { messageId: toText(queueMessageId) } : {}),
+      });
+    }
     // A turn that answered relay events tells no other watcher: two
     // watchers of each other would otherwise wake each other for good.
     if (!isRelayEventTurn(queueMessageId)) {
@@ -2536,7 +2539,6 @@ export function createRelayEventService({
         ...(queueMessageId ? { messageId: toText(queueMessageId) } : {}),
       });
     }
-    afterStateChange(conversationId);
   }
 
   /** A turn or the session failed: `kind` turn_failed, usage_limit, worker_died. */
@@ -2544,11 +2546,7 @@ export function createRelayEventService({
     pipelineTaps.turnError({ conversationId, kind, message, queueMessageId });
     if (!available) return;
     lateReplies?.nudge(RELAY_EVENT_SELF_RELAY_ID, conversationId);
-    record('error', conversationId, {
-      kind,
-      message: String(message || '').slice(0, 1000),
-      ...(queueMessageId ? { messageId: toText(queueMessageId) } : {}),
-    });
+    recordRowsOf('error', { conversationId, kind, message, queueMessageId });
     afterStateChange(conversationId);
   }
 
@@ -2871,7 +2869,7 @@ export function createRelayEventService({
     const subscriptions = deleteEndedSubscriptionsBefore.run(new Date(at - RELAY_EVENT_ENDED_SUBSCRIPTION_KEEP_MS).toISOString()).changes;
     if (lateSql) {
       lateSql.pruneOpenBefore.run(new Date(at - RELAY_EVENT_OPEN_PROMPT_KEEP_MS).toISOString());
-      lateSql.pruneClosedBefore.run(new Date(at - RELAY_EVENT_OWN_PROMPT_KEEP_MS).toISOString());
+      lateSql.pruneClosedBefore.run(new Date(at - Math.max(RELAY_EVENT_OWN_PROMPT_KEEP_MS, RELAY_EVENT_DELIVERED_KEEP_MS)).toISOString());
       for (const row of lateSql.listStaleRides.all(new Date(at - RELAY_EVENT_LIMITS.lateReplyRideKeepMs).toISOString())) {
         if (!sql.deleteEvent.run(row.id).changes) continue;
         const detail = parseJson(row.payload_json, {})?.detail || {};
@@ -2884,6 +2882,8 @@ export function createRelayEventService({
     for (const [key, wait] of ownWaits) {
       if (wait.until <= at) ownWaits.delete(key);
     }
+    const buildNotice = (watcher, count) => ({ ...buildEvent('error', watcher, { kind: 'events_dropped', message: `${count} relay event${count === 1 ? '' : 's'} older than 30 days could not be delivered and ${count === 1 ? 'was' : 'were'} dropped` }), subscriptionIds: [] });
+    for (const watcher of delivery?.pruneUndelivered(at, { relayId: RELAY_EVENT_SELF_RELAY_ID, buildNotice }) || []) scheduleFlush(watcher, { urgent: true });
     if (events || subscriptions) {
       log(`pruned ${events} delivered event${events === 1 ? '' : 's'} and ${subscriptions} ended subscription${subscriptions === 1 ? '' : 's'}`);
     }
@@ -2907,12 +2907,10 @@ export function createRelayEventService({
     if (!available || started) return;
     started = true;
     for (const row of localWatchRows()) noteBusy(row);
-    try {
-      for (const row of sql.listWatchersWithUndelivered.all()) scheduleFlush(toText(row.watcher_conversation_id));
-    } catch {}
+    try { for (const row of sql.listWatchersWithUndelivered.all()) scheduleFlush(toText(row.watcher_conversation_id)); } catch {}
     const tick = () => {
       sweepTimer = setTimer(() => {
-        sweep();
+        try { if (!isHeld()) sweep(); } catch {} // a failed sweep must not end the timer
         if (started) tick();
       }, sweepIntervalMs);
     };
@@ -2933,6 +2931,7 @@ export function createRelayEventService({
 
   return {
     isAvailable: () => available,
+    isHeld: () => isHeld() === true,
     isCrossRelayAvailable: () => crossAvailable,
     subscribe,
     subscribeServed,
@@ -2970,6 +2969,7 @@ export function createRelayEventService({
     recordProjectReopened,
     ...observers.project(projectHooks.api({ isAvailable: () => available, localWatchRows, wants, buildEvent, enqueueForRows, endSubscription, broadcast, log })),
     ...browserTabHooks.api({ isAvailable: () => available, localWatchRows, wants, buildEvent, enqueueForRows }),
+    ...storageHoldEventApi({ isAvailable: () => available, localWatchRows, wants, buildEvent, enqueueForRows }),
     dropHeldBrowserTabs,
     ...observers.pipeline(pipelineHooks.api({ isAvailable: () => available, localWatchRows, wants, buildEvent, enqueueForRows, endSubscription, broadcast, log })),
     observeEvents: observers.add,
@@ -2979,6 +2979,9 @@ export function createRelayEventService({
     areOptionsAvailable: () => optionsAvailable,
     noteTurnEnd,
     noteError,
+    recordInTx,
+    releaseForFailedRowInTx,
+    flushAllUndelivered,
     noteQuestion,
     noteQuestionAnswered: observers.answered(noteQuestionAnswered),
     noteBoardSettled,

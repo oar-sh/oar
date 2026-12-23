@@ -146,6 +146,12 @@ test('the cloud services are built once and handed to the routes', () => {
 });
 
 test('the worker dequeue is given the cloud settings for the delivery field', () => {
-  const dequeueSource = sliceBetween('  const out = buildDequeuedRelayMessage({', '\n  });');
+  // The socket delivery is built in services/worker-socket-delivery.mjs, with
+  // the settings reader the runtime hands it.
+  const deliverySource = fs.readFileSync(fileURLToPath(new URL('./services/worker-socket-delivery.mjs', import.meta.url)), 'utf8').replace(/\r\n/g, '\n');
+  const from = deliverySource.indexOf('    const out = buildDequeuedRelayMessage({');
+  assert.notEqual(from, -1, 'expected worker-socket-delivery.mjs to build the dequeued message');
+  const dequeueSource = deliverySource.slice(from, deliverySource.indexOf('\n    });', from));
   assert.match(dequeueSource, /getClaudeCloudProviderSettings,/);
+  assert.match(sliceBetween('} = createWorkerSocketDelivery({', '\n});'), /\n  getClaudeCloudProviderSettings,\n/);
 });

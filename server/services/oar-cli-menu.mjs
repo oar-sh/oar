@@ -68,6 +68,7 @@ export const MENU_ENTRIES = Object.freeze([
 const RELAY_TEXT = {
   running: 'relay running',
   stopped: 'relay stopped',
+  'not answering': 'relay not answering (its process holds the lock; see oar status)',
   taken: 'relay not reachable (its port is held by another program, or by a relay with other settings)',
   unconfigured: 'not set up yet (choose Settings)',
 };
@@ -86,9 +87,10 @@ export function menuUsesColor({ env = process.env, output = process.stdout } = {
 /** The menu as lines of text: the status header, then the entries, the selected one marked. */
 export function renderMenu({ status = {}, selected = 0, color = false } = {}) {
   const paint = (code, text) => (color ? `\x1b[${code}m${text}\x1b[0m` : text);
-  const relay = RELAY_TEXT[status.relay] || RELAY_TEXT.stopped;
+  const held = status.relay === 'running' && status.hold;
+  const relay = held ? 'relay on hold' : RELAY_TEXT[status.relay] || RELAY_TEXT.stopped;
   const lines = [
-    `${paint(1, `OAR ${status.version || ''}`.trim())} · ${paint(status.relay === 'running' ? 32 : 31, relay)}`,
+    `${paint(1, `OAR ${status.version || ''}`.trim())} · ${paint(status.relay === 'running' && !held ? 32 : 31, relay)}`,
   ];
   if (status.url) lines.push(`  URL      ${status.url}`);
   if (status.port) lines.push(`  Port     ${status.port}`);

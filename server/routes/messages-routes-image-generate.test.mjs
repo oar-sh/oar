@@ -51,7 +51,7 @@ function nextRequest(overrides = {}) {
   return { ...REQUEST, messageId: `q-gen-${messageCounter}`, ...overrides };
 }
 
-function generateRoutes({ config = {}, isTrulyLocalRequest = () => true } = {}) {
+function generateRoutes({ config = {}, isTrulyLocalRequest = () => true, apiKey = 'sk-test-key', noteCall = undefined } = {}) {
   const deps = makeRouteDeps({
     // The relay passes its clock; the processing-failure log line reads it.
     ts: () => '00:00:00.000',
@@ -62,10 +62,11 @@ function generateRoutes({ config = {}, isTrulyLocalRequest = () => true } = {}) 
     getOpenAIProviderSettings: () => ({
       configured: true,
       enabled: true,
-      apiKey: 'sk-test-key',
+      apiKey,
       baseUrl: FAKE_OPENAI_BASE_URL,
       model: 'gpt-image-2',
       models: [],
+      ...(noteCall ? { noteCall } : {}),
     }),
   });
   return captureRoutes(deps, registerMessagesRoutes);
@@ -106,6 +107,25 @@ test('a provider refusal carries OpenAI\'s message and is not a processing failu
   assert.equal(body.relayProcessing, undefined);
   // No key and no headers in the note.
   assert.doesNotMatch(body.error, /sk-test-key|Bearer/);
+});
+
+test('a wrong key: OpenAI\'s masked quote of it never reaches the turn, and the settings learn the key failed', async (t) => {
+  const apiKey = 'sk-proj-FAKE0123456789WXYZ';
+  const noted = [];
+  stubImageFetch(t, { openai: [{ status: 401, json: { error: { message: 'Incorrect API key provided: sk-proj-************WXYZ. You can find your API key at https://platform.openai.com/account/api-keys.', code: 'invalid_api_key' } } }] });
+  const { status, body } = await invokeRoute(generateRoutes({ apiKey, noteCall: (entry) => noted.push(entry) }), 'POST', GENERATE, { body: nextRequest() });
+  assert.equal(status, 401);
+  assert.match(body.error, /Incorrect API key provided: \[key\]\./);
+  assert.doesNotMatch(body.error, /sk-proj|WXYZ/);
+  assert.equal(noted.length, 1);
+  assert.equal(noted[0].ok, false);
+  assert.equal(noted[0].source, 'image');
+  assert.doesNotMatch(noted[0].error, /sk-proj|WXYZ/);
+
+  // A refusal of the request, not the key: the key worked.
+  stubImageFetch(t, { openai: [{ status: 400, json: { error: { message: 'Invalid size for this model' } } }] });
+  await invokeRoute(generateRoutes({ apiKey, noteCall: (entry) => noted.push(entry) }), 'POST', GENERATE, { body: nextRequest() });
+  assert.deepEqual(noted.at(-1), { ok: true, source: 'image' });
 });
 
 test('a good reply comes back as generated images with OpenAI\'s usage', async (t) => {

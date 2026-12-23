@@ -177,9 +177,45 @@ test('subagent tool_call lifecycle is keyed by call_id', () => {
   assert.equal(complete[0].channel, 'subagent');
   assert.equal(complete[0].payload.status, 'completed');
 
-  // Completion for a call_id we never opened emits nothing.
+  // Completion for a call_id we never opened opens no run; it only says a tool ran.
   const unknown = normalizer.normalize(stream({ type: 'tool_call', call_id: 'call_other', name: 'task', status: 'completed' }));
-  assert.deepEqual(unknown, []);
+  assert.equal(unknown.some((action) => action.channel === 'subagent'), false);
+  assert.deepEqual(unknown.map((action) => action.payload.toolCall), [true]);
+});
+
+test('a tool call seen first as completed or failed counts as a tool start once', () => {
+  const normalizer = createSdkMessageNormalizer();
+  const completed = normalizer.normalize(stream({
+    type: 'tool_call', call_id: 'call_late_1', name: 'Bash', status: 'completed', args: { command: 'make' },
+  }));
+  assert.deepEqual(completed.map((action) => [action.channel, action.payload.text, action.payload.toolCall]), [
+    ['activity', 'Tool (Bash): make', true],
+  ]);
+  // A late running frame for the same call does not count it again.
+  assert.deepEqual(normalizer.normalize(stream({
+    type: 'tool_call', call_id: 'call_late_1', name: 'Bash', status: 'running', args: { command: 'make' },
+  })), []);
+
+  const failed = normalizer.normalize(stream({
+    type: 'tool_call', call_id: 'call_late_2', name: 'Read', status: 'error', result: 'ENOENT',
+  }));
+  assert.deepEqual(failed.map((action) => action.payload.toolCall === true), [true, false]);
+  assert.match(failed[1].payload.text, /^Tool failed: ENOENT/);
+});
+
+test('a nested tool call seen first as completed counts as a tool start once', () => {
+  const normalizer = createSdkMessageNormalizer();
+  normalizer.normalize(stream({ type: 'tool_call', call_id: 'call_task_9', name: 'task', status: 'running', args: { description: 'Look' } }));
+  const nested = (update) => normalizer.normalize(delta({ type: 'tool-call-delta', callId: 'call_task_9', taskUpdate: update }));
+  const starts = (actions) => actions.filter((action) => action.payload.toolCall === true).length;
+  assert.equal(starts(nested({ type: 'tool-call-completed', callId: 'inner_1', name: 'shell' })), 1);
+  assert.equal(starts(nested({ type: 'tool-call-completed', callId: 'inner_1', name: 'shell' })), 0);
+  assert.equal(starts(nested({ type: 'tool-call-started', callId: 'inner_2', name: 'shell' })), 1);
+  assert.equal(starts(nested({ type: 'tool-call-completed', callId: 'inner_2', name: 'shell' })), 0);
+  // Without ids: a completion with no open start counts.
+  assert.equal(starts(nested({ type: 'tool-call-started', name: 'shell' })), 1);
+  assert.equal(starts(nested({ type: 'tool-call-completed', name: 'shell' })), 0);
+  assert.equal(starts(nested({ type: 'tool-call-completed', name: 'shell' })), 1);
 });
 
 test('subagent tool_call error frames mark the run failed', () => {

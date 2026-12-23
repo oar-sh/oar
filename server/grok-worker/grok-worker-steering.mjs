@@ -12,8 +12,9 @@ import { buildSimpleSteeringState } from '../../shared/worker-runtime/simple-ste
 
 export function buildGrokSteeringState(turnRunner) {
   const open = Number(turnRunner.openTerminalCount?.()) || 0;
-  // The live ids are open terminals too; the larger count wins should the two
-  // ever disagree.
+  // The live ids are the panel's rows: terminals past their grace, and the
+  // running sub-agents, which die with the agent process too. The larger
+  // count wins.
   const listed = turnRunner.backgroundTaskIds?.().length || 0;
   return buildSimpleSteeringState({
     activeAttempt: turnRunner.getActiveQueueAttempt(),

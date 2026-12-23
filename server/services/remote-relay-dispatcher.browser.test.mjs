@@ -110,7 +110,7 @@ test('list_relays shows this relay with its browser counts when only the browser
   assert.equal(dispatcher.browserOffered(), true);
   const listed = await run('list_relays');
   assert.deepEqual(listed.body.relays, [
-    { name: 'relay-a', self: true, online: true, version: '0.9.38', permission: 'full', unlocked: true, browser: { linked: 1, connected: 1, tabs: 1 } },
+    { name: 'relay-a', self: true, online: true, version: '0.9.38', permission: 'full', unlocked: true, storageHold: null, browser: { linked: 1, connected: 1, tabs: 1 } },
   ]);
   assert.equal(listed.body.limits.maxActiveSessions, undefined, 'no sessions here without the agent-sessions setting');
   assert.doesNotMatch(listed.body.hint, /marked self/);

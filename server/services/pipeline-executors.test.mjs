@@ -191,7 +191,7 @@ function setup(text, { cap = 4, storedWindow = (asked) => asked, archiveBusy = 0
   const archived = [];
   let busyArchives = archiveBusy;
   let localCreates = 0;
-  // S3.7: the tokens a session's context holds (GET /api/context's snapshot); an Error is a failed read.
+  // The tokens a session's context holds (GET /api/context's snapshot); an Error is a failed read.
   const tokens = new Map();
   // The origin a bootstrap through the internal create writes: the relay's pipelines made it.
   const insertConv = db.prepare(`INSERT INTO conversations (id, title, auto_compact_window, created_at, updated_at, origin_json) VALUES (?, ?, ?, ?, ?, '{"local":true,"conversationId":"pipelines"}')`);
@@ -721,7 +721,7 @@ test('an executor on a relay that is not paired fails the step clearly', async (
 test('what is not built yet is named, never ignored; a step on this relay stores relay \'\', not "this"', () => {
   assert.equal(executorNotBuilt({ tools: true }), null);
   assert.equal(executorNotBuilt({ tools: true, cwd: 'work/a' }), null);
-  // S3.7: the property check's rules again, for a model that skipped it.
+  // The property check's rules again, for a model that skipped it.
   assert.equal(executorNotBuilt({ tools: false, provider: 'claude' }), null);
   assert.equal(executorNotBuilt({ tools: 'decision', provider: 'deepseek' }), null);
   assert.equal(executorNotBuilt({ tools: false }), 'executor.tools: false is not enforced by the default provider');
@@ -1131,7 +1131,7 @@ test('fan-out: a paired relay\'s row is archived through the pairing when the re
   assert.deepEqual(h.archived, []);
 });
 
-// -- the image segment's turn (S6.3) ------------------------------------------
+// -- the image segment's turn ------------------------------------------
 
 const IMAGE = (executor) => header('pic',
   `executor: ${executor}`,
@@ -1221,7 +1221,7 @@ test('the relay\'s daily image cap refusing the send fails the step with the cap
   assert.equal(g.step(other, 'a').error?.code, 'executor_failed');
 });
 
-// -- S3.7: decision-only agents, tools: false, rotate_after_tokens ---------------
+// -- decision-only agents, tools: false, rotate_after_tokens ---------------
 
 /** The pipeline saved as a draft and then made active, its problems dropped, in the table: a model the property check never saw. */
 function setupUnchecked(text, options) {
@@ -1234,7 +1234,7 @@ function setupUnchecked(text, options) {
 
 const runningOf = (h, runId, segment) => h.run(runId).steps.filter((step) => step.segment === segment && step.state === 'running');
 
-test('S3.7: a decision step is made with the decision policy and told to answer by the step_result tool only', async () => {
+test('a decision step is made with the decision policy and told to answer by the step_result tool only', async () => {
   const h = setup(ONE('{ provider: claude, model: opus, tools: decision }'));
   const runId = await h.trigger('one');
   assert.equal(h.step(runId, 'a').state, 'running');
@@ -1248,7 +1248,7 @@ test('S3.7: a decision step is made with the decision policy and told to answer 
   assert.equal(h.run(runId).state, 'succeeded');
 });
 
-test('S3.7: tools: false is the decision tool set without the decision footer or a decision-only row; tools: true is as before', async () => {
+test('tools: false is the decision tool set without the decision footer or a decision-only row; tools: true is as before', async () => {
   const none = setup(ONE('{ kind: spawned, provider: claude-api, model: opus, tools: false }'));
   const runId = await none.trigger('one');
   assert.equal(none.created[0].ctx.toolsPolicy, 'none');
@@ -1264,7 +1264,7 @@ test('S3.7: tools: false is the decision tool set without the decision footer or
   assert.doesNotMatch(full.messages[0].body, /step_result tool|Earlier items/);
 });
 
-test('S3.7 (c): a model that skipped the property check fails the step before anything is made: provider, permanent, peer, rotation', async () => {
+test('a model that skipped the property check fails the step before anything is made: provider, permanent, peer, rotation', async () => {
   for (const [executor, message] of [
     ['{ provider: github, model: opus, tools: decision }', 'not built yet: executor.tools: decision is not enforced by github'],
     ['{ model: opus, tools: false }', 'not built yet: executor.tools: false is not enforced by the default provider'],
@@ -1285,14 +1285,14 @@ test('S3.7 (c): a model that skipped the property check fails the step before an
   }
 });
 
-test('S3.7 peer ruling: tools decision or false on a peer executor is refused at the property check', () => {
+test('tools decision or false on a peer executor is refused at the property check', () => {
   for (const tools of ['decision', 'false']) {
     const result = validatePipelineText(ONE(`{ relay: peer-b, provider: claude, model: opus, tools: ${tools} }`));
     assert.deepEqual(result.problems.map((problem) => problem.message), [`executor.tools: ${tools} is not enforced on a peer executor`]);
   }
 });
 
-test('S3.7 (d): a spawned decision session is reused across runs; its row stays decision-only and every step goes there with the policy', async () => {
+test('a spawned decision session is reused across runs; its row stays decision-only and every step goes there with the policy', async () => {
   const h = setup(ONE('{ kind: spawned, provider: deepseek, model: opus, tools: decision }'));
   const first = await h.trigger('one');
   const conv = h.step(first, 'a').conversationId;
@@ -1306,7 +1306,7 @@ test('S3.7 (d): a spawned decision session is reused across runs; its row stays 
   await h.result(second, 'a');
 });
 
-test('S3.7 (d): a row of the other kind is not reused: a decision step never runs in a full session, nor the reverse', async () => {
+test('a row of the other kind is not reused: a decision step never runs in a full session, nor the reverse', async () => {
   const h = setup(ONE('{ kind: spawned, provider: claude, model: opus, tools: decision }'));
   const first = await h.trigger('one');
   const conv = h.step(first, 'a').conversationId;
@@ -1321,7 +1321,7 @@ test('S3.7 (d): a row of the other kind is not reused: a decision step never run
   assert.equal(rows[1].decision_only, 1);
 });
 
-test('S3.7 (e): rotation: above rotate_after_tokens the next step gets a fresh session; the old row is retired and its session archived', async () => {
+test('rotation: above rotate_after_tokens the next step gets a fresh session; the old row is retired and its session archived', async () => {
   const h = setup(ONE('{ kind: spawned, provider: claude, model: opus, tools: decision, rotate_after_tokens: 50000 }'));
   const first = await h.trigger('one');
   const conv = h.step(first, 'a').conversationId;
@@ -1342,7 +1342,7 @@ test('S3.7 (e): rotation: above rotate_after_tokens the next step gets a fresh s
   assert.ok(!h.archived.includes(fresh));
 });
 
-test('S3.7 (e): a context that cannot be read keeps the session (no rotation on a guess); none is read without rotate_after_tokens', async () => {
+test('a context that cannot be read keeps the session (no rotation on a guess); none is read without rotate_after_tokens', async () => {
   const h = setup(ONE('{ kind: spawned, provider: claude, model: opus, rotate_after_tokens: 50000 }'));
   const first = await h.trigger('one');
   const conv = h.step(first, 'a').conversationId;
@@ -1362,7 +1362,7 @@ test('S3.7 (e): a context that cannot be read keeps the session (no rotation on 
   assert.equal(reads(), before, 'a reused session without rotate_after_tokens: its context is not read');
 });
 
-test('S3.7 (f): rotation waits while another step works in the session ("session busy"); then the waiting step gets the fresh one', async () => {
+test('rotation waits while another step works in the session ("session busy"); then the waiting step gets the fresh one', async () => {
   const h = setup(ONE_OF('one', '{ kind: spawned, provider: claude, model: opus, tools: decision, rotate_after_tokens: 50000 }', 2));
   const first = await h.trigger('one');
   const conv = h.step(first, 'a').conversationId;
@@ -1379,7 +1379,7 @@ test('S3.7 (f): rotation waits while another step works in the session ("session
   assert.deepEqual(h.archived, [conv]);
 });
 
-test('S3.7 (g): two parallel runs, each with its own scope:run decision session; one rotates, the other keeps its own', async () => {
+test('two parallel runs, each with its own scope:run decision session; one rotates, the other keeps its own', async () => {
   const h = setup(CHAIN('{ kind: temporary, scope: run, provider: claude, model: opus, tools: decision, rotate_after_tokens: 50000 }').replace('segments:', 'run: { parallel: 2 }\nsegments:'));
   const one = await h.trigger('chain');
   const two = await h.trigger('chain');
@@ -1403,7 +1403,7 @@ test('S3.7 (g): two parallel runs, each with its own scope:run decision session;
   assert.equal(h.run(two).state, 'succeeded');
 });
 
-test('S3.7 (h): a fan-out over a scope:run decision executor: one session per item', async () => {
+test('a fan-out over a scope:run decision executor: one session per item', async () => {
   const h = setup(header('fan',
     'executor: { kind: temporary, scope: run, provider: claude, model: opus, tools: decision }',
     'run: { max_steps: 8 }',
@@ -1424,7 +1424,7 @@ test('S3.7 (h): a fan-out over a scope:run decision executor: one session per it
   assert.equal(new Set(h.rows().map((row) => row.item_key)).size, 3);
 });
 
-test('S3.7 (i): a decision override inside a tools:true run gets its own segment:<key> decision-only row', async () => {
+test('a decision override inside a tools:true run gets its own segment:<key> decision-only row', async () => {
   const h = setup(CHAIN('{ kind: spawned, provider: claude, model: opus }', '{ tools: decision }'));
   const runId = await h.trigger('chain');
   await h.result(runId, 'a', { x: 'done' });
@@ -1438,7 +1438,7 @@ test('S3.7 (i): a decision override inside a tools:true run gets its own segment
   assert.match(h.messages[0].body, /report it with relay_tool/);
 });
 
-test('S3.7 (j): a settings change retires the spawned row: tools true to decision starts a fresh decision-only session', async () => {
+test('a settings change retires the spawned row: tools true to decision starts a fresh decision-only session', async () => {
   const h = setup(ONE('{ kind: spawned, provider: claude, model: opus }'));
   const first = await h.trigger('one');
   const conv = h.step(first, 'a').conversationId;
@@ -1454,7 +1454,7 @@ test('S3.7 (j): a settings change retires the spawned row: tools true to decisio
   assert.deepEqual(h.archived, [conv]);
 });
 
-test('S3.7 B1: two independent steps of one run on one permanent session (max_steps 4) run one after the other, each deadline from its real start', async () => {
+test('two independent steps of one run on one permanent session (max_steps 4) run one after the other, each deadline from its real start', async () => {
   const h = setup(header('pair',
     'executor: { kind: permanent, session: conv-perm }',
     'run: { max_steps: 4 }',
@@ -1480,7 +1480,7 @@ test('S3.7 B1: two independent steps of one run on one permanent session (max_st
   assert.deepEqual(h.archived, []);
 });
 
-test('S3.7 session busy: a spawned session takes one step at a time across runs', async () => {
+test('session busy: a spawned session takes one step at a time across runs', async () => {
   const h = setup(ONE_OF('one', '{ kind: spawned, provider: claude, model: opus, tools: decision }', 2));
   const first = await h.trigger('one');
   const second = await h.trigger('one');
@@ -1492,7 +1492,7 @@ test('S3.7 session busy: a spawned session takes one step at a time across runs'
   assert.equal(h.step(second, 'a').conversationId, h.step(first, 'a').conversationId);
 });
 
-test('S3.7 session busy: a temporary scope:run session takes one of its run\'s independent steps at a time', async () => {
+test('session busy: a temporary scope:run session takes one of its run\'s independent steps at a time', async () => {
   const h = setup(header('pair',
     'executor: { kind: temporary, scope: run, provider: claude, model: opus, tools: decision }',
     'run: { max_steps: 4 }',

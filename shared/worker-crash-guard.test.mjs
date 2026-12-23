@@ -47,6 +47,21 @@ test('a row carrying a terminal error is failed, not requeued to run again', asy
   ]);
 });
 
+test('a row whose tool had started is requeued with toolStarted, so it is not run again', async () => {
+  const { processImpl, calls } = makeHarness({
+    activeIds: [
+      { id: 'q-1', attemptId: 'a-1', toolStarted: true },
+      { id: 'q-2', attemptId: 'a-2' },
+    ],
+  });
+  processImpl.emit('uncaughtException', new Error('boom'));
+  await settle();
+  assert.deepEqual(calls.map((call) => call.body), [
+    { messageId: 'q-1', attemptId: 'a-1', toolStarted: true },
+    { messageId: 'q-2', attemptId: 'a-2' },
+  ]);
+});
+
 test('an unhandled rejection takes the same path', async () => {
   const { processImpl, calls, exits } = makeHarness({ activeIds: ['q-9'] });
   processImpl.emit('unhandledRejection', new Error('async boom'));

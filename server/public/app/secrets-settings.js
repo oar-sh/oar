@@ -1,4 +1,4 @@
-// Settings → Security → Secrets (plan S4.7): the relay's write-only secret
+// Settings → Security → Secrets: the relay's write-only secret
 // store, which an http pipeline segment reads as {{ secret.NAME }}.
 //
 // The list shows names and times only; no route answers a value, and this

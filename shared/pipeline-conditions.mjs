@@ -1,6 +1,6 @@
 'use strict';
 
-// A branch segment's conditions (plan S4.3): `when:` rules, each
+// A branch segment's conditions: `when:` rules, each
 // `{ if, then }`, tried in order, then `else`.
 //
 //   if: "<port>[.<path>] <op> <literal>"

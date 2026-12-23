@@ -73,7 +73,7 @@ test('pruning delivered events uses its own index', () => {
 
 test('the keep for delivered events covers what wake counting and the digest read', () => {
   assert.ok(RELAY_EVENT_DELIVERED_KEEP_MS >= HOUR_MS + RELAY_EVENT_LIMITS.digestIntervalMs);
-  assert.equal(RELAY_EVENT_DELIVERED_KEEP_MS, 2 * HOUR_MS);
+  assert.equal(RELAY_EVENT_DELIVERED_KEEP_MS, 7 * DAY_MS);
   assert.equal(RELAY_EVENT_ENDED_SUBSCRIPTION_KEEP_MS, RELAY_EVENT_LIMITS.remoteKeepDays * DAY_MS);
 });
 
@@ -91,17 +91,17 @@ function insertSubscription(db, { id, endedAgoMs = null, remoteSync = null }) {
   `).run(id, WATCHER, new Date(T0 - 30 * DAY_MS).toISOString(), endedAgoMs === null ? null : new Date(T0 - endedAgoMs).toISOString(), endedAgoMs === null ? null : 'unsubscribed', remoteSync);
 }
 
-test('delivered events past two hours go, unless their event row is still pending; undelivered and served ones stay', () => {
+test('delivered events past seven days go, unless their event row is still pending; undelivered and served ones stay', () => {
   const { db, service, lines } = setup();
   const pendingId = 'msg-fixture-pending';
-  db.prepare(`INSERT INTO messages (id, conversation_id, role, text, timestamp) VALUES (?, ?, 'user', 'events', ?)`).run(pendingId, WATCHER, new Date(T0 - 3 * HOUR_MS).toISOString());
-  db.prepare(`INSERT INTO queue (id, conversation_id, text, status, timestamp) VALUES (?, ?, 'events', 'pending', ?)`).run(pendingId, WATCHER, new Date(T0 - 3 * HOUR_MS).toISOString());
-  insertEvent(db, { id: 1, createdAgoMs: 3 * HOUR_MS, deliveredAgoMs: 3 * HOUR_MS, messageId: 'msg-fixture-done' });
-  insertEvent(db, { id: 2, createdAgoMs: 90 * 60_000, deliveredAgoMs: 90 * 60_000, messageId: 'msg-fixture-recent' });
-  insertEvent(db, { id: 3, createdAgoMs: 3 * HOUR_MS, deliveredAgoMs: 3 * HOUR_MS, messageId: pendingId });
-  insertEvent(db, { id: 4, createdAgoMs: 3 * HOUR_MS });
-  insertEvent(db, { id: 5, watcher: servedWatcherKey('relay-fixture-b'), createdAgoMs: 3 * HOUR_MS });
-  insertEvent(db, { id: 6, createdAgoMs: 3 * DAY_MS, deliveredAgoMs: 3 * DAY_MS, messageId: 'msg-fixture-ancient' });
+  db.prepare(`INSERT INTO messages (id, conversation_id, role, text, timestamp) VALUES (?, ?, 'user', 'events', ?)`).run(pendingId, WATCHER, new Date(T0 - 8 * DAY_MS).toISOString());
+  db.prepare(`INSERT INTO queue (id, conversation_id, text, status, timestamp) VALUES (?, ?, 'events', 'pending', ?)`).run(pendingId, WATCHER, new Date(T0 - 8 * DAY_MS).toISOString());
+  insertEvent(db, { id: 1, createdAgoMs: 8 * DAY_MS, deliveredAgoMs: 8 * DAY_MS, messageId: 'msg-fixture-done' });
+  insertEvent(db, { id: 2, createdAgoMs: 6 * DAY_MS, deliveredAgoMs: 6 * DAY_MS, messageId: 'msg-fixture-recent' });
+  insertEvent(db, { id: 3, createdAgoMs: 8 * DAY_MS, deliveredAgoMs: 8 * DAY_MS, messageId: pendingId });
+  insertEvent(db, { id: 4, createdAgoMs: 8 * DAY_MS });
+  insertEvent(db, { id: 5, watcher: servedWatcherKey('relay-fixture-b'), createdAgoMs: 8 * DAY_MS });
+  insertEvent(db, { id: 6, createdAgoMs: 20 * DAY_MS, deliveredAgoMs: 20 * DAY_MS, messageId: 'msg-fixture-ancient' });
 
   const result = service.pruneDelivered();
 
@@ -135,14 +135,38 @@ test('the sweep prunes at most every ten minutes', () => {
   const stmts = { ...createSessionRepository(db), ...createMessageRepository(db) };
   let clock = T0;
   const service = createRelayEventService({ db, stmts, now: () => clock, setTimer: () => ({}), clearTimer: () => {}, logger: { log() {}, warn() {} } });
-  insertEvent(db, { id: 1, createdAgoMs: 3 * HOUR_MS, deliveredAgoMs: 3 * HOUR_MS, messageId: 'msg-fixture-a' });
+  insertEvent(db, { id: 1, createdAgoMs: 8 * DAY_MS, deliveredAgoMs: 8 * DAY_MS, messageId: 'msg-fixture-a' });
   service.sweep();
   assert.equal(db.prepare(`SELECT COUNT(*) AS n FROM relay_events`).get().n, 0, 'the first sweep prunes');
   clock += 60_000;
-  insertEvent(db, { id: 2, createdAgoMs: 3 * HOUR_MS, deliveredAgoMs: 3 * HOUR_MS, messageId: 'msg-fixture-b' });
+  insertEvent(db, { id: 2, createdAgoMs: 8 * DAY_MS, deliveredAgoMs: 8 * DAY_MS, messageId: 'msg-fixture-b' });
   service.sweep();
   assert.equal(db.prepare(`SELECT COUNT(*) AS n FROM relay_events`).get().n, 1, 'a sweep a minute later does not');
   clock += 10 * 60_000;
   service.sweep();
   assert.equal(db.prepare(`SELECT COUNT(*) AS n FROM relay_events`).get().n, 0, 'ten minutes later it does');
+});
+
+test('undelivered events past thirty days go, with one note to their watcher; younger and served ones stay', () => {
+  const { db, service } = setup();
+  insertEvent(db, { id: 1, createdAgoMs: 31 * DAY_MS });
+  insertEvent(db, { id: 2, createdAgoMs: 40 * DAY_MS });
+  insertEvent(db, { id: 3, createdAgoMs: 29 * DAY_MS });
+  insertEvent(db, { id: 4, watcher: servedWatcherKey('relay-fixture-b'), createdAgoMs: 31 * DAY_MS });
+
+  service.pruneDelivered();
+
+  const rows = db.prepare(`SELECT id, subscription_id, watcher_conversation_id, type, urgent, payload_json FROM relay_events ORDER BY id`).all();
+  assert.deepEqual(rows.slice(0, 2).map((row) => row.id), [3, 4]);
+  const notes = rows.filter((row) => String(row.subscription_id).startsWith('notice:'));
+  assert.equal(notes.length, 1);
+  assert.equal(notes[0].watcher_conversation_id, WATCHER);
+  assert.equal(notes[0].type, 'error');
+  assert.equal(notes[0].urgent, 1);
+  const detail = JSON.parse(notes[0].payload_json).detail;
+  assert.equal(detail.kind, 'events_dropped');
+  assert.match(detail.message, /^2 relay events older than 30 days could not be delivered and were dropped$/);
+  // Its note is not dropped as one of them on the next pass.
+  service.pruneDelivered();
+  assert.equal(db.prepare(`SELECT COUNT(*) AS n FROM relay_events WHERE subscription_id LIKE 'notice:%'`).get().n, 1);
 });

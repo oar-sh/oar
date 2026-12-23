@@ -1,13 +1,15 @@
 'use strict';
 
-// Three of the relay's own settings in app_settings, read and written for
+// Four of the relay's own settings in app_settings, read and written for
 // their Settings routes (routes/settings-routes.mjs) and the services that
 // follow them:
 //
 //   - background_task_timeout_minutes: when a background task is stopped;
 //   - the task stall minutes: when the panel marks a background task quiet;
 //   - restart_resume_notes: "After a relay restart, tell interrupted sessions
-//     to carry on" (off by default; restart-resume-service.mjs).
+//     to carry on" (off by default; restart-resume-service.mjs);
+//   - project_new_items: whether a new milestone or slice goes to the
+//     bottom (default) or the top of its list (project-placement.mjs).
 //
 // `getStmts()` is read at each call: the prepared statements are made after
 // the runtime builds these accessors.
@@ -26,6 +28,11 @@ import {
   parseRestartResumeUpdate,
   readRestartResumeSetting,
 } from './restart-resume-service.mjs';
+import {
+  PROJECT_PLACEMENT_SETTING_KEY,
+  parseProjectPlacementUpdate,
+  readProjectPlacement,
+} from './project-placement.mjs';
 
 export const BACKGROUND_TASK_TIMEOUT_SETTING_KEY = 'background_task_timeout_minutes';
 
@@ -81,6 +88,20 @@ export function createRelaySettingAccessors({ readSetting, getStmts, nowIso = ()
     return { ok: true, enabled: parsed.enabled };
   }
 
+  // Where a new milestone or slice goes: { milestones, slices }, each bottom or top.
+  function getProjectPlacement() {
+    return readProjectPlacement(readSetting(PROJECT_PLACEMENT_SETTING_KEY));
+  }
+
+  function setProjectPlacement(value) {
+    const write = upsert();
+    if (!write) return { ok: false, error: 'Project settings are unavailable' };
+    const parsed = parseProjectPlacementUpdate(value, getProjectPlacement());
+    if (!parsed.ok) return parsed;
+    write(PROJECT_PLACEMENT_SETTING_KEY, JSON.stringify(parsed.placement), nowIso());
+    return { ok: true, placement: parsed.placement };
+  }
+
   return {
     getBackgroundTaskTimeoutMinutes,
     setBackgroundTaskTimeoutMinutes,
@@ -88,5 +109,7 @@ export function createRelaySettingAccessors({ readSetting, getStmts, nowIso = ()
     setTaskStallMinutes,
     getRestartResumeEnabled,
     setRestartResumeEnabled,
+    getProjectPlacement,
+    setProjectPlacement,
   };
 }

@@ -1212,3 +1212,36 @@ test("a held link counts as busy", () => {
   held = false;
   assert.equal(link.isBusy(), false);
 });
+
+test("a delivery of a row whose result the worker holds posts the result and starts no turn", async () => {
+  FakeWebSocket.instances = [];
+  const deliveries = [];
+  const redelivered = [];
+  const finishedTurns = {
+    redeliver: (message) => {
+      redelivered.push(message);
+      return message.id === "m-done";
+    },
+  };
+  const link = createWorkerWebSocketLink({
+    serverUrl: "http://localhost:3333",
+    token: "tok",
+    getSessionReady: () => true,
+    getSessionId: () => "sdk-dup",
+    getPid: () => 4243,
+    finishedTurns,
+    onDeliver: async (pending) => { deliveries.push(pending.message.id); },
+    WebSocketImpl: FakeWebSocket,
+    jitterMs: 0,
+  });
+  link.start();
+  const socket = FakeWebSocket.instances[0];
+  socket.open();
+  await new Promise((resolve) => setImmediate(resolve));
+  socket.receive({ type: "queue.deliver", reason: "requeue", pending: { message: { id: "m-done", attemptId: "att-2" } } });
+  socket.receive({ type: "queue.deliver", reason: "new", pending: { message: { id: "m-new", attemptId: "att-1" } } });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(redelivered, [{ id: "m-done", attemptId: "att-2" }, { id: "m-new", attemptId: "att-1" }]);
+  assert.deepEqual(deliveries, ["m-new"]);
+  link.stop();
+});

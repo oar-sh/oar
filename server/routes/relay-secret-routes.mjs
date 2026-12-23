@@ -1,7 +1,7 @@
 'use strict';
 
 // Settings → Secrets: the relay's write-only secret store
-// (relay-secret-service.mjs, plan S4.7). For this relay's user only: an
+// (relay-secret-service.mjs). For this relay's user only: an
 // agent token and another relay's request are refused, and no route answers
 // a value.
 //

@@ -334,7 +334,7 @@ test('an open run: wide puts the canvas beside the steps, narrow has no canvas; 
   assert.equal(renderRunBody(doc, { run: null, loading: true }).querySelector('.pipeline-step-list'), null);
 });
 
-// S14.7: run_1 of demo is a child of main run 2 (step stp_call); its design step called sub twice.
+// run_1 of demo is a child of main run 2 (step stp_call); its design step called sub twice.
 const node = (runId, pipelineId, pipelineKey, seq, state, parentRunId = null, parentStepId = null) => ({ runId, seq, pipelineId, pipelineKey, state, parentRunId, parentStepId, depth: 0 });
 const TREE = {
   rootRunId: 'run_m2',

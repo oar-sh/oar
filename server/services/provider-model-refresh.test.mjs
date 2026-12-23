@@ -8,6 +8,7 @@ import {
   createModelRefreshSettings,
   modelRefreshErrorSummary,
   redactModelRefreshError,
+  redactProviderSecrets,
   refreshProviderModels,
 } from './provider-model-refresh.mjs';
 import { createModelRefreshScheduler } from './model-refresh-scheduler.mjs';
@@ -175,4 +176,11 @@ test('a failed refresh comes back from track and from refreshProviderModels with
     providers: ['grok'],
   });
   assert.equal(bare.results.grok.error, 'echo Authorization: [redacted]');
+});
+
+test('a masked key a provider quotes back (prefix and tail) is cut as well', () => {
+  const key = 'sk-proj-FAKE0123456789WXYZ';
+  const said = 'OpenAI model discovery failed (401): Incorrect API key provided: sk-proj-************WXYZ.';
+  assert.equal(redactProviderSecrets(said, [key]), 'OpenAI model discovery failed (401): Incorrect API key provided: [key].');
+  assert.equal(redactModelRefreshError(said), 'OpenAI model discovery failed (401): Incorrect API key provided: [key].', 'without the key named');
 });

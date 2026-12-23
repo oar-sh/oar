@@ -316,7 +316,7 @@ test('a send that fails after the switch rolls the switch back, and nobody hears
   assert.equal(app.emitted.some((entry) => entry.payload?.message?.kind === 'billing-switch'), false);
 });
 
-// The monthly cap on the send path (plan decision 12), with the REAL cap
+// The monthly cap on the send path, with the REAL cap
 // service over the REAL booking: an agent's send to a chat on the key is
 // refused before anything is stored; a page's send is queued (the claim
 // refuses it, with its note); a switch to the key is refused by the switch.

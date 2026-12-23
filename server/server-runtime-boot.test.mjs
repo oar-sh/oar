@@ -11,20 +11,29 @@
 // runtime sets no modes on Windows). A second start launches one worker, a
 // stand-in script, through the runtime's own launch path (POSIX only). A
 // third reads and works the restart queue, host suspend and share presence,
-// and searches a message through the search worker.
+// and searches a message through the search worker. A fourth reads the paired
+// relays, publishes a preview through the preview lane, and reads both tunnels.
+// A fifth starts on a database with a turn left running and an expired card:
+// the recovery, a delivery over the worker socket and that worker's death. A
+// sixth primes a row whose worker cannot run, with launches allowed.
 
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import Database from 'better-sqlite3';
+import { WebSocket } from 'ws';
 
 import { INVENTORY_FIXTURE, inventoryDiff, inventoryText } from '../scripts/server-runtime-inventory.mjs';
-import { bootRuntime, isInside, runBootCycle, snapshotCheckoutFallbacks, socketEvents } from '../tests/helpers/runtime-boot.mjs';
+import { bootRuntime, isInside, resolvedRuntimePaths, runBootCycle, snapshotCheckoutFallbacks, socketEvents } from '../tests/helpers/runtime-boot.mjs';
+import { reserveFreePort } from '../tests/relay-server-harness.mjs';
 import { AGENT_TOKEN_ENV } from '../shared/relay-credentials.mjs';
+import { applySchema } from './db-schema.mjs';
 import { RELAY_SECRETS_FILE } from './services/owner-secret-store.mjs';
 
 describe('server-runtime boot', () => {
@@ -154,6 +163,13 @@ function isPidAlive(pid) {
   } catch (error) {
     return error?.code === 'EPERM';
   }
+}
+
+// `promise`, or null after `ms`.
+async function within(promise, ms) {
+  let timer;
+  const timeout = new Promise((resolve) => { timer = setTimeout(() => resolve(null), ms); });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
 async function waitFor(read, { timeoutMs, stepMs = 100 }) {
@@ -419,6 +435,365 @@ describe('server-runtime boot: restart, suspend and share presence', () => {
     assert.equal(controls.stop.code, 0, why());
     assert.doesNotMatch(controls.output, /Runtime shutdown timeout reached; forcing exit/);
     assert.deepEqual(controls.probe.atExit.timers.filter((timer) => timer.ref), []);
+  });
+});
+
+// Paired relays, the preview lane and the tunnels, as the runtime wires them:
+// the relay's identity, its (empty) list of paired relays and their summary;
+// the preview lane switched on through the environment, on a free loopback
+// port with a made-up public address, publishing a stand-in server of this
+// test, serving it through the lane's own port and closing it; and both
+// tunnels off in the status. No tunnel binary runs and nothing leaves the
+// loopback interface.
+describe('server-runtime boot: paired relays, previews and tunnels', () => {
+  const PREVIEW_PUBLIC_BASE_URL = 'https://preview.example.test';
+  let wired;
+  before(async () => {
+    const upstream = http.createServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/plain' });
+      res.end('boot preview upstream');
+    });
+    await new Promise((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+    const upstreamPort = upstream.address().port;
+    const previewPort = await reserveFreePort();
+    const handle = await bootRuntime({
+      envChange: (env) => ({
+        ...env,
+        COPILOT_PREVIEWS_ENABLED: '1',
+        COPILOT_PREVIEWS_PORT: String(previewPort),
+        COPILOT_PREVIEWS_PUBLIC_BASE_URL: PREVIEW_PUBLIC_BASE_URL,
+      }),
+    });
+    try {
+      const call = async (method, route, body) => {
+        const response = await fetch(`${handle.baseUrl}${route}`, {
+          method,
+          headers: { Authorization: `Bearer ${handle.token}`, 'Content-Type': 'application/json' },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        });
+        return { status: response.status, body: await response.json().catch(() => null) };
+      };
+      const identity = await call('GET', '/api/relay/identity');
+      const relays = await call('GET', '/api/remote-relays');
+      const summary = await call('GET', '/api/remote-relays/summary');
+      const status = await call('GET', '/api/status');
+      const previewsBefore = await call('GET', '/api/previews');
+      const published = await call('POST', '/api/previews', { port: upstreamPort, label: 'boot test' });
+      let served = null;
+      const basePath = published.body?.basePath || '';
+      // The lane binds after the relay listens: a few tries while it comes up.
+      for (let attempt = 0; attempt < 20 && basePath; attempt += 1) {
+        try {
+          const response = await fetch(`http://127.0.0.1:${previewPort}${basePath}`);
+          served = { status: response.status, text: await response.text() };
+          break;
+        } catch {
+          await delay(250);
+        }
+      }
+      const previewsListed = await call('GET', '/api/previews');
+      const closed = await call('DELETE', `/api/previews/${published.body?.preview?.token || 'none'}`);
+      const previewsAfter = await call('GET', '/api/previews');
+      const stop = await handle.shutdown();
+      wired = {
+        identity,
+        relays,
+        summary,
+        status,
+        previewsBefore,
+        published,
+        served,
+        previewsListed,
+        closed,
+        previewsAfter,
+        stop,
+        probe: handle.readProbe(),
+        output: handle.output(),
+      };
+    } finally {
+      await handle.kill();
+      handle.cleanup();
+      await new Promise((resolve) => upstream.close(resolve));
+    }
+  });
+
+  const why = () => wired.output;
+
+  it('answers its identity, no paired relays and their summary', () => {
+    assert.equal(wired.identity.status, 200, why());
+    assert.ok(wired.identity.body && typeof wired.identity.body === 'object', JSON.stringify(wired.identity.body));
+    assert.equal(wired.relays.status, 200, JSON.stringify(wired.relays.body));
+    assert.deepEqual(wired.relays.body.relays, []);
+    assert.deepEqual(wired.relays.body.inbound, []);
+    assert.ok(wired.relays.body.self, JSON.stringify(wired.relays.body));
+    assert.equal(wired.summary.status, 200, JSON.stringify(wired.summary.body));
+    assert.equal(wired.summary.body.count, 0);
+    assert.equal(wired.summary.body.online, 0);
+  });
+
+  it('reports both tunnels off', () => {
+    assert.equal(wired.status.status, 200, why());
+    assert.equal(wired.status.body.sshTunnel.mode, 'disabled', JSON.stringify(wired.status.body.sshTunnel));
+    assert.equal(wired.status.body.sshTunnel.blocking, false);
+    assert.equal(wired.status.body.cloudflaredTunnel.mode, 'disabled', JSON.stringify(wired.status.body.cloudflaredTunnel));
+    assert.equal(wired.status.body.cloudflaredTunnel.blocking, false);
+    assert.doesNotMatch(wired.output, /PREVIEW LANE (disabled|failed)/);
+  });
+
+  it('publishes a preview, serves it on the lane\'s own port and closes it', () => {
+    assert.equal(wired.previewsBefore.status, 200, JSON.stringify(wired.previewsBefore.body));
+    assert.equal(wired.previewsBefore.body.enabled, true, JSON.stringify(wired.previewsBefore.body));
+    assert.equal(wired.previewsBefore.body.publicBaseUrl, PREVIEW_PUBLIC_BASE_URL);
+    assert.deepEqual(wired.previewsBefore.body.previews, []);
+    assert.equal(wired.published.status, 200, JSON.stringify(wired.published.body));
+    assert.ok(wired.published.body.url.startsWith(`${PREVIEW_PUBLIC_BASE_URL}/`), wired.published.body.url);
+    assert.deepEqual(wired.served, { status: 200, text: 'boot preview upstream' }, why());
+    assert.deepEqual(wired.previewsListed.body.previews.map((entry) => entry.token), [wired.published.body.preview.token]);
+    assert.equal(wired.closed.status, 200, JSON.stringify(wired.closed.body));
+    assert.deepEqual(wired.previewsAfter.body.previews, []);
+  });
+
+  it('stops through its own shutdown with no timer left holding the process', () => {
+    assert.equal(wired.stop.response.status, 200, wired.stop.response.body);
+    assert.equal(wired.stop.signal, null, why());
+    assert.equal(wired.stop.code, 0, why());
+    assert.doesNotMatch(wired.output, /Runtime shutdown timeout reached; forcing exit/);
+    assert.deepEqual(wired.probe.atExit.timers.filter((timer) => timer.ref), []);
+  });
+});
+
+// A database made before the start, with the runtime's own schema, and rows
+// written into it: what a relay that stopped mid-turn leaves behind.
+function seedDatabase(env, rows) {
+  const file = resolvedRuntimePaths(env).database;
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const db = new Database(file);
+  try {
+    applySchema(db);
+    db.transaction(() => rows(db))();
+  } finally {
+    db.close();
+  }
+}
+
+function readRow(databasePath, sql, ...params) {
+  const db = new Database(databasePath, { readonly: true, timeout: 10_000 });
+  try {
+    return db.prepare(sql).get(...params) || null;
+  } finally {
+    db.close();
+  }
+}
+
+// A turn recovered at the start, a worker socket handed that turn, and the
+// worker's death: a queue row left processing an hour ago and a question
+// card past its expiry are in the database before the start; the start times
+// the card out, and the stale recovery's timer requeues the row. A stand-in
+// worker then opens the worker socket for the row's session (a Claude worker,
+// with the relay's build id and the pid of a process this test started), gets
+// the row delivered, and goes: its process ends and its socket closes, and
+// the runtime finds no process for the session (after the socket's death
+// grace, or in its periodic sweep) and requeues the row again. No agent CLI
+// starts (the scratch relay forbids it). Each step has its own time limit, so
+// a broken path fails here rather than waiting for good.
+describe('server-runtime boot: turn recovery, worker socket delivery and a worker\'s death', () => {
+  const conversationId = randomUUID();
+  const sessionId = randomUUID();
+  const queueId = randomUUID();
+  const questionId = randomUUID();
+  const deathLine = new RegExp(`WORKER (DIED session=${sessionId.slice(0, 8)} rows=1 trigger=socket-close|DEAD session=${sessionId.slice(0, 8)} trigger=sweep) — recovering owned turns`);
+  // Each step's own limit; the hook's limit is their sum plus room for the
+  // relay's boot and shutdown, so a slow step fails with its own message
+  // rather than the hook timing out with nothing said.
+  const stepLimitMs = {
+    recoveredAtStart: 40_000,
+    socketOpen: 10_000,
+    greeting: 10_000,
+    delivered: 20_000,
+    helperGone: 5_000,
+    afterDeath: 45_000,
+  };
+  const bootAndShutdownMarginMs = 110_000;
+  const hookTimeoutMs = Object.values(stepLimitMs).reduce((sum, ms) => sum + ms, 0) + bootAndShutdownMarginMs;
+  let turn;
+  before(async () => {
+    const hourAgo = new Date(Date.now() - 60 * 60_000).toISOString();
+    const handle = await bootRuntime({
+      envChange: (env) => {
+        seedDatabase(env, (db) => {
+          db.prepare('INSERT INTO conversations (id, title, sdk_session_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)').run(conversationId, 'Boot recovery chat', sessionId, hourAgo, hourAgo);
+          db.prepare(`INSERT INTO runtime_sessions (id, conversation_id, sdk_session_id, runtime_key, provider_type, model, created_at, last_used_at)
+            VALUES (?, ?, ?, ?, 'claude', 'claude-boot-model', ?, ?)`).run(randomUUID(), conversationId, sessionId, `boot:${sessionId}`, hourAgo, hourAgo);
+          db.prepare(`INSERT INTO queue (id, conversation_id, model, text, status, timestamp, processing_at, owner_sdk_session_id, owner_assigned_at, provider)
+            VALUES (?, ?, 'claude-boot-model', 'A turn the last start left running.', 'processing', ?, ?, ?, ?, 'claude')`).run(queueId, conversationId, hourAgo, hourAgo, sessionId, hourAgo);
+          db.prepare(`INSERT INTO relay_questions (id, queue_id, conversation_id, message_id, prompt, status, created_at, expires_at)
+            VALUES (?, ?, ?, ?, 'A card nobody answered.', 'pending', ?, ?)`).run(questionId, queueId, conversationId, randomUUID(), hourAgo, hourAgo);
+        });
+        return env;
+      },
+    });
+    const helper = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 120000)'], { stdio: 'ignore', windowsHide: true });
+    let socket = null;
+    try {
+      const atStart = {
+        // The card at once; the row on the recovery timer's first ticks.
+        question: readRow(handle.databasePath, 'SELECT status FROM relay_questions WHERE id = ?', questionId),
+        row: await waitFor(() => {
+          const row = readRow(handle.databasePath, 'SELECT status, retry_count FROM queue WHERE id = ?', queueId);
+          return row?.status === 'pending' ? row : null;
+        }, { timeoutMs: stepLimitMs.recoveredAtStart, stepMs: 250 }),
+      };
+      const frames = [];
+      socket = new WebSocket(`${handle.baseUrl.replace(/^http/, 'ws')}/api/session-worker/ws`, {
+        headers: { Authorization: `Bearer ${handle.token}` },
+      });
+      socket.on('message', (raw) => {
+        try { frames.push(JSON.parse(String(raw))); } catch {}
+      });
+      const opened = await within(new Promise((resolve, reject) => {
+        socket.once('open', () => resolve(true));
+        socket.once('error', reject);
+      }), stepLimitMs.socketOpen);
+      assert.equal(opened, true, `the worker socket did not open\n${handle.output()}`);
+      // The relay's build id, as a worker on its code states it (else the
+      // worker recycle fences it as stale).
+      const greeting = await waitFor(() => frames.find((entry) => entry.type === 'server.hello') || null, { timeoutMs: stepLimitMs.greeting });
+      const buildId = greeting?.buildId;
+      socket.send(JSON.stringify({ type: 'worker.hello', sessionId, pid: helper.pid, kind: 'claude', buildId }));
+      // The row waits out its short backoff; a ready now and then asks again.
+      const delivered = await waitFor(() => {
+        const frame = frames.find((entry) => entry.type === 'queue.deliver');
+        if (!frame && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'worker.ready', sessionId, pid: helper.pid, kind: 'claude', buildId, reason: 'boot-test' }));
+        return frame || null;
+      }, { timeoutMs: stepLimitMs.delivered, stepMs: 500 });
+      const whileDelivered = readRow(handle.databasePath, 'SELECT status, owner_sdk_session_id FROM queue WHERE id = ?', queueId);
+      helper.kill('SIGKILL');
+      await waitFor(() => helper.exitCode !== null || helper.signalCode !== null, { timeoutMs: stepLimitMs.helperGone });
+      socket.close();
+      // The socket's death grace (15 s) and the process probe, or the
+      // periodic sweep (30 s), whichever comes first.
+      const afterDeath = await waitFor(() => {
+        const row = readRow(handle.databasePath, 'SELECT status, retry_count FROM queue WHERE id = ?', queueId);
+        return row?.status === 'pending' && deathLine.test(handle.output()) ? row : null;
+      }, { timeoutMs: stepLimitMs.afterDeath, stepMs: 250 });
+      const stop = await handle.shutdown();
+      turn = { atStart, frames, delivered, whileDelivered, afterDeath, stop, probe: handle.readProbe(), output: handle.output() };
+    } finally {
+      try { socket?.terminate(); } catch {}
+      try { helper.kill('SIGKILL'); } catch {}
+      await handle.kill();
+      handle.cleanup();
+    }
+  }, { timeout: hookTimeoutMs });
+
+  const why = () => turn?.output || 'the case did not run';
+
+  it('times the card out at the start and requeues the turn left running', { timeout: 5_000 }, () => {
+    assert.deepEqual(turn.atStart.row, { status: 'pending', retry_count: 1 }, why());
+    assert.deepEqual(turn.atStart.question, { status: 'timed_out' }, why());
+    assert.match(turn.output, /Recovered 1 stale message\(s\) after \d+s without worker activity/);
+    assert.match(turn.output, /Timed out 1 relay question\(s\): /);
+  });
+
+  it('hands the requeued turn to the worker socket of its session', { timeout: 5_000 }, () => {
+    assert.ok(turn.delivered, `no delivery; frames: ${JSON.stringify(turn.frames.map((frame) => frame.type))}\n${why()}`);
+    assert.equal(turn.delivered.pending.message.id, queueId);
+    assert.equal(turn.delivered.pending.routing.requesterSessionId, sessionId);
+    assert.deepEqual(turn.whileDelivered, { status: 'processing', owner_sdk_session_id: sessionId });
+    assert.match(turn.output, new RegExp(`WS DEQUEUE ${queueId.slice(0, 8)} session=${sessionId.slice(0, 8)} reason=`));
+  });
+
+  it('requeues the turn of a worker that died, after the grace', { timeout: 5_000 }, () => {
+    assert.deepEqual(turn.afterDeath, { status: 'pending', retry_count: 2 }, why());
+    assert.match(turn.output, deathLine);
+  });
+
+  it('stops through its own shutdown with no timer left holding the process', { timeout: 5_000 }, () => {
+    assert.equal(turn.stop.response.status, 200, turn.stop.response.body);
+    assert.equal(turn.stop.code, 0, why());
+    assert.doesNotMatch(turn.output, /Runtime shutdown timeout reached; forcing exit/);
+    assert.deepEqual(turn.probe.atExit.timers.filter((timer) => timer.ref), []);
+  });
+});
+
+// Priming with launches allowed: a Claude API chat's row waits for its worker
+// at the start, and the relay has no Claude API key. The start's prime fails
+// the row with its note instead of launching a worker that could only refuse
+// it. Every worker path points at a stand-in that records being started, and
+// none may be.
+describe('server-runtime boot: priming a row whose worker cannot run', () => {
+  const conversationId = randomUUID();
+  const sessionId = randomUUID();
+  const queueId = randomUUID();
+  let primed;
+  before(async () => {
+    let workerDir = '';
+    const now = new Date().toISOString();
+    const handle = await bootRuntime({
+      envChange: (env) => {
+        workerDir = path.join(env.RUNTIME_PROBE_ROOT, 'fake-worker');
+        const noTmuxDir = path.join(env.RUNTIME_PROBE_ROOT, 'no-tmux');
+        fs.mkdirSync(workerDir, { recursive: true });
+        fs.mkdirSync(noTmuxDir, { recursive: true });
+        const workerPath = path.join(workerDir, 'stand-in-worker.mjs');
+        fs.writeFileSync(workerPath, FAKE_WORKER_SOURCE.replace('setTimeout(() => {}, 30_000);', ''));
+        fs.writeFileSync(path.join(noTmuxDir, 'tmux'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+        seedDatabase(env, (db) => {
+          db.prepare('INSERT INTO conversations (id, title, sdk_session_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)').run(conversationId, 'Boot priming chat', sessionId, now, now);
+          db.prepare(`INSERT INTO runtime_sessions (id, conversation_id, sdk_session_id, runtime_key, provider_type, model, created_at, last_used_at)
+            VALUES (?, ?, ?, ?, 'claude-api', 'claude-boot-model', ?, ?)`).run(randomUUID(), conversationId, sessionId, `boot:${sessionId}`, now, now);
+          db.prepare(`INSERT INTO queue (id, conversation_id, model, text, status, timestamp, owner_sdk_session_id, owner_assigned_at, provider)
+            VALUES (?, ?, 'claude-boot-model', 'A turn on a key the relay does not have.', 'pending', ?, ?, ?, 'claude-api')`).run(queueId, conversationId, now, sessionId, now);
+        });
+        const { COPILOT_WEB_RELAY_DISABLE_CLI_SPAWN: _spawnDisabled, ...rest } = env;
+        return {
+          ...rest,
+          ...Object.fromEntries(['COPILOT_SDK', 'CLAUDE', 'CLAUDE_API', 'CLAUDE_CLOUD', 'CURSOR', 'DEEPSEEK', 'GROK']
+            .map((kind) => [`COPILOT_WEB_RELAY_${kind}_WORKER_PATH`, workerPath])),
+          PATH: `${noTmuxDir}${path.delimiter}${env.PATH}`,
+        };
+      },
+    });
+    try {
+      const failed = await waitFor(() => {
+        const row = readRow(handle.databasePath, 'SELECT status, response_message_id FROM queue WHERE id = ?', queueId);
+        return row?.status === 'failed' ? row : null;
+      }, { timeoutMs: 20_000, stepMs: 250 });
+      const note = failed?.response_message_id
+        ? readRow(handle.databasePath, 'SELECT role, text FROM messages WHERE id = ?', failed.response_message_id)
+        : null;
+      const stop = await handle.shutdown();
+      primed = {
+        failed,
+        note,
+        records: fs.readdirSync(workerDir).filter((name) => /^record-\d+\.json$/.test(name)),
+        stop,
+        probe: handle.readProbe(),
+        output: handle.output(),
+      };
+    } finally {
+      await handle.kill();
+      handle.cleanup();
+    }
+  }, { timeout: 120_000 });
+
+  const why = () => primed?.output || 'the case did not run';
+
+  it('fails the row with the Claude API note and launches no worker', { timeout: 5_000 }, () => {
+    assert.ok(primed.failed, `the row was not failed\n${why()}`);
+    assert.equal(primed.note?.role, 'assistant');
+    assert.match(primed.note?.text || '', /^Claude API has no key, so this turn did not run\. /);
+    assert.match(primed.note.text, /Error code: relay\.claude-api-not-configured\.$/);
+    assert.match(primed.output, new RegExp(`WORKER PRIME skipped session=${sessionId.slice(0, 8)} reason=CLAUDE_API_NOT_CONFIGURED`));
+    assert.deepEqual(primed.records, []);
+    assert.doesNotMatch(primed.output, /worker launcher:/);
+  });
+
+  it('stops through its own shutdown with no timer left holding the process', { timeout: 5_000 }, () => {
+    assert.equal(primed.stop.response.status, 200, primed.stop.response.body);
+    assert.equal(primed.stop.code, 0, why());
+    assert.doesNotMatch(primed.output, /Runtime shutdown timeout reached; forcing exit/);
+    assert.deepEqual(primed.probe.atExit.timers.filter((timer) => timer.ref), []);
   });
 });
 

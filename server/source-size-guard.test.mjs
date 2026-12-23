@@ -60,7 +60,10 @@ const CEILINGS = new Map([
   // +13: the pipelines: their parts, the run engine's boot recovery and the
   // relay events' taps (+8), the Pipelines view's routes on the one pipeline
   // service and its pipelines_changed to the browsers (+5).
-  ['server/server-runtime.mjs', 5613],
+  // -208: the paired relays' wiring, the tunnels and the preview lane moved to their own modules in server/services/.
+  // -929: turn recovery, dead-worker detection, the worker socket's delivery and wiring, worker replacement, the claim checks, priming and the stale-turn sweep moved to their own modules in server/services/.
+  // -15: the GitHub token resolver moved to services/github-token-resolver.mjs, net of the storage hold's wiring (services/storage-hold.mjs).
+  ['server/server-runtime.mjs', 4461],
   // -36: Select Models keeps no default model on; Grok's model save went.
   // +6: the Pipelines view (its import, open entry and view wiring).
   ['server/public/app/bootstrap.js', 6460],
@@ -71,7 +74,10 @@ const CEILINGS = new Map([
   // -2: the SDK generation went (1.0.113 or later only); the session options
   // are translated to their grouped names at the SDK call.
   // -14: relay_tool is on every session; no registration decision to wait for.
-  ['server/copilot-worker/copilot-sdk-session-process.mjs', 5179],
+  // -8: a reply the relay cannot store is kept by the finished-turn store,
+  // which took over the reply's own retry. -34: the continuation
+  // registration's retry went to continuation-registration.mjs.
+  ['server/copilot-worker/copilot-sdk-session-process.mjs', 5137],
   // +6 for the local-relay branch of mapRemoteError.
   // -346: relay_info and its catalogue shaping moved to remote-relay-info.mjs
   // (after relay_info's summary had taken it to 4697).
@@ -107,12 +113,20 @@ const CEILINGS = new Map([
   // -15: the pipeline executors' bootstrap-only create (+6) and a session's
   // pipeline step (+3); the new session's effort choice moved to
   // remote-relay-session-create.mjs (-24).
-  ['server/services/remote-relay-dispatcher.mjs', 3665],
+  // -15: a session's tools on create_session, update_session and the
+  // session reads (+10); the settings list and the summary of what changed
+  // moved to remote-relay-session-settings.mjs (-25).
+  ['server/services/remote-relay-dispatcher.mjs', 3650],
   // -9: the quiet-turn watchdog went to claude-quiet-turn.mjs with what it grew
   // by (ending a silent turn, the bound on an interrupt the CLI ignores);
   // what is left here is its wiring.
   // -20: relay_tool is on every CLI; no registration decision to wait for.
-  ['server/claude-worker/claude-session-process.mjs', 4571],
+  // -5: the continuation registration's retry went to
+  // continuation-registration.mjs with what it grew by (the outage window).
+  // -12: the tool selection's respawn (+22) went with the window respawn to
+  // claude-delivery-respawn.mjs (-34): the decision, the delivery's record,
+  // its one-time note and the resume choice.
+  ['server/claude-worker/claude-session-process.mjs', 4554],
   // -8: the 🔥 toggle's DOM sync went to active-window-slider.mjs with the
   // window slider; what is left here is its wiring.
   // -28: the Claude API refusal note moved to project-import-ui.js, with New
@@ -128,7 +142,9 @@ const CEILINGS = new Map([
   // shared with the pipeline editor's Executor box.
   // +3: a row's pipeline pill (pipeline-active-pill.mjs builds it).
   ['server/public/app/journal-view.js', 3601],
-  ['server/public/app/attachments-view.js', 3267],
+  // -6: the explorer's upload UI lives in explorer-upload-view.js (+6 to hook
+  // it up), and the inline editors' markup moved to explorer-inline-edit-html.js (-12).
+  ['server/public/app/attachments-view.js', 3261],
 ]);
 
 const SOURCE_DIRS = ['server/', 'shared/', 'bin/'];

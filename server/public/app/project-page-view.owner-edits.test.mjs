@@ -67,6 +67,12 @@ test('milestoneDialogNode: Add is empty with Add; Rename holds title, goal and k
   assert.equal(closed.querySelector('#project-milestone-key-hint').textContent, 'A closed milestone keeps its key.');
 });
 
+test('the Add dialogs say where a new row goes in both settings, for a project kept here or on a paired relay', () => {
+  assert.equal(milestoneDialogNode(document).querySelector('.project-reopen-lead').textContent, 'It is added open, at the end or on top, as the project\'s relay places new milestones.');
+  assert.equal(sliceDialogNode(document, { milestone: { key: 'm1' } }).querySelector('.project-reopen-lead').textContent, 'It goes at the end of the milestone or on top, as the project\'s relay places new slices.');
+  assert.doesNotMatch(milestoneDialogNode(document, { milestone: { key: 'm1', state: 'open' } }).textContent, /on top/);
+});
+
 test('formDialogNode: every text goes in as text; radios check the value given; labels point at their inputs', () => {
   const dialog = formDialogNode(document, {
     id: 't',

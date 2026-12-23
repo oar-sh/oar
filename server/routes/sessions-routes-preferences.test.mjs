@@ -5,6 +5,7 @@ import Database from 'better-sqlite3';
 import { applySchema } from '../db-schema.mjs';
 import { createSessionRepository } from '../repositories/session-repository.mjs';
 import { createSessionWorkerRegistry } from '../services/session-worker-registry-service.mjs';
+import { asOwner } from '../services/relay-principal-test-harness.mjs';
 import { registerSessionsRoutes } from './sessions-routes.mjs';
 
 // Route-level coverage for PATCH /api/conversation/:id/preferences.
@@ -108,7 +109,8 @@ function setup() {
       status(code) { captured.status = code; return res; },
       json(payload) { captured.body = payload; return res; },
     };
-    await handler({ body, headers: {}, query: {}, params: { id: CONV }, socket: {} }, res);
+    // The owner's page: this route is the person's alone.
+    await handler(asOwner({ body, headers: {}, query: {}, params: { id: CONV }, socket: {} }), res);
     return captured;
   };
 

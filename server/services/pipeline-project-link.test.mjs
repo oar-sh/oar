@@ -75,7 +75,7 @@ const BRANCHED = header('branched',
   '    type: agent',
 );
 
-// A fan-out whose body has an agent, a check and a gate (S13.7).
+// A fan-out whose body has an agent, a check and a gate.
 const FANNED = header('fanned',
   'project: { key: alpha }',
   'run: { max_steps: 8 }',
@@ -100,7 +100,7 @@ function addConversation(db, id) {
   db.prepare('INSERT INTO conversations (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)').run(id, id, at, at);
 }
 
-function setup({ texts = [CHAIN], repo = null, gateAnswer = () => null, project = 'alpha', milestones = [], live = false } = {}) {
+function setup({ texts = [CHAIN], repo = null, gateAnswer = () => null, project = 'alpha', milestones = [], live = false, placement = null } = {}) {
   const db = new Database(':memory:');
   applySchema(db);
   let clock = Date.parse('2026-12-18T08:00:00.000Z');
@@ -111,7 +111,7 @@ function setup({ texts = [CHAIN], repo = null, gateAnswer = () => null, project 
     const made = pipelines.create(OWNER, { text, state: 'active' });
     assert.equal(made.ok, true, JSON.stringify(made));
   }
-  const projects = createProjectService({ db, selfRelayId: SELF, now: () => clock, logger: QUIET });
+  const projects = createProjectService({ db, selfRelayId: SELF, now: () => clock, logger: QUIET, ...(placement ? { newItemsAt: () => JSON.stringify(placement) } : {}) });
   if (project) {
     projects.createProject(OWNER, { key: project, name: 'Alpha', ...(repo ? { repo } : {}) });
     for (const key of milestones) projects.addMilestone(OWNER, project, { key, title: key });
@@ -232,6 +232,20 @@ test('a per_run link makes a milestone per run with one slice per segment, depen
   h.engine.controlRun(run.runId, { action: 'cancel', actor: OWNER });
   await h.engine.idle();
   assert.ok(h.milestone('chain-2'));
+});
+
+test('the relay\'s placement setting places the run\'s milestone; its slices stand in the pipeline\'s order either way', async () => {
+  for (const [placement, milestones] of [
+    [{ milestones: 'bottom', slices: 'top' }, ['old', 'chain-1']],
+    [{ milestones: 'top', slices: 'bottom' }, ['chain-1', 'old']],
+    [{ milestones: 'top', slices: 'top' }, ['chain-1', 'old']],
+  ]) {
+    const h = setup({ milestones: ['old'], placement });
+    await h.start();
+    const read = h.projects.readProject('alpha', { historyLimit: 0 });
+    assert.deepEqual(read.milestones.map((m) => m.key), milestones, JSON.stringify(placement));
+    assert.deepEqual(h.milestone('chain-1').slices.map((slice) => slice.key), ['chain-1-a', 'chain-1-b', 'chain-1-check'], JSON.stringify(placement));
+  }
 });
 
 test('step edges move the slices: the session claims, success implements, a passing check verifies what it reads', async () => {
@@ -520,7 +534,7 @@ test('an item check or gate that passes verifies nothing; the fan-out end leaves
   assert.equal(h.slice('fanned-1-gate').state, 'implemented');
 });
 
-test('a fan-out with an empty list, or whose items were all dropped, drops its body slices with the summary note (ruling b)', async () => {
+test('a fan-out with an empty list, or whose items were all dropped, drops its body slices with the summary note', async () => {
   const h = setup({ texts: [FANNED] });
   const empty = await h.start('fanned', { refs: [] });
   assert.equal(h.engine.readRun(empty.runId).run.state, 'succeeded');
@@ -543,7 +557,7 @@ test('a fan-out with an empty list, or whose items were all dropped, drops its b
   assert.equal(h.slice('fanned-2-check').state, 'dropped');
 });
 
-test('ruling b with a slice already implemented: it stays implemented and gets the summary note', async () => {
+test('an empty fan-out with a slice already implemented: it stays implemented and gets the summary note', async () => {
   const h = setup({ texts: [FANNED] });
   const run = await h.start('fanned', { refs: ['r0'] });
   await h.item('split#0').session('sheet', 'conv-a');

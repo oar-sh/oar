@@ -22,6 +22,7 @@
 
 import { REMOTE_RELAY_ERROR_CODES } from '../../shared/remote-relay-contract.mjs';
 import { RELAY_EVENT_LIMITS } from '../../shared/relay-events.mjs';
+import { storageHoldPullEvent } from './storage-hold-signals.mjs';
 
 export const RELAY_EVENT_REMOTE_SUBSCRIBE_PATH = '/api/relay-events/remote/subscribe';
 export const RELAY_EVENT_REMOTE_PULL_PATH = '/api/relay-events/remote/pull';
@@ -147,6 +148,9 @@ export function createRelayEventLinkService({
   }
 
   async function fetchPages(relayId, link) {
+    // On storage hold nothing is pulled and nothing acked: the paired relay
+    // keeps the events until this one takes writes again.
+    if (relayEvents.isHeld?.() === true) return { ok: true, idle: true, held: true };
     const relay = registry?.get?.(relayId) || null;
     if (!relay) {
       // The pairing went without the hook (or before this boot).
@@ -171,7 +175,12 @@ export function createRelayEventLinkService({
         if (link.replay && !link.replayApplied) link.replay = null;
         return { ok: false, error: text, unsupported: isMissingRelayEventRoute(error) };
       }
+      // That relay's storage hold, from the answer: a change is one storage_hold event for the watchers naming it.
+      const hold = storageHoldPullEvent({ previous: link.storageHold, response, mirrors: relayEvents.mirrorsOf(relayId) });
+      if (hold.event) response.events = [...(Array.isArray(response.events) ? response.events : []), hold.event];
       const applied = relayEvents.applyRemotePull(relayId, { relayName: relay.name, response, replay: !!link.replay });
+      link.storageHold = hold.seen;
+      if ('storageHold' in response) registry?.noteStorageHold?.(relayId, hold.seen);
       if (link.replay) {
         link.replayApplied = true;
         addToReplay(link, relayId, applied);

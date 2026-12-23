@@ -1,7 +1,7 @@
 'use strict';
 
-// Fan-out and join (plan S13): which segments form a fanout's body, the
-// item keys of its scopes, and the model checks of S13.3. Pure functions
+// Fan-out and join: which segments form a fanout's body, the
+// item keys of its scopes, and the model checks. Pure functions
 // over a pipeline model; shared by the model check (pipeline-ports.mjs),
 // the engine (server/services/pipeline-engine.mjs) and the editor.
 //
@@ -20,7 +20,7 @@
 export const FANOUT_TYPE = 'fanout';
 export const JOIN_TYPE = 'join';
 export const FANOUT_ITEMS_INPUT = 'items';
-/** The fanout's per-item ports, read only inside an item scope (E4). */
+/** The fanout's per-item ports, read only inside an item scope. */
 export const FANOUT_ITEM_PORTS = Object.freeze(['item', 'index']);
 
 const isMap = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -123,7 +123,7 @@ function routesOf(segment) {
 }
 
 /**
- * The fan-out problems of a model (S13.3), refused on `active` like wiring
+ * The fan-out problems of a model, refused on `active` like wiring
  * problems: [{ code, message, path }]. `sourcePortOf(segmentKey, raw)` gives
  * the port an input reads (null when unknown), for the items list check.
  */
@@ -215,9 +215,9 @@ export function checkFanouts(model, { readInput, sourcePortOf = () => null } = {
 }
 
 /**
- * The fan-out warnings the editor shows (S13.1, S13.2, S13.6): they never
+ * The fan-out warnings the editor shows: they never
  * block a save or `active`, as the model check has no warning channel of
- * its own yet (S13.10 shows them). [{ code, message, path }]:
+ * its own yet (the canvas frames them). [{ code, message, path }]:
  * - fanout_parallel_over_steps: max_parallel above run.max_steps (items
  *   then wait for step slots, not for max_parallel);
  * - join_reads_route_target: a join input reads a segment a route may skip

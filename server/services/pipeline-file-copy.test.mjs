@@ -17,7 +17,7 @@ import {
 } from './pipeline-file-copy.mjs';
 import { REMOTE_RELAY_PIPELINE_FILE_PATHS } from '../../shared/remote-relay-contract.mjs';
 
-// A file where a pipeline step runs (S6.2): two relays in one process, A
+// A file where a pipeline step runs: two relays in one process, A
 // (the run's home) and B (a paired relay), each with its own registry and
 // data directory; the client hands A's calls to B's peer side and back, as
 // the peer routes would, with the caller the pairing names.

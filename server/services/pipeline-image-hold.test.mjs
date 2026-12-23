@@ -36,7 +36,7 @@ const TEXT = lines(
 );
 
 /**
- * The run's images against its pinned limits, as lane A's image limits read
+ * The run's images against its pinned limits, as the image limits read
  * them: `used` images so far, `spent` today; an allow lifts the max.
  */
 function fakeLimits({ used = 0, spent = 0, cap = null, unreadable = false } = {}) {

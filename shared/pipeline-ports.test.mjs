@@ -626,7 +626,7 @@ test('a pattern allowed with its pair still tests values as written', () => {
 });
 
 test('the worst values for the allowed pairs at the value cap are measured', (t) => {
-  // Measured, not asserted: the checker repeats these at the gate (Overseer ruling, ms are no pass/fail).
+  // Measured, not asserted: the times depend on the machine, so ms are no pass/fail.
   const n = PATTERN_LIMITS.value;
   const worst = [
     ['^\\d+\\d+$', `${'1'.repeat(n - 1)}x`],

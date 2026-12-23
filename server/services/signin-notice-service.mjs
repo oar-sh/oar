@@ -2,7 +2,7 @@
 
 import crypto from 'node:crypto';
 
-// New sign-in notices (agent auth §13.2, 2d; rulings §13.9).
+// New sign-in notices.
 //
 // Every browser session that signs in with the relay token, a sign-in link
 // or a terminal code (never a renewal, a parallel request that found the

@@ -58,7 +58,7 @@ export const INVENTORY_HEADER = `# server/server-runtime.mjs inventory, from scr
 #
 # The start runs isolated (tests/helpers/scratch-relay-env.mjs), on an empty
 # database, so these start-up paths are skipped or idle and are outside this
-# file's reach (a move inside them needs the checker's reading):
+# file's reach (a move inside them is not caught here; read it by hand):
 # - COPILOT_WEB_RELAY_DISABLE_CLI_SPAWN=1: no session worker launch
 #   (session-worker-launch-service), no CLI install or version probe
 #   (cli-install-service), no Claude or Grok sign-in spawn, no agent SDK

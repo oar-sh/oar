@@ -1,4 +1,4 @@
-// A pipeline gate's images inline (plan S4.3): the gate's image lines, read
+// A pipeline gate's images inline: the gate's image lines, read
 // only on the relay's own pipeline cards, in the Inbox and the answer-there
 // view; an image that does not load becomes its link.
 import test from 'node:test';

@@ -25,6 +25,8 @@ const ui = await import('./composer-settings-ui.js');
 const el = (id) => document.getElementById(id);
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 let contextOpened = 0;
+let contextOptions = [];
+let toolsOff = 0;
 let shared = false;
 
 function setOptions(id, options, value) {
@@ -56,12 +58,17 @@ const panel = () => el('composer-settings');
 
 test.before(() => {
   fillComposer();
-  ui.initComposerSettings({ isSharedReaderMode: () => shared, showContext: () => { contextOpened += 1; } });
+  ui.initComposerSettings({
+    isSharedReaderMode: () => shared,
+    showContext: (options) => { contextOpened += 1; contextOptions.push(options); },
+    readToolsOff: () => toolsOff,
+  });
 });
 
 test.beforeEach(async () => {
   ui.closeComposerSettings();
   shared = false;
+  toolsOff = 0;
   fillComposer();
   ui.syncComposerSettings();
   await flush();
@@ -271,4 +278,18 @@ test('the popover is no wider than the room right of where it starts', () => {
     if (realWidth) Object.defineProperty(document.documentElement, 'clientWidth', realWidth);
     else delete document.documentElement.clientWidth;
   }
+});
+
+test('a session with tools off shows "🧰 N off"; a tap on it opens the 🧠 modal on Tools, not the panel', async () => {
+  assert.doesNotMatch(label(), /🧰/, 'nothing off: no count');
+  toolsOff = 2;
+  ui.syncComposerSettings();
+  assert.match(label(), /· 🧰 2 off$/);
+  const part = el('composer-settings-label').querySelector('[data-field="tools"]');
+  assert.equal(part.title, '2 tools off in this session');
+  const before = contextOpened;
+  part.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  assert.equal(contextOpened, before + 1);
+  assert.deepEqual(contextOptions.at(-1), { tab: 'tools' });
+  assert.equal(ui.isComposerSettingsOpen(), false);
 });

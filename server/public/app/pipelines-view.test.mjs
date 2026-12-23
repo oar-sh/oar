@@ -16,6 +16,7 @@ import {
   pipelineLink,
   pipelineStateText,
   readPipelineDeepLink,
+  renderAgentAccess,
   renderControlSwitches,
   renderEditorFrame,
   renderHistory,
@@ -132,7 +133,7 @@ test('the editor frame: actions follow dirty, errors and problems; read-only has
   assert.deepEqual([...mirror.querySelectorAll('[data-pipeline-mirror]')].map((b) => b.dataset.pipelineMirror), ['import', 'overwrite']);
   const conflict = renderEditorFrame(doc, { pipeline, conflict: { text: 'changed', keep: true } });
   assert.ok(conflict.querySelector('[data-pipeline-reload]') && conflict.querySelector('[data-pipeline-keep-mine]'));
-  assert.deepEqual([...clean.querySelectorAll('[data-pipeline-tab]')].map((b) => [b.dataset.pipelineTab, b.getAttribute('aria-selected')]), [['canvas', 'true'], ['text', 'false'], ['history', 'false'], ['triggers', 'false'], ['runs', 'false']]);
+  assert.deepEqual([...clean.querySelectorAll('[data-pipeline-tab]')].map((b) => [b.dataset.pipelineTab, b.getAttribute('aria-selected')]), [['canvas', 'true'], ['text', 'false'], ['scripts', 'false'], ['history', 'false'], ['triggers', 'false'], ['runs', 'false']]);
 });
 
 test('the editor frame: Run… runs an active pipeline, on a narrow screen too; the run form sits above the tabs', () => {
@@ -224,7 +225,33 @@ test('the switches in the list (under the row) and in the editor\'s head', () =>
   const frame = renderEditorFrame(doc, { pipeline: { id: 'ppl_1', key: 'demo', state: 'draft', version: 2, controls: SWITCHES() } });
   assert.equal(frame.querySelectorAll('.pipeline-controls [role="switch"]').length, 2);
   const narrow = renderEditorFrame(doc, { pipeline: { id: 'ppl_1', key: 'demo', state: 'draft', version: 2, controls: SWITCHES() }, readOnly: true, narrow: true });
-  assert.equal(narrow.querySelectorAll('[role="switch"]').length, 2, 'a phone flips them too');
+  assert.equal(narrow.querySelectorAll('.pipeline-controls [role="switch"]').length, 2, 'a phone flips them too');
+  assert.equal(narrow.querySelectorAll('[data-pipeline-agents-may-run][role="switch"]').length, 1, 'and the owner\'s agents switch');
+});
+
+test('Agents may run and control: a switch on the pipeline\'s page, its line, the script note, and who turned it off', () => {
+  const off = renderAgentAccess(doc, { id: 'ppl_1', key: 'demo', agentsMayRun: false, model: { segments: { a: { type: 'agent' } } } });
+  const item = off.querySelector('[data-pipeline-agents-may-run]');
+  assert.equal(item.dataset.pipelineAgentsMayRun, 'ppl_1');
+  assert.equal(item.getAttribute('role'), 'switch');
+  assert.equal(item.getAttribute('aria-checked'), 'false');
+  assert.equal(item.textContent, 'Agents may run and control');
+  assert.equal(off.querySelectorAll('.pipeline-agent-access-note').length, 1, 'one line of explanation, no script note without scripts');
+  assert.match(off.textContent, /without asking you/);
+  const scripted = renderAgentAccess(doc, { id: 'ppl_1', agentsMayRun: true, model: { segments: { build: { type: 'script' }, review: { type: 'agent' }, test: { type: 'script' } } } });
+  assert.equal(scripted.querySelector('[role="switch"]').getAttribute('aria-checked'), 'true');
+  assert.match(scripted.textContent, /script segments \(build, test\): agents run its commands as they are/);
+  const turnedOff = renderAgentAccess(doc, {
+    id: 'ppl_1',
+    agentsMayRun: false,
+    agentsMayRunChange: { on: false, reason: 'agent_edit', at: '2026-12-20T10:00:00.000Z', by: { kind: 'agent', conversationId: 'conv-abcdefgh-1', relayName: 'relay A' } },
+  });
+  assert.match(turnedOff.textContent, /Turned off by a change from session conv-abc on relay A at \d{4}-\d{2}-\d{2} \d{2}:\d{2}\./);
+  const ownerOff = renderAgentAccess(doc, { id: 'ppl_1', agentsMayRun: false, agentsMayRunChange: { on: false, reason: 'owner', at: '2026-12-20T10:00:00.000Z', by: { kind: 'person' } } });
+  assert.doesNotMatch(ownerOff.textContent, /Turned off/);
+  assert.equal(renderAgentAccess(doc, { id: 'ppl_1' }, { busy: true }).querySelector('button').disabled, true);
+  assert.equal(renderAgentAccess(doc, null), null);
+  assert.equal(isNewRevision({ action: 'agents_may_run', pipelineId: 'ppl_1', version: 9 }, { id: 'ppl_1', version: 2 }), false, 'the switch is no revision');
 });
 
 function flipsFixture(answers) {

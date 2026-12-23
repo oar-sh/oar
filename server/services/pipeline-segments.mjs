@@ -1,7 +1,7 @@
-// The step handlers of the segment types that are not scripts or images
-// (plan S4): owner_gate, branch and http, and the prompt and verdict rules of
+// The step handlers of the segment types that are not scripts or images:
+// owner_gate, branch and http, and the prompt and verdict rules of
 // agent and check steps, whose sessions the executors pick (pipeline-
-// executors.mjs, PIPELINES-EXECUTORS).
+// executors.mjs).
 //
 // - owner_gate: the step holds with a card (the engine's step hold; for an
 //   owner_gate it skips the beforeOwnerCard hooks). The card names the run,
@@ -35,6 +35,7 @@ import { segmentOutputPorts } from '../../shared/pipeline-ports.mjs';
 import { performHttpRequest } from './pipeline-http-request.mjs';
 import { relayRead } from './pipeline-relay-offline.mjs';
 import { createImageHandler } from './pipeline-image-segment.mjs';
+import { createAudioHandler } from './pipeline-audio-segment.mjs';
 import { redactSecretValues } from './relay-secret-service.mjs';
 
 export const SEGMENT_STEP_ERRORS = Object.freeze({
@@ -64,7 +65,7 @@ const isRefList = (value) => Array.isArray(value) && value.length > 0 && value.e
 /**
  * The http segments of `newModel` whose `allow_private` turned true against
  * `oldModel` (a new segment with it set counts): their keys. Pure; the
- * rights check of a pipeline change asks the owner for these (lane B).
+ * rights check of a pipeline change asks the owner for these.
  */
 export function privateAllowAdded(oldModel, newModel) {
   const before = isMap(oldModel?.segments) ? oldModel.segments : {};
@@ -493,9 +494,10 @@ export function createAgentHandlers({ executors, steps = () => [], localPathFor 
 
 /**
  * Registers owner_gate, branch and http on the engine (agent and check when
- * `executors` is given; image with them and `image`, createImageHandler's deps). Answers the registered types.
+ * `executors` is given; image with them and `image`, createImageHandler's deps), and audio with `audio`
+ * (createAudioHandler's deps). Answers the registered types.
  */
-export function registerSegmentHandlers(engine, { secrets = () => null, relayName = () => '', executors = null, localPathFor = null, attachableImages = null, selfRelayId = () => '', requestDeps, image = null, relayStates = null } = {}) {
+export function registerSegmentHandlers(engine, { secrets = () => null, relayName = () => '', executors = null, localPathFor = null, attachableImages = null, selfRelayId = () => '', requestDeps, image = null, audio = null, relayStates = null } = {}) {
   const runSteps = (ctx) => {
     try {
       return engine.readRun(ctx.run.id)?.steps || [];
@@ -508,6 +510,10 @@ export function registerSegmentHandlers(engine, { secrets = () => null, relayNam
   engine.registerHandler('branch', relayStates ? createBranchHandler({ relayStates }) : branchHandler);
   engine.registerHandler('http', http);
   const types = ['owner_gate', 'branch', 'http'];
+  if (audio) {
+    engine.registerHandler('audio', createAudioHandler({ ...audio, steps: runSteps }));
+    types.push('audio');
+  }
   if (typeof executors === 'function') {
     const { agent, check } = createAgentHandlers({ executors, steps: runSteps, localPathFor, attachableImages, selfRelayId });
     engine.registerHandler('agent', agent);

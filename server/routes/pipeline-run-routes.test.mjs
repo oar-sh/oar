@@ -148,7 +148,7 @@ test('a run answers with its steps; a run of another pipeline is not found', asy
   }
 });
 
-test('a child run\'s row names its parent run and step; one run carries the call tree from its root (S14.7)', async () => {
+test('a child run\'s row names its parent run and step; one run carries the call tree from its root', async () => {
   const t = setup();
   try {
     const root = await runOnce(t);

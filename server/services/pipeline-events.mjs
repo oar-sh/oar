@@ -1,6 +1,6 @@
 'use strict';
 
-// The pipeline engine's in-process event bus (plan S2.7, E6). The relay's
+// The pipeline engine's in-process event bus. The relay's
 // own hooks feed it, so the engine learns about its steps' sessions without
 // relay-event subscriptions; the relay events stay as they are.
 //

@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Runs one script step's command on this relay (plan S5.1): an argv list
+ * Runs one script step's command on this relay: an argv list
  * started without a shell, in a working directory inside the relay's
  * pipeline folder (its workspace root when none is set), with the step's
  * environment, its output captured to the run log and its result read from
@@ -16,7 +16,9 @@
  * - files: `<data>/pipelines/runs/<run>/` holds `<step>.log` (stdout and
  *   stderr as they come), `<step>.inputs.json` (the resolved inputs,
  *   OAR_STEP_INPUTS) and `<step>.outputs.json` (where the script writes its
- *   result, OAR_STEP_OUTPUTS; an old one is removed before the start).
+ *   result, OAR_STEP_OUTPUTS; an old one is removed before the start); a
+ *   step that runs a stored script also `<step>.scripts/`, the scripts its
+ *   run keeps, written fresh for each attempt (pipeline-script-files.mjs).
  * - env: only the names in ENV_ALLOWED (and the CUDA_ / NVIDIA_ ones) pass
  *   from the relay's environment, so the relay's tokens, peer keys and
  *   provider keys never reach a script; then OAR_RUN_ID, OAR_STEP_ID,
@@ -43,8 +45,10 @@ import path from 'node:path';
 import process from 'node:process';
 
 import { FILE_PORT_TYPES, listItemPort } from '../../shared/pipeline-ports.mjs';
+import { restoreSqliteTempEnv } from './database-file.mjs';
 import { PIPELINE_FILE_REFUSALS, inspectFile } from './pipeline-files.mjs';
 import { pipelineRealPathAsync, pipelineRootLabel, pipelineRootOf } from './pipeline-root.mjs';
+import { scriptsDirOf, writeScriptFiles } from './pipeline-script-files.mjs';
 import { startScriptJob } from './pipeline-script-job.mjs';
 
 export const SCRIPT_ID_PATTERN = /^[A-Za-z0-9_-]{1,80}$/;
@@ -71,11 +75,15 @@ const failure = (code, message) => ({ ok: false, code, message: String(message).
 
 export const validScriptId = (value) => typeof value === 'string' && SCRIPT_ID_PATTERN.test(value);
 
-/** The environment a script gets: the allowed names of `source` plus `extra`. */
+/**
+ * The environment a script gets: the allowed names of `source` plus `extra`.
+ * The temp folder the relay points into its data folder for SQLite
+ * (pointSqliteTempDir) is not the script's: it gets the one from before.
+ */
 export function scriptEnv(source = process.env, extra = {}) {
   const allowed = new Set(ENV_ALLOWED);
   const env = {};
-  for (const [name, value] of Object.entries(source || {})) {
+  for (const [name, value] of Object.entries(restoreSqliteTempEnv({ ...source }, { env: source }))) {
     if (typeof value !== 'string') continue;
     const upper = name.toUpperCase();
     if (allowed.has(upper) || ENV_ALLOWED_PREFIXES.some((prefix) => upper.startsWith(prefix))) env[name] = value;
@@ -153,6 +161,7 @@ export function scriptPaths(dataDir, runId, stepId, runsRoot = '') {
     log: path.join(runDir, `${stepId}.log`),
     inputs: path.join(runDir, `${stepId}.inputs.json`),
     outputs: path.join(runDir, `${stepId}.outputs.json`),
+    scripts: scriptsDirOf(runDir, stepId),
   };
 }
 
@@ -192,7 +201,7 @@ export function statStartTicks(stat) {
  * Who a script's process is across a restart of this relay: its pid and the
  * time it started (Linux: the boot id and the start tick; Windows: the
  * creation time; other systems: ps's start time). A relay that restarts ends
- * a process tree it started only when both still match (orphan ruling), and
+ * a process tree it started only when both still match, and
  * only by that pid: the group on POSIX, taskkill /T /F on Windows.
  * startedAt answers null when it cannot tell; alive answers false only for a
  * pid (and, on POSIX, a process group) that is gone.
@@ -308,12 +317,13 @@ async function fileRef(type, value, { cwd, roots, relay }) {
     return { ref: { relay, path: real, files: files.length, ...(extensions.length ? { extensions } : {}) } };
   }
   if (!stat.isFile()) return { problem: `names ${given.path}, which is not a file` };
-  // Type and dimensions as the file registry measures them, never the result's claims or the name; the relay measures no length, so seconds stays the claim.
+  // Type, dimensions and length as the file registry measures them, never the result's claims or the name;
+  // a length the relay could not measure stays the claim.
   const seen = inspectFile(real, { roots });
   if (!seen.ok) return { problem: `names ${given.path}, which ${PIPELINE_FILE_REFUSALS[seen.code]}` };
   const ref = { relay, path: real, bytes: stat.size, sha256: await sha256Of(real) };
-  for (const field of ['mime', 'width', 'height']) if (seen[field] !== null) ref[field] = seen[field];
-  if (Number.isFinite(given.seconds)) ref.seconds = given.seconds;
+  for (const field of ['mime', 'width', 'height', 'seconds']) if (seen[field] !== null && seen[field] !== undefined) ref[field] = seen[field];
+  if (ref.seconds === undefined && Number.isFinite(given.seconds)) ref.seconds = given.seconds;
   return { ref };
 }
 
@@ -371,7 +381,8 @@ async function readResult(file) {
  * Starts a script. Resolves { ok: false, code, message } when it cannot start,
  * else { ok: true, pid, paths, done, kill(reason) } where `done` resolves the
  * end: { ok: true, outputs } or { ok: false, code, message }. `kill('cancelled')`
- * or the timeout end the process tree; `onOutput` hears each piece of output.
+ * or the timeout end the process tree; `onOutput` hears each piece of output;
+ * `onSpawn(pid)` hears the pid synchronously after the spawn, before the job assign.
  */
 export async function startScript({
   dataDir,
@@ -382,6 +393,10 @@ export async function startScript({
   command,
   cwd = '',
   inputs = {},
+  // A stored script's step: the scripts the run keeps ([{ name, code }]), written to paths.scripts.
+  scripts = null,
+  // Windows: the command's line is built already (cmd, cmdCommand) and goes as it is.
+  verbatim = false,
   ports = [],
   timeoutMs = 0,
   relay = 'this',
@@ -389,6 +404,8 @@ export async function startScript({
   asRelay = null,
   envSource = process.env,
   onOutput = null,
+  // Called with the child's pid right after a successful spawn, before anything is awaited.
+  onSpawn = null,
   spawnImpl = nodeSpawn,
   platform = process.platform,
   // Windows: the job object the script's tree runs in (null: none).
@@ -409,6 +426,13 @@ export async function startScript({
   } catch (error) {
     return failure('script_start', `the run directory could not be prepared: ${error?.message || error}`);
   }
+  if (Array.isArray(scripts)) {
+    try {
+      await writeScriptFiles(paths.scripts, scripts, { platform });
+    } catch (error) {
+      return failure('script_start', `the scripts folder could not be written: ${error?.message || error}`);
+    }
+  }
   const log = fs.createWriteStream(paths.log, { flags: 'w' });
   log.write(`# ${JSON.stringify(command)} in ${place.dir}\n`);
   const env = scriptEnv(envSource, {
@@ -427,6 +451,7 @@ export async function startScript({
       env,
       shell: false,
       windowsHide: true,
+      ...(verbatim && platform === 'win32' ? { windowsVerbatimArguments: true, argv0: `"${command[0]}"` } : {}),
       detached: platform !== 'win32',
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -434,6 +459,12 @@ export async function startScript({
     job?.end();
     log.end(`# could not start: ${error?.message || error}\n`);
     return failure('script_start', `the command could not start: ${error?.message || error}`);
+  }
+  // Before any await: the caller stores the pid now, so a relay that dies during
+  // job.assign (Windows: the child is not in the job yet and survives) leaves a pid
+  // that the next boot watches instead of starting a second copy.
+  if (child.pid) {
+    try { onSpawn?.(child.pid); } catch {}
   }
   if (job && !(child.pid && await job.assign(child.pid))) {
     job.end();

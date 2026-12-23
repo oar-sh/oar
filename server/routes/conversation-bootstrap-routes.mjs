@@ -39,6 +39,7 @@ import { queueIntoConversation } from '../repositories/queue-insert.mjs';
 import { createPipelineSessionRepository } from '../repositories/pipeline-session-repository.mjs';
 import { peerPipelineRef } from '../services/remote-relay-session-create.mjs';
 import { bootstrapToolsPolicy, writeToolsPolicy } from '../services/conversation-tools-policy.mjs';
+import { newSessionTools, requestedSessionTools, toolsSetByOrigin, writeConversationTools } from '../services/session-tools-service.mjs';
 import { GROUP_NAME_MAX } from '../repositories/conversation-group-repository.mjs';
 import { agentGroupCreateDecision, agentGroupRefusal, newGroupName, useGroupTicket } from '../services/remote-relay-group-gate.mjs';
 import { AUTH_ERROR_CODES, AUTH_RELAY_TOOL_REQUIRED_MESSAGE } from '../../shared/relay-route-policy.mjs';
@@ -246,7 +247,7 @@ export function registerConversationBootstrapRoutes(app, deps, shared) {
         code: 'CLAUDE_API_NOT_CONFIGURED',
       });
     }
-    // This month's cap (plan decision 12): no new Claude API chat while it is
+    // This month's cap: no new Claude API chat while it is
     // reached, for New Chat and an agent's create_session alike. A cap that
     // cannot be read counts as reached.
     if (useClaudeApiProvider) {
@@ -778,9 +779,15 @@ export function registerConversationBootstrapRoutes(app, deps, shared) {
     // A paired relay's pipeline step this session works for (its executor;
     // pipeline-executors.mjs): its step_result goes back to that pairing.
     const pipelineRef = peerPipelineRef(remoteRequest, req.body, remoteRelayInbound);
-    // S3.7: step_result alone, asked by this relay's pipelines for a provider that enforces it.
+    // step_result alone, asked by this relay's pipelines for a provider that enforces it.
     const toolsPolicy = bootstrapToolsPolicy(req, req.body, bootstrapProviderType);
     if (toolsPolicy.refusal) return res.status(toolsPolicy.refusal.status).json(toolsPolicy.refusal.body);
+    // The tool selection, resolved once from what an agent asked for (never
+    // above this relay's defaults) and the defaults, and fixed from now on.
+    const askedTools = requestedSessionTools(db, req.body?.tools, { providerType: bootstrapProviderType, outcome: 'No conversation was created.' });
+    if (askedTools.refusal) return res.status(askedTools.refusal.status).json(askedTools.refusal.body);
+    const sessionTools = newSessionTools(db, { providerType: bootstrapProviderType, asked: askedTools.asked });
+    if (sessionTools.refusal) return res.status(sessionTools.refusal.status).json(sessionTools.refusal.body);
 
     try {
       // One transaction so a conversation can never exist without its runtime
@@ -793,6 +800,7 @@ export function registerConversationBootstrapRoutes(app, deps, shared) {
         if (remoteRequest.origin) remoteRelayInbound?.repository?.setConversationOrigin?.(conversationId, remoteRequest.origin);
         if (pipelineRef) createPipelineSessionRepository(db).setRef(conversationId, pipelineRef);
         writeToolsPolicy(db, conversationId, toolsPolicy.policy);
+        if (sessionTools.tools) writeConversationTools(db, conversationId, sessionTools.tools, askedTools.asked ? toolsSetByOrigin(remoteRequest.origin) : null);
         if (requestedProject.ref) projectRefs.writeChecked(conversationId, requestedProject.ref);
         if (bootstrapGroupId) {
           // The group named in the request. Dissolved since it was looked up:
@@ -847,7 +855,7 @@ export function registerConversationBootstrapRoutes(app, deps, shared) {
           preferredModel: selectedModel,
           preferredReasoningEffort: bootstrapReasoning.effort,
           ...(bootstrapPlanOnly === true ? { planOnly: true } : {}),
-          // The auto-compact window a pipeline executor asks for (S3.4); the
+          // The auto-compact window a pipeline executor asks for; the
           // first prompt's delivery reads it back from the conversation.
           ...bootstrapWindowPreference(req.body, bootstrapProviderType),
           updatedAt: now,
@@ -981,6 +989,9 @@ export function registerConversationBootstrapRoutes(app, deps, shared) {
         preferredReasoningEffort,
         // Echoed so the calling relay can tell this relay knows the flag.
         planOnly: preferences?.planOnly === true,
+        // The map an agent's tools resolved to, and what its provider cannot switch.
+        ...(askedTools.asked && sessionTools.tools ? { tools: sessionTools.tools } : {}),
+        ...(askedTools.ignored.length ? { toolsIgnored: askedTools.ignored } : {}),
         // Always present (null for none), like group.
         projectRef: projectRefAnswer(requestedProject.ref),
         ...(imported ? { projectImport: imported } : {}),

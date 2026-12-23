@@ -9,7 +9,7 @@ import { createPipelineEngine } from './pipeline-engine.mjs';
 import { gatherJoin, itemProgress, progressText } from './pipeline-fanout.mjs';
 import { createPipelineResources, pipelineResourceHooks } from './pipeline-resources.mjs';
 
-// Engine tests of fan-out and join (plan S13.11) with fake handlers. The
+// Engine tests of fan-out and join with fake handlers. The
 // owner gate is a fake that holds (ctx.hold); SEGMENTS builds the real one.
 
 const OWNER = { kind: 'person' };
@@ -165,7 +165,7 @@ async function start(h, pipeline, inputs = {}) {
   return answer.runId;
 }
 
-test('pure parts: progress text, and the join collector keeps item order and aligned lists (FANOUT ruling 3)', () => {
+test('pure parts: progress text, and the join collector keeps item order and aligned lists', () => {
   const fanoutStep = { segment: 'split', handler_json: JSON.stringify({ __fanout: { count: 4, dropped: [3] } }) };
   const rows = {
     'a|split#0': { state: 'succeeded', outputs_json: '{"x":"a0"}' },
@@ -192,7 +192,7 @@ test('max_steps: independent segments run side by side; a third waits for a slot
   assert.deepEqual(h.states(run), ['a#1:running', 'b#1:running', 'c#1:ready']);
   await h.finish('b', '');
   assert.deepEqual(h.states(run), ['a#1:running', 'b#1:succeeded', 'c#1:running']);
-  // The default is 4 (S13.8): side runs beside a, b waits for a's output.
+  // The default is 4: side runs beside a, b waits for a's output.
   const side = await start(h, 'side');
   assert.deepEqual(h.states(side), ['a#1:running', 'side#1:running']);
 });
@@ -212,7 +212,7 @@ test('a one-chain pipeline gives the same step sequence at max_steps 4 as at 1',
   assert.deepEqual(await sequence(4), await sequence(1));
 });
 
-test('a resource wait counts against max_steps (FANOUT ruling 5): two GPU steps leave no slot for a third', async () => {
+test('a resource wait counts against max_steps: two GPU steps leave no slot for a third', async () => {
   const h = setup([WIDE]);
   let gpuBusy = false;
   h.engine.use({
@@ -541,7 +541,7 @@ test('a waiting gate takes no step slot: an independent branch runs, and at most
   const gates = h.live(run).filter((step) => step.segment === 'gate');
   assert.deepEqual(gates.map((step) => `${step.itemKey}:${step.state}`), ['split#0:held', 'split#1:held', 'split#2:ready', 'split#3:ready']);
   assert.deepEqual(h.raised.map((card) => card.question), ['gate split#0 [split item 1 of 4 (index 0)]', 'gate split#1 [split item 2 of 4 (index 1)]']);
-  // The run shows holding (E3 display rule), yet other got the one slot.
+  // The run shows holding (as displayed), yet other got the one slot.
   assert.equal(h.run(run).run.state, 'holding');
   assert.equal(h.step(run, 'other').state, 'running');
 });
@@ -692,7 +692,7 @@ test('a cancelled fanout\'s items stay superseded over a restart; the Retry afte
   assert.deepEqual(h.step(run, 'collect').outputs, { outs: ['o0', 'o1'], dropped: [], skipped: [] });
 });
 
-test('a pause asked while two steps run starts no third one when one ends (S2.6); it holds once both ended, resume starts it', async () => {
+test('a pause asked while two steps run starts no third one when one ends; it holds once both ended, resume starts it', async () => {
   const h = setup([WIDE]);
   const run = await start(h, 'wide');
   assert.deepEqual(h.states(run), ['a#1:running', 'b#1:running', 'c#1:ready']);
@@ -874,7 +874,7 @@ test('max_steps 16: cancel, Retry, the new items start; a pause while they run s
   assert.deepEqual(h.step(run, 'collect').outputs, { outs: ['o0', 'o1', 'o2'], dropped: [], skipped: [] });
 });
 
-// S13.11 tests the walk found weak or missing (lane G).
+// More fan-out cases: slots, retries and drops.
 
 // Fewer step slots than items: max_parallel 4 over run.max_steps 2.
 const NARROW = header('narrow',
@@ -912,7 +912,7 @@ const SCOPED = header('scoped',
   '  collect: { type: join, fanout: split, inputs: { outs: sheet.out } }',
 );
 
-test('E4 scope fallback: an item step reads a run-scope segment through the enclosing scope', async () => {
+test('scope fallback: an item step reads a run-scope segment through the enclosing scope', async () => {
   const h = setup([SCOPED]);
   const run = await start(h, 'scoped', { refs: ['r0', 'r1'] });
   // The items wait for brief, which runs once in the run's scope.

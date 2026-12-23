@@ -307,7 +307,7 @@ test('a write needs its project and a write id of its own', async () => {
   }
 });
 
-test('Overseer pin: a paired relay answers a rule proposal; the repository proposal stays the home\'s', async () => {
+test('a paired relay answers a rule proposal; the repository proposal stays the home\'s', async () => {
   const fx = setup();
   try {
     const { proposalId } = fx.service.proposeRule(agent('conv-docs'), 'alpha', { text: 'Write in English.' });
@@ -367,7 +367,8 @@ test('a real write: the history row and the project_changed detail carry via; a 
 
     const stale = await fx.write('slice.change', { params: { sliceId: 's1' }, body: { title: 'Older', version: s1.version }, writeId: 'c-2' });
     refused(stale, 409, E.conflict);
-    assert.match(stale.body.error, /changed by the owner from relay "relay B"/);
+    // The person reads plain words, not the agent's retry recipe.
+    assert.match(stale.body.error, /^The slice was changed by the owner from relay "relay B" at \S+ after this page showed it, so your change was not saved: reload the page and try again\. Nothing was changed\.$/);
     assert.equal(stale.body.details.version, fx.slice('s1').version);
     assert.deepEqual(stale.body.details.done, []);
   } finally {

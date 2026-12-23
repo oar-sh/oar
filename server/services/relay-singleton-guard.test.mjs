@@ -8,7 +8,7 @@ import { spawnSync } from 'child_process';
 import { fileURLToPath } from 'url';
 
 import { readAgentSdkPin } from './agent-sdk-paths.mjs';
-import { bootHolderExitWaitMs, createRelaySingletonGuard, defaultIsProcessAlive, loadRelayKoffi, lockHolderMayRun, processIdentity, processImageName, processStartedAt, relayImageNames, staleHolderText } from './relay-singleton-guard.mjs';
+import { bootHolderExitWaitMs, createRelaySingletonGuard, defaultIsProcessAlive, loadRelayKoffi, lockHolderMayRun, openDenyDeleteHandle, processIdentity, processImageName, processStartedAt, relayImageNames, staleHolderText } from './relay-singleton-guard.mjs';
 import { scratchEnv } from './scratch-env-test-harness.mjs';
 import { useTestSdkStore } from '../../tests/helpers/test-sdk-store.mjs';
 
@@ -751,4 +751,155 @@ test('two processes started at different times have different identities', { ski
   } finally {
     child.kill();
   }
+});
+
+// ─── A takeover by another process: EPERM, pid reuse, older lock shapes ──────
+
+// kill(0) answers EPERM for every pid, as for a relay running elevated: the
+// guard's own liveness check (no isProcessAlive given) runs on it.
+function withKillEperm(fn) {
+  const realKill = process.kill;
+  process.kill = () => { throw Object.assign(new Error('operation not permitted'), { code: 'EPERM' }); };
+  try { return fn(); } finally { process.kill = realKill; }
+}
+const takeOver = (lockPath, options) => createRelaySingletonGuard({
+  lockPath, pid: 100, token: 'tok', logger: {}, identityOf: () => null, bootIdOf: () => '', platform: 'linux', ...options,
+}).acquire();
+
+test('a holder that answers EPERM is alive: its lock stays', () => {
+  const lockPath = identityLock({ start: 'win:1000' });
+  const before = fs.readFileSync(lockPath, 'utf8');
+  withKillEperm(() => assert.throws(() => takeOver(lockPath, { identityOf: (pid) => (pid === 7348 ? { start: 'win:1000' } : null) }), { code: 'ERELAYLOCKED' }));
+  assert.equal(fs.readFileSync(lockPath, 'utf8'), before);
+});
+
+test('a reused pid with another start time is stale, EPERM or not', () => {
+  const lockPath = identityLock({ start: 'win:1000' });
+  const payload = withKillEperm(() => takeOver(lockPath, { identityOf: (pid) => (pid === 7348 ? { start: 'win:9000' } : null) }));
+  assert.equal(payload.pid, 100);
+  assert.equal(JSON.parse(fs.readFileSync(lockPath, 'utf8')).pid, 100);
+});
+
+test('Windows: a holder alive with an unknown start keeps the lock', () => {
+  const lockPath = identityLock({ start: 'win:1000' });
+  const before = fs.readFileSync(lockPath, 'utf8');
+  withKillEperm(() => assert.throws(() => takeOver(lockPath, {
+    platform: 'win32', identityOf: () => null, startedAtOf: () => null, imageNameOf: () => 'node.exe', bootTime: Date.parse(LOCKED_AT) - 60_000,
+  }), { code: 'ERELAYLOCKED' }));
+  assert.equal(fs.readFileSync(lockPath, 'utf8'), before);
+});
+
+test('a lock as 0.9.1 wrote it (no format), its pid live, is never removed by acquire', () => {
+  const at = Date.parse(LOCKED_AT);
+  // pid, tokenHash, startedAt: nothing else.
+  const old = (token) => {
+    const lockPath = tmpLock();
+    fs.writeFileSync(lockPath, `${JSON.stringify({ pid: 7348, tokenHash: crypto.createHash('sha256').update(token).digest('hex'), startedAt: LOCKED_AT }, null, 2)}\n`);
+    return lockPath;
+  };
+  const cases = [
+    ['start known, the same token', 'tok', { startedAtOf: () => at - 2000 }],
+    ['start known, another token', 'other', { startedAtOf: () => at - 2000 }],
+    ['Windows, start unknown', 'other', { platform: 'win32', startedAtOf: () => null, imageNameOf: () => 'node.exe' }],
+  ];
+  for (const [name, token, options] of cases) {
+    const lockPath = old(token);
+    const before = fs.readFileSync(lockPath, 'utf8');
+    withKillEperm(() => assert.throws(() => takeOver(lockPath, { bootTime: at - 60_000, ...options }), { code: 'ERELAYLOCKED' }, name));
+    assert.equal(fs.readFileSync(lockPath, 'utf8'), before, name);
+  }
+});
+
+// ─── Windows: the lock held open against deletion ────────────────────────────
+
+const koffiMissing = () => { throw Object.assign(new Error('koffi is not installed yet'), { code: 'ERR_MODULE_NOT_FOUND' }); };
+
+test('without koffi there is no handle: one log line, and the lock works as before', () => {
+  const lockPath = tmpLock();
+  const warned = [];
+  const guard = createRelaySingletonGuard({
+    lockPath, pid: 100, token: 'tok', isProcessAlive: () => false, identityOf: () => null, bootIdOf: () => '',
+    platform: 'win32', denyDelete: true, logger: { warn: (line) => warned.push(line) },
+    openDenyDelete: (file) => openDenyDeleteHandle(file, { loadKoffi: koffiMissing }),
+  });
+  assert.equal(guard.acquire().pid, 100);
+  assert.equal(warned.length, 1, warned.join('\n'));
+  assert.match(warned[0], /relay lock .* is not held open \(koffi is not installed yet\)/);
+  assert.equal(guard.release(), true);
+  assert.equal(fs.existsSync(lockPath), false);
+});
+
+test('the handle is opened only on Windows and only when asked for; release closes it before its unlink', () => {
+  const opened = [];
+  const steps = [];
+  const make = (options) => createRelaySingletonGuard({
+    lockPath: tmpLock(), pid: 100, token: 'tok', isProcessAlive: () => false, identityOf: () => null, bootIdOf: () => '', logger: {},
+    openDenyDelete: (file) => { opened.push(file); return { close: () => steps.push('close') }; },
+    ...options,
+  });
+  make({ platform: 'linux', denyDelete: true }).acquire();
+  make({ platform: 'win32' }).acquire();
+  assert.deepEqual(opened, [], 'POSIX, and the other locks: nothing');
+  const guard = make({ platform: 'win32', denyDelete: true });
+  guard.acquire();
+  assert.deepEqual(opened, [guard.lockFilePath]);
+  const realUnlink = fs.unlinkSync;
+  fs.unlinkSync = (file, ...rest) => { if (file === guard.lockFilePath) steps.push('unlink'); return realUnlink(file, ...rest); };
+  try {
+    assert.equal(guard.release(), true);
+  } finally {
+    fs.unlinkSync = realUnlink;
+  }
+  assert.deepEqual(steps, ['close', 'unlink']);
+});
+
+const guardModuleUrl = new URL('./relay-singleton-guard.mjs', import.meta.url).href;
+// A node child running `code`, with this process's env (its OAR_SDK_DIR too).
+function runChild(code, args = []) {
+  return spawnSync(process.execPath, ['--input-type=module', '-e', code, ...args], { encoding: 'utf8', timeout: 60_000, windowsHide: true });
+}
+
+test('Windows: with the handle held, another process can neither delete nor move the lock; release still removes it', { skip: process.platform !== 'win32' && 'the deny-delete handle is Windows only' }, (t) => { // host-platform: CreateFileW share modes
+  assert.ok(useTestSdkStore(t), 'npm run test:sdks fills koffi for this test');
+  const lockPath = tmpLock();
+  const warned = [];
+  const guard = createRelaySingletonGuard({ lockPath, pid: process.pid, token: 'tok', denyDelete: true, logger: { warn: (line) => warned.push(line) } });
+  guard.acquire();
+  assert.deepEqual(warned, []);
+  const before = fs.readFileSync(lockPath, 'utf8');
+  const run = runChild(`
+    import fs from 'fs';
+    const lock = process.argv[1];
+    const codes = [];
+    try { fs.unlinkSync(lock); codes.push('unlinked'); } catch (error) { codes.push(error.code); }
+    try { fs.renameSync(lock, lock + '.moved'); codes.push('renamed'); } catch (error) { codes.push(error.code); }
+    process.stdout.write(JSON.stringify(codes));
+  `, [lockPath]);
+  assert.equal(run.status, 0, run.stderr);
+  const codes = JSON.parse(run.stdout);
+  for (const code of codes) assert.ok(['EPERM', 'EBUSY'].includes(code), run.stdout);
+  assert.equal(fs.readFileSync(lockPath, 'utf8'), before, 'the lock is as written, and readable');
+  // This build's own takeover of a lock it judges stale: refused, not moved.
+  assert.throws(() => createRelaySingletonGuard({ lockPath, pid: 100, token: 'tok', isProcessAlive: () => false, logger: {}, sleep: () => {} }).acquire(), { code: 'ERELAYLOCKED' });
+  assert.equal(fs.readFileSync(lockPath, 'utf8'), before);
+  assert.equal(guard.release(), true);
+  assert.equal(fs.existsSync(lockPath), false);
+});
+
+test('Windows: a process that exits without release is not kept from ending; its lock can be removed after', { skip: process.platform !== 'win32' && 'the deny-delete handle is Windows only' }, (t) => { // host-platform: CreateFileW share modes
+  assert.ok(useTestSdkStore(t), 'npm run test:sdks fills koffi for this test');
+  const lockPath = tmpLock();
+  const run = runChild(`
+    const { createRelaySingletonGuard } = await import(${JSON.stringify(guardModuleUrl)});
+    const lines = [];
+    createRelaySingletonGuard({ lockPath: process.argv[1], token: 'tok', denyDelete: true, logger: { warn: (line) => lines.push(line) } }).acquire();
+    const fs = await import('fs');
+    let held = false;
+    try { fs.unlinkSync(process.argv[1]); } catch (error) { held = error.code === 'EPERM' || error.code === 'EBUSY'; }
+    process.stdout.write(JSON.stringify({ held, lines }));
+    process.exit(0);
+  `, [lockPath]);
+  assert.equal(run.status, 0, `${run.stderr}${run.error || ''}`);
+  assert.deepEqual(JSON.parse(run.stdout), { held: true, lines: [] });
+  fs.unlinkSync(lockPath);
 });

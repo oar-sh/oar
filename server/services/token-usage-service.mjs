@@ -28,8 +28,9 @@
  * books it once.
  *
  * A booking for a pipeline step (`report.pipeline`: { runId, stepId,
- * images }) also sets the row's pipeline_run_id, pipeline_step_id and images
- * (migration 0067). Setting them again with the same report changes nothing.
+ * images }, or an audio try's { runId, stepId, clips }) also sets the row's
+ * pipeline_run_id, pipeline_step_id and images, its count column: the images
+ * or the clips (migration 0067). Setting them again with the same report changes nothing.
  */
 
 import {
@@ -280,7 +281,9 @@ export function createTokenUsageService({
       }
       tagStmt = db.prepare(`UPDATE ${TURN_TOKEN_USAGE_TABLE} SET pipeline_run_id = ?, pipeline_step_id = ?, images = ? WHERE turn_id = ? AND run_id = ? AND model = ?`);
     }
-    const images = Number.isInteger(pipeline.images) && pipeline.images >= 0 ? pipeline.images : null;
+    // The count column: an image try's images, or an audio try's clips.
+    const counted = Number.isInteger(pipeline.images) ? pipeline.images : pipeline.clips;
+    const images = Number.isInteger(counted) && counted >= 0 ? counted : null;
     tagStmt.run(String(pipeline.runId), pipeline.stepId ? String(pipeline.stepId) : null, images, report.turnId, report.runId, model);
   }
 

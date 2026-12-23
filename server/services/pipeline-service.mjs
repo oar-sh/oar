@@ -12,7 +12,7 @@
 // as a draft, which shows them and cannot be run (`usable: false`); as
 // active it is refused.
 //
-// Calls (S14.3): a `pipeline` segment calls another pipeline here. Its call
+// Calls: a `pipeline` segment calls another pipeline here. Its call
 // problems depend on the other pipelines, so they are checked inside the
 // write transaction (pipeline-calls.mjs) and stored with the format's. An
 // active save with one is refused; a draft keeps them. A save that breaks
@@ -46,6 +46,23 @@
 // from, to; the history shows it among the revisions) and tells
 // `onChange({ pipelineId, key, version, action: 'control', flips,
 // controls })`. A save drops the values of keys the file no longer declares.
+//
+// "Agents may run and control" (migration 0073) is kept here too, never in
+// the text: with it on, agents run the pipeline and control its runs
+// without a grant (pipeline-tool.mjs). Only the person sets it
+// (setAgentsMayRun). A save, delete or revert by an agent turns it off, on
+// the pipeline and on every pipeline here that calls it (directly or
+// further up), and records who and when; the owner's saves keep it. Each
+// change tells `onChange({ pipelineId, key, version, action:
+// 'agents_may_run', agentsMayRun, agentsMayRunChange })`.
+//
+// A pipeline's own scripts (migration 0076) are kept by the script service
+// this one makes (pipeline-script-service.mjs, `service.scripts`). The steps
+// that name a script are checked against the scripts the pipeline has and
+// the platform they run on (`scriptContext`), so every save and every check
+// of a stored text reads them, and a script write checks the pipeline again
+// (its problems, not its version). A rename rewrites `script: <old>` in the
+// text through `change` here, in the script write's transaction.
 
 import { Buffer } from 'node:buffer';
 import { randomBytes } from 'node:crypto';
@@ -58,6 +75,9 @@ import { createPipelineCalls, problemsByLine } from './pipeline-calls.mjs';
 import { readMirrorFile, syncMirror } from './pipeline-mirror.mjs';
 import { declaredControls, switchValue } from '../../shared/pipeline-controls.mjs';
 import { PIPELINE_CONTROL_FLIPS_TABLE, PIPELINE_CONTROL_VALUES_TABLE, migratePipelineControls } from '../migrations/0072-pipeline-controls.mjs';
+import { PIPELINE_AGENT_ACCESS_TABLE, migratePipelineAgentAccess } from '../migrations/0073-pipeline-agent-access.mjs';
+import { migratePipelineScripts } from '../migrations/0076-pipeline-scripts.mjs';
+import { PIPELINE_SCRIPT_RENAMED_NOTE, PIPELINE_SCRIPT_STATUS, createPipelineScriptService } from './pipeline-script-service.mjs';
 
 export const PIPELINE_ID_PREFIX = 'ppl_';
 export const PIPELINE_STATES = Object.freeze(['draft', 'active']);
@@ -84,6 +104,7 @@ export const PIPELINE_ERRORS = Object.freeze({
   readOnlyCaller: 'PIPELINE_READ_ONLY_CALLER',
   mirror: 'PIPELINE_MIRROR',
   controlUnknown: 'PIPELINE_CONTROL_UNKNOWN',
+  ownerOnly: 'PIPELINE_OWNER_ONLY',
 });
 
 const STATUS = Object.freeze({
@@ -100,6 +121,9 @@ const STATUS = Object.freeze({
   PIPELINE_READ_ONLY_CALLER: 403,
   PIPELINE_MIRROR: 409,
   PIPELINE_CONTROL_UNKNOWN: 404,
+  PIPELINE_OWNER_ONLY: 403,
+  // A pipeline's scripts (pipeline-script-service.mjs).
+  ...PIPELINE_SCRIPT_STATUS,
 });
 
 /**
@@ -107,7 +131,7 @@ const STATUS = Object.freeze({
  * that are matched before `/:pipelineId`, so such a key could not be
  * addressed by it.
  */
-export const RESERVED_PIPELINE_KEYS = Object.freeze(['check', 'schema']);
+export const RESERVED_PIPELINE_KEYS = Object.freeze(['check', 'schema', 'script-programs']);
 
 function refuseReservedKey(key) {
   if (RESERVED_PIPELINE_KEYS.includes(String(key).toLowerCase())) {
@@ -170,6 +194,8 @@ export function createPipelineService({
   onChange = null,
   // ({ model, text }) => { problems, warnings }: the names of paired relays the file uses (pipeline-relay-names.mjs).
   relayCheck = null,
+  // Where this relay runs its scripts (process.platform): the script checks of a segment (script_program).
+  platform = process.platform,
   logger = console,
 } = {}) {
   if (!db) throw new Error('createPipelineService needs db');
@@ -178,7 +204,16 @@ export function createPipelineService({
   const repo = repository;
   const calls = createPipelineCalls({ db, repository: repo, now, logger });
   const controls = createPipelineControls({ db, now });
+  const access = createPipelineAgentAccess({ db });
+  migratePipelineScripts(db);
   const iso = () => new Date(now()).toISOString();
+  // Made below, with its host: the parts of this service it uses.
+  let scripts = null;
+
+  /** What the checks of a script segment read: the pipeline's scripts (none for a new one) and the platform. */
+  function scriptContext(pipelineId, { rename = null } = {}) {
+    return { scripts: pipelineId ? scripts.contextOf(pipelineId, { rename }) : [], platform };
+  }
 
   // -- actors ---------------------------------------------------------------
 
@@ -237,6 +272,7 @@ export function createPipelineService({
       updatedAt: row.updated_at,
       ...(row.deleted_at ? { deletedAt: row.deleted_at } : {}),
       mirror,
+      ...access.state(row.id),
     };
   }
 
@@ -248,7 +284,7 @@ export function createPipelineService({
   // names are checked again either way (withRelays).
   function findingsOf(row) {
     if (row.problems_version === PIPELINE_CHECKS_VERSION) return { errors: [], problems: withRelays(row, parseJson(row.problems_json, [])) };
-    const result = validatePipelineText(row.text_md);
+    const result = validatePipelineText(row.text_md, scriptContext(row.id));
     return { errors: result.ok ? [] : result.errors, problems: withRelays(row, withCalls(result.problems, (parseJson(row.problems_json, []) || []).filter(isCallProblem))) };
   }
 
@@ -276,6 +312,8 @@ export function createPipelineService({
       controls: controls.state(row.id, model),
       text: row.text_md,
       model,
+      // Its own scripts without their code (pipeline-script-service.mjs listOf).
+      scripts: scripts.listOf(row, { deleted: false }),
       errors,
       problems,
       // Only a pipeline without problems can be run.
@@ -355,12 +393,12 @@ export function createPipelineService({
     return value;
   }
 
-  /** The text checked for saving in `state`: its normal form and its model. */
-  function checked(textInput, state) {
+  /** The text checked for saving in `state`: its normal form and its model. `context`: scriptContext's. */
+  function checked(textInput, state, context) {
     const text = normalizePipelineText(textInput);
     if (!text.trim()) fail(PIPELINE_ERRORS.invalid, 'text is required', { field: 'text' });
     if (Buffer.byteLength(text, 'utf8') > PIPELINE_LIMITS.text) fail(PIPELINE_ERRORS.tooLong, `the pipeline file is larger than ${PIPELINE_LIMITS.text} bytes`, { field: 'text', max: PIPELINE_LIMITS.text });
-    const result = validatePipelineText(text);
+    const result = validatePipelineText(text, context);
     if (!result.ok) {
       const first = result.errors[0];
       fail(PIPELINE_ERRORS.unusable, `the pipeline file cannot be read: line ${first.line}: ${first.message}${result.errors.length > 1 ? ` (and ${result.errors.length - 1} more)` : ''}`, {
@@ -415,9 +453,11 @@ export function createPipelineService({
    * action, note, deleted }. The text is read and checked before the
    * transaction (the checks never run while the database is locked); the
    * transaction then writes only if the row is still the one checked, else
-   * the change is made again on the row as it is now.
+   * the change is made again on the row as it is now. `during(row, record)`
+   * runs first inside the transaction, also when the text stays (a script
+   * rename), and `rename` makes the checks read that script's new name.
    */
-  function change(actorInput, ref, version, next) {
+  function change(actorInput, ref, version, next, { during = null, rename = null } = {}) {
     const record = writerOf(actorInput);
     const at = iso();
     let result = null;
@@ -428,7 +468,7 @@ export function createPipelineService({
       const state = wanted.state ?? seen.state;
       const ready = wanted.deleted
         ? { text: seen.text_md, model: parseJson(seen.model_json), problems: parseJson(seen.problems_json, []) }
-        : checked(wanted.text ?? seen.text_md, state);
+        : checked(wanted.text ?? seen.text_md, state, scriptContext(seen.id, { rename }));
       const newKey = wanted.deleted ? seen.key : ready.model.pipeline;
       ready.diff = unifiedLineDiff(seen.text_md, ready.text, { oldLabel: `${seen.key} (revision ${seen.version})`, newLabel: `${newKey} (revision ${seen.version + 1})` });
       result = db.transaction(() => {
@@ -446,23 +486,25 @@ export function createPipelineService({
         return write(row, wanted, state, ready);
       }).immediate();
     }
-    if (result.unchanged) return { ok: true, pipelineId: result.row.id, key: result.row.key, state: result.row.state, version: result.row.version, unchanged: true };
+    if (result.unchanged) return { ok: true, pipelineId: result.row.id, key: result.row.key, state: result.row.state, version: result.row.version, unchanged: true, ...(during ? { problems: result.problems } : {}) };
     const { row, warnings } = result;
     const mirror = mirrorOf(row, { at });
     tell({ pipelineId: row.id, key: row.key, version: row.version, action: result.action });
-    return { ok: true, pipelineId: row.id, key: row.key, state: row.state, version: row.version, rev: row.version, mirror, ...(warnings.length ? { warnings } : {}) };
+    for (const off of result.switchedOff || []) tellAccess(off);
+    return { ok: true, pipelineId: row.id, key: row.key, state: row.state, version: row.version, rev: row.version, mirror, ...(warnings.length ? { warnings } : {}), ...(during ? { problems: result.problems } : {}) };
 
     function write(row, wanted, state, ready) {
       const { text, model, diff } = ready;
+      if (during) during(row, record);
       const key = wanted.deleted ? row.key : model.pipeline;
       const found = wanted.deleted
         ? { problems: ready.problems, ...checkDelete(row) }
         : checkCalls({ id: row.id, key, previousKey: row.key, model, text, state, problems: ready.problems });
       const { problems } = found;
       if (!wanted.deleted && text === row.text_md && state === row.state) {
-        // Nothing to save, but problems found under older checks are replaced.
-        if (row.problems_version !== PIPELINE_CHECKS_VERSION) repo.setProblems(row.id, json(problems), PIPELINE_CHECKS_VERSION);
-        return { row, unchanged: true };
+        // Nothing to save, but problems found under older checks (or before a script rename) are replaced.
+        if (row.problems_version !== PIPELINE_CHECKS_VERSION || during) repo.setProblems(row.id, json(problems), PIPELINE_CHECKS_VERSION);
+        return { row, unchanged: true, problems };
       }
       if (key.toLowerCase() !== row.key.toLowerCase()) {
         refuseReservedKey(key);
@@ -497,8 +539,121 @@ export function createPipelineService({
         note: wanted.note ?? null,
         created_at: at,
       });
-      return { row: repo.pipelineById(row.id), action: wanted.action, warnings: found.warnings };
+      // An agent's change: no other agent runs it (or a caller of it) unasked any more.
+      const switchedOff = record.kind === 'person' ? [] : agentEditSwitchesOff(row, key, record, at);
+      return { row: repo.pipelineById(row.id), action: wanted.action, warnings: found.warnings, switchedOff, problems };
     }
+  }
+
+  // -- a pipeline's scripts ---------------------------------------------------
+
+  /**
+   * Inside a script write's transaction: the pipeline's problems checked
+   * again with its scripts as they are now and stored (its version, text and
+   * history stay). The call problems stored with it are kept (they are not
+   * the file's alone), the relay names checked again. Answers the problems.
+   */
+  function recheckProblems(row) {
+    const result = validatePipelineText(row.text_md, scriptContext(row.id));
+    if (!result.ok) return parseJson(row.problems_json, []) || [];
+    let problems = withCalls(result.problems, (parseJson(row.problems_json, []) || []).filter(isCallProblem));
+    const relays = typeof relayCheck === 'function' ? relayCheck({ model: result.model, text: row.text_md })?.problems || [] : [];
+    if (relays.length) problems = [...problems, ...relays].sort(problemsByLine);
+    repo.setProblems(row.id, json(problems), PIPELINE_CHECKS_VERSION);
+    return problems;
+  }
+
+  /**
+   * A script rename's pipeline part: `script: <from>` becomes `script: <to>`
+   * in the text (written over it, so every other line stays) as one revision
+   * with the note "script renamed"; `during` renames the script in the same
+   * transaction. Without a segment that names it the text stays and no
+   * revision is made. `version` is the pipeline's as read.
+   */
+  function renameScriptRefs(actorInput, ref, version, { from, to, id }, during) {
+    return change(actorInput, ref, version, (row) => {
+      const model = parseJson(row.model_json);
+      let hits = 0;
+      for (const segment of Object.values(model?.segments && typeof model.segments === 'object' ? model.segments : {})) {
+        if (segment && typeof segment === 'object' && segment.type === 'script' && segment.script === from) {
+          segment.script = to;
+          hits += 1;
+        }
+      }
+      if (!hits) return { text: row.text_md, action: 'update', note: PIPELINE_SCRIPT_RENAMED_NOTE };
+      const text = writePipelineText(model, { base: row.text_md });
+      const back = parsePipelineText(text);
+      const lost = back.ok ? pipelineModelDifference(model, back.model) : 'the text';
+      if (lost) fail(PIPELINE_ERRORS.invalid, `the pipeline text cannot be rewritten for the new script name: ${lost}`, { field: 'name' });
+      return { text, action: 'update', note: PIPELINE_SCRIPT_RENAMED_NOTE };
+    }, { during, rename: { id, name: to } });
+  }
+
+  scripts = createPipelineScriptService({
+    db,
+    now,
+    randomId,
+    host: {
+      locate,
+      writerOf,
+      fail,
+      invalid: PIPELINE_ERRORS.invalid,
+      conflict: PIPELINE_ERRORS.conflict,
+      noteOf,
+      modelOf: (row) => parseJson(row.model_json),
+      recheck: recheckProblems,
+      // An agent's script write: no other agent runs the pipeline (or a caller of it) unasked any more.
+      agentEdited: (row, record, at) => (record.kind === 'person' ? [] : agentEditSwitchesOff(row, row.key, record, at)),
+      tellAccess: (row) => tellAccess(row),
+      renameRefs: renameScriptRefs,
+      tell,
+    },
+  });
+
+  // -- agents may run and control -------------------------------------------
+
+  function tellAccess(row) {
+    tell({ pipelineId: row.id, key: row.key, version: row.version, action: 'agents_may_run', ...access.state(row.id) });
+  }
+
+  /**
+   * Inside an agent's write: the switch goes off on the changed pipeline and
+   * on every pipeline here that calls it, directly or further up (by its key
+   * before and after the write). Answers the rows whose switch was on.
+   */
+  function agentEditSwitchesOff(row, key, record, at) {
+    if (!access.anyOn()) return [];
+    const off = [];
+    const seen = new Set();
+    const queue = [{ id: row.id, key }, { id: row.id, key: row.key }];
+    while (queue.length) {
+      const next = queue.shift();
+      if (seen.has(next.key)) continue;
+      seen.add(next.key);
+      if (access.turnOff(next.id, record, at)) off.push(next.id);
+      for (const callerKey of calls.callsOf(next.key, null).calledBy) {
+        const caller = repo.pipelineByKey(callerKey);
+        if (caller && !caller.deleted_at) queue.push({ id: caller.id, key: caller.key });
+      }
+    }
+    return off.map((id) => repo.pipelineById(id)).filter(Boolean);
+  }
+
+  /**
+   * The owner's "Agents may run and control" (`on`: true or false). Only
+   * the person: an agent or another relay is refused (PIPELINE_OWNER_ONLY).
+   * Answers { ok, pipelineId, key, changed, agentsMayRun, agentsMayRunChange }.
+   */
+  function setAgentsMayRun(actorInput, ref, on) {
+    if (actorInput?.kind !== 'person') fail(PIPELINE_ERRORS.ownerOnly, 'only the owner sets whether agents may run and control a pipeline, on its page', { field: 'agentsMayRun' });
+    const record = writerOf(actorInput);
+    if (typeof on !== 'boolean') fail(PIPELINE_ERRORS.invalid, 'on must be true or false', { field: 'on' });
+    const { row, changed } = db.transaction(() => {
+      const current = locate(ref);
+      return { row: current, changed: access.set(current.id, on, record, iso(), 'owner') };
+    }).immediate();
+    if (changed) tellAccess(row);
+    return { ok: true, pipelineId: row.id, key: row.key, changed, ...access.state(row.id) };
   }
 
   // -- the operations -------------------------------------------------------
@@ -517,14 +672,14 @@ export function createPipelineService({
       if (!key) fail(PIPELINE_ERRORS.invalid, 'text or key is required', { field: 'text' });
       source = writePipelineText({ pipeline: key, ...(trimmed(opts.title) ? { title: trimmed(opts.title) } : {}), version: 1 });
     }
-    const { text, model, problems: fileProblems } = checked(source, state);
+    const { text, model, problems: fileProblems } = checked(source, state, scriptContext(null));
     if (opts.text != null && opts.key != null && trimmed(opts.key).toLowerCase() !== model.pipeline) {
       fail(PIPELINE_ERRORS.invalid, `key ${trimmed(opts.key)} differs from the file's pipeline: ${model.pipeline}`, { field: 'key' });
     }
     refuseReservedKey(model.pipeline);
     const diff = unifiedLineDiff('', text, { oldLabel: '/dev/null', newLabel: `${model.pipeline} (revision 1)` });
     const at = iso();
-    const { row, warnings } = db.transaction(() => {
+    const { row, warnings, switchedOff } = db.transaction(() => {
       const holder = repo.pipelineByKey(model.pipeline);
       if (holder) fail(PIPELINE_ERRORS.keyTaken, `a pipeline with the key ${model.pipeline} exists already`, { key: model.pipeline, pipelineId: holder.id });
       const found = checkCalls({ id: null, key: model.pipeline, model, text, state, problems: fileProblems });
@@ -560,10 +715,14 @@ export function createPipelineService({
         created_at: at,
       });
       calls.writeCallers(found.callers);
-      return { row: repo.pipelineById(id), warnings: found.warnings };
+      const made = repo.pipelineById(id);
+      // An agent's new pipeline may take a key others already call: those callers stop being run unasked.
+      const switchedOff = record.kind === 'person' ? [] : agentEditSwitchesOff(made, made.key, record, at);
+      return { row: made, warnings: found.warnings, switchedOff };
     }).immediate();
     const mirror = mirrorOf(row, { at });
     tell({ pipelineId: row.id, key: row.key, version: 1, action: 'create' });
+    for (const off of switchedOff) tellAccess(off);
     return { ok: true, pipelineId: row.id, key: row.key, state: row.state, version: 1, rev: 1, mirror, ...(warnings.length ? { warnings } : {}) };
   }
 
@@ -767,7 +926,7 @@ export function createPipelineService({
     return { ok: true, pipelineId: row.id, version: row.version, mirror };
   }
 
-  /** read_pipeline's call fields of a read view (S14.10): { calls: [key], calledBy: [key] }. */
+  /** read_pipeline's call fields of a read view: { calls: [key], calledBy: [key] }. */
   function callsOf(view) {
     return calls.callsOf(view.key, view.model);
   }
@@ -787,9 +946,14 @@ export function createPipelineService({
     headControl,
     setControl,
     setControls,
+    setAgentsMayRun,
     checkMirror,
     importMirror,
     overwriteMirror,
+    /** The pipeline's own scripts (pipeline-script-service.mjs). */
+    scripts,
+    /** The check context of a pipeline's scripts, for a text checked without saving (the check route). */
+    scriptContext: (ref) => scriptContext(locate(ref).id),
   };
 }
 
@@ -874,4 +1038,55 @@ export function createPipelineControls({ db, now = () => Date.now() } = {}) {
   }
 
   return { state, valueOf, set, prune, flips };
+}
+
+// -- agents may run and control ---------------------------------------------
+
+/**
+ * A pipeline's "Agents may run and control" switch (migration 0073), kept
+ * by the service above, which checks who may set it.
+ *
+ * - No row: off. `state(id)` answers `{ agentsMayRun }`, with
+ *   `agentsMayRunChange: { on, at, by, reason }` (reason `owner` or
+ *   `agent_edit`) once it was ever set.
+ * - `turnOff` is an agent edit's: it writes only when the switch is on.
+ */
+export function createPipelineAgentAccess({ db } = {}) {
+  if (!db) throw new Error('createPipelineAgentAccess needs db');
+  migratePipelineAgentAccess(db);
+  const sql = {
+    get: db.prepare(`SELECT agents_may_run, updated_at, updated_by_json, reason FROM ${PIPELINE_AGENT_ACCESS_TABLE} WHERE pipeline_id = ?`),
+    anyOn: db.prepare(`SELECT 1 AS on_ FROM ${PIPELINE_AGENT_ACCESS_TABLE} WHERE agents_may_run = 1 LIMIT 1`),
+    upsert: db.prepare(`INSERT INTO ${PIPELINE_AGENT_ACCESS_TABLE} (pipeline_id, agents_may_run, updated_at, updated_by_json, reason)
+      VALUES (@pipeline_id, @agents_may_run, @updated_at, @updated_by_json, @reason)
+      ON CONFLICT (pipeline_id) DO UPDATE SET agents_may_run = excluded.agents_may_run, updated_at = excluded.updated_at,
+        updated_by_json = excluded.updated_by_json, reason = excluded.reason`),
+  };
+
+  function state(pipelineId) {
+    const row = sql.get.get(pipelineId);
+    if (!row) return { agentsMayRun: false };
+    return {
+      agentsMayRun: row.agents_may_run === 1,
+      agentsMayRunChange: { on: row.agents_may_run === 1, at: row.updated_at, by: parseJson(row.updated_by_json, null), reason: row.reason },
+    };
+  }
+
+  /** Sets it; true when that changed it. */
+  function set(pipelineId, on, actor, at, reason) {
+    if (state(pipelineId).agentsMayRun === on) return false;
+    sql.upsert.run({ pipeline_id: pipelineId, agents_may_run: on ? 1 : 0, updated_at: at, updated_by_json: JSON.stringify(actor || {}), reason });
+    return true;
+  }
+
+  function turnOff(pipelineId, actor, at) {
+    return state(pipelineId).agentsMayRun ? set(pipelineId, false, actor, at, 'agent_edit') : false;
+  }
+
+  /** Whether any pipeline has it on (an agent edit looks no further otherwise). */
+  function anyOn() {
+    return !!sql.anyOn.get();
+  }
+
+  return { state, set, turnOff, anyOn };
 }

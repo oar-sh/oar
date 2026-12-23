@@ -85,7 +85,7 @@ function identity(overrides = {}) {
   };
 }
 
-function setup({ dispatcher = null, probeAnswers = {}, repository = null, getConversation = null } = {}) {
+function setup({ dispatcher = null, probeAnswers = {}, repository = null, getConversation = null, db = null } = {}) {
   const values = new Map([
     [REMOTE_RELAY_SETTING_KEYS.instanceId, JSON.stringify(OWN_ID)],
   ]);
@@ -119,7 +119,7 @@ function setup({ dispatcher = null, probeAnswers = {}, repository = null, getCon
   const app = createMockApp();
   const auth = (_req, _res, next) => next();
   const remoteRelayInbound = { listRelays: () => [], inboundEnabled: () => true };
-  registerRemoteRelayRoutes(app, { auth, registry, pairing, dispatcher, remoteRelayInbound });
+  registerRemoteRelayRoutes(app, { auth, registry, pairing, dispatcher, remoteRelayInbound, ...(db ? { db } : {}) });
   const route = (key) => {
     const handlers = app.routes.get(key);
     assert.ok(handlers, `${key} is registered`);
@@ -252,6 +252,7 @@ test('GET /api/relay/identity describes this relay', async () => {
     publicUrl: null,
     remoteRelays: { protocol: 2, inbound: true, imageInputs: true, peerKeys: true, inboundKeys: true, projects: 5, browser: 1, pipelineScripts: 1 },
     capabilities: { answerLink: true },
+    storageHold: null,
   });
 });
 
@@ -748,6 +749,68 @@ test('a session\'s agent token acts for its own conversation only', async () => 
   assert.deepEqual(calls.slice(2).map((call) => call.conversationId), ['c-any', 'c-any']);
 });
 
+function toolsDb(conversations) {
+  const db = new Database(':memory:');
+  applySchema(db);
+  const now = new Date().toISOString();
+  for (const [id, toolsJson] of Object.entries(conversations)) {
+    db.prepare('INSERT INTO conversations (id, title, tools_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?)').run(id, id, toolsJson, now, now);
+  }
+  return db;
+}
+
+test('a session that has the relay_tool off is refused it (TOOL_DISABLED); on, unset and other callers go through', async () => {
+  const calls = [];
+  const dispatcher = { async dispatch(input) { calls.push(input); return { status: 200, body: { ok: true } }; }, inflight: () => 0 };
+  const db = toolsDb({
+    'c-off': JSON.stringify({ relay_tool: false }),
+    'c-on': JSON.stringify({ relay_tool: true, preview: false }),
+    'c-legacy': '',
+  });
+  const { route } = setup({ dispatcher, db });
+  const tool = route('POST /api/remote-relays/tool');
+  const asSession = (conversationId, body = { action: 'list_sessions' }) => tagPrincipal({ body, headers: {} }, { kind: 'agent', agentKind: 's', conversationId });
+
+  const off = await callRoute(tool, asSession('c-off'));
+  assert.equal(off.statusCode, 403);
+  assert.equal(off.body.code, 'TOOL_DISABLED');
+  assert.equal(off.body.tool, 'relay_tool');
+  assert.match(off.body.error, /relay_tool is switched off for this session\. The owner can turn it on in the session settings\./);
+  // Every action is the relay_tool, step_result and calls to a paired relay included.
+  assert.equal((await callRoute(tool, asSession('c-off', { action: 'send', args: { relay: 'linux-test', session: 's', text: 'hi' } }))).body.code, 'TOOL_DISABLED');
+  assert.equal(calls.length, 0, 'nothing reaches the dispatcher');
+
+  assert.equal((await callRoute(tool, asSession('c-on'))).statusCode, 200);
+  assert.equal((await callRoute(tool, asSession('c-legacy'))).statusCode, 200);
+  // The person, the cli token and a step token are not this session's tool calls.
+  const owner = tagPrincipal({ body: { conversationId: 'c-off', action: 'list_sessions' }, headers: {} }, { kind: 'owner' });
+  assert.equal((await callRoute(tool, owner)).statusCode, 200);
+  const cli = tagPrincipal({ body: { conversationId: 'c-off', action: 'list_sessions' }, headers: {} }, { kind: 'agent', agentKind: 'c' });
+  assert.equal((await callRoute(tool, cli)).statusCode, 200);
+  const step = tagPrincipal({ body: { action: 'step_result', args: { relay: 'this' } }, headers: {} }, { kind: 'step', conversationId: 'c-off' });
+  assert.equal((await callRoute(tool, step)).statusCode, 200);
+  assert.deepEqual(calls.map((call) => call.conversationId), ['c-on', 'c-legacy', 'c-off', 'c-off', 'c-off']);
+
+  // A paired relay never calls this route: its refusal is its own, not the switch's.
+  const peer = tagPrincipal({ body: { conversationId: 'c-off', action: 'list_sessions' }, headers: { 'x-oar-remote-origin': 'relay-b-0002' } }, { kind: 'peer', entryId: 'e-b', relayId: 'relay-b-0002', epoch: 1 });
+  const paired = await callRoute(tool, peer);
+  assert.equal(paired.statusCode, 403);
+  assert.equal(paired.body.code, REMOTE_RELAY_ERROR_CODES.forbidden);
+});
+
+test('the relay_tool switch takes effect with the next call, both ways', async () => {
+  const dispatcher = { async dispatch() { return { status: 200, body: { ok: true } }; }, inflight: () => 0 };
+  const db = toolsDb({ 'c-1': JSON.stringify({ relay_tool: true }) });
+  const { route } = setup({ dispatcher, db });
+  const call = () => callRoute(route('POST /api/remote-relays/tool'), tagPrincipal({ body: { action: 'list_relays' }, headers: {} }, { kind: 'agent', agentKind: 's', conversationId: 'c-1' }));
+  const setRelayTool = (on) => db.prepare('UPDATE conversations SET tools_json = ? WHERE id = ?').run(JSON.stringify({ relay_tool: on }), 'c-1');
+  assert.equal((await call()).statusCode, 200);
+  setRelayTool(false);
+  assert.equal((await call()).body.code, 'TOOL_DISABLED');
+  setRelayTool(true);
+  assert.equal((await call()).statusCode, 200);
+});
+
 test('another relay cannot call the tool: it would act for a conversation it does not host', async () => {
   const calls = [];
   const dispatcher = { async dispatch(input) { calls.push(input); return { status: 200, body: { ok: true } }; }, inflight: () => 0 };
@@ -812,11 +875,11 @@ test('an inbound-only entry shows apart in GET /api/remote-relays, counts as no 
   assert.deepEqual((await callRoute(route('GET /api/remote-relays'))).body.inbound, []);
 });
 
-// ─── Step tokens (S3.7) ───────────────────────────────────────────────────────
+// ─── Step tokens ───────────────────────────────────────────────────────
 
 const stepReq = (body, conversationId = 'c-step') => tagPrincipal({ body, headers: {} }, { kind: 'step', conversationId, via: 'bearer' });
 
-test('stepTokenRefusal: a step token may send step_result for this relay, and nothing else (S3.7)', () => {
+test('stepTokenRefusal: a step token may send step_result for this relay, and nothing else', () => {
   const result = { run: 'r-1', step: 's-1', status: 'failed' };
   // Allowed: step_result with no relay, or one naming this relay.
   for (const relay of [undefined, '', '  ', 'this', 'self', 'THIS', '@this', '@Self', ' this ']) {
@@ -840,7 +903,7 @@ test('stepTokenRefusal: a step token may send step_result for this relay, and no
   assert.equal(stepTokenRefusal(null), false);
 });
 
-test('relayToolConversationOf binds a step token to its conversation like a session agent token (S3.7)', () => {
+test('relayToolConversationOf binds a step token to its conversation like a session agent token', () => {
   assert.deepEqual(relayToolConversationOf(stepReq({ action: 'step_result' })), { conversationId: 'c-step' }, 'none named: the token\'s');
   assert.deepEqual(relayToolConversationOf(stepReq({ conversationId: 'c-step', action: 'step_result' })), { conversationId: 'c-step' });
   assert.deepEqual(relayToolConversationOf(stepReq({ conversationId: ' c-step ', action: 'step_result' })), { conversationId: 'c-step' }, 'trimmed');
@@ -853,7 +916,7 @@ test('relayToolConversationOf binds a step token to its conversation like a sess
   assert.deepEqual(relayToolConversationOf(tagPrincipal({ body: { conversationId: 'c-any' }, headers: {} }, { kind: 'owner' })), { conversationId: 'c-any' });
 });
 
-test('the tool endpoint: a step token reaches the dispatcher with step_result for its own conversation only (S3.7)', async () => {
+test('the tool endpoint: a step token reaches the dispatcher with step_result for its own conversation only', async () => {
   const calls = [];
   const dispatcher = { async dispatch(input) { calls.push(input); return { status: 200, body: { ok: true } }; }, inflight: () => 0 };
   const { route } = setup({ dispatcher });

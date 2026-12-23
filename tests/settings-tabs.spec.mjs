@@ -154,7 +154,7 @@ const LEGACY_SETTINGS_IDS = [
   "settings-shares-status",
 ];
 
-const TABS = ["general", "appearance", "providers", "relays", "security", "browser-link", "previews", "shares", "notifications", "bots"];
+const TABS = ["general", "appearance", "providers", "tools", "relays", "security", "browser-link", "previews", "shares", "notifications", "bots"];
 // Copilot leads, matching the DOM order in index.html: it is the default
 // provider, so its panel is the one a first-time visitor lands on.
 const PROVIDER_TABS = ["copilot", "openai", "claude", "claude-api", "claude-cloud", "grok", "cursor", "deepseek"];
@@ -226,7 +226,7 @@ async function expectActiveProviderTab(page, providerTab) {
 }
 
 test.describe("tabbed settings modal", () => {
-  test("renders ten top-level tabs with one panel visible at a time", async ({ page }) => {
+  test("renders eleven top-level tabs with one panel visible at a time", async ({ page }) => {
     await loadApp(page);
     await openSettings(page, "general");
 
@@ -601,6 +601,14 @@ test.describe("the tab strip above the phone breakpoint", () => {
 
   test.describe("a wide window", () => {
     test.use({ viewport: { width: 1600, height: 900 } });
+    test("Settings → Tools shows the matrix, not the phone cards", async ({ page }) => {
+      await loadApp(page);
+      await openSettings(page, "tools");
+      const body = page.locator("#tools-settings-body");
+      await expect(body.locator(".tools-matrix")).toBeVisible();
+      await expect(body.locator(".tools-cards")).toBeHidden();
+      await expect(body.locator('.tools-matrix select[data-tools-scope="global"]')).toHaveCount(8);
+    });
     test("every tab fits: the strip has no fade", async ({ page }) => {
       await expectLastTabReachable(page);
       const state = await readStrip(page, TOP_STRIP, "settings-tab-general");
@@ -675,6 +683,30 @@ test.describe("the tab strip on a phone", () => {
     expect(state.fade).toBe("left");
     expect(state.scrollLeft).toBeGreaterThanOrEqual(state.room - 1);
     expectClear(state);
+  });
+
+  test("Settings → Tools shows one card per column, nothing wider than the screen", async ({ page }) => {
+    await loadApp(page);
+    await openSettings(page, "tools");
+    await expectActiveTab(page, "tools");
+    const body = page.locator("#tools-settings-body");
+    await expect(body.locator(".tools-cards [data-tools-card]").first()).toBeVisible();
+    await expect(body.locator(".tools-matrix-wrap")).toBeHidden();
+    await expect(body.locator('.tools-cards [data-tools-card="global"]')).toBeVisible();
+    const layout = await page.evaluate(() => {
+      const panelNode = document.getElementById("settings-panel-tools");
+      const viewport = document.documentElement.clientWidth;
+      const outside = [...panelNode.querySelectorAll(".tools-card, .tools-card-row, select, button")]
+        .filter((node) => node.getClientRects().length)
+        .filter((node) => {
+          const box = node.getBoundingClientRect();
+          return box.left < -1 || box.right > viewport + 1;
+        })
+        .map((node) => node.className || node.tagName);
+      return { overflow: panelNode.scrollWidth - panelNode.clientWidth, outside };
+    });
+    expect(layout.overflow).toBeLessThanOrEqual(1);
+    expect(layout.outside).toEqual([]);
   });
 
   test("Plan usage's provider strip fades the same way", async ({ page }) => {

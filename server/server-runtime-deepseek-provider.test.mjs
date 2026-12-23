@@ -59,7 +59,13 @@ test('a DeepSeek conversation gets its own worker and never falls through to a C
 });
 
 test('a DeepSeek delivery carries DeepSeek attribution, the Claude command limit and a 400K window by default', () => {
-  const deliverySource = sliceBetween('// Piggybacked settings so workers pick up slider changes', '\n    routing: {');
+  // The socket delivery is built in services/worker-socket-delivery.mjs, with
+  // the attribution the runtime hands it.
+  const deliveryModule = fs.readFileSync(path.join(__dirname, 'services', 'worker-socket-delivery.mjs'), 'utf8').replace(/\r\n/g, '\n');
+  const from = deliveryModule.indexOf('// Piggybacked settings so workers pick up slider changes');
+  assert.notEqual(from, -1, 'expected worker-socket-delivery.mjs to carry the settings');
+  const deliverySource = deliveryModule.slice(from, deliveryModule.indexOf('\n      routing: {', from));
+  assert.match(sliceBetween('} = createWorkerSocketDelivery({', '\n});'), /\n  deepseekAttributionForConversation,\n/);
   assert.match(deliverySource, /\?\? \(deliveredProvider === 'deepseek' \? DEEPSEEK_DEFAULT_AUTO_COMPACT_WINDOW : null\)/);
   assert.match(deliverySource, /attribution: deepseekAttributionForConversation\(conv, out\.providerModel \|\| out\.model\)/);
   const attributionStart = deepseekSource.indexOf('  function deepseekAttributionForConversation(');

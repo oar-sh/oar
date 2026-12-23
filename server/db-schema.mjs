@@ -73,12 +73,59 @@ import { migratePipelineFiles } from './migrations/0067-pipeline-files.mjs';
 import { migrateGroupLinks } from './migrations/0068-project-group-links.mjs';
 import { migrateConversationToolsPolicy } from './migrations/0070-conversation-tools-policy.mjs';
 import { migratePipelineControls } from './migrations/0072-pipeline-controls.mjs';
+import { migratePipelineAgentAccess } from './migrations/0073-pipeline-agent-access.mjs';
+import { migrateQueueTurnStarted } from './migrations/0074-queue-turn-started.mjs';
+import { migrateConversationTools } from './migrations/0075-conversation-tools.mjs';
+import { migratePipelineScripts } from './migrations/0076-pipeline-scripts.mjs';
 import { noteCopilotSwitchMigrationFailed } from './services/copilot-settings-service.mjs';
 import { migrateImageConversationSchema } from './repositories/image-conversation-repository.mjs';
 
 // Mirrors DEFAULT_RELAY_MODE in server-runtime.mjs; used only by the one-time
 // legacy per-mode preference carry-over below.
 const DEFAULT_RELAY_MODE = 'agent';
+
+// The number of the newest migration file in server/migrations. applySchema
+// stamps it into the database header (PRAGMA user_version), so an older OAR
+// can tell that a newer one has written the database. 0 is a database no
+// stamping OAR has opened yet.
+export const SCHEMA_VERSION = 76;
+
+export function readSchemaVersion(db) {
+  return Number(db.pragma('user_version', { simple: true })) || 0;
+}
+
+// Read only, before anything writes: a database stamped newer than this OAR
+// knows is refused (`refusal` is the line to log, exit 78). An unstamped or
+// older one is migrated and stamped by applySchema as usual.
+export function checkSchemaVersion(db) {
+  const found = readSchemaVersion(db);
+  if (found <= SCHEMA_VERSION) return { ok: true, found, known: SCHEMA_VERSION, refusal: null };
+  return {
+    ok: false,
+    code: 'DB_SCHEMA_NEWER',
+    found,
+    known: SCHEMA_VERSION,
+    refusal: `[data] Not starting (DB_SCHEMA_NEWER): this database was written by a newer OAR (schema ${found}, this OAR knows ${SCHEMA_VERSION}). Start the newer OAR, or restore a backup.`,
+  };
+}
+
+// The start's check of a database that is there, through a read-only handle
+// before anything opens it for writing (the WAL switch would rewrite the
+// header of a newer database in rollback mode): the refusal line, or null.
+// A database this cannot read is said; the open that follows checks it then
+// (openRelayDatabase check), before its WAL switch.
+export function newerSchemaRefusal(Database, dbPath, { logger = console } = {}) {
+  let db;
+  try {
+    db = new Database(dbPath, { readonly: true, fileMustExist: true });
+    return checkSchemaVersion(db).refusal;
+  } catch (error) {
+    logger?.warn?.(`[data] The schema version of ${dbPath} could not be read read-only (${error?.code || error?.message || error}); it is checked once the database opens.`);
+    return null;
+  } finally {
+    try { db?.close(); } catch {}
+  }
+}
 
 // Base DDL for a fresh database. Existing databases reach the same shape via
 // the upgrade sequence in applySchema below.
@@ -1366,6 +1413,40 @@ try {
   console.warn(`[pipelines] migration 0072 failed; retrying on next boot: ${error?.message || error}`);
 }
 
+// The pipelines' "Agents may run and control" switch. Without it every
+// pipeline reads off (a run asks for a grant) and the owner's set is refused.
+try {
+  migratePipelineAgentAccess(db);
+} catch (error) {
+  console.warn(`[pipelines] migration 0073 failed; retrying on next boot: ${error?.message || error}`);
+}
+
+// What a worker reported of a turn it started, and the releases of a relay
+// event. Without them a started turn whose worker is gone is run again, as
+// before, and a failed relay-event row keeps its events; the rest runs.
+try {
+  migrateQueueTurnStarted(db);
+} catch (error) {
+  console.warn(`[queue] migration 0074 failed; retrying on next boot: ${error?.message || error}`);
+}
+
+// A conversation's tool selection. Without it every session reads every tool
+// on, and a write that names tools answers 503 until the relay restarts.
+try {
+  migrateConversationTools(db);
+} catch (error) {
+  console.warn(`[tools] migration 0075 failed; retrying on next boot: ${error?.message || error}`);
+}
+
+// A pipeline's own scripts and their revisions, and what a run uses of them.
+// Without them a pipeline reads no scripts (a script step that names one has
+// the problem script_unknown) and a script write fails; the rest runs.
+try {
+  migratePipelineScripts(db);
+} catch (error) {
+  console.warn(`[pipelines] migration 0076 failed; retrying on next boot: ${error?.message || error}`);
+}
+
 const conversationColumns = db.prepare(`PRAGMA table_info(conversations)`).all().map((c) => c.name);
 if (!conversationColumns.includes('archived')) {
   db.exec(`ALTER TABLE conversations ADD COLUMN archived INTEGER NOT NULL DEFAULT 0`);
@@ -1605,4 +1686,8 @@ try {
 } catch (error) {
   console.warn(`[models] migration 0056 failed; retrying on next boot: ${error?.message || error}`);
 }
+
+// Last: stamped once every step above has been attempted. A step that only
+// logs its failure (0056) is tried again on the next boot, stamp or not.
+db.pragma(`user_version = ${SCHEMA_VERSION}`);
 }

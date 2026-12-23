@@ -15,6 +15,7 @@
 // `refreshProviderModels` is the Promise.allSettled block of
 // POST /api/model-variants/refresh, shared with the background check.
 
+import { scrubOpenAIKey } from '../../shared/openai-key-scrub.mjs';
 import {
   MODEL_REFRESH_AUTO_SETTING_KEY,
   MODEL_REFRESH_EXCLUDED_SETTING_KEY,
@@ -46,8 +47,10 @@ export function redactProviderSecrets(text, secrets = []) {
   for (const secret of Array.isArray(secrets) ? secrets : []) {
     const value = String(secret ?? '').trim();
     if (value.length >= 4) out = out.split(value).join(REDACTED);
+    // A provider's wrong-key answer can quote the key masked (sk-proj-****abcd).
+    if (value.length >= 4) out = scrubOpenAIKey(out, value);
   }
-  return out
+  return scrubOpenAIKey(out)
     .replace(/\b(authorization\s*["']?\s*[:=]\s*["']?)(?:bearer\s+)?[^\s"',;}]+/gi, `$1${REDACTED}`)
     .replace(/\bbearer\s+(?!\[redacted\])[^\s"',;}]+/gi, `Bearer ${REDACTED}`);
 }

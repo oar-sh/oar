@@ -464,7 +464,7 @@ test('real parts run agent and check steps through the executors; a step\'s file
   assert.ok(world.messages[1].body.startsWith(`Check ${note}.`), world.messages[1].body);
 });
 
-// A script makes a model, an agent fixes it up (S6): the script runs here in its executor's cwd.
+// A script makes a model, an agent fixes it up: the script runs here in its executor's cwd.
 const SHAPE = (node) => lines(
   '---',
   'pipeline: shape',
@@ -832,7 +832,7 @@ test('a paired relay\'s script here sniffs the media type of home\'s file itself
   fs.mkdirSync(homeCwd, { recursive: true });
   const homeFiles = createPipelineFiles({ db: homeDb, dataDir: homeData, selfRelayId: 'relay-a', logger: QUIET });
   const homeCopy = createPipelineFileCopy({ files: homeFiles, dataDir: homeData, runTouches: () => true, logger: QUIET });
-  fs.writeFileSync(path.join(homeCwd, 'note.txt'), 'plain words, no picture');
+  fs.writeFileSync(path.join(homeCwd, 'note.txt'), Buffer.from([0x00, 0x6e, 0x6f, 0xfe, 0x80]));
   fs.writeFileSync(path.join(homeCwd, 'real.png'), pngBytes(20, 10));
   const { outputs } = homeFiles.beforeResult({ runId: run, stepId: 'stp_home', cwd: homeCwd, ports: [{ name: 'note', type: 'file' }, { name: 'real', type: 'file' }], outputs: { note: { relay: 'this', path: path.join(homeCwd, 'note.txt') }, real: { relay: 'this', path: path.join(homeCwd, 'real.png') } } });
   await homeFiles.whenReady(outputs.note.fileId);
@@ -1127,13 +1127,13 @@ test('run start refuses a file of this relay on what it measured: another type, 
   fs.writeFileSync(big, Buffer.concat([pngBytes(40, 30), Buffer.alloc(5000)]));
   assert.equal(refused({ path: big, bytes: 64 }), 'input board: is 5064 bytes, above the 1000 allowed', 'a PNG over maxBytes, whatever size it claims');
   const text = path.join(world.cwd, 'note.png');
-  fs.writeFileSync(text, 'not a picture');
+  fs.writeFileSync(text, Buffer.from([0x00, 0x6e, 0x6f, 0x74, 0x20, 0x61, 0x20, 0x70, 0x69, 0x63, 0x74, 0x75, 0x72]));
   assert.equal(refused({ path: text, mime: 'image/png', bytes: 13 }), 'input board: is of an unknown media type; allowed: image/png', 'a claimed image/png that is text');
   assert.equal(refused({ path: gif, mime: 'image/png' }), 'input board: is image/gif; allowed: image/png', 'a claimed image/png that is a GIF');
   assert.equal(world.messages.length, 0, 'no prompt is queued');
 });
 
-test('run start: another relay\'s file ref keeps today\'s check on its claims (E4); this relay\'s file outside its folders waits for its step', async (t) => {
+test('run start: another relay\'s file ref keeps today\'s check on its claims; this relay\'s file outside its folders waits for its step', async (t) => {
   const world = executorWorld(t);
   world.workspaceRoot = world.cwd;
   const h = world.open();

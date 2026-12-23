@@ -7,7 +7,7 @@
 // once, then taken out of the address.
 
 export const SETTINGS_DEEP_LINK_TABS = Object.freeze([
-  'general', 'appearance', 'providers', 'relays', 'security', 'browser-link', 'previews', 'shares', 'notifications', 'bots',
+  'general', 'appearance', 'providers', 'tools', 'relays', 'security', 'browser-link', 'previews', 'shares', 'notifications', 'bots',
 ]);
 // A tab that is gone: an old link to it opens Settings at General.
 const RETIRED_TABS = new Map([['features', 'general']]);

@@ -343,7 +343,7 @@ test('a refused switch keeps the chat where it was', async () => {
   apiKey.click();
   await new Promise((resolve) => nativeSetTimeout(resolve, 0));
   assert.equal(requests.length, 0);
-  // The chat's next billing event (a switch, or WP5's when the cap flips)
+  // The chat's next billing event (a switch, or the one when the cap flips)
   // opens it again.
   usageLimit.applyConversationBilling({ conversationId: 'conv-sub', billing: billing('claude') });
   assert.equal(el('claude-billing-toggle').querySelector('[data-billing="claude-api"]').hasAttribute('aria-disabled'), false);

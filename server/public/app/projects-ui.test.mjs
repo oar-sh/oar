@@ -217,3 +217,108 @@ test('a paired relay\'s project: its line opens its page from there, greyed it s
   remoteGroupLinks = null;
   labExtra = {};
 });
+
+// ─── The list's own order ───────────────────────────────────────────────────
+
+const ORDER_KEY = 'oar.projects.order';
+const selfRows = () => [...messages.querySelectorAll('.projects-section.is-self li.project-row')];
+const selfIds = () => selfRows().map((row) => row.dataset.projectId);
+const kept = () => JSON.parse(localStorage.getItem(ORDER_KEY) || 'null');
+const box = (left, top, width, height) => ({ left, top, width, height, right: left + width, bottom: top + height, x: left, y: top });
+// JSDOM lays nothing out: this relay's rows one every 40 px down a column.
+function layOut() {
+  const list = messages.querySelector('.projects-section.is-self ul.projects-list');
+  selfRows().forEach((row, i) => { row.getBoundingClientRect = () => box(0, i * 40, 600, 36); });
+  list.getBoundingClientRect = () => box(0, 0, 600, selfRows().length * 40);
+  messages.getBoundingClientRect = () => box(0, -200, 600, 2000);
+}
+const press = (target, type, x, y) => target.dispatchEvent(new window.PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 7, pointerType: 'mouse', clientX: x, clientY: y, button: 0, buttons: type === 'pointerup' ? 0 : 1 }));
+
+test('the order button cycles Manual → A–Z → Z–A → Manual, keeps the mode in this browser and the focus on itself', async () => {
+  selfProjects = [project('walnut'), project('apple'), project('hedge')];
+  localStorage.removeItem(ORDER_KEY);
+  await ui.toggleProjectsView();
+  await wait(20);
+  assert.deepEqual(selfIds(), ['p-walnut', 'p-apple', 'p-hedge'], 'as the relay lists them');
+  const reading = reads().length;
+  messages.querySelector('[data-projects-order]').click();
+  assert.equal(messages.querySelector('[data-projects-order]').textContent, 'Order: A–Z');
+  assert.equal(document.activeElement, messages.querySelector('[data-projects-order]'));
+  assert.deepEqual(selfIds(), ['p-apple', 'p-hedge', 'p-walnut']);
+  assert.equal(messages.querySelector('.project-row-menu'), null);
+  assert.deepEqual(kept(), { v: 1, mode: 'name-asc', sections: {} });
+  messages.querySelector('[data-projects-order]').click();
+  assert.deepEqual(selfIds(), ['p-walnut', 'p-hedge', 'p-apple']);
+  messages.querySelector('[data-projects-order]').click();
+  assert.equal(kept().mode, 'manual');
+  assert.deepEqual(selfIds(), ['p-walnut', 'p-apple', 'p-hedge']);
+  assert.equal(reads().length, reading, 'painted from what it had: no reload');
+});
+
+test('Alt+↓ on a focused row moves it, keeps the focus on it and says where; Alt+↑ back; sorted, a note instead', async () => {
+  const first = selfRows()[0];
+  first.focus();
+  first.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowDown', altKey: true, bubbles: true, cancelable: true }));
+  assert.deepEqual(selfIds(), ['p-apple', 'p-walnut', 'p-hedge']);
+  assert.equal(document.activeElement?.dataset.projectId, 'p-walnut', 'the focus stays on the moved row');
+  assert.deepEqual(kept().sections[SELF].ids, ['p-apple', 'p-walnut', 'p-hedge']);
+  await wait(80);
+  assert.equal(messages.querySelector('.projects-live').textContent, 'Moved “walnut” to position 2 of 3');
+  document.activeElement.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowUp', altKey: true, bubbles: true, cancelable: true }));
+  assert.deepEqual(selfIds(), ['p-walnut', 'p-apple', 'p-hedge']);
+  // A–Z: Alt+↓ moves nothing.
+  messages.querySelector('[data-projects-order]').click();
+  const row = selfRows()[0];
+  row.focus();
+  row.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowDown', altKey: true, bubbles: true, cancelable: true }));
+  assert.deepEqual(selfIds(), ['p-apple', 'p-hedge', 'p-walnut']);
+  assert.deepEqual(kept().sections[SELF].ids, ['p-walnut', 'p-apple', 'p-hedge'], 'the manual order waits unchanged');
+  messages.querySelector('[data-projects-order]').click();
+  messages.querySelector('[data-projects-order]').click();
+  assert.deepEqual(selfIds(), ['p-walnut', 'p-apple', 'p-hedge']);
+});
+
+test('⋮ opens Move…, without the items that cannot apply, and Move to bottom moves the row', async () => {
+  selfRows()[0].querySelector('.project-row-menu').click();
+  const items = () => [...document.querySelectorAll('.context-menu [data-menu-item]')].map((item) => item.dataset.menuItem);
+  assert.deepEqual(items(), ['project-move-down', 'project-move-bottom']);
+  assert.equal(messages.querySelector('.project-page'), null, '⋮ opens no page');
+  document.querySelector('.context-menu [data-menu-item="project-move-bottom"]').click();
+  assert.deepEqual(selfIds(), ['p-apple', 'p-hedge', 'p-walnut']);
+  assert.deepEqual(kept().sections[SELF].ids, ['p-apple', 'p-hedge', 'p-walnut']);
+});
+
+test('a drop keeps the order and paints once; a reload during the drag paints after it, a new project at the bottom', async () => {
+  layOut();
+  const [apple, , walnut] = selfRows();
+  press(walnut, 'pointerdown', 30, 90);
+  press(walnut, 'pointermove', 30, 98);
+  assert.ok(document.querySelector('body > .project-drag-ghost'), 'dragging');
+  selfProjects = [...selfProjects, project('quince')];
+  await ui.refreshProjects();
+  assert.equal(selfRows()[0], apple, 'held: the rows under the drag stay');
+  assert.deepEqual(selfIds(), ['p-apple', 'p-hedge', 'p-walnut']);
+  press(document, 'pointermove', 30, 5);
+  press(document, 'pointerup', 30, 5);
+  assert.equal(document.querySelector('.project-drag-ghost'), null);
+  assert.deepEqual(selfIds(), ['p-walnut', 'p-apple', 'p-hedge', 'p-quince'], 'dropped above apple; the new one at the bottom');
+  assert.deepEqual(kept().sections[SELF].ids, ['p-walnut', 'p-apple', 'p-hedge']);
+  await wait(80);
+  assert.equal(messages.querySelector('.projects-live').textContent, 'Moved “walnut” to position 1 of 3');
+});
+
+test('Enter on a focused row opens its page; another tab\'s order shows on the storage event', async () => {
+  localStorage.setItem(ORDER_KEY, JSON.stringify({ v: 1, mode: 'manual', sections: { [SELF]: { ids: ['p-quince', 'p-hedge'], at: 1 } } }));
+  window.dispatchEvent(new window.StorageEvent('storage', { key: ORDER_KEY }));
+  assert.deepEqual(selfIds(), ['p-quince', 'p-hedge', 'p-walnut', 'p-apple'], 'the rest in the relay\'s order');
+  const row = selfRows()[1];
+  row.focus();
+  row.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  await wait(20);
+  assert.ok(messages.querySelector('.project-page'), 'its page');
+  assert.equal(requests.at(-1).path, '/api/projects/p-hedge');
+  messages.querySelector('[data-page-action="back"]').click();
+  await wait(20);
+  ui.leaveProjectsView();
+  localStorage.removeItem(ORDER_KEY);
+});

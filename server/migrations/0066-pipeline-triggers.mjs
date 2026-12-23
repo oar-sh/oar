@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Migration: pipeline triggers (plan S7; server/services/pipeline-triggers.mjs).
+ * Migration: pipeline triggers (server/services/pipeline-triggers.mjs).
  *
  * `relay_schedules` gets a target kind. `target_kind` is 'conversation' for
  * every schedule an agent set (the rows before this migration), and
@@ -21,10 +21,9 @@
  * when it is made or rotated. A deleted hook keeps its row with `deleted_at`.
  *
  * `pipeline_trigger_counts` keeps, per pipeline and trigger entry, how many
- * events were dropped as caused by the pipeline itself (S7.4 loop
+ * events were dropped as caused by the pipeline itself (loop
  * protection: its own pipeline_changed, or an event of a session that holds
- * a live step of its runs). Those drop without a run row (S7.5 reading,
- * Overseer 18.12), so the count is what the owner sees, and it survives a
+ * a live step of its runs). Those drop without a run row, so the count is what the owner sees, and it survives a
  * restart.
  *
  * Additive and idempotent: two tables, four columns, their indexes. Safe to

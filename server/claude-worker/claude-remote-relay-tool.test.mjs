@@ -380,6 +380,8 @@ test('the zod mirror takes read_project view and states', () => {
   assert.equal(REMOTE_RELAY_TOOL_ZOD_SCHEMA.safeParse({ action: 'read_project', project: 'garden', view: 'compact', states: ['ready'] }).success, true);
   assert.equal(REMOTE_RELAY_TOOL_ZOD_SCHEMA.safeParse({ action: 'read_project', project: 'garden', view: 'short' }).success, false);
   assert.equal(REMOTE_RELAY_TOOL_ZOD_SCHEMA.safeParse({ action: 'read_project', project: 'garden', states: 'ready' }).success, false);
+  assert.equal(REMOTE_RELAY_TOOL_ZOD_SCHEMA.safeParse({ action: 'read_project', project: 'garden', slice: 's1' }).success, true);
+  assert.match(REMOTE_RELAY_TOOL_ZOD_SCHEMA.shape.slice.description, /read_project: read only this slice/);
 });
 
 test('the zod mirror takes milestones.update as a list of objects, its descriptions from the contract', () => {
@@ -396,4 +398,17 @@ test('the zod mirror takes milestones.park and unpark as lists of text, their de
   const shape = REMOTE_RELAY_TOOL_ZOD_SHAPE.milestones.unwrap().shape;
   assert.deepEqual(Object.keys(shape), Object.keys(milestones), 'every milestones field mirrored, in order');
   for (const field of ['park', 'unpark']) assert.equal(shape[field].description, milestones[field].description, field);
+});
+
+test('the zod mirror takes tools as a map of tool keys (true, false, null) or "default", its description from the contract', () => {
+  const tools = REMOTE_RELAY_TOOL_ZOD_SHAPE.tools;
+  assert.equal(tools.description, REMOTE_RELAY_TOOL_INPUT_SCHEMA.properties.tools.description);
+  for (const value of [undefined, { relay_tool: false, preview: null }, { 'builtin.shell': true }, 'default']) {
+    assert.equal(tools.safeParse(value).success, true, JSON.stringify(value));
+  }
+  for (const value of ['seven', 'none', null, { preview: 'off' }, ['preview']]) {
+    assert.equal(tools.safeParse(value).success, false, JSON.stringify(value));
+  }
+  // An unknown key passes the mirror for the contract to name.
+  assert.deepEqual(REMOTE_RELAY_TOOL_ZOD_SCHEMA.parse({ action: 'update_session', tools: { shell: false } }).tools, { shell: false });
 });

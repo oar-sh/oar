@@ -19,6 +19,8 @@ import {
   renderSummaryModalContent,
   setSummaryModalLoading,
 } from './store.js';
+import { initExplorerUpload } from './explorer-upload-view.js';
+import { newFolderRowHtml, renameInputHtml } from './explorer-inline-edit-html.js';
 import { isOwnImageUrl, sessionProofHeaders } from './session-proof.mjs';
 import { openAnnotateEditor } from './annotate-editor.js';
 import {
@@ -1844,9 +1846,14 @@ function updateRepoToolbarUi() {
   heavyBtn.textContent = workspaceRoot
     ? `Heavy: ${repoBrowserState.workspaceIncludeHeavy ? 'On' : 'Off'}`
     : 'Heavy: n/a';
-  const newFolderBtn = document.getElementById('repo-new-folder-btn');
-  if (newFolderBtn) newFolderBtn.disabled = !canCreateRepoFolderIn(String(repoBrowserState.currentPath || ''));
+  const canCreate = canCreateRepoFolderIn(String(repoBrowserState.currentPath || ''));
+  document.getElementById('repo-new-folder-btn')?.toggleAttribute('disabled', !canCreate);
+  document.getElementById('repo-upload-btn')?.toggleAttribute('disabled', !canCreate || explorerUpload.isBusy());
 }
+
+// Upload into the open folder: the button, a drop, Replace or Skip (explorer-upload-view.js).
+const explorerUpload = initExplorerUpload({ state: repoBrowserState, canUploadInto: canCreateRepoFolderIn,
+  conversationId: currentConversationId, reload: reloadRepoDirectory, refreshToolbar: () => updateRepoToolbarUi() });
 
 // ---------------------------------------------------------------------------
 // Explorer edits: new folder, rename, delete.
@@ -2167,24 +2174,11 @@ function withRepoInlineEditsPreserved(swap) {
   restoreRepoInlineEditFocus();
 }
 
-function renameInputHtml(draft) {
-  return `<input type="text" class="repo-rename-input" data-repo-rename-input value="${escHtml(draft.value)}" autocomplete="off" spellcheck="false" autocapitalize="off" aria-label="New name"${draft.busy ? ' disabled' : ''}>`;
-}
-
-function newFolderRowHtml(draft) {
-  return `<form class="repo-inline-edit" data-repo-new-folder-form>
-    <span class="repo-inline-edit-icon">📁</span>
-    <input type="text" data-repo-new-folder-input value="${escHtml(draft.value)}" placeholder="New folder name" autocomplete="off" spellcheck="false" autocapitalize="off" aria-label="New folder name"${draft.busy ? ' disabled' : ''}>
-    <button type="submit" class="repo-browser-btn"${draft.busy ? ' disabled' : ''}>${draft.busy ? 'Creating…' : 'Create'}</button>
-    <button type="button" class="repo-browser-btn" data-repo-new-folder-cancel${draft.busy ? ' disabled' : ''}>Cancel</button>
-    <div class="repo-inline-edit-error" aria-live="polite">${escHtml(draft.error || '')}</div>
-  </form>`;
-}
-
 function repoEntryMenuItems(entryPath, isDir) {
   const items = [];
   if (isDir && canCreateRepoFolderIn(entryPath)) {
     items.push({ id: 'new-folder', label: '📁 New folder here', onSelect: () => { void setRepoCurrentPath(entryPath).then(() => startRepoNewFolder(entryPath)); } });
+    items.push({ id: 'upload', label: '💾 Upload here', onSelect: () => { explorerUpload.startUpload(entryPath); void setRepoCurrentPath(entryPath); } });
   }
   // Roots are never renamed or deleted: the workspace root, `/`, the session
   // root, and a drive (`C:`), which on Windows is a top-level child of the list.

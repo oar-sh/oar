@@ -49,19 +49,31 @@ const LEADER = [
   '',
 ].join('\n');
 
-function scratch(t) {
+function scratch(t, { command = null } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'oar-script-restart-'));
   fs.mkdirSync(path.join(root, 'ws', 'work'), { recursive: true });
   fs.writeFileSync(path.join(root, 'leader.mjs'), LEADER);
   const pids = [];
+  const starts = path.join(root, 'starts.jsonl');
+  const box = {};
   t.after(() => {
-    // Only the pids this test recorded, never by pattern.
+    // Only the pids this test recorded, never by pattern. The starts file is read once
+    // more: a copy that started after the test's last look is ended too.
+    let list = [];
+    try { list = box.starts(); } catch {}
+    // POSIX: each script leads a group of its own (detached), so a kill of the stand-in
+    // relay leaves it running; the whole group ends here.
+    if (process.platform !== 'win32') { // host-platform: the real POSIX process groups are cleaned up
+      for (const entry of list) {
+        try { process.kill(-entry.leader, 'SIGKILL'); } catch {}
+      }
+    }
     for (const pid of pids) {
       try { process.kill(pid, 'SIGKILL'); } catch {}
     }
     try { fs.rmSync(root, { recursive: true, force: true }); } catch {}
   });
-  const starts = path.join(root, 'starts.jsonl');
+  const argv = command || [process.execPath, path.join(root, 'leader.mjs'), starts];
   const text = [
     '---',
     'pipeline: gpu',
@@ -75,12 +87,12 @@ function scratch(t) {
     '    type: script',
     '    needs: [gpu]',
     '    inputs: { id: inputs.id }',
-    `    command: [${JSON.stringify(process.execPath)}, ${JSON.stringify(path.join(root, 'leader.mjs'))}, ${JSON.stringify(starts)}]`,
+    `    command: [${argv.map((part) => JSON.stringify(part)).join(', ')}]`,
     '    outputs: [{ name: n, type: number }]',
     '---',
     '',
   ].join('\n');
-  return {
+  return Object.assign(box, {
     root,
     text,
     pids,
@@ -92,7 +104,7 @@ function scratch(t) {
       for (const entry of list) for (const pid of [entry.leader, entry.child]) if (!pids.includes(pid)) pids.push(pid);
       return list;
     },
-  };
+  });
 }
 
 const partsOn = (db, box) => createPipelineParts({
@@ -159,36 +171,93 @@ test('a relay shut down while its script runs: the script ends with it, and afte
   await endRun(second, runId, box);
 });
 
-test('a relay killed while its script runs: after the restart the old copy is gone and exactly one runs', async (t) => {
-  const box = scratch(t);
-  // The relay that crashes: a process of its own, killed without a shutdown.
-  const standIn = path.join(box.root, 'relay.mjs');
-  fs.writeFileSync(standIn, [
-    "import { createRequire } from 'node:module';",
-    'const c = JSON.parse(process.argv[2]);',
-    "const Database = createRequire(c.from)('better-sqlite3');",
-    'const { applySchema } = await import(c.schema);',
-    'const { createPipelineParts } = await import(c.parts);',
-    'const db = new Database(c.db);',
-    'applySchema(db);',
-    "const parts = createPipelineParts({ db, selfRelayId: () => 'relay-a', dataDir: c.data, workspaceRoot: () => c.ws, logger: { warn() {}, log() {} } });",
-    'parts.recover();',
-    "parts.service().create({ kind: 'person' }, { text: c.text, state: 'active' });",
-    "const { runId } = parts.engine().trigger({ pipeline: 'gpu', source: c.manual, inputs: { id: 'one' } });",
-    "const read = db.prepare(\"SELECT id, handler_json FROM pipeline_steps WHERE run_id = ? AND segment = 'a' AND superseded_at IS NULL\");",
-    'const poll = setInterval(() => {',
-    '  const row = read.get(runId);',
-    "  const state = row ? JSON.parse(row.handler_json || '{}') : {};",
-    '  if (!state.startedAt) return;',
-    '  clearInterval(poll);',
-    "  process.stdout.write(JSON.stringify({ runId, stepId: row.id, pid: state.pid }) + '\\n');",
-    '}, 100);',
-    'setInterval(() => {}, 1000);',
-    '',
-  ].join('\n'));
+// The relay that crashes: a process of its own, killed without a shutdown. It
+// writes one JSON line per phase (up, loaded, opened, triggered, pid, started); a step
+// that leaves `running` is told at once ({ failed, error }) and it exits 1. The test
+// builds its database before the spawn: the stand-in only opens it.
+const STAND_IN = [
+  "import { createRequire } from 'node:module';",
+  'const c = JSON.parse(process.argv[2]);',
+  "const say = (line) => process.stdout.write(JSON.stringify(line) + '\\n');",
+  "say({ phase: 'up' });",
+  "const Database = createRequire(c.from)('better-sqlite3');",
+  'const { createPipelineParts } = await import(c.parts);',
+  "say({ phase: 'loaded' });",
+  'const db = new Database(c.db);',
+  "db.pragma('synchronous = OFF');",
+  "say({ phase: 'opened' });",
+  "const parts = createPipelineParts({ db, selfRelayId: () => 'relay-a', dataDir: c.data, workspaceRoot: () => c.ws, logger: { warn() {}, log() {} } });",
+  'parts.recover();',
+  "parts.service().create({ kind: 'person' }, { text: c.text, state: 'active' });",
+  "const { runId } = parts.engine().trigger({ pipeline: 'gpu', source: c.manual, inputs: { id: 'one' } });",
+  "say({ phase: 'triggered', runId });",
+  "const read = db.prepare(\"SELECT id, handler_json FROM pipeline_steps WHERE run_id = ? AND segment = 'a' AND superseded_at IS NULL\");",
+  'let told = null;',
+  'let busy = false;',
+  'const poll = setInterval(async () => {',
+  '  if (busy) return;',
+  '  busy = true;',
+  '  try {',
+  "    const step = [...parts.engine().readRun(runId).steps].reverse().find((one) => one.segment === 'a');",
+  "    if (step && ['failed', 'cancelled', 'skipped', 'succeeded'].includes(step.state)) {",
+  '      clearInterval(poll);',
+  '      say({ failed: step.state, error: step.error || null });',
+  '      process.exit(1);',
+  '    }',
+  '    const row = read.get(runId);',
+  "    const state = row ? JSON.parse(row.handler_json || '{}') : {};",
+  "    if (state.pid && told !== 'pid') { say({ phase: 'pid', pid: state.pid }); told = 'pid'; }",
+  '    if (!state.startedAt) return;',
+  '    clearInterval(poll);',
+  "    say({ phase: 'started', runId, stepId: row.id, pid: state.pid });",
+  '  } finally {',
+  '    busy = false;',
+  '  }',
+  '}, 100);',
+  'setInterval(() => {}, 1000);',
+  '',
+].join('\n');
+
+const sampleOfHost = () => {
+  const load = os.loadavg().map((value) => value.toFixed(2)).join('/');
+  return `loadavg ${load}, freemem ${Math.round(os.freemem() / 1048576)} MB of ${Math.round(os.totalmem() / 1048576)} MB, ${os.cpus().length} cpus`;
+};
+
+// Phases on a timer only, no imports and no database: it proves the wait
+// itself, whatever the host. `gaps[i]` ms before phase `p<i + 1>`, after `up`.
+const TICKER = [
+  'const gaps = JSON.parse(process.argv[2]);',
+  "const say = (line) => process.stdout.write(JSON.stringify(line) + '\\n');",
+  "say({ phase: 'up' });",
+  'for (const [index, ms] of gaps.entries()) {',
+  '  await new Promise((resolve) => setTimeout(resolve, ms));',
+  '  say({ phase: `p${index + 1}`, pid: process.pid });',
+  '}',
+  'setInterval(() => {}, 1000);',
+  '',
+].join('\n');
+
+const spawnFollowed = (box, file, arg, stallMs) => {
+  const child = spawn(process.execPath, [file, arg], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+  box.pids.push(child.pid);
+  return follow(child, stallMs);
+};
+
+// The ticker, with a stall budget of `stallMs` per wait.
+function startTicker(box, gaps, { stallMs = 60_000 } = {}) {
+  const file = path.join(box.root, 'ticker.mjs');
+  fs.writeFileSync(file, TICKER);
+  return spawnFollowed(box, file, JSON.stringify(gaps), stallMs);
+}
+
+// The stand-in relay, on a database the test has built (the schema is not
+// part of what it waits for).
+function startStandIn(box, { stallMs = 60_000 } = {}) {
+  openDb(box.dbFile).close();
+  const file = path.join(box.root, 'relay.mjs');
+  fs.writeFileSync(file, STAND_IN);
   const config = {
     from: import.meta.url,
-    schema: new URL('../db-schema.mjs', import.meta.url).href,
     parts: new URL('./pipeline-parts.mjs', import.meta.url).href,
     db: box.dbFile,
     data: path.join(box.root, 'data'),
@@ -196,23 +265,147 @@ test('a relay killed while its script runs: after the restart the old copy is go
     text: box.text,
     manual: MANUAL,
   };
-  const relay = spawn(process.execPath, [standIn, JSON.stringify(config)], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
-  box.pids.push(relay.pid);
-  let out = '';
+  return spawnFollowed(box, file, JSON.stringify(config), stallMs);
+}
+
+/**
+ * Follows a child's phases on its stdout and exit events. `phase(name)`
+ * resolves that phase's line; it rejects at once when the step fails or the
+ * child exits, and after `stallMs` with no new phase (not a total budget: a
+ * slow host that keeps moving passes), naming the last phase, its age and a
+ * load sample of this host. `phase(name, stallMs)` sets a budget for that one
+ * wait.
+ */
+function follow(child, stallMs) {
+  const seen = new Map();
+  let last = { phase: '(spawned)', at: Date.now() };
+  let problem = null;
+  let killed = false;
+  let buffer = '';
   let err = '';
-  relay.stdout.on('data', (chunk) => { out += chunk; });
-  relay.stderr.on('data', (chunk) => { err += chunk; });
-  const exited = new Promise((resolve) => relay.on('exit', resolve));
-  const started = await until(() => {
-    if (relay.exitCode !== null) throw new Error(`the stand-in relay ended: ${err}`);
-    const line = out.split('\n').find((entry) => entry.startsWith('{"runId"'));
-    return line ? JSON.parse(line) : null;
-  }, 'the stand-in relay\'s script');
+  const waiters = new Set();
+  let stallTimer = null;
+
+  const settle = () => {
+    for (const waiter of [...waiters]) {
+      if (seen.has(waiter.name)) {
+        waiters.delete(waiter);
+        waiter.resolve(seen.get(waiter.name));
+      } else if (problem) {
+        waiters.delete(waiter);
+        waiter.reject(problem);
+      }
+    }
+    if (stallTimer) clearTimeout(stallTimer);
+    stallTimer = null;
+    if (!waiters.size || problem) return;
+    const budget = Math.min(...[...waiters].map((waiter) => waiter.stallMs));
+    stallTimer = setTimeout(() => {
+      const age = ((Date.now() - last.at) / 1000).toFixed(1);
+      const waiting = [...waiters].map((waiter) => waiter.name).join(', ');
+      problem = new Error(`the stand-in relay stalled waiting for phase ${waiting}: no new phase for ${budget / 1000} s; last phase "${last.phase}" ${age} s ago; ${sampleOfHost()}; stderr: ${err.trim() || '(none)'}`);
+      settle();
+    }, Math.max(0, last.at + budget - Date.now()));
+  };
+
+  child.stdout.on('data', (chunk) => {
+    buffer += chunk;
+    let end;
+    while ((end = buffer.indexOf('\n')) >= 0) {
+      const line = buffer.slice(0, end).trim();
+      buffer = buffer.slice(end + 1);
+      if (!line) continue;
+      let entry;
+      try { entry = JSON.parse(line); } catch { continue; }
+      if (entry.failed) {
+        problem ||= new Error(`the stand-in relay's step ${entry.failed} after phase "${last.phase}": ${JSON.stringify(entry.error)}; stderr: ${err.trim() || '(none)'}`);
+      } else if (entry.phase) {
+        last = { phase: entry.phase, at: Date.now() };
+        seen.set(entry.phase, entry);
+      }
+    }
+    settle();
+  });
+  child.stderr.on('data', (chunk) => { err += chunk; });
+  const exited = new Promise((resolve) => child.on('exit', (code, signal) => {
+    if (!killed) problem ||= new Error(`the stand-in relay ended (${code === null ? `signal ${signal}` : `code ${code}`}) after phase "${last.phase}"; stderr: ${err.trim() || '(none)'}`);
+    settle();
+    resolve();
+  }));
+
+  const spawnedAt = Date.now();
+  const times = {};
+  child.stdout.on('data', () => {
+    for (const name of seen.keys()) times[name] ??= Date.now() - spawnedAt;
+  });
+  return {
+    child,
+    exited,
+    // ms from the spawn to each phase seen, for the test's diagnostics.
+    timings: () => ({ ...times }),
+    phase: (name, budget = stallMs) => new Promise((resolve, reject) => {
+      waiters.add({ name, stallMs: budget, resolve, reject });
+      settle();
+    }),
+    kill() {
+      killed = true;
+      for (const waiter of waiters) waiter.reject(new Error('the stand-in relay was killed by the test'));
+      waiters.clear();
+      if (stallTimer) clearTimeout(stallTimer);
+      child.kill('SIGKILL');
+      return exited;
+    },
+  };
+}
+
+test('the stand-in relay\'s wait: a slow start passes while phases keep coming, and fails fast, naming the phase, when they stop', async (t) => {
+  // Four 1 s gaps under a 2.5 s stall budget: past the budget in total, never
+  // stalled.
+  const moving = scratch(t);
+  const slow = startTicker(moving, [1_000, 1_000, 1_000, 1_000]);
+  await slow.phase('up');
+  const begun = Date.now();
+  const last = await slow.phase('p4', 2_500);
+  assert.ok(Date.now() - begun > 2_500, 'longer in total than the stall budget');
+  assert.ok(last.pid > 0);
+  await slow.kill();
+
+  // A 10 s gap under a 1 s budget for that wait: it fails within about the
+  // budget, naming the phase.
+  const stuck = scratch(t);
+  const stalled = startTicker(stuck, [0, 10_000]);
+  await stalled.phase('p1');
+  const from = Date.now();
+  await assert.rejects(stalled.phase('p2', 1_000), (error) => {
+    assert.match(error.message, /waiting for phase p2: no new phase for 1 s; last phase "p1" \d+\.\d s ago; loadavg [\d./]+, freemem \d+ MB/);
+    return true;
+  });
+  assert.ok(Date.now() - from < 2_500, `failed after ${Date.now() - from} ms`);
+  await stalled.kill();
+});
+
+test('the stand-in relay\'s wait: a step that fails is told at once, not after the stall budget', async (t) => {
+  const box = scratch(t, { command: [path.join(os.tmpdir(), 'oar-no-such-program-here', 'missing.exe')] });
+  const relay = startStandIn(box);
+  await relay.phase('triggered');
+  const from = Date.now();
+  await assert.rejects(relay.phase('started'), (error) => {
+    assert.match(error.message, /step failed after phase "triggered": \{"code":"\w+","message":/);
+    return true;
+  });
+  assert.ok(Date.now() - from < 5_000, `told after ${Date.now() - from} ms`);
+  await relay.exited;
+});
+
+test('a relay killed while its script runs: after the restart the old copy is gone and exactly one runs', async (t) => {
+  const box = scratch(t);
+  const relay = startStandIn(box);
+  const started = await relay.phase('started');
+  t.diagnostic(`stand-in phases (ms from spawn): ${JSON.stringify(relay.timings())}`);
   const [one] = await until(() => (box.starts().length === 1 ? box.starts() : null), 'the first copy');
   assert.equal(one.leader, started.pid);
 
-  relay.kill('SIGKILL');
-  await exited;
+  await relay.kill();
   if (process.platform === 'win32') { // host-platform: the real job object (Windows) or the real POSIX process tree is under test
     // Its job object closes with the relay: the tree ends at once.
     await until(() => goneBoth(one), 'the killed relay\'s job object to end its script');

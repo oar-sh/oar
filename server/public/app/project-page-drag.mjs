@@ -6,10 +6,16 @@
 // (`onHold`) and does the call and the repaint (`onDrop`).
 //
 // The view marks what may move: `ol.project-slices[data-slice-drag]` and a
-// milestone head's `summary[data-milestone-drag]`, "on" or "filtered" (a
-// filter shows part of the list, so a drag would not know where a row goes:
-// the press says so with `onRefused`). Nothing is marked on a read-only page
-// or in a closed milestone.
+// milestone head's `summary[data-milestone-drag]`, "on", also while a filter
+// shows part of the list: a dropped row lands next to the row it was dropped
+// at and the rows left out keep their order. Nothing is marked on a
+// read-only page or in a closed milestone.
+//
+// The Projects list uses the same code for its rows (kind "project"): a row
+// `li.project-row[data-project-id]` of `ul.projects-list[data-project-drag]`
+// is its own handle, "sorted" (a name order) refusing: the press says so
+// with `onRefused`. Each binding takes the kinds it names (`kinds`), so the
+// page's and the list's bindings on one host never both take a press.
 
 import { autoScrollStep } from './conversation-group-drag.mjs';
 import { bindLongPress, LONG_PRESS_SLOP_PX } from './context-menu.mjs';
@@ -17,7 +23,14 @@ import { bindLongPress, LONG_PRESS_SLOP_PX } from './context-menu.mjs';
 const MOUSE_DRAG_THRESHOLD_PX = 4;
 const CLICK_GUARD_MS = 400;
 // The parts of a head that are controls of their own.
-const NOT_A_HANDLE = 'a, input, textarea, select, .project-head-tools, .project-slice-tools, [data-page-action]';
+const NOT_A_HANDLE = 'a, input, textarea, select, .project-head-tools, .project-slice-tools, [data-page-action], .project-row-menu, .projects-open-there';
+const PAGE_KINDS = Object.freeze(['slice', 'milestone']);
+// What a long press lifts, per kind.
+const LONG_PRESS_SELECTORS = Object.freeze({
+  slice: '.project-slice-head',
+  milestone: 'summary.project-milestone-head[data-milestone-drag]',
+  project: 'ul.projects-list[data-project-drag] > li.project-row[data-project-id]',
+});
 const DROP_CLASSES = ['project-drop-before', 'project-drop-after'];
 
 const toText = (value) => (typeof value === 'string' ? value.trim() : '');
@@ -25,7 +38,9 @@ const toText = (value) => (typeof value === 'string' ? value.trim() : '');
 /**
  * A milestone's slices in their new order after `dragged` is dropped on the
  * `edge` ('before' or 'after') of `target`: the full list, or null when the
- * drop changes nothing or names a slice that is not in the list.
+ * drop changes nothing or names a slice that is not in the list. `ids` is
+ * the whole list, the slices a filter leaves out too: the dragged one goes
+ * right before or after its target, the others keep their order.
  */
 export function sliceDropOrder(ids, dragged, target, edge) {
   const order = (ids || []).map(toText);
@@ -38,24 +53,25 @@ export function sliceDropOrder(ids, dragged, target, edge) {
 
 /**
  * The project's milestones in their new order after `dragged` is dropped on
- * `target`'s `edge`. Only the milestones shown (`visibleIds`) move among
- * themselves: those the page leaves out (the closed ones under Unfinished)
- * keep their places. The full list, or null when nothing changes.
+ * `target`'s `edge`: it goes right before or after its target. The
+ * milestones in `fixedIds` (the closed ones the page leaves out) keep their
+ * places; the others the page leaves out (a search's) keep their order. The
+ * full list, or null when nothing changes.
  */
-export function milestoneDropOrder(allIds, visibleIds, dragged, target, edge) {
+export function milestoneDropOrder(allIds, fixedIds, dragged, target, edge) {
   const all = (allIds || []).map(toText);
-  const shown = new Set((visibleIds || []).map(toText));
-  const visible = all.filter((id) => shown.has(id));
-  const moved = sliceDropOrder(visible, dragged, target, edge);
+  const fixed = new Set((fixedIds || []).map(toText));
+  const moved = sliceDropOrder(all.filter((id) => !fixed.has(id)), dragged, target, edge);
   if (!moved) return null;
   let next = 0;
-  return all.map((id) => (shown.has(id) ? moved[next++] : id));
+  return all.map((id) => (fixed.has(id) ? id : moved[next++]));
 }
 
 /**
  * What a press on `target` would drag: `{ kind: 'slice', id, row, list,
- * milestoneId, state }` or `{ kind: 'milestone', id, row, head, state }`
- * (state "on" or "filtered"), or null for no handle (a button, link or the
+ * milestoneId, state }`, `{ kind: 'milestone', id, row, head, state }` (state
+ * "on") or `{ kind: 'project', id, row, list, relayId, state }`
+ * (state "on" or "sorted"), or null for no handle (a button, link or the
  * tools strip, a closed milestone, a read-only page).
  */
 export function dragHandleOf(host, target) {
@@ -72,6 +88,14 @@ export function dragHandleOf(host, target) {
     if (!row || !state || !host.contains(list)) return null;
     return { kind: 'slice', id: row.dataset.sliceId, row, list, milestoneId: list.dataset.milestoneId || '', state };
   }
+  const projectRow = node.closest('li.project-row[data-project-id]');
+  if (projectRow) {
+    if (control && projectRow.contains(control)) return null;
+    const list = projectRow.parentElement;
+    const state = list?.matches?.('ul.projects-list[data-project-drag]') ? list.dataset.projectDrag : '';
+    if (!state || !host.contains(list)) return null;
+    return { kind: 'project', id: projectRow.dataset.projectId, row: projectRow, list, relayId: list.dataset.relayId || '', state };
+  }
   if (control) return null;
   const head = node.closest('summary.project-milestone-head[data-milestone-drag]');
   if (!head || !host.contains(head)) return null;
@@ -86,7 +110,9 @@ export function dragHandleOf(host, target) {
  * `onHold(on)` holds and lets go the page's repaints; `onDrop({ kind, id,
  * target, edge, milestoneId, shown })` gets a drop that lands (before the
  * hold is let go; `shown`: the ids of the rows on screen); `onRefused(kind)` the
- * first press or drag on a filtered list. Returns `{ cancel, isActive }`.
+ * first press or drag on a filtered (or sorted) list. `kinds`: what this
+ * binding drags (default the page's slices and milestones; the Projects list
+ * passes ['project']). Returns `{ cancel, isActive }`.
  */
 export function bindProjectPageDrag(host, {
   onHold = () => {},
@@ -95,7 +121,12 @@ export function bindProjectPageDrag(host, {
   documentRef = document,
   windowRef = window,
   longPress = bindLongPress,
+  kinds = PAGE_KINDS,
 } = {}) {
+  const handleOf = (target) => {
+    const drag = dragHandleOf(host, target);
+    return drag && kinds.includes(drag.kind) ? drag : null;
+  };
   let session = null;
   let mousePress = null;
   let lifted = null;
@@ -108,14 +139,19 @@ export function bindProjectPageDrag(host, {
     onHold(on);
   };
 
-  // The rows a drop may go between: the slices of the same list, or the
-  // milestones shown.
+  // The rows a drop may go between: the slices of the same list, the
+  // projects of the same section, or the milestones shown.
   const rowsOf = (drag) => {
     if (drag.kind === 'slice') return [...drag.list.querySelectorAll(':scope > li.project-slice[data-slice-id]')];
+    if (drag.kind === 'project') return [...drag.list.querySelectorAll(':scope > li.project-row[data-project-id]')];
     return [...host.querySelectorAll('.project-milestone-fold[data-milestone-id]')]
       .map((fold) => (fold.parentElement?.matches?.('.project-milestone') ? fold.parentElement : fold));
   };
-  const idOf = (drag, row) => (drag.kind === 'slice' ? row.dataset.sliceId : (row.dataset.milestoneId || row.querySelector('.project-milestone-fold')?.dataset.milestoneId || ''));
+  const idOf = (drag, row) => {
+    if (drag.kind === 'slice') return row.dataset.sliceId;
+    if (drag.kind === 'project') return row.dataset.projectId;
+    return row.dataset.milestoneId || row.querySelector('.project-milestone-fold')?.dataset.milestoneId || '';
+  };
 
   function clearMarks() {
     for (const name of DROP_CLASSES) for (const node of host.querySelectorAll(`.${name}`)) node.classList.remove(name);
@@ -125,9 +161,10 @@ export function bindProjectPageDrag(host, {
   // outside the rows' column (another milestone's list, say) lands nowhere.
   function dropAt(x, y) {
     const rows = rowsOf(session);
-    const area = session.kind === 'slice' ? session.list.getBoundingClientRect() : host.getBoundingClientRect();
+    const inList = session.kind !== 'milestone';
+    const area = inList ? session.list.getBoundingClientRect() : host.getBoundingClientRect();
     if (x < area.left || x > area.right) return null;
-    if (session.kind === 'slice' && (y < area.top - 4 || y > area.bottom + 4)) return null;
+    if (inList && (y < area.top - 4 || y > area.bottom + 4)) return null;
     for (const row of rows) {
       const rect = row.getBoundingClientRect();
       if (y < rect.top) return { row, edge: 'before' };
@@ -163,11 +200,13 @@ export function bindProjectPageDrag(host, {
 
   function makeGhost(row, rect) {
     const ghost = row.cloneNode(true);
-    for (const node of [ghost, ...ghost.querySelectorAll('[id], [data-slice-id], [data-milestone-id]')]) {
+    for (const node of [ghost, ...ghost.querySelectorAll('[id], [data-slice-id], [data-milestone-id], [data-project-id]')]) {
       node.removeAttribute('id');
       delete node.dataset.sliceId;
       delete node.dataset.milestoneId;
+      delete node.dataset.projectId;
     }
+    ghost.removeAttribute('tabindex');
     for (const node of ghost.querySelectorAll('button:not(.project-slice-head), .project-head-tools')) node.remove();
     ghost.classList.remove('project-drag-lifted', 'project-drag-source', ...DROP_CLASSES);
     ghost.classList.add('project-drag-ghost');
@@ -257,7 +296,7 @@ export function bindProjectPageDrag(host, {
     // The drop draws its new order while the page still holds, so the page
     // repaints once.
     try {
-      if (drop) onDrop({ kind: ended.kind, id: ended.id, milestoneId: ended.milestoneId || '', target: drop.target, edge: drop.edge, shown: ended.shown });
+      if (drop) onDrop({ kind: ended.kind, id: ended.id, milestoneId: ended.milestoneId || '', ...(ended.kind === 'project' ? { relayId: ended.relayId || '' } : {}), target: drop.target, edge: drop.edge, shown: ended.shown });
     } finally {
       hold(false);
     }
@@ -271,30 +310,33 @@ export function bindProjectPageDrag(host, {
     if (drag.row.isConnected) return drag;
     const rows = drag.kind === 'slice'
       ? host.querySelectorAll('li.project-slice[data-slice-id]')
-      : host.querySelectorAll('.project-milestone-fold[data-milestone-id]');
+      : drag.kind === 'project'
+        ? host.querySelectorAll('li.project-row[data-project-id]')
+        : host.querySelectorAll('.project-milestone-fold[data-milestone-id]');
     for (const row of rows) {
-      if ((drag.kind === 'slice' ? row.dataset.sliceId : row.dataset.milestoneId) !== drag.id) continue;
-      const head = row.querySelector(drag.kind === 'slice' ? '.project-slice-head' : 'summary.project-milestone-head');
-      const now = head ? dragHandleOf(host, head) : null;
+      const rowId = drag.kind === 'slice' ? row.dataset.sliceId : drag.kind === 'project' ? row.dataset.projectId : row.dataset.milestoneId;
+      if (rowId !== drag.id) continue;
+      const head = drag.kind === 'project' ? row : row.querySelector(drag.kind === 'slice' ? '.project-slice-head' : 'summary.project-milestone-head');
+      const now = head ? handleOf(head) : null;
       if (now && now.kind === drag.kind && now.id === drag.id && now.state) return now;
     }
     return null;
   };
 
-  // A press on a filtered list says why nothing moves, once per press.
+  // A press on a filtered (or sorted) list says why nothing moves, once per press.
   const refuse = (drag) => {
-    if (drag?.state === 'filtered') onRefused(drag.kind);
+    if (drag?.state && drag.state !== 'on') onRefused(drag.kind);
   };
 
   // Mouse: a press on a handle becomes a drag after a few pixels.
   host.addEventListener('pointerdown', (event) => {
     if (session || event.pointerType !== 'mouse' || event.button !== 0) return;
-    const drag = dragHandleOf(host, event.target);
+    const drag = handleOf(event.target);
     mousePress = drag ? { drag, x: event.clientX, y: event.clientY, pointerId: event.pointerId } : null;
   });
   // The browser's own drag of selected text would cancel the press: a handle never starts one.
   host.addEventListener('dragstart', (event) => {
-    if (dragHandleOf(host, event.target)) event.preventDefault();
+    if (handleOf(event.target)) event.preventDefault();
   });
   host.addEventListener('pointermove', (event) => {
     if (session || !mousePress || event.pointerId !== mousePress.pointerId) return;
@@ -309,6 +351,8 @@ export function bindProjectPageDrag(host, {
     if (!drag) return;
     if (drag.state !== 'on') {
       refuse(drag);
+      // A list row's release would open its page: a refused drag opens nothing.
+      if (drag.kind === 'project') swallowClicksUntil = Date.now() + CLICK_GUARD_MS;
       return;
     }
     // A row repainted since the press may sit elsewhere: the ghost stays on it.
@@ -333,9 +377,9 @@ export function bindProjectPageDrag(host, {
     if (!lifted && !session) hold(false);
   };
   host.addEventListener('pointerdown', (event) => {
-    if (event.pointerType !== 'mouse') pressedHandle = dragHandleOf(host, event.target);
+    if (event.pointerType !== 'mouse') pressedHandle = handleOf(event.target);
     if (session) return;
-    if (event.pointerType !== 'mouse' && dragHandleOf(host, event.target)?.state === 'on') {
+    if (event.pointerType !== 'mouse' && handleOf(event.target)?.state === 'on') {
       touchPress = { pointerId: event.pointerId, x: event.clientX, y: event.clientY };
       hold(true);
     } else if (touchPress) {
@@ -357,15 +401,15 @@ export function bindProjectPageDrag(host, {
 
   // Touch: a long press lifts the row; a move then drags it. On a filtered
   // list the long press says why instead, also of a row repainted since the press.
-  longPress(host, '.project-slice-head, summary.project-milestone-head[data-milestone-drag]', (target) => {
-    let drag = dragHandleOf(host, target);
+  longPress(host, kinds.map((kind) => LONG_PRESS_SELECTORS[kind]).filter(Boolean).join(', '), (target) => {
+    let drag = handleOf(target);
     if (!drag && pressedHandle?.row.contains(target)) drag = handleNow(pressedHandle);
     refuse(drag);
   }, {
     lift: {
-      canLift: (target) => dragHandleOf(host, target)?.state === 'on',
+      canLift: (target) => handleOf(target)?.state === 'on',
       onLift: (target) => {
-        const drag = dragHandleOf(host, target);
+        const drag = handleOf(target);
         if (!drag) return;
         lifted = drag;
         hold(true);
@@ -373,7 +417,7 @@ export function bindProjectPageDrag(host, {
         windowRef.navigator?.vibrate?.(10);
       },
       onMove: (target, x, y, event) => {
-        const drag = lifted || dragHandleOf(host, target);
+        const drag = lifted || handleOf(target);
         const began = begin(drag, x, y, event);
         if (began) touchPress = null;
         return began;

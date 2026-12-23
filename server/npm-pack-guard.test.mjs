@@ -224,7 +224,53 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 // - remote pipeline calls (2026-12-19): 4 files, 81 KB, measured: 964 entries,
 //   16,258,886 bytes; 984 since then, 20 of headroom.
 // That is about 940 entries; 20 of headroom.
-const MAX_ENTRIES = 984;
+// 985: the paired relays' wiring (server/services/remote-relay-wiring.mjs).
+// 986: the SSH and Cloudflare tunnels' wiring (server/services/relay-tunnels.mjs).
+// 987: the preview lane's wiring (server/services/preview-lane.mjs).
+// 988: the turn recovery's wiring (server/services/turn-recovery-wiring.mjs).
+// 989: the worker socket's delivery (server/services/worker-socket-delivery.mjs).
+// 990: the dead-worker detection (server/services/dead-worker-detection.mjs).
+// 991: the worker replacement's wiring (server/services/worker-replacement-wiring.mjs).
+// 992: the claim checks (server/services/worker-claim-checks.mjs).
+// 993: the worker socket's wiring (server/services/worker-socket-wiring.mjs).
+// 994: the pending rows' worker primer (server/services/pending-worker-priming.mjs).
+// 995: the stale-turn sweep (server/services/stale-turn-sweep.mjs).
+// 996: the storage hold (server/services/storage-hold.mjs, its route module
+//   and the GitHub token resolver it made room for in the runtime).
+// The workers' finished-turn store and their continuation registration
+// (shared/worker-runtime/finished-turns.mjs, continuation-registration.mjs)
+// came in under it: 992 entries on 2026-12-22.
+// 999: relay delivery (migration 0074, the turn-started route and ledger,
+// the relay-event delivery helpers and subscription shape, and the workers'
+// turn-start reporter, shared/worker-runtime/turn-started.mjs).
+// 1005: the session tool selection: its model (shared/session-tools.mjs), its
+// storage and defaults (server/services/session-tools-service.mjs), the
+// Settings → Tools routes (server/routes/tools-settings-routes.mjs) and its
+// migration (0075): 1003 entries, 2 of headroom.
+// 1008: the storage hold (server/services/storage-hold.mjs, its route module
+// and the GitHub token resolver it made room for in the runtime): 1006
+// entries, 2 of headroom.
+// 1012: the tool selection's UI (server/public/app/session-tools-view.mjs,
+// tools-settings-ui.js, session-tools-tab.js): 1010 entries, 2 of headroom.
+// 1016: the storage hold's signals and bar (server/services/
+// storage-hold-signals.mjs, server/public/app/storage-hold-ui.js), the session
+// tool gate (server/services/session-tool-gate.mjs) and the safe folders
+// (shared/claude-safe-folders.mjs): 1014 entries, 2 of headroom.
+// 1018: agents' tools on create_session and update_session (server/services/
+// remote-relay-session-settings.mjs, and shared/remote-relay-groups.mjs,
+// which made room for them in the contract): 1016 entries at the ceiling.
+// 1019: the Copilot worker's tool selection (server/copilot-worker/copilot-session-tools.mjs).
+// 1023: a pipeline's own scripts: their migration (0076), repository,
+// service and routes (server/routes/pipeline-stored-script-routes.mjs),
+// 4 new files.
+// 1024: running a pipeline's own scripts: the program finding and the
+// scripts folder of a step (server/services/pipeline-script-files.mjs),
+// 1 new file.
+// 1025: the pipeline editor's Scripts tab (server/public/app/
+// pipeline-script-editor.mjs), 1 new file.
+// 1027: where a new milestone or slice goes (server/services/project-placement.mjs,
+// server/public/app/project-placement-settings.js), 2 new files.
+const MAX_ENTRIES = 1027;
 // 6.25 MiB until 2026-10-07; the pinned messages and the fullscreen file
 // viewer (seven small modules) took the unpacked size to 6.27 MiB. 6.5 MiB
 // until 2026-10-11; the sub-agent records, the event subscriptions and

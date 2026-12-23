@@ -17,7 +17,7 @@ import { PIPELINE_RUN_ERRORS } from './pipeline-engine.mjs';
 import { createPipelineTool, pairedPipelineGrantId } from './pipeline-tool.mjs';
 import { scriptPaths } from './pipeline-script-runner.mjs';
 
-// relay_tool's pipeline actions (S8.2, S8.3): the gates on this relay, the
+// relay_tool's pipeline actions: the gates on this relay, the
 // home side of the peer route, and a call from relay A to its paired relay B
 // carried end to end through B's peer route.
 
@@ -40,7 +40,7 @@ const CHAIN = [
   '',
 ].join('\n');
 const TITLED = CHAIN.replace('version: 1', 'version: 1\ntitle: Chain two');
-// The same pipeline linked to a project (S10): a link, the same link with
+// The same pipeline linked to a project: a link, the same link with
 // another title, the link to another milestone.
 const LINKED = CHAIN.replace('version: 1', 'version: 1\nproject: { key: alpha }');
 const LINKED_TITLED = LINKED.replace('version: 1', 'version: 1\ntitle: Chain linked');
@@ -539,7 +539,7 @@ test('read_run full: one step carries both its registered files and its log tail
   }
 });
 
-// A pipeline named `key`, with `triggers` entries (plan S7).
+// A pipeline named `key`, with `triggers` entries.
 const named = (key, triggers = []) => CHAIN.replace('pipeline: chain', `pipeline: ${key}`)
   .replace('inputs:\n', `${triggers.length ? `triggers:\n${triggers.map((entry) => `  - ${entry}\n`).join('')}` : ''}inputs:\n`);
 
@@ -596,7 +596,7 @@ test('a loop through run_pipeline and an event (A runs B, B\'s end triggers A) e
   }
 });
 
-test('read_pipeline names the pipelines it calls and the ones calling it, drafts too (S14.10)', async () => {
+test('read_pipeline names the pipelines it calls and the ones calling it, drafts too', async () => {
   const relay = makeRelay({ relayId: 'relay-a', name: 'alpha' });
   try {
     const kid = ['---', 'pipeline: kid', 'version: 1', 'inputs:', '  - { name: topic, type: text }', 'segments:',
@@ -622,7 +622,7 @@ test('read_pipeline names the pipelines it calls and the ones calling it, drafts
   }
 });
 
-// S14.6: a called pipeline (`key`) and a pipeline calling `child` (none: a plain one).
+// A called pipeline (`key`) and a pipeline calling `child` (none: a plain one).
 const CALLED = (key) => ['---', `pipeline: ${key}`, 'version: 1', 'inputs:', '  - { name: topic, type: text }', 'segments:',
   '  write: { type: agent, inputs: { topic: inputs.topic }, outputs: [{ name: draft, type: text }] }',
   'outputs: [{ name: draft, type: text, from: write.draft }]', '---', ''].join('\n');
@@ -631,7 +631,7 @@ const CALLING = (key, child, title) => ['---', `pipeline: ${key}`, 'version: 1',
   child ? `  call: { type: pipeline, pipeline: ${child}, inputs: { topic: inputs.topic } }` : '  write: { type: agent, inputs: { topic: inputs.topic } }',
   '---', ''].join('\n');
 
-test('every save of a pipeline calling another needs the saver\'s run grant on it, a kept call and a state-only save too; a call to a key not here refuses the save (S14.6)', async () => {
+test('every save of a pipeline calling another needs the saver\'s run grant on it, a kept call and a state-only save too; a call to a key not here refuses the save', async () => {
   const relay = makeRelay({ relayId: 'relay-a', name: 'alpha' });
   try {
     const level = pipelineGrantLevelsFor('run_pipeline').at(-1);
@@ -736,7 +736,7 @@ test('every save of a pipeline calling another needs the saver\'s run grant on i
 // grant to ask yet. A draft the owner saved with such a call (the owner is not asked) asks at
 // the session's activate save for the pipeline another session made under the key since.
 for (const variant of ['missing', 'deleted']) {
-  test(`a call to a ${variant} key refuses the save; the pipeline that takes the key later is asked at the activate save (S14.6)`, async () => {
+  test(`a call to a ${variant} key refuses the save; the pipeline that takes the key later is asked at the activate save`, async () => {
     const relay = makeRelay({ relayId: 'relay-a', name: 'alpha' });
     try {
       const save = async (conv, input) => relay.call(conv, 'update_pipeline', input);
@@ -800,7 +800,7 @@ test('the grant levels and the script segments a card names', () => {
 
 // ─── The home's side of the peer route ───────────────────────────────────────
 
-test('the peer route takes a current pairing\'s key only, while inbound is on, and the S8.3 actions only', async () => {
+test('the peer route takes a current pairing\'s key only, while inbound is on, and the pipeline actions only', async () => {
   const home = makeRelay({ relayId: 'relay-b', name: 'beta' });
   const caller = makeRelay({ relayId: 'relay-a', name: 'alpha' });
   try {
@@ -1252,7 +1252,7 @@ for (const [form, change] of Object.entries(UPDATE_MODES)) {
   });
 }
 
-test('a paired relay\'s save that adds a call is refused at the home, naming the child; one without is saved (S14.6)', async () => {
+test('a paired relay\'s save that adds a call is refused at the home, naming the child; one without is saved', async () => {
   const home = makeRelay({ relayId: 'relay-b', name: 'beta' });
   const caller = makeRelay({ relayId: 'relay-a', name: 'alpha' });
   try {
@@ -1623,11 +1623,11 @@ test('a save on a paired relay: the calling relay asks slices only for a link ch
   }
 });
 
-// ─── Step tokens (S3.7) ───────────────────────────────────────────────────────
+// ─── Step tokens ───────────────────────────────────────────────────────
 
 const stepPrincipal = (conversationId) => ({ kind: 'step', conversationId, via: 'bearer' });
 
-test('a step token hands in step_result for its own conversation, and writes nothing else (S3.7)', async () => {
+test('a step token hands in step_result for its own conversation, and writes nothing else', async () => {
   const relay = makeRelay({ relayId: 'relay-a', name: 'alpha' });
   try {
     await relay.call('conv-a', 'update_pipeline', { create: true, text: CHAIN, state: 'active' });
@@ -1812,5 +1812,555 @@ test('a pipeline calling one on a relay paired with its home: read_pipeline name
   } finally {
     caller.done();
     home.done();
+  }
+});
+// ─── Agents may run and control ───────────────────────────────────────────────
+
+const OWNER = { kind: 'person' };
+
+test('agents may run and control: with the owner\'s switch on any session here runs and controls without a card; a change still asks; off asks again', async () => {
+  const relay = makeRelay({ relayId: 'relay-a', name: 'alpha' });
+  try {
+    const service = relay.parts.service();
+    assert.equal((await relay.call('conv-a', 'update_pipeline', { create: true, text: CHAIN, state: 'active' })).status, 200);
+    const listed = await relay.call('conv-b', 'list_pipelines');
+    assert.equal(listed.body.pipelines[0].agentsMayRun, false);
+
+    assert.equal(service.setAgentsMayRun(OWNER, 'chain', true).agentsMayRun, true);
+    assert.equal((await relay.call('conv-b', 'read_pipeline', { pipeline: 'chain', view: 'compact' })).body.pipeline.agentsMayRun, true);
+    assert.equal((await relay.call('conv-b', 'list_pipelines')).body.pipelines[0].agentsMayRun, true);
+    relay.state.answer = { approved: false };
+    const ran = await relay.call('conv-b', 'run_pipeline', { pipeline: 'chain', inputs: { id: 'one' } });
+    assert.equal(ran.status, 200, JSON.stringify(ran.body));
+    const paused = await relay.call('conv-b', 'control_run', { run: ran.body.run.id, control: 'cancel' });
+    assert.equal(paused.status, 200, JSON.stringify(paused.body));
+    assert.equal(relay.cards.length, 0, 'no card');
+    assert.deepEqual(relay.parts.grants().levels(service.read('chain').id, 'conv-b'), [], 'and no grant stored');
+
+    // A change still needs an edit grant.
+    const change = await relay.call('conv-b', 'update_pipeline', { pipeline: 'chain', version: 1, text: TITLED });
+    assert.equal(change.status, 403);
+    assert.equal(change.body.code, CODES.pipelineGrantRequired);
+    assert.equal(relay.cards.at(-1).pipelineGrant.level, 'edit');
+
+    service.setAgentsMayRun(OWNER, 'chain', false);
+    const refused = await relay.call('conv-b', 'run_pipeline', { pipeline: 'chain', inputs: { id: 'two' } });
+    assert.equal(refused.status, 403);
+    assert.equal(refused.body.code, CODES.pipelineGrantRequired);
+    assert.equal(relay.cards.at(-1).pipelineGrant.level, 'run');
+  } finally {
+    relay.done();
+  }
+});
+
+test('agents may run and control: no agent sets it; an agent\'s change turns it off here and on its callers, with who and when; the owner\'s keeps it', async () => {
+  const relay = makeRelay({ relayId: 'relay-a', name: 'alpha' });
+  try {
+    const service = relay.parts.service();
+    // No relay_tool argument and no pipeline field sets it.
+    for (const [action, input] of [['update_pipeline', { pipeline: 'kid', version: 1, agents_may_run: true }], ['update_pipeline', { pipeline: 'kid', agentsMayRun: 'on' }], ['control_run', { pipeline: 'kid', controls: { x: 'on' }, agents_may_run: 'on' }]]) {
+      const checked = validateRemoteRelayToolInput({ action, ...input });
+      assert.equal(checked.ok, false, action);
+      assert.match(checked.error, /owner's setting alone/);
+    }
+    const fielded = CALLED('kid').replace('version: 1', 'version: 1\nagents_may_run: true');
+    // A field in the file sets nothing: the file is refused, and no pipeline is made.
+    const fieldedMade = await relay.call('conv-a', 'update_pipeline', { create: true, text: fielded, state: 'draft' });
+    assert.equal(fieldedMade.status, 422, JSON.stringify(fieldedMade.body));
+    assert.match(fieldedMade.body.error, /unknown header key "agents_may_run"/);
+    assert.equal(service.list().find((entry) => entry.key === 'kid'), undefined);
+    assert.equal((await relay.call('conv-a', 'update_pipeline', { create: true, text: CALLED('kid'), state: 'active' })).status, 200);
+    assert.equal((await relay.call('conv-a', 'update_pipeline', { create: true, text: CALLING('top', 'kid'), state: 'active' })).status, 200);
+    assert.equal((await relay.call('conv-a', 'update_pipeline', { create: true, text: CALLING('other', null), state: 'active' })).status, 200);
+    assert.throws(() => service.setAgentsMayRun({ kind: 'agent', relayId: 'relay-a', conversationId: 'conv-a' }, 'kid', true), (error) => error.code === PIPELINE_ERRORS.ownerOnly);
+    assert.throws(() => service.setAgentsMayRun({ kind: 'peer', relayId: 'relay-b', conversationId: 'conv-x' }, 'kid', true), (error) => error.code === PIPELINE_ERRORS.ownerOnly);
+    assert.equal(service.read('kid').agentsMayRun, false);
+
+    for (const key of ['kid', 'top', 'other']) service.setAgentsMayRun(OWNER, key, true);
+    // The owner's save keeps it.
+    const kid = service.read('kid');
+    service.update(OWNER, 'kid', { version: kid.version, text: kid.text.replace('version: 1', 'version: 1\ntitle: Kid') });
+    assert.equal(service.read('kid').agentsMayRun, true);
+
+    // An agent's save turns it off on kid and on top, which calls kid; other stays on.
+    const now = service.read('kid');
+    const saved = await relay.call('conv-a', 'update_pipeline', { pipeline: 'kid', version: now.version, text: now.text.replace('title: Kid', 'title: Kid two') });
+    assert.equal(saved.status, 200, JSON.stringify(saved.body));
+    for (const key of ['kid', 'top']) {
+      const view = service.read(key);
+      assert.equal(view.agentsMayRun, false, key);
+      assert.equal(view.agentsMayRunChange.reason, 'agent_edit', key);
+      assert.equal(view.agentsMayRunChange.by.conversationId, 'conv-a', key);
+      assert.ok(view.agentsMayRunChange.at, key);
+    }
+    assert.equal(service.read('other').agentsMayRun, true);
+  } finally {
+    relay.done();
+  }
+});
+
+test('agents may run and control: an agent\'s change turns it off up a deep chain, a revert by an agent too, and a new pipeline under a called key', async () => {
+  const relay = makeRelay({ relayId: 'relay-a', name: 'alpha' });
+  try {
+    const service = relay.parts.service();
+    const make = async (text) => {
+      const made = await relay.call('conv-a', 'update_pipeline', { create: true, text, state: 'active' });
+      assert.equal(made.status, 200, JSON.stringify(made.body));
+    };
+    const offBy = (key) => {
+      const view = service.read(key);
+      assert.equal(view.agentsMayRun, false, key);
+      assert.equal(view.agentsMayRunChange.reason, 'agent_edit', key);
+      assert.equal(view.agentsMayRunChange.by.conversationId, 'conv-a', key);
+    };
+    await make(CALLED('leaf'));
+    await make(CALLING('middle', 'leaf').replace('segments:', 'outputs: []\nsegments:'));
+    await make(CALLING('upper', 'middle'));
+    await make(CALLING('aside', null));
+
+    // A deep chain: upper calls middle calls leaf; an agent's change to leaf reaches upper.
+    for (const key of ['leaf', 'middle', 'upper', 'aside']) service.setAgentsMayRun(OWNER, key, true);
+    const leaf = service.read('leaf');
+    const saved = await relay.call('conv-a', 'update_pipeline', { pipeline: 'leaf', version: leaf.version, text: leaf.text.replace('version: 1', 'version: 1\ntitle: Leaf') });
+    assert.equal(saved.status, 200, JSON.stringify(saved.body));
+    for (const key of ['leaf', 'middle', 'upper']) offBy(key);
+    assert.equal(service.read('aside').agentsMayRun, true, 'a pipeline outside the chain keeps it');
+
+    // A revert by an agent turns it off the same way.
+    for (const key of ['leaf', 'middle', 'upper']) service.setAgentsMayRun(OWNER, key, true);
+    const before = service.read('leaf');
+    const reverted = await relay.call('conv-a', 'update_pipeline', { pipeline: 'leaf', version: before.version, revert: 1 });
+    assert.equal(reverted.status, 200, JSON.stringify(reverted.body));
+    assert.equal(service.read('leaf').version, before.version + 1);
+    for (const key of ['leaf', 'middle', 'upper']) offBy(key);
+
+    // The owner drafts the callers and renames leaf; an agent then makes a new leaf, which middle calls by its key.
+    for (const key of ['upper', 'middle']) service.update(OWNER, key, { version: service.read(key).version, state: 'draft' });
+    for (const key of ['middle', 'upper']) service.setAgentsMayRun(OWNER, key, true);
+    const old = service.read('leaf');
+    service.update(OWNER, 'leaf', { version: old.version, text: old.text.replace('pipeline: leaf', 'pipeline: leaf-old') });
+    assert.equal(service.read('middle').agentsMayRun, true, 'the owner\'s rename keeps it');
+    await make(CALLED('leaf'));
+    assert.equal(service.read('leaf').agentsMayRun, false);
+    for (const key of ['middle', 'upper']) offBy(key);
+    assert.equal(service.read('aside').agentsMayRun, true);
+    // The owner making a pipeline under a called key keeps it on.
+    service.setAgentsMayRun(OWNER, 'middle', true);
+    const fresh = service.read('leaf');
+    service.remove(OWNER, 'leaf', { version: fresh.version });
+    service.create(OWNER, { text: CALLED('leaf'), state: 'active' });
+    assert.equal(service.read('middle').agentsMayRun, true);
+  } finally {
+    relay.done();
+  }
+});
+
+test('agents may run and control on the peer route: with it on a run or control needs no grant levels, at prompt or full permission; read stays refused; off keeps the 403', async () => {
+  const home = makeRelay({ relayId: 'relay-b', name: 'beta' });
+  const caller = makeRelay({ relayId: 'relay-a', name: 'alpha' });
+  try {
+    const { callerEntry } = pair(caller, home);
+    const peer = (action, args, extra = {}) => home.tool.peer({
+      req: asPeer({ body: { action, args, origin: { relayId: 'relay-a', relayName: 'alpha', conversationId: 'conv-remote' }, ...extra }, headers: {} }, callerEntry),
+      inbound: home.inbound,
+    });
+    assert.equal((await peer('update_pipeline', { create: true, text: CHAIN, state: 'active' }, { rightsAllowed: ['pipelines'] })).status, 200);
+    const off = await peer('run_pipeline', { pipeline: 'chain', inputs: { id: 'off' } });
+    assert.equal(off.status, 403);
+    assert.equal(off.body.code, CODES.pipelineGrantRequired);
+
+    home.parts.service().setAgentsMayRun(OWNER, 'chain', true);
+    assert.equal((await peer('read_pipeline', { pipeline: 'chain', view: 'compact' })).body.pipeline.agentsMayRun, true);
+    for (const permission of ['prompt', 'full']) {
+      callerEntry.permission = permission;
+      const ran = await peer('run_pipeline', { pipeline: 'chain', inputs: { id: permission } });
+      assert.equal(ran.status, 200, `${permission}: ${JSON.stringify(ran.body)}`);
+      const cancelled = await peer('control_run', { run: ran.body.run.id, control: 'cancel' });
+      assert.equal(cancelled.status, 200, `${permission}: ${JSON.stringify(cancelled.body)}`);
+      const change = await peer('update_pipeline', { pipeline: 'chain', version: 1, text: TITLED });
+      assert.ok([403].includes(change.status), `${permission}: a change still needs its grant`);
+    }
+    callerEntry.permission = 'read';
+    const read = await peer('run_pipeline', { pipeline: 'chain', inputs: { id: 'read' } });
+    assert.equal(read.status, 403);
+    assert.equal(read.body.code, CODES.forbidden);
+  } finally {
+    home.done();
+    caller.done();
+  }
+});
+
+test('agents may run and control from a paired relay: the caller skips its card only when the home says agentsMayRun; switched off meanwhile, it asks and sends again', async () => {
+  const home = makeRelay({ relayId: 'relay-b', name: 'beta' });
+  const caller = makeRelay({ relayId: 'relay-a', name: 'alpha' });
+  try {
+    const { posts } = pair(caller, home);
+    assert.equal((await caller.call('conv-a', 'update_pipeline', { relay: 'beta', create: true, text: CHAIN, state: 'active' })).status, 200);
+    caller.state.answer = { approved: false };
+    const asked = await caller.call('conv-b', 'run_pipeline', { relay: 'beta', pipeline: 'chain', inputs: { id: 'one' } });
+    assert.equal(asked.status, 403, 'off: the card here, refused');
+    assert.equal(caller.cards.length, 1);
+
+    home.parts.service().setAgentsMayRun(OWNER, 'chain', true);
+    const ran = await caller.call('conv-b', 'run_pipeline', { relay: 'beta', pipeline: 'chain', inputs: { id: 'two' } });
+    assert.equal(ran.status, 200, JSON.stringify(ran.body));
+    assert.equal(caller.cards.length, 1, 'no card');
+    assert.equal(posts.at(-1).body.grantLevels, undefined, 'no levels this session does not hold');
+    const cancelled = await caller.call('conv-b', 'control_run', { relay: 'beta', run: ran.body.run.id, control: 'cancel' });
+    assert.equal(cancelled.status, 200, JSON.stringify(cancelled.body));
+    assert.equal(caller.cards.length, 1);
+    // A change still asks here.
+    const change = await caller.call('conv-b', 'update_pipeline', { relay: 'beta', pipeline: 'chain', version: 1, text: TITLED });
+    assert.equal(change.status, 403);
+    assert.equal(caller.cards.length, 2);
+
+    // The owner there turns it off between the read and the run: refused there, the card here, sent again.
+    const forward = caller.client.request;
+    caller.client.request = async (relay, method, path, options) => {
+      if (options.body.action === 'run_pipeline') home.parts.service().setAgentsMayRun(OWNER, 'chain', false);
+      return forward(relay, method, path, options);
+    };
+    caller.state.answer = { approved: true, scope: 'once' };
+    const again = await caller.call('conv-b', 'run_pipeline', { relay: 'beta', pipeline: 'chain', inputs: { id: 'three' } });
+    assert.equal(again.status, 200, JSON.stringify(again.body));
+    assert.equal(caller.cards.length, 3);
+    assert.deepEqual(posts.at(-1).body.grantLevels, ['edit', 'run']);
+  } finally {
+    home.done();
+    caller.done();
+  }
+});
+
+// ─── A pipeline's own scripts ─────────────────────────────────────────────────
+
+const SCRIPTED = [
+  '---',
+  'pipeline: demo',
+  'version: 1',
+  'segments:',
+  '  room:',
+  '    type: script',
+  '    script: room.py',
+  '  plain:',
+  '    type: script',
+  '    command: [echo, hi]',
+  '---',
+  '',
+].join('\n');
+
+test('scripts through relay_tool: read_pipeline lists them; create, change, revert, rename and delete one; the pipeline\'s text stays', async () => {
+  const relay = makeRelay({ relayId: 'relay-a', name: 'alpha' });
+  try {
+    const made = await relay.call('conv-a', 'update_pipeline', { create: true, text: SCRIPTED });
+    assert.equal(made.status, 200, JSON.stringify(made.body));
+    const before = await relay.call('conv-a', 'read_pipeline', { pipeline: 'demo' });
+    assert.deepEqual(before.body.scripts, []);
+
+    const created = await relay.call('conv-a', 'update_pipeline', { pipeline: 'demo', script: 'room.py', create: true, text: 'print(1)\n', note: 'first' });
+    assert.equal(created.status, 200, JSON.stringify(created.body));
+    assert.equal(created.body.created, true);
+    assert.deepEqual(created.body.script, { id: created.body.script.id, name: 'room.py', version: 1 });
+    assert.deepEqual(created.body.pipeline, { id: made.body.pipeline.id, key: 'demo', version: 1, problems: 0, usable: true });
+    assert.equal(created.body.grant, undefined);
+
+    const listed = await relay.call('conv-a', 'read_pipeline', { pipeline: 'demo', view: 'compact' });
+    assert.deepEqual(listed.body.scripts, [{ id: created.body.script.id, name: 'room.py', version: 1, size: 9, lines: 1, usedBy: ['room'] }]);
+
+    const changed = await relay.call('conv-a', 'update_pipeline', { pipeline: 'demo', script: 'room.py', version: 1, text: 'print(2)\n' });
+    assert.equal(changed.status, 200, JSON.stringify(changed.body));
+    assert.equal(changed.body.script.version, 2);
+    const same = await relay.call('conv-a', 'update_pipeline', { pipeline: 'demo', script: 'room.py', version: 2, text: 'print(2)\n' });
+    assert.equal(same.body.unchanged, true);
+    const reverted = await relay.call('conv-a', 'update_pipeline', { pipeline: 'demo', script: 'room.py', version: 2, revert: 1 });
+    assert.equal(reverted.status, 200, JSON.stringify(reverted.body));
+    assert.equal(reverted.body.revertedTo, 1);
+
+    const one = await relay.call('conv-a', 'read_pipeline', { pipeline: 'demo', script: 'room.py' });
+    assert.equal(one.status, 200, JSON.stringify(one.body));
+    assert.equal(one.body.script.code, 'print(1)\n');
+    assert.equal(one.body.script.version, 3);
+    assert.deepEqual(one.body.revisions.map((entry) => [entry.rev, entry.action]), [[3, 'revert'], [2, 'update'], [1, 'create']]);
+    assert.deepEqual(one.body.grant, ['edit']);
+    assert.equal((await relay.call('conv-a', 'read_pipeline', { pipeline: 'demo', script: 'room.py', view: 'compact' })).body.script.code, undefined);
+    const page = await relay.call('conv-a', 'read_pipeline', { pipeline: 'demo', script: 'room.py', before: 3 });
+    assert.deepEqual(page.body.revisions.map((entry) => entry.rev), [2, 1]);
+    const rev = await relay.call('conv-a', 'read_pipeline', { pipeline: 'demo', script: 'room.py', rev: 2 });
+    assert.equal(rev.body.revision.code, 'print(2)\n');
+    assert.match(rev.body.revision.diff, /^\+print\(2\)$/m);
+    assert.deepEqual(rev.body.script, { id: created.body.script.id, name: 'room.py' });
+
+    // Every script write leaves the pipeline's text, version and history as they were.
+    const after = await relay.call('conv-a', 'read_pipeline', { pipeline: 'demo' });
+    assert.equal(after.body.text, before.body.text);
+    assert.equal(after.body.pipeline.version, 1);
+    assert.equal(after.body.revisions.length, before.body.revisions.length);
+
+    // A delete of a script a segment uses is refused, naming the segment.
+    const inUse = await relay.call('conv-a', 'update_pipeline', { pipeline: 'demo', script: 'room.py', version: 3, delete: true });
+    assert.equal(inUse.status, 409);
+    assert.equal(inUse.body.code, 'script_in_use');
+    assert.deepEqual(inUse.body.details.segments, ['room']);
+
+    // A rename rewrites the segments that use it: one pipeline revision.
+    const renamed = await relay.call('conv-a', 'update_pipeline', { pipeline: 'demo', script: 'room.py', version: 3, name: 'hall.py' });
+    assert.equal(renamed.status, 200, JSON.stringify(renamed.body));
+    assert.equal(renamed.body.renamedFrom, 'room.py');
+    assert.equal(renamed.body.pipelineRev, 2);
+    assert.match(relay.parts.service().read('demo').text, /script: hall\.py/);
+
+    const spare = await relay.call('conv-a', 'update_pipeline', { pipeline: 'demo', script: 'spare.sh', create: true });
+    assert.equal(spare.status, 200, JSON.stringify(spare.body));
+    const removed = await relay.call('conv-a', 'update_pipeline', { pipeline: 'demo', script: 'spare.sh', version: 1, delete: true });
+    assert.equal(removed.status, 200, JSON.stringify(removed.body));
+    assert.equal(removed.body.deleted, true);
+    assert.ok(removed.body.script.deletedAt);
+    // The pipeline's grant stays with its creator.
+    assert.deepEqual(relay.parts.grants().levels(made.body.pipeline.id, 'conv-a'), ['edit']);
+    assert.deepEqual((await relay.call('conv-a', 'read_pipeline', { pipeline: 'demo' })).body.scripts.map((entry) => entry.name), ['hall.py']);
+    assert.equal(relay.cards.length, 0);
+  } finally {
+    relay.done();
+  }
+});
+
+test('a script write needs the pipeline\'s edit grant: the card names the script; no grant, no write; a stale or deleted script is refused before the card', async () => {
+  const relay = makeRelay({ relayId: 'relay-a', name: 'alpha' });
+  try {
+    await relay.call('conv-a', 'update_pipeline', { create: true, text: SCRIPTED });
+    await relay.call('conv-a', 'update_pipeline', { pipeline: 'demo', script: 'room.py', create: true, text: 'print(1)\n' });
+    await relay.call('conv-a', 'update_pipeline', { pipeline: 'demo', script: 'old.sh', create: true, text: 'echo\n' });
+    await relay.call('conv-a', 'update_pipeline', { pipeline: 'demo', script: 'old.sh', version: 1, delete: true });
+    const service = relay.parts.service();
+
+    const stale = await relay.call('conv-b', 'update_pipeline', { pipeline: 'demo', script: 'room.py', version: 4, text: 'print(9)\n' });
+    assert.equal(stale.status, 409);
+    assert.equal(stale.body.code, PIPELINE_ERRORS.conflict);
+    assert.equal(stale.body.details.version, 1);
+    const deleted = await relay.call('conv-b', 'update_pipeline', { pipeline: 'demo', script: 'old.sh', version: 2, text: 'echo hi\n' });
+    assert.equal(deleted.status, 410);
+    assert.equal(deleted.body.code, 'script_deleted');
+    assert.equal(relay.cards.length, 0);
+
+    relay.state.answer = { approved: false };
+    const no = await relay.call('conv-b', 'update_pipeline', { pipeline: 'demo', script: 'room.py', version: 1, text: 'print(9)\n' });
+    assert.equal(no.status, 403);
+    assert.equal(no.body.code, CODES.pipelineGrantRequired);
+    assert.deepEqual(relay.cards[0].pipelineGrant, { key: 'demo', level: 'edit', scripts: ['room', 'plain'], script: 'room.py' });
+    assert.equal(service.scripts.read('demo', 'room.py').code, 'print(1)\n');
+    const noCreate = await relay.call('conv-b', 'update_pipeline', { pipeline: 'demo', script: 'new.py', create: true, text: 'x\n' });
+    assert.equal(noCreate.status, 403);
+    assert.equal(relay.cards[1].pipelineGrant.script, 'new.py');
+    assert.deepEqual(service.scripts.list('demo').scripts.map((entry) => entry.name), ['room.py']);
+
+    relay.state.answer = { approved: true, scope: 'once' };
+    const yes = await relay.call('conv-b', 'update_pipeline', { pipeline: 'demo', script: 'room.py', version: 1, text: 'print(9)\n' });
+    assert.equal(yes.status, 200, JSON.stringify(yes.body));
+    assert.equal(service.scripts.read('demo', 'room.py').code, 'print(9)\n');
+    assert.equal(service.read('demo').version, 1);
+    // A run grant does not cover a script write.
+    relay.state.answer = { approved: true, scope: 'session' };
+    await relay.call('conv-b', 'run_pipeline', { pipeline: 'demo' });
+    relay.state.answer = { approved: false };
+    const runOnly = await relay.call('conv-b', 'update_pipeline', { pipeline: 'demo', script: 'room.py', version: 2, text: 'print(8)\n' });
+    assert.equal(runOnly.status, 403);
+    assert.equal(relay.cards.at(-1).pipelineGrant.level, 'edit');
+  } finally {
+    relay.done();
+  }
+});
+
+test('scripts on a paired relay: below OAR 0.9.46 or of an unknown version the script argument is refused with nothing sent; from 0.9.46 it reaches the home', async () => {
+  const home = makeRelay({ relayId: 'relay-b', name: 'beta' });
+  const caller = makeRelay({ relayId: 'relay-a', name: 'alpha' });
+  try {
+    const { posts, homeEntry } = pair(caller, home);
+    const made = await home.call('conv-a', 'update_pipeline', { create: true, text: SCRIPTED });
+    await home.call('conv-a', 'update_pipeline', { pipeline: 'demo', script: 'room.py', create: true, text: 'print(1)\n' });
+    await home.call('conv-a', 'update_pipeline', { pipeline: 'demo', script: 'room.py', version: 1, text: 'print(2)\n' });
+
+    for (const version of ['0.9.45', '0.9.46-beta.1', undefined, 'dev']) {
+      if (version === undefined) delete homeEntry.version;
+      else homeEntry.version = version;
+      const read = await caller.call('conv-a', 'read_pipeline', { relay: 'beta', pipeline: 'demo', script: 'room.py' });
+      assert.equal(read.status, 409, `${version}: ${JSON.stringify(read.body)}`);
+      assert.equal(read.body.code, CODES.unsupported);
+      assert.match(read.body.error, /Nothing was sent\./);
+      assert.match(read.body.error, /answer with the whole pipeline/);
+      const write = await caller.call('conv-a', 'update_pipeline', { relay: 'beta', pipeline: 'demo', script: 'room.py', version: 2, text: 'print(3)\n' });
+      assert.equal(write.status, 409, `${version}: ${JSON.stringify(write.body)}`);
+      assert.equal(write.body.code, CODES.unsupported);
+      assert.match(write.body.error, /write the whole pipeline/);
+      assert.equal(posts.length, 0, String(version));
+    }
+    assert.equal(caller.cards.length, 0);
+    // Without script an older relay answers as before.
+    homeEntry.version = '0.9.45';
+    assert.equal((await caller.call('conv-a', 'read_pipeline', { relay: 'beta', pipeline: 'demo' })).status, 200);
+    assert.equal(home.parts.service().scripts.read('demo', 'room.py').code, 'print(2)\n');
+
+    homeEntry.version = '0.9.46';
+    posts.length = 0;
+    const listed = await caller.call('conv-a', 'read_pipeline', { relay: 'beta', pipeline: 'demo' });
+    assert.deepEqual(listed.body.scripts.map((entry) => [entry.name, entry.version]), [['room.py', 2]]);
+    const read = await caller.call('conv-a', 'read_pipeline', { relay: 'beta', pipeline: 'demo', script: 'room.py' });
+    assert.equal(read.status, 200, JSON.stringify(read.body));
+    assert.equal(read.body.script.code, 'print(2)\n');
+
+    // The script's version (2) is not the pipeline's (1): it reaches the home as the agent sent it.
+    const changed = await caller.call('conv-a', 'update_pipeline', { relay: 'beta', pipeline: 'demo', script: 'room.py', version: 2, text: 'print(3)\n' });
+    assert.equal(changed.status, 200, JSON.stringify(changed.body));
+    assert.equal(posts.at(-1).body.args.version, 2);
+    assert.equal(posts.at(-1).body.args.pipeline, made.body.pipeline.id);
+    assert.deepEqual(caller.cards.at(-1).pipelineGrant, { key: 'demo', level: 'edit', scripts: ['room', 'plain'], script: 'room.py' });
+    assert.deepEqual(caller.cards.at(-1).relay, { name: 'beta', local: false });
+    assert.equal(home.parts.service().scripts.read('demo', 'room.py').code, 'print(3)\n');
+    assert.equal(home.parts.service().read('demo').version, 1);
+
+    // A script's create and delete there leave the pipeline's grant here as it is.
+    const grantId = pairedPipelineGrantId('relay-b', made.body.pipeline.id);
+    assert.deepEqual(caller.parts.grants().levels(grantId, 'conv-a'), ['edit']);
+    const spare = await caller.call('conv-a', 'update_pipeline', { relay: 'beta', pipeline: 'demo', script: 'spare.sh', create: true, text: 'echo\n' });
+    assert.equal(spare.status, 200, JSON.stringify(spare.body));
+    assert.equal(spare.body.grant, undefined);
+    assert.deepEqual(caller.rights, []);
+    const removed = await caller.call('conv-a', 'update_pipeline', { relay: 'beta', pipeline: 'demo', script: 'spare.sh', version: 1, delete: true });
+    assert.equal(removed.status, 200, JSON.stringify(removed.body));
+    assert.deepEqual(caller.parts.grants().levels(grantId, 'conv-a'), ['edit']);
+
+    // The home's own script refusals keep their codes.
+    const stale = await caller.call('conv-a', 'update_pipeline', { relay: 'beta', pipeline: 'demo', script: 'room.py', version: 1, text: 'print(4)\n' });
+    assert.equal(stale.status, 409);
+    assert.equal(stale.body.code, PIPELINE_ERRORS.conflict);
+    const inUse = await caller.call('conv-a', 'update_pipeline', { relay: 'beta', pipeline: 'demo', script: 'room.py', version: 3, delete: true });
+    assert.equal(inUse.status, 409);
+    assert.equal(inUse.body.code, 'script_in_use');
+  } finally {
+    home.done();
+    caller.done();
+  }
+});
+
+test('a new script\'s name is checked before the card: a bad or taken name is refused with no card; a deleted one\'s name is free', async () => {
+  const relay = makeRelay({ relayId: 'relay-a', name: 'alpha' });
+  try {
+    await relay.call('conv-a', 'update_pipeline', { create: true, text: SCRIPTED });
+    await relay.call('conv-a', 'update_pipeline', { pipeline: 'demo', script: 'room.py', create: true, text: 'print(1)\n' });
+    await relay.call('conv-a', 'update_pipeline', { pipeline: 'demo', script: 'old.sh', create: true, text: 'echo\n' });
+    await relay.call('conv-a', 'update_pipeline', { pipeline: 'demo', script: 'old.sh', version: 1, delete: true });
+    relay.state.answer = { approved: false };
+    const bad = await relay.call('conv-b', 'update_pipeline', { pipeline: 'demo', script: 'bad name.py', create: true, text: 'x\n' });
+    assert.equal(bad.status, 400, JSON.stringify(bad.body));
+    assert.equal(bad.body.code, 'script_name');
+    const taken = await relay.call('conv-b', 'update_pipeline', { pipeline: 'demo', script: 'ROOM.py', create: true, text: 'x\n' });
+    assert.equal(taken.status, 409, JSON.stringify(taken.body));
+    assert.equal(taken.body.code, 'script_name_taken');
+    assert.equal(relay.cards.length, 0);
+    const free = await relay.call('conv-b', 'update_pipeline', { pipeline: 'demo', script: 'old.sh', create: true, text: 'echo\n' });
+    assert.equal(free.status, 403);
+    assert.equal(relay.cards.length, 1);
+    assert.equal(relay.cards[0].pipelineGrant.script, 'old.sh');
+    assert.deepEqual(relay.parts.service().scripts.list('demo').scripts.map((entry) => entry.name), ['room.py']);
+  } finally {
+    relay.done();
+  }
+});
+
+test('a script name that starts like a script id (psc_, any case) is refused: create before the card, rename at the write', async () => {
+  const relay = makeRelay({ relayId: 'relay-a', name: 'alpha' });
+  try {
+    await relay.call('conv-a', 'update_pipeline', { create: true, text: SCRIPTED });
+    await relay.call('conv-a', 'update_pipeline', { pipeline: 'demo', script: 'room.py', create: true, text: 'print(1)\n' });
+    relay.state.answer = { approved: false };
+    for (const name of ['psc_x', 'PSC_x']) {
+      const made = await relay.call('conv-b', 'update_pipeline', { pipeline: 'demo', script: name, create: true, text: 'x\n' });
+      assert.deepEqual([made.status, made.body.code], [400, 'script_name'], JSON.stringify(made.body));
+      assert.match(made.body.error, /psc_/);
+      const renamed = await relay.call('conv-a', 'update_pipeline', { pipeline: 'demo', script: 'room.py', version: 1, name });
+      assert.deepEqual([renamed.status, renamed.body.code], [400, 'script_name'], JSON.stringify(renamed.body));
+    }
+    assert.equal(relay.cards.length, 0);
+    assert.deepEqual(relay.parts.service().scripts.list('demo').scripts.map((entry) => entry.name), ['room.py']);
+  } finally {
+    relay.done();
+  }
+});
+
+test('a script write on a paired relay reads that script there before the card: stale, deleted, unknown or a failed read refused with no card and nothing sent; by id the card names it; a new name checked there', async () => {
+  const home = makeRelay({ relayId: 'relay-b', name: 'beta' });
+  const caller = makeRelay({ relayId: 'relay-a', name: 'alpha' });
+  try {
+    const { posts, homeEntry } = pair(caller, home);
+    homeEntry.version = '0.9.46';
+    await home.call('conv-a', 'update_pipeline', { create: true, text: SCRIPTED });
+    await home.call('conv-a', 'update_pipeline', { pipeline: 'demo', script: 'room.py', create: true, text: 'print(1)\n' });
+    await home.call('conv-a', 'update_pipeline', { pipeline: 'demo', script: 'old.sh', create: true, text: 'echo\n' });
+    await home.call('conv-a', 'update_pipeline', { pipeline: 'demo', script: 'old.sh', version: 1, delete: true });
+    const scripts = home.parts.service().scripts;
+    const roomId = scripts.read('demo', 'room.py').id;
+    const writes = () => posts.filter((entry) => entry.body.action === 'update_pipeline').length;
+    caller.state.answer = { approved: false };
+    const write = (args) => caller.call('conv-b', 'update_pipeline', { relay: 'beta', pipeline: 'demo', ...args });
+
+    const stale = await write({ script: 'room.py', version: 4, text: 'print(9)\n' });
+    assert.equal(stale.status, 409, JSON.stringify(stale.body));
+    assert.equal(stale.body.code, PIPELINE_ERRORS.conflict);
+    assert.equal(stale.body.details.version, 1);
+    const deleted = await write({ script: 'old.sh', version: 2, text: 'echo hi\n' });
+    assert.equal(deleted.status, 410, JSON.stringify(deleted.body));
+    assert.equal(deleted.body.code, 'script_deleted');
+    const unknown = await write({ script: 'none.py', version: 1, text: 'x\n' });
+    assert.equal(unknown.status, 404, JSON.stringify(unknown.body));
+    assert.equal(unknown.body.code, 'script_not_found');
+    assert.equal(posts.at(-1).body.args.script, 'none.py');
+    assert.equal(posts.at(-1).body.action, 'read_pipeline');
+    assert.equal(caller.cards.length, 0);
+
+    // By id: exactly one card, and it names the script.
+    const byId = await write({ script: roomId, version: 1, text: 'print(9)\n' });
+    assert.equal(byId.status, 403, JSON.stringify(byId.body));
+    assert.equal(caller.cards.length, 1);
+    assert.equal(caller.cards[0].pipelineGrant.script, 'room.py');
+
+    // The read there fails, or answers no script: refused, no card, nothing written.
+    const through = caller.client.request;
+    for (const [failing, expected] of [
+      [async () => { throw new RemoteRelayError(`${CODES.httpPrefix}500`, 'broken', { status: 500, remoteError: 'broken', remoteBody: { ok: false, code: 'internal', error: 'broken' } }); }, /broken/],
+      [async () => ({ ok: true, pipeline: { id: 'x' } }), /did not answer the script/],
+    ]) {
+      caller.client.request = async (relay, method, path, opts) => (opts.body.action === 'read_pipeline' && opts.body.args.script ? failing() : through(relay, method, path, opts));
+      for (const args of [{ script: 'room.py', version: 1, text: 'print(9)\n' }, { script: 'fresh.py', create: true, text: 'x\n' }]) {
+        const refused = await write(args);
+        assert.equal(refused.status, 502, JSON.stringify(refused.body));
+        assert.match(refused.body.error, expected);
+      }
+    }
+    caller.client.request = through;
+    assert.equal(caller.cards.length, 1);
+    assert.equal(writes(), 0);
+    assert.equal(scripts.read('demo', 'room.py').code, 'print(1)\n');
+
+    // A new script: a bad name is refused here (nothing sent), a taken one through the read there; a deleted one's name and an unknown one are free.
+    posts.length = 0;
+    const bad = await write({ script: 'bad name.py', create: true, text: 'x\n' });
+    assert.equal(bad.status, 400, JSON.stringify(bad.body));
+    assert.equal(bad.body.code, 'script_name');
+    assert.equal(posts.length, 1, 'only the pipeline read');
+    const taken = await write({ script: 'ROOM.py', create: true, text: 'x\n' });
+    assert.equal(taken.status, 409, JSON.stringify(taken.body));
+    assert.equal(taken.body.code, 'script_name_taken');
+    assert.equal(caller.cards.length, 1);
+    const again = await write({ script: 'old.sh', create: true, text: 'echo\n' });
+    assert.equal(again.status, 403, JSON.stringify(again.body));
+    assert.equal(caller.cards.length, 2);
+    assert.equal(caller.cards[1].pipelineGrant.script, 'old.sh');
+    const fresh = await write({ script: 'fresh.py', create: true, text: 'x\n' });
+    assert.equal(fresh.status, 403, JSON.stringify(fresh.body));
+    assert.equal(caller.cards.length, 3);
+    assert.equal(caller.cards[2].pipelineGrant.script, 'fresh.py');
+    assert.equal(writes(), 0);
+    assert.deepEqual(scripts.list('demo').scripts.map((entry) => entry.name), ['room.py']);
+  } finally {
+    home.done();
+    caller.done();
   }
 });

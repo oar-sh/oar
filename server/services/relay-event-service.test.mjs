@@ -50,7 +50,7 @@ function createClock() {
   };
 }
 
-function setup({ db = null, clock = createClock(), seed = true } = {}) {
+function setup({ db = null, clock = createClock(), seed = true, isHeld = undefined } = {}) {
   const database = db || new Database(':memory:');
   if (!db) applySchema(database);
   if (seed && !db) {
@@ -79,6 +79,7 @@ function setup({ db = null, clock = createClock(), seed = true } = {}) {
     now: clock.now,
     setTimer: clock.setTimer,
     clearTimer: clock.clearTimer,
+    ...(isHeld ? { isHeld } : {}),
     logger: { log() {}, warn() {} },
   });
   service.start();
@@ -128,6 +129,23 @@ test('a subscription and an undelivered event survive a restart', () => {
   const [message] = eventMessages(first.db);
   assert.match(message.text, /turn_end \(done\) "Rendered the orbit camera\."/);
   assert.equal(second.wakes.length, 1);
+});
+
+test('on storage hold events wait undelivered; flushAllUndelivered() after the hold writes them', () => {
+  let held = true;
+  const { db, service, clock, wakes } = setup({ isHeld: () => held });
+  assert.equal(service.isHeld(), true);
+  service.subscribe({ watcherConversationId: WATCHER, scope: 'all' });
+  service.noteTurnEnd({ conversationId: BUILDER, replyText: 'Rendered the orbit camera.' });
+  clock.advance(RELAY_EVENT_LIMITS.coalesceMs * 4);
+  assert.deepEqual(eventMessages(db), [], 'nothing written while held');
+  assert.equal(service.flush(WATCHER), null);
+  held = false;
+  service.flushAllUndelivered();
+  clock.advance(RELAY_EVENT_LIMITS.coalesceMs);
+  const [message] = eventMessages(db);
+  assert.match(message.text, /turn_end \(done\) "Rendered the orbit camera\."/);
+  assert.equal(wakes.length, 1);
 });
 
 test('events within 30 s are one wake-up, tagged as automated and never as the user', () => {

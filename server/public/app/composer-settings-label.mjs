@@ -1,6 +1,8 @@
-// The composer's settings label ("🔒 Opus 5.5 · high · Auto · 1M · Code").
+// The composer's settings label ("🔒 Opus 5.5 · high · Auto · 1M · Code · 🧰 1 off").
 // Pure and DOM-free: composer-settings-ui.js reads the selects' shown option
 // texts and the billing toggle and hands them in.
+
+import { TOOLS_TEXT } from './session-tools-view.mjs';
 
 export const COMPOSER_LABEL_SEPARATOR = ' · ';
 export const COMPOSER_LOCK_GLYPH = '🔒';
@@ -38,10 +40,11 @@ export function composerBillingWord({ toggleVisible = false, billing = '' } = {}
 }
 
 /**
- * The label's parts, in order: model, effort, mode, context window, billing.
- * Each is `{ field, text }`; `field` names the panel field a tap on it opens
- * ('model' | 'effort' | 'mode' | 'tier' | 'billing'). The model part carries
- * `locked`, the billing part `billing` and `title`.
+ * The label's parts, in order: model, effort, mode, context window, billing,
+ * tools. Each is `{ field, text }`; `field` names the panel field a tap on it
+ * opens ('model' | 'effort' | 'mode' | 'tier' | 'billing'), or 'tools', which
+ * opens the 🧠 modal's Tools tab. The model part carries `locked`, the
+ * billing and tools parts `title`, the billing part `billing`.
  *
  * - `cloud`: a cloud chat has no mode, effort or context window.
  * - an effort with no value or "Unavailable" is left out.
@@ -49,6 +52,7 @@ export function composerBillingWord({ toggleVisible = false, billing = '' } = {}
  * - a hidden field (`hidden.mode` etc.) is left out.
  * - `billing` ('claude' | 'claude-api') adds the billing word; the caller
  *   passes it only while the billing toggle shows.
+ * - `toolsOff` (how many tools the session has off) adds "🧰 N off" when above 0.
  */
 export function composerSettingsLabelParts({
   model = '',
@@ -61,6 +65,7 @@ export function composerSettingsLabelParts({
   billing = '',
   cloud = false,
   hidden = {},
+  toolsOff = 0,
 } = {}) {
   const parts = [];
   const modelText = clean(model);
@@ -85,6 +90,8 @@ export function composerSettingsLabelParts({
   }
   const word = composerBillingWord({ toggleVisible: true, billing });
   if (word.visible) parts.push({ field: 'billing', text: word.text, billing: word.billing, title: word.title });
+  const off = Number.isInteger(toolsOff) && toolsOff > 0 ? toolsOff : 0;
+  if (off) parts.push({ field: 'tools', text: TOOLS_TEXT.composerOff(off), title: TOOLS_TEXT.composerOffTitle(off) });
   return parts;
 }
 

@@ -1,4 +1,5 @@
 import fs from 'fs';
+import { recordRelayEventInTx, runAfterCommit } from '../services/relay-event-delivery.mjs';
 import path from 'path';
 import { FAILURE_NOTE_LEAD_MAX } from '../../shared/failure-note-text.mjs';
 import {
@@ -892,10 +893,13 @@ export function registerMessagesWorkerOutputRoutes(app, deps, shared) {
 
     // The partial previews of an image turn go once its reply or its
     // failure note is stored (or was already).
+    // A result posted again (the first post's answer was lost, or the
+    // worker re-posts the result it holds) is taken as delivered: the row
+    // keeps its one reply, and the worker's kept copy can go.
     if (q && q.status === 'done') {
-      console.log(`[${ts()}] RESPONSE  ${messageId?.slice(0,8)} ignored=already_done`);
+      console.log(`[${ts()}] RESPONSE  ${messageId?.slice(0,8)} ignored=already_done duplicate`);
       imagePreviews.finish(messageId, 'done');
-      return res.json({ ok: true, ignored: 'already_done' });
+      return res.json({ ok: true, duplicate: true, ignored: 'already_done' });
     }
     if (q && q.status === 'failed') {
       console.log(`[${ts()}] RESPONSE  ${messageId?.slice(0,8)} ignored=already_failed`);
@@ -1120,6 +1124,11 @@ export function registerMessagesWorkerOutputRoutes(app, deps, shared) {
     const imageOperation = q?.image_operation_id
       ? stmts.getOperation?.get(q.image_operation_id)
       : null;
+    // Written in the done mark's transaction: the refused turn's follow-up
+    // and the turn's event commit with it or not at all (a failed write is
+    // posted again by the worker, and brings them along).
+    let pausePending = null;
+    let afterEvents = () => {};
     const finalize = db.transaction(() => {
       const result = claimedAttemptId
         ? stmts.setDoneFenced.run(resolvedText, messageId, claimedAttemptId)
@@ -1216,6 +1225,15 @@ export function registerMessagesWorkerOutputRoutes(app, deps, shared) {
         });
         stmts.touchSession.run(now, imageOperation.image_session_id);
       }
+      if (usageLimitPause) pausePending = usageLimitPauseService.schedulePauseInTx?.(usageLimitPause, { queueRow: q }) || null;
+      // An absorbed row is not a finished turn, and a stopped steer has no
+      // reply: they tell no watcher (below). A turn paused at the usage limit
+      // did not end: it is an error event.
+      if (!settledKind) {
+        afterEvents = recordRelayEventInTx(relayEventService, usageLimitPause ? 'error' : 'turn_end', usageLimitPause
+          ? { conversationId: targetConversationId, kind: 'usage_limit', message: usageLimitPause.noteText, queueMessageId: messageId }
+          : { conversationId: targetConversationId, queueMessageId: messageId, replyText: resolvedText, status: 'done' });
+      }
       stmts.pruneQueue.run();
       return true;
     });
@@ -1250,7 +1268,7 @@ export function registerMessagesWorkerOutputRoutes(app, deps, shared) {
         io.emit('message_status', { messageId, conversationId: targetConversationId, status: 'failed' });
         imagePreviews.finish(messageId, 'failed');
       }
-      return res.json({ ok: true, ignored: 'not_pending_or_processing', actualStatus: currentStatus });
+      return res.json({ ok: true, ignored: 'not_pending_or_processing', actualStatus: currentStatus, ...(currentStatus === 'done' ? { duplicate: true } : {}) });
     }
     settleRelayAbortControlsForQueueMessage(messageId, {
       ok: true,
@@ -1387,7 +1405,9 @@ export function registerMessagesWorkerOutputRoutes(app, deps, shared) {
     io.emit('message_status', { messageId, conversationId: targetConversationId, status: 'done' });
     // The final images are in the chat: the previews go.
     imagePreviews.finish(messageId, generatedImageAttachments.length ? 'done' : 'failed');
-    if (usageLimitPause) {
+    if (pausePending) {
+      runAfterCommit([pausePending.announce]);
+    } else if (usageLimitPause) {
       try {
         usageLimitPauseService.schedulePause(usageLimitPause, { queueRow: q });
       } catch (error) {
@@ -1406,25 +1426,8 @@ export function registerMessagesWorkerOutputRoutes(app, deps, shared) {
         sourceMessageId: messageId,
         text: resolvedText,
       });
-      // A turn paused at the usage limit did not end: it is an error event
-      // for whoever watches the session.
-      try {
-        if (usageLimitPause) {
-          relayEventService?.noteError?.({
-            conversationId: targetConversationId,
-            kind: 'usage_limit',
-            message: usageLimitPause.noteText,
-            queueMessageId: messageId,
-          });
-        } else {
-          relayEventService?.noteTurnEnd?.({
-            conversationId: targetConversationId,
-            queueMessageId: messageId,
-            replyText: resolvedText,
-            status: 'done',
-          });
-        }
-      } catch {}
+      // Its event was written with the done mark; now its flush and taps.
+      runAfterCommit([afterEvents]);
     } else if (settledKind === 'absorbed') {
       // A pipeline step's prompt steered into a turn ends with that turn.
       try { relayEventService?.noteAbsorbed?.({ conversationId: targetConversationId, queueMessageId: messageId }); } catch {}

@@ -119,7 +119,7 @@ test('the window providers equal the executors\' (the browser cannot import them
   assert.deepEqual([...PIPELINE_WINDOW_PROVIDERS], [...SERVER_WINDOW_PROVIDERS]);
 });
 
-test('auto_compact_window: off with a note under a provider that does not apply it (ps-0063)', () => {
+test('auto_compact_window: off with a note under a provider that does not apply it', () => {
   const windowOf = (pipelineProvider, segmentProvider) => {
     const model = sampleModel();
     if (pipelineProvider) model.executor.provider = pipelineProvider;
@@ -139,7 +139,7 @@ test('auto_compact_window: off with a note under a provider that does not apply 
   assert.deepEqual(windowOf('claude', 'cursor'), { top: on, segment: off });
 });
 
-test('run.parallel: a note when an executor is one permanent session (S2.5)', () => {
+test('run.parallel: a note when an executor is one permanent session', () => {
   const noteOf = (model) => field(renderPropertiesPanel(doc, { model, schema: SCHEMA, onChange() {} }), ['run', 'parallel'])
     .querySelector('.pipeline-props-note')?.textContent;
   assert.equal(noteOf(sampleModel()), undefined);
@@ -153,7 +153,7 @@ test('run.parallel: a note when an executor is one permanent session (S2.5)', ()
   assert.equal(field(renderPropertiesPanel(doc, { model: top, schema: SCHEMA, onChange() {} }), ['run', 'parallel']).querySelector('input').disabled, false);
 });
 
-test('executor.tools (S3.7): a select of true, false and decision; a boolean is shown as itself, not as JSON', () => {
+test('executor.tools: a select of true, false and decision; a boolean is shown as itself, not as JSON', () => {
   const model = sampleModel();
   model.executor.tools = true;
   const { panel, calls } = render({ model });

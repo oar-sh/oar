@@ -310,7 +310,7 @@ test('a page\'s row on the key is not claimed while this month\'s cap is reached
       claudeNativeSessionId: SID, runId: 'run-1', at: new Date().toISOString(), firstResultOfRun: true, runCounts: counts, sessionTotals: counts,
     }).report,
   });
-  // The runtime's claim check, its cap part (server-runtime.mjs claudeApiClaimCheck).
+  // The runtime's claim check, its cap part (services/worker-claim-checks.mjs claudeApiClaimCheck).
   const claudeApiClaimCheck = () => {
     const state = cap.getCapState();
     return state.reached ? { code: 'CLAUDE_API_CAP_REACHED', error: `${state.error} This turn did not run.` } : null;

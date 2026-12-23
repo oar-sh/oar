@@ -119,6 +119,52 @@ test('a leftover lock with a live process id is removed and the relay is started
   assert.equal(fs.existsSync(lockPath), false, 'the leftover lock is gone before the server starts');
 });
 
+// Pinned as it is: a lock without the format comes only from a relay of
+// 0.9.13 or older. With its pid alive and nothing on this install's port, a
+// start removes it and starts the server; with a relay answering there, it
+// stays. Which CLI may get this far is the version check's matter, not this.
+test('a lock as 0.9.1 wrote it, its pid alive, is removed by a start only when nothing answers on the port', async (t) => {
+  for (const answers of [false, true]) {
+    const layout = makeLayout(t);
+    fs.mkdirSync(layout.dataDir, { recursive: true });
+    const lockPath = path.join(layout.dataDir, 'relay-server.lock');
+    fs.writeFileSync(lockPath, `${JSON.stringify({ pid: 4242, tokenHash: 'a'.repeat(64), startedAt: '2031-01-01T00:00:00.000Z' }, null, 2)}\n`);
+    const spawned = [];
+    const logged = [];
+    const result = await ensureRelayRunning({
+      packageRoot: path.join(layout.root, 'pkg'),
+      layout,
+      configPath: path.join(layout.root, 'config.json'),
+      config: { port: 4016, authToken: 'tok' },
+      env: {},
+      spawnImpl: (command, args) => {
+        spawned.push(args);
+        return { exitCode: null, unref() {} };
+      },
+      spawnSyncImpl: noSystemd,
+      fetchImpl: async () => {
+        if (!answers && !spawned.length) throw new Error('connection refused');
+        return relayStatus();
+      },
+      // Alive as an elevated relay looks to a user shell (kill(0): EPERM).
+      isProcessAliveImpl: (pid) => pid === 4242,
+      lockGraceMs: 20,
+      logger: { log: (line) => logged.push(line), error() {} },
+    });
+    assert.equal(result.ok, true);
+    if (answers) {
+      assert.equal(result.how, 'already');
+      assert.equal(spawned.length, 0);
+      assert.equal(fs.existsSync(lockPath), true, 'a relay answers: its lock stays');
+    } else {
+      assert.equal(result.how, 'detached');
+      assert.equal(spawned.length, 1);
+      assert.equal(fs.existsSync(lockPath), false, 'nothing answers: removed before the server starts');
+      assert.equal(logged.filter((line) => line.includes('Removing a leftover relay lock')).length, 1);
+    }
+  }
+});
+
 test('a relay that is still starting behind its lock is waited for, not started twice', async (t) => {
   const layout = makeLayout(t);
   fs.mkdirSync(layout.dataDir, { recursive: true });

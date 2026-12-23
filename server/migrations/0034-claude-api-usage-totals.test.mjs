@@ -51,7 +51,10 @@ test('run by hand with no path: no database is refused and none created; oar.db 
     fs.mkdirSync(path.join(serverDir, 'migrations'), { recursive: true });
     fs.mkdirSync(path.join(serverDir, 'services'), { recursive: true });
     fs.copyFileSync(path.join(here, '0034-claude-api-usage-totals.mjs'), path.join(serverDir, 'migrations', 'm.mjs'));
-    fs.copyFileSync(path.join(here, '..', 'services', 'database-file.mjs'), path.join(serverDir, 'services', 'database-file.mjs'));
+    // database-file.mjs and the one module it imports (the storage guard).
+    for (const name of ['database-file.mjs', 'storage-health-service.mjs']) {
+      fs.copyFileSync(path.join(here, '..', 'services', name), path.join(serverDir, 'services', name));
+    }
     fs.symlinkSync(path.join(here, '..', '..', 'node_modules'), path.join(root, 'node_modules'), 'junction');
     const run = () => spawnSync(process.execPath, [path.join(serverDir, 'migrations', 'm.mjs')], { encoding: 'utf8' });
     const dataDir = path.join(serverDir, 'data');

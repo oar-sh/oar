@@ -29,10 +29,12 @@ const EVENT_TYPES = new Set([
   'link_lost',
   'link_restored',
   'relay_restarted',
+  'storage_hold',
   'late_reply',
   'reply_undelivered',
 ]);
-const URGENT_TYPES = new Set(['question_asked', 'error']);
+// A storage hold too: the relay refuses new work until it resumes.
+const URGENT_TYPES = new Set(['question_asked', 'error', 'storage_hold']);
 const DIGEST_PATTERN = /^Digest of \d+ events?/;
 const QUIET_PATTERN = /^Held during quiet hours/;
 const REPLAYED_PATTERN = /^Replayed: \d+ events?/;
@@ -54,6 +56,7 @@ const TYPE_LABELS = Object.freeze({
   link_lost: 'link lost',
   link_restored: 'link back',
   relay_restarted: 'relay restarted',
+  storage_hold: 'storage hold',
   late_reply: 'late reply',
   reply_undelivered: 'reply undelivered',
 });
@@ -216,12 +219,28 @@ export function subscriptionOptionHints(sub) {
   ].filter(Boolean);
 }
 
+// What a subscription that lists no session watches, by its events: [test, chip text, phone text].
+const NO_SESSION_WATCHES = [
+  [(type) => type === 'relay_restarted', 'a relay restart', 'restart'],
+  [(type) => type === 'storage_hold', 'the storage hold', 'hold'],
+  [(type) => type.startsWith('project_'), 'a project', 'project'],
+  [(type) => type.startsWith('pipeline_'), 'a pipeline', 'pipeline'],
+  [(type) => type.startsWith('browser_tab_'), 'shared browser tabs', 'tabs'],
+];
+
+function noSessionWatches(summary) {
+  const types = (summary?.subscriptions || []).filter((sub) => !sessionIdsOf(sub).length && sub.scope !== 'all').flatMap((sub) => sub.events || []);
+  return NO_SESSION_WATCHES.filter(([takes]) => types.some((type) => takes(String(type))));
+}
+
 export function watchingChipText(summary) {
   if (!summary?.subscriptions?.length) return '';
   if (summary.all) return summary.count ? `watching all sessions (+${summary.count} listed)` : 'watching all sessions';
-  // Only relay_restarted: no session is watched.
-  if (!summary.count) return 'waiting for a relay restart';
-  return `watching ${summary.count} session${summary.count === 1 ? '' : 's'}`;
+  if (summary.count) return `watching ${summary.count} session${summary.count === 1 ? '' : 's'}`;
+  // No session is watched: say what is.
+  const watches = noSessionWatches(summary);
+  if (watches.length === 1 && watches[0][2] === 'restart') return 'waiting for a relay restart';
+  return watches.length ? `watching ${watches.map(([, text]) => text).join(', ')}` : 'watching relay events';
 }
 
 /** The chip's small hint: the options of the conversation's subscriptions, each named once (at most two). */
@@ -229,12 +248,13 @@ export function watchingChipHint(summary) {
   return [...new Set((summary?.subscriptions || []).flatMap(subscriptionOptionHints))].slice(0, 2).join(' · ');
 }
 
-/** The phone's short chip text: "7", "all", "all +2", "restart"; '' for no chip. */
+/** The phone's short chip text: "7", "all", "all +2", "restart", "hold"; '' for no chip. */
 export function watchingChipShortText(summary) {
   if (!summary?.subscriptions?.length) return '';
   if (summary.all) return summary.count ? `all +${summary.count}` : 'all';
-  if (!summary.count) return 'restart';
-  return String(summary.count);
+  if (summary.count) return String(summary.count);
+  const watches = noSessionWatches(summary);
+  return watches.length === 1 ? watches[0][2] : 'events';
 }
 
 /**

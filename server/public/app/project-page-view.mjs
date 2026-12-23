@@ -1090,11 +1090,8 @@ export function milestoneMenuItems(milestone) {
  * `shownSlices`: the ids of slices asked for, which no milestone funnel hides.
  * Progress and counts count every slice.
  */
-// "" (no drag), "filtered" (a press says to clear the filter) or "on".
-function dragState(off, filtered) {
-  if (off) return '';
-  return filtered ? 'filtered' : 'on';
-}
+// "" (no drag) or "on".
+const dragState = (off) => (off ? '' : 'on');
 
 export function pageModel(page, { lastSeen = null, now = Date.now(), selfNow = now, formatDate = formatPausedUntil, formatTime = usageTimeText, filterMode = 'all', shownAnyway = null, search = '', sliceFilters = null, shownSlices = null, allowed = null, readOnlyText = '' } = {}) {
   const data = obj(page);
@@ -1157,12 +1154,12 @@ export function pageModel(page, { lastSeen = null, now = Date.now(), selfNow = n
       sliceFilter: own,
       noMatchText: own.active && slices.length > 0 && slices.every((slice) => slice.hidden || slice.filtered) ? NO_SLICE_MATCHES_TEXT : '',
       // Drag and drop (project-page-drag.mjs): its slices reorder by their
-      // heads ("on") unless a funnel or the page's search shows only part of
-      // them ("filtered"); the milestone moves by its head under All and
-      // Unfinished, not under a search or Finished. Never on a read-only page
-      // or a closed milestone.
-      sliceDrag: dragState(!can('slices.order') || state === 'closed' || !toText(milestone?.id) || slices.length < 2, own.active || !!found),
-      drag: dragState(!can('milestones.order') || state === 'closed' || !toText(milestone?.id), !!found || filter.mode === 'finished'),
+      // heads ("on"), the milestone by its head, also while a funnel or the
+      // page's search shows only part of them (a row lands next to the one it
+      // was dropped at, the rows left out keep their order). Never on a
+      // read-only page or a closed milestone.
+      sliceDrag: dragState(!can('slices.order') || state === 'closed' || !toText(milestone?.id) || slices.length < 2),
+      drag: dragState(!can('milestones.order') || state === 'closed' || !toText(milestone?.id)),
       slices,
     };
   });
@@ -1682,7 +1679,7 @@ export function milestoneDialogNode(doc, { milestone = null } = {}) {
   return formDialogNode(doc, {
     id: 'milestone',
     title: m ? `Rename ${toText(m.key) || 'the milestone'}` : 'Add milestone',
-    lead: m ? '' : 'It goes at the end of the list, open.',
+    lead: m ? '' : 'It is added open, at the end or on top, as the project\'s relay places new milestones.',
     submitLabel: m ? 'Save' : 'Add',
     fields: [
       { name: 'title', label: 'Title', value: m ? toText(m.ownTitle) : '', maxLength: FORM_LIMITS.title, required: true },
@@ -1725,7 +1722,7 @@ export function sliceDialogNode(doc, { slice = null, milestone = null } = {}) {
   return formDialogNode(doc, {
     id: 'slice',
     title: s ? `Edit ${toText(s.key) || 'the slice'}` : `Add slice${where ? ` to ${where}` : ''}`,
-    lead: s ? '' : 'It goes at the end of the milestone.',
+    lead: s ? '' : 'It goes at the end of the milestone or on top, as the project\'s relay places new slices.',
     submitLabel: s ? 'Save' : 'Add',
     fields,
   });
@@ -1887,7 +1884,6 @@ function milestonesNode(doc, model, { unfolded, milestoneFilterOpen = '' }) {
     wrap.append(fold, toolsStrip(doc, 'project-milestone-tools', buttons));
     node.append(wrap);
   }
-  if (model.addMilestone) node.append(actionButton(doc, 'project-page-add-milestone', 'Add milestone', { pageAction: 'add-milestone' }));
   return node;
 }
 
@@ -2058,6 +2054,20 @@ function toolbarIcon(doc, className, icon, label, data) {
   return button;
 }
 
+export const ADD_MILESTONE_LABEL = 'Add milestone';
+
+// Add milestone in the pinned bar: a + and its words, on a phone the + alone.
+function addMilestoneButton(doc) {
+  const button = actionButton(doc, 'project-page-add-milestone', undefined, { pageAction: 'add-milestone' });
+  const plus = el(doc, 'span', 'project-page-add-icon', '+');
+  plus.setAttribute('aria-hidden', 'true');
+  button.append(plus, el(doc, 'span', 'project-page-add-text', ADD_MILESTONE_LABEL));
+  button.setAttribute('aria-label', ADD_MILESTONE_LABEL);
+  button.setAttribute('aria-haspopup', 'dialog');
+  button.title = ADD_MILESTONE_LABEL;
+  return button;
+}
+
 export const SETTINGS_GEAR_LABEL = 'Project settings';
 
 // The ⚙ that opens the project's settings dialog; a dot while the project moves.
@@ -2159,6 +2169,7 @@ export function renderProjectPage(doc, page, { lastSeen = null, now = Date.now()
   root.dataset.projectId = model.id;
   const kit = settings?.(doc, page) || null;
   const actions = el(doc, 'div', 'project-page-toolbar-actions');
+  if (model.addMilestone) actions.append(addMilestoneButton(doc));
   actions.append(funnelButton(doc, { className: 'project-page-filter project-page-icon', popover: PAGE_FILTER_POPOVER_ID, expanded: filterOpen, funnel: model.blocks.milestones.funnel, data: { pageAction: 'page-filter' } }));
   if (kit?.gear) actions.append(settingsGear(doc, kit.gear));
   const homeUrl = homeLink ? openThereUrl(homeLink.url) : '';
@@ -2272,7 +2283,11 @@ export const PROJECT_PAGE_CSS = `
   }
   .project-filter-action:hover { border-color: var(--accent); color: var(--accent); }
   .project-filter-popover :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-  .project-page-add-milestone { justify-self: start; }
+  .project-page-toolbar .project-page-add-milestone {
+    display: inline-flex; align-items: center; gap: calc(4px * var(--ui-scale)); box-sizing: border-box;
+    height: calc(32px * var(--ui-scale)); white-space: nowrap;
+  }
+  .project-page-add-icon { font-size: 1.25em; line-height: 1; }
   /* A head's right part: a strip of its own, outside the summary and the
      slice's head, its buttons at the top; a tap in it that misses a button
      does nothing. The head ends where the strip starts (a margin, not a
@@ -2294,14 +2309,14 @@ export const PROJECT_PAGE_CSS = `
     position: relative; display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box;
     min-width: calc(28px * var(--ui-scale)); height: calc(24px * var(--ui-scale)); line-height: 1; text-align: center !important;
   }
-  .project-milestone-menu, .project-milestone-filter, .project-milestone-fold-all, .project-slice-menu, .project-page-add-milestone {
+  .project-milestone-menu, .project-milestone-filter, .project-milestone-fold-all, .project-slice-menu {
     background: var(--bg3); color: var(--text); border: 1px solid var(--border); border-radius: calc(6px * var(--ui-scale));
     padding: calc(3px * var(--ui-scale)) calc(8px * var(--ui-scale)); font-size: var(--fs-meta-sm); cursor: pointer;
   }
   .project-milestone-filter, .project-milestone-fold-all { padding: 0 calc(6px * var(--ui-scale)); }
   .project-fold-all-icon { width: calc(15px * var(--ui-scale)); height: calc(15px * var(--ui-scale)); fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
-  .project-milestone-menu:hover, .project-milestone-filter:hover, .project-milestone-fold-all:hover, .project-slice-menu:hover, .project-page-add-milestone:hover { border-color: var(--accent); color: var(--accent); }
-  .project-milestone-menu:focus-visible, .project-milestone-filter:focus-visible, .project-milestone-fold-all:focus-visible, .project-slice-menu:focus-visible, .project-page-add-milestone:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .project-milestone-menu:hover, .project-milestone-filter:hover, .project-milestone-fold-all:hover, .project-slice-menu:hover { border-color: var(--accent); color: var(--accent); }
+  .project-milestone-menu:focus-visible, .project-milestone-filter:focus-visible, .project-milestone-fold-all:focus-visible, .project-slice-menu:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   .project-milestone-no-match { margin-top: calc(6px * var(--ui-scale)); }
   .project-reopen-note[readonly] { color: var(--muted); }
   /* A slice's ⋮: in a strip down the row's right edge, in the room the row leaves it. */
@@ -2453,7 +2468,9 @@ export const PROJECT_PAGE_CSS = `
     /* 16 px text: a phone does not zoom in on the field it types into. */
     .project-filter-search { min-height: 44px; font-size: 16px; }
     .project-filter-option, .project-filter-action { min-height: 44px; }
-    .project-page-add-milestone { min-height: 44px; }
+    /* The + alone, square like the bar's icons; the words stay its name. */
+    .project-page-toolbar .project-page-add-milestone { height: auto; justify-content: center; padding: 0; }
+    .project-page-add-text { display: none; }
     /* The ⋮ menus and the milestone funnels stay low, like the fold marks, so
        they do not make rows taller; a wider face keeps them easy to hit. */
     .project-slice.has-menu { padding-right: 48px; }

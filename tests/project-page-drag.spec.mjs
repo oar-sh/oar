@@ -15,16 +15,18 @@ import { startRelayServer } from "./relay-server-harness.mjs";
  *  2. a 3 px move is a click (it folds), 6 px starts a drag;
  *  3. a slice stays in its milestone: a drop on another list or outside the
  *     column sends nothing, and Esc cancels;
- *  4. a milestone drags under All and under Unfinished (a closed one in
- *     between keeps its slot); under Finished or a page search nothing moves;
- *  5. a filtered list (its funnel or the page search) says "Clear the filter
- *     to reorder." and sends nothing;
+ *  4. a milestone drags under All, under Unfinished (a closed one in
+ *     between keeps its slot) and under a page search (it lands right next
+ *     to its target, the ones left out keep their order); under Finished no
+ *     head drags (only closed ones are shown);
+ *  5. a filtered list (its funnel or the page search) still drags: the slice
+ *     lands right next to its target and the slices left out keep their order;
  *  6. a closed milestone does not drag and still folds; a read-only page
  *     (a draft) has no drag;
  *  7. only the heads drag: the ⋮, the funnel and the strip beside a head
  *     start nothing;
- *  8. touch: a long press lifts the row and a move drags it; on a filtered
- *     list the long press says why; a short swipe scrolls;
+ *  8. touch: a long press lifts the row and a move drags it, on a list its
+ *     funnel or the page search filters too; a short swipe scrolls;
  *  9. a long list scrolls while the row is held near the bottom edge;
  * 10. a change that comes in during a drag waits until the drop;
  * 11. an order changed meanwhile: the drop is refused with "The milestone
@@ -46,7 +48,6 @@ import { startRelayServer } from "./relay-server-harness.mjs";
 
 const owner = { kind: "person" };
 const DESKTOP = { viewport: { width: 1280, height: 800 } };
-const FILTERED = "Clear the filter to reorder.";
 const HEDGE_ROWS = Array.from({ length: 24 }, (_, index) => `row${String(index + 1).padStart(2, "0")}`);
 
 test.describe.serial("slices and milestones reorder by drag on a project's page", () => {
@@ -384,52 +385,75 @@ test.describe.serial("slices and milestones reorder by drag on a project's page"
     if (shownFinished.length) await mouseDrag(page, milestoneHead(page, shownFinished[0]), null);
     await pageMode(page, "all");
     await closeFilter(page);
-    // A page search: a press says why and nothing moves.
-    await pageSearch(page, "carrot");
+    // A page search ("ee": Trees by its title, Beds by its leeks; Hedges and
+    // the closed Fence left out): Trees lands right before Beds, Hedges comes
+    // along in its order, the closed Fence keeps its slot.
+    await pageSearch(page, "ee");
     await closeFilter(page);
-    await expect(milestoneHead(page, beds)).toHaveAttribute("data-milestone-drag", "filtered");
-    await mouseDrag(page, milestoneHead(page, beds), null);
-    await expect(toast(page)).toContainText(FILTERED);
+    expect(await shownMilestones(page)).toEqual([beds, trees]);
+    await expect(milestoneHead(page, trees)).toHaveAttribute("data-milestone-drag", "on");
+    await page.screenshot({ path: test.info().outputPath("milestone-search-before.png") });
+    await mouseDrag(page, milestoneHead(page, trees), milestoneHead(page, beds));
+    await expect.poll(() => sent.length).toBe(3);
+    expect(sent[2].body.order).toEqual([trees, beds, fence, hedges]);
+    await expect.poll(async () => (await orchard()).order).toEqual([trees, beds, fence, hedges]);
+    await page.screenshot({ path: test.info().outputPath("milestone-search-after.png") });
     await pageSearch(page, "");
     await closeFilter(page);
     await settled(page);
-    expect(sent.length).toBe(2);
-    expect(await shownMilestones(page)).toEqual([beds, hedges, fence, trees]);
+    expect(sent.length).toBe(3);
+    expect(await shownMilestones(page)).toEqual([trees, beds, fence, hedges]);
   });
 
-  test("5. a filtered list says to clear the filter and sends nothing: its funnel and the page search", async ({ page }) => {
+  // A slice dropped on a filtered list: right before or after its target,
+  // the slices left out (pear and apple: "u" finds plum and quince) in their order.
+  function expectNextTo(order, before, dragged, target, edge) {
+    expect(order.length).toBe(before.length);
+    expect(order.indexOf(dragged) - order.indexOf(target)).toBe(edge === "before" ? -1 : 1);
+    const rest = (list) => list.filter((id) => id !== dragged);
+    expect(rest(order)).toEqual(rest(before));
+  }
+
+  test("5. a filtered list still drags: its funnel and the page search; the slice lands next to its target, the others keep their order", async ({ page }) => {
     const sent = watchOrders(page);
     await openPage(page);
     const { milestones } = await orchard();
     const trees = milestones.get("trees");
     await unfold(page, trees.id);
     const order = await shownSlices(page, trees.id);
-    // The milestone's funnel: a search.
+    const [plum, quince] = ["plum", "quince"].map((key) => trees.slices.get(key));
+    // The milestone's funnel: a search for "u".
     await milestoneTools(page, trees.id).locator('[data-page-action="milestone-filter"]').first().click();
-    await page.locator(".project-filter-search:visible").fill("p");
+    await page.locator(".project-filter-search:visible").fill("u");
     await closeFilter(page);
-    await expect(list(page, trees.id)).toHaveAttribute("data-slice-drag", "filtered");
+    await expect(list(page, trees.id)).toHaveAttribute("data-slice-drag", "on");
     const shown = await shownSlices(page, trees.id);
-    expect(shown.length).toBeGreaterThan(1);
-    await mouseDrag(page, sliceHead(page, shown[shown.length - 1]), row(page, shown[0]));
-    await expect(toast(page)).toContainText(FILTERED);
-    await expect(page.locator(".project-drag-ghost")).toHaveCount(0);
+    expect(new Set(shown)).toEqual(new Set([plum, quince]));
+    const [first, second] = shown;
+    await mouseDrag(page, sliceHead(page, second), row(page, first));
+    await expect.poll(() => sent.length).toBe(1);
+    expectNextTo(sent[0].body.order, order, second, first, "before");
+    await expect.poll(() => shownSlices(page, trees.id)).toEqual([second, first]);
+    await page.screenshot({ path: test.info().outputPath("slice-funnel-after.png") });
     await milestoneTools(page, trees.id).locator('[data-page-action="milestone-filter"]').first().click();
     await page.locator(".project-filter-search:visible").fill("");
     await closeFilter(page);
-    await expect(list(page, trees.id)).toHaveAttribute("data-slice-drag", "on");
-    // The page search.
-    await pageSearch(page, "plant");
+    const afterFunnel = await shownSlices(page, trees.id);
+    expect(afterFunnel).toEqual(sent[0].body.order);
+    // The page search: the first one shown goes after the last one shown.
+    await pageSearch(page, "u");
     await closeFilter(page);
-    await expect(list(page, trees.id)).toHaveAttribute("data-slice-drag", "filtered");
+    await expect(list(page, trees.id)).toHaveAttribute("data-slice-drag", "on");
     const found = await shownSlices(page, trees.id);
-    await mouseDrag(page, sliceHead(page, found[found.length - 1]), row(page, found[0]));
-    await expect(toast(page)).toContainText(FILTERED);
+    await mouseDrag(page, sliceHead(page, found[0]), row(page, found[found.length - 1]), { edge: "after" });
+    await expect.poll(() => sent.length).toBe(2);
+    expectNextTo(sent[1].body.order, afterFunnel, found[0], found[found.length - 1], "after");
     await pageSearch(page, "");
     await closeFilter(page);
     await settled(page);
-    expect(sent).toEqual([]);
-    expect(await shownSlices(page, trees.id)).toEqual(order);
+    expect(await shownSlices(page, trees.id)).toEqual(sent[1].body.order);
+    expect((await orchard()).milestones.get("trees").order).toEqual(sent[1].body.order);
+    await expect(toast(page)).not.toContainText("Clear the filter");
   });
 
   test("6. a closed milestone does not drag and still folds; a read-only page has no drag", async ({ page }) => {
@@ -488,7 +512,7 @@ test.describe.serial("slices and milestones reorder by drag on a project's page"
     expect(await shownSlices(page, trees.id)).toEqual(order);
   });
 
-  test("8. touch: a long press lifts the row and a move drags it; a long press on a filtered list says why; a short swipe scrolls", async ({ browser }) => {
+  test("8. touch: a long press lifts the row and a move drags it, also on a list its funnel or the page search filters; a short swipe scrolls", async ({ browser }) => {
     const context = await browser.newContext({ ...devices["Pixel 7"] });
     try {
       const page = await context.newPage();
@@ -514,17 +538,39 @@ test.describe.serial("slices and milestones reorder by drag on a project's page"
       await touch("touchEnd", 0, 0);
       await expect.poll(() => sent.length).toBe(1);
       expect(sent[0].body.order).toEqual([last, ...order.slice(0, -1)]);
-      // On a filtered list the long press says why.
-      await pageSearch(page, "plant");
+      // A long press and a move on a filtered list: the slice lands next to its target.
+      const touchDrag = async (from, to) => {
+        const at = await centre(sliceHead(page, from));
+        await touch("touchStart", at.x, at.y);
+        await page.waitForTimeout(700);
+        await expect(row(page, from)).toHaveClass(/project-drag-lifted/);
+        const box = await row(page, to).boundingBox();
+        for (let step = 1; step <= 10; step += 1) await touch("touchMove", at.x, at.y + ((box.y + 3 - at.y) * step) / 10);
+        await expect(row(page, to)).toHaveClass(/project-drop-before/);
+        await touch("touchEnd", 0, 0);
+      };
+      // The milestone's funnel ("u": plum and quince shown).
+      await milestoneTools(page, trees.id).locator('[data-page-action="milestone-filter"]').first().click();
+      await page.locator(".project-filter-search:visible").fill("u");
       await closeFilter(page);
-      await expect(list(page, trees.id)).toHaveAttribute("data-slice-drag", "filtered");
-      const found = await shownSlices(page, trees.id);
-      const pressed = await centre(sliceHead(page, found[0]));
-      await touch("touchStart", pressed.x, pressed.y);
-      await page.waitForTimeout(700);
-      await touch("touchEnd", 0, 0);
-      await expect(toast(page)).toContainText(FILTERED);
-      await expect(row(page, found[0])).not.toHaveClass(/project-drag-lifted/);
+      let before = sent[0].body.order;
+      let found = await shownSlices(page, trees.id);
+      expect(found.length).toBe(2);
+      await touchDrag(found[1], found[0]);
+      await expect.poll(() => sent.length).toBe(2);
+      expectNextTo(sent[1].body.order, before, found[1], found[0], "before");
+      await page.screenshot({ path: test.info().outputPath("phone-slice-funnel-after.png") });
+      await milestoneTools(page, trees.id).locator('[data-page-action="milestone-filter"]').first().click();
+      await page.locator(".project-filter-search:visible").fill("");
+      await closeFilter(page);
+      // The page search.
+      await pageSearch(page, "u");
+      await closeFilter(page);
+      before = sent[1].body.order;
+      found = await shownSlices(page, trees.id);
+      await touchDrag(found[1], found[0]);
+      await expect.poll(() => sent.length).toBe(3);
+      expectNextTo(sent[2].body.order, before, found[1], found[0], "before");
       await pageSearch(page, "");
       await closeFilter(page);
       // A short swipe scrolls the transcript.
@@ -536,7 +582,7 @@ test.describe.serial("slices and milestones reorder by drag on a project's page"
       await touch("touchEnd", 0, 0);
       await expect.poll(() => page.locator("#messages").evaluate((node) => node.scrollTop)).toBeGreaterThan(0);
       await settled(page);
-      expect(sent.length).toBe(1);
+      expect(sent.length).toBe(3);
     } finally {
       await context.close();
     }

@@ -80,9 +80,11 @@ import { applyCopilotSettingsState, refreshCopilotSettingsState } from './copilo
 import { applyAgentSdkState } from './agent-sdk-ui.js';
 import { renderUpdateSection } from './update-ui.js';
 import { applyHostSuspendState, applyRelayShutdownState } from './host-suspend-ui.js';
+import { STORAGE_HOLD_SOCKET_EVENT, applyStorageHoldEvent } from './storage-hold-ui.js';
 import { applyClaudeUsageLimit, applyConversationBilling, applyUsageLimitPause } from './usage-limit-ui.js';
 import { applyOpenAIImagePresets, applyOpenAIImageSpendState } from './openai-image-cost-ui.js';
 import { OPENAI_IMAGE_PRESETS_EVENT, OPENAI_IMAGE_USAGE_EVENT } from './openai-image-spend.mjs';
+import { applyOpenAIAudioSpendState } from './openai-audio-cap-ui.js';
 import {
   showThinking,
   removeThinking,
@@ -121,6 +123,8 @@ import { isLikelyLiveDuplicateMessage } from './live-message-dedupe.mjs';
 import { mergeRelayThoughts } from './relay-thoughts.mjs';
 import { conversationPayloadCache } from './conversation-payload-cache.mjs';
 import { planOnlyAfterBroadcast } from './plan-board-shared.mjs';
+import { applyBroadcastTools } from './session-tools-tab.js';
+import { applyToolsDefaultsUpdate } from './tools-settings-ui.js';
 import { noteConversationGone } from './session-history-ui.js';
 import { handleImagePreview, handleImagePreviewReset, handleImageStarted } from './image-turn-placeholder.mjs';
 import {
@@ -508,6 +512,10 @@ export async function connectSocket(overrideDeps) {
   socket.on(OPENAI_IMAGE_USAGE_EVENT, (payload) => {
     applyOpenAIImageSpendState(payload);
   });
+  // Today's audio spend (the pipelines' audio steps): the audio cap's line.
+  socket.on('audio_usage_updated', (payload) => {
+    applyOpenAIAudioSpendState(payload);
+  });
   socket.on(OPENAI_IMAGE_PRESETS_EVENT, (payload) => {
     applyOpenAIImagePresets(payload);
   });
@@ -550,6 +558,10 @@ export async function connectSocket(overrideDeps) {
   });
   socket.on('relay_shutdown_state', (payload) => {
     applyRelayShutdownState(payload || null);
+  });
+  // The storage hold: the red bar while held, "Relay resumed" when it ends.
+  socket.on(STORAGE_HOLD_SOCKET_EVENT, (payload) => {
+    applyStorageHoldEvent(payload || null);
   });
   // The Claude usage limit: a conversation's paused turn, and the account's
   // latest report (also sent on connect).
@@ -970,7 +982,7 @@ export async function connectSocket(overrideDeps) {
     applyConversationTitleUpdate(conversationId, title, updatedAt);
     syncChatTitleControls();
   });
-  socket.on('conversation_preferences_updated', ({ conversationId, preferredRelayMode, preferredModel, preferredReasoningEffort, autoCompactWindow, thinkingEnabled, thinkingDisplay, mayCreateSessions, planOnly, senderClientId }) => {
+  socket.on('conversation_preferences_updated', ({ conversationId, preferredRelayMode, preferredModel, preferredReasoningEffort, autoCompactWindow, thinkingEnabled, thinkingDisplay, mayCreateSessions, planOnly, tools, senderClientId }) => {
     if (senderClientId && senderClientId === CLIENT_ID) return;
     const id = String(conversationId || '').trim();
     if (!id || !conversations[id]) return;
@@ -1000,6 +1012,8 @@ export async function connectSocket(overrideDeps) {
       // follow-up) keeps the known value.
       planOnly: planOnlyAfterBroadcast(planOnly, conversations[id].planOnly),
     };
+    // The tool selection; a broadcast without it (an older relay) keeps the known map.
+    if (tools && typeof tools === 'object') applyBroadcastTools(id, tools);
     if (String(currentConvId || '').trim() === id) {
       applyConversationPreferencesForConversation(id, {
         preferredRelayMode,
@@ -1007,6 +1021,9 @@ export async function connectSocket(overrideDeps) {
         preferredReasoningEffort,
       });
     }
+  });
+  socket.on('tools_defaults_updated', (payload) => {
+    applyToolsDefaultsUpdate(payload);
   });
   socket.on('conversation_draft_updated', (payload = {}) => {
     applyIncomingConversationDraftUpdate(payload || {});

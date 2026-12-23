@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Migration: a conversation's tools policy (plan S3.7, decision-only agents;
+ * Migration: a conversation's tools policy (decision-only agents;
  * server/claude-worker/claude-decision-tools.mjs).
  *
  * `conversations.tools_policy` is '' for every conversation but one a

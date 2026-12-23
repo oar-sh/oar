@@ -51,7 +51,7 @@ async function callRoute(handlers, req = {}) {
   return response;
 }
 
-function setup({ inbound = true } = {}) {
+function setup({ inbound = true, storageHold = null } = {}) {
   const db = new Database(':memory:');
   applySchema(db);
   const at = '2026-03-02T10:00:00.000Z';
@@ -66,6 +66,7 @@ function setup({ inbound = true } = {}) {
     auth: (_req, _res, next) => next(),
     relayEventService: service,
     remoteRelayInbound: { listRelays: () => [A_ENTRY], inboundEnabled: () => settings.inbound },
+    storageHold,
   });
   const route = (key) => app.routes.get(key);
   const fromRelay = (body, headers = {}) => asPeer({ body, headers: { 'x-oar-remote-origin': A_ID, 'x-oar-remote-hops': '1', ...headers } }, A_ENTRY);
@@ -178,4 +179,27 @@ test('the browser tab events: 403 with the browser code while the owner\'s setti
   access.add(A_ID);
   const made = await callRoute(route('POST /api/relay-events/remote/subscribe'), fromRelay(body));
   assert.equal(made.statusCode, 200, JSON.stringify(made.body));
+});
+
+test('the event fetch answers the storage hold; while held only that, with no write and nothing acked', async () => {
+  const hold = { current: null };
+  const { db, service, route, fromRelay } = setup({ storageHold: { state: () => hold.current } });
+  const made = await callRoute(route('POST /api/relay-events/remote/subscribe'), fromRelay({ watcher: { conversationId: LOCAL_WATCHER }, sessions: [BUILDER], events: ['error', 'storage_hold'] }));
+  assert.equal(made.statusCode, 200, JSON.stringify(made.body));
+  service.noteError({ conversationId: BUILDER, message: 'boom' });
+  const body = { after: 0, subscriptions: [{ id: made.body.subscription.id }] };
+  const free = await callRoute(route('POST /api/relay-events/remote/pull'), fromRelay(body));
+  assert.equal(free.body.storageHold, null);
+  assert.equal(free.body.events.length, 1);
+
+  hold.current = { held: true, since: '2026-03-02T10:00:00.000Z', cause: 'sqlite-full', where: 'run INSERT INTO queue', freeBytes: 0, volume: '/home/dev/.oar/data' };
+  const touched = db.prepare(`SELECT last_pull_at FROM relay_event_subscriptions`).all();
+  const held = await callRoute(route('POST /api/relay-events/remote/pull'), fromRelay({ ...body, after: free.body.cursor }));
+  assert.equal(held.statusCode, 200);
+  assert.deepEqual(held.body, {
+    ok: true, events: [], cursor: free.body.cursor, more: false, subscriptions: [], ended: [], dropped: {},
+    storageHold: { held: true, since: '2026-03-02T10:00:00.000Z', cause: 'sqlite-full', freeBytes: 0 },
+  });
+  assert.deepEqual(db.prepare(`SELECT last_pull_at FROM relay_event_subscriptions`).all(), touched, 'no write while held');
+  assert.equal(db.prepare(`SELECT COUNT(*) AS n FROM relay_events`).get().n, 1, 'the fetched event is not acked (an ack deletes it)');
 });

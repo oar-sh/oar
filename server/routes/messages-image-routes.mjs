@@ -17,6 +17,7 @@ import {
 } from '../services/openai-image-stream.mjs';
 import { OPENAI_IMAGE_DAILY_CAP_REACHED_CODE, OPENAI_IMAGE_USAGE_PATH } from '../../shared/openai-image-spend.mjs';
 import { estimateOpenAIImageCost } from '../../shared/openai-image-prices.mjs';
+import { scrubOpenAIKeyFields } from '../../shared/openai-key-scrub.mjs';
 import {
   openAIImageCapRefusalText,
   openAIImageTryCharge,
@@ -862,6 +863,19 @@ export function registerMessagesImageRoutes(app, deps, { imageSpend }) {
    * row (`scopeId`: the image attempt, or the claim, that runs it; run_id
    * image:<scopeId>:try<n>) and its reservation dropped, in one step.
    */
+  // What the settings show of the key: the call reached OpenAI and the key
+  // was taken (any answer but 401/403), or it did not.
+  function noteOpenAIImageCall(settings, tried) {
+    const status = Number(tried?.status);
+    const failed = ['unsent', 'timeout', 'server'].includes(tried?.kind)
+      || (tried?.kind === 'refused' && (status === 401 || status === 403));
+    try {
+      settings?.noteCall?.(failed
+        ? { ok: false, source: 'image', error: tried?.message || tried?.detail || tried?.kind || 'failed' }
+        : { ok: true, source: 'image' });
+    } catch {}
+  }
+
   async function runOpenAIImageRequest(requestBody, { idempotencyKey = '', preview = null, scopeId = '' } = {}) {
     const settings = getOpenAIProviderSettings();
     if (settings?.configured !== true || !String(settings?.apiKey || '').trim()) {
@@ -933,7 +947,8 @@ export function registerMessagesImageRoutes(app, deps, { imageSpend }) {
           reservation = reserved.reservation;
         }
         calls += 1;
-        const tried = await sendOpenAIImageRequestOnce({
+        // OpenAI's wrong-key answer quotes the key masked: never passed on.
+        const tried = scrubOpenAIKeyFields(await sendOpenAIImageRequestOnce({
           url: `${baseUrl}${endpoint}`,
           // The resend's body differs from the first request's: its own key.
           headers: resent && idempotencyKey ? { ...headers, 'Idempotency-Key': `${idempotencyKey}-nostream` } : headers,
@@ -944,7 +959,8 @@ export function registerMessagesImageRoutes(app, deps, { imageSpend }) {
           outputFormat: requestBody.output_format,
           model: requestBody.model,
           onPartial: previewTurn ? (partial) => previewTurn.partial(partial) : null,
-        });
+        }), settings.apiKey);
+        noteOpenAIImageCall(settings, tried);
         // The resend without stream fields (below) is the same try: it keeps
         // the reservation and books once.
         const resend = streaming && calls < 2 && tried.kind === 'refused' && Number(tried.status) === 400 && !tried.streamed

@@ -1,4 +1,4 @@
-// The relay's write-only secret store (plan S4.7): names and times out,
+// The relay's write-only secret store: names and times out,
 // values only to resolve(), and the redaction of every form a server may
 // echo a value in. Every value here is made up.
 import test from 'node:test';

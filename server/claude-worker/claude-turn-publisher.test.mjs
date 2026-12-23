@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { createClaudeTurnPublisher } from './claude-turn-publisher.mjs';
 import { createSdkMessageNormalizer } from './sdk-message-normalizer.mjs';
 import { createTurnStalledError } from '../../shared/worker-runtime/turn-liveness.mjs';
+import { createFinishedTurnStore } from '../../shared/worker-runtime/finished-turns.mjs';
 
 const message = { id: 'q-1', conversationId: 'conv-1', relayMode: 'agent', attemptId: 'a-1' };
 
@@ -48,6 +49,59 @@ test('publishResponse reports outcomes and only requeues an ordinary failed publ
   assert.equal(calls.filter((call) => call.routePath === '/api/requeue').length, 0);
   assert.equal(await publisher.publishResponse(message, { text: 'x' }), 'requeued');
   assert.equal(calls.filter((call) => call.routePath === '/api/requeue').length, 1);
+});
+
+// The relay's answers to /api/response, one per post; the store's retry
+// timers are held and fired by hand.
+function publisherWithStore(answers) {
+  const calls = [];
+  const timers = [];
+  const api = async (method, routePath, body) => {
+    calls.push({ routePath, body });
+    if (routePath !== '/api/response') return { ok: true };
+    const answer = answers.length ? answers.shift() : { ok: true };
+    if (answer instanceof Error) throw answer;
+    return answer;
+  };
+  const finishedTurns = createFinishedTurnStore({
+    api,
+    setTimeoutImpl: (fn) => { timers.push(fn); return {}; },
+    clearTimeoutImpl: () => {},
+  });
+  const publisher = createClaudeTurnPublisher({ api, finishedTurns });
+  const fire = async () => {
+    timers.shift()();
+    await new Promise((resolve) => setImmediate(resolve));
+  };
+  return { publisher, finishedTurns, calls, fire };
+}
+
+const httpStatus = (status, detail = '') => Object.assign(new Error(`HTTP ${status} /api/response: ${detail}`), { status, detail });
+
+test('a finished turn whose result the relay cannot store is kept and posted again, never requeued', async () => {
+  const { publisher, finishedTurns, calls, fire } = publisherWithStore([
+    httpStatus(500, 'SQLITE_FULL'), httpStatus(500, 'SQLITE_FULL'), httpStatus(503, 'RELAY_STORAGE_HOLD'), { ok: true },
+  ]);
+  assert.equal(await publisher.publishResponse(message, { text: 'the answer' }), 'kept');
+  assert.deepEqual(finishedTurns.heldIds(), ['q-1']);
+  await fire();
+  await fire();
+  await fire();
+  const posts = calls.filter((call) => call.routePath === '/api/response');
+  assert.equal(posts.length, 4);
+  assert.ok(posts.every((post) => post.body.text === 'the answer' && post.body.attemptId === 'a-1'));
+  assert.equal(calls.filter((call) => call.routePath === '/api/requeue').length, 0, 'never requeued');
+  assert.deepEqual(finishedTurns.heldIds(), []);
+});
+
+test('with the store, a refused result and a consumed prompt are not requeued either; stale stays stale', async () => {
+  const { publisher, calls } = publisherWithStore([
+    httpStatus(400, 'Empty response'), httpStatus(500), httpStatus(409, 'stale_attempt'),
+  ]);
+  assert.equal(await publisher.publishResponse(message, { text: 'x' }), 'failed');
+  assert.equal(await publisher.publishResponse({ ...message, id: 'q-2' }, { text: 'x', kind: 'folded' }), 'failed');
+  assert.equal(await publisher.publishResponse({ ...message, id: 'q-3' }, { text: 'x' }), 'stale');
+  assert.equal(calls.filter((call) => call.routePath === '/api/requeue').length, 0);
 });
 
 test('consumed steer ids ride the response that finishes their turn', async () => {

@@ -440,7 +440,7 @@ export function buildAskCard(doc, item, { relay = null, mode = 'inbox', now = Da
     details.append(el(doc, 'pre', 'inbox-item-detail-text', item.detail));
     if (mode === 'panel') details.open = true;
     card.append(details);
-    // A pipeline gate's images, outside the folded detail (S4.3).
+    // A pipeline gate's images, outside the folded detail.
     appendPipelineCardImages(doc, card, item);
   }
   const outcome = outcomeLine(doc, item, mode);

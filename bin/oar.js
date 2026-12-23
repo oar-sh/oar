@@ -17,7 +17,7 @@ import { RESCUE_DIR_NAME, TAKEOVER_PROGRESS_FILE } from '../server/services/earl
 import {
   NATIVE_BUILD_COMMAND, buildBetterSqlite3, discardSavedSqliteBinding, finishSelfUpdateBuild, needsSourceBuild, prepareSelfUpdateBuild,
 } from '../server/services/native-addon-build-service.mjs';
-import { DB_FILE_NAME, DB_FILE_NAMES, LEGACY_DB_FILE_NAME, resolveDatabaseFile } from '../server/services/database-file.mjs';
+import { DB_FILE_NAME, DB_FILE_NAMES, LEGACY_DB_FILE_NAME, linkWalRefusal, resolveDatabaseFile, sqliteFilePath } from '../server/services/database-file.mjs';
 import { BACKUP_PROGRESS_FILE, BACKUP_WAIT_FILE, backupDatabase, configWarnings, describeBackups, sanitizeReason } from '../server/services/db-backup-service.mjs';
 import { defaultIsProcessAlive, lockHolderMayRun, processIdentity } from '../server/services/relay-singleton-guard.mjs';
 import { createAgentSdkStore } from '../server/services/agent-sdk-store.mjs';
@@ -39,6 +39,9 @@ import {
 import { describeConfiguredTunnel, describeTunnelState } from '../server/services/cloudflared-tunnel-service.mjs';
 import { createPrompter, PromptAborted, runMenu } from '../server/services/oar-cli-menu.mjs';
 import { createWindowsPortCheck, isWsl, isWslNat, windowsPortWarning } from '../server/services/oar-cli-wsl.mjs';
+import {
+  STATUS_EXIT_CODES, compareVersions, describeSide, holdLine, readStorageHold, relayStateLine, silentLockHolder, versionRefusal, versionWarning, versionsLine,
+} from '../server/services/oar-cli-version-gate.mjs';
 import { readEnvValue, windowsSystemToolPath } from '../shared/windows-system-tools.mjs';
 import { checkKillTarget } from '../shared/process-kill-guard.mjs';
 import { createProcessLister } from '../server/services/process-list-service.mjs';
@@ -337,8 +340,10 @@ async function readRelayStatus({ statusUrl, token = '', fetchImpl = globalThis.f
       ? { answer: 'oar', status: body }
       : { answer: 'taken', status: null };
   } catch (error) {
-    // A port that accepts the connection and then stays silent is held too.
-    return { answer: error?.name === 'TimeoutError' || error?.name === 'AbortError' ? 'taken' : 'none', status: null };
+    // A port that accepts the connection and then stays silent is held too
+    // (`silent`: by a relay that is not answering yet, if it holds the lock).
+    const silent = error?.name === 'TimeoutError' || error?.name === 'AbortError';
+    return silent ? { answer: 'taken', status: null, silent: true } : { answer: 'none', status: null };
   }
 }
 
@@ -571,8 +576,10 @@ async function recordOwnerHashInDatabase(ctx, dataDir, secretStore) {
   let db = null;
   let failure = null;
   try {
-    const Database = (await import('better-sqlite3')).default;
-    db = new Database(file.path, { fileMustExist: true, timeout: 5000 });
+    // Not over changes a -wal beside the link still holds: they would no longer fit the file.
+    if (linkWalRefusal(file.path)) throw new Error(`${file.path}-wal beside the link holds changes not yet written in`);
+    const Database = ctx.DatabaseImpl || (await import('better-sqlite3')).default;
+    db = new Database(sqliteFilePath(file.path), { fileMustExist: true, timeout: 5000 });
     const upsert = db.prepare(`INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)
       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`);
     const written = secretStore.recordOwnerHash({
@@ -611,8 +618,9 @@ function cliTokenOf(ctx, paths) {
  * config's token, except between a settings change and its restart: then it
  * still answers on the port and token it was started with, which `oar setup`
  * keeps in `relay-previous.json` until the relay has restarted (`stale`).
+ * `readOnly` (`oar status`, the version gate) leaves that file in place.
  */
-async function findRelay(ctx, paths) {
+async function findRelay(ctx, paths, { readOnly = false } = {}) {
   const token = cliTokenOf(ctx, paths);
   const endpoint = endpointOf(paths.config, token);
   const found = await readRelayStatus({ ...endpoint, fetchImpl: ctx.fetchImpl });
@@ -624,7 +632,7 @@ async function findRelay(ctx, paths) {
       const earlier = await readRelayStatus({ ...before, fetchImpl: ctx.fetchImpl });
       if (earlier.answer === 'oar') return { ...earlier, endpoint: before, stale: true };
     }
-    try { fs.unlinkSync(paths.previousPath); } catch {}
+    if (!readOnly) try { fs.unlinkSync(paths.previousPath); } catch {}
   }
   return { ...found, endpoint, stale: false };
 }
@@ -1617,7 +1625,44 @@ export async function runRestart(options = {}) {
   return { code: outcome.ok ? 0 : 1, reason: outcome.reason };
 }
 
-/** What `oar status` and the menu's header show. */
+// ─── the version gate ────────────────────────────────────────────────────────
+
+/**
+ * Checks this `oar` against the running relay, else against the database,
+ * before `command` runs (versionRefusal: what is refused). Every other
+ * mismatch warns and goes on. `{ ok, check }`, with `code` and `reason`
+ * when refused.
+ */
+export async function cliVersionGate(ctx, command, { args = [], paths = installPaths(ctx) } = {}) {
+  const relay = paths.config ? await findRelay(ctx, paths, { readOnly: true }) : null;
+  const check = await versionsOf(ctx, paths, relay);
+  const refusal = versionRefusal(check, command, args);
+  if (refusal) {
+    const reason = refusal.startsWith('[data]') ? 'DATABASE_FILE' : 'CLI_VERSION_MISMATCH';
+    ctx.logger.error(reason === 'DATABASE_FILE' ? refusal : `[oar] CLI_VERSION_MISMATCH: ${refusal}`);
+    // 78, as the relay's own stops on purpose (sysexits' EX_CONFIG).
+    return { ok: false, code: RELAY_STOP_EXIT_CODE, reason, check };
+  }
+  const warning = versionWarning(check);
+  if (warning) ctx.logger.error(`[oar] ${warning}`);
+  return { ok: true, check };
+}
+
+function versionsOf(ctx, paths, relay) {
+  const lockPath = relayLockPath(ctx, paths);
+  return compareVersions(ctx, { packageVersion: readPackageVersion(ctx.packageRoot), checkout: paths.layout.checkout, dataDir: relayDataDir(ctx, paths), relay, lockPath });
+}
+
+// ─── status ──────────────────────────────────────────────────────────────────
+
+/**
+ * What `oar status` and the menu's header show. Read only: it starts
+ * nothing, writes and removes no file, and opens the database read-only.
+ * `relay`: 'running' (with `hold` when the relay is on hold), 'not answering'
+ * (a live process holds the lock, but the status call times out or is
+ * refused: starting, recovering, crash-looping), 'stopped', 'taken' or
+ * 'unconfigured'.
+ */
 async function collectStatus(ctx, paths = installPaths(ctx)) {
   const status = {
     version: readPackageVersion(ctx.packageRoot),
@@ -1626,10 +1671,19 @@ async function collectStatus(ctx, paths = installPaths(ctx)) {
     warnings: [],
   };
   if (!paths.config) return status;
-  const relay = await findRelay(ctx, paths);
+  const relay = await findRelay(ctx, paths, { readOnly: true });
   const lan = paths.config.localhostOnly === false;
   const { port } = relay.endpoint;
   status.relay = { oar: 'running', taken: 'taken', none: 'stopped' }[relay.answer];
+  if (relay.answer === 'none' || relay.silent) {
+    status.holder = silentLockHolder({ lock: readJsonFile(relayLockPath(ctx, paths)), isProcessAlive: ctx.isProcessAliveImpl, logDir: paths.logDir });
+    if (status.holder) status.relay = 'not answering';
+  }
+  status.hold = relay.answer === 'oar' ? readStorageHold(relay.status) : null;
+  if (status.hold) status.warnings.push(holdLine(status.hold));
+  status.versions = await versionsOf(ctx, paths, relay);
+  const mismatch = versionWarning(status.versions);
+  if (mismatch) status.warnings.push(mismatch);
   status.port = port;
   status.access = lan ? 'lan' : 'local';
   // Without the token: the full URL is `oar url`'s to print.
@@ -1650,27 +1704,30 @@ async function collectStatus(ctx, paths = installPaths(ctx)) {
   return status;
 }
 
-/** `oar status` — exit code 0 when the relay runs, 3 when it does not. */
+/**
+ * `oar status` — exit code 0 when the relay runs (on hold too), 4 when a live
+ * relay process holds the lock but does not answer, 3 when it is stopped,
+ * its port is taken or nothing is set up.
+ */
 export async function runStatus(options = {}) {
   const ctx = cliContext(options);
   const { logger } = ctx;
   const status = await collectStatus(ctx);
-  logger.log(`[oar] OAR ${status.version}`);
   if (status.relay === 'unconfigured') {
+    logger.log(`[oar] OAR ${status.version}`);
     logger.log('[oar] Not set up yet — run: oar setup');
     return { code: 3, reason: 'no-config' };
   }
-  const access = status.access === 'lan' ? 'LAN access' : 'this machine only';
-  if (status.relay === 'running') logger.log(`[oar] The relay is running on port ${status.port} (${access}): ${status.url}`);
-  else if (status.relay === 'stopped') logger.log(`[oar] The relay is stopped (port ${status.port}, ${access}). Start it with: oar start`);
-  else logger.log(`[oar] Port ${status.port} is in use by another program, or by a relay with another token.`);
+  logger.log(`[oar] OAR ${describeSide(status.versions.cli)}`);
+  logger.log(`[oar] ${versionsLine(status.versions)}`);
+  logger.log(`[oar] ${relayStateLine(status)}`);
   if (status.service !== 'unavailable') {
     logger.log(`[oar] Service: ${{ active: 'installed, running', installed: 'installed', none: 'not installed', other: 'not installed (oar.service belongs to another OAR install)' }[status.service]}`);
   }
   if (status.tunnel) logger.log(`[oar] Tunnel: ${status.tunnel}`);
   logger.log(`[oar] Owner token: ${status.ownerToken}`);
   for (const warning of status.warnings) logger.log(`[oar] ${warning}`);
-  return { code: status.relay === 'running' ? 0 : 3, reason: `relay-${status.relay}` };
+  return { code: STATUS_EXIT_CODES[status.relay] ?? 3, reason: `relay-${status.relay.replace(' ', '-')}` };
 }
 
 /**
@@ -2606,8 +2663,8 @@ export async function runBackup(options = {}) {
   for (const warning of configWarnings(paths.config)) ctx.logger.error(warning);
   let source;
   try {
-    const Database = (await import('better-sqlite3')).default;
-    source = new Database(file.path, { readonly: true, fileMustExist: true });
+    const Database = ctx.DatabaseImpl || (await import('better-sqlite3')).default;
+    source = new Database(sqliteFilePath(file.path), { readonly: true, fileMustExist: true });
     const say = { log: (line) => ctx.logger.log(String(line).replace(/^\[backup\]/, '[oar]')), warn: (line) => ctx.logger.error(String(line).replace(/^\[backup\]/, '[oar]')) };
     const result = await backupDatabase({
       source,
@@ -2820,29 +2877,37 @@ async function runMenuCommand(options = {}) {
     ctx.logger.log(usageText());
     return { code: 0, reason: 'status' };
   }
-  const run = (command) => () => command({ ...options, argv: [] });
+  // Each entry passes the version gate as its command would; opening the
+  // menu only reads the status.
+  const gated = (name, action) => async (...args) => {
+    const gate = await (options.versionGate || cliVersionGate)(ctx, name);
+    return gate.ok ? action(...args) : null;
+  };
+  const run = (name, command) => gated(name, () => command({ ...options, argv: [] }));
   return runMenu({
     input: ctx.stdin,
     output: ctx.stdout,
     env: ctx.env,
     loadStatus: () => collectStatus(ctx),
     actions: {
-      start: run(runStart),
-      stop: run(runStop),
-      restart: run(runRestart),
-      url: run(runUrl),
-      setup: run(runSetup),
-      doctor: run(runDoctor),
-      service: async (status) => {
+      start: run('start', runStart),
+      stop: run('stop', runStop),
+      restart: run('restart', runRestart),
+      url: run('url', runUrl),
+      setup: run('setup', runSetup),
+      doctor: run('doctor', runDoctor),
+      service: gated('service', async (status) => {
         const action = { none: 'install', unavailable: 'status', other: 'status' }[status.service] || 'remove';
         if (action === 'remove' && !(await ctx.prompter.yesNo('Remove the service?', { defaultYes: false }))) return null;
         return runService({ ...options, argv: [action] });
-      },
+      }),
       // The files of the running menu were just replaced.
-      update: async () => ((await runUpdate({ ...options, argv: [] })).reason === 'updated' ? { exit: true } : null),
+      update: gated('update', async () => ((await runUpdate({ ...options, argv: [] })).reason === 'updated' ? { exit: true } : null)),
     },
   });
 }
+
+const UNGATED_COMMANDS = new Set(['menu', 'status']);
 
 const COMMANDS = {
   menu: runMenuCommand,
@@ -2884,6 +2949,12 @@ async function main(options = {}) {
     return { code: 2, reason: 'usage' };
   }
   try {
+    // `oar status` and the menu check the versions themselves (the menu
+    // checks each command it runs).
+    if (!UNGATED_COMMANDS.has(parsed.command)) {
+      const gate = await (options.versionGate || cliVersionGate)(cliContext(options), parsed.command, { args: parsed.args });
+      if (!gate.ok) return { code: gate.code, reason: gate.reason };
+    }
     return await { ...COMMANDS, ...options.commands }[parsed.command]({ ...options, argv: parsed.args });
   } catch (error) {
     if (error instanceof PromptAborted) return { code: 130, reason: 'interrupted' };

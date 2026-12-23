@@ -14,6 +14,7 @@ import { WORKING_DIRECTORY_MISSING_CODE, isWorkingDirectoryMissingError } from '
 import { TURN_STALLED_ERROR_CODE, describeTurnStall } from '../../shared/worker-runtime/turn-liveness.mjs';
 import { claudeBillingTotals, claudeSearchTotals, claudeTokenTotals, claudeToolRequests, claudeUsageTotals } from './claude-usage-totals.mjs';
 import { scanPlanBehaviors } from './claude-sdk-adapter.mjs';
+import { createTurnStartReporter } from '../../shared/worker-runtime/turn-started.mjs';
 
 /**
  * The attempt-fencing echo for a row's write bodies. Every publish that names
@@ -74,6 +75,14 @@ export function buildClaudePlanReadyBoardPayload({ message, planText = '', planF
 export function createClaudeTurnPublisher({
   api,
   dbg = () => {},
+  // The worker's finished turns (shared/worker-runtime/finished-turns.mjs):
+  // a result the relay cannot store yet is kept and posted again there, and
+  // the row is never requeued. Without one (tests of other parts), a failed
+  // post requeues as before.
+  finishedTurns = null,
+  // Reports a delivered turn's start and first tool call to the relay
+  // (shared/worker-runtime/turn-started.mjs); built from `api` when absent.
+  turnStartReporter = null,
   takeWorkflowRuns = null,
   // A backend's own reading of a failed request (`{ code, guidance }` or
   // null) and its name in the notes; null for Claude. It gets the error a
@@ -112,6 +121,17 @@ export function createClaudeTurnPublisher({
   turnTokenProvider = null,
   turnTokenCost = null,
 } = {}) {
+  const turnStarts = turnStartReporter || createTurnStartReporter({ api, dbg });
+
+  /**
+   * An action of a delivered turn (never a background continuation's): the
+   * turn began, and a tool line or a sub-agent opening means a tool started.
+   * Reported before the action itself is posted.
+   */
+  function noteTurnAction(message, action) {
+    turnStarts.noteAction(message, action);
+  }
+
   /** `{ code, stableCode }` of a failure code, in the backend's namespace. */
   function failureCodes(code) {
     if (!failureCodePrefix) return { code, stableCode: `claude.${code}` };
@@ -747,9 +767,10 @@ export function createClaudeTurnPublisher({
   }
 
   /**
-   * Returns the outcome: 'published' (the relay took it), 'stale' (another
-   * attempt owns the row), 'failed' (not taken and NOT requeued), or
-   * 'requeued'. A `kind` marks a row whose prompt the CLI already consumed —
+   * Returns the outcome: 'published' (the relay took it), 'kept' (the relay
+   * could not take it yet; the finished turns post it again until it does),
+   * 'stale' (another attempt owns the row), 'failed' (not taken and NOT
+   * requeued), or 'requeued' (no finished-turn store only). A `kind` marks a row whose prompt the CLI already consumed —
    * 'absorbed' (the reply continues through the next, steered message),
    * 'folded' (answered by the turn it was steered into) or 'stopped' (steered
    * into a turn the user stopped) — and such a row is never
@@ -794,26 +815,35 @@ export function createClaudeTurnPublisher({
         ? { id: String(entry.id || '').trim(), attemptId: entry.attemptId || null }
         : { id: String(entry || '').trim(), attemptId: null }))
       .filter((entry) => entry.id);
+    const body = {
+      messageId: message.id,
+      conversationId: message.conversationId,
+      text: String(text || ''),
+      model: model || null,
+      modelOrigin: modelOrigin
+        || (String(message?.model || '').trim().toLowerCase() === 'auto' ? 'auto' : 'manual'),
+      ...(Array.isArray(workflowRuns) && workflowRuns.length ? { workflowRuns } : {}),
+      ...(terminalError ? { terminalError } : {}),
+      ...(terminalError && String(partialText || '').trim() ? { partialText: String(partialText).trim() } : {}),
+      // The relay stamps the assistant message's kind from these: 'absorbed'
+      // renders as merged into the next (steered) user message, 'folded' as
+      // a compact marker on its own message, 'stopped' as a steer the
+      // user's Stop cut off unanswered.
+      ...(responseKind === 'absorbed' ? { absorbed: true } : {}),
+      ...(responseKind && responseKind !== 'absorbed' ? { kind: responseKind } : {}),
+      ...(consumed.length ? { consumedSteerIds: consumed } : {}),
+      ...attemptFields(message),
+    };
     try {
-      await api('POST', '/api/response', {
-        messageId: message.id,
-        conversationId: message.conversationId,
-        text: String(text || ''),
-        model: model || null,
-        modelOrigin: modelOrigin
-          || (String(message?.model || '').trim().toLowerCase() === 'auto' ? 'auto' : 'manual'),
-        ...(Array.isArray(workflowRuns) && workflowRuns.length ? { workflowRuns } : {}),
-        ...(terminalError ? { terminalError } : {}),
-        ...(terminalError && String(partialText || '').trim() ? { partialText: String(partialText).trim() } : {}),
-        // The relay stamps the assistant message's kind from these: 'absorbed'
-        // renders as merged into the next (steered) user message, 'folded' as
-        // a compact marker on its own message, 'stopped' as a steer the
-        // user's Stop cut off unanswered.
-        ...(responseKind === 'absorbed' ? { absorbed: true } : {}),
-        ...(responseKind && responseKind !== 'absorbed' ? { kind: responseKind } : {}),
-        ...(consumed.length ? { consumedSteerIds: consumed } : {}),
-        ...attemptFields(message),
-      });
+      if (finishedTurns) {
+        // The turn ran: its result is kept until the relay takes it, and a
+        // later delivery of the row posts it again instead of running it.
+        // Settle markers (a kind) and callers with their own retry post once.
+        const outcome = await finishedTurns.post(body, { keep: !responseKind && requeueOnFailure });
+        if (outcome === 'gone') return 'failed';
+        return outcome;
+      }
+      await api('POST', '/api/response', body);
       return 'published';
     } catch (error) {
       // A stale_attempt 409 means the row already moved on to another attempt
@@ -827,7 +857,13 @@ export function createClaudeTurnPublisher({
         dbg('response publish failed; not requeuing a consumed prompt', message.id, error?.message || String(error));
         return 'failed';
       }
-      await api('POST', '/api/requeue', { messageId: message.id, ...attemptFields(message) }).catch(() => {});
+      // The relay refused the result itself: the turn ran all the same, so
+      // it is not run again.
+      if (finishedTurns) {
+        dbg('response refused; not requeuing a turn that ran', message.id, error?.message || String(error));
+        return 'failed';
+      }
+      await api('POST', '/api/requeue', { messageId: message.id, ...attemptFields(message), ...turnStarts.requeueFields(message) }).catch(() => {});
       return 'requeued';
     }
   }
@@ -1055,6 +1091,8 @@ export function createClaudeTurnPublisher({
   }
 
   return {
+    noteTurnAction,
+    turnStarts,
     postActivity,
     drainWorkflowRuns,
     dispatchAction,

@@ -9,7 +9,7 @@ import { createPipelineEngine } from './pipeline-engine.mjs';
 import { createPipelineEventBus } from './pipeline-events.mjs';
 import { createPipelineService } from './pipeline-service.mjs';
 
-// Engine tests of sub-pipelines (plan S14.11) with the real service, the
+// Engine tests of sub-pipelines with the real service, the
 // real calls module and fake agent handlers.
 
 const OWNER = { kind: 'person' };
@@ -433,7 +433,7 @@ test('a fan-out calls the child once per item and joins their outputs', async ()
 
 // Two builders make a run's link ({ runId, seq, pipelineId, pipelineKey, state }): the calls
 // module's for read_run's parent, root and children, the engine's for the run viewer's routes.
-test('a run\'s link is the same from the calls tree (parent, root, children) and from the engine (runRef, runTree) (S14.7)', async () => {
+test('a run\'s link is the same from the calls tree (parent, root, children) and from the engine (runRef, runTree)', async () => {
   const h = setup([KID(), CALLER('mid', 'kid'), CALLER('top', 'mid')]);
   const root = await h.trigger('top');
   const mid = h.child(root);

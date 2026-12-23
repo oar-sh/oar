@@ -945,7 +945,7 @@ test('the terminal sign-in code route: the cli token straight over loopback only
   }
 });
 
-// ─── Step tokens (S3.7) ───────────────────────────────────────────────────────
+// ─── Step tokens ───────────────────────────────────────────────────────
 
 /**
  * The policy app with step tokens on: `honoured(conversationId)` stands for
@@ -984,7 +984,7 @@ async function startStepPolicyApp(store, { lockout = createAuthFailureLockout(),
   return { relayAuth, app, ...(await listen(app)) };
 }
 
-test('a step token passes on POST /api/remote-relays/tool alone, as its conversation and never the person (S3.7)', async () => {
+test('a step token passes on POST /api/remote-relays/tool alone, as its conversation and never the person', async () => {
   const { store, cleanup } = makeStore();
   const relay = await startStepPolicyApp(store);
   try {
@@ -1010,7 +1010,7 @@ test('a step token passes on POST /api/remote-relays/tool alone, as its conversa
   }
 });
 
-test('a step token walks the whole route table: every route but the relay_tool one is 403 (S3.7)', async () => {
+test('a step token walks the whole route table: every route but the relay_tool one is 403', async () => {
   const { store, cleanup } = makeStore();
   const relay = await startStepPolicyApp(store);
   try {
@@ -1030,7 +1030,7 @@ test('a step token walks the whole route table: every route but the relay_tool o
   }
 });
 
-test('an unverifiable oart1_ value is 401 and counts toward the lockout; so does a genuine one the relay no longer honours (S3.7)', async () => {
+test('an unverifiable oart1_ value is 401 and counts toward the lockout; so does a genuine one the relay no longer honours', async () => {
   const { store, cleanup } = makeStore();
   const honouredIds = new Set(['conv-live']);
   const relay = await startStepPolicyApp(store, { honoured: (id) => honouredIds.has(id) });
@@ -1072,7 +1072,7 @@ test('an unverifiable oart1_ value is 401 and counts toward the lockout; so does
   }
 });
 
-test('Socket.IO refuses a genuine step token without counting it; a wrong one counts (S3.7)', async () => {
+test('Socket.IO refuses a genuine step token without counting it; a wrong one counts', async () => {
   const { store, cleanup } = makeStore();
   const relay = await startStepPolicyApp(store);
   try {
@@ -1096,7 +1096,7 @@ test('Socket.IO refuses a genuine step token without counting it; a wrong one co
   }
 });
 
-test('the sign-in route refuses a genuine step token (403, no session, not counted); a wrong one is 401 (S3.7)', async () => {
+test('the sign-in route refuses a genuine step token (403, no session, not counted); a wrong one is 401', async () => {
   const { store, cleanup } = makeStore();
   const relay = await startStepPolicyApp(store);
   try {

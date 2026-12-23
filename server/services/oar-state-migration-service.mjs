@@ -22,7 +22,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { DB_FILE_NAMES, LEGACY_DB_FILE_NAME, resolveDatabaseFile, sideFiles } from './database-file.mjs';
+import { DB_FILE_NAMES, LEGACY_DB_FILE_NAME, resolveDatabaseFile, sideFiles, sqliteFilePath } from './database-file.mjs';
 import { resolveOarRoot } from './oar-state-root.mjs';
 import { createRelaySingletonGuard } from './relay-singleton-guard.mjs';
 
@@ -168,7 +168,7 @@ async function loadDatabase(DatabaseImpl) {
 }
 
 function readDbCounts(Database, dbPath, { checkpoint = false } = {}) {
-  const db = new Database(dbPath, checkpoint ? {} : { readonly: true });
+  const db = new Database(sqliteFilePath(dbPath), checkpoint ? {} : { readonly: true });
   try {
     if (checkpoint) db.pragma('wal_checkpoint(TRUNCATE)');
     const integrity = String(db.pragma('integrity_check', { simple: true }) || '');

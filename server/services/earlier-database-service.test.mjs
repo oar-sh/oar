@@ -159,6 +159,11 @@ function adopt(install, overrides = {}) {
 }
 
 const bytes = (file) => fs.readFileSync(file);
+// The size the take-over names for a database: the file with its -wal and
+// -shm, in whole MB, at least 1 (so the pin follows the schema's size).
+const megabytesOf = (dbPath) => Math.max(1, Math.round(['', '-wal', '-shm']
+  .reduce((sum, end) => sum + (fs.statSync(`${dbPath}${end}`, { throwIfNoEntry: false })?.size || 0), 0) / 1048576));
+const bringingOver = (megabytes) => new RegExp(`^\\[data\\] Bringing over .+copilot\\.db \\(${megabytes} MB\\) if it is newer; this can take a few minutes\\.$`);
 // Every file under a folder with its bytes.
 const snapshotDir = (dir) => fs.readdirSync(dir, { recursive: true }).filter((entry) => fs.statSync(path.join(dir, entry)).isFile())
   .sort().map((entry) => [entry, fs.readFileSync(path.join(dir, entry)).toString('base64')]);
@@ -177,6 +182,7 @@ test('the 0.9.13 layout: the newer database in the package and its uploads come 
     fs.writeFileSync(path.join(install.serverDir, 'uploads', UPLOAD), 'upload in the package');
     const earlierBefore = bytes(install.earlierDb);
     const filesBefore = fs.readdirSync(install.earlierDir).sort();
+    const size = megabytesOf(install.earlierDb);
 
     // better-sqlite3 as the relay hands it over, synced commits and all.
     const result = adopt(install, { Database });
@@ -195,7 +201,7 @@ test('the 0.9.13 layout: the newer database in the package and its uploads come 
     assert.equal(fs.readFileSync(path.join(install.uploadDir, UPLOAD), 'utf8'), 'upload in the package');
     assert.equal(fs.existsSync(path.join(install.serverDir, 'uploads', UPLOAD)), true, 'copied, not moved');
     assert.equal(install.logs.length, 3);
-    assert.match(install.logs[0], /^\[data\] Bringing over .+copilot\.db \(1 MB\) if it is newer; this can take a few minutes\.$/);
+    assert.match(install.logs[0], bringingOver(size));
     assert.match(install.logs[1], /^\[data\] Looking at .+copilot\.db took \d+ s \(copy \d+ s, check \d+ s, pinned \d+ s, uploads \d+ s, swap \d+ s\)\.$/);
     assert.match(install.logs[2], /^\[data\] Brought over the database this relay ran on until now, .+ \(1 conversations, 1 messages\), to .+ with 1 upload\(s\); the original is kept as .+copilot\.db\.adopted-.+, the older database that was there in .+\.$/);
     assert.ok(noStaging(install));
@@ -210,6 +216,7 @@ test('a slow take-over says so with its size, at least once a minute and with ea
   try {
     writeDatabase(install.earlierDb, { marker: 'slow', at: '2026-10-20T09:00:00.000Z' });
     writeDatabase(install.pinnedDb, { marker: 'older', at: '2026-10-01T09:00:00.000Z' });
+    const size = megabytesOf(install.earlierDb);
     const progressFile = path.join(install.dataDir, TAKEOVER_PROGRESS_FILE);
     const seen = [];
     const fsImpl = {
@@ -228,7 +235,7 @@ test('a slow take-over says so with its size, at least once a minute and with ea
     assert.equal(seen[0].from, install.earlierDb);
     assert.ok(seen[0].bytes > 0);
     assert.equal(fs.existsSync(progressFile), false, 'gone once it is done');
-    assert.match(install.logs[0], /^\[data\] Bringing over .+copilot\.db \(1 MB\) if it is newer; this can take a few minutes\.$/);
+    assert.match(install.logs[0], bringingOver(size));
     const still = install.logs.filter((line) => /^\[data\] Still bringing over .+copilot\.db: (copy|check|pinned|uploads|swap), \d+ s so far\.$/.test(line));
     assert.ok(still.length >= 2, install.logs.join('\n'));
     assert.ok(install.logs.some((line) => /took \d+ s \(copy \d+ s, check \d+ s, pinned \d+ s, uploads \d+ s, swap \d+ s\)/.test(line)));

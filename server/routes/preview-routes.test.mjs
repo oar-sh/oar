@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import express from 'express';
+import Database from 'better-sqlite3';
 import { once } from 'node:events';
 
 import { listenOnFetchablePort } from '../../tests/helpers/fetchable-port.mjs';
@@ -10,6 +11,7 @@ import {
   normalizePreviewsConfig,
 } from '../services/preview-registry-service.mjs';
 import { createMemoryPreviewStore } from '../services/preview-store.mjs';
+import { applySchema } from '../db-schema.mjs';
 import { createPreviewScopeResolver, registerPreviewRoutes } from './preview-routes.mjs';
 import { routePolicyFor } from '../../shared/relay-route-policy.mjs';
 import { CLI_AGENT_PRINCIPAL, asAgent, asOwner, asPeer, withPrincipal } from '../services/relay-principal-test-harness.mjs';
@@ -31,6 +33,7 @@ async function startApi({
   cardCalls = [],
   registry = createPreviewRegistry({ config }),
   resolveConversationScope,
+  db = null,
 } = {}) {
   const app = express();
   app.use(express.json());
@@ -65,6 +68,7 @@ async function startApi({
     resolvePreviewWorkspaceRoot: () => workspaceRoot,
     recordPreviewCard: (conversationId, preview) => { cardCalls.push({ conversationId, preview }); },
     ...(resolveConversationScope ? { resolveConversationScope } : {}),
+    ...(db ? { db } : {}),
   });
 
   const server = http.createServer(app);
@@ -506,6 +510,74 @@ test('the cli agent token (no conversation) gets no previews; the owner keeps th
   assert.equal((await api.call('/api/previews', { method: 'POST', token: 'agent:', body: { conversationId: 'conv-1', port: 5009 } })).status, 403);
   const owner = await api.call('/api/previews');
   assert.deepEqual(owner.body.previews.map((entry) => entry.targetPort), [5001, 5002]);
+});
+
+// ─── A session's preview switch ─────────────────────────────────────────────
+
+function toolsDb(conversations) {
+  const db = new Database(':memory:');
+  applySchema(db);
+  const now = new Date().toISOString();
+  for (const [id, toolsJson] of Object.entries(conversations)) {
+    db.prepare('INSERT INTO conversations (id, title, tools_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?)').run(id, id, toolsJson, now, now);
+  }
+  return db;
+}
+
+test('a session that has the preview tool off is refused GET, POST and DELETE (TOOL_DISABLED); the owner is not', async (t) => {
+  const db = toolsDb({ 'conv-1': JSON.stringify({ relay_tool: true, preview: false }), 'conv-2': JSON.stringify({ preview: true }) });
+  const api = await startApi({ db });
+  t.after(() => api.close());
+  const { own } = await seedTwoConversations(api);
+  const agent = 'agent:conv-1';
+
+  for (const [method, path, body] of [
+    ['GET', '/api/previews'],
+    ['POST', '/api/previews', { port: 5003 }],
+    ['DELETE', `/api/previews/${own}`],
+  ]) {
+    const refused = await api.call(path, { method, token: agent, ...(body ? { body } : {}) });
+    assert.equal(refused.status, 403, `${method}`);
+    assert.equal(refused.body.code, 'TOOL_DISABLED', `${method}`);
+    assert.equal(refused.body.tool, 'preview');
+    assert.match(refused.body.error, /preview tool is switched off for this session\. The owner can turn it on in the session settings\./);
+  }
+  assert.deepEqual(api.registry.list().map((entry) => entry.targetPort).sort(), [5001, 5002], 'nothing published or closed');
+
+  // The other session has it on; the owner and the cli token are not held to a session's switch.
+  assert.equal((await api.call('/api/previews', { token: 'agent:conv-2' })).status, 200);
+  assert.equal((await api.call('/api/previews', { method: 'POST', token: 'agent:conv-2', body: { port: 5004 } })).status, 200);
+  assert.equal((await api.call('/api/previews?conversationId=conv-1')).status, 200);
+  assert.equal((await api.call('/api/previews', { method: 'POST', body: { conversationId: 'conv-1', port: 5005 } })).status, 200);
+  assert.equal((await api.call(`/api/previews/${own}`, { method: 'DELETE' })).status, 200);
+  const cli = await api.call('/api/previews', { token: 'agent:' });
+  assert.equal(cli.body.code, 'AUTH_PERSON_REQUIRED');
+  // A paired relay's key gets the refusal it had, not the session's switch.
+  const paired = await api.call('/api/previews', { token: 'peer:relay-b' });
+  assert.equal(paired.status, 403);
+  assert.equal(paired.body.code, 'AUTH_PERSON_REQUIRED');
+});
+
+test('a session from before the selection, or with the preview key unset, keeps the preview tool', async (t) => {
+  const db = toolsDb({ 'conv-1': '', 'conv-2': JSON.stringify({ relay_tool: false }) });
+  const api = await startApi({ db });
+  t.after(() => api.close());
+  for (const id of ['conv-1', 'conv-2']) {
+    const published = await api.call('/api/previews', { method: 'POST', token: `agent:${id}`, body: { port: id === 'conv-1' ? 5001 : 5002 } });
+    assert.equal(published.status, 200, `${id}: ${JSON.stringify(published.body)}`);
+  }
+});
+
+test('the preview switch takes effect with the next request, both ways', async (t) => {
+  const db = toolsDb({ 'conv-1': JSON.stringify({ preview: true }) });
+  const api = await startApi({ db });
+  t.after(() => api.close());
+  const setPreview = (on) => db.prepare('UPDATE conversations SET tools_json = ? WHERE id = ?').run(JSON.stringify({ preview: on }), 'conv-1');
+  assert.equal((await api.call('/api/previews', { token: 'agent:conv-1' })).status, 200);
+  setPreview(false);
+  assert.equal((await api.call('/api/previews', { token: 'agent:conv-1' })).body.code, 'TOOL_DISABLED');
+  setPreview(true);
+  assert.equal((await api.call('/api/previews', { token: 'agent:conv-1' })).status, 200);
 });
 
 // ─── "Maximum live previews" ────────────────────────────────────────────────

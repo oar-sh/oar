@@ -30,6 +30,7 @@ import {
   redactTelegramToken,
 } from '../../shared/telegram-api.mjs';
 import { BOT_NAME_MAX } from '../repositories/bot-repository.mjs';
+import { isStorageError } from './storage-health-service.mjs';
 
 export const LINK_CODE_TTL_MS = 10 * 60_000;
 export const LINK_CODE_MAX_TRIES = 5;
@@ -38,6 +39,8 @@ export const LINK_CODE_LENGTH = 8;
 const LINK_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 export const POLL_BACKOFF_MIN_MS = 1_000;
 export const POLL_BACKOFF_MAX_MS = 60_000;
+// While the relay's storage is on hold: the next round is tried this much later.
+export const HELD_POLL_DELAY_MS = 30_000;
 // The updates a poll asks for; the inbound slices handle callback queries.
 export const POLL_ALLOWED_UPDATES = Object.freeze(['message', 'callback_query']);
 export const BOT_POLL_STATES = Object.freeze({
@@ -114,6 +117,12 @@ export function createTelegramBotService({
   pollSeconds = TELEGRAM_MAX_POLL_SECONDS,
   onLinkedUpdate = null,
   links = null,
+  // The storage hold (storage-hold.mjs): while true no round fetches or
+  // handles an update; Telegram keeps them, the offset is not moved.
+  isHeld = () => false,
+  // A storage error while an update is handled or its offset stored: the
+  // hold hears of it, and the round stops (no tight loop, nothing twice).
+  noteStorageError = () => {},
 } = {}) {
   // botId → { chain, stopped, controller, timer, state, error, since, failures }
   const pollers = new Map();
@@ -290,6 +299,7 @@ export function createTelegramBotService({
   async function pollRound(botId, poller, bot, api, signal) {
     // Running from the first request on, not only after Telegram's first answer.
     if (poller.state === BOT_POLL_STATES.idle) setState(poller, BOT_POLL_STATES.polling);
+    if (isHeld()) return HELD_POLL_DELAY_MS;
     let updates;
     try {
       updates = await api.getUpdates({
@@ -327,13 +337,26 @@ export function createTelegramBotService({
     for (const update of updates) {
       const id = Number(update?.update_id);
       if (poller.stopped) return null;
+      if (isHeld()) return HELD_POLL_DELAY_MS; // this one and the rest come again after the hold
       try {
         await handleUpdate(botId, update, api, signal);
       } catch (error) {
+        if (isStorageError(error)) {
+          noteStorageError(error, `bot ${botId}: an update`);
+          return HELD_POLL_DELAY_MS;
+        }
         log('warn', `bot ${botId}: an update could not be handled: ${error?.message || error}`);
       }
+      if (isHeld()) return HELD_POLL_DELAY_MS; // held while it was handled: it may not have been, so it comes again
       if (Number.isSafeInteger(id)) {
-        try { repository.setPollingOffset(botId, id + 1); } catch {}
+        try {
+          repository.setPollingOffset(botId, id + 1);
+        } catch (error) {
+          // Not stored: the next round would hand the same update again.
+          noteStorageError(error, `bot ${botId}: the polling offset`);
+          if (!isStorageError(error)) log('warn', `bot ${botId}: the polling offset could not be stored: ${error?.message || error}`);
+          return HELD_POLL_DELAY_MS;
+        }
       }
     }
     return 0;

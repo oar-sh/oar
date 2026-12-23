@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Script segments (plan S5): the engine's `script` handler, the GPU line's
+ * Script segments: the engine's `script` handler, the GPU line's
  * engine hooks and the paired-relay side of a script step.
  *
  * - Which relay: the segment's `relay`, else its executor's (the pipeline's
@@ -11,6 +11,17 @@
  *   step's inputs, the upstream segments' outputs in the step's item scope and
  *   `run.id` / `run.marker`; any problem fails the step (`placeholder`) before
  *   anything runs.
+ * - A stored script (`script:` instead of `command`): the step runs the
+ *   revision its run keeps (the run's `scripts`, taken with its revision), never
+ *   a newer one. Its program is found when it starts, the run's scripts are
+ *   written to `<run dir>/<step id>.scripts/` and the command is
+ *   `<program...> <script path> <args...>` (pipeline-script-files.mjs); `args`
+ *   and a program list are filled as `command` is. cmd (the named program, or
+ *   a list whose program is cmd) reads its line again, so a filled argument, a
+ *   list item after the program or the path with one of & | < > ^ % ! " or a
+ *   line break is refused (`script_args_cmd`); the line cmd gets is built here
+ *   (cmdCommand). Only on this relay: a step whose relay is another one
+ *   fails with `script_ref_relay` before anything is sent.
  * - Here: pipeline-script-runner.mjs runs it; the GPU slot was taken in
  *   beforeStart (pipeline-resources.mjs) and is freed when the step ends. The
  *   engine's step deadline ends the process tree (`timeout`); a cancel ends it
@@ -42,6 +53,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 
+import { SCRIPT_CMD_UNSAFE_RE, SCRIPT_REF_RELAY, scriptRefRelayText } from '../../shared/pipeline-local-segments.mjs';
 import { FILE_PORT_TYPES, checkPortDef, listItemPort, segmentOutputPorts } from '../../shared/pipeline-ports.mjs';
 import { stripSgr } from '../../shared/task-output-text.mjs';
 import {
@@ -54,10 +66,12 @@ import { createPipelineRunRepository } from '../repositories/pipeline-run-reposi
 import { PIPELINE_PEER_TICKET_PREFIX, pipelineResourceHooks, resourceWaitText, segmentNeeds } from './pipeline-resources.mjs';
 import { pipelineRealPath, pipelineRootOf } from './pipeline-root.mjs';
 import { createScriptHoldover } from './pipeline-script-holdover.mjs';
-import { checkCommand, createProcessProbe, scriptPaths, startScript, validScriptId } from './pipeline-script-runner.mjs';
+import { cmdCommand, resolveScriptProgram } from './pipeline-script-files.mjs';
+import { checkCommand, createProcessProbe, scriptEnv, scriptPaths, startScript, validScriptId } from './pipeline-script-runner.mjs';
 import {
   createLaterCancels,
   createRelaySeen,
+  isLocalRelayName,
   isRelayOfflineError,
   lostLongEnough,
   offlineSkipAfterMs,
@@ -127,7 +141,7 @@ export function scriptRelayName(model, segmentKey) {
   return text(model?.segments?.[segmentKey]?.relay) || text(resolveExecutor(model, segmentKey).relay) || REMOTE_RELAY_LOCAL_ALIAS;
 }
 
-// -- placeholders (a private copy of lane E's filler until the shared one lands) --
+// -- placeholders (a private copy of the shared placeholder filler) --
 
 const PLACEHOLDER = /\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}/g;
 const SECRET_PROBLEM = "secrets are filled only in an http segment's url, headers and body";
@@ -147,7 +161,7 @@ function asText(value) {
   if (typeof value === 'string') return value;
   if (typeof value === 'number' || typeof value === 'boolean') return String(value);
   if (isRef(value)) return value.path;
-  // A list of refs: one path per line (as lane E's shared filler renders it).
+  // A list of refs: one path per line (as the shared placeholder filler renders it).
   if (Array.isArray(value) && value.length && value.every(isRef)) return value.map((item) => item.path).join('\n');
   return JSON.stringify(value);
 }
@@ -274,6 +288,12 @@ export function createPipelineScripts({
   client = () => null,
   selfName = () => '',
   envSource = process.env,
+  // Where this relay runs scripts: a stored script's program is found for it.
+  platform = process.platform,
+  // (scriptId, rev) => { name, code } | null: a kept revision of a pipeline's script.
+  revisionCode = (scriptId, rev) => engine.scriptRevision?.(scriptId, rev) ?? null,
+  // A stored script's program (pipeline-script-files.mjs resolveScriptProgram).
+  resolveProgram = resolveScriptProgram,
   timers = { setTimeout, clearTimeout },
   now = () => Date.now(),
   logger = console,
@@ -285,7 +305,7 @@ export function createPipelineScripts({
   processProbe = createProcessProbe(),
   holdoverFs = undefined,
   // ({ runId, stepId, inputs, home, ports }) => { ok, inputs } | a refusal: a ticket's input files copied
-  // here (S6.2), each checked on what this relay measured against the home's file port `ports` names.
+  // here, each checked on what this relay measured against the home's file port `ports` names.
   placeInputs = null,
   // ({ ctx, cwd }) => { ok, inputs, ports } | a refusal: the step's inputs with this relay's files
   // checked on what it measured (`cwd`: the script's here, null when it runs elsewhere).
@@ -330,6 +350,46 @@ export function createPipelineScripts({
 
   // -- the home side: the engine's handler ------------------------------------------
 
+  const argText = (value) => (typeof value === 'string' ? value : asText(value));
+
+  /**
+   * A stored script's command and files: { ok, command, scripts } or a
+   * failure. The run's kept revisions only; `args` and `program` filled.
+   */
+  function storedScript(ctx, fill) {
+    const name = ctx.segment.script;
+    const kept = isMap(ctx.run.scripts) ? ctx.run.scripts : {};
+    if (!isMap(kept[name])) return { ok: false, code: 'script_unknown', message: `this run keeps no revision of script ${name}; a new run takes the pipeline's scripts as they are then` };
+    const scripts = [];
+    for (const [keptName, pin] of Object.entries(kept)) {
+      const found = isMap(pin) ? revisionCode(pin.id, pin.rev) : null;
+      if (!found) return { ok: false, code: 'script_start', message: `revision ${pin?.rev} of script ${keptName}, which this run keeps, cannot be read` };
+      scripts.push({ name: keptName, code: found.code });
+    }
+    const args = fill(Array.isArray(ctx.segment.args) ? ctx.segment.args : []);
+    const program = Array.isArray(ctx.segment.program) ? fill(ctx.segment.program) : { value: ctx.segment.program ?? 'auto', problems: [] };
+    const problems = [...args.problems, ...program.problems];
+    if (problems.length) return { ok: false, code: 'placeholder', message: problems.map((problem) => problem.message).join('; '), findings: problems.map((problem) => problem.message) };
+    const code = scripts.find((entry) => entry.name === name).code;
+    const found = resolveProgram({
+      program: Array.isArray(program.value) ? program.value.map(argText) : program.value,
+      name,
+      shebang: code.startsWith('#!'),
+      platform,
+      env: scriptEnv(envSource),
+    });
+    if (!found.ok) return found;
+    const file = path.join(scriptPaths(dataDir, ctx.run.id, ctx.step.id).scripts, name);
+    const tail = [file, ...args.value.map(argText)];
+    if (!found.cmd) return { ok: true, command: [...found.argv, ...tail], scripts };
+    // cmd: the program list's own arguments, the path and the arguments, all on the line cmd reads again.
+    const own = Array.isArray(program.value) ? found.argv.slice(1) : [];
+    const checked = [...own.map((entry, index) => [entry, `program[${index + 1}]`]), [file, `the script's path ${file}`], ...tail.slice(1).map((entry, index) => [entry, `args[${index}]`])];
+    const unsafe = checked.find(([entry]) => SCRIPT_CMD_UNSAFE_RE.test(entry));
+    if (unsafe) return { ok: false, code: 'script_args_cmd', message: `${unsafe[1]}: cmd reads its line again, so it may hold none of & | < > ^ % ! " and no line break` };
+    return { ok: true, command: cmdCommand(found.argv, tail), verbatim: true, scripts };
+  }
+
   function prepare(ctx, inputs = ctx.inputs) {
     const key = ctx.step.segment;
     const executor = resolveExecutor(ctx.model, key);
@@ -338,17 +398,22 @@ export function createPipelineScripts({
       upstream: upstreamOf(repo.stepsOfRun(ctx.run.id), ctx.model, ctx.step.itemKey),
       run: { id: ctx.run.id, marker: runMarker(ctx.run) },
     };
-    const command = fillPlaceholders(ctx.segment.command, scope);
+    const stored = ctx.segment.script !== undefined;
+    const command = stored ? { value: null, problems: [] } : fillPlaceholders(ctx.segment.command, scope);
     const cwd = fillPlaceholders(typeof executor.cwd === 'string' ? executor.cwd : '', scope);
     const problems = [...command.problems, ...cwd.problems];
     if (problems.length) {
       return { ok: false, code: 'placeholder', message: problems.map((problem) => problem.message).join('; '), findings: problems.map((problem) => problem.message) };
     }
+    const script = stored ? storedScript(ctx, (value) => fillPlaceholders(value, scope)) : null;
+    if (script && !script.ok) return script;
     const minutes = Number(ctx.segment.timeout_minutes);
     return {
       ok: true,
       relayName: scriptRelayName(ctx.model, key),
-      command: command.value,
+      command: script ? script.command : command.value,
+      ...(script ? { scripts: script.scripts } : {}),
+      ...(script?.verbatim ? { verbatim: true } : {}),
       cwd: cwd.value,
       // No timeout, or a longer one, is the longest a script may run (1440 min).
       timeoutMs: Number.isFinite(minutes) && minutes > 0 ? Math.min(minutes * 60_000, limits.timeoutMaxMs) : limits.timeoutMaxMs,
@@ -374,6 +439,8 @@ export function createPipelineScripts({
       command: plan.command,
       cwd: plan.cwd,
       inputs: plan.inputs,
+      ...(plan.scripts ? { scripts: plan.scripts } : {}),
+      ...(plan.verbatim ? { verbatim: true } : {}),
       ports: plan.ports,
       relay: REMOTE_RELAY_LOCAL_ALIAS,
       envSource,
@@ -383,6 +450,9 @@ export function createPipelineScripts({
         touchedAt = at;
         ctx.touch();
       },
+      // The pid is stored before the runner awaits anything after the spawn (the job assign
+      // on Windows): a relay that dies then leaves a pid restoreHere watches, not a second copy.
+      onSpawn: (pid) => { ctx.setState({ where: 'here', pid }); },
     });
     if (!started.ok) return ctx.fail(failureOf(started));
     const entry = { attempt: step.attempt, kill: started.kill, stopped: false };
@@ -434,7 +504,7 @@ export function createPipelineScripts({
     polls.set(ctx.step.id, handle);
   }
 
-  /** Restore of a script that ran here: end it only when its pid and start time both match (orphan ruling). */
+  /** Restore of a script that ran here: end it only when its pid and start time both match. */
   async function restoreHere(ctx, state) {
     const pid = Number(state?.pid);
     const lost = (message) => ctx.fail({ code: 'lost_on_restart', message });
@@ -716,9 +786,15 @@ export function createPipelineScripts({
 
   const handler = {
     async start(ctx) {
+      // A pipeline's own scripts run on its own relay only: refused before anything is sent.
+      const relayName = scriptRelayName(ctx.model, ctx.step.segment);
+      const stored = ctx.segment.script !== undefined;
+      if (stored && !isLocalRelayName(relayName, selfName())) {
+        return ctx.fail({ code: SCRIPT_REF_RELAY, message: scriptRefRelayText(relayName) });
+      }
       let plan = prepare(ctx);
       if (!plan.ok) return ctx.fail(failureOf(plan));
-      const where = resolveRelay(plan.relayName);
+      const where = stored ? { local: true } : resolveRelay(plan.relayName);
       if (where.failure) return ctx.fail(where.failure);
       if (typeof checkInputs === 'function') {
         // This relay's files go on with what it measured, checked against the step's ports before any start;
@@ -879,6 +955,9 @@ export function createPipelineScripts({
         asRelay: text(selfName()),
         envSource,
         onOutput: (bytes) => { ticket.logBytes += Number(bytes) || 0; },
+        // Its restart record (pid, no start time yet) before the runner awaits the job assign:
+        // a relay that dies then holds the pid over at boot instead of running a second copy.
+        onSpawn: (pid) => { holdover.record(ticket, { pid }); },
       });
     } catch (error) {
       started = { ok: false, code: 'script_start', message: String(error?.message || error) };

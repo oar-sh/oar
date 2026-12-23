@@ -1,5 +1,5 @@
 /**
- * A step_result-only session (plan S3.7, pipeline executors with
+ * A step_result-only session (pipeline executors with
  * `tools: decision` or `tools: false`): the CLI gets one tool, step_result,
  * and nothing else.
  *

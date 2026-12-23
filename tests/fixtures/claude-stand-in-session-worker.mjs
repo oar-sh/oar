@@ -10,11 +10,15 @@
 // (the agent SDK folder above all) into `worker-records/` beside the relay's
 // config.json (the test relay's state root), then speaks the worker contracts
 // of shared/worker-runtime: the socket link, the heartbeat, and one canned
-// reply per delivered message.
+// reply per delivered message. Each reply's record names the OAR tools the
+// Claude worker would put into its `relay` server for that turn, read from the
+// launch env and the delivery with the worker's own code
+// (tests/session-tools-tab.spec.mjs).
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { claudeToolSelection, resolveDeliveredSessionTools, sessionToolsFromEnv } from '../../server/claude-worker/claude-session-tools.mjs';
 import { resolveBuildId } from '../../shared/build-id.mjs';
 import { createApiClient } from '../../shared/worker-runtime/api-client.mjs';
 import { createHeartbeatController } from '../../shared/worker-runtime/heartbeat.mjs';
@@ -90,13 +94,22 @@ const api = createApiClient({
 });
 
 let activeMessageId = null;
+// The session's tool selection as the Claude worker keeps it.
+let sessionTools = sessionToolsFromEnv(process.env);
 
 async function answer(pending) {
   const message = pending?.message || pending;
   if (!message?.id) return false;
   activeMessageId = message.id;
+  sessionTools = resolveDeliveredSessionTools(sessionTools, pending?.settings);
+  const oarTools = claudeToolSelection(sessionTools).oarTools;
+  const text = `${STAND_IN_REPLY_PREFIX} ${String(message.text || '').trim()}`;
+  // Written before the reply goes out: once the page shows it, its record
+  // is there. A reply that fails takes its entry back out.
+  const entry = { messageId: message.id, text, oarTools };
+  record.replies.push(entry);
+  writeJson(recordFile, record);
   try {
-    const text = `${STAND_IN_REPLY_PREFIX} ${String(message.text || '').trim()}`;
     const attempt = message.attemptId ? { attemptId: message.attemptId } : {};
     await api('POST', '/api/stream', {
       messageId: message.id,
@@ -114,12 +127,12 @@ async function answer(pending) {
       modelOrigin: 'manual',
       ...attempt,
     });
-    record.replies.push({ messageId: message.id, text });
-    writeJson(recordFile, record);
     log('answered', message.id);
     return true;
   } catch (error) {
     log('answer failed', error?.message || String(error));
+    record.replies = record.replies.filter((reply) => reply !== entry);
+    writeJson(recordFile, record);
     await api('POST', '/api/requeue', { messageId: message.id, ...(message.attemptId ? { attemptId: message.attemptId } : {}) }).catch(() => {});
     return false;
   } finally {

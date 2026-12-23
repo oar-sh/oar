@@ -16,7 +16,7 @@ const named = (columns) => columns.split(',').map((name) => `@${name.trim()}`).j
 // Columns a run or step update may set (every other one is fixed once written).
 export const RUN_MUTABLE = Object.freeze([
   'rev', 'state', 'manual_start', 'inputs_json', 'outputs_json', 'error_json', 'hold_json', 'counters_json', 'wait_reason', 'project_ref_json',
-  'pins_json', 'started_at', 'ended_at', 'settled_at',
+  'pins_json', 'scripts_json', 'started_at', 'ended_at', 'settled_at',
 ]);
 export const STEP_MUTABLE = Object.freeze([
   'rev', 'settled_at', 'state', 'wait_reason', 'executor_json', 'conversation_id', 'relay', 'inputs_json', 'outputs_json', 'error_json', 'feedback_json',
@@ -53,7 +53,7 @@ export const PIPELINE_RUN_SQL = Object.freeze({
       json_extract(p.model_json, '$.run.queue_cap') AS queue_cap
     FROM pipeline_runs r JOIN pipelines p ON p.id = r.pipeline_id
     GROUP BY r.pipeline_id`,
-  // A root run and the runs of its call tree (S14.7), the root first, then by depth.
+  // A root run and the runs of its call tree, the root first, then by depth.
   runTree: `SELECT * FROM pipeline_runs WHERE id = @root OR root_run_id = @root ORDER BY depth, created_at, seq LIMIT @limit`,
 
   stepById: `SELECT * FROM pipeline_steps WHERE id = ?`,

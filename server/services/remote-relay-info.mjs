@@ -10,6 +10,7 @@ import {
 } from '../../shared/remote-relay-contract.mjs';
 import { isOpenAIImageModelId } from '../../shared/openai-image-options.mjs';
 import { OPENAI_IMAGE_PRESETS_PATH } from '../../shared/openai-image-spend.mjs';
+import { publicStorageHold } from './storage-hold-signals.mjs';
 
 // relay_info for remote-relay-dispatcher.mjs, and the reading of a target's
 // catalogue it shares with create_session, send and the model checks: which
@@ -451,6 +452,8 @@ export function createRemoteRelayInfo({ call, relayGroups, refuse, browser = () 
       acceptsAgentPrompts: ctx.relay.local ? true : (remoteRelays ? remoteRelays.inbound !== false : null),
       // Whether send and create_session may carry images and image there.
       imageInputs: ctx.relay.local ? true : remoteRelays?.imageInputs === true,
+      // null, or the relay's storage hold: send, create_session and the like answer RELAY_STORAGE_HOLD until it resumes.
+      storageHold: publicStorageHold(status.storageHold),
       ...(ctx.relay.local ? {
         sessionRules: `create_session: at most ${REMOTE_RELAY_LIMITS.localActiveSessions} sessions you started may work at the same time; a session an agent created cannot create sessions unless the owner allowed it for that session (mayCreateSessions); sessions run on this relay's accounts. update_session: sessions you started freely, any other (the owner's, another agent's, your creator's) after the owner's Allow (once per conversation).`,
       } : {}),
@@ -463,6 +466,8 @@ export function createRemoteRelayInfo({ call, relayGroups, refuse, browser = () 
       },
       relayModes: Array.isArray(status.supportedRelayModes) ? status.supportedRelayModes : [],
       defaultRelayMode: toText(status.defaultRelayMode) || null,
+      // The keys create_session and update_session take in tools; none: an older OAR, which takes no tools.
+      ...(Array.isArray(status.toolKeys) ? { toolKeys: status.toolKeys.map(toText).filter(Boolean).slice(0, 50) } : {}),
       // The session groups a create_session there may name (`group`).
       ...(verbose ? groups : summaryGroups(groups)),
       ...(imagePresets ? { imagePresets } : {}),

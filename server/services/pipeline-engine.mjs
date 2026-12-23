@@ -1,6 +1,6 @@
 'use strict';
 
-// The pipeline engine (plan S2, [contract] ENGINE v2): runs and steps,
+// The pipeline engine: runs and steps,
 // sequencing, step results, the failure policy, the queue and `parallel`,
 // paused and autostart, restart recovery and the change events. It moves a
 // run from segment to segment; segment handlers do the steps.
@@ -11,14 +11,19 @@
 // restore) are made after the transition that asked for them, never inside
 // it, and their ctx calls are transitions of their own. After every
 // transition the run is advanced: segments whose inputs are there get a
-// step, and ready steps start up to the run's step limit (E3: 1 in S2).
+// step, and ready steps start up to the run's step limit.
 //
 // Revisions: a run is pinned to the head revision when it is triggered and
 // re-pinned to the head when it starts; runRevision(run) is the one read of
-// that pin and applies to new attempts. A child run (S14) is never
+// that pin and applies to new attempts. A child run is never
 // re-pinned: it takes its revision from its root's pins_json, written when
 // the root starts. A step records the revision it
-// started on (`rev`), and a started step reads only that one.
+// started on (`rev`), and a started step reads only that one. With its
+// revision a run takes the newest revision of each of the pipeline's own
+// scripts its segments name (`scripts_json`, { <name>: { id, rev } }); a
+// retry in the same run and a restart keep that code. A root's pins_json
+// holds those of every pipeline in its tree too (`scripts`, by pipeline id),
+// and a child takes them at its start.
 //
 // Holds: `hold_json` is a list of entries { id, kind, stepId, itemKey,
 // cardId, cardDeferred, dismissed, pending, options, target, since, gate }. The run
@@ -54,6 +59,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { PIPELINE_SEGMENT_TYPE, runOutputs } from '../../shared/pipeline-calls.mjs';
 import { WAIT_CONTROL_TYPE, controlPortType, controlWaitText, declaredControl, switchInput, switchValue } from '../../shared/pipeline-controls.mjs';
 import { parsePipelineText } from '../../shared/pipeline-format.mjs';
+import { scriptUses } from '../../shared/pipeline-local-segments.mjs';
 import { FANOUT_ITEM_PORTS, FANOUT_TYPE, JOIN_TYPE, compareItemKeys, fanoutPlan, itemKeyOf, readItemKey } from '../../shared/pipeline-fanout.mjs';
 import { checkPortValue, readSegmentInput, segmentOutputPorts } from '../../shared/pipeline-ports.mjs';
 import { createPipelineRunRepository } from '../repositories/pipeline-run-repository.mjs';
@@ -70,7 +76,7 @@ export const PIPELINE_CARD_SYSTEM = 'pipeline_hold';
 // An owner_gate step's own card: no beforeOwnerCard hook defers it.
 export const PIPELINE_GATE_SYSTEM = 'pipeline_gate';
 export const PIPELINE_CHANGED_SOCKET_EVENT = 'pipelines_changed';
-// `stall` (S16's pipeline_stall card) is shown but does not hold the run (E3).
+// `stall` (the pipeline_stall card) is shown but does not hold the run.
 export const PIPELINE_HOLD_KINDS = Object.freeze(['failure', 'route_loop', 'step', 'paused', 'pipeline_paused', 'stall']);
 
 export const PIPELINE_ENGINE_LIMITS = Object.freeze({
@@ -81,7 +87,7 @@ export const PIPELINE_ENGINE_LIMITS = Object.freeze({
   sendBackOptions: 6,
   runsPage: 20,
   runsPageMax: 200,
-  // The runs a call tree shows (S14.7); a root's tree holds at most this many (S14.3).
+  // The runs a call tree shows; a root's tree holds at most this many.
   runTree: 1000,
   stallCheckMs: 60_000,
   deadlineGraceMs: 2 * 60_000,
@@ -95,7 +101,7 @@ export const PIPELINE_ENGINE_DEFAULTS = Object.freeze({
   retries: 0,
   then: 'stop',
   maxSendbacks: 2,
-  // S13.8: run.max_steps, read from the run's pin (FANOUT ruling 1).
+  // run.max_steps, read from the run's pin.
   stepLimit: 4,
   maxParallel: 4,
   maxItems: 100,
@@ -145,6 +151,8 @@ function fail(code, message, details) {
 
 const ACTIVE_STEP_STATES = Object.freeze(['ready', 'waiting', 'running', 'held']);
 const ENDED_RUN_STATES = Object.freeze(['succeeded', 'failed', 'cancelled', 'skipped']);
+// A step's deadline that comes during a storage hold is tried again this much later.
+const HELD_RETRY_MS = 30_000;
 // Hold kinds tied to one step row; they end when the row is superseded.
 const SUPERSEDED_HOLD_KINDS = Object.freeze(['failure', 'route_loop', 'step', 'stall']);
 // Hold kinds the owner answers on a card (or in the run view).
@@ -169,14 +177,14 @@ const ordinal = (n) => `${n}${n % 10 === 1 && n % 100 !== 11 ? 'st' : n % 10 ===
 /**
  * What in a step's outputs does not fit its segment's output ports:
  * [{ code, message }]. Every port check of a result goes through here.
- * For step_result a problem refuses the call (decision 19, ask_f7a2b25332b6:
+ * For step_result a problem refuses the call (so
  * the agent fixes it in the same turn; a turn that ends without an accepted
  * result is a failed attempt); for outputs a handler hands in it is a
  * failed attempt at once.
  */
 export function checkStepOutputs(segment, outputs, schemas = {}, model = null) {
   const problems = [];
-  // With the model, a join's list ports are derived from its wiring (S13.2).
+  // With the model, a join's list ports are derived from its wiring.
   const ports = segmentOutputPorts(segment, model);
   const known = new Set(ports.map((port) => port.name));
   for (const key of Object.keys(outputs)) {
@@ -261,7 +269,7 @@ export function stepRelayId(relay, selfRelayId) {
   return !id || id === 'self' || id === 'this' || id === text(selfRelayId) ? '' : id;
 }
 
-/** A pipeline whose executors include one permanent session runs serially (decision 18). */
+/** A pipeline whose executors include one permanent session runs serially. */
 export function hasPermanentExecutor(model) {
   if (model?.executor?.kind === 'permanent') return true;
   return Object.values(isMap(model?.segments) ? model.segments : {}).some((segment) => segment?.executor?.kind === 'permanent');
@@ -289,7 +297,7 @@ export function createPipelineEngine({
   cards = null,
   emit = null,
   onChange = null,
-  // S14: the sub-pipeline calls (server/services/pipeline-calls.mjs); without them a run calls nothing.
+  // The sub-pipeline calls (server/services/pipeline-calls.mjs); without them a run calls nothing.
   calls = null,
   liveConversationId = (id) => id,
   sessionActivity = () => null,
@@ -302,6 +310,9 @@ export function createPipelineEngine({
     setInterval: (fn, ms) => setInterval(fn, ms),
     clearInterval: (handle) => clearInterval(handle),
   },
+  // The storage hold: while true no run advances, no deadline fires and no
+  // stall is told (each writes); poke() after it advances what waited.
+  isHeld = () => false,
   logger = console,
 } = {}) {
   if (!db) throw new Error('createPipelineEngine needs db');
@@ -341,7 +352,7 @@ export function createPipelineEngine({
     return { rev: run.rev, model: modelAt(run.pipeline_id, run.rev) };
   }
   const graphOf = (run) => graphAt(run.pipeline_id, runRevision(run).rev);
-  // The fanouts of a revision with their bodies and joins (S13.2).
+  // The fanouts of a revision with their bodies and joins.
   const plans = new Map();
   function planAt(pipelineId, rev) {
     const key = `${pipelineId}:${rev}`;
@@ -349,9 +360,41 @@ export function createPipelineEngine({
     return plans.get(key);
   }
   const planOf = (run) => planAt(run.pipeline_id, runRevision(run).rev);
+  /**
+   * The scripts a run keeps for `model`: those of `kept` it names, and the
+   * newest revision of the others; null when it names none.
+   */
+  function scriptPins(pipelineId, model, kept = null) {
+    const names = [...scriptUses(model).keys()];
+    if (!names.length || typeof pipelines.scripts?.pinned !== 'function') return null;
+    const have = isMap(kept) ? kept : {};
+    const fresh = pipelines.scripts.pinned(pipelineId, names.filter((name) => !isMap(have[name])));
+    const out = {};
+    for (const name of names) if (isMap(have[name]) || fresh[name]) out[name] = have[name] || fresh[name];
+    return out;
+  }
+  /**
+   * The scripts each pipeline of a root's call tree keeps at its pinned
+   * revision ({ <id>: rev }): { <id>: { <name>: { id, rev } } }, those of
+   * `kept` ({ <id>: { <name>: pin } }) kept. Pipelines that name none are left out.
+   */
+  function treeScriptPins(pins, kept = null) {
+    const out = {};
+    for (const [pipelineId, rev] of Object.entries(isMap(pins) ? pins : {})) {
+      const found = scriptPins(pipelineId, modelAt(pipelineId, rev), isMap(kept) ? kept[pipelineId] : null);
+      if (found) out[pipelineId] = found;
+    }
+    return out;
+  }
+  /** The scripts the root's pin tree keeps for child run `run`'s pipeline, or null (none, or a tree pinned without them). */
+  function childScriptPins(run) {
+    const root = repo.runById(run.root_run_id || run.parent_run_id);
+    const pins = parseJson(root?.pins_json, null);
+    return isMap(pins?.scripts) && isMap(pins.scripts[run.pipeline_id]) ? pins.scripts[run.pipeline_id] : null;
+  }
   /** The fanout whose body holds `segment`, or null. */
   const bodyFanout = (plan, segment) => plan.bodyOf.get(segment)?.[0] || null;
-  /** A started step reads the revision it started on (B1). */
+  /** A started step reads the revision it started on. */
   const stepModel = (step, run) => modelAt(run.pipeline_id, step.rev);
 
   /** The pipeline's head (the pipelines row): its view, or null when it is gone. */
@@ -375,7 +418,7 @@ export function createPipelineEngine({
     const list = parseJson(run?.hold_json, []);
     return Array.isArray(list) ? list : [];
   };
-  // E3: a `stall` entry (S16's pipeline_stall card) is shown but does not hold the run.
+  // A `stall` entry (the pipeline_stall card) is shown but does not hold the run.
   const holdsRun = (entry) => !entry.pending && entry.kind !== 'stall';
   const holding = (holds) => holds.some(holdsRun);
 
@@ -399,6 +442,8 @@ export function createPipelineEngine({
       parentStepId: row.parent_step_id,
       rootRunId: row.root_run_id,
       depth: row.depth,
+      // The pipeline's own scripts the run keeps; left out when it uses none.
+      ...(row.scripts_json ? { scripts: parseJson(row.scripts_json, {}) } : {}),
       createdAt: row.created_at,
       startedAt: row.started_at,
       endedAt: row.ended_at,
@@ -444,7 +489,7 @@ export function createPipelineEngine({
   }
 
   function currentIn(current, segment, itemKey) {
-    // E4: the step's own scope, else the enclosing ones ('split#3/x#1' -> 'split#3' -> '').
+    // The step's own scope, else the enclosing ones ('split#3/x#1' -> 'split#3' -> '').
     let scope = itemKey;
     for (;;) {
       const found = current.get(scopeKey(segment, scope));
@@ -459,7 +504,7 @@ export function createPipelineEngine({
 
   // -- change events ------------------------------------------------------------
 
-  // Socket payloads, one per run per tick (S9); relay events go out at once.
+  // Socket payloads, one per run per tick; relay events go out at once.
   const socketQueue = new Map();
   let socketFlush = false;
   function flushSockets() {
@@ -613,7 +658,7 @@ export function createPipelineEngine({
   /** The bus tap asks this before it forwards a session's event (nit 9). */
   const watches = (conversationId) => watched.has(text(conversationId));
 
-  // In-memory per running step: its last activity (E8), the stall it was told, its timeout timer.
+  // In-memory per running step: its last activity, the stall it was told, its timeout timer.
   const activity = new Map();
   const stallTold = new Set();
   const deadlines = new Map();
@@ -665,6 +710,8 @@ export function createPipelineEngine({
         return true;
       }),
       setDeadline: guard('setDeadline', (live, ms) => setDeadline(live, ms)),
+      // What the step spent, onto the run's counters (not guarded: see addRunCounts).
+      count: (key, amounts) => addRunCounts(step.run_id, key, amounts),
       setSession: guard('setSession', (live, { conversationId = null, relay = null, executor = null } = {}) => {
         repo.updateStep(live.id, {
           conversation_id: text(conversationId) || null,
@@ -728,6 +775,7 @@ export function createPipelineEngine({
     const ms = Math.max(0, Date.parse(at) - now());
     const handle = timers.setTimeout(() => {
       deadlines.delete(step.id);
+      if (isHeld()) return armDeadline(step, new Date(now() + HELD_RETRY_MS).toISOString());
       const live = stepIsLive(step.id, step.attempt);
       if (!live || live.state !== 'running') return;
       callHandler(live.id, 'onEvent', routedEvent(live, { kind: 'timeout', at: iso() }));
@@ -798,9 +846,9 @@ export function createPipelineEngine({
   }
 
   /**
-   * The card's homes in order (ruling a): the step's session, then the
+   * The card's homes in order: the step's session, then the
    * session that triggered the run; a child run's go on with its parent
-   * step's and run's, up to the root (S14).
+   * step's and run's, up to the root.
    */
   function cardHomes(run, step) {
     const homes = [];
@@ -855,7 +903,7 @@ export function createPipelineEngine({
     if (entry.kind === 'route_loop') question = `Pipeline ${key}, run ${run.seq}: ${step?.segment} routed back ${PIPELINE_ENGINE_LIMITS.routeLoops} times. Continue?`;
     else if (entry.kind === 'step') question = entry.question || `Pipeline ${key}, run ${run.seq}: step ${step?.segment} needs you`;
     else question = `Pipeline ${key}, run ${run.seq}: step ${step?.segment} failed (attempt ${step?.attempt}). What now?`;
-    // A card of an item step names its item ("split item 3 of 10", S13.6).
+    // A card of an item step names its item ("split item 3 of 10").
     const label = itemLabel(step);
     if (label) question = `${question} [${label}]`;
     const detail = entry.kind === 'step'
@@ -864,7 +912,7 @@ export function createPipelineEngine({
     return { kind: entry.kind, system: entry.gate ? PIPELINE_GATE_SYSTEM : PIPELINE_CARD_SYSTEM, question, options: (entry.options || []).map((option) => (typeof option === 'string' ? option : option.label)), detail };
   }
 
-  /** Raises the entry's card unless a beforeOwnerCard hook defers it (E8); an owner_gate's card is not asked. */
+  /** Raises the entry's card unless a beforeOwnerCard hook defers it; an owner_gate's card is not asked. */
   function raiseHoldCard(run, entry, { askHooks = true, skip = [] } = {}) {
     const step = entry.stepId ? repo.stepById(entry.stepId) : null;
     const card = cardFor(run, entry);
@@ -897,7 +945,7 @@ export function createPipelineEngine({
 
   function holdOptions(run, step, kind) {
     if (kind === 'route_loop') return [{ label: 'Continue (20 more)', action: 'continue', step: step.id }, { label: 'Stop run', action: 'stop' }];
-    // An item out of retries (S13.5): retry its failed step, drop the item, or stop.
+    // An item out of retries: retry its failed step, drop the item, or stop.
     if (readItemKey(step.item_key)) {
       return [
         { label: 'Retry this item', action: 'retry_item', step: step.id, item: step.item_key },
@@ -922,7 +970,7 @@ export function createPipelineEngine({
     schedule(run.id);
   }
 
-  /** S16: raise a deferred hold card now (the maintainer gave up or timed out). */
+  /** Raise a deferred hold card now (the maintainer gave up or timed out). */
   function raiseOwnerCard(runId, stepId = null, { note = '' } = {}) {
     const run = loadRun(runId);
     const entry = holdsOf(run).find((hold) => hold.cardDeferred && (!stepId || hold.stepId === stepId));
@@ -1061,7 +1109,7 @@ export function createPipelineEngine({
     return true;
   }
 
-  /** Records a result; answers { ok, state, problems? }. Port problems make it a failed attempt (ruling b). */
+  /** Records a result; answers { ok, state, problems? }. Port problems make it a failed attempt. */
   // `checked`: the beforeResult hooks already looked at the outputs (a
   // step_result); else they run here (a script, http or join result), and
   // their problems fail the step.
@@ -1075,7 +1123,7 @@ export function createPipelineEngine({
       failStep(step, { code: 'port_check', message: 'the outputs must be a JSON object keyed by output port names' });
       return { ok: false, state: 'failed', problems: [{ code: 'port_shape', message: 'the outputs must be a JSON object' }] };
     }
-    // A `pipeline` step's outputs are its child run's, checked against the child's `outputs:` at its end (S14.1).
+    // A `pipeline` step's outputs are its child run's, checked against the child's `outputs:` at its end.
     const problems = segment.type === PIPELINE_SEGMENT_TYPE ? [] : checkStepOutputs(segment, outputs, isMap(model.schemas) ? model.schemas : {}, model);
     if (!problems.length && !checked) ({ outputs } = beforeResult(step, run, segment, outputs, problems));
     if (problems.length) {
@@ -1099,7 +1147,7 @@ export function createPipelineEngine({
   function failStep(step, errorInput, patch = {}) {
     if (!ACTIVE_STEP_STATES.includes(step.state)) return false;
     // An attempt that ends after a refused result (deadline, cancel, ...)
-    // hands the kept problems on as findings (PV2 ruling 3).
+    // hands the kept problems on as findings.
     const kept = handlerState(step).__refusal?.problems;
     const findings = Array.isArray(errorInput?.findings) ? errorInput.findings : (Array.isArray(kept) && kept.length ? kept : null);
     const error = {
@@ -1108,7 +1156,7 @@ export function createPipelineEngine({
       ...(findings ? { findings: findings.slice(0, 50).map((entry) => String(entry).slice(0, 500)) } : {}),
     };
     const ended = endStep(step, 'failed', { ...patch, error_json: json(error) });
-    // S14: `retry: false` (a refused call, a child cancelled by hand) skips the retries left.
+    // `retry: false` (a refused call, a child cancelled by hand) skips the retries left.
     applyFailurePolicy(ended, { retry: errorInput?.retry !== false });
     schedule(step.run_id);
     return true;
@@ -1171,15 +1219,37 @@ export function createPipelineEngine({
 
   // -- failure policy, send-back -----------------------------------------------------
 
+  // The run's counters: send-backs and route loops, and what its steps
+  // spent (addRunCounts: images, audio), kept when the others change.
   function counters(run) {
     const value = parseJson(run.counters_json, {}) || {};
-    return { sendbacks: isMap(value.sendbacks) ? value.sendbacks : {}, routeLoops: Number(value.routeLoops) || 0 };
+    return { ...(isMap(value) ? value : {}), sendbacks: isMap(value.sendbacks) ? value.sendbacks : {}, routeLoops: Number(value.routeLoops) || 0 };
+  }
+
+  /**
+   * Adds `amounts` (numbers) to the run's counters under `key` ("audio":
+   * { clips, seconds, usd }). Counted even after the step ended: a try
+   * cancelled mid-way was still spent.
+   */
+  function addRunCounts(runId, key, amounts = {}) {
+    if (!/^[a-z][a-z0-9_]{0,31}$/.test(String(key || '')) || ['sendbacks', 'routeLoops'].includes(key) || !isMap(amounts)) return false;
+    const run = repo.runById(runId);
+    if (!run) return false;
+    const count = counters(run);
+    const entry = isMap(count[key]) ? { ...count[key] } : {};
+    for (const [name, value] of Object.entries(amounts)) {
+      if (!Number.isFinite(value)) continue;
+      entry[name] = Math.round(((Number(entry[name]) || 0) + value) * 1e6) / 1e6;
+    }
+    count[key] = entry;
+    repo.updateRun(runId, { counters_json: json(count) }, iso());
+    return true;
   }
 
   /**
    * The failed attempts of the step's segment in its scope that count
    * against its retries: newest first, until it last succeeded, was
-   * superseded or an owner's Retry started a fresh activation (S14).
+   * superseded or an owner's Retry started a fresh activation.
    * lost_on_restart does not count; cancel_step does.
    */
   function failedInARow(step) {
@@ -1227,14 +1297,14 @@ export function createPipelineEngine({
   }
 
   /**
-   * A send-back to `target` from `from` (E5, decision 29): in the sender's
+   * A send-back to `target` from `from`: in the sender's
    * scope, `target` and what depends on it are superseded; active steps
    * among them are cancelled; `target` gets a new attempt.
    */
   function sendBack(run, from, target, feedback = [], { activation = false } = {}) {
     const graph = graphOf(run);
     // The scope the send-back works in: the sender's, or the enclosing one
-    // when the target is outside the sender's fanout body (S13.5).
+    // when the target is outside the sender's fanout body.
     const item = readItemKey(from.item_key);
     const inBody = item && bodyFanout(planOf(run), target) === item.fanout;
     const itemKey = item && !inBody ? from.item_key.slice(0, Math.max(0, from.item_key.lastIndexOf('/'))) : from.item_key;
@@ -1248,7 +1318,7 @@ export function createPipelineEngine({
     const set = graph.dependents(target, { live });
     const at = iso();
     // A superseded fanout takes its items along: every row under it is
-    // superseded, and their send-back counts start fresh (S13.5).
+    // superseded, and their send-back counts start fresh.
     const containers = new Set();
     const superseded = [];
     const supersede = (row) => {
@@ -1283,7 +1353,7 @@ export function createPipelineEngine({
     // The router's note (a gate's "redo: darker") is the target's feedback.
     const note = typeof noteInput === 'string' && noteInput.trim() ? [noteInput.trim().slice(0, 2000)] : [];
     const feedback = [{ fromStep: step.id, segment: step.segment, attempt: step.attempt, route: target, findings: note }];
-    // The owner's own routes (gates) are no loop to guard against (S14).
+    // The owner's own routes (gates) are no loop to guard against.
     if (type !== 'owner_gate') {
       const count = counters(run);
       if (count.routeLoops >= PIPELINE_ENGINE_LIMITS.routeLoops) {
@@ -1313,7 +1383,7 @@ export function createPipelineEngine({
       if (source.kind === 'segment') {
         const item = readItemKey(step.item_key);
         if (item && item.fanout === source.segment && FANOUT_ITEM_PORTS.includes(source.port)) {
-          // E4 in an item scope: F.item is element i of the items the fanout step resolved, F.index is i.
+          // In an item scope: F.item is element i of the items the fanout step resolved, F.index is i.
           const fanoutStep = step.parent_step_id ? repo.stepById(step.parent_step_id) : null;
           const items = parseJson(fanoutStep?.inputs_json, {})?.items;
           value = source.port === 'index' ? item.index : (Array.isArray(items) ? items[item.index] : undefined);
@@ -1349,13 +1419,13 @@ export function createPipelineEngine({
     return { values, problems };
   }
 
-  // -- the scheduler (E3) ---------------------------------------------------------------
+  // -- the scheduler ---------------------------------------------------------------
 
   const inputRequired = (input) => input.port?.required !== false && input.port?.default === undefined;
 
   /** What a segment without a current step is now: 'ready', 'skip' or 'wait'. */
   function decide(graph, current, key, itemKey, plan = null) {
-    // A join is ready when its fanout step has succeeded (E4, S13.4); it
+    // A join is ready when its fanout step has succeeded; it
     // gathers its inputs from the item scopes itself.
     const joined = plan?.joinOf.get(key);
     if (joined) {
@@ -1379,7 +1449,7 @@ export function createPipelineEngine({
     let verdict = 'ready';
     for (const input of graph.inputs(key)) {
       if (input.source.kind !== 'segment' || !graph.has(input.source.segment)) continue;
-      // In an item scope the scope's own fanout gives item and index (E4).
+      // In an item scope the scope's own fanout gives item and index.
       if (item && item.fanout === input.source.segment && FANOUT_ITEM_PORTS.includes(input.source.port)) continue;
       const step = currentIn(current, input.source.segment, itemKey);
       if (step?.state === 'succeeded') continue;
@@ -1392,15 +1462,15 @@ export function createPipelineEngine({
     return verdict;
   }
 
-  /** E3, S13.8: run.max_steps of the run's pinned revision (FANOUT ruling 1), default 4. */
+  /** run.max_steps of the run's pinned revision, default 4. */
   function stepLimit(run) {
     const value = runRevision(run).model?.run?.max_steps;
     return Number.isInteger(value) && value > 0 ? value : PIPELINE_ENGINE_DEFAULTS.stepLimit;
   }
 
   /**
-   * E3 reading (a): holds that stop new steps. A step held on the owner (kind
-   * step) and a stall entry do not. A pause still pending does (S2.6: the
+   * Holds that stop new steps. A step held on the owner (kind
+   * step) and a stall entry do not. A pause still pending does (the
    * run holds at the next step boundary): the running steps finish, no new
    * one starts.
    */
@@ -1408,7 +1478,7 @@ export function createPipelineEngine({
     || (entry.pending && (entry.kind === 'paused' || entry.kind === 'pipeline_paused')));
 
   /**
-   * The item scopes of a run's live fanout steps (S13.4): one per item that
+   * The item scopes of a run's live fanout steps: one per item that
    * is not dropped, each with the fanout's body segments, in item order.
    */
   function itemScopes(run, graph, plan, current) {
@@ -1427,8 +1497,8 @@ export function createPipelineEngine({
 
   /**
    * Keeps each running fanout step's progress, and completes it once every
-   * item has ended (S13.4); answers true when one completed. The step's
-   * result is { count } (FANOUT ruling 4), written here, not port-checked:
+   * item has ended; answers true when one completed. The step's
+   * result is { count }, written here, not port-checked:
    * item and index are per-scope ports and never stored on the fanout row.
    */
   function settleFanouts(run, plan, current) {
@@ -1530,11 +1600,11 @@ export function createPipelineEngine({
 
   function startStep(run, step, current) {
     const at = iso();
-    // The attempt starts on the run's pin (B1): from here on it reads only this revision.
+    // The attempt starts on the run's pin: from here on it reads only this revision.
     repo.updateStep(step.id, { state: 'running', rev: run.rev, wait_reason: null, started_at: at }, at);
     const running = repo.stepById(step.id);
     const segment = stepModel(running, run).segments?.[step.segment] || {};
-    // A join reads its inputs per item when it starts (S13.4), not from its own scope.
+    // A join reads its inputs per item when it starts, not from its own scope.
     const { values, problems } = segment.type === JOIN_TYPE ? { values: {}, problems: [] } : resolveInputs(run, running, current);
     repo.updateStep(step.id, { inputs_json: json(values) }, iso());
     const started = repo.stepById(step.id);
@@ -1550,6 +1620,7 @@ export function createPipelineEngine({
   }
 
   function advance(runId) {
+    if (isHeld()) return;
     let run = repo.runById(runId);
     if (!run || !['running', 'holding'].includes(run.state)) return;
     const graph = graphOf(run);
@@ -1558,7 +1629,7 @@ export function createPipelineEngine({
 
     // Segments that can now be decided get a step: ready, or skipped. The
     // run's own scope holds the segments outside every fanout body; each
-    // item of a running fanout is a scope of its body (S13.4).
+    // item of a running fanout is a scope of its body.
     for (let changed = true; changed;) {
       changed = false;
       const current = currentSteps(repo.stepsOfRun(run.id));
@@ -1577,11 +1648,11 @@ export function createPipelineEngine({
 
     let current = currentSteps(repo.stepsOfRun(run.id));
     let live = [...current.values()].filter((row) => ACTIVE_STEP_STATES.includes(row.state));
-    // E3: what takes one of run.max_steps. A container (a fanout waiting on
+    // What takes one of run.max_steps. A container (a fanout waiting on
     // its items) and a step held on the owner (a gate, ctx.hold) do not
     // (R1, reading (a)). A step that waits in beforeStart for a resource
     // (session cap, GPU queue) does: the resource is freed from outside the
-    // run, so this cannot deadlock (FANOUT ruling 5).
+    // run, so this cannot deadlock.
     // A wait_control step takes no slot either: it does no work and waits on
     // the owner, so a control left off never keeps other steps from starting.
     const controlGate = (row) => graph.segment(row.segment)?.type === WAIT_CONTROL_TYPE;
@@ -1608,7 +1679,7 @@ export function createPipelineEngine({
     if (startsAllowed(run)) {
       let occupied = live.filter(counted).length;
       const limit = stepLimit(run);
-      // max_parallel counts items in flight (started, not ended, not dropped), not steps (S13.1).
+      // max_parallel counts items in flight (started, not ended, not dropped), not steps.
       const inFlight = new Map();
       for (const [fanout, { body }] of plan.fanouts) {
         const fanoutStep = current.get(scopeKey(fanout, ''));
@@ -1617,7 +1688,7 @@ export function createPipelineEngine({
         const max = graph.segment(fanout)?.max_parallel;
         inFlight.set(fanout, { items: progress.inFlight, max: Number.isInteger(max) && max > 0 ? max : PIPELINE_ENGINE_DEFAULTS.maxParallel });
       }
-      // E3 order: segment order in the file, then the item index (#2 before #10).
+      // Order: segment order in the file, then the item index (#2 before #10).
       const candidates = live.filter((row) => row.state === 'ready' || row.state === 'waiting')
         .sort((a, b) => (graph.index.get(a.segment) - graph.index.get(b.segment)) || compareItemKeys(a.item_key, b.item_key));
       for (const row of candidates) {
@@ -1657,7 +1728,7 @@ export function createPipelineEngine({
     run = repo.runById(run.id);
     if (!live.length && run.state === 'running' && !holding(holdsOf(run))) {
       // A failed step that no policy picked up never ends a run as a success;
-      // a dropped item's failed step does not count (S13.5).
+      // a dropped item's failed step does not count.
       const dropped = droppedItems(plan, current);
       const failed = [...current.values()].find((row) => row.state === 'failed' && !dropped.has(row.item_key));
       if (failed) endRun(run, 'failed', { code: 'step_failed', message: `step ${failed.segment} failed`, stepId: failed.id });
@@ -1665,7 +1736,7 @@ export function createPipelineEngine({
     }
   }
 
-  /** A run ends as a success; one whose pipeline declares `outputs:` (S14) ends with them, or failed when one is missing. */
+  /** A run ends as a success; one whose pipeline declares `outputs:` ends with them, or failed when one is missing. */
   function endSucceeded(run, current) {
     const { model } = runRevision(run);
     if (!Array.isArray(model.outputs)) return endRun(run, 'succeeded');
@@ -1715,12 +1786,12 @@ export function createPipelineEngine({
   }
 
   /**
-   * A queued run starts: re-pinned to the head and its inputs checked again
-   * (S8). A check that fails ends it as failed, with the reason.
+   * A queued run starts: re-pinned to the head and its inputs checked again.
+   * A check that fails ends it as failed, with the reason.
    */
   function startQueuedRun(run, top) {
     const at = iso();
-    // S14: a child keeps the revision its root pinned; a root that calls
+    // A child keeps the revision its root pinned; a root that calls
     // pipelines pins its call tree with its start, or waits for it.
     const rev = run.parent_run_id ? run.rev : top.version;
     const model = run.parent_run_id ? modelAt(run.pipeline_id, rev) : top.model;
@@ -1729,7 +1800,9 @@ export function createPipelineEngine({
       if (run.wait_reason !== tree.wait) repo.updateRun(run.id, { wait_reason: tree.wait }, at);
       return null;
     }
-    const pins = tree.pins ? { pins_json: json(tree.pins) } : {};
+    // The tree's pins take the scripts of each pipeline in it, in the same write (none: left out).
+    const treeScripts = tree.pins ? treeScriptPins(tree.pins.pins) : {};
+    const pins = tree.pins ? { pins_json: json({ ...tree.pins, ...(Object.keys(treeScripts).length ? { scripts: treeScripts } : {}) }) } : {};
     const checked = checkRunInputs(model, parseJson(run.inputs_json, {}), { measure });
     if (checked.problems.length) {
       repo.updateRun(run.id, { rev, state: 'running', started_at: at }, at);
@@ -1739,7 +1812,10 @@ export function createPipelineEngine({
         problems: checked.problems,
       });
     }
-    repo.updateRun(run.id, { rev, ...pins, inputs_json: json(checked.values), state: 'running', started_at: at, wait_reason: null }, at);
+    // Its scripts are taken with its revision, in the same write; a child
+    // takes those its root pinned with its revision.
+    const scripts_json = json(scriptPins(run.pipeline_id, model, run.parent_run_id ? childScriptPins(run) : null));
+    repo.updateRun(run.id, { rev, ...pins, scripts_json, inputs_json: json(checked.values), state: 'running', started_at: at, wait_reason: null }, at);
     const started = repo.runById(run.id);
     tell('run_started', started, null, { from: 'queued', to: 'running' });
     schedule(run.id);
@@ -1747,7 +1823,7 @@ export function createPipelineEngine({
   }
 
   /**
-   * Starts queued runs of a pipeline while it has free slots (decision 18);
+   * Starts queued runs of a pipeline while it has free slots;
    * reads the head only. A run that fails its input check at start ends, and
    * that end asks for promotion again: the call inside is noted and done once
    * the outer pass is through, never on that pass's stale list.
@@ -1781,7 +1857,7 @@ export function createPipelineEngine({
       for (const run of queued) note(run, run.parent_run_id ? 'child pipeline paused' : run.manual_start ? 'waiting for a manual start' : 'the pipeline is paused');
       return;
     }
-    // A child runs its root's pin (S14): the head's draft or problems do not hold it.
+    // A child runs its root's pin: the head's draft or problems do not hold it.
     const usable = top.state === 'active' && top.usable;
     const parallel = effectiveParallel(top);
     let place = 0;
@@ -1826,7 +1902,7 @@ export function createPipelineEngine({
     if (utf8Bytes(inputs ?? {}) > PIPELINE_ENGINE_LIMITS.runInputs) fail(PIPELINE_RUN_ERRORS.invalid, `the inputs are larger than ${PIPELINE_ENGINE_LIMITS.runInputs} bytes`, { field: 'inputs' });
     const dedupe = text(dedupeKey).slice(0, 500) || null;
     const parentRun = parent?.runId ? repo.runById(parent.runId) : null;
-    // S14: a child takes the revision its root pinned, never the head's.
+    // A child takes the revision its root pinned, never the head's.
     const pin = parentRun && calls ? calls.childPin(parentRun, top.key) : null;
     const runId = randomId(PIPELINE_RUN_ID_PREFIX);
     const at = iso();
@@ -1858,17 +1934,17 @@ export function createPipelineEngine({
       updated_at: at,
     };
     const duplicate = (existing) => ({ ok: true, runId: existing.id, seq: existing.seq, state: existing.state, duplicate: true });
-    // Lookup, seq and insert in one synchronous transaction (S7).
+    // Lookup, seq and insert in one synchronous transaction.
     const answer = db.transaction(() => {
       if (dedupe) {
         const existing = repo.runByDedupe(top.id, dedupe);
         if (existing) return duplicate(existing);
       }
-      // S14.3: a call too deep, in a cycle or over the tree's size leaves no row.
+      // A call too deep, in a cycle or over the tree's size leaves no row.
       const refused = parentRun && calls ? calls.guard(parentRun, top.id) : null;
       if (refused) return { ok: false, state: null, code: refused.code, reason: refused.message };
       base.seq = repo.nextSeq(top.id);
-      // A trigger the caller already refused (S7.4: an event loop) is a skip with its reason.
+      // A trigger the caller already refused (an event loop) is a skip with its reason.
       if (isMap(skip) && !parentRun) return insertSkipped(base, text(skip.code) || 'skipped', text(skip.message).slice(0, 2000) || 'skipped');
       // A child runs its pin: the head's draft, problems or pause queue it (promotePass) but never skip it.
       if (!parentRun && (top.state !== 'active' || !top.usable)) {
@@ -1885,7 +1961,7 @@ export function createPipelineEngine({
       base.inputs_json = json(checked.values);
       const autostart = typeof model.run?.autostart === 'boolean' ? model.run.autostart : PIPELINE_ENGINE_DEFAULTS.autostart;
       // The owner's manual Run is itself the start; a call from another run
-      // is no trigger; everything else obeys autostart (ruling c).
+      // is no trigger; everything else obeys autostart.
       const manual = kind !== 'manual' && kind !== 'pipeline' && !autostart;
       const parallel = effectiveParallel(top);
       const active = repo.countInStates(top.id, ['running', 'holding']);
@@ -1980,7 +2056,7 @@ export function createPipelineEngine({
         const step = stepOf(run, stepId || hold?.stepId);
         if (step.state !== 'failed' || step.superseded_at || !hold) fail(PIPELINE_RUN_ERRORS.runState, 'only the failed step a run holds for can be retried', { state: step.state });
         dropHolds(run.id, (entry) => entry.id === hold.id);
-        // The owner's Retry starts a fresh activation (S14).
+        // The owner's Retry starts a fresh activation.
         insertStep(repo.runById(run.id), { segment: step.segment, itemKey: step.item_key, parentStepId: step.parent_step_id, feedback: feedbackOf(step), activation: true });
         schedule(run.id);
         break;
@@ -2012,7 +2088,7 @@ export function createPipelineEngine({
         break;
       }
       case 'retry_item': {
-        // S13.5: a fresh activation of the item's failed step only, not of the whole item.
+        // A fresh activation of the item's failed step only, not of the whole item.
         needsStarted();
         const itemKey = text(item);
         if (!readItemKey(itemKey)) fail(PIPELINE_RUN_ERRORS.invalid, 'item must be an item key such as split#3', { field: 'item' });
@@ -2025,7 +2101,7 @@ export function createPipelineEngine({
         break;
       }
       case 'drop_item': {
-        // S13.5: the item's running steps are cancelled (not failed), its index
+        // The item's running steps are cancelled (not failed), its index
         // kept on the fanout step; the join and recover read it there.
         needsStarted();
         const itemKey = text(item);
@@ -2073,8 +2149,8 @@ export function createPipelineEngine({
 
   /**
    * step_result { run, step, outputs, status: ok|failed, note } from the
-   * step's own session (S5). Structural errors refuse the call; a port check
-   * that fails is a failed attempt (ruling b, S15).
+   * step's own session. Structural errors refuse the call; a port check
+   * that fails is a failed attempt.
    */
   function submitStepResult({ run: runId, step: stepId, outputs, status = 'ok', note = '', caller = {} } = {}) {
     const run = loadRun(runId);
@@ -2096,7 +2172,7 @@ export function createPipelineEngine({
       return { ok: true, run: run.id, step: step.id, state: 'succeeded', attempt: step.attempt, runState: repo.runById(run.id).state };
     }
     if (step.state === 'failed' && !step.superseded_at && handlerState(step).__refusal) {
-      // A late result for an attempt its refusal already failed (PV2 ruling 4).
+      // A late result for an attempt its refusal already failed.
       fail(PIPELINE_RUN_ERRORS.stepNotRunning, `attempt ${step.attempt} already failed after a refusal`, { state: step.state, attempt: step.attempt });
     }
     if (step.state !== 'running' || step.superseded_at) fail(PIPELINE_RUN_ERRORS.stepNotRunning, `step ${step.segment} is ${step.superseded_at ? 'superseded' : step.state}, not running`, { state: step.state });
@@ -2118,10 +2194,10 @@ export function createPipelineEngine({
     }
     if (!problems.length) ({ outputs } = beforeResult(current, run, segment, outputs, problems));
     if (problems.length) {
-      // Refused (decision 19): no outputs, no state change, the step keeps
+      // Refused: no outputs, no state change, the step keeps
       // running; the problems stay on the row for the turn's end, a restart
       // or the deadline (turnEndedWithoutResult, failStep). The fifth
-      // refusal of one attempt fails it at once (PV2 ruling 3).
+      // refusal of one attempt fails it at once.
       const messages = problems.map((problem) => problem.message);
       const count = (Number(handlerState(current).__refusal?.count) || 0) + 1;
       const state = { ...handlerState(current), __refusal: { problems: messages, at: iso(), count } };
@@ -2228,11 +2304,11 @@ export function createPipelineEngine({
    * The step's turn ended without an accepted step_result (the agent handler
    * calls this through ctx once it knows the turn was its own). After a
    * refused result it is a failed attempt at once, the refusal's problems in
-   * the feedback, no reminder; else the handler decides (decision 13: one
+   * the feedback, no reminder; else the handler decides (one
    * reminder, then "no result"). Answers 'failed' or 'no_call'.
    */
   function turnEndedWithoutResult(stepInput) {
-    // Read from the row: the refusal may predate a restart (PV2 ruling 1).
+    // Read from the row: the refusal may predate a restart.
     const step = repo.stepById(stepInput?.id) || stepInput;
     const refusal = handlerState(step).__refusal;
     if (!refusal) return 'no_call';
@@ -2244,11 +2320,11 @@ export function createPipelineEngine({
     return { kind: event.kind, runId: step.run_id, stepId: step.id, itemKey: step.item_key, conversationId: step.conversation_id || null, at: event.at || iso(), data: event };
   }
 
-  // Card answers that come before recover has finished wait for it (S2).
+  // Card answers that come before recover has finished wait for it.
   let recovering = false;
   const heldAnswers = [];
 
-  /** An event from the bus (E6): to the step it names, or to every active step of the session it names. */
+  /** An event from the bus: to the step it names, or to every active step of the session it names. */
   function noteEvent(event) {
     if (!isMap(event)) return 0;
     if (event.kind === 'card_answered' || event.kind === 'card_closed') {
@@ -2287,7 +2363,7 @@ export function createPipelineEngine({
     return null;
   }
 
-  /** An answer applies only while a hold still holds that card (S2). */
+  /** An answer applies only while a hold still holds that card. */
   function cardAnswered(event) {
     const askId = text(event.askId);
     const found = askId ? findCard(askId) : null;
@@ -2327,7 +2403,7 @@ export function createPipelineEngine({
     return true;
   }
 
-  /** A card cancelled under the run (its session deleted): raised again at the next home (S3). */
+  /** A card cancelled under the run (its session deleted): raised again at the next home. */
   function cardClosed(event) {
     const askId = text(event.askId);
     const found = askId ? findCard(askId) : null;
@@ -2411,12 +2487,12 @@ export function createPipelineEngine({
       schedule(run.id);
     }
     promoteQueued(id);
-    // S14: a root waiting for a pipeline of its call tree may start after this save.
+    // A root waiting for a pipeline of its call tree may start after this save.
     if (calls) for (const other of new Set(repo.liveRuns().filter((run) => run.state === 'queued').map((run) => run.pipeline_id))) promoteQueued(other);
   }
 
   /**
-   * Boot (S2.8, S10, S11, S16): end hooks of rows not settled run again;
+   * Boot: end hooks of rows not settled run again;
    * running and held steps are picked up by their handlers; overdue
    * deadlines get a grace; hold cards are reconciled; queued runs stay queued.
    */
@@ -2488,9 +2564,9 @@ export function createPipelineEngine({
     }
   }
 
-  /** E8: tells onStall once per quiet period for a running step without a wait_reason. */
+  /** Tells onStall once per quiet period for a running step without a wait_reason. */
   function checkStalls() {
-    if (!hooks.onStall.length) return 0;
+    if (!hooks.onStall.length || isHeld()) return 0;
     let told = 0;
     for (const [stepId, mark] of activity) {
       if (stallTold.has(stepId)) continue;
@@ -2515,13 +2591,15 @@ export function createPipelineEngine({
   }
   let stallTimer = null;
 
-  /** S16: a run re-pinned to another revision of its pipeline; one write. Running steps keep theirs. */
+  /** A run re-pinned to another revision of its pipeline; one write. Running steps keep theirs. */
   function repinRun(runId, rev, actor = null) {
     const run = loadRun(runId);
     const wanted = Number(rev);
     if (!Number.isInteger(wanted) || wanted < 1) fail(PIPELINE_RUN_ERRORS.invalid, 'rev must be a revision number', { field: 'rev' });
-    modelAt(run.pipeline_id, wanted);
-    repo.updateRun(run.id, { rev: wanted }, iso());
+    const model = modelAt(run.pipeline_id, wanted);
+    // The scripts it keeps stay; one only the new revision names is taken now.
+    const scripts = run.state === 'queued' ? {} : { scripts_json: json(scriptPins(run.pipeline_id, model, parseJson(run.scripts_json, null))) };
+    repo.updateRun(run.id, { rev: wanted, ...scripts }, iso());
     tell('run_repinned', repo.runById(run.id), null, { from: String(run.rev), to: String(wanted), ...(actor?.kind ? { actor: actor.kind } : {}) });
     schedule(run.id);
     return { ok: true, runId: run.id, rev: wanted };
@@ -2532,10 +2610,10 @@ export function createPipelineEngine({
   function readRun(runId, { view = 'full' } = {}) {
     const run = loadRun(runId);
     const steps = repo.stepsOfRun(run.id).map(stepView);
-    // S14.7: the run's place in its call tree ({ parent, root, children }).
+    // The run's place in its call tree ({ parent, root, children }).
     const tree = calls ? calls.treeOf(run) : {};
     if (view === 'compact') {
-      // S13.9: a fanout's item steps fold into counts per body segment and
+      // A fanout's item steps fold into counts per body segment and
       // state (the newest attempt per item); the fanout's own step shows
       // its result ({ count }) as a result, not as ports.
       const compact = steps.filter((step) => !step.itemKey).map(({ id, segment, itemKey, attempt, state, waitReason, superseded, conversationId, outputs }) => ({
@@ -2606,7 +2684,7 @@ export function createPipelineEngine({
   }
 
   /**
-   * The call tree run `runId` is in (S14.7), read from its root: { rootRunId,
+   * The call tree run `runId` is in, read from its root: { rootRunId,
    * runs: [{ ...link, parentRunId, parentStepId, depth }] with the root
    * first, then by depth, and truncated when it holds more than the limit.
    */
@@ -2663,9 +2741,9 @@ export function createPipelineEngine({
     unsubscribe?.();
   }
 
-  // -- fanout and join (S13): built-in handlers; the scopes are the engine's ----------------
+  // -- fanout and join: built-in handlers; the scopes are the engine's ----------------
 
-  /** A join's outputs, gathered per item from the scopes of its fanout step (S13.4, FANOUT ruling 3). */
+  /** A join's outputs, gathered per item from the scopes of its fanout step. */
   function joinOutputs(stepId) {
     const step = repo.stepById(stepId);
     const run = repo.runById(step.run_id);
@@ -2688,7 +2766,7 @@ export function createPipelineEngine({
       // A container: no step slot, no stall (R1); advance() starts the items and keeps the progress.
       return ctx.wait(`items 0/${items.length} done`, { children: true });
     },
-    // The progress and the item set come back from the item rows and handler_json (S13.4).
+    // The progress and the item set come back from the item rows and handler_json.
     restore(ctx) {
       if (!fanoutState(repo.stepById(ctx.step.id))) return this.start(ctx);
       schedule(ctx.run.id);
@@ -2734,6 +2812,9 @@ export function createPipelineEngine({
       return runRevision(row);
     },
     repinRun,
+    treeScriptPins,
+    /** A kept revision of a pipeline's script: { name, code } or null. */
+    scriptRevision: (scriptId, rev) => pipelines.scripts?.revisionCode?.(scriptId, rev) ?? null,
     raiseOwnerCard,
     pipelineChanged,
     answerCard,

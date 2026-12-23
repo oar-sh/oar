@@ -837,3 +837,14 @@ test('a thinking block the turn left open sends its held-back tail with the resu
   // Nothing more to flush on a later result.
   assert.deepEqual(normalizer.normalize({ type: 'result', subtype: 'success', num_turns: 1, duration_api_ms: 10 }).map((a) => a.channel), ['result']);
 });
+
+test('a tool_use block marks its activity line as a tool start', async () => {
+  const { isToolStartAction } = await import('../../shared/worker-runtime/turn-started.mjs');
+  const normalizer = createSdkMessageNormalizer();
+  const actions = normalizer.normalize({
+    type: 'assistant',
+    parent_tool_use_id: null,
+    message: { id: 'msg-1', content: [{ type: 'tool_use', id: 'tool-1', name: 'Bash', input: { command: 'ls' } }] },
+  });
+  assert.deepEqual(actions.filter((action) => action.channel === 'activity').map(isToolStartAction), [true]);
+});

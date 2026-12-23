@@ -46,6 +46,7 @@ import { TASK_OUTPUT_NONE_MESSAGES } from '../public/app/task-console-render.mjs
 import { createClaudeApiStopNoteLedger } from '../services/plan-usage-claude-api.mjs';
 import { notPerson, principalLabel, principalOf } from '../services/relay-principal.mjs';
 import { AUTH_ERROR_CODES } from '../../shared/relay-route-policy.mjs';
+import { registerTurnStartedRoute } from './messages-turn-started-route.mjs';
 import {
   admitRemoteRelayRequest,
   readRemoteRelayRequest,
@@ -1471,6 +1472,8 @@ export function registerMessagesRoutes(app, deps) {
     settleRelayAbortControlsForQueueMessage,
     settleRelaySubagentAbortControlsForQueueMessage,
   });
+
+  registerTurnStartedRoute(app, { auth, db, stmts, touchCli: deps.touchCli, staleAttemptLog });
 
   registerMessagesWorkerClaimRoutes(app, deps, {
     getCursorProviderSettings,

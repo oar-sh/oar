@@ -97,6 +97,26 @@ test('a subscription turn refused after the chat moved to the key: its follow-up
   assert.deepEqual(app.queueChanges, ['usage-limit-on-api-key']);
 });
 
+test('a pause written inside the turn\'s transaction goes with it, and is told only after the commit', () => {
+  const app = setupChat();
+  const plan = app.service.planPause({ terminalError: refusal, conversationId: 'conv-1', providerType: 'claude', chatProviderType: 'claude', queueRow: app.queueRow() });
+  assert.throws(() => app.db.transaction(() => {
+    const pending = app.service.schedulePauseInTx(plan, { queueRow: app.queueRow() });
+    assert.equal(pending.created, true);
+    throw new Error('the done mark failed');
+  })(), /the done mark failed/);
+  assert.deepEqual(app.followUps(), []);
+  assert.equal(app.service.getPause('conv-1'), null);
+  assert.deepEqual(app.emitted, []);
+
+  const pending = app.db.transaction(() => app.service.schedulePauseInTx(plan, { queueRow: app.queueRow() }))();
+  assert.equal(app.followUps().length, 1);
+  assert.deepEqual(app.emitted, []);
+  pending.announce();
+  assert.ok(app.emitted.some((entry) => entry.event === 'usage_limit_pause'));
+  assert.ok(app.service.getPause('conv-1'));
+});
+
 test('a turn on the key is never paused', () => {
   const app = setupChat({ provider: 'claude-api' });
   assert.equal(app.service.planPause({ terminalError: refusal, conversationId: 'conv-1', providerType: 'claude-api', chatProviderType: 'claude-api' }), null);

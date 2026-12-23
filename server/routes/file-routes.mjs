@@ -3,14 +3,17 @@ import path from 'path';
 import { fileVersionToken, serveFileWithRangeSupport, withFileVersion } from '../services/file-serving.mjs';
 import { FILE_CAPABILITY_REQUEST_KEY, withFileCapability } from '../services/file-capability.mjs';
 import { validateEntryName } from '../services/explorer-entry-name.mjs';
-import { countEntries, createDirectory, removeEntry, renameEntry } from '../services/explorer-mutations.mjs';
+import { checkUploadTarget, countEntries, createDirectory, removeEntry, renameEntry, writeUploadedFile } from '../services/explorer-mutations.mjs';
 import { principalOf } from '../services/relay-principal.mjs';
 import { AUTH_ERROR_CODES, AUTH_FILE_CAPABILITY_MESSAGE, FILE_PROTECTED_MESSAGE } from '../../shared/relay-route-policy.mjs';
 
 // The file, repository and drive routes: a workspace file by path and its
 // preview, the file capabilities for them, the repository tree and the
 // drives and session-root listings, and the explorer's changes (new folder,
-// rename, delete).
+// rename, delete, upload).
+
+// The largest file the explorer uploads into a folder.
+export const MAX_EXPLORER_UPLOAD_BYTES = 512 * 1024 * 1024;
 
 // Preview kinds whose bytes travel in the preview JSON; media and PDF are
 // fetched by the browser from the raw URL instead.
@@ -54,6 +57,8 @@ export function registerFileRoutes(app, deps, shared) {
     workspacePreviewKindForMeta,
     workspaceContentType,
     resolveConversationWorkspaceState,
+    // Tests set a small cap; the relay uses the constant.
+    maxExplorerUploadBytes = MAX_EXPLORER_UPLOAD_BYTES,
   } = deps;
   const {
     fileCapabilities,
@@ -777,6 +782,72 @@ export function registerFileRoutes(app, deps, shared) {
         return sendMutationResult(res, counted, counted.ok ? { kind: counted.kind, files: counted.files, dirs: counted.dirs, capped: counted.capped } : {});
       }
       return sendMutationResult(res, removeEntry(targetAbsolute));
+    });
+  });
+
+  // Upload a file into the open folder. The body is the file's raw bytes
+  // (never JSON: the client sends application/octet-stream, which the JSON
+  // parser leaves alone), the folder, name and overwrite flag come in the
+  // query. Checked before a byte is read: the name, the path, the protected
+  // files, the size the request declares and an existing entry.
+  function parseUploadQuery(req, res) {
+    // A body some parser already read (a JSON content type) is gone.
+    if (req.readableEnded) {
+      res.status(415).json({ error: 'Send the file as application/octet-stream' });
+      return null;
+    }
+    const name = validatedName(res, req.query?.name);
+    if (!name) return null;
+    const declared = Number(req.headers['content-length']);
+    if (Number.isFinite(declared) && declared > maxExplorerUploadBytes) {
+      res.setHeader('Connection', 'close');
+      res.status(413).json({ error: 'The file is too large' });
+      return null;
+    }
+    return { name, overwrite: ['1', 'true'].includes(String(req.query?.overwrite || '').toLowerCase()) };
+  }
+
+  // A refused upload closes the connection: the body it did not read is not
+  // worth reading. `exists` (a file, overwrite may replace it) and
+  // `directory` (never replaced) tell the explorer what to ask.
+  function sendUploadRefusal(res, result) {
+    res.setHeader('Connection', 'close');
+    if (Number(result.statusCode) >= 500) console.warn(`[explorer] ${res.req?.path || 'upload'} failed (${result.statusCode}): ${result.error || 'no message'}`);
+    return res.status(Number(result.statusCode) || 500).json({
+      error: result.error || 'Request failed',
+      ...(result.exists ? { exists: true } : {}),
+      ...(result.directory ? { directory: true } : {}),
+    });
+  }
+
+  async function receiveUpload(req, res, targetAbsolute, overwrite, answerPath) {
+    const check = checkUploadTarget(targetAbsolute, { overwrite });
+    if (!check.ok) return sendUploadRefusal(res, check);
+    const result = await writeUploadedFile(req, targetAbsolute, { overwrite, maxBytes: maxExplorerUploadBytes });
+    if (res.headersSent) return undefined;
+    if (!result.ok) return sendUploadRefusal(res, result);
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({ ok: true, path: answerPath, size: result.size });
+  }
+
+  app.post('/api/repo/upload', auth, (req, res) => {
+    const query = parseUploadQuery(req, res);
+    if (!query) return undefined;
+    const parentRelative = normalizeWorkspaceRelativePath(req.query?.path);
+    if (String(req.query?.path || '').trim() && !parentRelative) return res.status(400).json({ error: 'Invalid path' });
+    const target = resolveWorkspaceMutationTarget(req, res, parentRelative ? `${workspaceWebPath(parentRelative)}/${query.name}` : query.name);
+    if (!target) return undefined;
+    if (mutationRefused(res, target.absolutePath)) return undefined;
+    return receiveUpload(req, res, target.absolutePath, query.overwrite, workspaceWebPath(target.relative));
+  });
+
+  app.post('/api/drives/upload', auth, (req, res) => {
+    const query = parseUploadQuery(req, res);
+    if (!query) return undefined;
+    return withDriveMutationTarget(req, res, req.query?.path, { allowRoot: true }, (parentAbsolute, webPathOf) => {
+      const targetAbsolute = path.join(parentAbsolute, query.name);
+      if (mutationRefused(res, targetAbsolute)) return undefined;
+      return receiveUpload(req, res, targetAbsolute, query.overwrite, webPathOf(targetAbsolute));
     });
   });
 

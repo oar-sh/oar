@@ -16,6 +16,7 @@ import { CLI_AGENT_PRINCIPAL, agentPrincipal, asAgent, asOwner, peerPrincipal, w
 import { registerSessionsRoutes } from './sessions-routes.mjs';
 import { registerConversationGroupRoutes } from './conversation-group-routes.mjs';
 import { createAgentRightsService } from '../services/agent-rights-service.mjs';
+import { SESSION_TOOL_KEYS } from '../../shared/session-tools.mjs';
 
 // PATCH /api/conversation/:id/settings (the relay_tool tool's
 // update_session) and the owner's "agents in this conversation may start
@@ -916,8 +917,8 @@ test('the owner changes a plan-only session\'s mode and the flag; agents get nei
   for (const headers of [agentHeaders, loopbackHeaders]) {
     const loopback = headers === loopbackHeaders;
     const mode = await fx.call(PREFERENCES, { params: { id: child }, body: { preferredRelayMode: 'agent' }, headers, loopback });
-    assert.equal(mode.status, 409);
-    assert.equal(mode.body.code, 'plan_only');
+    assert.equal(mode.status, 403);
+    assert.equal(mode.body.code, 'AUTH_RELAY_TOOL_REQUIRED');
     const flag = await fx.call(PREFERENCES, { params: { id: child }, body: { planOnly: false }, headers, loopback });
     assert.equal(flag.status, 403);
   }
@@ -989,6 +990,63 @@ test('an agent token cannot grant mayCreateSessions or set plan-only through the
   assert.equal(grant.status, 403);
   const planOnly = await fx.call('PATCH /api/conversation/:id/preferences', { params: { id: lead }, body: { planOnly: true }, ...script });
   assert.equal(planOnly.status, 403);
+});
+
+test('no agent changes mode, model, effort, auto-compact or thinking on /preferences: every caller but the person gets 403 and nothing is stored', async () => {
+  const fx = setup();
+  const { lead, child } = await fx.agentMade();
+  const change = { preferredRelayMode: 'autopilot', preferredModel: 'claude-opus-5', preferredReasoningEffort: 'high', autoCompactWindow: 300000, thinkingEnabled: false, thinkingDisplay: 'omitted' };
+  const columns = ['preferred_relay_mode', 'preferred_model', 'preferred_reasoning_effort', 'auto_compact_window', 'thinking_enabled', 'thinking_display'];
+  const stored = (id) => Object.fromEntries(columns.map((column) => [column, fx.row(id)[column]]));
+  const callers = {
+    'an agent token on another session': { id: lead, principal: agentPrincipal(child) },
+    'an agent token on its own session': { id: child, principal: agentPrincipal(child) },
+    'an agent token on a session its conversation started': { id: child, principal: agentPrincipal(lead) },
+    'the relay_tool loopback': { id: lead, headers: loopbackHeaders, loopback: true },
+    'the cli token': { id: lead, principal: CLI_AGENT_PRINCIPAL },
+    'a paired relay key': { id: lead, principal: peerPrincipal(WIN), headers: agentHeaders },
+    'another relay on the owner token': { id: lead, headers: agentHeaders },
+  };
+  for (const [who, { id, ...as }] of Object.entries(callers)) {
+    const before = stored(id);
+    const emittedBefore = fx.events('conversation_preferences_updated').length;
+    for (const [key, value] of Object.entries(change)) {
+      const refused = await fx.call(PREFERENCES, { params: { id }, body: { clientId: 'client-a', [key]: value }, ...as });
+      assert.equal(refused.status, 403, `${who}, ${key}: ${JSON.stringify(refused.body)}`);
+      assert.equal(refused.body.code, 'AUTH_RELAY_TOOL_REQUIRED', who);
+      assert.match(refused.body.error, /relay_tool update_session/, who);
+    }
+    assert.deepEqual(stored(id), before, `${who}: nothing stored`);
+    assert.equal(fx.events('conversation_preferences_updated').length, emittedBefore, `${who}: nothing broadcast`);
+  }
+  // The person still changes all of them.
+  for (const id of [lead, child]) {
+    const owner = await fx.call(PREFERENCES, { params: { id }, body: { clientId: 'client-a', ...change } });
+    assert.equal(owner.status, 200, JSON.stringify(owner.body));
+    assert.deepEqual(stored(id), {
+      preferred_relay_mode: 'autopilot',
+      preferred_model: 'claude-opus-5',
+      preferred_reasoning_effort: 'high',
+      auto_compact_window: 300000,
+      thinking_enabled: 0,
+      thinking_display: 'omitted',
+    });
+  }
+});
+
+test('update_session still changes what /preferences refuses an agent: freely on a session its conversation started, elsewhere with the Allow', async () => {
+  const fx = setup();
+  const { lead, child } = await fx.agentMade();
+  const free = await fx.asLocalAgent(child, { settings: { mode: 'ask', effort: 'low' } });
+  assert.equal(free.status, 200, JSON.stringify(free.body));
+  assert.equal(fx.row(child).preferred_relay_mode, 'ask');
+  assert.equal(fx.row(child).preferred_reasoning_effort, 'low');
+  const held = await fx.asLocalAgent(lead, { settings: { effort: 'high' } }, { caller: child });
+  assert.equal(held.status, 403, JSON.stringify(held.body));
+  assert.equal(held.body.approvalNeeded, true);
+  const allowed = await fx.asLocalAgent(lead, { settings: { effort: 'high' }, owner_approved: true }, { caller: child });
+  assert.equal(allowed.status, 200, JSON.stringify(allowed.body));
+  assert.equal(fx.row(lead).preferred_reasoning_effort, 'high');
 });
 
 // ─── An agent token's claimed origin, and session starts past relay_tool ─────
@@ -1265,3 +1323,414 @@ test('the flag counts from a paired relay\'s key only: never from an agent token
   assert.equal(person.status, 400);
   assert.equal(groupNamed(fx, 'Owner new'), null);
 });
+
+// ─── The tool selection (shared/session-tools.mjs) ───────────────────────────
+
+const TOOLS_ALL_ON = Object.freeze({
+  relay_tool: true, preview: true,
+  'builtin.shell': true, 'builtin.edit': true, 'builtin.read': true, 'builtin.web': true, 'builtin.subagents': true, 'builtin.skills': true,
+});
+const storedTools = (fx, id) => fx.row(id).tools_json;
+const setDefaults = (fx, body, principal) => fx.call('POST /api/settings/tools', { body, principal });
+/** A session of `provider` made directly in the store, with its runtime row. */
+function seedSession(fx, id, provider, { toolsJson = '', archived = 0, policy = '' } = {}) {
+  fx.db.prepare(`INSERT INTO conversations (id, title, created_at, updated_at, archived, tools_json, tools_policy) VALUES (?, ?, 'now', 'now', ?, ?, ?)`)
+    .run(id, `Chat ${id}`, archived, toolsJson, policy);
+  fx.db.prepare(`INSERT INTO runtime_sessions (id, conversation_id, runtime_key, created_at, last_used_at, provider_type) VALUES (?, ?, ?, 'now', 'now', ?)`)
+    .run(`rs-${id}`, id, `key-${id}`, provider);
+}
+
+test('tool defaults: the owner reads and writes them, null clears a key, the pages hear it', async () => {
+  const fx = setup();
+  const empty = await fx.call('GET /api/settings/tools');
+  assert.equal(empty.status, 200);
+  assert.deepEqual(empty.body.global, {});
+  assert.deepEqual(empty.body.providers.claude, {});
+  assert.deepEqual(empty.body.keys, Object.keys(TOOLS_ALL_ON));
+  assert.deepEqual(empty.body.switchable.cursor, SESSION_TOOL_KEYS.filter((key) => key !== 'builtin.skills'));
+  assert.deepEqual(empty.body.switchable.grok, ['relay_tool', 'preview']);
+  assert.equal(Object.hasOwn(empty.body.switchable, 'claude-cloud'), false);
+
+  const set = await setDefaults(fx, { global: { preview: false, relay_tool: false }, providers: { claude: { relay_tool: true } } });
+  assert.equal(set.status, 200, JSON.stringify(set.body));
+  assert.deepEqual(set.body.global, { preview: false, relay_tool: false });
+  assert.deepEqual(set.body.providers.claude, { relay_tool: true });
+  assert.deepEqual(fx.events('tools_defaults_updated').at(-1).global, { preview: false, relay_tool: false });
+  assert.equal(fx.db.prepare(`SELECT value FROM app_settings WHERE key = 'tools_default:claude'`).get().value, '{"relay_tool":true}');
+
+  const cleared = await setDefaults(fx, { global: { relay_tool: null } });
+  assert.deepEqual(cleared.body.global, { preview: false }, 'null takes the key back to the next layer; the rest stays');
+  assert.deepEqual(cleared.body.providers.claude, { relay_tool: true });
+
+  for (const body of [{ global: { shell: false } }, { global: { preview: 'off' } }, { providers: { 'claude-cloud': { preview: false } } }, { providers: [] }, { other: {} }]) {
+    const refused = await setDefaults(fx, body);
+    assert.equal(refused.status, 400, JSON.stringify(body));
+  }
+  assert.deepEqual((await fx.call('GET /api/settings/tools')).body.global, { preview: false }, 'a refused write changes nothing');
+});
+
+test('tool defaults are the owner\'s alone: an agent of this relay and a paired relay get 403', async () => {
+  const fx = setup();
+  for (const principal of [agentPrincipal('conv-agent'), CLI_AGENT_PRINCIPAL, peerPrincipal(WIN)]) {
+    for (const [route, body] of [['GET /api/settings/tools', {}], ['POST /api/settings/tools', { global: { preview: true } }], ['POST /api/settings/tools/apply-to-sessions', {}]]) {
+      const refused = await fx.call(route, { body, principal });
+      assert.equal(refused.status, 403, `${route} as ${principal.kind}`);
+    }
+  }
+  assert.equal(fx.db.prepare(`SELECT value FROM app_settings WHERE key = 'tools_default'`).get(), undefined);
+});
+
+test('a new session is made with what the defaults give, and keeps it when they change', async () => {
+  const fx = setup();
+  const before = await fx.owned();
+  assert.deepEqual(JSON.parse(storedTools(fx, before)), TOOLS_ALL_ON, 'the full resolved map, every key');
+  await setDefaults(fx, { global: { preview: false, 'builtin.web': false }, providers: { github: { 'builtin.web': true } } });
+  const after = await fx.owned();
+  assert.deepEqual(JSON.parse(storedTools(fx, after)), { ...TOOLS_ALL_ON, preview: false }, 'provider over global over on');
+  assert.deepEqual(JSON.parse(storedTools(fx, before)), TOOLS_ALL_ON, 'fixed at creation');
+  // A compaction successor is made outside the bootstrap; see the compaction service test.
+});
+
+test('without the column a bootstrap whose defaults turn a tool off is refused; with every tool on it goes ahead', async () => {
+  const fx = setup();
+  fx.db.exec('ALTER TABLE conversations DROP COLUMN tools_json');
+  const plain = await fx.owned();
+  assert.ok(plain, 'every tool on: the session reads as before the selection');
+  await setDefaults(fx, { global: { relay_tool: false } });
+  const refused = await fx.call('POST /api/conversation/bootstrap', { body: { title: 'Held', model: 'gpt-5.4-mini' } });
+  assert.equal(refused.status, 503);
+  assert.equal(refused.body.code, 'TOOLS_UNAVAILABLE');
+  assert.match(refused.body.error, /until the relay restarts.*No conversation was created/);
+});
+
+test('the owner changes a session\'s tools on /preferences: a map merges, "default" resets; the answer and the broadcast carry both maps', async () => {
+  const fx = setup();
+  const id = await fx.owned();
+  await setDefaults(fx, { global: { 'builtin.shell': false } });
+  const off = await fx.call(PREFERENCES, { params: { id }, body: { clientId: 'client-a', tools: { preview: false } } });
+  assert.equal(off.status, 200, JSON.stringify(off.body));
+  assert.deepEqual(off.body.tools, { ...TOOLS_ALL_ON, preview: false });
+  assert.deepEqual(off.body.toolsDefault, { ...TOOLS_ALL_ON, 'builtin.shell': false });
+  const event = fx.events('conversation_preferences_updated').at(-1);
+  assert.deepEqual(event.tools, off.body.tools);
+  assert.deepEqual(event.toolsDefault, off.body.toolsDefault);
+  const merged = await fx.call(PREFERENCES, { params: { id }, body: { tools: { relay_tool: false } } });
+  assert.deepEqual(merged.body.tools, { ...TOOLS_ALL_ON, preview: false, relay_tool: false }, 'merged, not replaced');
+  const other = await fx.call(PREFERENCES, { params: { id }, body: { thinkingEnabled: false } });
+  assert.deepEqual(other.body.tools, merged.body.tools, 'a write without tools leaves them');
+  const reset = await fx.call(PREFERENCES, { params: { id }, body: { tools: 'default' } });
+  assert.deepEqual(reset.body.tools, { ...TOOLS_ALL_ON, 'builtin.shell': false });
+  assert.deepEqual(JSON.parse(storedTools(fx, id)), reset.body.tools);
+  for (const tools of [{ shell: false }, { preview: 'no' }, { preview: null }, 'none', null]) {
+    const refused = await fx.call(PREFERENCES, { params: { id }, body: { tools } });
+    assert.equal(refused.status, 400, JSON.stringify(tools));
+  }
+  assert.deepEqual(JSON.parse(storedTools(fx, id)), reset.body.tools);
+});
+
+test('no agent changes tools on /preferences: this relay\'s and a paired relay\'s agents get 403; without the column 503', async () => {
+  const fx = setup();
+  const { child } = await fx.agentMade();
+  const stored = storedTools(fx, child);
+  const local = await fx.call(PREFERENCES, { params: { id: child }, body: { tools: { relay_tool: true } }, headers: loopbackHeaders, loopback: true });
+  assert.equal(local.status, 403);
+  assert.match(local.body.error, /update_session/);
+  const paired = await fx.call(PREFERENCES, { params: { id: child }, body: { tools: 'default' }, principal: peerPrincipal(WIN) });
+  assert.equal(paired.status, 403);
+  const token = await fx.call(PREFERENCES, { params: { id: child }, body: { tools: { preview: false } }, principal: agentPrincipal(child) });
+  assert.equal(token.status, 403);
+  assert.equal(storedTools(fx, child), stored);
+
+  const old = setup();
+  const id = await old.owned();
+  old.db.exec('ALTER TABLE conversations DROP COLUMN tools_json');
+  old.stmts.conversationsHaveToolsJson = false;
+  const held = await old.call(PREFERENCES, { params: { id }, body: { tools: { preview: false } } });
+  assert.equal(held.status, 503);
+});
+
+test('"Set all sessions to default": open sessions get what the defaults give; policy, Cloud, image and archived sessions are left out', async () => {
+  const fx = setup();
+  seedSession(fx, 'c-claude', 'claude', { toolsJson: JSON.stringify(TOOLS_ALL_ON) });
+  seedSession(fx, 'c-copilot', 'github');
+  seedSession(fx, 'c-cursor', 'cursor', { toolsJson: JSON.stringify({ ...TOOLS_ALL_ON, preview: false }) });
+  seedSession(fx, 'c-cloud', 'claude-cloud');
+  seedSession(fx, 'c-image', 'openai');
+  seedSession(fx, 'c-policy', 'claude', { policy: 'decision' });
+  seedSession(fx, 'c-archived', 'claude', { archived: 1 });
+
+  const nothing = await fx.call('POST /api/settings/tools/apply-to-sessions', { body: {} });
+  assert.equal(nothing.status, 200);
+  assert.deepEqual({ changed: nothing.body.changed, unchanged: nothing.body.unchanged }, { changed: 1, unchanged: 2 }, 'only the cursor session differs from all-on');
+  assert.deepEqual(JSON.parse(storedTools(fx, 'c-cursor')), TOOLS_ALL_ON);
+  assert.equal(storedTools(fx, 'c-copilot'), '', '"" already reads every tool on');
+
+  await setDefaults(fx, { global: { preview: false }, providers: { claude: { relay_tool: false } } });
+  const onlyClaude = await fx.call('POST /api/settings/tools/apply-to-sessions', { body: { provider: 'claude' } });
+  assert.deepEqual({ changed: onlyClaude.body.changed, unchanged: onlyClaude.body.unchanged }, { changed: 1, unchanged: 0 });
+  assert.deepEqual(JSON.parse(storedTools(fx, 'c-claude')), { ...TOOLS_ALL_ON, preview: false, relay_tool: false });
+  assert.equal(storedTools(fx, 'c-copilot'), '', 'another provider is left alone');
+  const pushed = fx.events('conversation_preferences_updated').at(-1);
+  assert.equal(pushed.conversationId, 'c-claude');
+  assert.deepEqual(pushed.tools, JSON.parse(storedTools(fx, 'c-claude')));
+
+  const all = await fx.call('POST /api/settings/tools/apply-to-sessions', { body: {} });
+  assert.deepEqual({ changed: all.body.changed, unchanged: all.body.unchanged }, { changed: 2, unchanged: 1 });
+  assert.deepEqual(JSON.parse(storedTools(fx, 'c-copilot')), { ...TOOLS_ALL_ON, preview: false });
+  for (const id of ['c-cloud', 'c-image', 'c-policy', 'c-archived']) assert.equal(storedTools(fx, id), '', id);
+
+  const bad = await fx.call('POST /api/settings/tools/apply-to-sessions', { body: { provider: 'openai' } });
+  assert.equal(bad.status, 400);
+  fx.db.exec('ALTER TABLE conversations DROP COLUMN tools_json');
+  fx.stmts.conversationsHaveToolsJson = false;
+  const held = await fx.call('POST /api/settings/tools/apply-to-sessions', { body: {} });
+  assert.equal(held.status, 503);
+  assert.equal(held.body.code, 'TOOLS_UNAVAILABLE');
+});
+
+test('the list and the detail payload carry a session\'s tools; "" reads every tool on', async () => {
+  const fx = setup();
+  seedSession(fx, 'c-old', 'claude');
+  seedSession(fx, 'c-off', 'github', { toolsJson: JSON.stringify({ preview: false, 'builtin.web': false }) });
+  const list = await fx.call('GET /api/conversations', { query: {} });
+  const listed = (id) => list.body.conversations.find((entry) => entry.id === id).tools;
+  assert.deepEqual(listed('c-old'), TOOLS_ALL_ON);
+  assert.deepEqual(listed('c-off'), { ...TOOLS_ALL_ON, preview: false, 'builtin.web': false });
+  const detail = await fx.call('GET /api/conversation/:id', { params: { id: 'c-off' }, query: {} });
+  assert.deepEqual(detail.body.tools, listed('c-off'));
+});
+
+test('"Set all sessions to default" dry run: the count the real run gives, nothing written or sent; a bad dryRun is refused', async () => {
+  const fx = setup();
+  seedSession(fx, 'c-claude', 'claude', { toolsJson: JSON.stringify(TOOLS_ALL_ON) });
+  seedSession(fx, 'c-copilot', 'github');
+  seedSession(fx, 'c-policy', 'claude', { policy: 'decision' });
+  await setDefaults(fx, { global: { preview: false } });
+  const before = ['c-claude', 'c-copilot', 'c-policy'].map((id) => storedTools(fx, id));
+  const eventsBefore = fx.events('conversation_preferences_updated').length;
+
+  const dry = await fx.call('POST /api/settings/tools/apply-to-sessions', { body: { dryRun: true } });
+  assert.equal(dry.status, 200, JSON.stringify(dry.body));
+  assert.deepEqual(dry.body, { ok: true, changed: 2, unchanged: 0 }, 'the policy session is not counted');
+  assert.deepEqual(['c-claude', 'c-copilot', 'c-policy'].map((id) => storedTools(fx, id)), before, 'nothing written');
+  assert.equal(fx.events('conversation_preferences_updated').length, eventsBefore, 'nothing sent');
+
+  const dryClaude = await fx.call('POST /api/settings/tools/apply-to-sessions', { body: { provider: 'claude', dryRun: true } });
+  assert.deepEqual({ changed: dryClaude.body.changed, unchanged: dryClaude.body.unchanged }, { changed: 1, unchanged: 0 });
+
+  const real = await fx.call('POST /api/settings/tools/apply-to-sessions', { body: { dryRun: false } });
+  assert.deepEqual({ changed: real.body.changed, unchanged: real.body.unchanged }, { changed: dry.body.changed, unchanged: dry.body.unchanged });
+  assert.equal(storedTools(fx, 'c-policy'), '');
+
+  for (const dryRun of ['yes', 1, null]) {
+    const refused = await fx.call('POST /api/settings/tools/apply-to-sessions', { body: { dryRun } });
+    assert.equal(refused.status, 400, JSON.stringify(dryRun));
+  }
+});
+
+test('the page\'s own "differs from default" map agrees with the toolsDefault the relay answers', async () => {
+  const { toolsDefaultFromPayload } = await import('../public/app/session-tools-view.mjs');
+  const fx = setup();
+  const id = await fx.owned();
+  await setDefaults(fx, { global: { preview: false, 'builtin.web': false }, providers: { github: { 'builtin.web': true, relay_tool: false } } });
+  const payload = (await fx.call('GET /api/settings/tools')).body;
+  const answer = await fx.call(PREFERENCES, { params: { id }, body: { tools: { 'builtin.read': false } } });
+  const provider = fx.stmts.getRuntimeSessionByConversation.get(id)?.provider_type || 'github';
+  assert.deepEqual(toolsDefaultFromPayload(payload, provider), answer.body.toolsDefault);
+  assert.deepEqual(toolsDefaultFromPayload(payload, provider), { ...TOOLS_ALL_ON, preview: false, relay_tool: false });
+  for (const other of ['claude', 'cursor']) {
+    assert.deepEqual(toolsDefaultFromPayload(payload, other), { ...TOOLS_ALL_ON, preview: false, 'builtin.web': false }, other);
+  }
+});
+
+// ─── Agents: tools on update_session and create_session ──────────────────────
+
+const conversationCount = (fx) => fx.db.prepare('SELECT COUNT(*) AS n FROM conversations').get().n;
+
+test('update_session tools on a session the caller started: free, stored, named in changed, set by that session', async () => {
+  const fx = setup();
+  const { lead, child } = await fx.agentMade();
+  const result = await fx.asLocalAgent(child, { settings: { tools: { preview: false, 'builtin.web': false } } });
+  assert.equal(result.status, 200, JSON.stringify(result.body));
+  assert.deepEqual(result.body.changed, ['tools']);
+  assert.deepEqual(result.body.settings.tools, { ...TOOLS_ALL_ON, preview: false, 'builtin.web': false });
+  assert.deepEqual(result.body.settings.toolsSetBy, { title: 'Release lead', session: lead, at: result.body.settings.toolsSetBy.at });
+  assert.deepEqual(fx.events('conversation_preferences_updated').at(-1).toolsSetBy, result.body.settings.toolsSetBy, 'the open page hears who set it');
+  const stored = JSON.parse(storedTools(fx, child));
+  assert.equal(stored.preview, false);
+  // The list, the detail payload and a later settings answer show who set it.
+  const detail = await fx.call('GET /api/conversation/:id', { params: { id: child }, query: {} });
+  assert.equal(detail.body.toolsSetBy.title, 'Release lead');
+  assert.equal(detail.body.tools.preview, false);
+  const list = await fx.call('GET /api/conversations', { query: {} });
+  assert.equal(list.body.conversations.find((entry) => entry.id === child).toolsSetBy.session, lead);
+  // null takes a key back to what the defaults give; the same map again changes nothing.
+  const back = await fx.asLocalAgent(child, { settings: { tools: { preview: null } } });
+  assert.deepEqual(back.body.changed, ['tools']);
+  assert.equal(back.body.settings.tools.preview, true);
+  const same = await fx.asLocalAgent(child, { settings: { tools: { 'builtin.web': false } } });
+  assert.deepEqual(same.body.changed, []);
+  // The owner's own write takes the agent's name off.
+  const owner = await fx.call(PREFERENCES, { params: { id: child }, body: { tools: { 'builtin.read': false } } });
+  assert.equal(owner.body.toolsSetBy, null);
+  assert.equal(Object.hasOwn(JSON.parse(storedTools(fx, child)), '@setBy'), false);
+});
+
+test('update_session tools on another\'s session needs the owner\'s Allow; on the caller\'s own session too; a paired relay is named in set-by', async () => {
+  const fx = setup();
+  const { lead, child } = await fx.agentMade();
+  const ownerChat = await fx.owned();
+  const before = storedTools(fx, ownerChat);
+  const refused = await fx.asLocalAgent(ownerChat, { settings: { tools: { relay_tool: false } } }, { caller: lead });
+  assert.equal(refused.status, 403);
+  assert.equal(refused.body.code, 'REMOTE_RELAY_PERMISSION');
+  assert.equal(storedTools(fx, ownerChat), before);
+  // Its own conversation: never started by itself, so never free.
+  const own = await fx.asLocalAgent(child, { settings: { tools: { preview: false } } }, { caller: child });
+  assert.equal(own.status, 403);
+  assert.equal(own.body.code, 'REMOTE_RELAY_PERMISSION');
+  // After the owner's Allow (the loopback states it).
+  const allowed = await fx.asLocalAgent(ownerChat, { settings: { tools: { relay_tool: false } }, owner_approved: true }, { caller: lead });
+  assert.equal(allowed.status, 200, JSON.stringify(allowed.body));
+  assert.equal(JSON.parse(storedTools(fx, ownerChat)).relay_tool, false);
+  // An older relay on the owner token, after its own owner's Allow: the paired relay is named.
+  const paired = await fx.asPairedAgent(ownerChat, { settings: { tools: { preview: false } }, owner_approved: true }, { origin: PAIRED_ORIGIN, ownerToken: true });
+  assert.equal(paired.status, 200, JSON.stringify(paired.body));
+  assert.deepEqual({ ...paired.body.settings.toolsSetBy, at: 'x' }, { title: 'report builder', session: 'conv-on-other-relay', relay: 'win-test', at: 'x' });
+  // The person's update_session names nobody.
+  const person = await fx.call(ROUTE, { params: { id: ownerChat }, body: { settings: { tools: { preview: true } } } });
+  assert.equal(person.status, 200, JSON.stringify(person.body));
+  assert.equal(person.body.settings.toolsSetBy, undefined);
+});
+
+test('the ceiling: true for a tool the defaults have off is refused (TOOL_ABOVE_DEFAULT), dry run first; false, null and "default" pass', async () => {
+  const fx = setup();
+  const { child } = await fx.agentMade();
+  await setDefaults(fx, { global: { preview: false, 'builtin.web': false }, providers: { github: { 'builtin.web': true, relay_tool: false } } });
+  const before = storedTools(fx, child);
+  for (const tools of [{ preview: true }, { relay_tool: true, 'builtin.shell': false }]) {
+    for (const dryRun of [true, false]) {
+      const refused = await fx.asLocalAgent(child, { settings: { tools }, ...(dryRun ? { dry_run: true } : {}) });
+      assert.equal(refused.status, 403, JSON.stringify({ tools, dryRun }));
+      assert.equal(refused.body.code, 'TOOL_ABOVE_DEFAULT');
+      assert.match(refused.body.error, /never goes above them.*Nothing was changed/);
+      assert.equal(refused.body.toolsDefault.preview, false);
+    }
+  }
+  const owner = await fx.call(ROUTE, { params: { id: child }, body: { settings: { tools: { preview: true } } } });
+  assert.equal(owner.body.code, 'TOOL_ABOVE_DEFAULT', 'the owner\'s own update_session too: the owner uses /preferences');
+  assert.equal(storedTools(fx, child), before, 'nothing changed');
+  // The provider's default wins over the global one: builtin.web is on for github sessions.
+  const web = await fx.asLocalAgent(child, { settings: { tools: { 'builtin.web': true, 'builtin.shell': false } } });
+  assert.equal(web.status, 200, JSON.stringify(web.body));
+  const off = await fx.asLocalAgent(child, { settings: { tools: { relay_tool: false, preview: null } } });
+  assert.equal(off.status, 200, JSON.stringify(off.body));
+  assert.equal(off.body.settings.tools.preview, false, 'null: as the defaults give it');
+  const reset = await fx.asLocalAgent(child, { settings: { tools: 'default' } });
+  assert.equal(reset.status, 200, JSON.stringify(reset.body));
+  assert.deepEqual(reset.body.settings.tools, { ...TOOLS_ALL_ON, preview: false, relay_tool: false });
+});
+
+test('update_session tools: a dry run writes nothing; a bad map is refused; a key the provider cannot switch is stored with a note', async () => {
+  const fx = setup();
+  const { child } = await fx.agentMade();
+  const before = storedTools(fx, child);
+  const dry = await fx.asLocalAgent(child, { settings: { tools: { preview: false } }, dry_run: true });
+  assert.equal(dry.status, 200);
+  assert.deepEqual(dry.body.changed, ['tools']);
+  assert.equal(storedTools(fx, child), before);
+  for (const tools of [{ shell: false }, { preview: 'off' }, 'none', ['preview']]) {
+    const bad = await fx.asLocalAgent(child, { settings: { tools } });
+    assert.equal(bad.status, 400, JSON.stringify(tools));
+  }
+  seedSession(fx, 'c-cursor', 'cursor');
+  const cursor = await fx.call(ROUTE, { params: { id: 'c-cursor' }, body: { settings: { tools: { 'builtin.skills': false, preview: false } } } });
+  assert.equal(cursor.status, 200, JSON.stringify(cursor.body));
+  assert.deepEqual(cursor.body.toolsIgnored, ['builtin.skills']);
+  assert.match(cursor.body.notes.join(' '), /builtin\.skills cannot be switched for cursor sessions/);
+  assert.equal(JSON.parse(storedTools(fx, 'c-cursor'))['builtin.skills'], false);
+});
+
+test('create_session tools: the bootstrap stores what an agent asked for over the defaults, names the creator, and answers the map', async () => {
+  const fx = setup();
+  const lead = await fx.owned();
+  await setDefaults(fx, { global: { 'builtin.web': false } });
+  const created = await fx.call('POST /api/conversation/bootstrap', {
+    body: { title: 'Tool child', model: 'gpt-5.4-mini', origin: LOCAL_ORIGIN(lead), tools: { preview: false, relay_tool: null } },
+    headers: loopbackHeaders,
+    loopback: true,
+  });
+  assert.equal(created.status, 200, JSON.stringify(created.body));
+  const expected = { ...TOOLS_ALL_ON, preview: false, 'builtin.web': false };
+  assert.deepEqual(created.body.tools, expected);
+  const id = created.body.conversationId;
+  assert.deepEqual(JSON.parse(storedTools(fx, id)), { ...expected, '@setBy': JSON.parse(storedTools(fx, id))['@setBy'] });
+  const detail = await fx.call('GET /api/conversation/:id', { params: { id }, query: {} });
+  assert.deepEqual(detail.body.tools, expected);
+  assert.equal(detail.body.toolsSetBy.title, 'Release lead');
+  // "default" is what the defaults give; no tools leaves the answer as before.
+  const byDefault = await fx.call('POST /api/conversation/bootstrap', { body: { title: 'D', model: 'gpt-5.4-mini', origin: LOCAL_ORIGIN(lead), tools: 'default' }, headers: loopbackHeaders, loopback: true });
+  assert.deepEqual(byDefault.body.tools, { ...TOOLS_ALL_ON, 'builtin.web': false });
+  const plain = await fx.call('POST /api/conversation/bootstrap', { body: { title: 'P', model: 'gpt-5.4-mini' } });
+  assert.equal(Object.hasOwn(plain.body, 'tools'), false);
+  assert.equal(readToolsSetByOf(fx, plain.body.conversationId), null);
+});
+
+test('create_session tools above the defaults, or not a map: refused, no conversation created', async () => {
+  const fx = setup();
+  const lead = await fx.owned();
+  await setDefaults(fx, { global: { relay_tool: false } });
+  const count = conversationCount(fx);
+  const above = await fx.call('POST /api/conversation/bootstrap', { body: { title: 'X', model: 'gpt-5.4-mini', origin: LOCAL_ORIGIN(lead), tools: { relay_tool: true } }, headers: loopbackHeaders, loopback: true });
+  assert.equal(above.status, 403);
+  assert.equal(above.body.code, 'TOOL_ABOVE_DEFAULT');
+  assert.deepEqual(above.body.tools, ['relay_tool']);
+  assert.match(above.body.error, /No conversation was created/);
+  const bad = await fx.call('POST /api/conversation/bootstrap', { body: { title: 'Y', model: 'gpt-5.4-mini', origin: LOCAL_ORIGIN(lead), tools: { relay: false } }, headers: loopbackHeaders, loopback: true });
+  assert.equal(bad.status, 400);
+  assert.equal(bad.body.code, 'TOOLS_INVALID');
+  assert.equal(conversationCount(fx), count);
+  // false is always allowed.
+  const off = await fx.call('POST /api/conversation/bootstrap', { body: { title: 'Z', model: 'gpt-5.4-mini', origin: LOCAL_ORIGIN(lead), tools: { relay_tool: false, preview: false } }, headers: loopbackHeaders, loopback: true });
+  assert.equal(off.status, 200, JSON.stringify(off.body));
+});
+
+test('create_session tools: the ceiling is the provider\'s default where it has one, over the global default', async () => {
+  const fx = setup();
+  const lead = await fx.owned();
+  // Off for this provider only; the global default leaves it on.
+  await setDefaults(fx, { providers: { github: { relay_tool: false } } });
+  const count = conversationCount(fx);
+  const above = await fx.call('POST /api/conversation/bootstrap', { body: { title: 'X', model: 'gpt-5.4-mini', origin: LOCAL_ORIGIN(lead), tools: { relay_tool: true } }, headers: loopbackHeaders, loopback: true });
+  assert.equal(above.status, 403, JSON.stringify(above.body));
+  assert.equal(above.body.code, 'TOOL_ABOVE_DEFAULT');
+  assert.deepEqual(above.body.tools, ['relay_tool']);
+  assert.equal(conversationCount(fx), count);
+  // A key the provider's default leaves to the global one passes.
+  const fine = await fx.call('POST /api/conversation/bootstrap', { body: { title: 'Y', model: 'gpt-5.4-mini', origin: LOCAL_ORIGIN(lead), tools: { preview: true } }, headers: loopbackHeaders, loopback: true });
+  assert.equal(fine.status, 200, JSON.stringify(fine.body));
+});
+
+test('an agent\'s create_session without tools names nobody as the setter, though the defaults give a map', async () => {
+  const fx = setup();
+  const lead = await fx.owned();
+  await setDefaults(fx, { global: { preview: false } });
+  const created = await fx.call('POST /api/conversation/bootstrap', { body: { title: 'Plain child', model: 'gpt-5.4-mini', origin: LOCAL_ORIGIN(lead) }, headers: loopbackHeaders, loopback: true });
+  assert.equal(created.status, 200, JSON.stringify(created.body));
+  const id = created.body.conversationId;
+  assert.equal(JSON.parse(storedTools(fx, id)).preview, false, 'the defaults\' map is stored');
+  assert.equal(readToolsSetByOf(fx, id), null);
+  const detail = await fx.call('GET /api/conversation/:id', { params: { id }, query: {} });
+  assert.equal(detail.body.toolsSetBy, null);
+});
+
+test('the status answer lists the tool keys: a paired relay tells an OAR that takes tools by them', async () => {
+  const fx = setup();
+  const status = await fx.call('GET /api/status', { query: {} });
+  assert.equal(status.status, 200);
+  assert.deepEqual(status.body.toolKeys, Object.keys(TOOLS_ALL_ON));
+});
+
+function readToolsSetByOf(fx, id) {
+  return JSON.parse(storedTools(fx, id) || '{}')['@setBy'] || null;
+}

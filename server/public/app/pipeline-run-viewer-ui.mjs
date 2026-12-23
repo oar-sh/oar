@@ -1,4 +1,4 @@
-// The run viewer's controller (S9 items 6 and 7), the Runs tab of a
+// The run viewer's controller, the Runs tab of a
 // pipeline's editor: it loads the pipeline's runs, one run with its steps,
 // the model of the revision the run is pinned to, and a step's log tail, and
 // builds the tab from pipeline-run-viewer.mjs and the editor's read-only
@@ -36,7 +36,7 @@ const toText = (value) => (typeof value === 'string' ? value.trim() : '');
  *   answer's focus and caret are put back after it (restoreFocus)
  * @param {Function} [options.openSession] (conversationId) => opens the step's session
  * @param {Function} [options.openPipelineRun] (pipelineId, runId) => opens a run of
- *   another pipeline (a parent or child run, S14.7)
+ *   another pipeline (a parent or child run)
  */
 export function createRunViewer({
   request,
@@ -253,7 +253,7 @@ export function createRunViewer({
     } else if ((node = hit('[data-run-open-session]'))) {
       openSession(node.dataset.runOpenSession);
     } else if ((node = hit('[data-run-open-run]'))) {
-      // A parent or child run (S14.7): this pipeline's opens here, another's in its editor.
+      // A parent or child run: this pipeline's opens here, another's in its editor.
       const other = toText(node.dataset.runOpenPipeline);
       if (!other || other === pipelineId) openRun(node.dataset.runOpenRun, pipeline);
       else openPipelineRun(other, toText(node.dataset.runOpenRun));
@@ -288,8 +288,8 @@ export function createRunViewer({
 
   /**
    * Socket: a run edge of this pipeline reloads the list and the open run,
-   * and an edge of any run in the open run's call tree reloads that run
-   * (S14.7); once per short while.
+   * and an edge of any run in the open run's call tree reloads that run;
+   * once per short while.
    */
   function noteChange(detail, pipeline) {
     const ours = isRunEdgeOf(detail, pipelineId);

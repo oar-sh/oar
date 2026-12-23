@@ -11,10 +11,13 @@ import { startRelayServer } from "./relay-server-harness.mjs";
  * - on a Pixel 7: each milestone's and each slice's "…" menu and every
  *   dialog they open (Rename, Add milestone, Add slice, Edit, Drop, Remove
  *   link) fit the screen; Esc and Cancel close them and give the "…" the
- *   focus back; nothing is wider than the screen;
+ *   focus back; nothing is wider than the screen; Add milestone is a + in
+ *   the pinned bar, a finger's size, and the bar stays one row at 360 px;
  * - at 1280: Close is off with its reason while a slice is open; Rename,
  *   Close, Add milestone, Add slice, Edit, Drop, Restore and Remove link
- *   change the project, and the page shows the change;
+ *   change the project, and the page shows the change; with Settings →
+ *   Projects → New milestones on Top, a new milestone goes above the open,
+ *   parked and closed ones and is scrolled into view with its "…" focused;
  * - Release claim… on a slice a session holds in progress: its dialog names
  *   the session and fits a phone; at 1280 it gives the slice back to ready,
  *   and the changes show the owner's reason.
@@ -130,12 +133,31 @@ test.describe.serial("the owner's controls on a project's page", () => {
         await expect(trees.locator('[data-page-action="milestone-menu"]')).toBeFocused();
       }
 
-      await root.locator('[data-page-action="add-milestone"]').click();
+      // Add milestone: a + in the pinned bar, a finger's size, named for a screen reader.
+      const add = root.locator('.project-page-toolbar [data-page-action="add-milestone"]');
+      await expect(add).toHaveAccessibleName("Add milestone");
+      await expect(add.locator(".project-page-add-text")).toBeHidden();
+      const box = await add.boundingBox();
+      expect(box.width).toBeGreaterThanOrEqual(44);
+      expect(box.height).toBeGreaterThanOrEqual(44);
+      await add.click();
       await expect(dialog(page)).toBeVisible();
       await page.screenshot({ path: shot("add-milestone-dialog") });
       await page.keyboard.press("Escape");
       await expect(dialog(page)).toHaveCount(0);
-      await expect(root.locator('[data-page-action="add-milestone"]')).toBeFocused();
+      await expect(add).toBeFocused();
+      await add.click();
+      await dialog(page).locator(".project-reopen-cancel").click();
+      await expect(add).toBeFocused();
+
+      // At 360 px the bar keeps one row and nothing is wider than the screen.
+      await page.setViewportSize({ width: 360, height: 740 });
+      const bar = root.locator(".project-page-toolbar");
+      const tops = await bar.locator("button, a").evaluateAll((nodes) => nodes.map((node) => Math.round(node.getBoundingClientRect().top)));
+      expect(new Set(tops).size, `one row: ${tops}`).toBe(1);
+      expect(await noOverflow(page)).toEqual([]);
+      await bar.screenshot({ path: shot("header-360") });
+      await page.setViewportSize(PHONE.viewport);
 
       const pear = slice(root, "pear");
       await pear.locator('[data-page-action="slice-menu"]').click();
@@ -189,13 +211,16 @@ test.describe.serial("the owner's controls on a project's page", () => {
       await menu(page).locator("button", { hasText: /^Close$/ }).click();
       await expect(milestone(root, "Hedges").locator(".project-milestone-closed")).toHaveText("closed");
 
-      await root.locator('[data-page-action="add-milestone"]').click();
+      await root.locator(".project-page-toolbar").screenshot({ path: shot("header") });
+      await root.locator('.project-page-toolbar [data-page-action="add-milestone"]').click();
       await dialog(page).locator('[name="title"]').fill("Greenhouse");
       await dialog(page).locator('[name="key"]').fill("glass");
       await page.screenshot({ path: shot("add-milestone-dialog") });
       await dialog(page).locator(".project-reopen-submit").click();
       await expect(milestone(root, "Greenhouse")).toHaveCount(1);
       await expect(menuOf("Greenhouse")).toBeFocused();
+      const titles = () => root.locator(".project-milestone-title").allTextContents();
+      expect((await titles()).at(-1), "Bottom, the default: last").toBe("Greenhouse");
 
       await menuOf("Greenhouse").click();
       await menu(page).locator("button", { hasText: "Add slice…" }).click();
@@ -314,5 +339,44 @@ test.describe.serial("the owner's controls on a project's page", () => {
         await context.close();
       }
     });
+  });
+
+  // Last: a new milestone on top becomes the current one, which the tests above do not expect.
+  test("desktop: with New milestones on Top a new milestone goes above the open, parked and closed ones, scrolled into view, its \"…\" focused", async ({ browser }) => {
+    const context = await browser.newContext(DESKTOP);
+    const page = await context.newPage();
+    const shot = (name) => test.info().outputPath(`owner-desktop-${name}.png`);
+    try {
+      const root = await openPage(page);
+      const menuOf = (title) => milestone(root, title).locator('[data-page-action="milestone-menu"]');
+      const titles = () => root.locator(".project-milestone-title").allTextContents();
+
+      // Settings → General → Projects → New milestones: Top. The open page
+      // follows it at once: a new milestone goes above the open, parked
+      // (Shed) and closed (Fence, Hedges) ones, scrolled into view, its "…" focused.
+      await page.evaluate(() => window.openSettingsModal("general"));
+      const projects = page.locator("#settings-section-projects");
+      await projects.scrollIntoViewIfNeeded();
+      await expect(page.locator("#project-new-milestones-select")).toBeEnabled();
+      await page.locator("#project-new-milestones-select").selectOption("top");
+      await expect(page.locator("#project-placement-status")).toHaveText("New milestones go on top.");
+      await projects.screenshot({ path: shot("setting-projects") });
+      await page.keyboard.press("Escape");
+      await expect(page.locator("#settings-modal")).not.toHaveClass(/visible/);
+      await root.locator('[data-block="changes"]').scrollIntoViewIfNeeded();
+      await root.locator('.project-page-toolbar [data-page-action="add-milestone"]').click();
+      await dialog(page).locator('[name="title"]').fill("Seedlings");
+      await dialog(page).locator('[name="key"]').fill("seedlings");
+      await dialog(page).locator(".project-reopen-submit").click();
+      await expect(menuOf("Seedlings")).toBeFocused();
+      expect((await titles())[0]).toBe("Seedlings");
+      expect(await titles()).toEqual(expect.arrayContaining(["Shed", "Fence", "Hedges"]));
+      await expect(milestone(root, "Seedlings")).toBeInViewport();
+      await page.screenshot({ path: shot("top-added") });
+      const reset = await api("/api/settings/project-placement", { method: "POST", body: { milestones: "bottom" } });
+      expect(reset.status).toBe(200);
+    } finally {
+      await context.close();
+    }
   });
 });

@@ -1,6 +1,7 @@
 'use strict';
 
 import { buildRelayStopFailure } from '../../shared/relay-stop-failure.mjs';
+import { buildMayHaveRunFailure, mayHaveRunFailureText } from './turn-start-ledger.mjs';
 
 // The stale-turn sweep: a `processing` row whose worker went silent, or whose
 // turn ran past the max turn duration, goes back to the queue. Which rows
@@ -8,14 +9,18 @@ import { buildRelayStopFailure } from '../../shared/relay-stop-failure.mjs';
 // module decides what happens to them: continuations are torn down, consumed
 // rows fail terminally, rows of an archived chat and rows out of retry budget
 // fail, a row with the user's Stop pending ends as stopped, the rest are
-// requeued and announced. A sub-agent's Stop still pending on a requeued row
+// requeued and announced, unless a tool had started in the turn: that one
+// may have run partly and fails instead (the started-turn rule, read through
+// `toolStarted`). A sub-agent's Stop still pending on a requeued row
 // is settled here; a failed row's Stops and question cards end in
 // the failure's own transaction (settleFailedRowControlsAndCards).
 
 /**
  * `failRecoveredRowTerminally(row, reason)`, `failConsumedRowTerminally(row,
  * reason)` and `noteRestartTurnOutcome(row, outcome)` are the runtime's own;
- * `emit(event, payload)` is the socket broadcast.
+ * `emit(event, payload)` is the socket broadcast. `toolStarted(row)` says
+ * whether a tool had started in the row's current attempt
+ * (services/turn-start-ledger.mjs); without it every turn runs again.
  */
 export function createStaleTurnRecovery({
   db,
@@ -25,6 +30,7 @@ export function createStaleTurnRecovery({
   failRecoveredRowTerminally,
   failConsumedRowTerminally,
   noteRestartTurnOutcome,
+  toolStarted = () => false,
   warn = (line) => console.warn(line),
 } = {}) {
   if (!db) throw new Error('createStaleTurnRecovery requires db');
@@ -97,6 +103,18 @@ export function createStaleTurnRecovery({
     return true;
   }
 
+  // The started-turn rule (both sweeps): a turn whose worker is gone runs
+  // again only while no tool had started in it; once one had, it may have
+  // changed something outside the model, so it fails instead. True when the
+  // row was so handled.
+  function failIfToolStarted(row, reason) {
+    if (!toolStarted(row)) return false;
+    const failureRecord = buildMayHaveRunFailure({ reason, retryCount: Number(row?.retry_count || 0) });
+    failRecoveredRowTerminally(row, reason, { failureRecord, failureText: mayHaveRunFailureText() });
+    noteRestartTurnOutcome(row, 'cut');
+    return true;
+  }
+
   function recoverProcessingOlderThan(cutoffIso, requeueAtIso, { ceilingBeforeIso = null } = {}) {
     const params = { inactiveBefore: cutoffIso, ceilingBefore: ceilingBeforeIso || null };
     // Stale background-continuation turns are torn down, never requeued —
@@ -121,7 +139,9 @@ export function createStaleTurnRecovery({
     const unconsumedRows = listedRows.filter((entry) => !entry?.consumed_at);
     const archivedRows = unconsumedRows.filter((row) => !!isConversationArchived.get(row.conversation_id));
     for (const row of archivedRows) failArchivedRow(row, 'stale-recovery');
-    const allRows = unconsumedRows.filter((row) => !archivedRows.includes(row));
+    const allRows = unconsumedRows
+      .filter((row) => !archivedRows.includes(row))
+      .filter((row) => !failIfToolStarted(row, 'stale-recovery'));
     if (!allRows.length) return [];
     // Enforce the retry budget before requeueing: failing these rows first
     // flips them out of 'processing' so the recovery UPDATE below skips them.
@@ -160,5 +180,5 @@ export function createStaleTurnRecovery({
     return rows;
   }
 
-  return { recoverProcessingOlderThan, failIfArchived, failIfStopRequested };
+  return { recoverProcessingOlderThan, failIfArchived, failIfStopRequested, failIfToolStarted };
 }

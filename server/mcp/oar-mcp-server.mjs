@@ -9,7 +9,10 @@
 // newline-delimited JSON on stdin/stdout. stdout carries protocol frames ONLY;
 // every diagnostic goes to stderr.
 //
-//   node server/mcp/oar-mcp-server.mjs --conversation-id <id>
+//   node server/mcp/oar-mcp-server.mjs --conversation-id <id> [--tools relay_tool,preview]
+//
+// `--tools` names the tools it lists (the session's tool selection); without
+// it, both.
 //
 // The relay is found the way the session workers find it: the config at
 // COPILOT_WEB_RELAY_CONFIG (else server/config.json) supplies the token and
@@ -107,6 +110,21 @@ export function parseConversationIdArg(argv = []) {
   return inline ? toText(inline.slice('--conversation-id='.length)) : '';
 }
 
+/** The tools `--tools a,b` (or `--tools=a,b`) names, in the server's order; null when absent (all). */
+export function parseToolsArg(argv = []) {
+  const args = Array.isArray(argv) ? argv.map((arg) => String(arg ?? '')) : [];
+  const index = args.indexOf('--tools');
+  const inline = args.find((arg) => arg.startsWith('--tools='));
+  if (index === -1 && inline === undefined) return null;
+  const named = (index !== -1 ? toText(args[index + 1]) : inline.slice('--tools='.length)).split(',').map(toText);
+  return OAR_MCP_TOOL_NAMES.filter((name) => named.includes(name));
+}
+
+/** A launch that lists only `tools` (an array of tool names): `--tools` appended. */
+export function withOarMcpTools(launch, tools) {
+  return { ...launch, args: [...(launch?.args || []), '--tools', tools.map(toText).join(',')] };
+}
+
 /**
  * How to start this server for one conversation: `{ command, args, env }`,
  * the neutral shape the Grok ACP wiring and the Copilot extension-engine
@@ -140,7 +158,10 @@ function readPackageVersion() {
   }
 }
 
-function toolDefinitions() {
+/** The tools this server can list, in its order. */
+export const OAR_MCP_TOOL_NAMES = Object.freeze([REMOTE_RELAY_TOOL_NAME, PREVIEW_TOOL_NAME]);
+
+function toolDefinitions(names = null) {
   return [
     {
       name: REMOTE_RELAY_TOOL_NAME,
@@ -152,7 +173,7 @@ function toolDefinitions() {
       description: PREVIEW_TOOL_DESCRIPTION,
       inputSchema: JSON.parse(JSON.stringify(PREVIEW_TOOL_INPUT_SCHEMA)),
     },
-  ];
+  ].filter((tool) => !Array.isArray(names) || names.includes(tool.name));
 }
 
 function requestKey(id) {
@@ -162,8 +183,9 @@ function requestKey(id) {
 /**
  * The protocol core, transport-free: feed it parsed JSON-RPC messages
  * (`handleMessage`) or raw lines (`handleLine`) and it answers through `send`.
- * It lists `relay_tool` and `preview` always; the relay refuses per call what
- * its pairings and settings do not allow.
+ * It lists `relay_tool` and `preview`, or the ones `tools` names (the
+ * session's tool selection); a tool it does not list is an unknown tool. The
+ * relay refuses per call what its pairings and settings do not allow.
  */
 export function createOarMcpServer({
   api,
@@ -172,6 +194,7 @@ export function createOarMcpServer({
   send = () => {},
   log = () => {},
   progressIntervalMs = DEFAULT_PROGRESS_INTERVAL_MS,
+  tools = null,
 } = {}) {
   const conversation = toText(conversationId);
   const inflight = new Map();
@@ -185,7 +208,7 @@ export function createOarMcpServer({
   }
 
   async function listTools() {
-    return toolDefinitions();
+    return toolDefinitions(tools);
   }
 
   async function runTool(name, args, signal) {
@@ -412,6 +435,7 @@ export async function runOarMcpServer({
   const server = createOarMcpServer({
     api,
     conversationId,
+    tools: parseToolsArg(argv),
     version: readPackageVersion(),
     send,
     log,

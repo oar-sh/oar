@@ -24,10 +24,12 @@ import {
   DEFAULT_CLAUDE_BACKGROUND_COMMAND_LIMIT_MS,
   resolveDeliveredClaudeBackgroundCommandLimitMs,
 } from '../../shared/claude-background-command-limit.mjs';
+import { resolveDeliveredSafeFolders } from '../../shared/claude-safe-folders.mjs';
 import { installWorkerCrashGuard } from '../../shared/worker-crash-guard.mjs';
 import { createClaudeSessionRunner } from './claude-session-process.mjs';
 import { startClaudeSession } from './claude-sdk-adapter.mjs';
 import { toolsPolicyFromEnv } from './claude-decision-tools.mjs';
+import { resolveDeliveredSessionTools, sessionToolsFromEnv } from './claude-session-tools.mjs';
 import { STEP_TOKEN_ENV } from '../../shared/relay-credentials.mjs';
 import { createRunnerLinkBridge, failSettlingRowsOnShutdown } from './claude-worker-link-wiring.mjs';
 
@@ -71,7 +73,7 @@ export async function runClaudeSessionWorker({
   const serverUrl = resolveRelayServerUrl({ configPath });
   // This session's agent token (OAR_AGENT_TOKEN), bound to its conversation.
   const token = loadAgentToken({ env: process.env, configPath, conversationId: sdkSessionId });
-  // A step_result-only session (S3.7): its policy and its step token, read
+  // A step_result-only session: its policy and its step token, read
   // once at the start; the token then leaves the environment, so no child
   // process inherits it.
   const toolsPolicy = toolsPolicyFromEnv(process.env);
@@ -96,6 +98,12 @@ export async function runClaudeSessionWorker({
   // How long a backgrounded Bash command may run without its own timeout;
   // same piggyback, applied when the CLI process is next spawned.
   let backgroundCommandLimitMs = DEFAULT_CLAUDE_BACKGROUND_COMMAND_LIMIT_MS;
+  // The relay's safe folders (Settings → Security); same piggyback, read at
+  // each person-only ask. None until the first delivery.
+  let safeFolders = null;
+  // The session's tool selection: OAR_SESSION_TOOLS at launch, then the same
+  // piggyback. A policy session ignores it (its launch path is stricter).
+  let sessionTools = sessionToolsFromEnv(process.env);
 
   const getHeaders = () => ({
     'X-Relay-Process-Pid': String(process.pid),
@@ -128,7 +136,9 @@ export async function runClaudeSessionWorker({
     controlPoller,
     pathToClaudeCodeExecutable,
     backend,
-    ...(toolsPolicy ? { startClaudeSessionImpl: (options) => startClaudeSession({ ...options, toolsPolicy, stepApi }) } : {}),
+    ...(toolsPolicy
+      ? { startClaudeSessionImpl: (options) => startClaudeSession({ ...options, toolsPolicy, stepApi }) }
+      : { getSessionTools: () => sessionTools }),
     idleShutdownMs: Number(process.env.CLAUDE_RELAY_IDLE_SHUTDOWN_MS) > 0
       ? Number(process.env.CLAUDE_RELAY_IDLE_SHUTDOWN_MS)
       : undefined,
@@ -144,6 +154,7 @@ export async function runClaudeSessionWorker({
     getThinking: () => thinking,
     getAttribution: () => attribution,
     getBackgroundCommandLimitMs: () => backgroundCommandLimitMs,
+    getSafeFolders: () => safeFolders,
     // A readiness flip is a hold starting or ending (question card,
     // compaction, a turn-opening delivery): the steering snapshot changed
     // with it, so it goes out now rather than on the next 10 s heartbeat.
@@ -184,8 +195,13 @@ export async function runClaudeSessionWorker({
     // restarted, a post was lost) asks for the set again.
     getBackgroundTaskIds: () => turnRunner.backgroundTaskIds(),
     onResyncBackgroundTasks: () => turnRunner.resyncBackgroundTasks(),
-    onAnswered: () => turnRunner.flushKeptTaskSettles(),
+    onAnswered: () => {
+      // The relay answers again: results it could not take go now.
+      turnRunner.finishedTurns.retryNow();
+      return turnRunner.flushKeptTaskSettles();
+    },
     getKeptPostCount: () => turnRunner.keptTaskSettleCount?.() || 0,
+    getHeldResultIds: () => turnRunner.finishedTurns.heldIds(),
   });
 
   // One timer for the heartbeat and the socket's readiness refresh: 10 s
@@ -215,6 +231,7 @@ export async function runClaudeSessionWorker({
     getPid: () => process.pid,
     workerKind: turnRunner.workerKind,
     buildId,
+    finishedTurns: turnRunner.finishedTurns,
     onDeliver: async (pending, reason) => {
       dbg('queue.deliver received', `reason=${reason}`, `msgId=${pending?.message?.id || 'none'}`);
       const deliveredTimeout = Number(pending?.settings?.backgroundTaskTimeoutMs);
@@ -230,6 +247,8 @@ export async function runClaudeSessionWorker({
       thinking = resolveDeliveredThinking(thinking, pending?.settings);
       attribution = resolveDeliveredAttribution(attribution, pending?.settings);
       backgroundCommandLimitMs = resolveDeliveredClaudeBackgroundCommandLimitMs(backgroundCommandLimitMs, pending?.settings);
+      safeFolders = resolveDeliveredSafeFolders(safeFolders, pending?.settings);
+      sessionTools = resolveDeliveredSessionTools(sessionTools, pending?.settings);
       try {
         return await turnRunner.handlePendingPayload(pending);
       } catch (error) {

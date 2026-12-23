@@ -36,7 +36,7 @@ const QUIET = { warn() {}, log() {} };
 const lines = (...parts) => parts.join('\n');
 const header = (key, ...body) => lines('---', `pipeline: ${key}`, 'version: 1', ...body, '---', '');
 
-// max_steps 1 (FANOUT ruling 2): the tests on CHAIN are about sequencing
+// max_steps 1: the tests on CHAIN are about sequencing
 // one step at a time (side waits for a); under the default 4, side runs
 // beside a, which the fan-out tests (pipeline-fanout.test.mjs) cover.
 const CHAIN = header('chain',
@@ -119,7 +119,7 @@ const TIMED = header('timed',
   '    timeout_minutes: 5',
 );
 
-function setup({ texts = [CHAIN], handlerTypes = ['agent', 'owner_gate', 'branch'], restore = true, cards = true, activityOf = () => null } = {}) {
+function setup({ texts = [CHAIN], handlerTypes = ['agent', 'owner_gate', 'branch'], restore = true, cards = true, activityOf = () => null, isHeld = undefined } = {}) {
   const db = new Database(':memory:');
   applySchema(db);
   let clock = Date.parse('2026-12-17T08:00:00.000Z');
@@ -174,6 +174,7 @@ function setup({ texts = [CHAIN], handlerTypes = ['agent', 'owner_gate', 'branch
     now: () => clock,
     randomId,
     timers,
+    isHeld,
     logger: QUIET,
   });
 
@@ -271,6 +272,20 @@ test('a chain runs one step at a time in file order, with resolved inputs, and s
   assert.ok(h.changes.some((change) => change.level === 'step' && change.change === 'step_started' && change.segment === 'b'));
 });
 
+test('on storage hold no step starts; a result is still taken, and poke() after the hold starts what waited', async () => {
+  let held = false;
+  const h = setup({ isHeld: () => held });
+  const answer = await start(h);
+  assert.deepEqual(h.states(answer.runId), ['a#1:running', 'side#1:ready']);
+  held = true;
+  await h.finish('a', { x: 'ax' });
+  assert.deepEqual(h.states(answer.runId), ['a#1:succeeded', 'side#1:ready'], 'nothing started while held');
+  held = false;
+  h.engine.poke();
+  await h.engine.idle();
+  assert.deepEqual(h.states(answer.runId), ['a#1:succeeded', 'side#1:running', 'b#1:ready']);
+});
+
 test('triggers that cannot start a run land as skipped rows with the reason', async () => {
   const h = setup({ texts: [CHAIN, CHAIN.replace('pipeline: chain', 'pipeline: draft'), GATED], handlerTypes: ['agent'] });
   h.pipelines.update(OWNER, 'draft', { state: 'draft' });
@@ -294,7 +309,7 @@ test('triggers that cannot start a run land as skipped rows with the reason', as
   refused(() => h.engine.trigger({ pipeline: 'chain', source: { kind: 'telepathy' } }), PIPELINE_RUN_ERRORS.invalid);
 });
 
-test('a trigger the caller refused (S7.4 event loop) lands as a skipped row with its code and reason', async () => {
+test('a trigger the caller refused (an event loop) lands as a skipped row with its code and reason', async () => {
   const h = setup();
   const answer = await start(h, 'chain', { id: 'one' }, { kind: 'event', event: 'turn_end', chain: ['ppl_0001'] }, { skip: { code: 'trigger_loop', message: 'an event of a run this pipeline led to' } });
   assert.deepEqual({ ok: answer.ok, state: answer.state, code: answer.code, reason: answer.reason }, { ok: false, state: 'skipped', code: 'trigger_loop', reason: 'an event of a run this pipeline led to' });
@@ -347,7 +362,7 @@ test('a failed attempt from a handler: no retries left, the run holds with the o
   assert.deepEqual(checkStepOutputs({ outputs: [{ name: 'z', type: 'text' }] }, { q: 1 }).map((problem) => problem.code), ['port_unknown', 'port_missing']);
 });
 
-test('a send-back re-runs only the target and what depends on it (decision 29), counted per segment and item', async () => {
+test('a send-back re-runs only the target and what depends on it, counted per segment and item', async () => {
   const h = setup();
   const { runId } = await start(h);
   await h.finish('a', { x: 'a1' });
@@ -375,6 +390,25 @@ test('a send-back re-runs only the target and what depends on it (decision 29), 
   await h.engine.idle();
   assert.equal(h.run(runId).run.state, 'failed');
   assert.deepEqual(h.withdrawn, ['ask_1']);
+});
+
+test('ctx.count adds a step\'s spend to the run\'s counters; send-backs keep it, bad keys are refused', async () => {
+  const h = setup();
+  const { runId } = await start(h);
+  const a = h.ctxOf('a');
+  assert.equal(a.count('audio', { clips: 1, seconds: 2.5, usd: 0.0123 }), true);
+  assert.equal(a.count('audio', { clips: 1, seconds: 1.25, usd: 0.0001, note: 'x', bad: Number.NaN }), true);
+  assert.equal(a.count('sendbacks', { clips: 1 }), false, 'the engine\'s own counters are not a step\'s');
+  assert.equal(a.count('Audio!', { clips: 1 }), false);
+  assert.deepEqual(h.run(runId).run.counters.audio, { clips: 2, seconds: 3.75, usd: 0.0124 });
+  await h.finish('a', { x: 'a1' });
+  // Counted after the step ended too: a cancelled try was still spent.
+  assert.equal(a.count('audio', { clips: 1, seconds: 0, usd: 0.001 }), true);
+  await h.finish('side', { s: 'kept' });
+  await h.finish('b', { y: 1 });
+  await h.failNow('c');
+  await h.failNow('c');
+  assert.deepEqual(h.run(runId).run.counters, { audio: { clips: 3, seconds: 3.75, usd: 0.0134 }, sendbacks: { 'c|': 1 }, routeLoops: 0 });
 });
 
 test('routes: a gate routes back (a send-back, no loop count), a branch runs its chosen segment and skips the others', async () => {
@@ -434,7 +468,7 @@ test('a branch that keeps routing back holds after 20 loops; Continue gives 20 m
   assert.equal(h.run(runId).run.state, 'succeeded');
 });
 
-test('step_result: a port problem refuses the call and the agent fixes it in the same turn (decision 19)', async () => {
+test('step_result: a port problem refuses the call and the agent fixes it in the same turn', async () => {
   const h = setup();
   const { runId } = await start(h);
   const ctx = h.ctxOf('a');
@@ -510,7 +544,7 @@ test('step_result: status failed with outputs that pass the port check keeps the
   assert.equal(h.run(runId).steps.filter((step) => step.segment === 'b').length, 0);
 });
 
-test('step_result: a refusal kept over a restart fails the attempt at the turn end; a late result is refused (PV2 rulings 1, 4)', async () => {
+test('step_result: a refusal kept over a restart fails the attempt at the turn end; a late result is refused', async () => {
   const h = setup();
   const { runId } = await start(h);
   const ctx = h.ctxOf('a');
@@ -540,7 +574,7 @@ test('step_result: a refusal kept over a restart fails the attempt at the turn e
   assert.deepEqual(h.ctxOf('a').feedback[0].findings, ['output x: expected text, got number']);
 });
 
-test('step_result: the fifth refusal of one attempt fails it at once; a deadline after a refusal hands the problems on (PV2 ruling 3)', async () => {
+test('step_result: the fifth refusal of one attempt fails it at once; a deadline after a refusal hands the problems on', async () => {
   const h = setup();
   const { runId } = await start(h);
   const ctx = h.ctxOf('a');
@@ -851,7 +885,7 @@ test('cards: a hold left without a card gets one at boot, once', async () => {
   assert.deepEqual(read.holds.map((entry) => [entry.id, entry.cardId]), [[holds[0].id, `ask_${before + 1}`], ['hd1', null]]);
 });
 
-test('a stall hold entry is kept and shown but does not hold the run (E3)', async () => {
+test('a stall hold entry is kept and shown but does not hold the run', async () => {
   const h = setup();
   const { runId } = await start(h);
   const stall = { id: 'hs1', kind: 'stall', stepId: h.ctxOf('a').step.id, cardId: 'ask_stall', since: '2026-12-17T00:00:00.000Z' };
@@ -1198,7 +1232,7 @@ test('step_result sent again after an onResult completion with other outputs: th
   refused(() => call('  other  '), PIPELINE_RUN_ERRORS.stepNotRunning);
 });
 
-test('a call tree holds at most PIPELINE_ENGINE_LIMITS.runTree runs, the shallowest depths first, and says truncated past it (S14.7)', async () => {
+test('a call tree holds at most PIPELINE_ENGINE_LIMITS.runTree runs, the shallowest depths first, and says truncated past it', async () => {
   const h = setup();
   const { runId: rootId } = await start(h);
   const root = h.db.prepare('SELECT * FROM pipeline_runs WHERE id = ?').get(rootId);

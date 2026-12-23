@@ -1,6 +1,6 @@
 'use strict';
 
-// A file a pipeline step handed on, for the person looking at the run (S6.1):
+// A file a pipeline step handed on, for the person looking at the run:
 //
 //   GET /api/pipelines/runs/:runId/files/:fileId
 //

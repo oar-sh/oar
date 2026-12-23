@@ -67,12 +67,15 @@ test('relay_restarted is wired: the loop guard before the request, the end on th
 });
 
 test('the socket delivery path refuses rows while a shutdown is queued, before any dequeue', () => {
-  const body = sliceBetween(runtimeSource, 'async function requestSessionWorkerSocketDelivery(', '\n}\n');
-  const gate = body.indexOf('if (isRelayShutdownQueued(runtimeState)) {');
+  // Built in services/worker-socket-delivery.mjs, over the runtime's state.
+  const deliverySource = fs.readFileSync(path.join(__dirname, 'services', 'worker-socket-delivery.mjs'), 'utf8');
+  const body = sliceBetween(deliverySource, 'async function requestSessionWorkerSocketDelivery(', '\n  }\n');
+  const gate = body.indexOf('if (isRelayShutdownQueued(deps.runtimeState)) {');
   const dequeue = body.indexOf('dequeuePendingMessageForWorkerLoop(');
   assert.notEqual(gate, -1, 'the gate is in the socket delivery path');
   assert.ok(gate < dequeue, 'the gate comes before the dequeue');
-  assert.match(body.slice(gate, gate + 200), /return relayShutdownGateReply\(runtimeState\);/);
+  assert.match(body.slice(gate, gate + 200), /return relayShutdownGateReply\(deps\.runtimeState\);/);
+  assert.match(sliceBetween(runtimeSource, '} = createWorkerSocketDelivery({', '\n});'), /\n  get runtimeState\(\) \{ return runtimeState; \},\n/);
 });
 
 test('the runtime state tells the routes whether a shutdown is queued', () => {

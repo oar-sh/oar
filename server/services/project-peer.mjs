@@ -229,6 +229,11 @@ export function readAction(service, action, args, { importing = '', warnings = n
     };
   }
   if (action === 'read_project') {
+    if (args.slice) {
+      const read = service.readProject(args.project, { historyLimit: 0 });
+      readable(read, !!importing && read.project.id === importing);
+      return sliceRead(warnings ? warnings.attach(read) : read, args.slice);
+    }
     const compact = args.view === 'compact';
     const read = service.readProject(args.project, { historyLimit: compact ? 0 : HISTORY_SHOWN, ...(args.milestone ? { milestone: args.milestone } : {}) });
     readable(read, !!importing && read.project.id === importing);
@@ -262,6 +267,40 @@ function withSizeNote(answer, args) {
 }
 
 const COMPACT_CLAIMED_STATES = new Set(['in_progress', 'implemented']);
+
+/**
+ * read_project with slice, from a full view (warnings attached): the
+ * project's head, the slice's milestone, and that one slice in full (its
+ * links, its dependencies with their key and state, its claimer). No other
+ * slice, no history, no usage. An unknown slice throws PROJECT_SLICE_NOT_FOUND.
+ */
+export function sliceRead(view, ref) {
+  const slice = findSliceIn(view, ref);
+  const milestone = view.milestones.find((item) => item.slices.includes(slice));
+  const byId = new Map(view.milestones.flatMap((item) => item.slices).map((item) => [item.id, item]));
+  const project = view.project || {};
+  const claimed = COMPACT_CLAIMED_STATES.has(slice.state) && isPlainObject(slice.claimed) ? slice.claimed : null;
+  return {
+    view: 'slice',
+    project: {
+      id: project.id,
+      key: project.key,
+      name: project.name,
+      state: project.state,
+      ...(project.pausedUntil ? { pausedUntil: project.pausedUntil } : {}),
+      ...(project.moving ? { moving: true } : {}),
+      ...(project.archived ? { archived: true } : {}),
+      version: project.version,
+    },
+    milestone: { id: milestone.id, key: milestone.key, title: milestone.title, state: milestone.state },
+    slice: {
+      ...slice,
+      ...(claimed ? { claimer: { session: claimed.conversationId || null, relay: claimed.relayName || claimed.relayId || null } } : {}),
+      dependencies: (Array.isArray(slice.dependsOn) ? slice.dependsOn : []).map((id) => ({ id, key: byId.get(id)?.key ?? null, state: byId.get(id)?.state ?? null })),
+      links: (Array.isArray(view.links) ? view.links : []).filter((link) => link.sliceId === slice.id),
+    },
+  };
+}
 
 /**
  * read_project's compact view of a full one (warnings attached): per
@@ -314,6 +353,7 @@ function compactSlice(slice) {
     key: slice.key,
     title: slice.title,
     state: slice.state,
+    version: slice.version,
     ...(claimed ? { claimer: { session: claimed.conversationId || null, relay: claimed.relayName || claimed.relayId || null } } : {}),
     ...(warningKinds.length ? { warnings: warningKinds } : {}),
     ...(slice.awaitingOwner ? { awaitingOwner: true } : {}),
@@ -451,12 +491,27 @@ export function planProjectWrite(action, args, view, { importing = false, caller
     const line = normalizeRepo({ url: args.repo, branch: args.branch });
     steps.push({ step: 'propose_repo', right: null, apply: (service, actor, opts) => service.proposeRepo(actor, target(), line, opts) });
   }
+  // The adds of one call that the setting puts on top stay one block there,
+  // in their given order: each without `after` goes after the block's last
+  // (topAfter, which the service reads only when it places on top), and one
+  // whose `after` names that last becomes the last. An `after` naming another
+  // row places that add there and leaves the block. Slices: one block per
+  // milestone, by its id.
+  const block = { milestone: null, slices: new Map() };
+  const blockAdd = (item, id, tail, set) => {
+    const ref = text(item.after).toLowerCase();
+    if (!ref || (tail && (ref === tail.id.toLowerCase() || ref === tail.key.toLowerCase()))) set({ id, key: text(item.key) });
+  };
   for (const item of args.milestones?.add || []) {
     steps.push({
       step: 'add_milestone',
       right: PROJECT_RIGHTS.slices,
       what: 'add milestones',
-      apply: (service, actor, opts) => service.addMilestone(actor, target(), { key: item.key, title: item.title, goal: item.goal, after: item.after }, opts),
+      apply: (service, actor, opts) => {
+        const answer = service.addMilestone(actor, target(), { key: item.key, title: item.title, goal: item.goal, after: item.after }, { ...opts, topAfter: block.milestone?.id || null });
+        if (answer?.milestoneId) blockAdd(item, answer.milestoneId, block.milestone, (next) => { block.milestone = next; });
+        return answer;
+      },
     });
   }
   for (const item of args.milestones?.update || []) {
@@ -481,16 +536,20 @@ export function planProjectWrite(action, args, view, { importing = false, caller
       step: 'add_slice',
       right: PROJECT_RIGHTS.slices,
       what: 'add slices',
-      apply: (service, actor, opts) => service.addSlice(actor, target(), {
-        milestone: item.milestone,
-        key: item.key,
-        title: item.title,
-        notes: item.notes,
-        specRef: item.spec_ref,
-        dependsOn: item.depends_on,
-        after: item.after,
-        state: item.state,
-      }, opts),
+      apply: (service, actor, opts) => {
+        const answer = service.addSlice(actor, target(), {
+          milestone: item.milestone,
+          key: item.key,
+          title: item.title,
+          notes: item.notes,
+          specRef: item.spec_ref,
+          dependsOn: item.depends_on,
+          after: item.after,
+          state: item.state,
+        }, { ...opts, topAfter: (milestoneId) => block.slices.get(milestoneId)?.id || null });
+        if (answer?.sliceId) blockAdd(item, answer.sliceId, block.slices.get(answer.milestoneId), (next) => block.slices.set(answer.milestoneId, next));
+        return answer;
+      },
     });
   }
   steps.push(...moveSteps(args, view, target));
@@ -839,7 +898,7 @@ export function createProjectPeer({ parts, registry, selfName = async () => '', 
       } else if (!write) {
         const answer = readAction(parts.service(), action, validation.args, { warnings: parts.warnings?.(), usage: parts.usage?.(), paired: action === 'read_project' ? await pairedRelayKeys(registry) : null });
         // The owner-page ops the asking relay's level allows here, so its
-        // projects page shows only those (plan S1 item 9).
+        // projects page shows only those.
         if (action === 'list_projects') answer.remoteAllowed = { ops: ownerOpsFor(pairing.entry) };
         reply = { status: 200, body: { ok: true, relay: relayName, ...answer } };
       } else {

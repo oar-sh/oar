@@ -285,3 +285,23 @@ test('hasWork without optional getters is false, and a throwing getter counts as
   });
   assert.equal(throwing.hasWork(), true);
 });
+
+test('held results ride the heartbeat as heldResultIds and keep the worker busy', async () => {
+  const calls = [];
+  let held = ['q-held-1', 'q-held-2'];
+  const controller = createHeartbeatController({
+    api: async (method, path, body) => { calls.push({ method, path, body }); },
+    pollMs: 60_000,
+    getSessionReady: () => true,
+    getHeartbeatTimer: () => null,
+    setHeartbeatTimer: () => {},
+    getHeldResultIds: () => held,
+  });
+  assert.equal(controller.hasWork(), true);
+  await controller.pulseHeartbeat();
+  assert.deepEqual(calls[0].body.heldResultIds, ['q-held-1', 'q-held-2']);
+  held = [];
+  assert.equal(controller.hasWork(), false);
+  await controller.pulseHeartbeat();
+  assert.equal('heldResultIds' in calls[1].body, false, 'absent when none is held');
+});

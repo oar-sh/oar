@@ -267,6 +267,27 @@ test('an explicit source never overwrites a database with conversations, nor one
   }
 });
 
+test('a target database that is a link is read at the file it points to', { skip: process.platform === 'win32' }, async () => {
+  const { serverDir, db } = seedRepoServerDir();
+  const target = path.join(tempDir('oar-mig-target-'), 'oar-root');
+  const real = path.join(fs.realpathSync(tempDir('oar-mig-real-')), 'copilot.db');
+  seedTargetDb(path.dirname(real), { conversations: 1 });
+  fs.mkdirSync(path.join(target, 'data'), { recursive: true });
+  fs.symlinkSync(real, path.join(target, 'data', 'copilot.db'));
+  const opened = [];
+  class RecordingDatabase extends Database {
+    constructor(file, options) { super(file, options); opened.push(String(file)); }
+  }
+  try {
+    const result = await migrateStateToOarRoot({ targetRoot: target, repoServerDir: serverDir, DatabaseImpl: RecordingDatabase, logger: {} });
+    assert.equal(result.status, 'refused-existing-database');
+    assert.equal(opened[0], real);
+    assert.equal(countRows(real, 'conversations'), 1);
+  } finally {
+    db.close();
+  }
+});
+
 test('a fresh, empty database with no relay on it is moved into backups/ and the migration runs', async () => {
   const { serverDir, db } = seedRepoServerDir();
   const target = path.join(tempDir('oar-mig-target-'), 'oar-root');

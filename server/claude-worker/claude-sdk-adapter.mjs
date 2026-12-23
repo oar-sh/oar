@@ -4,6 +4,7 @@ import os from 'node:os';
 import { loadAgentSdk } from '../agent-sdk-loader.mjs';
 
 import { formatClaudeBackgroundCommandLimitLabel } from '../../shared/claude-background-command-limit.mjs';
+import { safeFolderForDelete } from '../../shared/claude-safe-folders.mjs';
 import { parseThinkingDisplay } from '../../shared/claude-thinking.mjs';
 import { PERSON_ONLY_QUESTION_SOURCE, SENSITIVE_FILE_QUESTION_KIND } from '../../shared/relay-asks.mjs';
 import { withAgentTokenEnv } from '../../shared/relay-credentials.mjs';
@@ -19,6 +20,7 @@ import {
 import { createPreviewToolDefinition } from './claude-preview-tool.mjs';
 import { createRemoteRelayToolDefinition } from './claude-remote-relay-tool.mjs';
 import { createStepMcpServer, decisionSessionOptions } from './claude-decision-tools.mjs';
+import { claudeToolSelection, guardCanUseTool } from './claude-session-tools.mjs';
 import { watchCliChild } from './claude-cli-process.mjs';
 import { CLAUDE_LIVE_FLAG_SETTINGS_CODE, CLAUDE_LIVE_FLAG_SETTINGS_GUIDANCE } from './claude-turn-failure.mjs';
 
@@ -248,15 +250,20 @@ export function systemPromptForRelayMode(relayMode, { backgroundCommandLimitMs =
  * `relay_tool` is registered on every session too: the relay refuses what
  * this relay's pairings and settings do not allow, call by call, so the tool
  * list never depends on an answer the relay gave when the CLI started.
+ *
+ * `tools` names the ones the session's tool selection leaves on
+ * (claude-session-tools.mjs); with none there is no server (null).
  */
-export function createRelayMcpServer({ api, getConversationId, dbg } = {}) {
+export function createRelayMcpServer({ api, getConversationId, dbg, tools = ['preview', 'relay_tool'] } = {}) {
+  const definitions = [
+    tools.includes('preview') ? createPreviewToolDefinition({ api, getConversationId, dbg }) : null,
+    tools.includes('relay_tool') ? createRemoteRelayToolDefinition({ api, getConversationId, dbg }) : null,
+  ].filter(Boolean);
+  if (!definitions.length) return null;
   return createSdkMcpServer({
     name: RELAY_MCP_SERVER_NAME,
     timeout: RELAY_MCP_TOOL_TIMEOUT_MS,
-    tools: [
-      createPreviewToolDefinition({ api, getConversationId, dbg }),
-      createRemoteRelayToolDefinition({ api, getConversationId, dbg }),
-    ],
+    tools: definitions,
   });
 }
 
@@ -431,10 +438,13 @@ export function startClaudeSession({
   // login): it builds the CLI's environment and maps model and effort into
   // its terms (../deepseek-worker/deepseek-claude-backend.mjs).
   backend = null,
-  // A step_result-only session (S3.7, claude-decision-tools.mjs): 'decision'
+  // A step_result-only session (claude-decision-tools.mjs): 'decision'
   // or 'none', and the API client on its step token (null: no tool at all).
   toolsPolicy = '',
   stepApi = null,
+  // The session's tool selection (claude-session-tools.mjs; null: every
+  // tool on). A policy session ignores it.
+  sessionTools = null,
   liveFlagSettingsTimeoutMs = LIVE_FLAG_SETTINGS_TIMEOUT_MS,
   queryImpl = query,
   // Windows only: which child process the CLI is (claude-cli-process.mjs).
@@ -465,9 +475,12 @@ export function startClaudeSession({
   );
   // Relay tools need the worker's authenticated API helper; a caller that
   // passes none (tests, probes) gets a session without them.
+  // A policy session's options replace all three below (decisionSessionOptions).
+  const selection = claudeToolSelection(sessionTools, { serverName: RELAY_MCP_SERVER_NAME });
   const relayMcpServer = typeof api === 'function' && !toolsPolicy
-    ? createRelayMcpServer({ api, getConversationId, dbg })
+    ? createRelayMcpServer({ api, getConversationId, dbg, tools: selection.oarTools })
     : null;
+  const guardedCanUseTool = guardCanUseTool(canUseTool, selection.refused);
   // A backend's CLI always gets an environment of its own: the worker's
   // carries the backend's secret and maybe the host's Anthropic settings.
   // The model goes in as well: the backend pins Claude Code's model aliases to
@@ -505,11 +518,19 @@ export function startClaudeSession({
     forwardSubagentText: true,
     ...(effortOption ? { effort: effortOption } : {}),
     ...(settings ? { settings } : {}),
+    // The flag settings go on the command line, as they always have: SDK
+    // 0.3.354 warns once per process when this is unset beside
+    // pathToClaudeCodeExecutable, and a later release defaults to
+    // 'initialize', which makes every Query request wait for the CLI's
+    // confirmation and ends the session without one.
+    settingsDelivery: 'argv',
     ...(env ? { env } : {}),
     ...(normalizedModel && normalizedModel !== 'auto' && cliModel ? { model: cliModel } : {}),
     ...(String(resume || '').trim() ? { resume: String(resume).trim() } : {}),
     ...(abortController ? { abortController } : {}),
-    ...(typeof canUseTool === 'function' ? { canUseTool } : {}),
+    ...(typeof guardedCanUseTool === 'function' ? { canUseTool: guardedCanUseTool } : {}),
+    // The built-in categories the selection turns off: hidden from the model.
+    ...(selection.disallowedTools.length ? { disallowedTools: selection.disallowedTools } : {}),
     ...(typeof readOnlyImport === 'function'
       ? { hooks: { PreToolUse: [{ hooks: [createImportPreToolUseHook(readOnlyImport, { root: cwd, dbg })] }] } }
       : {}),
@@ -1188,8 +1209,32 @@ export function createCanUseTool({
   realpath = realpathNative,
   gitPrefix = importGitPrefixNative,
   gitRefs = probeGitRefs,
+  // The relay's safe folders as last delivered ({folders, homeDir, dataDir,
+  // configDir}; shared/claude-safe-folders.mjs), read at each ask so a folder
+  // the owner removed stops counting at the next delivery.
+  getSafeFolders = () => null,
+  platform = process.platform,
   dbg = () => {},
 } = {}) {
+  // A person-only delete whose every path lies below a safe folder runs
+  // without the card; anything else, or anything unsure, keeps it.
+  const safeFolderFor = (toolName, input) => {
+    const safe = getSafeFolders();
+    if (!safe?.folders?.length) return null;
+    try {
+      return safeFolderForDelete(toolName, input, {
+        folders: safe.folders,
+        homeDirs: [safe.homeDir, os.homedir()].filter(Boolean),
+        dataDir: safe.dataDir,
+        configDir: safe.configDir,
+        platform,
+        realpath,
+      });
+    } catch (error) {
+      dbg('safe folder check failed', error?.message || String(error));
+      return null;
+    }
+  };
   return async function canUseTool(toolName, input, options = {}) {
     const signal = options?.signal;
     const normalizedToolName = String(toolName || '').trim();
@@ -1200,6 +1245,11 @@ export function createCanUseTool({
       if (decision.updatedInput) return { behavior: 'allow', updatedInput: decision.updatedInput };
     }
     if (isPersonOnlyAsk(options)) {
+      const folder = safeFolderFor(normalizedToolName, input);
+      if (folder) {
+        dbg('person-only ask', normalizedToolName, options?.decisionReasonType || 'defaultToNo', `allowed by safe folder ${folder.label || folder.path}`);
+        return { behavior: 'allow', updatedInput: input };
+      }
       return askPersonOnly({ askUserBridge, toolName: normalizedToolName, input, options, signal, dbg });
     }
     if (isSensitiveFileAsk(options)) {

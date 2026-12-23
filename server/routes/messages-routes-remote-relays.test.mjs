@@ -303,7 +303,7 @@ test('an agent\'s prompt carries its origin, never unlocks, and leaves the draft
   const { status, body } = await fx.send(text, { origin: ORIGIN, relayMode: 'autopilot' }, { headers: agentHeaders });
   assert.equal(status, 200, JSON.stringify(body));
 
-  // Decision 19: an agent's message never unlocks, whatever it names.
+  // An agent's message never unlocks, whatever it names.
   assert.deepEqual(fx.repository.listUnlocks(CONV), []);
 
   // The header line the sending relay wrote is part of the stored text and of

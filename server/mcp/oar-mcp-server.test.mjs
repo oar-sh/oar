@@ -15,6 +15,8 @@ import {
   buildOarMcpServerLaunch,
   createOarMcpServer,
   parseConversationIdArg,
+  parseToolsArg,
+  withOarMcpTools,
 } from './oar-mcp-server.mjs';
 import {
   REMOTE_RELAY_TOOL_DESCRIPTION,
@@ -542,4 +544,39 @@ test('without OAR_AGENT_TOKEN the server derives its conversation\'s agent token
     const forwarded = relay.requests.find((request) => request.url === '/api/remote-relays/tool');
     assert.match(String(forwarded.headers.authorization), /^Bearer oara1_s\./);
   });
+});
+
+// ─── the session's tool selection (--tools) ──────────────────────────────────
+
+test('--tools names the tools the server lists, in its order; absent means both', () => {
+  assert.equal(parseToolsArg(['--conversation-id', 'conv-1']), null);
+  assert.deepEqual(parseToolsArg(['--tools', 'preview,relay_tool']), ['relay_tool', 'preview']);
+  assert.deepEqual(parseToolsArg(['--tools=preview']), ['preview']);
+  assert.deepEqual(parseToolsArg(['--tools', 'nope']), []);
+  const launch = withOarMcpTools({ command: 'node', args: ['/srv/oar/server/mcp/oar-mcp-server.mjs', '--conversation-id', 'conv-1'], env: {} }, ['relay_tool']);
+  assert.deepEqual(launch.args.slice(3), ['--tools', 'relay_tool']);
+});
+
+test('tools/list filters on the selection, and a tool it does not list is an unknown tool', async () => {
+  const listOf = async (tools) => {
+    const server = createOarMcpServer({ api: async () => ({ ok: true }), conversationId: 'conv-1', tools });
+    const listed = await server.handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
+    return { server, names: listed.result.tools.map((tool) => tool.name) };
+  };
+  assert.deepEqual((await listOf(null)).names, ['relay_tool', 'preview']);
+  assert.deepEqual((await listOf(['relay_tool', 'preview'])).names, ['relay_tool', 'preview']);
+  const { server, names } = await listOf(['relay_tool']);
+  assert.deepEqual(names, ['relay_tool']);
+  const call = await server.handleMessage({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'preview', arguments: { action: 'list' } } });
+  assert.match(call.error.message, /Unknown tool: preview/);
+});
+
+test('relay_tool off: its old name remote_relay is an unknown tool too, and reaches no relay', async () => {
+  const calls = [];
+  const server = createOarMcpServer({ api: async (...args) => { calls.push(args); return { ok: true }; }, conversationId: 'conv-1', tools: ['preview'] });
+  for (const name of ['remote_relay', 'relay_tool']) {
+    const call = await server.handleMessage({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name, arguments: { action: 'list_relays' } } });
+    assert.equal(call.error?.message, `Unknown tool: ${name}`, name);
+  }
+  assert.deepEqual(calls.filter((args) => JSON.stringify(args).includes('remote-relays/tool')), [], 'no relay_tool request');
 });

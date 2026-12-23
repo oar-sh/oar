@@ -151,6 +151,7 @@ const FLAT_ROWS = [
   ['onEvent', handler('onEvent'), ['events', 'onEvent']],
   ['tools', [{ name: 'ask_user' }, { name: 'relay_tool' }], ['tools', 'definitions']],
   ['availableTools', [], ['tools', 'availableTools']],
+  ['excludedTools', ['powershell'], ['tools', 'excludedTools']],
   ['onPermissionRequest', handler('onPermissionRequest'), ['permissions', 'onRequest']],
   ['onUserInputRequest', handler('onUserInputRequest'), ['interaction', 'onUserInputRequest']],
   ['onExitPlanModeRequest', handler('onExitPlanModeRequest'), ['interaction', 'onExitPlanModeRequest']],
@@ -178,7 +179,7 @@ test('copilotSessionOptions translates a whole config in one go and leaves no fl
     'workingDirectory',
   ]);
   assert.deepEqual(Object.keys(grouped.interaction).sort(), ['onElicitationRequest', 'onExitPlanModeRequest', 'onUserInputRequest']);
-  assert.deepEqual(Object.keys(grouped.tools).sort(), ['availableTools', 'definitions']);
+  assert.deepEqual(Object.keys(grouped.tools).sort(), ['availableTools', 'definitions', 'excludedTools']);
   // The input is left as it was.
   assert.equal(flat.onEvent, FLAT_ROWS[6][1]);
 });

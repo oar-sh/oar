@@ -6,7 +6,7 @@
 // messages-worker-claim-routes.mjs, the runtime's noteSessionWorkerHello);
 // the liveness check is the registry-pid step of the dead-worker sweep
 // (services/worker-session-liveness.mjs, which isWorkerSessionProcessAlive
-// in server-runtime.mjs and the archive run).
+// in services/dead-worker-detection.mjs and the archive run).
 
 import test from 'node:test';
 import assert from 'node:assert/strict';

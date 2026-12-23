@@ -217,3 +217,9 @@ test('the presets event and the cap\'s top are the relay\'s', async () => {
   assert.match(routes, /export const OPENAI_IMAGE_DAILY_CAP_MAX_USD = 10_000;/);
   assert.equal(spend.OPENAI_IMAGE_DAILY_CAP_MAX_USD, 10_000);
 });
+
+test('the settings line from a raw state: the audio cap reads it as the image cap does', () => {
+  assert.equal(spend.spendSettingsLineText({ day: '2026-12-21', spentUsd: 0.42, monthUsd: 1.5, capUsd: 2 }, 'audio'), 'Today USD 0.42 of 2.00 · this month USD 1.50');
+  assert.equal(spend.spendSettingsLineText(null, 'audio'), 'Today\'s audio spend is not known yet.');
+  assert.equal(spend.spendSettingsLineText(undefined), 'Today\'s image spend is not known yet.');
+});

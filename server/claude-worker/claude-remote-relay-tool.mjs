@@ -90,6 +90,9 @@ export const REMOTE_RELAY_TOOL_ZOD_SHAPE = {
   project_relay: text('project_relay'),
   slice: text('slice'),
   planOnly: z.boolean().optional().describe(FIELDS.planOnly.description),
+  // A map of tool keys (true, false, null for the default) or "default"; the
+  // contract's validator names an unknown key.
+  tools: z.union([z.record(z.string(), z.boolean().nullable()), z.literal('default')]).optional().describe(FIELDS.tools.description),
   thinking_display: choice('thinking_display', REMOTE_RELAY_THINKING_DISPLAYS),
   // A list, or one path as text, which the contract takes as well.
   images: z.union([z.array(z.string()), z.string()]).optional().describe(FIELDS.images.description),
@@ -209,6 +212,7 @@ export const REMOTE_RELAY_TOOL_ZOD_SHAPE = {
   version: number('version'),
   pipeline: text('pipeline'),
   rev: number('rev'),
+  script: text('script'),
   delete: z.boolean().optional().describe(FIELDS.delete.description),
   revert: number('revert'),
   // Loose: the relay that keeps the pipeline checks the inputs and outputs

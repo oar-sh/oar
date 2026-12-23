@@ -3,7 +3,329 @@
 All notable changes to OAR are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow semver.
 
-## [Unreleased]
+## [0.9.46] — 2026-12-23
+
+Highlights: a relay that keeps going when its disk does not. When the disk
+with the database fills up or stops taking writes, the relay goes on hold
+with a red bar instead of crashing, and resumes by itself once there is room
+again. A prompt no longer runs twice when the relay cannot save its answer,
+and relay events and late replies survive a failed write. The database now
+records which version wrote it: an older OAR refuses to start on it
+(`DB_SCHEMA_NEWER`, exit code 78), and an `oar` that does not match the
+relay says so before it does anything. Settings → **Tools** chooses which
+tools new sessions get, on every provider, and the 🧠 modal's **🧰 Tools**
+tab switches them for one session. **Safe folders** let a delete inside folders you list run
+without the Safety check card. Pipelines get an `audio` segment and an
+**Agents may run and control** switch; the file browser uploads files;
+Grok's own sub-agents show in the turn bubble; Claude Opus 5.6 and Claude
+Sonnet 5.6 can be picked.
+Pipelines also keep their own scripts, written in the editor's new
+**Scripts** tab or by agents, with a history for each.
+Four database migrations, 0073–0076, run at the first start.
+
+### Added
+
+- Tool selection in the browser: Settings → **Tools** sets which tools
+  new sessions get (OAR's `relay_tool` and `preview`, and the kinds of the
+  CLI's built-in tools), globally and per provider, with **Set all sessions
+  to default**; each provider tab says what a new session gets; the 🧠
+  modal's new **🧰 Tools** tab switches one session's tools, and the
+  composer's label shows **🧰 N off** when any is off.
+- Agents set a session's tools with `tools` on `create_session` and
+  `update_session`, never above the target relay's defaults (403
+  `TOOL_ABOVE_DEFAULT`, and nothing changes); a key the provider cannot
+  switch is named in `toolsIgnored`. `relay_info` lists `toolKeys`, a paired
+  relay on an older OAR takes the call without `tools` and answers
+  `toolsWarning`, and `list_sessions` and `read_session` show `tools` and
+  `toolsSetBy`, the agent's session that set them.
+- `read_project {slice}` reads one slice (its version, state, notes, links,
+  dependencies with their key and state, claimer and warnings) with the
+  project's head and the slice's milestone, instead of the whole project
+  (404 `PROJECT_SLICE_NOT_FOUND` for an unknown one); the compact view shows
+  each slice's version. A slice's `PROJECT_CONFLICT` carries the slice as it
+  is now in `details.slice` and says to retry with its version.
+- Settings → Security: **Safe folders**. In a folder you list, a delete
+  (rm, rmdir, Remove-Item) that Claude Code asks you to approve runs without
+  the Safety check card, when every path it names is a full path below the
+  folder. Every other Safety check keeps its card. Claude, Claude API and
+  DeepSeek sessions only.
+- Projects: the list has an order of your own. Drag a row (a long press
+  on a phone), use its **⋮** (Move to top, up, down, to the bottom) or
+  Alt+↑/↓; **Order: Manual / A–Z / Z–A** in the toolbar sorts by name
+  instead. Kept in this browser, per relay; new projects join at the bottom.
+- Projects: slices and milestones also drag while a milestone's funnel or the page search shows only part of a list; the row lands right next to the one you drop it at, and the rows left out keep their order.
+- Projects: **Add milestone** is in the project page's pinned bar (a **+** on a phone), and Settings → General → **Projects** chooses whether new milestones and new slices go to the bottom (as before) or the top of their list, for the page, agents and pipelines alike.
+- Pipelines: **Agents may run and control**, a switch on a pipeline's
+  page, off by default. With it on, agents on this relay, and agents of
+  paired relays with *prompt* or *full* permission, run that pipeline and
+  control its runs without a card. Changes still ask for an edit grant. Only
+  the owner sets it, in the browser; an agent's change to the pipeline, or
+  to a pipeline it calls, turns it off, and the page shows which session and
+  when. The page notes when the pipeline has script segments.
+  `list_pipelines` and `read_pipeline` show it as `agentsMayRun`.
+- Pipelines: a pipeline keeps its own scripts. The editor's new **Scripts**
+  tab lists them with the steps that use them, edits them with colours by
+  file ending, keeps a history of each with diffs and revert, and holds
+  deleted ones under **Deleted** with **Restore**. A script step names one
+  with `script:` instead of `command:`, with its `args` and a `program`:
+  Automatic (by the ending), Python, Bash, Node.js, PowerShell, Windows
+  batch, or your own command line. A run takes each script's newest
+  revision when it starts and keeps it through retries and restarts, and
+  the runs it calls on the same relay take theirs as they were at that
+  start; a change counts from the next run.
+  The code is never filled with placeholders: values come in as arguments,
+  the step's inputs file or the environment. With cmd, an argument holding
+  `& | < > ^ % ! "` or a line break is refused rather than quoted. A
+  pipeline's scripts run on its own relay only (to run one elsewhere, call
+  a pipeline there). Agents read and write them with `read_pipeline` and
+  `update_pipeline` with `script`, on the pipeline's edit grant, whose card
+  names the script; they cannot restore a deleted script or empty one's
+  code, and a paired relay needs 0.9.46 or later for it. `script-programs`
+  is no longer free as a pipeline key.
+- Grok: the sub-agents Grok starts itself show as sub-agent runs in the
+  turn bubble and as rows in the background-tasks panel. A background
+  sub-agent's row stays after the turn ends until the sub-agent finishes;
+  its console and its run in the sub-agent viewer then hold the final
+  output, and its end comes as a notice like other background tasks.
+  Waiting for sub-agents reads as "Waiting for N sub-agents" in the
+  activity. These rows have no Stop: Grok offers no way to stop a single
+  sub-agent.
+- File browser: **💾 Upload** puts files into the open folder, from a file
+  picker or dropped from the desktop, in the repository, on the drives and in
+  the session folder. An existing name asks Replace or Skip per file; a folder
+  is never replaced. Up to 512 MB per file; a proxy or tunnel in front of
+  the relay may allow less. A replaced file keeps its mode, and errors from
+  the disk read in plain words.
+- Pipelines: an `audio` segment speaks its prompt with OpenAI's Realtime
+  API and hands the clip on as a WAV file (or raw PCM): `model` (default
+  `gpt-realtime-2.1-mini`, the model OpenAI names in place of its speech
+  endpoint's models, which shut down on 2027-01-06), `voice`,
+  `instructions` (tone, emotion, pace) and `speed` (0.25 to 1.5, default 1;
+  1.1 is a little faster). A `transcript` text port
+  gets what the model says it spoke; OpenAI warns the speech may not match
+  the text word for word. One voice per step; a dialogue is a fanout plus a
+  script that joins the clips. Each clip is booked at the usage OpenAI
+  reports, against its own daily cap next to the image cap (**Daily audio
+  cap (USD)**, USD 2 by default, with **Allow past the cap for today** and
+  the day's *Today USD x of y* line), and an `audio_per_run` limit holds a
+  run with the same card as `images_per_run`. A run's counters add up its
+  audio: `audio: { clips, seconds, usd }`. A step stopped by the daily cap
+  fails with the cap's words, worded for a step, and its failure policy
+  applies (by default the failed step's card). No music: the Realtime API
+  makes speech only.
+- Pipelines: files are recognised by their bytes as MP3, AAC, OGG, FLAC,
+  WAV, WebM/Matroska and plain text (valid UTF-8 without a NUL byte), so
+  audio ports with a `mime` limit no longer fail with `file_unmeasured`. The
+  length of WAV, FLAC, MP3, OGG and WebM files is read from their headers,
+  and `maxSeconds` is checked against it instead of the claimed length.
+- When the disk with the relay's database (or the disk its `tmp/` leads to,
+  when that is a link or junction) has less than 512 MB free or stops
+  taking writes, the relay goes on hold instead of crashing: it refuses new prompts, new
+  sessions, uploads and pipeline starts (503 `RELAY_STORAGE_HOLD`), keeps
+  reading, answering cards and stopping turns, and resumes by itself after two
+  test writes in a row pass with 1 GiB free (or after one passing test write
+  from `POST /api/relay/storage-hold/check`). `/api/status` shows `storageHold`.
+- A relay on hold shows a red bar on every page with **Check now and
+  resume**, then a short green *Relay resumed* note; it sends a push
+  notification on hold (at most one every 15 minutes) and one on its
+  resume, agents can subscribe to the `storage_hold` event (on paired relays
+  too), and `relay_info` and `list_relays` show `storageHold`.
+- The database records which schema version wrote it, and `/api/status`
+  shows it as `schemaVersion`. An older OAR now refuses to start on a
+  database a newer OAR has written. It changes nothing in that database and
+  stops with exit code 78 and `DB_SCHEMA_NEWER`. Start the newer OAR, or
+  restore a backup.
+- `oar` checks its version against the running relay, or else the
+  database, before every command. An `oar` older than the relay's or the
+  database's schema refuses `start`, `restart`, `update`, `backup`, `setup`,
+  `service`, `autostart`, `uninstall`, `build-native` and `sdk` with exit code
+  78 and `CLI_VERSION_MISMATCH`, naming both versions and where this `oar`
+  lives; other commands warn. A newer `oar` refuses `start` beside an older
+  running relay (`--force` starts anyway) and restarts or updates it as
+  before. `oar status` also shows both versions, a relay that holds its lock
+  but does not answer (exit code 4, with its process, how long ago it started
+  and its console log), and a relay on hold. It starts nothing and changes
+  no file.
+
+### Changed
+
+- A session's tool selection is enforced by the relay: a session with the
+  relay_tool or the preview tool switched off is refused (403
+  `TOOL_DISABLED`) when it calls `/api/remote-relays/tool` or
+  `/api/previews` with its agent token. The owner's calls are not affected.
+- Claude, Claude API and DeepSeek sessions apply their tool selection: OAR tools and built-in tool
+  categories that are off are left out of the CLI, which restarts once (resuming) when the selection changes.
+- Copilot, Cursor and Grok sessions apply their tool selection too: OAR tools that are off are left out (Grok's OAR MCP server lists only the ones on), Copilot excludes the built-in tools of the kinds that are off and refuses their requests, Cursor takes them out of the agent's toolset (its sub-agents keep their own unless sub-agents are off too; its image generation counts as edit files), and a change applies from the next turn on the same session; Grok's own tools and Cursor's skills cannot be switched.
+- The docs say what the tool selection enforces and what it leaves open ([Configuration](docs/configuration.md), [Security](docs/security.md#what-agent-tokens-do-not-close)): it is a selection, not a sandbox.
+- Claude: the Claude Agent SDK is 0.3.354 (was 0.3.319), with Claude Code
+  2.1.354. Claude's model discovery (at start, in the background check and
+  with **Refresh** in **🤗 Select Models**) now finds Claude Opus 5.6 and
+  Claude Sonnet 5.6, with the effort levels Claude Code reports for them;
+  the 5.5 models stay. The relay downloads the new SDK when it starts. In
+  its lock, five of the SDK's dependencies move to newer patch or minor
+  releases.
+- DeepSeek and Claude API chats also pin `CLAUDE_CODE_USE_GATEWAY_AUTH` and
+  `CLAUDE_CODE_RUNNER_MODEL_SOCKET`, two names Claude Code 2.1.354 reads, so
+  a chat folder's settings cannot send their requests elsewhere with them.
+- DeepSeek and Claude API chats also pin `CLAUDE_CODE_HOST_GATEWAY`,
+  `CLAUDE_CODE_HOST_GATEWAY_KEY_HELPER`, `CLAUDE_CODE_HOST_ROUTES_TO_PROVIDER`
+  and `CLAUDE_CODE_DISABLE_EARLY_KEY_GUARD`; a Claude session records the
+  permission mode Claude Code answers when the relay mode changes.
+- Docs: the pipeline guide lists the `controls` and `use` header keys and
+  names the scripts checkbox as Settings → Relays shows it; the safe folders
+  text warns about junctions inside a folder; the Safety check's list of
+  sensitive files follows SDK 0.3.354.
+- The relay keeps its database's temporary files in the data folder's
+  `tmp/` (on the data folder's disk, also when `oar.db` is a link to another
+  one), on Windows, Linux and macOS alike, so a full or switched-off TEMP
+  drive no longer makes database writes fail. On Linux and macOS the relay
+  sets `SQLITE_TMPDIR` for this before it first opens a database (over one
+  you set yourself, for the relay only).
+  Sessions, pipeline scripts and the tools they start keep using your own
+  TEMP folder.
+- **Developers:** the npm pack guard's entry ceiling is 1027 (984 in
+  0.9.45); the 16.5 MiB unpacked ceiling is unchanged.
+
+### Fixed
+
+- An agent can no longer change a session's mode, model, effort, auto-compact
+  window or thinking through the route the composer uses, which skipped the
+  owner's Allow. It gets 403 `AUTH_RELAY_TOOL_REQUIRED` and uses relay_tool
+  `update_session`, where the rule for agents applies.
+- Relay events and late replies are no longer lost when a disk write fails:
+  the event is written together with the turn's end, a failed delivery is
+  tried again (from 30 s, up to every 10 min), and a watcher whose wake-up
+  failed gets it again. Delivered events are kept 7 days, undelivered ones
+  30 days, then dropped with a note. A prompt whose worker stopped after a
+  tool had started is not run again; it fails with "may have run partly",
+  so you decide whether to send it again.
+- Windows: while the relay runs, no other process can delete or move its
+  lock file, so an older `oar` left on the PATH can no longer start a second
+  relay beside it. To remove the lock by hand, stop the relay first.
+- A prompt no longer runs twice when the relay cannot save its answer (a
+  restart, a full disk). The agent keeps the finished answer and sends it
+  again until the relay takes it; before, the prompt went back into the
+  queue and ran a second time. A background task's follow-up turn waits up
+  to 30 minutes for a relay that is away, instead of being dropped after a
+  few seconds.
+- OpenAI daily caps: a positive image or audio cap below USD 0.01 is
+  refused. It was rounded to 0, which means no cap.
+- OpenAI errors no longer show any part of the API key. OpenAI's wrong-key
+  answer quotes the key masked, with its prefix and last characters; that
+  quote is cut, as is any longer piece of the saved key, from image turns,
+  audio steps and the model list on save.
+- Settings → Providers → OpenAI no longer calls a saved key configured as
+  if it worked. It reads *saved, not tested yet* until a real call, then
+  the result of the last one: the model list, an image turn or an audio
+  step, with its error when it failed. A new key or base URL is untested
+  again.
+- File browser on Windows: new folders, renames and uploads also refuse the
+  names Windows reserves for the console (`CONIN$`, `CONOUT$`) and the
+  ports written with superscript digits (`COM¹`, `LPT²`, …).
+- Grok: a background sub-agent no longer stays "running" in the
+  background-tasks panel and in its reply card after it finished. Its end
+  is also read from the answer of the call that waits for it, when that
+  answer comes retitled and without the tool's name. A row the reply's card
+  saw end ends too, and closing the Grok agent ends the sub-agents still
+  open.
+- Pipelines on Windows: a relay that crashes while a script step is still
+  being launched no longer starts a second copy of that script after the
+  restart. The step's process id is stored as soon as it is spawned, so the
+  restart knows the old copy and does not run the step beside it.
+
+### Upgrade notes
+
+- **Four database migrations, 0073–0076, run at the first start.** 0073
+  adds the table for the pipelines' **Agents may run and control** switch
+  (a pipeline without a row has it off); 0074 adds two columns to the queue
+  for when a turn and its first tool started, a counter to the relay
+  events and an index; 0075 adds a session's tool selection (empty for
+  every session from before: all its tools stay on). They add tables and
+  columns and change no data.
+  0076 adds the tables for a pipeline's own scripts and their revisions
+  (`pipeline_scripts`, `pipeline_script_revisions`) and the column
+  `pipeline_runs.scripts_json` (empty for every run from before).
+- **The database is stamped with its schema version** (76 for 0.9.46) at
+  every start. From now on an OAR older than the database's schema refuses
+  to start on it with exit code 78 and `DB_SCHEMA_NEWER`, and changes
+  nothing in it. 0.9.45 and older do not read the stamp, so going back to
+  them still works (see Downgrade notes); going back from a later version
+  that adds migrations to 0.9.46 means restoring a backup made before that
+  version first ran.
+- **Back up before you upgrade.** With backups on, the relay writes a copy
+  of the database before a new version first runs, named for the version
+  that ran before (`oar-0.9.45-<date and time>-pre-update.db` in the backup
+  folder). If backups are off, or
+  you want one of your own, run `oar backup` before the update.
+- **An older `oar` beside this relay now refuses** the commands that run
+  the relay or write its data, with exit code 78 and `CLI_VERSION_MISMATCH`
+  (only 0.9.46 and newer check; an `oar` of 0.9.45 or older does not). Right
+  after `npm install -g`, a new `oar` beside the old relay that still runs
+  refuses only `start`; `oar restart` or `oar update` moves the relay to
+  the new version as before. If you find an old global `oar` or an old
+  checkout on `PATH`, see *Another oar on this machine* in
+  [Troubleshooting](docs/troubleshooting.md#another-oar-on-this-machine).
+- **The database's temporary files move to `tmp/` in the data folder**, on
+  the database's own disk. That disk needs the room; a system TEMP drive no
+  longer does. Files an earlier run left there are removed at the start.
+- **The relay downloads Claude Agent SDK 0.3.354 at its first start,** as
+  it does for every SDK bump.
+- **No default changes for what you have:** every tool stays on for every
+  session and in the defaults, the list of safe folders starts empty,
+  **Agents may run and control** starts off on every pipeline, and the new
+  daily audio cap is USD 2.
+- **Paired relays:** a paired relay's `storage_hold` events and its
+  `storageHold` field come only from a relay on 0.9.46, and an agent reads
+  or writes a pipeline's own scripts there only when that relay runs 0.9.46
+  or later (409 `REMOTE_RELAY_UNSUPPORTED` before, and nothing is sent).
+- **No new packages.** The root `package.json` and `package-lock.json`
+  change only their version. 0.9.45's **Update** button and `oar update`
+  install 0.9.46 as before.
+- **Coming from 0.9.44 or older,** the 0.9.45 upgrade notes apply as well.
+
+### Downgrade notes
+
+Going back to 0.9.45 is possible: `oar update --to 0.9.45` or `npm install
+-g @oar-sh/oar@0.9.45` (in a git checkout: `git checkout v0.9.45`, `npm ci`,
+then a relay restart). 0.9.45 does not read the schema stamp and starts on
+the database as it is; the 0.9.46 migrations only added tables, columns and
+an index, which 0.9.45 does not read. Like any start on a database another
+version ran last, it first writes a backup of it (with backups on), named
+for 0.9.46. What changes:
+
+- **Every session runs with every tool again.** The tool selections of
+  sessions and the defaults stay in the database; back on 0.9.46 they apply
+  again.
+- **Pipelines ask for a grant again.** The **Agents may run and control**
+  switches are not read by 0.9.45; their values stay.
+- **Safe folders are not read;** every delete Claude Code asks about gets
+  its Safety check card again. The list stays for 0.9.46.
+- **No storage hold:** a full disk makes writes fail as before 0.9.46, and
+  the database's temporary files go to the system TEMP folder again.
+- **A turn whose worker stopped after a tool had started is run again** on
+  recovery, as before 0.9.46, instead of failing with "may have run
+  partly".
+- **Pipelines with an `audio` segment do not run on 0.9.45,** which does
+  not know that segment type; the daily audio cap and its spend stay in the
+  database.
+- **A pipeline's own scripts are not read by 0.9.45:** a `script` step that
+  names one of them (`script: <name>`) fails as a step without `command`.
+  The scripts and their revisions stay in the database for 0.9.46.
+- **Your `oar` stops checking versions,** since 0.9.45's `oar` has no check.
+- **Going back to 0.9.44 or older,** the 0.9.45 downgrade notes apply as
+  well.
+
+### Known issues
+
+- Tool selection: Grok's own built-in tools and Cursor's skills cannot be
+  switched; a Cursor sub-agent keeps its own tools unless sub-agents are
+  off too.
+- Grok's own sub-agents have no Stop in the background-tasks panel: Grok
+  offers no way to stop a single sub-agent.
+- Safe folders apply to Claude, Claude API and DeepSeek sessions only;
+  Copilot, Cursor and Grok sessions raise no Safety check card.
+- On a phone, the ⋮ menu buttons and a milestone's funnel and fold-all button on a project's page are smaller (38 px wide, 24 px high) than the page's other 44 px touch targets.
+- In a desktop browser, a message sent right after you reopen a chat can, rarely, neither show in the chat nor reach the relay. If your message does not show, send it again.
 
 ## [0.9.45] — 2026-12-19
 
@@ -34,8 +356,8 @@ first start.
 - **Switches.** A pipeline can declare on/off switches (`controls:` in its header). Every switch starts off, a renamed one too, until someone turns it on; a `default:` in the file does not turn it on. Their values live on the relay, so a flip makes no new revision but is kept in the pipeline's history. They show under a pipeline's row in the list and under its title in the editor; a tap flips one without opening the pipeline, and a refusal puts it back with a note. The editor's **Controls** section adds, renames and removes them. A step reads one as `controls.<key>` when it starts, and a `wait_control` segment holds the run until a switch has the value it waits for. Agents flip them with `control_run {pipeline, controls}`.
 - **`resources` and `pick` segments.** A resources step reads what this relay has free now (memory, CPUs, the 1-minute load, free disk at a path, the GPU slot and its queue) and can check minimums, with `enough` and `why` as outputs. A pick chooses one of several candidates (every input optional, so it is where branches meet again) by a `where` condition, `order_by` and `prefer`, and still succeeds with `none` when nothing is left.
 - **Steps and calls on paired relays.** A script step with `relay:` runs on a paired relay; that needs permission *full* both ways, and that relay's owner turns on **run pipeline scripts** for this relay in **⚙️ Settings → Relays**. Agent and check steps can use an executor there. A `pipeline` segment with `relay:` runs a pipeline of a paired relay as a child run and takes its outputs; its holds and cards stay on that relay. Call depth and cycles count across relays. A cancel that relay cannot take now is sent once it answers again, also after a restart here, for up to 24 hours.
-- **`offline: skip` and relay conditions.** A step on a paired relay with `offline: skip` ends as skipped, with no retry, hold or card, when that relay gives no answer at the start or stops answering while it runs; outputs a run reads from such a step are left out instead of failing the run. A branch rule (or a pick's `where`) can be `relay <name> online` or `relay <name> offline`.
-- **Agents run pipelines with `relay_tool`.** The actions are `list_pipelines`, `read_pipeline`, `update_pipeline`, `run_pipeline`, `read_run`, `control_run` and `step_result`. `run_pipeline` takes `wait_seconds` and then answers the run's end with its outputs, or *held* with its cards or *paused* as soon as the run holds or pauses, or *queued* or *running* when the wait runs out. A pipeline's `use:` line, one sentence on when to run it and with which inputs, shows in `list_pipelines` and `read_pipeline` (the **Use** field in the editor). `subscribe` takes `pipeline_changed` and `pipeline_step_changed`. Creating a pipeline needs the agent right **Create pipelines** (**⚙️ Settings → Relays → Agent rights**); linking a pipeline to a project needs the right to plan slices.
+- **`offline: skip` and relay conditions.** A script or `pipeline` step with `relay:` and `offline: skip` (only these two take `offline:`) ends as skipped, with no retry, hold or card, when that relay gives no answer at the start or stops answering while it runs; outputs a run reads from such a step are left out instead of failing the run. A branch rule (or a pick's `where`) can be `relay <name> online` or `relay <name> offline`.
+- **Agents run pipelines with `relay_tool`.** The actions are `list_pipelines`, `read_pipeline`, `update_pipeline`, `run_pipeline`, `read_run`, `control_run` and `step_result`. `run_pipeline` takes `wait_seconds` and answers as soon as the run ends (with its outputs), holds on a card (*held*, with its cards) or holds without one (*paused*, with why); only when the wait runs out first does it answer *queued* or *running*. A pipeline's `use:` line, one sentence on when to run it and with which inputs, shows in `list_pipelines` and `read_pipeline` (the **Use** field in the editor). `subscribe` takes `pipeline_changed` and `pipeline_step_changed`. Creating a pipeline needs the agent right **Create pipelines** (**⚙️ Settings → Relays → Agent rights**); linking a pipeline to a project needs the right to plan slices.
 - A pipeline's Allow card asks for a run grant when an agent only runs or controls a pipeline: it covers run_pipeline and control_run and leaves the pipeline and its script commands as they are; an edit grant still covers runs too.
 - An agent's save of a pipeline that calls other pipelines (a create, a change, a revert or only a new state) needs the saving session's grant to run each of them; without one the Allow card for that pipeline is shown. A paired relay's save that adds a call is refused with PIPELINE_GRANT_REQUIRED, naming the pipeline. An agent's save that calls a key with no pipeline on the relay is refused with PIPELINE_UNUSABLE (problem `call_missing`), a draft too.
 - **A pill names the pipeline a session works for.** While a session holds a step of a run that has not ended, its row in the list shows the pipeline (with *+N* for more) and its header shows it first among its chips; a tap opens that run.
@@ -43,7 +365,7 @@ first start.
 - **Triggers.** `triggers:` starts runs on a schedule, from a webhook (each with a secret shown once, and rate limits) or on a relay event such as a slice turning verified, with a guard against a pipeline triggering itself. The **Triggers** tab lists them and the triggers that were ignored. With `run.autostart: false` a run waits for a person's **Start**.
 - **Scripts and the GPU queue.** A script segment runs a program without a shell, with a short environment and the step's inputs and outputs as JSON files; a file it names becomes a file ref with the size, type and pixel size the relay measured. On Windows a script and what it started end with its step and with the relay. A script with `needs: [gpu]` waits for the relay's one GPU slot, in order across pipelines and runs, also over a restart.
 - **⚙️ Settings → Security → Secrets.** Names and values an http step fills in as `{{ secret.NAME }}` (in its URL, headers and body only). A value is never shown again and is replaced by `[secret NAME]` wherever it would show up. Agents and paired relays cannot set, read or list them. Values are stored in the relay's database as they are, not encrypted.
-- **A pipeline can mirror its runs into a project.** With `project:` in its header, each run gets a milestone and a slice per segment, claimed and implemented by the steps' sessions, verified by a passing check or by the owner who answered a gate.
+- **A pipeline can mirror its runs into a project.** With `project:` in its header, each run gets a milestone of its own (`milestone: per_run`, the default) or puts its slices into the open milestone named (`milestone: <key>`), with a slice per segment. An agent or check step's session claims its slice and a succeeded step implements it; the other steps (script, http, image, branch, gates, steps on a paired relay) move their slices as the run. A passing check verifies the slices it reads, and a gate answered with a choice that goes on is verified by the owner who answered it.
 - ⚙️ Settings → Security → Pipeline folder (config `pipelineRoot`, `COPILOT_PIPELINE_ROOT` wins): script steps, executor cwds with placeholders and mirror files must lie inside this folder instead of the workspace root, and a relative cwd is read from it; links out of it are refused. Owner only; it applies to steps that start after a change. With it set, a script step whose cwd was inside the workspace root but outside the folder fails with `cwd_refused`, and an agent or check step whose executor cwd has placeholders and lies outside the folder fails with `executor_cwd_refused`; an executor cwd without placeholders is not checked against the folder. Sessions, the file browser and previews keep the workspace root.
 - The run view answers a held run: a gate shows its question, details and options (and a field for a typed answer), a failed step shows Retry, Send back and Stop run, the same as its card, and a fan-out item out of retries shows **Retry this item**, **Drop this item and go on** and **Stop run** (agents use `control_run` with `retry_item` or `drop_item` and the item's key); the buttons take the full width on a phone. Answering there closes the card, answering the card updates the run view, and a second answer is refused. Only the relay's user answers here; agents keep `control_run`.
 - A run with no session to hold its card (started with Run…, a schedule, a webhook or an event) gets its card in the Inbox as a card of no session (*Not in a session*) when it holds at a gate, a failed step or the 20-jumps stop, answered, dismissed and withdrawn like any other. A hold that waits without a card gets its card when the relay starts, once.
@@ -53,11 +375,11 @@ first start.
 
 ### Changed
 
-- **A Claude, Claude API or DeepSeek chat with no model of its own runs on its saved model preference.** A send without a model the chat offers runs on its pinned model, else on its saved preference (an old chat may have only that), and pins it. A chat with neither is refused with 409 `CONVERSATION_MODEL_REQUIRED` and that provider's models, instead of a 400 *Claude model is not configured*. A saved or pinned `auto` counts as no model for these providers, and starting such a chat with `auto` is refused with `MODEL_REQUIRED`. Copilot's `auto` is unchanged.
+- **A Claude, Claude API or DeepSeek chat with no model of its own runs on its saved model preference.** A Claude or Claude API send that names no model the chat offers, and a DeepSeek send that names no model, runs on the chat's pinned model, else on its saved preference (an old chat may have only that), and pins it. A chat with neither is refused with 409 `CONVERSATION_MODEL_REQUIRED` and that provider's models, instead of a 400 *Claude model is not configured* (for DeepSeek, *DeepSeek model is not configured*). A DeepSeek send that names a model DeepSeek does not offer is still refused with 400 `DEEPSEEK_MODEL_UNAVAILABLE`. A saved or pinned `auto` counts as no model for these providers, and starting such a chat with `auto` is refused with `MODEL_REQUIRED`. Copilot's `auto` is unchanged.
 - **A search that runs past 20 seconds is stopped** with *Search took longer than 20 s and was stopped. Try more specific words.* Searches run one at a time in order.
 - **A paired relay's id cannot be empty, `self` or `this`.** A pairing or an inbound-only key naming such an id (in any case) is refused.
-- **A relay holds a paired relay's calls to its projects and pipelines to its own permission for that pairing,** whatever the calling relay allows. Reads (`list_projects`, `read_project`, `next_slice`, a project's activity and commit checks, a session's origin, `list_pipelines`, `read_pipeline`, `read_run`) and `step_result` need *read*; `update_slice`, `propose_rule`, a commit check's result, `run_pipeline` and `control_run` need *prompt*; `update_project` and `update_pipeline` need *full*. Moving a project, releasing claims and attaching a group answer only about the calling relay's own claims, moves, projects and groups, and need no level. Below the level the answer is `REMOTE_RELAY_FORBIDDEN`, naming the permission and the level needed, and nothing is read or changed; the calling agent sees it as forbidden by that relay. A pairing stored without a permission keeps *full*, written in at the first start; an unknown one reads as *read*. So a pairing set to *read* or *prompt* here now refuses project changes from that relay that 0.9.44 let through.
-- **Developers:** the npm pack guard's entry ceiling is 984 (it was 885 in 0.9.44).
+- **A relay holds a paired relay's calls to its projects and pipelines to its own permission for that pairing,** whatever the calling relay allows. Reads (`list_projects`, `read_project`, `next_slice`, a project's activity and commit checks, a session's origin, `list_pipelines`, `read_pipeline`, `read_run`) and `step_result` need *read*; `update_slice`, `propose_rule`, a commit check's result, `run_pipeline` and `control_run` need *prompt*; `update_project`, `update_pipeline` and the files of a pipeline run (their size and bytes, for a step on the other relay) need *full*. Moving a project (handing it over and asking how a move stands), releasing claims, the note that a project was reopened and a group's link answer only about the calling relay's own claims, moves, projects and groups, and need no level; a project handed over waits for this relay's owner on a card. A change the owner makes on a paired relay's project page, attaching a group included, needs *prompt*, a level this relay's owner set for that pairing. Below the level the answer is `REMOTE_RELAY_FORBIDDEN`, naming the permission and the level needed, and nothing is read or changed; the calling agent sees it as forbidden by that relay. A pairing stored without a permission keeps *full*, written in at the first start; an unknown one reads as *read*. So a pairing set to *read* or *prompt* here now refuses project changes from that relay that 0.9.44 let through.
+- **Developers:** the npm pack guard's ceilings are 984 entries (885 in 0.9.44) and 16.5 MiB unpacked (14.5 MiB in 0.9.44).
 
 ### Fixed
 
@@ -84,7 +406,10 @@ Going back to 0.9.44 is possible: `oar update --to 0.9.44` or `npm install
 -g @oar-sh/oar@0.9.44` (in a git checkout: `git checkout v0.9.44`, `npm ci`,
 then a relay restart). The 0.9.45 migrations only added tables and
 columns, which 0.9.44 does not read: 0.9.44 starts on the database as it
-is, without a warning. What changes:
+is, without a warning. Like any start on a database another version ran
+last, it first writes a backup of it (with backups on), named for 0.9.45:
+`oar-0.9.45-<date and time>-pre-update.db`; from a git checkout the name
+ends in `-pre-update-<7 hex>.db`, the commit 0.9.45 ran from. What changes:
 
 - **Pipelines are gone from the app and from `relay_tool`;** they and their
   runs stay in the database. Runs that hold or run stop where they are, and
@@ -119,7 +444,7 @@ is, without a warning. What changes:
 
 ### Known issues
 
-- On a phone, the ⋮ menu buttons and a milestone's funnel on a project's page are smaller (24 × 38 px) than the page's other 44 px touch targets.
+- On a phone, the ⋮ menu buttons and a milestone's funnel on a project's page are smaller (38 px wide, 24 px high) than the page's other 44 px touch targets.
 - In a desktop browser, a message sent right after you reopen a chat can, rarely, neither show in the chat nor reach the relay. If your message does not show, send it again.
 - **Import a project** on a relay with no paired relay asks you to switch on Settings → Relays → Agent sessions before it starts, though its session now has `relay_tool` without it. Switch it on to start the import.
 

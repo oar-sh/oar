@@ -168,6 +168,22 @@ test('a change goes as its owner op to …/write, and the page is read again', a
   assert.ok(requests.every((request) => request.path.startsWith(`/api/projects/remote/${HOME}/`)), 'nothing goes to this relay\'s own routes');
 });
 
+test('Add milestone, when its home allows it: in the pinned bar, through …/write (its home places it)', async () => {
+  await openPond();
+  allowedOps = ALL_BUT('slice.move');
+  click('[data-page-action="refresh"]');
+  await wait(10);
+  clear();
+  click('.project-page-toolbar [data-page-action="add-milestone"]');
+  const dialog = document.querySelector('body > dialog.project-milestone-dialog');
+  dialog.querySelector('[name="title"]').value = 'Lilies';
+  dialog.querySelector('[name="key"]').value = 'm0';
+  queued.write.push({ status: 200, body: { ok: true, milestoneId: 'mil_0', state: 'open', version: 1, projectVersion: 3, homeRelayId: HOME } });
+  dialog.querySelector('form').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+  await wait(30);
+  assert.deepEqual(writes(), [[`/api/projects/remote/${HOME}/prj_pond/write`, { op: 'milestone.add', params: {}, body: { key: 'm0', title: 'Lilies', goal: '', version: 2 } }]]);
+});
+
 test('a write whose outcome is unknown says so and reads the page at once; the page greys only when that read fails too', async () => {
   await openPond();
   clear();

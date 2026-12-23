@@ -101,7 +101,7 @@ async function choose(label) {
   await wait(30);
 }
 
-test('each milestone has a "…" menu outside its summary, and the list ends with Add milestone; a read-only page has neither', async () => {
+test('each milestone has a "…" menu outside its summary, and Add milestone is in the pinned bar; a read-only page has neither', async () => {
   await load([BEDS(), SHED(), SHUT()]);
   for (const id of ['mil_b', 'mil_p', 'mil_c']) {
     const button = menuButton(id);
@@ -110,7 +110,16 @@ test('each milestone has a "…" menu outside its summary, and the list ends wit
     assert.equal(button.getAttribute('aria-haspopup'), 'menu');
   }
   assert.equal(menuButton('mil_b').getAttribute('aria-label'), 'Milestone Raised beds: actions');
-  assert.equal(host.querySelector('.project-page-milestones').lastElementChild.dataset.pageAction, 'add-milestone');
+  const add = host.querySelector('[data-page-action="add-milestone"]');
+  assert.equal(add.closest('.project-page-toolbar-actions')?.firstElementChild, add, 'first of the bar\'s controls');
+  assert.equal(add.getAttribute('aria-label'), 'Add milestone');
+  assert.equal(host.querySelector('.project-page-milestones [data-page-action="add-milestone"]'), null, 'no longer under the list');
+  // In tab order: ← Projects, then Add milestone, then the funnel.
+  const bar = [...host.querySelector('.project-page-toolbar').querySelectorAll('button')].map((node) => node.dataset.pageAction);
+  assert.deepEqual(bar.slice(0, 3), ['back', 'add-milestone', 'page-filter']);
+  // A project with no milestone yet has it too.
+  await load([]);
+  assert.ok(host.querySelector('.project-page-toolbar [data-page-action="add-milestone"]'));
   readOnly = true;
   await load([BEDS()]);
   assert.equal(menuButton('mil_b'), null);
@@ -259,7 +268,7 @@ test('Add milestone: key, title and goal go with the project\'s version; the new
   field(dialog, 'title').value = 'Greenhouse';
   field(dialog, 'key').value = 'glass';
   answer = { body: { ok: true, milestoneId: 'mil_g', state: 'open', version: 1, projectVersion: 8 } };
-  milestones = [BEDS(), { id: 'mil_g', key: 'glass', title: 'Greenhouse', goal: '', state: 'open', version: 1, progress, slices: [] }];
+  milestones = [{ id: 'mil_g', key: 'glass', title: 'Greenhouse', goal: '', state: 'open', version: 1, progress, slices: [] }, BEDS()];
   submit(dialog);
   await wait(30);
   assert.deepEqual(writes(), [['POST', '/api/projects/prj_walnut/milestones', { key: 'glass', title: 'Greenhouse', goal: '', version: 7 }]]);

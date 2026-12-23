@@ -2,7 +2,7 @@
 
 /**
  * Migration: the files pipeline steps hand on, their copies between relays,
- * and the pipeline columns of image bookings (S6, PIPELINES-FILES-IMAGES).
+ * and the pipeline columns of image bookings.
  *
  * `pipeline_files` is the registry on a run's home relay: one row per file,
  * image, 3D model, audio, video or folder a step's outputs name. A row is

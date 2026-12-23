@@ -21,6 +21,7 @@ import { installWorkerCrashGuard } from '../../shared/worker-crash-guard.mjs';
 import { createCursorTurnRunner } from './cursor-turn-runner.mjs';
 import { buildCursorSteeringState } from './cursor-worker-steering.mjs';
 import { resolveCursorSessionStoreDir } from '../services/cursor-session-root-service.mjs';
+import { resolveDeliveredSessionTools, sessionToolsFromEnv } from '../claude-worker/claude-session-tools.mjs';
 
 // Windows console launch: the launcher names the worker log, this copies
 // stdout/stderr into it. A no-op wherever the launcher redirects instead.
@@ -90,6 +91,9 @@ async function main() {
   });
 
   const controlPoller = createControlPoller({ api, sdkSessionId, abortAckNote: 'cursor run cancelled', dbg });
+  // The session's tool selection: OAR_SESSION_TOOLS at launch, then the map
+  // of every delivery; a changed one rebuilds the agent handle before its turn.
+  let sessionTools = sessionToolsFromEnv(process.env);
   const turnRunner = createCursorTurnRunner({
     api,
     sdkSessionId,
@@ -98,6 +102,7 @@ async function main() {
     apiKey,
     storeDir,
     controlPoller,
+    getSessionTools: () => sessionTools,
     dbg,
   });
 
@@ -114,6 +119,10 @@ async function main() {
     // No steering here; the snapshot tells the relay when it may replace
     // this worker: between turns (the agent handle is rebuilt on demand).
     getSteeringState: () => buildCursorSteeringState(turnRunner),
+    // Results the relay could not take yet: named on every beat, and posted
+    // again as soon as the relay answers one.
+    getHeldResultIds: () => turnRunner.finishedTurns.heldIds(),
+    onAnswered: () => turnRunner.finishedTurns.retryNow(),
   });
 
   // One timer for the heartbeat and the socket's readiness refresh: 10 s
@@ -130,8 +139,10 @@ async function main() {
     getSessionId: () => sdkSessionId,
     getPid: () => process.pid,
     workerKind: WORKER_KIND,
+    finishedTurns: turnRunner.finishedTurns,
     onDeliver: async (pending, reason) => {
       dbg('queue.deliver received', `reason=${reason}`, `msgId=${pending?.message?.id || 'none'}`);
+      sessionTools = resolveDeliveredSessionTools(sessionTools, pending?.settings);
       try {
         return await turnRunner.handlePendingPayload(pending);
       } catch (error) {

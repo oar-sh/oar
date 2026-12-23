@@ -3,7 +3,6 @@
 import express from 'express';
 import http from 'http';
 import { Server } from 'socket.io';
-import { WebSocketServer } from 'ws';
 import fs from 'fs';
 import path from 'path';
 import { execFile } from 'child_process';
@@ -22,25 +21,20 @@ import {
   normalizeWorkspaceRootAllowList,
   normalizeWorkspaceRootKey,
 } from './services/workspace-root-path-policy.mjs';
-import { stopSessionWorkerProcesses } from './services/session-worker-stop-service.mjs';
-import { createDetachedWorkerWatch } from './services/detached-worker-watch-service.mjs';
 import { applyCdnNoStoreHeaders, publicStaticMiddleware, sendOwnFile } from './services/file-serving.mjs';
 import { APP_SHELL_CSP } from './services/app-shell-csp.mjs';
 import { pickLiveTurnRowId } from './services/live-turn-picker.mjs';
-import { buildSteerSettleFailure, steerAgentLabelForProvider } from '../shared/steer-settle-failure.mjs';
 import { createConversationCompactionService } from './services/conversation-compaction-service.mjs';
 import { readToolsPolicy, stepTokenConversation } from './services/conversation-tools-policy.mjs';
 import { sanitizeRelayQuestionContext as sanitizeRelayQuestionContextWith } from './services/relay-question-context.mjs';
-import { applySchema } from './db-schema.mjs';
+import { applySchema, checkSchemaVersion, newerSchemaRefusal } from './db-schema.mjs';
 import { createSessionRepository } from './repositories/session-repository.mjs';
-import { createMessageRepository, settleFailedRowControlsAndCards } from './repositories/message-repository.mjs';
+import { createMessageRepository } from './repositories/message-repository.mjs';
 import { createQuestionRepository } from './repositories/question-repository.mjs';
 import { mapRelayActivityRow, mapRelayThoughtRow, sanitizeActivityText } from './repositories/relay-turn-rows.mjs';
 import { createImageConversationRepository } from './repositories/image-conversation-repository.mjs';
 import { registerSessionsRoutes } from './routes/sessions-routes.mjs';
 import { registerMessagesRoutes } from './routes/messages-routes.mjs';
-import { buildDequeuedRelayMessage, dequeuePendingMessageForWorkerLoop, modelRequiredFailure } from './routes/messages-worker-claim-routes.mjs';
-import { claudeApiRemedyText } from './routes/messages-worker-output-routes.mjs';
 import { registerAskUserRoutes } from './routes/ask-user-routes.mjs';
 import { registerRelayBoardRoutes } from './routes/relay-board-routes.mjs';
 import { registerCacheRoutes } from './routes/cache-routes.mjs';
@@ -56,18 +50,12 @@ import { registerRelayAskRoutes } from './routes/relay-ask-routes.mjs';
 import { registerProjectRoutes } from './routes/project-routes.mjs';
 import { PIPELINES_CHANGED_EVENT } from './routes/pipeline-routes.mjs';
 import { pipelineHookBodyParser, registerPipelineTriggerRoutes } from './routes/pipeline-trigger-routes.mjs';
-import { createRemoteRelayRepository, parseRemoteRelayOriginJson } from './repositories/remote-relay-repository.mjs';
+import { parseRemoteRelayOriginJson } from './repositories/remote-relay-repository.mjs';
 import { createConversationGroupRepository } from './repositories/conversation-group-repository.mjs';
 import { createShareRepository } from './repositories/share-repository.mjs';
 import { registerConversationGroupRoutes } from './routes/conversation-group-routes.mjs';
-import { createRemoteRelayClient } from './services/remote-relay-client.mjs';
-import { createRemoteRelayLoopbackClient } from './services/remote-relay-loopback.mjs';
-import { createRemoteRelayRegistry } from './services/remote-relay-registry-service.mjs';
-import { createRemoteRelayPairing } from './services/remote-relay-pairing.mjs';
-import { createPeerKeyService } from './services/remote-relay-peer-keys.mjs';
-import { INBOX_REMOTE_CHANGED_EVENT } from '../shared/relay-asks.mjs';
 import { originCarriesWeight as remoteOriginCarriesWeight } from './services/remote-relay-inbound.mjs';
-import { createRemoteRelayCallerContext } from './services/remote-relay-caller-context.mjs';
+import { createRemoteRelayWiring } from './services/remote-relay-wiring.mjs';
 import { createRemoteRelayDispatcher } from './services/remote-relay-dispatcher.mjs';
 import { createGroupDeleteHook, createProjectParts } from './services/project-tool.mjs';
 import { createPipelineParts, registerPipelinePartRoutes } from './services/pipeline-parts.mjs';
@@ -88,22 +76,17 @@ import { createDeepSeekProvider } from './services/deepseek-provider.mjs';
 import { createAppSettings } from './services/app-settings.mjs';
 import { buildProviderRefreshTable, createModelRefreshLedger, createModelRefreshSettings, refreshProviderModels } from './services/provider-model-refresh.mjs';
 import { createModelRefreshScheduler } from './services/model-refresh-scheduler.mjs';
-import { createClaudeBillingSwitchService, normalizeClaudeBilling } from './services/claude-billing-switch-service.mjs';
-import { createClaudeBillingSwapService } from './services/claude-billing-swap-service.mjs';
-import { createWorkerReplacement, createWorkerReplacementFence } from './services/worker-replacement.mjs';
-import { sessionLaunchMutex } from './services/session-launch-mutex-service.mjs';
-import { createWorkerRecycleService, sweepArchivedWorkers, workerRecycleStuckNoteText } from './services/worker-recycle-service.mjs';
+import { createClaudeBillingSwitchService } from './services/claude-billing-switch-service.mjs';
 import { createClaudeApiUsageService } from './services/claude-api-usage-service.mjs';
 import { createTokenUsageService } from './services/token-usage-service.mjs';
-import { createOpenAIImageSpendService } from './services/openai-image-spend-service.mjs';
+import { createOpenAIAudioSpendService, createOpenAIImageSpendService } from './services/openai-image-spend-service.mjs';
 import { createClaudeApiCapWatch, createClaudeApiPlanUsage, createClaudeApiStopNoteLedger } from './services/plan-usage-claude-api.mjs';
-import { DEEPSEEK_DEFAULT_AUTO_COMPACT_WINDOW } from '../shared/deepseek-models.mjs';
 import { createClaudeAccountUsageService } from './services/claude-account-usage-service.mjs';
 import { createGitRemoteService } from './services/git-remote-service.mjs';
 import { createCliInstallService } from './services/cli-install-service.mjs';
 import { createCliBinaryConfig } from './services/cli-binary-config.mjs';
 import { createAgentSdkStore } from './services/agent-sdk-store.mjs';
-import { createAgentSdkLaunchGate, staleWorkerLosesAgentSdk } from './services/agent-sdk-launch-gate.mjs';
+import { createAgentSdkLaunchGate } from './services/agent-sdk-launch-gate.mjs';
 import { agentSdkFromCheckout } from './services/agent-sdk-paths.mjs';
 import { resolveAgentSdkSource, setAgentSdkStore } from './agent-sdk-loader.mjs';
 import { createGrokAuthService } from './services/grok-auth-service.mjs';
@@ -129,13 +112,7 @@ import { createBackgroundWorkView } from './services/background-work-view.mjs';
 import { createRelayEventService } from './services/relay-event-service.mjs';
 import { createRelayScheduleService } from './services/relay-schedule-service.mjs';
 import { createRelayAskService } from './services/relay-ask-service.mjs';
-import { createRelayAskLinkService } from './services/relay-ask-link-service.mjs';
-import { createRemoteInboxWatchService } from './services/remote-inbox-watch-service.mjs';
-import { createRelayEventLinkService } from './services/relay-event-link-service.mjs';
 import { normalizeClaudeAttributionMode } from '../shared/claude-attribution.mjs';
-import {
-  claudeBackgroundCommandLimitMinutesToMs,
-} from '../shared/claude-background-command-limit.mjs';
 import { createWorkerLaunchNoteService } from './services/worker-launch-note-service.mjs';
 import { createHostActivity } from './services/host-activity.mjs';
 import { createActiveDeviceTracker } from './services/push-active-device-service.mjs';
@@ -194,11 +171,8 @@ import { createSessionTranscriptService } from './services/session-transcript-se
 import { createSdkSessionImportService } from './services/sdk-session-import-service.mjs';
 import { createCopilotModelDiscoveryService } from './services/copilot-model-discovery-service.mjs';
 import {
-  copilotClaimRefusal,
   copilotEnabledFromStmts,
-  copilotSwitchedOffNoteText,
   createCopilotCliDetector,
-  isCopilotProviderType,
 } from './services/copilot-settings-service.mjs';
 import { createInstalledCopilotClient, resolveCopilotSdkLaunchPath, resolveInstalledCopilotPaths } from './copilot-sdk-runtime.mjs';
 import { createSessionHistoryRefreshService } from './services/session-history-refresh-service.mjs';
@@ -209,7 +183,7 @@ import { createGitChangesService } from './services/git-changes-service.mjs';
 import { bootHolderExitWaitMs, createRelaySingletonGuard } from './services/relay-singleton-guard.mjs';
 import { startRelayMemoryLog } from './relay-heap-guard.mjs';
 import { TAKEOVER_PROGRESS_FILE, adoptEarlierDatabase, earlierDatabaseFolders, lostPackageDatabaseWarning, packageDatabaseEvidence } from './services/earlier-database-service.mjs';
-import { checkDatabaseFile, openRelayDatabase, resolveDatabaseFile, settleDatabaseFile } from './services/database-file.mjs';
+import { checkDatabaseFile, databaseFiles, openRelayDatabase, pointSqliteTempDir, resolveDatabaseFile, settleDatabaseFile, sqliteFilePath } from './services/database-file.mjs';
 import { describeBackups, describeNextBackup, maybeBackupBeforeStart, resolveBackupDir, writeDbLastRun } from './services/db-backup-service.mjs';
 import { createFileCapabilities } from './services/file-capability.mjs';
 import { createMediaTags } from './services/media-tag.mjs';
@@ -218,20 +192,15 @@ import { createProtectedRelayFiles } from './services/relay-protected-files.mjs'
 import { resolveStateLayout } from './services/oar-state-layout.mjs';
 import { ensureDataDirs, resolveDataDir, resolveUploadDir, resolveUploadReadDirs } from './services/data-dir-resolution.mjs';
 import { mergeStrayMigratedUploads } from './services/oar-state-migration-service.mjs';
-import { createSessionWorkerRegistry, normalizeWorkerKind } from './services/session-worker-registry-service.mjs';
+import { createSessionWorkerRegistry } from './services/session-worker-registry-service.mjs';
 import { createSessionWorkerSupervisor } from './services/session-worker-supervisor-service.mjs';
 import { createProcessIdentityReader, createSessionWorkerProcessInspector } from './services/session-worker-process-service.mjs';
-import { agentSdkForWorkerKind, createCliSpawnDisabledDeferral, isCliSpawnDisabled, killTmuxSession } from './services/session-worker-launch-service.mjs';
+import { agentSdkForWorkerKind, createCliSpawnDisabledDeferral, isCliSpawnDisabled } from './services/session-worker-launch-service.mjs';
 import { buildSessionWorkerLaunchEnv, createSessionWorkerLaunchEnv } from './services/session-worker-launch-env.mjs';
 import { createSessionWorkerSpawn } from './services/session-worker-spawn.mjs';
 import { createProviderRebind } from './services/provider-rebind.mjs';
-import { createSshTunnelManager } from './services/ssh-tunnel-manager-service.mjs';
-import { createCloudflaredTunnelManager } from './services/cloudflared-tunnel-service.mjs';
-import { createPreviewMaxLiveSetting, createPreviewRegistry, normalizePreviewsConfig } from './services/preview-registry-service.mjs';
-import { createPreviewProxyServer } from './services/preview-proxy-server.mjs';
-import { createPreviewHealthProbe } from './services/preview-health-probe.mjs';
-import { createSqlitePreviewStore, isSameHostBoot, readHostBootId } from './services/preview-store.mjs';
-import { validateStaticRootInAny } from './services/preview-static-handler.mjs';
+import { createRelayTunnels } from './services/relay-tunnels.mjs';
+import { createPreviewLane } from './services/preview-lane.mjs';
 import { createTunnelWorkerPathGuard } from './services/tunnel-worker-path-guard.mjs';
 import {
   createLocalRequestCheck,
@@ -252,11 +221,10 @@ import { createOwnerTokenUseTracker } from './services/owner-token-use.mjs';
 import { qrMatrix } from './services/qr-matrix.mjs';
 import { RELAY_SECRETS_UNREADABLE, announceGeneratedToken, createOwnerSecretStore } from './services/owner-secret-store.mjs';
 import { principalOf } from './services/relay-principal.mjs';
-import { AGENT_TOKEN_KINDS, AGENT_TOKEN_PREFIX, isRelayCredential } from '../shared/relay-credentials.mjs';
+import { AGENT_TOKEN_KINDS } from '../shared/relay-credentials.mjs';
 import { guardUpgradeSocket } from './services/upgrade-socket-guard.mjs';
 import { createWindowsAutostartService } from './services/windows-autostart-service.mjs';
 import { createWindowsBootAutostartService } from './services/windows-boot-autostart-service.mjs';
-import { createSessionWorkerWebSocketService } from './services/session-worker-websocket-service.mjs';
 import { createSubagentViewerRooms } from './services/subagent-viewer-rooms.mjs';
 import { createTaskOutputRooms } from './services/task-output-rooms.mjs';
 import { createWorkerLogRooms } from './services/worker-log-service.mjs';
@@ -272,23 +240,25 @@ import { cleanUpCopilotWrapperAtStart, retiredCopilotEngineLine } from './servic
 import { removeGeneratedCopilotWrapper } from './services/oar-cli-helpers.mjs';
 import { RELAY_RESTART_EXIT_CODE, RELAY_STOP_EXIT_CODE } from './relay-exit-codes.mjs';
 import { DEFAULT_QUESTION_TIMEOUT_MS, questionExpiresAt } from '../shared/question-timeout.mjs';
-import {
-  turnCeilingMinutesToMs,
-} from '../shared/turn-ceiling.mjs';
 import { createSubagentRecordRetention } from './services/subagent-record-retention.mjs';
-import { isRelayShutdownQueued, relayShutdownGateReply } from './services/relay-shutdown-gate.mjs';
 import { createRelayRestartControl } from './services/relay-restart-control.mjs';
 import { detectRelayHosting } from './services/relay-restart-picture.mjs';
 import { createWorkerScope } from './services/worker-scope.mjs';
-import { createStaleRecoveryClockGuard } from './services/stale-recovery-clock-guard.mjs';
 import { createArmableInterval, createCliPresence } from './services/idle-timers.mjs';
 import { createSharedViewerPresence } from './services/shared-viewer-presence.mjs';
 import { installQueueWakeHook } from './services/queue-wake-hook.mjs';
 import { reportParkedQueueAtBoot } from './services/relay-queue-gate-service.mjs';
 import { failRowsOfGoneConversations, failStaleOwnerlessRowsAtBoot } from './services/ownerless-queue-rows.mjs';
-import { createPendingWorkerPrimer, createQueueWaker } from './services/queue-waker.mjs';
-import { createStaleTurnRecovery } from './services/stale-turn-recovery.mjs';
-import { createWorkerSessionLiveness } from './services/worker-session-liveness.mjs';
+import { createTurnRecoveryWiring } from './services/turn-recovery-wiring.mjs';
+import { createStorageHold } from './services/storage-hold.mjs';
+import { createGitHubTokenResolver } from './services/github-token-resolver.mjs';
+import { createWorkerSocketDelivery } from './services/worker-socket-delivery.mjs';
+import { createDeadWorkerDetection } from './services/dead-worker-detection.mjs';
+import { createWorkerReplacementWiring } from './services/worker-replacement-wiring.mjs';
+import { createWorkerClaimChecks } from './services/worker-claim-checks.mjs';
+import { createWorkerSocketWiring } from './services/worker-socket-wiring.mjs';
+import { createPendingWorkerPriming } from './services/pending-worker-priming.mjs';
+import { createStaleTurnSweep } from './services/stale-turn-sweep.mjs';
 import {
   STALE_SUBAGENT_RUN_BOOT_DELAY_MS,
   STALE_SUBAGENT_RUN_SWEEP_INTERVAL_MS,
@@ -303,9 +273,6 @@ import {
   createUpdateInstallService,
   reconcileUpdateAttempt,
 } from './services/update-install-service.mjs';
-import { parseAutoCompactWindow } from '../shared/auto-compact-window.mjs';
-import { parseThinkingDisplay, parseThinkingEnabled } from '../shared/claude-thinking.mjs';
-import { backgroundTaskTimeoutMinutesToMs } from '../shared/background-task-timeout.mjs';
 import { normalizeRelayThoughtList } from './public/app/relay-thoughts.mjs';
 import {
   capFinishedActivityEntries,
@@ -352,15 +319,6 @@ const PWA_VERSION_PLACEHOLDER = /const __PWA_VERSION = '[^']*';/;
 // after a restart or an incident.
 const relayConsoleLogPath = resolveRelayConsoleLogPath({ env: process.env, serverDir: __dirname });
 const relayConsoleLog = installRelayConsoleLog({ logPath: relayConsoleLogPath });
-// Where better-sqlite3 ships no binary (Termux, 32-bit ARM) the binding is
-// built by `oar build-native`; until then say so instead of a stack trace.
-try {
-  new Database(':memory:').close();
-} catch (error) {
-  if (!isMissingSqliteBindingError(error)) throw error;
-  for (const line of missingSqliteBindingLines({ error })) console.error(`[startup] ${line}`);
-  process.exit(1);
-}
 // TEMP and TMP for this relay and everything it starts (normalizeTempEnv).
 for (const change of normalizeTempEnv()) console.log(`[startup] ${change} (quotes taken off, or the folder is not there)`);
 
@@ -372,6 +330,18 @@ const CONFIG_PATH    = process.env.COPILOT_WEB_RELAY_CONFIG
 // for why the config can carry it (a dev checkout pointing at a release
 // install's data).
 const DATA_DIR = resolveDataDir({ env: process.env, configPath: CONFIG_PATH, serverDir: __dirname });
+// POSIX SQLite reads SQLITE_TMPDIR once, at the process's first open: <dataDir>/tmp
+// is set before the probe below (Windows reads TMP/TEMP per file: openRelayDatabase).
+if (process.platform !== 'win32') pointSqliteTempDir(DATA_DIR);
+// Where better-sqlite3 ships no binary (Termux, 32-bit ARM) the binding is
+// built by `oar build-native`; until then say so instead of a stack trace.
+try {
+  new Database(':memory:').close();
+} catch (error) {
+  if (!isMissingSqliteBindingError(error)) throw error;
+  for (const line of missingSqliteBindingLines({ error })) console.error(`[startup] ${line}`);
+  process.exit(1);
+}
 // DB_PATH (oar.db, or the name of installs from before 0.9.20) is
 // resolved under the lock, once an earlier database may have been brought
 // over: see resolveDatabaseFile below.
@@ -538,14 +508,14 @@ function isProcessAlive(pid) {
   }
 }
 
-// The guard's own stale-lock rules (lockHolderMayRun; an EPERM is alive).
+// The guard's own stale-lock rules (lockHolderMayRun; an EPERM is alive); on Windows it holds the lock open against deletion.
 const relaySingletonGuard = createRelaySingletonGuard({
   lockPath: RELAY_LOCK_PATH,
   pid: process.pid,
   // The SHA-256 of the owner token, as the lock always stored it.
   tokenHash: ownerSecretStore.ownerTokenHash(),
   holderExitWaitMs: bootHolderExitWaitMs(),
-  logger: console,
+  logger: console, denyDelete: true,
 });
 try {
   relaySingletonGuard.acquire();
@@ -602,16 +572,15 @@ let earlierDatabase;
 // only when neither name is there now.
 const databaseFile = resolveDatabaseFile(DATA_DIR);
 const DB_PATH = databaseFile.path;
+// A refusal of the database (checkDatabaseFile below, and openRelayDatabase's
+// schema check at the open): the lock let go, exit 78.
+function refuseStart(line) { console.error(line); try { relaySingletonGuard.release(); } catch {} process.exit(RELAY_STOP_EXIT_CODE); }
 {
-  // A dangling link, or an oar.db-wal/-shm without oar.db (a later rename to
-  // oar.db would take its pages in), stops the start; other strays are said.
-  const check = checkDatabaseFile(databaseFile);
+  // A dangling link, an oar.db-wal/-shm without oar.db (a later rename takes
+  // its pages in) or a newer OAR's database stops the start; strays are said.
+  const check = checkDatabaseFile(databaseFile, { schemaRefusal: (dbPath) => newerSchemaRefusal(Database, dbPath) });
   for (const warning of check.warnings) console.warn(warning);
-  if (check.refusal) {
-    console.error(check.refusal);
-    try { relaySingletonGuard.release(); } catch {}
-    process.exit(RELAY_STOP_EXIT_CODE);
-  }
+  if (check.refusal) refuseStart(check.refusal);
 }
 
 const MAX_REQUEUE_RETRIES = Number.isFinite(Number(config.maxRequeueRetries))
@@ -816,7 +785,7 @@ function sharePathKnownRoots() {
 
 const {
   getBackgroundTaskTimeoutMinutes, setBackgroundTaskTimeoutMinutes, getTaskStallMinutes, setTaskStallMinutes,
-  getRestartResumeEnabled, setRestartResumeEnabled,
+  getRestartResumeEnabled, setRestartResumeEnabled, getProjectPlacement, setProjectPlacement,
 } = createRelaySettingAccessors({ readSetting: readAppSettingValue, getStmts: () => stmts });
 
 function resolveDefaultSessionWorkspaceRootState() {
@@ -1273,13 +1242,16 @@ updateModelCatalog({ models: [DEFAULT_MODEL], currentModel: DEFAULT_MODEL, defau
 
 // ─── SQLite Setup ─────────────────────────────────────────────────────────────
 const databaseCreatedAtStart = databaseFile.created;
-const db = openRelayDatabase(Database, DB_PATH, { logger: console });
+// The schema again, should the read-only look above have failed (a file held).
+const db = openRelayDatabase(Database, DB_PATH, { logger: console, check: checkSchemaVersion, refuse: refuseStart });
+// The storage hold: on a failing disk the relay refuses new work and keeps reads (services/storage-hold.mjs).
+const storageHold = createStorageHold({ db, dataDir: DATA_DIR, release: () => relaySingletonGuard.release(), stopCode: RELAY_STOP_EXIT_CODE });
 if (process.platform !== 'win32') {
   fs.chmodSync(DB_PATH, 0o600);
 }
 db.pragma('foreign_keys = ON');
 if (process.platform !== 'win32') {
-  for (const sqlitePath of [`${DB_PATH}-wal`, `${DB_PATH}-shm`]) {
+  for (const sqlitePath of [`${sqliteFilePath(DB_PATH)}-wal`, `${sqliteFilePath(DB_PATH)}-shm`]) {
     if (fs.existsSync(sqlitePath)) fs.chmodSync(sqlitePath, 0o600);
   }
 }
@@ -1306,17 +1278,19 @@ try {
     logger: console,
   });
 } catch (error) {
-  console.warn(`[backup] failed: ${error?.message || error}; this start goes on without a backup of the version before.`);
+  if (!storageHold.stopStartOnStorageError(error, 'the backup before the migrations')) console.warn(`[backup] failed: ${error?.message || error}; this start goes on without a backup of the version before.`);
 }
 
 // Base DDL plus the column-backfill/upgrade migrations, extracted verbatim to
 // db-schema.mjs so tests can build the exact production schema. Runs the
 // CREATE TABLE IF NOT EXISTS block, the FTS setup, and every ALTER TABLE
 // upgrade in the original order.
-applySchema(db);
+try { applySchema(db); } catch (error) { if (!storageHold.stopStartOnStorageError(error, 'the schema migration')) throw error; }
 // A database that had no app_settings table before applySchema (a new one):
 // the version that runs on it now.
 if (dbBackupAtStart?.deferredLastRun) writeDbLastRun(db, dbBackupAtStart.deferredLastRun);
+// Free space and a probe write before the queue starts: a failure starts the relay in the hold.
+storageHold.preflight();
 
 // ─── Prepared Statements ──────────────────────────────────────────────────────
 // Owns its own schema (plan-usage tables) and the derived Cursor spend
@@ -1377,7 +1351,7 @@ const grokAuthService = createGrokAuthService();
 const { refreshOpenAIProviderModels, getOpenAIProviderSettings, setOpenAIProviderSettings } = createOpenAIProviderSettings({ readAppSettingValue, stmts, providerModelState });
 // The Claude provider settings (services/claude-provider-settings.mjs); the
 // workspace root is read through a closure, at each call.
-const { getClaudeProviderSettings, getClaudeBackgroundCommandLimitMinutes, setClaudeProviderSettings, claudeAttributionForConversation, refreshClaudeProviderModels } = createClaudeProviderSettings({ readAppSettingValue, stmts, providerModelState, workspaceRootAttributionMode, currentWorkspaceRootPath: () => currentWorkspaceRootPath() });
+const { getClaudeProviderSettings, getClaudeBackgroundCommandLimitMinutes, getClaudeSafeFolders, setClaudeProviderSettings, claudeAttributionForConversation, refreshClaudeProviderModels } = createClaudeProviderSettings({ readAppSettingValue, stmts, providerModelState, workspaceRootAttributionMode, currentWorkspaceRootPath: () => currentWorkspaceRootPath(), dataDir: DATA_DIR, configDir: path.dirname(CONFIG_PATH) });
 // The Cursor provider settings, its dashboard token and plan allowances
 // (services/cursor-provider-settings.mjs).
 const { getCursorProviderSettings, readCursorDashboardSessionToken, getCursorDashboardTokenSettings, setCursorDashboardTokenSettings, getCursorPlanAllowanceSettings, setCursorPlanAllowanceSettings, setCursorProviderSettings, refreshCursorProviderModels } = createCursorProviderSettings({ readAppSettingValue, stmts, db, providerModelState, planUsageService });
@@ -2192,6 +2166,7 @@ relayEventService = createRelayEventService({
   },
   relayName: () => remoteRelayRegistry?.selfName?.() || getPwaAppName?.() || '',
   onRemoteChange: (relayId) => { void relayEventLinkService?.fetchNow(relayId); },
+  isHeld: storageHold.isHeld,
   logger: console,
 });
 
@@ -2207,6 +2182,7 @@ const relayScheduleService = createRelayScheduleService({
   // A firing into another session is a prompt of the conversation that set
   // it: the agents' loop guard counts it (and holds it once it wants the user).
   admitFiring: (firing) => remoteRelayDispatcher.admitScheduledFiring(firing),
+  isHeld: storageHold.isHeld,
   logger: console,
 });
 
@@ -2226,21 +2202,6 @@ const relayAskService = createRelayAskService({
   logger: console,
 });
 if (!relayAskService.isAvailable()) console.warn(`[relay-asks] not available this boot: ${relayAskService.problem()}`);
-
-/** A worker died: its tasks are gone, and whoever watches its sessions hears of it. */
-function noteWorkerDeathForEvents(sessionId, conversationIds, reason) {
-  const ids = new Set((conversationIds || []).map((id) => String(id || '').trim()).filter(Boolean));
-  if (!ids.size) {
-    const conversation = resolveConversationRecord({ conversationId: sessionId, sdkSessionId: sessionId });
-    if (conversation?.id) ids.add(String(conversation.id));
-  }
-  for (const conversationId of ids) {
-    try {
-      sessionActivityTracker?.noteWorkerDied(conversationId);
-      relayEventService?.noteError({ conversationId, kind: 'worker_died', message: `the session's worker process ended (${reason})` });
-    } catch {}
-  }
-}
 
 // The live turn among a conversation's processing rows. Mid-turn steering can
 // leave several processing at once — the running turn, steered messages the
@@ -2292,140 +2253,27 @@ function inFlightStateForConversation(conversationId, { activityCap = undefined 
   };
 }
 
-// A recovered row that has exhausted the retry budget is failed terminally
-// instead of looping recover → deliver → die forever (recovery increments
-// retry_count like /api/requeue does, but bypasses that route's budget check,
-// so the sweep enforces it here). Minimal mirror of the route-side
-// failQueueMessage: mark failed, insert the assistant failure message, emit.
-function failRecoveredRowTerminally(row, reason, { failureRecord = null, failureText: presetText = null } = {}) {
-  const now = new Date().toISOString();
-  const responseId = uuidv4();
-  const retryCount = Number(row?.retry_count || 0) + 1;
-  const failureText = presetText || `Relay recovery limit reached after ${retryCount} attempts (${reason}). The worker kept dying before completing this turn, so the message was failed to keep the queue moving. Send it again to retry.`;
-  const requestedModel = String(row?.model || '').trim() || null;
-  let cancelledQuestionIds = [];
-  const tx = db.transaction(() => {
-    // setFailed is compare-and-set on status (processing/pending/parked): a
-    // row that settled between the sweep's listing and this write must not
-    // grow an orphan failure bubble on top of its real outcome.
-    const result = stmts.setFailed.run(JSON.stringify(failureRecord || {
-      kind: 'recovery-limit',
-      error: 'recovery-limit',
-      code: 'recovery-limit',
-      stableCode: 'relay.recovery-limit',
-      reason: String(reason || 'worker-died'),
-      retryCount,
-      failedAt: now,
-    }), row.id);
-    if (result.changes === 0) return false;
-    cancelledQuestionIds = settleFailedRowControlsAndCards(stmts, row.id, now);
-    stmts.setQueueResponseMessageId?.run(responseId, row.id);
-    stmts.insertMsg.run(
-      responseId,
-      row.conversation_id,
-      'assistant',
-      failureText,
-      requestedModel || 'unknown',
-      String(row?.relay_mode || '').trim() || null,
-      null,
-      now,
-      requestedModel,
-      null,
-      requestedModel ? 'user' : 'auto',
-    );
-    stmts.setMessageSourceId?.run(row.id, responseId);
-    stmts.linkActivityToResponse?.run(responseId, row.id);
-    stmts.linkStreamEventsToResponse?.run(responseId, row.id);
-    stmts.linkThoughtsToResponse?.run(responseId, row.id);
-    stmts.updateConvTime.run(now, row.conversation_id);
-    return true;
-  });
-  if (!tx()) return;
-  io.emit('assistant_message', {
-    conversationId: row.conversation_id,
-    sourceMessageId: row.id,
-    messageId: responseId,
-    message: { role: 'assistant', text: failureText, model: requestedModel || 'unknown', mode: String(row?.relay_mode || '').trim() || null, timestamp: now },
-  });
-  io.emit('message_status', { messageId: row.id, conversationId: row.conversation_id, status: 'failed' });
-  announceCancelledQuestions(cancelledQuestionIds);
-  try {
-    relayEventService?.noteError({ conversationId: row.conversation_id, kind: 'turn_failed', message: failureText, queueMessageId: row.id });
-  } catch {}
-  console.warn(`${runtimeLogPrefix()}${failureRecord ? `FAILED ${failureRecord.code || failureRecord.error || 'terminal'}` : 'RECOVERY LIMIT'} ${String(row.id).slice(0, 8)} conv=${String(row.conversation_id).slice(0, 8)} retries=${retryCount} reason=${reason}`);
-}
-
-// The cards a failed row took along (settleFailedRowControlsAndCards), after the commit.
-function announceCancelledQuestions(questionIds) {
-  for (const id of questionIds) {
-    const question = stmts.getQuestion.get(id);
-    if (question) io.emit('relay_question_updated', { question: formatQuestionRow(question) });
-  }
-}
-
-// A row whose prompt the worker's runtime already consumed (queue.consumed_at)
-// is at-most-once: recovery must never requeue it — a re-delivery would run the
-// prompt twice — so it fails terminally with the steer-settle wording, naming
-// the provider's runtime the way the workers' own settle wording does.
-function failConsumedRowTerminally(row, reason) {
-  const providerType = stmts.getRuntimeSessionByConversation?.get?.(row?.conversation_id)?.provider_type;
-  const failureRecord = buildSteerSettleFailure(row, { agentLabel: steerAgentLabelForProvider(providerType) });
-  failRecoveredRowTerminally(row, reason, {
-    failureRecord: { ...failureRecord, error: 'terminal-error', reason: String(reason || 'recovery') },
-    failureText: `${failureRecord.message} Error code: ${failureRecord.stableCode}. ${failureRecord.guidance}`,
-  });
-}
-
-// The stale-turn sweep itself lives in services/stale-turn-recovery.mjs so it
-// can be tested against a real database; io is created further down, hence
-// the late-bound emit.
-const staleTurnRecovery = createStaleTurnRecovery({
+// Turn recovery: the terminal failure every recovery path ends in, and the
+// stale-turn sweep (services/turn-recovery-wiring.mjs).
+const {
+  failRecoveredRowTerminally,
+  announceCancelledQuestions,
+  failConsumedRowTerminally,
+  staleTurnRecovery,
+  recoverProcessingOlderThan,
+} = createTurnRecoveryWiring({
   db,
   stmts,
-  emit: (event, payload) => io.emit(event, payload),
-  maxRequeueRetries: MAX_REQUEUE_RETRIES,
-  failRecoveredRowTerminally,
-  failConsumedRowTerminally,
+  MAX_REQUEUE_RETRIES,
+  runtimeLogPrefix,
+  formatQuestionRow,
   noteRestartTurnOutcome,
-  warn: (line) => console.warn(`${runtimeLogPrefix()}${line}`),
+  get io() { return io; },
+  get relayEventService() { return relayEventService; },
 });
-function recoverProcessingOlderThan(cutoffIso, requeueAtIso, options) {
-  return staleTurnRecovery.recoverProcessingOlderThan(cutoffIso, requeueAtIso, options);
-}
 
-// One `/api/usage` needs the same token for the quota read and the billing
-// read, and `gh auth token` costs a process spawn. A short TTL collapses that
-// to one spawn per modal open while still picking up a re-login promptly.
-const GITHUB_TOKEN_CACHE_TTL_MS = 60_000;
-let githubTokenCache = null;
-
-/**
- * Resolve a GitHub token for quota/billing reads: an explicit environment
- * token wins, otherwise the CLI's own `gh auth token`.
- */
-function resolveGitHubToken(cb) {
-  const envToken = String(process.env.GH_TOKEN || process.env.GITHUB_TOKEN || '').trim();
-  if (envToken) {
-    cb(null, envToken);
-    return;
-  }
-  if (githubTokenCache && githubTokenCache.expiresAt > Date.now()) {
-    cb(null, githubTokenCache.token);
-    return;
-  }
-  execFile('gh', ['auth', 'token'], (err, stdout, stderr) => {
-    const ghToken = String(stdout || '').trim();
-    if (!err && ghToken) {
-      githubTokenCache = { token: ghToken, expiresAt: Date.now() + GITHUB_TOKEN_CACHE_TTL_MS };
-      cb(null, ghToken);
-      return;
-    }
-    githubTokenCache = null;
-    const reason = String(stderr || stdout || '').trim();
-    const reasonSuffix = reason ? ` (${reason})` : '';
-    cb(new Error(`GitHub token unavailable: run gh auth login or set GH_TOKEN/GITHUB_TOKEN${reasonSuffix}`));
-  });
-}
+// The token the quota and billing reads use (services/github-token-resolver.mjs).
+const resolveGitHubToken = createGitHubTokenResolver();
 
 // Most tokens (including every `gh auth token`) cannot read billing, and that
 // answer does not change between two opens of the usage modal. Remembering the
@@ -2725,267 +2573,42 @@ const {
   markSharedViewerPresence,
   sharedViewerPruneTimer,
 } = createSharedViewerPresence({ get config() { return config; }, io });
-async function requestSessionWorkerSocketDelivery({ sessionId, pid, reason = 'worker-ready', workerKind = null } = {}) {
-  const requesterSessionId = String(sessionId || '').trim();
-  if (!requesterSessionId) return { message: null, reason: 'missing-session-id' };
-  touchCli();
-  if (sessionWorkerSupervisor?.isKillBlocked?.(requesterSessionId) === true) {
-    return {
-      message: null,
-      routing: {
-        enabled: true,
-        requesterSessionId,
-        blockedReason: 'session-killed',
-        lifecycle: sessionWorkerSupervisor?.getLifecycleState?.(requesterSessionId) || null,
-      },
-    };
-  }
-  // The process asking is being replaced (the worker recycle passed its holds
-  // for it): no work, as for a killed session; the worker stays ready, and
-  // what waits goes to the new one. Unlike the killed marker above, this
-  // survives the marker's grace and every clearRestartSchedule.
-  if (workerReplacementFence.isHeld(requesterSessionId, pid)) {
-    return {
-      message: null,
-      routing: {
-        enabled: true,
-        requesterSessionId,
-        blockedReason: 'worker-replacement',
-        lifecycle: sessionWorkerSupervisor?.getLifecycleState?.(requesterSessionId) || null,
-      },
-    };
-  }
-  sessionWorkerSupervisor?.noteSessionHeartbeat?.(requesterSessionId);
-  if (runtimeState.relayPaused) {
-    return { message: null, paused: true, reason: 'relay_paused' };
-  }
-  if (isRelayShutdownQueued(runtimeState)) {
-    return relayShutdownGateReply(runtimeState);
-  }
-  if (runtimeState.tunnelState?.blocking) {
-    return {
-      message: null,
-      paused: true,
-      reason: 'ssh_tunnel_required',
-      sshTunnel: {
-        mode: runtimeState.tunnelState?.mode ?? null,
-        required: runtimeState.tunnelState?.required ?? false,
-        connected: runtimeState.tunnelState?.connected ?? false,
-        lastError: runtimeState.tunnelState?.lastError ?? null,
-      },
-    };
-  }
-
-  if (runtimeState.cloudflaredTunnelState?.blocking) {
-    return {
-      message: null,
-      paused: true,
-      reason: 'cloudflared_tunnel_required',
-      cloudflaredTunnel: {
-        mode: runtimeState.cloudflaredTunnelState?.mode ?? null,
-        required: runtimeState.cloudflaredTunnelState?.required ?? false,
-        connected: runtimeState.cloudflaredTunnelState?.connected ?? false,
-        lastError: runtimeState.cloudflaredTunnelState?.lastError ?? null,
-      },
-    };
-  }
-
-  const counts = queueCounts();
-  const existingWorker = sessionWorkerRegistry?.getWorker?.(requesterSessionId) || null;
-  // The kind the socket's worker stated is registered with it, so what a
-  // response ran on is known from the first turn on (not from its first
-  // heartbeat).
-  const statedKind = normalizeWorkerKind(workerKind);
-  if (!existingWorker) {
-    sessionWorkerRegistry?.upsertWorker?.({
-      sdkSessionId: requesterSessionId,
-      workerId: `worker-${requesterSessionId.slice(0, 8)}`,
-      status: 'ready',
-      pid: pid || null,
-      queueDepth: Math.max(0, Number(counts.pendingCount || 0)),
-      ...(statedKind ? { kind: statedKind } : {}),
-    });
-  } else if (pid && existingWorker.pid !== pid) {
-    sessionWorkerRegistry?.upsertWorker?.({
-      ...existingWorker,
-      sdkSessionId: requesterSessionId,
-      pid,
-      status: existingWorker.status || 'ready',
-      queueDepth: Math.max(0, Number(counts.pendingCount || 0)),
-      kind: statedKind,
-    });
-  } else if (statedKind && existingWorker.kind !== statedKind) {
-    sessionWorkerRegistry?.upsertWorker?.({ ...existingWorker, kind: statedKind });
-  }
-
-  const dequeueResult = await dequeuePendingMessageForWorkerLoop({
-    db,
-    stmts,
-    nowIso: new Date().toISOString(),
-    requesterSessionId,
-    ownerLeaseMs: 60_000,
-    sessionWorkerSupervisor,
-    // A Claude chat's row goes only to a worker of its billing: the socket's
-    // own word, else what the worker last said in a heartbeat.
-    workerKind: workerKind || sessionWorkerRegistry?.getWorker?.(requesterSessionId)?.kind || null,
-    claudeApiClaimCheck,
-    onBillingFence: handleClaudeBillingFence,
-    // Copilot switched off: a Copilot row fails here with its note, never
-    // through the billing fence (messages-worker-claim-routes.mjs).
-    copilotClaimCheck,
-    onCopilotFence: handleCopilotFence,
-    onModelFence: (fence) => failFencedRow(fence, 'model-required', modelRequiredFailure()),
-    // The fence check above, asked again before every claim: ensureWorker
-    // and a transient error's backoff both wait.
-    isReplacementFenced: () => workerReplacementFence.isHeld(requesterSessionId, pid),
-  });
-  if (!dequeueResult?.message) {
-    return {
-      message: null,
-      routing: {
-        enabled: true,
-        requesterSessionId,
-        blockedReason: String(dequeueResult?.blockedReason || '').trim() || null,
-        lifecycle: dequeueResult?.lifecycle || null,
-      },
-    };
-  }
-
-  const out = buildDequeuedRelayMessage({
-    msg: dequeueResult.message,
-    stmts,
-    parseAttachments,
-    hydrateAttachment,
-    ensureRuntimeSessionBinding,
-    configuredConversationSessionMode,
-    normalizeRelayMode,
-    defaultRelayMode: DEFAULT_RELAY_MODE,
-    getCursorProviderSettings,
-    getClaudeCloudProviderSettings,
-    projectHint: (conversationId, messageId) => projectParts.sessionHint(conversationId, messageId),
-  });
-  if (out?.ownerSessionId) {
-    const worker = sessionWorkerRegistry?.getWorker?.(out.ownerSessionId) || null;
-    sessionWorkerRegistry?.upsertWorker?.({
-      ...(worker || {}),
-      sdkSessionId: out.ownerSessionId,
-      conversationId: out.conversationId,
-      runtimeSessionId: out.runtimeSessionId,
-      pid: pid || worker?.pid || null,
-      status: 'processing',
-      queueDepth: Math.max(0, Number(queueCounts?.().pendingCount || 0)),
-    });
-    sessionWorkerSupervisor?.markProcessing?.(out.ownerSessionId, Number(queueCounts?.().processingCount || 0));
-  }
-  console.log(`${runtimeLogPrefix()}WS DEQUEUE ${out.id.slice(0, 8)} session=${requesterSessionId.slice(0, 8)} reason=${String(reason || 'worker-ready')}`);
-  io.emit('message_status', { messageId: out.id, conversationId: out.conversationId, status: 'processing' });
-  // The first message after a billing swap tells the new worker so.
-  const billingSwap = out?.ownerSessionId ? claudeBillingSwapService.takeSwapNote(out.ownerSessionId) : null;
-  return {
-    message: out,
-    // Piggybacked settings so workers pick up slider changes on the next
-    // delivery without a restart.
-    settings: {
-      ...(billingSwap ? { billingSwap } : {}),
-      backgroundTaskTimeoutMs: backgroundTaskTimeoutMinutesToMs(getBackgroundTaskTimeoutMinutes()),
-      // The user's max-turn-duration ceiling (0 = no limit): worker-local
-      // watchdogs (Grok's prompt ceiling) must honor it rather than imposing
-      // their own cap on a turn the user asked to leave unbounded.
-      turnCeilingMs: turnCeilingMinutesToMs(getTurnCeilingMinutes()),
-      // Per-conversation, unlike the two above: delivery is already scoped to
-      // one conversation, so the worker picks the window up on its next turn
-      // without a new queue column or push channel. null = Auto.
-      ...((() => {
-        const conv = out.conversationId ? stmts.getConvAnyStatus.get(out.conversationId) : null;
-        const deliveredProvider = String(out.providerType || '').trim().toLowerCase();
-        return {
-          // DeepSeek's window is 1M; its sessions compact at 400K unless the
-          // conversation pins another window.
-          autoCompactWindow: parseAutoCompactWindow(conv?.auto_compact_window)
-            ?? (deliveredProvider === 'deepseek' ? DEEPSEEK_DEFAULT_AUTO_COMPACT_WINDOW : null),
-          // Per-conversation thinking control, same delivery scoping. An
-          // explicit null on thinkingEnabled means Host default — the worker
-          // distinguishes it from an absent key (an older relay), so both
-          // keys are always present here.
-          thinkingEnabled: parseThinkingEnabled(conv?.thinking_enabled),
-          thinkingDisplay: parseThinkingDisplay(conv?.thinking_display),
-          // What this session's commits and PRs say (Claude and Claude
-          // Cloud): the finished settings object, or null for the CLI's own
-          // attribution. Always present on such a delivery, so the worker can
-          // tell "left as it was" (absent) from "vanilla" (null).
-          ...((() => {
-            // A DeepSeek session runs Claude Code on the host like a Claude
-            // one: the same two settings, with DeepSeek's attribution.
-            if (deliveredProvider === 'deepseek') {
-              return {
-                attribution: deepseekAttributionForConversation(conv, out.providerModel || out.model),
-                claudeBackgroundCommandLimitMs: claudeBackgroundCommandLimitMinutesToMs(getClaudeBackgroundCommandLimitMinutes()),
-              };
-            }
-            // A Claude API session is a Claude session on another bill:
-            // Claude's attribution and background command limit.
-            const localClaude = deliveredProvider === 'claude' || deliveredProvider === 'claude-api';
-            if (!localClaude && deliveredProvider !== 'claude-cloud') return {};
-            return {
-              attribution: claudeAttributionForConversation(conv, out.providerModel || out.model, {
-                relayFolderFallback: localClaude,
-              }),
-              // The Claude tab's background command limit; the worker
-              // hands it to the CLI it spawns next. Claude Cloud runs no
-              // local CLI, so it does not get one.
-              ...(localClaude
-                ? { claudeBackgroundCommandLimitMs: claudeBackgroundCommandLimitMinutesToMs(getClaudeBackgroundCommandLimitMinutes()) }
-                : {}),
-            };
-          })()),
-        };
-      })()),
-    },
-    routing: {
-      enabled: true,
-      requesterSessionId,
-    },
-  };
-}
-
-async function recoverUndeliveredSessionWorkerMessage({ pending = null, sessionId = null, reason = 'ws-send-failed' } = {}) {
-  const messageId = String(pending?.message?.id || pending?.messageId || '').trim();
-  const requesterSessionId = String(sessionId || pending?.message?.ownerSessionId || '').trim();
-  if (!messageId) return false;
-  const row = stmts.findQById.get(messageId);
-  if (!row || String(row.status || '').trim().toLowerCase() !== 'processing') return false;
-
-  const retryCount = Number(row.retry_count || 0) + 1;
-  const nextAttemptAt = addMsIso(Math.min(5_000, computeRetryDelayMs(retryCount)));
-  // The undelivered payload names the exact attempt that was minted for it, so
-  // this requeue can be fenced precisely: if the row has moved on to another
-  // attempt since the failed send, leave it alone.
-  const deliveredAttemptId = String(pending?.message?.attemptId || '').trim() || null;
-  const result = db.prepare(`
-    UPDATE queue
-    SET status = 'pending',
-        processing_at = NULL,
-        attempt_id = NULL,
-        retry_count = ?,
-        next_attempt_at = ?,
-        owner_lease_expires_at = NULL
-    WHERE id = ?
-      AND status = 'processing'${deliveredAttemptId ? `
-      AND attempt_id = ?` : ''}
-  `).run(...(deliveredAttemptId
-    ? [retryCount, nextAttemptAt, messageId, deliveredAttemptId]
-    : [retryCount, nextAttemptAt, messageId]));
-  if (result.changes <= 0) return false;
-
-  if (requesterSessionId) {
-    sessionWorkerSupervisor?.markIdle?.(requesterSessionId, Number(queueCounts?.().pendingCount || 0));
-  }
-  console.warn(`${runtimeLogPrefix()}WS REQUEUE ${messageId.slice(0, 8)} session=${requesterSessionId ? requesterSessionId.slice(0, 8) : 'unknown'} retry=${retryCount} reason=${String(reason || 'ws-send-failed')}`);
-  io.emit('message_status', { messageId, conversationId: row.conversation_id, status: 'pending' });
-  io.emit('queue_updated', { recovered: 1, reason: 'worker-ws-send-failed' });
-  wakeSessionWorkerQueue('worker-ws-send-failed');
-  return true;
-}
+// What a worker socket is handed when it asks for work, and the requeue of a
+// delivery it could not send (services/worker-socket-delivery.mjs).
+const { requestSessionWorkerSocketDelivery, recoverUndeliveredSessionWorkerMessage } = createWorkerSocketDelivery({
+  db,
+  stmts,
+  io,
+  sessionWorkerRegistry,
+  sessionWorkerSupervisor,
+  queueCounts,
+  touchCli,
+  hydrateAttachment,
+  ensureRuntimeSessionBinding,
+  configuredConversationSessionMode,
+  normalizeRelayMode,
+  DEFAULT_RELAY_MODE,
+  getCursorProviderSettings,
+  getClaudeCloudProviderSettings,
+  getBackgroundTaskTimeoutMinutes,
+  getTurnCeilingMinutes,
+  getClaudeBackgroundCommandLimitMinutes, getClaudeSafeFolders,
+  claudeAttributionForConversation,
+  deepseekAttributionForConversation,
+  computeRetryDelayMs,
+  addMsIso,
+  wakeSessionWorkerQueue,
+  runtimeLogPrefix,
+  get runtimeState() { return runtimeState; },
+  get workerReplacementFence() { return workerReplacementFence; },
+  get claudeBillingSwapService() { return claudeBillingSwapService; },
+  get projectParts() { return projectParts; },
+  get claudeApiClaimCheck() { return claudeApiClaimCheck; },
+  get handleClaudeBillingFence() { return handleClaudeBillingFence; },
+  get copilotClaimCheck() { return copilotClaimCheck; },
+  get handleCopilotFence() { return handleCopilotFence; },
+  get failFencedRow() { return failFencedRow; },
+});
 
 // ─── Dead-worker detection ────────────────────────────────────────────────────
 // A worker that dies mid-turn used to leave its 'processing' row to the 600s
@@ -2993,401 +2616,60 @@ async function recoverUndeliveredSessionWorkerMessage({ pending = null, sessionI
 // close that window: the worker socket's close event (grace + PID probe), and
 // a periodic sweep for workers that died without a close event.
 
-const WORKER_DEATH_GRACE_MS = 15_000;
-
-// The probe the archive shares (services/worker-session-liveness.mjs).
-const workerSessionLiveness = createWorkerSessionLiveness({
-  hasLiveWorkerSocket: (sid) => sessionWorkerWebSocketService?.hasLiveWorkerSocket?.(sid) === true,
-  getWorkerPid: (sid) => sessionWorkerRegistry?.getWorker?.(sid)?.pid,
-  isPidAlive: isProcessAlive,
-  findProcessForSession: (sid) => sessionWorkerProcessInspector?.findProcessForSessionAsync?.(sid),
-});
-// A process list that cannot answer ('unknown') is not alive: the turn is recovered.
-async function isWorkerSessionProcessAlive(sessionId, hintPid = null) {
-  return (await workerSessionLiveness.probe(sessionId, { hintPid })) === 'alive';
-}
-
-// Runs a dead worker can no longer end: marked failed, each with the full
-// header and its own turn's messageId, so an open page settles the row
-// without a reload (the browser drops a status event it cannot place).
-function closeStrandedSubagentRuns(runs, queueMessageId = null) {
-  if (!runs.length) return;
-  const nowIso = new Date().toISOString();
-  for (const run of runs) {
-    stmts.updateSubagentRunStatus?.run?.('failed', nowIso, nowIso, run.id);
-    const closed = stmts.getSubagentRun?.get?.(run.id) || { ...run, status: 'failed', completed_at: nowIso };
-    const header = mapSubagentRunHeader(closed, { stoppable: false });
-    if (header) {
-      io.emit('subagent_status', {
-        ...header,
-        timestamp: nowIso,
-        queueMessageId: queueMessageId || header.messageId,
-        reconciled: true,
-      });
-    }
-  }
-}
-
-function recoverDeadWorkerProcessingRows(sessionId, reason) {
-  const sid = String(sessionId || '').trim();
-  if (!sid) return 0;
-  // A background agent outlives its turn, so its run is closed with the
-  // worker rather than with a processing row (its turn is usually done).
-  closeStrandedSubagentRuns(stmts.listRunningBackgroundSubagentRunsForSession?.all?.(sid, sid) || []);
-  const rows = stmts.listProcessingRowsForOwner?.all?.(sid) || [];
-  if (!rows.length) return 0;
-  noteWorkerDeathForEvents(sid, rows.map((row) => row.conversation_id), reason);
-  let recovered = 0;
-  const requeueAt = addMsIso(2_000);
-  for (const row of rows) {
-    if (String(row.kind || '') === 'continuation') {
-      // No user prompt to replay: a dead worker's continuation is torn down,
-      // and its background agent's interview cards and Stops with it.
-      const cardIds = db.transaction(() => (stmts.dropStaleContinuation.run(row.id).changes ? settleFailedRowControlsAndCards(stmts, row.id, new Date().toISOString()) : []))();
-      io.emit('message_status', { messageId: row.id, conversationId: row.conversation_id, status: 'failed' });
-      announceCancelledQuestions(cardIds);
-      noteRestartTurnOutcome(row, 'cut');
-      continue;
-    }
-    if (row.consumed_at) {
-      failConsumedRowTerminally(row, `worker-died-${reason}`);
-      noteRestartTurnOutcome(row, 'cut');
-      continue;
-    }
-    // Per row, read after the liveness probe: the owner's rows span chats,
-    // and a requeue in an archived one would wait unclaimed for good.
-    if (staleTurnRecovery.failIfArchived(row, `worker-died-${reason}`)) continue;
-    if (Number(row.retry_count || 0) + 1 >= MAX_REQUEUE_RETRIES) {
-      failRecoveredRowTerminally(row, `worker-died-${reason}`);
-      noteRestartTurnOutcome(row, 'failed');
-      continue;
-    }
-    // The user's Stop still waits for this turn: no replay.
-    if (staleTurnRecovery.failIfStopRequested(row, `worker-died-${reason}`)) continue;
-    // The dead worker's subagent runs can never be terminated by the replay
-    // (fresh worker, fresh call ids) — close them out now.
-    closeStrandedSubagentRuns(stmts.listRunningSubagentRunsByQueueMessage?.all?.(row.id) || [], row.id);
-    stmts.recoverProcessingRowKeepOwner?.run?.(requeueAt, row.id);
-    io.emit('message_status', { messageId: row.id, conversationId: row.conversation_id, status: 'pending' });
-    noteRestartTurnOutcome(row, 'requeued');
-    recovered += 1;
-  }
-  if (recovered > 0) {
-    io.emit('queue_updated', { recovered, reason: `worker-died:${reason}` });
-  }
-  sessionWorkerSupervisor?.markError?.(sid, `worker-died:${reason}`);
-  // The rows stay owned, so the primer is what respawns their worker.
-  wakeSessionWorkerQueue(`worker-died:${reason}`);
-  return recovered;
-}
-
-function handleWorkerSocketClosed({ sessionId, pid = null } = {}) {
-  if (runtimeShutdownStarted) return;
-  const sid = String(sessionId || '').trim();
-  if (!sid) return;
-  detachedWorkerWatch.noteSocketEnded(sid);
-  const owned = stmts.listProcessingRowsForOwner?.all?.(sid) || [];
-  // A dead worker's steering snapshot must not keep holding the composer even
-  // when it owned no rows (the hold can outlive them, e.g. a continuation's).
-  const heldSteering = Boolean(sessionWorkerRegistry?.getWorker?.(sid)?.steering);
-  // Background agents run between turns too: a worker that dies then owns no
-  // row, but its agents' runs still read "running".
-  const backgroundRuns = () => stmts.listRunningBackgroundSubagentRunsForSession?.all?.(sid, sid) || [];
-  if (!owned.length && !heldSteering && !backgroundRuns().length) return;
-  const timer = setTimeout(async () => {
-    try {
-      if (runtimeShutdownStarted) return;
-      if (await isWorkerSessionProcessAlive(sid, pid)) return; // reconnect or socket flap
-      sessionWorkerRegistry?.clearSteering?.(sid);
-      const stillOwned = stmts.listProcessingRowsForOwner?.all?.(sid) || [];
-      if (!stillOwned.length) {
-        const stranded = backgroundRuns();
-        closeStrandedSubagentRuns(stranded);
-        if (stranded.length) noteWorkerDeathForEvents(sid, stranded.map((run) => run.conversation_id), 'socket-close');
-        return;
-      }
-      console.warn(`${runtimeLogPrefix()}WORKER DIED session=${sid.slice(0, 8)} rows=${stillOwned.length} trigger=socket-close — recovering owned turns`);
-      recoverDeadWorkerProcessingRows(sid, 'socket-close');
-    } catch (error) {
-      console.warn(`${runtimeLogPrefix()}WORKER DEATH check failed session=${sid.slice(0, 8)} err=${error?.message || error}`);
-    }
-  }, WORKER_DEATH_GRACE_MS);
-  timer.unref?.();
-}
-
-// One sweep at a time: a slow process list must not pile sweeps up.
-let deadWorkerSweepInFlight = false;
-async function sweepDeadWorkerProcessingRows() {
-  if (runtimeShutdownStarted) return 0;
-  if (deadWorkerSweepInFlight) return 0;
-  deadWorkerSweepInFlight = true;
-  try {
-    return await sweepDeadWorkerProcessingRowsOnce();
-  } finally {
-    deadWorkerSweepInFlight = false;
-  }
-}
-
-async function sweepDeadWorkerProcessingRowsOnce() {
-  const owners = stmts.listProcessingOwnerSessionIds?.all?.(25) || [];
-  let recovered = 0;
-  for (const owner of owners) {
-    const sid = String(owner?.sdk_session_id || '').trim();
-    if (!sid) continue;
-    // The owners share one list: the inspector caches it for a moment.
-    if (await isWorkerSessionProcessAlive(sid)) continue;
-    console.warn(`${runtimeLogPrefix()}WORKER DEAD session=${sid.slice(0, 8)} trigger=sweep — recovering owned turns`);
-    recovered += recoverDeadWorkerProcessingRows(sid, 'sweep');
-  }
-  return recovered;
-}
-
-// The Claude billing switch's worker swap (services/
-// claude-billing-swap-service.mjs): a Claude chat's next row of the other
-// billing is refused to the worker it has, which is replaced, once idle, by
-// one of the row's kind. The old one is stopped like the kill route does, and
-// the new one launched only once every process of the session is gone
-// (services/worker-replacement.mjs, which the worker recycle below shares).
-// The two get one instance each so a failed stop's warning names the caller.
-// They share one replacement fence, the one the deliveries check (the socket
-// delivery above and /api/pending): a process being replaced is handed no
-// work. The worker recycle raises it; the billing swap does not, since its
-// own delivery fence already keeps the other billing's rows from the old
-// worker.
-// A lifted fence (the replacement launched, or its stop failed and the old
-// worker serves again) hands out what waited behind it.
-const workerReplacementFence = (() => {
-  const fence = createWorkerReplacementFence();
-  return {
-    ...fence,
-    release(sid, pid) {
-      const released = fence.release(sid, pid);
-      if (released) wakeSessionWorkerQueue('replacement-fence-lifted');
-      return released;
-    },
-  };
-})();
-function createRuntimeWorkerReplacement(tag) {
-  return createWorkerReplacement({
-    registry: sessionWorkerRegistry,
-    supervisor: sessionWorkerSupervisor,
-    processInspector: sessionWorkerProcessInspector,
-    stopSessionWorkerProcesses,
-    isProcessAlive,
-    readProcessIdentity: readWorkerProcessIdentity,
-    killTmuxSession,
-    logger: console,
-    logPrefix: () => `${runtimeLogPrefix()}${tag} `,
-    fence: workerReplacementFence,
-    refuseLaunch: (sid) => (failCopilotRowsWithoutLaunch(sid) ? 'COPILOT_SWITCHED_OFF' : null),
-  });
-}
-// A stop that fails backs off (the swap service retries it) and clears the
-// killed marker, so the session's worker, alive or relaunched, keeps asking
-// for work meanwhile. The fence still keeps the other billing's rows from it.
-const billingSwapWorkerReplacement = createRuntimeWorkerReplacement('BILLING SWAP');
-const claudeBillingSwapService = createClaudeBillingSwapService({
-  getWorker: (sid) => sessionWorkerRegistry?.getWorker?.(sid) || null,
-  // A row the session claimed and has not finished: never stopped under it.
-  hasRunningTurn: (sid) => (stmts.listProcessingRowsForOwner?.all?.(sid) || []).length > 0,
-  stopWorker: billingSwapWorkerReplacement.stopWorker,
-  launchWorker: billingSwapWorkerReplacement.launchWorker,
-  onStuck: ({ conversationId, rowBilling, attempts, reason }) => {
-    if (!conversationId) return;
-    const at = new Date().toISOString();
-    const messageId = uuidv4();
-    const cause = reason === 'probe'
-      ? `the relay cannot tell whether the old Claude process still runs a turn (${attempts} tries)`
-      : `the old Claude process did not stop (${attempts} tries)`;
-    const text = `⚠️ Could not restart the session on the ${rowBilling === 'claude-api' ? 'Claude API key' : 'Claude subscription'}: `
-      + `${cause}. The relay keeps trying; switching the billing back runs the queued messages on the old process.`;
-    try {
-      db.transaction(() => {
-        stmts.insertMsg.run(messageId, conversationId, 'assistant', text, null, null, null, at, null, null, null);
-        stmts.setMessageKind?.run?.('billing-switch-stuck', messageId);
-        stmts.updateConvTime?.run?.(at, conversationId);
-      })();
-      io.emit('assistant_message', {
-        conversationId,
-        messageId,
-        message: { id: messageId, role: 'assistant', text, kind: 'billing-switch-stuck', model: null, mode: null, attachments: [], timestamp: at },
-      });
-    } catch (error) {
-      console.warn(`[claude-billing] stuck note failed: ${error?.message || error}`);
-    }
-  },
-  onPendingChange: ({ conversationId }) => {
-    if (!conversationId) return;
-    io.emit('conversation_billing', { conversationId, billing: claudeBillingSwitchService.billingState(conversationId) });
-  },
-  logger: console,
+// The close handler and the sweep (services/dead-worker-detection.mjs).
+const { handleWorkerSocketClosed, sweepDeadWorkerProcessingRows } = createDeadWorkerDetection({
+  db,
+  stmts,
+  io,
+  MAX_REQUEUE_RETRIES,
+  sessionWorkerRegistry,
+  sessionWorkerSupervisor,
+  sessionWorkerProcessInspector,
+  isProcessAlive,
+  resolveConversationRecord,
+  staleTurnRecovery,
+  failRecoveredRowTerminally,
+  failConsumedRowTerminally,
+  announceCancelledQuestions,
+  noteRestartTurnOutcome,
+  addMsIso,
+  wakeSessionWorkerQueue,
+  runtimeLogPrefix,
+  get runtimeShutdownStarted() { return runtimeShutdownStarted; },
+  get sessionActivityTracker() { return sessionActivityTracker; },
+  get relayEventService() { return relayEventService; },
+  get detachedWorkerWatch() { return detachedWorkerWatch; },
+  get sessionWorkerWebSocketService() { return sessionWorkerWebSocketService; },
 });
 
-// Whether a worker's session is one the relay keeps no worker for: its
-// conversation is archived (or deleted), or there is no conversation behind
-// the session at all. A conversation in use found either way (the runtime
-// session's, or the one naming the session id) keeps its worker: a session
-// is never stopped for good on a missing link alone.
-function isWorkerSessionArchived(sid) {
-  const runtime = stmts.getRuntimeSessionBySdkSessionId?.get?.(sid) || null;
-  const viaRuntime = runtime?.conversation_id ? (stmts.getConvAnyStatus?.get?.(runtime.conversation_id) || null) : null;
-  const viaSessionId = stmts.getConvBySdkSessionId?.get?.(sid) || null;
-  const inUse = (conversation) => Boolean(conversation)
-    && Number(conversation.archived || 0) !== 1
-    && String(conversation.status || '').trim().toLowerCase() !== 'deleted';
-  return !inUse(viaRuntime) && !inUse(viaSessionId);
-}
-
-// The worker recycle (services/worker-recycle-service.mjs): a worker that
-// runs older code than this relay (another build id, or none stated) is
-// replaced between turns by one on this relay's code; an archived session's
-// is stopped for good. Its own replacement instance, so a failed stop says
-// WORKER RECYCLE rather than BILLING SWAP.
-const recycleWorkerReplacement = createRuntimeWorkerReplacement('WORKER RECYCLE');
-
-// The chat's note for a recycle that stays stuck (stuckAfter failed tries),
-// written as the billing swap's is: the warning alone is only in the log, and
-// a worker the relay cannot stop goes on serving the chat from old code.
-function workerSessionConversationId(sid) {
-  const runtime = stmts.getRuntimeSessionBySdkSessionId?.get?.(sid) || null;
-  return String(runtime?.conversation_id || stmts.getConvBySdkSessionId?.get?.(sid)?.id || '').trim() || null;
-}
-
-function noteWorkerRecycleStuck(stuck = {}) {
-  // An archived chat keeps no worker and is not read: the log's warning is enough.
-  if (stuck.archived) return;
-  const conversationId = workerSessionConversationId(stuck.sdkSessionId);
-  if (!conversationId) return;
-  const at = new Date().toISOString();
-  const messageId = uuidv4();
-  const text = workerRecycleStuckNoteText(stuck);
-  db.transaction(() => {
-    stmts.insertMsg.run(messageId, conversationId, 'assistant', text, null, null, null, at, null, null, null);
-    stmts.setMessageKind?.run?.('worker-recycle-stuck', messageId);
-    stmts.updateConvTime?.run?.(at, conversationId);
-  })();
-  io.emit('assistant_message', {
-    conversationId,
-    messageId,
-    message: { id: messageId, role: 'assistant', text, kind: 'worker-recycle-stuck', model: null, mode: null, attachments: [], timestamp: at },
-  });
-}
-// From the supervisor's lifecycle, not its firstObservedHeartbeatAt: that is
-// set only for a worker it launched itself, and the workers that reconnect
-// after a relay restart (the ones most likely stale) never get it.
-function sessionWorkerHasHeartbeated(sid) {
-  const lc = sessionWorkerSupervisor.getLifecycleState(sid);
-  return !!lc?.lastHeartbeatAt && !lc?.awaitingHeartbeat;
-}
-const workerRecycleService = createWorkerRecycleService({
-  relayBuildId: BUILD_ID,
-  listWorkers: () => sessionWorkerRegistry.listWorkers(),
-  getWorker: (sid) => sessionWorkerRegistry.getWorker(sid),
-  // A row the session claimed and has not finished: never stopped under it.
-  hasRunningTurn: (sid) => (stmts.listProcessingRowsForOwner?.all?.(sid) || []).length > 0,
-  hasHeartbeated: sessionWorkerHasHeartbeated,
-  isArchived: (sid) => isWorkerSessionArchived(sid),
-  // The session's last delivery or turn end, for a worker that does not say
-  // whether its CLI child runs (message-repository getOwnerLastActivityAt).
-  quietSince: (sid) => {
-    const at = Date.parse(stmts.getOwnerLastActivityAt?.get?.(sid)?.last_activity_at || '');
-    return Number.isFinite(at) ? at : null;
-  },
-  stopWorker: recycleWorkerReplacement.stopWorker,
-  launchWorker: recycleWorkerReplacement.launchWorker,
-  fence: recycleWorkerReplacement.fence,
-  // The stop and the launch under the per-session launch mutex the Change
-  // CWD relaunch and the launch route take (conversation-settings-routes.mjs, host-routes.mjs).
-  runExclusive: (sid, fn) => sessionLaunchMutex.runExclusive(sid, fn),
-  // The kinds the launch gate gives an agent SDK: once stale, recycled
-  // without waiting for their CLI child, and fenced until then.
-  isAgentSdkWorker: (worker) => staleWorkerLosesAgentSdk(worker?.kind, { sdkForWorkerKind: agentSdkForWorkerKind, fromCheckout: (sdk) => agentSdkFromCheckout(sdk) }),
-  // A recycle stuck for stuckAfter tries: a note in the chat.
-  onStuck: (stuck) => noteWorkerRecycleStuck(stuck),
-  // A launch that names the stopped worker's pid: the stopped process, or a
-  // new one that got its pid (another start time).
-  readProcessIdentity: (pid) => readWorkerProcessIdentity(pid, { fresh: true }),
-  logger: console,
+// The replacement fence, the billing swap and the worker recycle
+// (services/worker-replacement-wiring.mjs).
+const {
+  workerReplacementFence,
+  claudeBillingSwapService,
+  sessionWorkerHasHeartbeated,
+  workerRecycleService,
+  noteSessionWorkerHello,
+  sweepArchivedSessionWorkersAtStart,
+} = createWorkerReplacementWiring({
+  db,
+  stmts,
+  io,
+  BUILD_ID,
+  sessionWorkerRegistry,
+  sessionWorkerSupervisor,
+  sessionWorkerProcessInspector,
+  readWorkerProcessIdentity,
+  isProcessAlive,
+  claudeBillingSwitchService,
+  failCopilotRowsWithoutLaunch,
+  queueCounts,
+  wakeSessionWorkerQueue,
+  runtimeLogPrefix,
+  get runtimeShutdownStarted() { return runtimeShutdownStarted; },
 });
 
-// A worker's hello, before the hello's own request for work: the registry
-// learns the process, its kind and its build id (a relay that just started
-// has no entry yet, and the delivery would register the process without its
-// build id), and the recycle sweeps, so a stale worker on an agent SDK is
-// fenced before anything is handed to it.
-function noteSessionWorkerHello({ sessionId, pid, kind = null, buildId = null } = {}) {
-  if (runtimeShutdownStarted) return;
-  const sid = String(sessionId || '').trim();
-  if (!sid) return;
-  // A killed session's worker is registered by nothing, as the delivery
-  // leaves it unregistered.
-  if (sessionWorkerSupervisor?.isKillBlocked?.(sid) !== true) {
-    const statedPid = Number.isInteger(Number(pid)) && Number(pid) > 0 ? Number(pid) : null;
-    let worker = sessionWorkerRegistry?.getWorker?.(sid) || null;
-    // No entry, or one with no process behind it (a launch the agent SDK
-    // gate deferred leaves 'new'): the process saying hello is the session's
-    // worker, ready, as its first heartbeat would make it (/api/heartbeat).
-    if (!worker || worker.status === 'new' || (!worker.workerId && !worker.pid)) {
-      worker = sessionWorkerRegistry?.upsertWorker?.({
-        ...(worker || {}),
-        sdkSessionId: sid,
-        workerId: worker?.workerId || `worker-${sid.slice(0, 8)}`,
-        status: 'ready',
-        pid: statedPid || worker?.pid || null,
-        queueDepth: Math.max(0, Number(queueCounts?.().pendingCount || 0)),
-      }) || null;
-    } else if (statedPid && worker.pid !== statedPid) {
-      worker = sessionWorkerRegistry?.upsertWorker?.({ ...worker, sdkSessionId: sid, pid: statedPid, status: worker.status || 'ready' }) || null;
-    }
-    // Stated for the process just registered, in an upsert of its own: the
-    // registry drops a build id that comes with a new pid and equals the old
-    // entry's (the old process's, spread in).
-    if (worker && ((kind && worker.kind !== kind) || (buildId && worker.buildId !== buildId))) {
-      sessionWorkerRegistry?.upsertWorker?.({ ...worker, ...(kind ? { kind } : {}), ...(buildId ? { buildId } : {}) });
-    }
-  }
-  void workerRecycleService.sweepNow();
-}
-
-// Once at start, after the restart's own worker reconnects settled: what
-// still runs for an archived conversation is stopped and stays stopped.
-// Through the recycle's replacement, one session at a time; never throws.
-async function sweepArchivedSessionWorkersAtStart() {
-  if (runtimeShutdownStarted) return null;
-  // The first lookup reads the process list afresh; the rest share it for the
-  // inspector's cache moment, so a long archive costs one read, not one each.
-  let freshRead = true;
-  return sweepArchivedWorkers({
-    listArchivedSessionIds: () => (stmts.listArchivedRuntimeSessionIds?.all?.() || []).map((row) => row?.sdk_session_id),
-    hasLiveProcess: async (sid) => {
-      if (runtimeShutdownStarted) return false;
-      const pid = Number(sessionWorkerRegistry?.getWorker?.(sid)?.pid);
-      if (Number.isInteger(pid) && pid > 0 && isProcessAlive(pid)) return true;
-      const fresh = freshRead;
-      freshRead = false;
-      return Boolean(await sessionWorkerProcessInspector?.findProcessForSessionAsync?.(sid, { fresh }));
-    },
-    isArchived: (sid) => isWorkerSessionArchived(sid),
-    // The process the fence keeps deliveries from during the stop: the
-    // registry's live pid, else the one the process list shows, else none
-    // (every process of the session is fenced then).
-    workerPid: async (sid) => {
-      const pid = Number(sessionWorkerRegistry?.getWorker?.(sid)?.pid);
-      if (Number.isInteger(pid) && pid > 0 && isProcessAlive(pid)) return pid;
-      const found = await sessionWorkerProcessInspector?.findProcessForSessionAsync?.(sid);
-      return Number(found?.processId) || null;
-    },
-    stopWorker: recycleWorkerReplacement.stopWorker,
-    // Guarded as the recycle's archived stop is: a message that unarchives
-    // the session meanwhile must not start a turn on the process being
-    // stopped.
-    fence: workerReplacementFence,
-    runExclusive: (sid, fn) => sessionLaunchMutex.runExclusive(sid, fn),
-    logger: console,
-  });
-}
-
-// The Claude API monthly cap (plan decision 12): `{ reached, error? }`. The
+// The Claude API monthly cap: `{ reached, error? }`. The
 // one seam the claim check below, the billing switch, an agent's send and a
 // new Claude API chat ask: this month's priced estimate in
 // claude_api_usage_totals (relay local days, claudeApiUsageService.localDay)
@@ -3397,292 +2679,85 @@ function getClaudeApiCapState() {
   return claudeApiPlanUsage.getCapState();
 }
 
-// A Claude API row must not run while the provider is off, has no key, or
-// this month's cap is reached (getClaudeApiCapState): it is failed closed at
-// the claim, with the way out in its note.
-function claudeApiClaimCheck() {
-  const settings = getClaudeApiProviderSettings();
-  if (settings?.configured !== true) {
-    return { code: 'CLAUDE_API_NOT_CONFIGURED', error: 'Claude API has no key, so this turn did not run.' };
-  }
-  if (settings?.enabled !== true) {
-    return { code: 'CLAUDE_API_NOT_CONFIGURED', error: 'Claude API is switched off, so this turn did not run.', switchedOff: true };
-  }
-  let cap = null;
-  try { cap = getClaudeApiCapState() || null; } catch { cap = { reached: true }; }
-  if (cap?.reached === true) {
-    return {
-      code: 'CLAUDE_API_CAP_REACHED',
-      error: `${String(cap.error || '').trim() || 'This month\'s Claude API spend has reached its cap.'} This turn did not run.`,
-    };
-  }
-  return null;
-}
-
-// A Claude API chat's worker is not launched while Claude API cannot run a
-// turn (no key, switched off, the cap): its waiting rows on the key are
-// failed closed here, as the claim would, instead of a spawn that could only
-// refuse them. True when it was so. The session's runtime row is found as
-// the launch finds it: by its session id, else by the conversation named so
-// (a chat that was never bound).
-function failClaudeApiRowsWithoutLaunch(sdkSessionId) {
-  const runtime = stmts.getRuntimeSessionBySdkSessionId.get(sdkSessionId)
-    || stmts.getRuntimeSessionByConversation.get(sdkSessionId)
-    || null;
-  if (normalizeClaudeBilling(runtime?.provider_type) !== 'claude-api') return false;
-  // A check that cannot answer fails this session's rows on the key closed,
-  // as the claim does (messages-worker-claim-routes.mjs, claudeBillingFence).
-  let refusal = null;
-  try {
-    refusal = claudeApiClaimCheck();
-  } catch (error) {
-    console.warn(`${runtimeLogPrefix()}Claude API claim check failed for session=${sdkSessionId.slice(0, 8)}: ${error?.message || error} — its rows on the key fail closed`);
-    refusal = {
-      code: 'CLAUDE_API_NOT_CONFIGURED',
-      error: 'The relay could not check Claude API (key, switch, cap), so this turn did not run.',
-    };
-  }
-  if (!refusal) return false;
-  for (const row of stmts.listPendingClaudeApiRowsForSession.all(sdkSessionId, 'claude-api')) {
-    handleClaudeBillingFence({ reason: 'claude-api-unavailable', messageId: row.id, refusal });
-  }
-  console.warn(`${runtimeLogPrefix()}WORKER PRIME skipped session=${sdkSessionId.slice(0, 8)} reason=${refusal.code} — no Claude API worker while Claude API cannot run a turn`);
-  return true;
-}
-
-// Copilot switched off: the claim's check (copilotSwitchFence) refuses a
-// Copilot chat's row, and the row fails with the note whose code the
-// transcript turns into a Copilot settings button.
-function copilotClaimCheck() {
-  return isCopilotEnabled() ? null : copilotClaimRefusal();
-}
-
-function handleCopilotFence(fence) {
-  failFencedRow(fence, 'copilot-switched-off', {
-    failureRecord: {
-      kind: 'copilot-switched-off',
-      error: 'copilot-switched-off',
-      code: 'COPILOT_SWITCHED_OFF',
-      stableCode: 'relay.copilot-switched-off',
-      failedAt: new Date().toISOString(),
-    },
-    failureText: copilotSwitchedOffNoteText(),
-  });
-}
-// A row the claim fenced (Copilot off, no model) fails with its note while still pending.
-function failFencedRow(fence, reason, failure) {
-  const row = stmts.findQById.get(fence?.messageId);
-  if (row && String(row.status || '') === 'pending') failRecoveredRowTerminally(row, reason, failure);
-}
-
-// A Copilot chat's worker is not launched while Copilot is switched off: its
-// waiting rows fail here as the claim would fail them, instead of a spawn of
-// the Copilot CLI that could only refuse them. True when it was so. The
-// session's runtime row is found as the launch finds it; none (a chat from
-// before providers) is Copilot's.
+// The claim checks and the fenced rows' handlers
+// (services/worker-claim-checks.mjs).
+const workerClaimChecks = createWorkerClaimChecks({
+  stmts,
+  runtimeLogPrefix,
+  getClaudeApiProviderSettings,
+  getClaudeApiCapState,
+  isCopilotEnabled,
+  failRecoveredRowTerminally,
+  claudeBillingSwapService,
+});
+const {
+  claudeApiClaimCheck,
+  failClaudeApiRowsWithoutLaunch,
+  copilotClaimCheck,
+  handleCopilotFence,
+  failFencedRow,
+  handleClaudeBillingFence,
+} = workerClaimChecks;
+// Hoisted: the launch and the worker replacements take it before the checks
+// are made.
 function failCopilotRowsWithoutLaunch(sdkSessionId) {
-  if (isCopilotEnabled()) return false;
-  const runtime = stmts.getRuntimeSessionBySdkSessionId.get(sdkSessionId)
-    || stmts.getRuntimeSessionByConversation.get(sdkSessionId)
-    || null;
-  if (!isCopilotProviderType(runtime?.provider_type)) return false;
-  for (const row of stmts.listPendingRowsForSession.all(sdkSessionId)) {
-    handleCopilotFence({ messageId: row.id });
-  }
-  console.warn(`${runtimeLogPrefix()}WORKER PRIME skipped session=${sdkSessionId.slice(0, 8)} reason=COPILOT_SWITCHED_OFF — no Copilot worker while Copilot is switched off`);
-  return true;
+  return workerClaimChecks.failCopilotRowsWithoutLaunch(sdkSessionId);
 }
 
-// The delivery refused a Claude chat's row to the worker that asked
-// (messages-worker-claim-routes.mjs, claudeBillingFence).
-function handleClaudeBillingFence(fence) {
-  if (fence?.reason === 'claude-api-unavailable') {
-    const row = stmts.findQById.get(fence.messageId);
-    if (!row || String(row.status || '') !== 'pending') return;
-    const code = String(fence.refusal?.code || 'CLAUDE_API_NOT_CONFIGURED');
-    failRecoveredRowTerminally(row, 'claude-api-unavailable', {
-      failureRecord: {
-        kind: 'claude-api-unavailable',
-        error: 'claude-api-unavailable',
-        code,
-        stableCode: `relay.${code.toLowerCase().replace(/_/g, '-')}`,
-        failedAt: new Date().toISOString(),
-      },
-      // The code ends the note's paragraph, where the transcript's buttons
-      // look for it (relay-error-ctas.mjs).
-      failureText: `${fence.refusal?.error || 'Claude API is unavailable, so this turn did not run.'} `
-        + `${claudeApiRemedyText({ code, switchedOff: fence.refusal?.switchedOff === true })}, then send the message again. `
-        + `Error code: relay.${code.toLowerCase().replace(/_/g, '-')}.`,
-    });
-    return;
-  }
-  const result = claudeBillingSwapService.request(fence);
-  if (result.state === 'swapping') {
-    console.log(`${runtimeLogPrefix()}BILLING SWAP session=${String(fence.requesterSessionId || '').slice(0, 8)} conv=${String(fence.conversationId || '').slice(0, 8)} ${fence.workerKind || 'unknown'} → ${fence.rowBilling}`);
-  }
-}
-
-// A worker alive without its socket while a message waits: replaced after a
-// grace time (see the service). Stops the way the kill route does, but only
-// names the registry's pid when the process list confirms it is the
-// session's worker, then spawns the replacement.
-async function replaceDetachedSessionWorker(sid) {
-  const worker = sessionWorkerRegistry?.getWorker?.(sid) || null;
-  const found = process.platform === 'win32'
-    ? await sessionWorkerProcessInspector.findWindowsProcessTreeForSessionAsync(sid, { fresh: true })
-    : await sessionWorkerProcessInspector.findProcessesForSessionAsync(sid, { fresh: true });
-  const foundPids = new Set((found || []).map((entry) => Number(entry?.processId)));
-  const stopped = await stopSessionWorkerProcesses({
-    sdkSessionId: sid,
-    worker: worker && foundPids.has(Number(worker.pid)) ? worker : null,
-    processInspector: sessionWorkerProcessInspector,
-    isPidAliveImpl: isProcessAlive,
-    killTmuxSessionImpl: killTmuxSession,
-  });
-  if (!stopped.ok) return { ok: false, error: stopped.error || 'worker-survived-stop' };
-  sessionWorkerRegistry?.removeWorker?.(sid);
-  sessionWorkerSupervisor?.clearRestartSchedule?.(sid);
-  sessionWorkerSupervisor?.resetHealth?.(sid, { clearFailureCount: false });
-  const launched = await sessionWorkerSupervisor?.ensureWorker?.(sid);
-  return { ok: launched?.ok === true, error: launched?.error || null };
-}
-
-function sessionHasBackgroundWork(sid) {
-  if ((stmts.listRunningBackgroundSubagentRunsForSession?.all?.(sid, sid) || []).length) return true;
-  if (backgroundWorkView.hasUnreportedWork(sid)) return true;
-  const conversationId = resolveConversationRecord({ conversationId: sid, sdkSessionId: sid })?.id || '';
-  if (backgroundTaskStore.get(sid).length || (conversationId && backgroundTaskStore.get(conversationId).length)) return true;
-  return backgroundWorkView.backgroundBlockers()
-    .some((blocker) => blocker.conversationId === sid || (conversationId && blocker.conversationId === conversationId));
-}
-
-const detachedWorkerWatch = createDetachedWorkerWatch({
-  isEnabled: () => !runtimeShutdownStarted
-    && !relayRestartQueue.isQueued(),
-  listWaitingSessionIds: () => (stmts.listPendingWorkerOwnerSessionIds?.all?.(25) || [])
-    .map((row) => row?.sdk_session_id),
-  hasWorkerSocket: (sid) => sessionWorkerWebSocketService.hasWorkerSocket(sid) === true,
-  hasRunningTurn: (sid) => (stmts.listProcessingRowsForOwner?.all?.(sid) || []).length > 0,
-  hasBackgroundWork: sessionHasBackgroundWork,
-  isLaunchBlocked: (sid) => sessionWorkerSupervisor?.isKillBlocked?.(sid) === true,
-  getLaunchState: (sid) => {
-    const lifecycle = sessionWorkerSupervisor?.getLifecycleState?.(sid) || null;
-    if (!lifecycle) return null;
-    return {
-      launchMode: lifecycle.launchMode,
-      launchAtMs: lifecycle.launchAt ? Date.parse(lifecycle.launchAt) : null,
-      awaitingHeartbeat: lifecycle.awaitingHeartbeat === true,
-    };
-  },
-  isWorkerProcessAlive: async (sid) => Boolean(await sessionWorkerProcessInspector?.findProcessForSessionAsync?.(sid)),
-  replaceWorker: replaceDetachedSessionWorker,
-  log: (message) => console.warn(`${runtimeLogPrefix()}${message}`),
-});
-
-const sessionWorkerWebSocketService = createSessionWorkerWebSocketService({
-  WebSocketServerImpl: WebSocketServer,
-  httpServer,
-  // An agent token opens only its own session's socket; a worker started
-  // before this version still holds the owner token. Read on every upgrade.
-  authorizeUpgrade: ({ token }) => {
-    const value = String(token || '').trim();
-    if (value.startsWith(AGENT_TOKEN_PREFIX)) {
-      const agent = ownerSecretStore.verifyAgentToken(value);
-      if (!agent || agent.kind !== AGENT_TOKEN_KINDS.session) return false;
-      return (sessionId) => sameConversation(sessionId, agent.subject);
-    }
-    return ownerSecretStore.verifyOwnerToken(value);
-  },
-  queueCounts,
-  touchCli,
-  noteWorkerHeartbeat: (sessionId) => {
-    sessionWorkerSupervisor?.noteSessionHeartbeat?.(sessionId);
-  },
-  onDeliverySendFailed: recoverUndeliveredSessionWorkerMessage,
-  onWorkerSocketClosed: handleWorkerSocketClosed,
-  // The CLI presence window is wider while a worker socket is open.
-  onSocketCountChange: (count) => cliPresence.noteWorkerSocketCount(count),
-  // A row pending (in backoff too) keeps the worker prime armed, and the
-  // poll primes now and then while rows wait.
-  onQueueSnapshot: (snapshot) => {
-    if (snapshot.pendingCount > 0) queueWaker?.primeFromBackstop('backstop');
-  },
-  // A retry time or a usage-limit hold coming due wakes the queue on time.
-  nextDueAtMs: () => {
-    if (runtimeShutdownStarted) return null;
-    const due = stmts.nextPendingAttemptAt?.get?.(new Date().toISOString())?.due;
-    const dueMs = due ? Date.parse(due) : NaN;
-    return Number.isFinite(dueMs) ? dueMs : null;
-  },
-  onDue: (reason) => { wakeSessionWorkerQueue(reason); },
-  requestWork: requestSessionWorkerSocketDelivery,
-  // What a worker says it is ("claude", "claude-api", ...): the registry
-  // keeps it for the billing fence and for what a response ran on.
-  onWorkerKind: (sessionId, kind) => {
-    const sid = String(sessionId || '').trim();
-    if (!sid) return;
-    const worker = sessionWorkerRegistry?.getWorker?.(sid) || null;
-    if (worker && worker.kind !== kind) sessionWorkerRegistry?.upsertWorker?.({ ...worker, kind });
-  },
-  // The build id a worker says it started on: the registry keeps it so a
-  // worker on older code can be told from one on the relay's.
-  onWorkerBuildId: (sessionId, buildId) => {
-    const sid = String(sessionId || '').trim();
-    if (!sid) return;
-    const worker = sessionWorkerRegistry?.getWorker?.(sid) || null;
-    if (worker && worker.buildId !== buildId) sessionWorkerRegistry?.upsertWorker?.({ ...worker, buildId });
-  },
-  // Registers the process and runs the recycle's sweep before the hello's
-  // request for work (noteSessionWorkerHello).
-  onWorkerHello: noteSessionWorkerHello,
-  // Sent in server.hello, so a worker on other code can say so in its log.
-  buildId: BUILD_ID,
-  isWorkerProcessAlive: (pid) => isProcessAlive(Number(pid)),
-  pathPrefix: remotePath,
-  // A backstop under the queue's own wakes; the poll every 500 ms it was
-  // when those cannot be installed.
-  pollIntervalMs: queueWakeHook.installed ? 10_000 : 500,
-  logger: console,
-});
+// The detached-worker watch, the worker socket service and the queue waker
+// (services/worker-socket-wiring.mjs).
 let queueWakeStarted = false;
-queueWaker = createQueueWaker({
-  prime: (reason) => primePendingSessionWorkers(reason),
-  notify: (reason) => {
-    sessionWorkerWebSocketService.notifyQueueChanged(reason).catch((error) => {
-      console.warn(`${runtimeLogPrefix()}QUEUE WAKE failed reason=${reason} err=${error?.message || error}`);
-    });
-  },
-  armPrime: () => pendingWorkerPrimeTimer.arm(),
-  isReady: () => queueWakeStarted && !runtimeShutdownStarted,
-  warn: (line) => console.warn(`${runtimeLogPrefix()}${line}`),
+const workerSocketWiring = createWorkerSocketWiring({
+  stmts,
+  BUILD_ID,
+  httpServer,
+  remotePath,
+  ownerSecretStore,
+  sameConversation,
+  queueCounts,
+  queueWakeHook,
+  touchCli,
+  relayRestartQueue,
+  backgroundTaskStore,
+  backgroundWorkView,
+  resolveConversationRecord,
+  sessionWorkerRegistry,
+  sessionWorkerSupervisor,
+  sessionWorkerProcessInspector,
+  isProcessAlive,
+  requestSessionWorkerSocketDelivery: (request) => (storageHold.isHeld() ? { message: null, reason: 'storage-hold' } : requestSessionWorkerSocketDelivery(request)),
+  recoverUndeliveredSessionWorkerMessage,
+  handleWorkerSocketClosed: storageHold.guard('the worker socket close', handleWorkerSocketClosed),
+  noteSessionWorkerHello,
+  primePendingSessionWorkers,
+  pendingWorkerPrimeTimer,
+  wakeSessionWorkerQueue,
+  runtimeLogPrefix,
+  get runtimeShutdownStarted() { return runtimeShutdownStarted; },
+  get queueWaker() { return queueWaker; },
+  get queueWakeStarted() { return queueWakeStarted; },
+  get cliPresence() { return cliPresence; },
 });
-runtimeTimers.deadWorkerSweep = setInterval(() => {
-  sweepDeadWorkerProcessingRows().catch((error) => {
-    console.warn(`${runtimeLogPrefix()}WORKER SWEEP failed: ${error?.message || error}`);
-  });
-}, 30_000);
+const { detachedWorkerWatch, sessionWorkerWebSocketService } = workerSocketWiring;
+queueWaker = workerSocketWiring.queueWaker;
+runtimeTimers.deadWorkerSweep = setInterval(storageHold.guard('the dead-worker sweep', sweepDeadWorkerProcessingRows), 30_000);
 if (typeof runtimeTimers.deadWorkerSweep.unref === 'function') runtimeTimers.deadWorkerSweep.unref();
 // Workers on older code are recycled where the relay launches them. Its
 // timer is its own (unref'd) and stops with the runtime timers.
 workerRecycleService.start();
 
-// No next_attempt_at filter in the listing: rows sitting in retry backoff
-// still need their worker warm, otherwise the poll wins the race the moment
-// the backoff matures and the turn executes on the wrong provider.
-const pendingWorkerPrimer = createPendingWorkerPrimer({
-  failGoneRows: () => failRowsOfGoneConversations({ db, stmts, emit: (event, payload) => io.emit(event, payload), log: (line) => console.warn(`${runtimeLogPrefix()}${line}`) }),
-  isEnabled: () => !runtimeShutdownStarted
-    // A test relay launches no worker, so it primes none either.
-    && !isCliSpawnDisabled(sessionWorkerLaunchEnv)
-    && typeof sessionWorkerSupervisor?.ensureWorker === 'function'
-    && typeof stmts.listPendingWorkerOwnerSessionIds?.all === 'function',
-  listPendingOwnerSessionIds: (limit) => stmts.listPendingWorkerOwnerSessionIds.all(limit),
-  isKillBlocked: (sid) => sessionWorkerSupervisor?.isKillBlocked?.(sid) === true,
-  failRowsWithoutLaunch: (sid) => failClaudeApiRowsWithoutLaunch(sid) || failCopilotRowsWithoutLaunch(sid),
-  ensureWorker: (sid) => sessionWorkerSupervisor.ensureWorker(sid),
-  // Rows waiting for their worker: the maintenance pass retries until none is.
-  onRowsWaiting: () => pendingWorkerPrimeTimer.arm(),
-  warn: (line) => console.warn(`${runtimeLogPrefix()}${line}`),
+// The pending rows' worker primer (services/pending-worker-priming.mjs).
+const { pendingWorkerPrimer } = createPendingWorkerPriming({
+  db,
+  stmts,
+  io,
+  sessionWorkerLaunchEnv,
+  sessionWorkerSupervisor,
+  failClaudeApiRowsWithoutLaunch,
+  failCopilotRowsWithoutLaunch,
+  pendingWorkerPrimeTimer,
+  runtimeLogPrefix,
+  get runtimeShutdownStarted() { return runtimeShutdownStarted; },
 });
 
 function primePendingSessionWorkers(reason = 'pending-worker-prime') {
@@ -3695,7 +2770,7 @@ function primePendingSessionWorkers(reason = 'pending-worker-prime') {
  * pending rows, keep the maintenance pass armed.
  */
 function wakeSessionWorkerQueue(reason = 'queue-wake') {
-  return queueWaker?.wake(reason) === true;
+  return !storageHold.isHeld() && queueWaker?.wake(reason) === true;
 }
 
 function hasPendingWorkerOwnerRows() {
@@ -3722,6 +2797,7 @@ app.use((req, _res, next) => {
 // What a session worker posts loses every key a provider saved in Settings
 // before any route stores, broadcasts or logs it (worker-secret-redaction.mjs).
 app.use(workerPostRedaction);
+storageHold.mount(app, { auth }); // new work answers 503 RELAY_STORAGE_HOLD while held; the check route
 function isApiRequestPath(requestPath) {
   return /^\/api(?:\/|$)/.test(String(requestPath || ''));
 }
@@ -3837,6 +2913,7 @@ const runtimeState = {
   // the recycles in flight and done, who waits on what): a function, so a
   // route reads it when asked and needs no wiring of its own.
   workerRecycle: () => workerRecycleService.status(),
+  storageHold: () => storageHold.state(),
   get cliOnline() { return cliOnline; },
   set cliOnline(value) { cliOnline = value; },
   get relayPaused() { return relayPaused; },
@@ -3902,170 +2979,45 @@ const gitRemoteService = createGitRemoteService({ gitChangesService });
 // Other OAR relays this one is paired with, so its agents can work there. Built
 // before the shared route deps: the message, session and question routes read
 // the registry for mentions, unlocks and the inbound switch.
-// Null when migration 0005 failed this boot (db-schema retries it next boot):
-// remotes still list and pair, nothing unlocks until then.
-const remoteRelayRepository = (() => {
-  try {
-    return createRemoteRelayRepository(db);
-  } catch (error) {
-    console.warn(`[remote-relays] unlock storage unavailable: ${error?.message || error}`);
-    return null;
-  }
-})();
-const remoteRelayClient = createRemoteRelayClient({
-  // A closure: the registry owning the instance id is declared just below.
-  getOwnRelayId: () => remoteRelayRegistry.instanceId(),
-});
-const remoteRelayRegistry = createRemoteRelayRegistry({
-  readSetting: readAppSettingValue,
-  writeSetting: (key, value) => stmts.upsertAppSetting.run(key, value, new Date().toISOString()),
-  client: remoteRelayClient,
-  repository: remoteRelayRepository,
-  getSelfName: getPwaAppName,
-  hostname: os.hostname(),
-  platform: process.platform,
-  version: RUNNING_VERSION,
-  emit: (event, payload) => io.emit(event, payload),
-  onRemove: (entry) => {
-    void relayEventLinkService?.noteRelayRemoved(entry);
-    try { relayAskService.noteRelayRemoved(entry?.id); } catch {}
-  },
-  // Live conversations and titles for the loop guard and agent rights; the rights' card.
-  getConversation: (id) => stmts.getConv.get(id),
-  requestApproval: (request) => remoteRelayCallerContext.requestApproval(request),
-  logger: console,
-});
-relayEventLinkService = createRelayEventLinkService({
-  relayEvents: relayEventService,
-  registry: remoteRelayRegistry,
-  client: remoteRelayClient,
-  logger: console,
-});
-// The answers to asks this relay's agents put on paired relays; the person's answers held for theirs.
-const relayAskLinkService = createRelayAskLinkService({
-  asks: relayAskService, db, emit: (event) => io.emit(event),
-  registry: remoteRelayRegistry,
-  client: remoteRelayClient,
-  logger: console,
-});
-// Paired relays' cards a turn waits on: the badge here stays current, and
-// one relay pushes a card its own relay reached no device for.
-const remoteInboxWatchService = createRemoteInboxWatchService({
-  registry: remoteRelayRegistry,
-  client: remoteRelayClient,
-  push: pushDispatchService,
-  hasSockets: () => io.of('/').sockets.size > 0,
-  emit: (event) => io.emit(event),
-  logger: console,
-});
-// Peer keys: paired relays sign in with a key of their own, and the relay part
-// of a remote origin is the registry entry the key names.
-const remoteRelayPeerKeys = createPeerKeyService({
-  registry: remoteRelayRegistry,
-  client: remoteRelayClient,
-  logger: console,
-  // The local Inbox item on a relay's first refused claim.
-  onRefusalNotice: () => {
-    try { io.emit(INBOX_REMOTE_CHANGED_EVENT); } catch {}
-  },
-});
-remoteRelayRegistry.setPeerKeys(remoteRelayPeerKeys);
-remoteRelayClient.setPeerKeyHooks({
-  worked: (relay) => remoteRelayPeerKeys.noteHeldKeyWorked(relay),
-  refused: (relay) => remoteRelayPeerKeys.onHeldKeyRefused(relay),
-  required: (relay) => remoteRelayPeerKeys.noteKeyRequired(relay),
-});
-const remoteRelayPairing = createRemoteRelayPairing({
-  registry: remoteRelayRegistry,
-  client: remoteRelayClient,
-  basePath: remotePath,
-  peerKeys: remoteRelayPeerKeys,
-});
-// Stored origins from before origin binding read as unverified: one line per
-// start says how many.
-try {
-  const legacy = remoteRelayRepository?.countLegacyOrigins?.();
-  if (legacy && (legacy.messages || legacy.conversations)) {
-    console.log(`[remote-relays] ${legacy.messages} message and ${legacy.conversations} session origin${legacy.messages + legacy.conversations === 1 ? '' : 's'} from before paired relays had keys now read as unverified (they open nothing).`);
-  }
-} catch {}
-// The boot that moved the owner token out of the config knows it once: every
-// pairing that used "this relay's own token" gets it stored as its own. Only
-// that boot: a token put back into the config, or a --token that differs,
-// is not the one those pairings used.
-{
-  const legacyOwnerToken = ownerSecretStore.migratedOwnerToken();
-  if (legacyOwnerToken) {
-    try {
-      const converted = remoteRelayRegistry.convertOwnEntries(legacyOwnerToken);
-      if (converted) console.log(`[remote-relays] ${converted} paired relay${converted === 1 ? '' : 's'} now keep their token themselves (the relay's own token is stored as a hash only).`);
-    } catch (error) {
-      console.warn(`[remote-relays] Could not convert pairings that used this relay's own token: ${error?.message || error}`);
-    }
-  }
-}
-// What the inbound routes need: no tokens, only ids, names and state.
-const remoteRelayInbound = {
-  listRelays: () => remoteRelayRegistry.list().map(({ id, relayId, name, url, lastStatus, version, protocol, epoch, identityHold }) => ({ id, relayId, name, url, lastStatus, version, protocol, epoch, identityHold: !!identityHold })),
-  selfNames: () => [remoteRelayRegistry.selfName()],
-  inboundEnabled: () => remoteRelayRegistry.getSelfSettings().inboundEnabled,
-  recordUnlock: (conversationId, relayId, messageId) => remoteRelayRepository?.recordUnlock(conversationId, relayId, messageId) ?? false,
-  describeRelay: (id) => {
-    const relay = remoteRelayRegistry.get(id);
-    return relay ? { id: relay.id, name: relay.name, online: relay.lastStatus === 'online', version: relay.version } : null;
-  },
-  // Any entry by id, inbound-only ones too (listRelays leaves those out:
-  // this relay never calls them, nor may its agents): what a verified
-  // origin's weight is checked against.
-  getRelay: (id) => {
-    const relay = remoteRelayRegistry.get(id);
-    return relay ? { id: relay.id, relayId: relay.relayId, name: relay.name, epoch: relay.epoch, identityHold: !!relay.identityHold, permission: relay.permission } : null;
-  },
-  repository: remoteRelayRepository, agentRights: remoteRelayRegistry.agentRights, instanceId: () => remoteRelayRegistry.instanceId(),
-};
-// The relay_tool: who is calling (live turn, provider, model, mode,
-// hops) and the Allow / Deny card write actions need in ask/plan mode.
-const remoteRelayCallerContext = createRemoteRelayCallerContext({
-  db,
-  repository: remoteRelayRepository,
-  questions: stmts,
+const remoteRelayWiring = createRemoteRelayWiring({
+  db, storageHold,
+  stmts,
+  readAppSettingValue,
+  getPwaAppName,
+  runningVersion: RUNNING_VERSION,
+  get io() { return io; },
+  get app() { return app; },
+  get relayEventService() { return relayEventService; },
+  get relayEventLinkService() { return relayEventLinkService; },
+  relayAskService,
+  pushDispatchService,
+  remotePath,
+  ownerSecretStore,
   resolveLiveTurnQueueRow,
   formatQuestionRow,
   normalizeRelayMode,
   defaultRelayMode: DEFAULT_RELAY_MODE,
-  emit: (event, payload) => io.emit(event, payload),
-  notifyQuestion: (question) => {
-    try { relayEventService?.noteQuestion(question); } catch {}
-    return pushDispatchService.notifyQuestion?.(question);
-  },
-  uuid: uuidv4,
-  logger: console,
+  agentTokenForConversation,
 });
-// Agent sessions: this relay as a target of its own agents. Their calls reach
-// the routes below in-process, the way a paired relay's reach them over HTTP.
-const remoteRelayLoopbackClient = createRemoteRelayLoopbackClient({
-  handle: (req, res) => app(req, res),
-  getOwnRelayId: () => remoteRelayRegistry.instanceId(),
-  // The calling agent's own token, never the owner token (nor one for a step token).
-  getCallerToken: ({ principal, conversationId } = {}) => {
-    if (principal?.kind === 'step') return '';
-    try {
-      if (principal?.kind === 'agent' && principal.agentKind === AGENT_TOKEN_KINDS.cli) {
-        return ownerSecretStore.mintAgentToken({ kind: AGENT_TOKEN_KINDS.cli });
-      }
-      const subject = principal?.kind === 'agent' && principal.conversationId ? principal.conversationId : conversationId;
-      return agentTokenForConversation(subject);
-    } catch {
-      return '';
-    }
-  },
-});
+relayEventLinkService = remoteRelayWiring.relayEventLinkService;
+const {
+  remoteRelayRepository,
+  remoteRelayClient,
+  remoteRelayRegistry,
+  relayAskLinkService,
+  remoteInboxWatchService,
+  remoteRelayPeerKeys,
+  remoteRelayPairing,
+  remoteRelayInbound,
+  remoteRelayCallerContext,
+  remoteRelayLoopbackClient,
+} = remoteRelayWiring;
 const projectParts = createProjectParts({ db, relayEvents: relayEventService, emit: (...a) => io.emit(...a),
-  selfRelayId: () => remoteRelayRegistry.instanceId(), relays: remoteRelayRegistry, groupDeletes: groupDeleteHook });
+  selfRelayId: () => remoteRelayRegistry.instanceId(), relays: remoteRelayRegistry, groupDeletes: groupDeleteHook, newItemsAt: getProjectPlacement });
 // Pipelines: the service, its run engine, the engine's bus and Settings → Pipeline folder (config `pipelineRoot`) (services/pipeline-parts.mjs).
-const pipelineParts = createPipelineParts({ db, selfRelayId: () => remoteRelayRegistry.instanceId(), peekSelfRelayId: () => remoteRelayRegistry.instanceId({ create: false }), relayEvents: relayEventService,
+const pipelineParts = createPipelineParts({ db, isHeld: storageHold.isHeld, selfRelayId: () => remoteRelayRegistry.instanceId(), peekSelfRelayId: () => remoteRelayRegistry.instanceId({ create: false }), relayEvents: relayEventService,
   relayAsks: () => relayAskService, tracker: () => sessionActivityTracker, emit: (...a) => io.emit(...a), mirrorRoot: () => workspaceRootPath || null, projects: () => projectParts, dataDir: DATA_DIR, config: () => config, configPath: CONFIG_PATH,
-  onPipelinesChanged: (change) => io.emit(PIPELINES_CHANGED_EVENT, change), schedules: () => relayScheduleService, requestApproval: (request) => remoteRelayCallerContext.requestApproval(request), workspaceRoot: () => workspaceRootPath || '', relays: remoteRelayRegistry, relayClient: () => remoteRelayClient, logSecrets: () => [...readSavedProviderKeys({ readSetting: readAppSettingValue }), ...readEnvProviderKeys(process.env)], stmts, wake: () => { wakeSessionWorkerQueue('pipeline-step'); }, pipelineCalls: () => remoteRelayDispatcher?.pipelineCalls || null, imageSpend: openAIImageSpend, resolveSessionStateRoot });
+  onPipelinesChanged: (change) => io.emit(PIPELINES_CHANGED_EVENT, change), schedules: () => relayScheduleService, requestApproval: (request) => remoteRelayCallerContext.requestApproval(request), workspaceRoot: () => workspaceRootPath || '', relays: remoteRelayRegistry, relayClient: () => remoteRelayClient, logSecrets: () => [...readSavedProviderKeys({ readSetting: readAppSettingValue }), ...readEnvProviderKeys(process.env)], stmts, wake: () => { wakeSessionWorkerQueue('pipeline-step'); }, pipelineCalls: () => remoteRelayDispatcher?.pipelineCalls || null, imageSpend: openAIImageSpend, audioSpend: createOpenAIAudioSpendService({ tokenUsageService, readSetting: readAppSettingValue, db, emit: (event, payload) => io?.emit?.(event, payload) }), openAISettings: () => getOpenAIProviderSettings(), resolveSessionStateRoot });
 // The linked Chrome extensions (services/browser-link-service.mjs, docs/browser-link.md).
 const browserLinkService = createBrowserLinkService({ db, pathPrefix: remotePath, localRequestCheck, relayEvents: relayEventService, registry: remoteRelayRegistry,
   agentsEnabled: () => browserLinkAgentsEnabled(readAppSettingValue),
@@ -4187,7 +3139,7 @@ const protectedEarlierFolders = earlierDatabaseFolders({ dataDir: DATA_DIR, serv
 const protectedRelayFiles = createProtectedRelayFiles({
   dataDir: DATA_DIR,
   configPath: CONFIG_PATH,
-  files: () => [DB_PATH, `${DB_PATH}-wal`, `${DB_PATH}-shm`, `${DB_PATH}-journal`],
+  files: () => databaseFiles(DB_PATH), // its -wal and -shm beside the file a link points to, too
   backupDir: () => {
     let settings = '';
     try { settings = JSON.stringify(config?.dbBackups ?? null); } catch { settings = ''; }
@@ -4205,7 +3157,7 @@ const protectedRelayFiles = createProtectedRelayFiles({
   folders: () => protectedEarlierFolders,
 });
 
-const messageSearch = createMessageSearchService({ dbPath: DB_PATH, stmts, logger: console }); // a worker thread, its own read-only connection
+const messageSearch = createMessageSearchService({ dbPath: sqliteFilePath(DB_PATH), stmts, logger: console }); // a worker thread, its own read-only connection, on the file the relay writes
 const sharedRouteDeps = {
   fileCapabilities,
   mediaTags,
@@ -4353,8 +3305,8 @@ const sharedRouteDeps = {
   pokeTaskHealth: () => taskHealthPoller.poke(),
   getTaskStallMinutes,
   setTaskStallMinutes,
-  getRestartResumeEnabled,
-  setRestartResumeEnabled,
+  getRestartResumeEnabled, setRestartResumeEnabled,
+  getProjectPlacement, setProjectPlacement,
   noteRestartTurnOutcome,
   // A closure, not the registry itself: this deps object is built before the
   // preview lane is constructed further down the file.
@@ -4391,7 +3343,7 @@ const sharedRouteDeps = {
   // Never read for a send's imagePaths, even inside the session's folder.
   imageInputDenyPaths: {
     dirs: [DATA_DIR],
-    files: [DB_PATH, `${DB_PATH}-wal`, `${DB_PATH}-shm`, `${DB_PATH}-journal`, CONFIG_PATH],
+    files: [...databaseFiles(DB_PATH), CONFIG_PATH],
   },
   fetchUsageSummary,
   fetchCopilotBillingUsage,
@@ -4507,12 +3459,12 @@ registerRemoteRelayRoutes(app, {
   pairing: remoteRelayPairing,
   dispatcher: remoteRelayDispatcher,
   remoteRelayInbound,
-  peerKeys: remoteRelayPeerKeys, pipelineFileCopy: pipelineParts.fileCopy,
+  peerKeys: remoteRelayPeerKeys, pipelineFileCopy: pipelineParts.fileCopy, db,
 });
 registerRelayEventRoutes(app, {
   auth,
   relayEventService,
-  remoteRelayInbound,
+  remoteRelayInbound, storageHold,
 });
 registerRelayScheduleRoutes(app, {
   auth,
@@ -4542,7 +3494,7 @@ registerProjectRoutes(app, { auth, db, parts: projectParts, conversationGroups,
 // The Pipelines view (the owner's editor) and Settings → Secrets, on pipelineParts;
 // the view's changes reach the browsers as pipelines_changed.
 registerPipelinePartRoutes(app, { auth, parts: pipelineParts, remoteRelayInbound }); pipelineParts.registerScriptRoutes(app, { auth, remoteRelayInbound });
-registerPipelineTriggerRoutes(app, { auth, triggers: () => pipelineParts.triggers(), remoteRelayInbound }); // Run, Start, hooks (S7)
+registerPipelineTriggerRoutes(app, { auth, triggers: () => pipelineParts.triggers(), remoteRelayInbound }); // Run, Start, hooks
 registerRelayRestartRoutes(app, {
   auth,
   // Read only: a GET neither fires the restart nor asks the question.
@@ -4602,50 +3554,27 @@ if (managedOwnerPid) {
   }, 3000);
 }
 
-// Auto-recover messages whose worker has gone silent (e.g. after a CLI crash).
-//
-// The window is measured from the last heartbeat that named the message, not
-// from when the turn began, so a turn stays alive for as long as its worker
-// keeps reporting it — however many minutes of tool calls and subagents that
-// takes. The separate, user-configurable ceiling is the only elapsed-time cap;
-// it counts from the last answered question rather than from the start, and
-// both exempt a turn that is waiting on an unanswered question (continuation
-// rows included — an interview hangs its cards on one).
-//
-// After a wall-clock jump (the host slept, the event loop was blocked) every
-// heartbeat looks old at once although the workers may be alive: the guard
-// skips recovery for a full inactivity window, so a live worker can report.
+// Auto-recover messages whose worker has gone silent, every
+// STALE_RECOVERY_INTERVAL_MS, and time out the relay questions past their
+// time (services/stale-turn-sweep.mjs).
 const STALE_RECOVERY_INTERVAL_MS = 15_000;
-const staleRecoveryClockGuard = createStaleRecoveryClockGuard({
-  intervalMs: STALE_RECOVERY_INTERVAL_MS,
-  graceMs: Math.max(processingTimeoutMs, 60_000),
-  log: (line) => console.log(`${runtimeLogPrefix()}${line}`),
+const { recoverStaleMessages, expirePendingQuestions } = createStaleTurnSweep({
+  stmts,
+  io,
+  processingTimeoutMs,
+  OFFLINE_STALE_RECOVER_MS,
+  STALE_RECOVERY_INTERVAL_MS,
+  getTurnCeilingMinutes,
+  addMsIso,
+  recoverProcessingOlderThan,
+  restartResumeService,
+  runtimeLogPrefix,
+  get cliOnline() { return cliOnline; },
 });
-function recoverStaleMessages() {
-  if (staleRecoveryClockGuard.tick().skip) return;
-  // The tick itself stays: the guard reads the gaps between ticks, and a timer
-  // that slept while nothing ran would look like a clock jump. Only the work
-  // is skipped while no row is processing and no restart outcome is open.
-  if (!stmts.hasProcessingRow.get() && !restartResumeService.pending().length) return;
-  const staleWindowMs = cliOnline
-    ? processingTimeoutMs
-    : Math.min(processingTimeoutMs, OFFLINE_STALE_RECOVER_MS);
-  const cutoff = new Date(Date.now() - staleWindowMs).toISOString();
-  const ceilingMs = turnCeilingMinutesToMs(getTurnCeilingMinutes());
-  const ceilingBeforeIso = ceilingMs > 0 ? new Date(Date.now() - ceilingMs).toISOString() : null;
-  const requeueAt = addMsIso(cliOnline ? 30_000 : 2_000);
-  const recoveredRows = recoverProcessingOlderThan(cutoff, requeueAt, { ceilingBeforeIso });
-  // Turns of the start that ended on their own decide their session's note.
-  try { restartResumeService.tick(); } catch {}
-  if (recoveredRows.length > 0) {
-    const ceilingNote = ceilingBeforeIso ? `, ceiling ${Math.round(ceilingMs / 60_000)}min` : '';
-    console.log(
-      `${runtimeLogPrefix()}Recovered ${recoveredRows.length} stale message(s) after ${Math.round(staleWindowMs / 1000)}s without worker activity${ceilingNote} (cliOnline=${cliOnline})`
-    );
-  }
-}
-runtimeTimers.staleRecovery = setInterval(recoverStaleMessages, STALE_RECOVERY_INTERVAL_MS);
-recoverStaleMessages(); // run immediately on startup
+// Waits while the relay is on storage hold: resume runs it once (storageHold.startWith).
+const recoverStaleMessagesUnlessHeld = storageHold.guard('the stale-turn recovery', recoverStaleMessages);
+runtimeTimers.staleRecovery = setInterval(recoverStaleMessagesUnlessHeld, STALE_RECOVERY_INTERVAL_MS);
+recoverStaleMessagesUnlessHeld(); // run immediately on startup
 // Nothing releases a parked row any more. Rows parked by an earlier requeue
 // stay parked; the boot log names how many there are.
 try { reportParkedQueueAtBoot({ stmts, log: (line) => console.log(`${runtimeLogPrefix()}${line}`) }); } catch (error) { console.warn(`${runtimeLogPrefix()}parked queue report failed: ${error?.message || error}`); }
@@ -4659,7 +3588,7 @@ try {
     uuid: uuidv4,
     emit: (event, payload) => io.emit(event, payload),
     log: (line) => console.log(`${runtimeLogPrefix()}${line}`),
-    noteError: (payload) => relayEventService?.noteError?.(payload),
+    relayEventService,
   });
 } catch (error) {
   console.warn(`${runtimeLogPrefix()}ownerless queue rows check failed: ${error?.message || error}`);
@@ -4674,24 +3603,7 @@ try {
   console.warn(`${runtimeLogPrefix()}gone conversation rows check failed: ${error?.message || error}`);
 }
 
-function expirePendingQuestions() {
-  const now = new Date().toISOString();
-  const expired = stmts.expireQuestions.all(now);
-  if (expired.length > 0) {
-    // Log id + age: a question timing out seconds after creation is a bug (a
-    // zero timeout), not a user walking away, and the age is what shows that.
-    const nowMs = Date.parse(now);
-    const detail = expired
-      .map((row) => {
-        const ageMs = nowMs - new Date(row.created_at || now).getTime();
-        return `${String(row.id || '').slice(0, 8)} age=${Math.max(0, Math.round(ageMs / 1000))}s`;
-      })
-      .join(', ');
-    console.log(`${runtimeLogPrefix()}Timed out ${expired.length} relay question(s): ${detail}`);
-    io.emit('relay_question_changed', { expired: expired.length });
-  }
-}
-runtimeTimers.questionExpiry = setInterval(expirePendingQuestions, 10_000);
+runtimeTimers.questionExpiry = setInterval(storageHold.guard('the question expiry', expirePendingQuestions), 10_000);
 expirePendingQuestions();
 // Memory in the status log: now, every 10 minutes, and once per crossing of
 // 80 % of the heap limit (relay-heap-guard.mjs).
@@ -4704,7 +3616,7 @@ const sweptUploads = sweepUnreferencedUploadBlobs();
 if (sweptUploads > 0) {
   console.log(`${runtimeLogPrefix()}Reclaimed ${sweptUploads} unreferenced upload(s)`);
 }
-runtimeTimers.uploadSweep = setInterval(sweepUnreferencedUploadBlobs, 6 * 60 * 60 * 1000);
+runtimeTimers.uploadSweep = setInterval(storageHold.guard('the upload sweep', sweepUnreferencedUploadBlobs), 6 * 60 * 60 * 1000);
 if (typeof runtimeTimers.uploadSweep.unref === 'function') runtimeTimers.uploadSweep.unref();
 // Old sub-agent records lose their tool inputs and output: shortly after
 // start (not in the boot path), then once a day.
@@ -4881,7 +3793,7 @@ registerAuthRoutes(app, {
 registerBrowserLinkRoutes(app, { auth, browserLinkService, readSetting: readAppSettingValue, isTrulyLocal: localRequestCheck.isTrulyLocal,
   writeSetting: (key, value) => stmts.upsertAppSetting.run(key, value, new Date().toISOString()),
   relayIdentity: browserLinkService.relayIdentity, loopbackUrl: () => `http://127.0.0.1:${config.port}` });
-const telegramBots = wireTelegramBots(app, { auth, db, ownerSecretStore, push: pushDispatchService, hasActiveDevice: () => activeDeviceTracker.hasActiveDevice(), publicBaseUrl: (req) => String(remoteRelayRegistry?.getSelfSettings?.()?.publicUrl || '').trim() || requestBaseUrl(req, remotePath || ''), loopback: remoteRelayLoopbackClient, relayAsks: relayAskService });
+const telegramBots = wireTelegramBots(app, { auth, db, isHeld: storageHold.isHeld, noteStorageError: storageHold.noteError, ownerSecretStore, push: pushDispatchService, hasActiveDevice: () => activeDeviceTracker.hasActiveDevice(), publicBaseUrl: (req) => String(remoteRelayRegistry?.getSelfSettings?.()?.publicUrl || '').trim() || requestBaseUrl(req, remotePath || ''), loopback: remoteRelayLoopbackClient, relayAsks: relayAskService });
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 // A new conversation, for the intake's fresh id only. A message into an
@@ -5056,6 +3968,8 @@ relayEventLinkService.start();
 // Schedules get their timers back; one that came due while the relay was
 // down fires now, once.
 relayScheduleService.start();
+// The free-space check, and what a resume runs, in this order (storage-hold.mjs).
+storageHold.startWith({ recover: recoverStaleMessagesUnlessHeld, flushEvents: () => relayEventService.flushAllUndelivered(), tickSchedules: () => relayScheduleService.rearm(), pokePipelines: () => pipelineParts.poke(), wakeQueue: () => wakeSessionWorkerQueue('storage-resumed') }, { emit: (event, payload) => io.emit(event, payload), push: pushDispatchService, relayEvents: relayEventService });
 // Pipeline runs left running go on; then the pipelines' schedules follow their texts.
 pipelineParts.recover();
 // Asks on paired relays still open there: look for their answers again.
@@ -5223,31 +4137,19 @@ io.on('connection', (socket) => {
 });
 
 // ─── SSH Reverse Tunnel ────────────────────────────────────────────────────────
-const sshTunnelManager = createSshTunnelManager({
-  tunnelConfig: config.sshTunnel || {},
-  localPort: config.port || 3333,
+// Both tunnels and their state fields (services/relay-tunnels.mjs).
+const { sshTunnelManager, tunnelState, cloudflaredTunnelManager } = createRelayTunnels({
+  config,
   runtimeLogPrefix,
   io,
-  logger: console,
-  runtimeShutdownRef: () => runtimeShutdownStarted,
   configBaseDir: __dirname,
-  onBlockingLifted: () => { wakeSessionWorkerQueue('ssh-tunnel-connected'); },
+  runtimeState,
+  get runtimeShutdownStarted() { return runtimeShutdownStarted; },
+  wakeSessionWorkerQueue,
 });
-const tunnelState = sshTunnelManager.state;
-runtimeState.tunnelState = tunnelState;
 
 // ─── Cloudflare Tunnel ────────────────────────────────────────────────────────
-// Independent of the SSH tunnel above; both modes may run simultaneously.
-const cloudflaredTunnelManager = createCloudflaredTunnelManager({
-  tunnelConfig: config.cloudflaredTunnel || {},
-  runtimeLogPrefix,
-  io,
-  logger: console,
-  runtimeShutdownRef: () => runtimeShutdownStarted,
-  configBaseDir: __dirname,
-  onBlockingLifted: () => { wakeSessionWorkerQueue('cloudflared-tunnel-connected'); },
-});
-runtimeState.cloudflaredTunnelState = cloudflaredTunnelManager.state;
+// Made with the SSH tunnel above; both modes may run simultaneously.
 
 // ─── Preview Lane ─────────────────────────────────────────────────────────────
 // A second http.Server on its own loopback port, published on its own hostname.
@@ -5255,74 +4157,17 @@ runtimeState.cloudflaredTunnelState = cloudflaredTunnelManager.state;
 // cannot reach /api, socket.io, the SPA or session-worker paths because none of
 // them exist on that port. The only way in or out of the registry is the
 // authenticated /api/previews routes below, on the relay port.
-const previewsConfig = normalizePreviewsConfig(config.previews || {}, {
-  env: process.env,
-  relayPort: config.port,
-  // Hostname comparison, not origin: cookies ignore the port, so a preview on
-  // the relay's hostname would share the relay's auth cookie no matter the port.
-  relayHostnames: [
-    ...(Array.isArray(config.publicHostnames) ? config.publicHostnames : []),
-    'localhost',
-    '127.0.0.1',
-  ],
+const { previewsConfig, resolvePreviewWorkspaceRoot, previewRegistry, previewProxyServer, previewHealthProbe } = createPreviewLane({
+  config,
+  runtimeLogPrefix,
+  db,
+  stmts,
+  get io() { return io; },
+  ownerSecretStore,
+  runtimeState,
+  resolveConversationWorkspaceState,
+  currentWorkspaceRootPath,
 });
-for (const previewConfigError of previewsConfig.errors) {
-  console.warn(`${runtimeLogPrefix()}PREVIEW LANE disabled: ${previewConfigError}`);
-}
-// Static previews are jailed to the conversation's workspace root; a preview
-// registered without a conversation falls back to the server-wide root.
-const resolvePreviewWorkspaceRoot = (conversationId) => {
-  if (String(conversationId || '').trim()) {
-    const state = resolveConversationWorkspaceState({ conversationId });
-    const rootPath = String(state?.currentWorkspaceRootPath || '').trim();
-    if (rootPath) return rootPath;
-  }
-  return currentWorkspaceRootPath();
-};
-// Persisted in the previews table and restored here, each row checked again
-// with the registration rules (see createPreviewRegistry).
-const previewRegistry = createPreviewRegistry({
-  config: previewsConfig,
-  maxLiveSetting: createPreviewMaxLiveSetting(stmts),
-  onChange: ({ previews }) => {
-    try { io.emit('previews', { previews }); } catch {}
-  },
-  store: createSqlitePreviewStore(db, { logger: console }),
-  hostBootId: readHostBootId(),
-  isSameHostBoot,
-  checkConversation: (conversationId) => {
-    const row = stmts.getConvAnyStatus.get(conversationId);
-    return !!row && row.status !== 'deleted';
-  },
-  // At boot no worker has reported, so the configured root comes first while
-  // the preview may have been registered under the worker's runtime root:
-  // either of the conversation's roots keeps it.
-  checkStaticRoot: (rootDir, conversationId) => {
-    const state = String(conversationId || '').trim()
-      ? resolveConversationWorkspaceState({ conversationId }) : null;
-    return validateStaticRootInAny(rootDir, [
-      resolvePreviewWorkspaceRoot(conversationId),
-      state?.runtimeWorkspaceRootPath,
-      state?.configuredWorkspaceRootPath,
-    ]);
-  },
-});
-const previewProxyServer = createPreviewProxyServer({
-  registry: previewRegistry,
-  logger: console,
-  // Withheld from forwarded requests so a previewed app never sees a relay
-  // credential, even if a hand-crafted request carries one: every prefixed
-  // one by its shape, a legacy owner token by its hash.
-  isRelayBearerToken: (value) => isRelayCredential(value) || ownerSecretStore.verifyOwnerToken(value),
-});
-const previewHealthProbe = createPreviewHealthProbe({ registry: previewRegistry });
-runtimeState.previewLane = {
-  get enabled() { return previewsConfig.enabled; },
-  get listening() { return previewProxyServer.listening; },
-  get publicBaseUrl() { return previewsConfig.publicBaseUrl; },
-  get count() { return previewRegistry.size; },
-  get errors() { return previewsConfig.errors; },
-};
 // Registered here rather than with the other route modules above: the registry
 // is constructed at this point in the file, and a route module referencing it
 // earlier would hit the temporal dead zone.
@@ -5330,7 +4175,7 @@ registerPreviewRoutes(app, {
   auth,
   previewRegistry,
   previewHealthProbe,
-  resolvePreviewWorkspaceRoot,
+  resolvePreviewWorkspaceRoot, db,
   // A preview published while a turn is processing gets pinned to that turn's
   // transcript (snapshot, keyed on the queue id and linked to the response at
   // finalize — the relay_activity two-step). No in-flight turn → no card.
@@ -5365,6 +4210,7 @@ function clearRuntimeTimers() {
   }
   subagentRecordRetention?.stop();
   try { workerRecycleService.stop(); } catch {}
+  try { storageHold.stop(); } catch {}
   try { taskHealthPoller.stop(); } catch {}
   try { taskOutputRooms.stop(); } catch {}
   try { workerLogRooms.stop(); } catch {}
@@ -5546,7 +4392,9 @@ httpServer.on('error', (error) => {
   try { relaySingletonGuard.release(); } catch {}
   process.exit(1);
 });
+app.use(storageHold.storageErrorMiddleware); // after every route: a storage error answers 503 with retryAfter
 httpServer.listen(config.port, listenHost, () => {
+  storageHold.armNet(); // from here a storage error holds the relay; before, it stops the start
   // Conversations that asked for relay_restarted hear that the relay is back:
   // once it listens, so a start that fails to bind does not take the record
   // of how the run before ended.

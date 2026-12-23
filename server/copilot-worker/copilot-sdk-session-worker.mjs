@@ -35,6 +35,7 @@ import {
   readOptionalMs,
 } from '../../shared/worker-bootstrap.mjs';
 import { createCopilotSdkSessionRunner } from './copilot-sdk-session-process.mjs';
+import { resolveDeliveredSessionTools, sessionToolsFromEnv } from './copilot-session-tools.mjs';
 
 // Windows console launch: the launcher names the worker log, this copies
 // stdout/stderr into it. A no-op wherever the launcher redirects instead.
@@ -103,6 +104,9 @@ async function main() {
   // emergency override only.
   const backgroundTaskTimeoutOverrideMs = readOptionalMs('COPILOT_SDK_RELAY_BACKGROUND_TASK_TIMEOUT_MS');
   let backgroundTaskTimeoutMs = backgroundTaskTimeoutOverrideMs ?? 0;
+  // The session's tool selection: OAR_SESSION_TOOLS at launch, then the map
+  // of every delivery; a changed one resumes the session before its turn.
+  let sessionTools = sessionToolsFromEnv(process.env);
   // The runner reports every flip of its delivery gate; the bridge turns them
   // into the link's worker.unready / worker.ready frames, so a message queued
   // while a question card is open is held in the relay queue and steers into
@@ -122,6 +126,7 @@ async function main() {
     // explicit selection fails the row (default 10s).
     modelSwitchTimeoutMs: readOptionalMs('COPILOT_SDK_RELAY_MODEL_SWITCH_TIMEOUT_MS'),
     getBackgroundTaskTimeoutMs: () => backgroundTaskTimeoutMs,
+    getSessionTools: () => sessionTools,
     // A readiness flip is a hold starting or ending (question card, approval,
     // compaction): the composer's steering snapshot changed with it.
     onDeliveryReadinessChange: (ready) => {
@@ -163,8 +168,13 @@ async function main() {
     getBackgroundTaskIds: () => turnRunner.backgroundTaskIds(),
     onResyncBackgroundTasks: () => turnRunner.resyncBackgroundTasks(),
     // The relay answered: settle notices it missed go out.
-    onAnswered: () => turnRunner.flushKeptTaskSettles?.(),
+    onAnswered: () => {
+      // The relay answers again: replies it could not take go now.
+      turnRunner.finishedTurns.retryNow();
+      return turnRunner.flushKeptTaskSettles?.();
+    },
     getKeptPostCount: () => turnRunner.keptTaskSettleCount?.() || 0,
+    getHeldResultIds: () => turnRunner.finishedTurns.heldIds(),
   });
 
   // One timer for the heartbeat and the socket's readiness refresh: 10 s
@@ -189,6 +199,7 @@ async function main() {
     // A relay that just (re)started knows nothing of this worker until it
     // heartbeats; the composer's steering snapshot rides that beat.
     onServerHello: () => heartbeat.requestPulse(),
+    finishedTurns: turnRunner.finishedTurns,
     onDeliver: async (pending, reason) => {
       dbg('queue.deliver received', `reason=${reason}`, `msgId=${pending?.message?.id || 'none'}`);
       // Slider changes reach a running worker on its next delivery; an
@@ -197,6 +208,7 @@ async function main() {
       if (backgroundTaskTimeoutOverrideMs === undefined && Number.isFinite(deliveredTimeout) && deliveredTimeout >= 0) {
         backgroundTaskTimeoutMs = deliveredTimeout;
       }
+      sessionTools = resolveDeliveredSessionTools(sessionTools, pending?.settings);
       try {
         return await turnRunner.handlePendingPayload(pending);
       } catch (error) {

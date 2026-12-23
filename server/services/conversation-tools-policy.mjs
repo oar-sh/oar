@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * A conversation's tools policy (plan S3.7, migration 0070): '' for the
+ * A conversation's tools policy (migration 0070): '' for the
  * relay's tools, 'decision' or 'none' for a session whose only tool is
  * step_result. The relay's own pipelines set it once, at the bootstrap of
  * the executor's create; no route widens it. The worker reads it on every

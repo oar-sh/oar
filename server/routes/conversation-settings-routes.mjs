@@ -43,6 +43,8 @@ import {
   validateRemoteRelaySessionSettings,
 } from '../../shared/remote-relay-contract.mjs';
 import { PLAN_ONLY_REFUSAL, planOnlyRefusesMode } from '../../shared/plan-only.mjs';
+import { applyAgentTools, readSessionTools, readToolsSetBy, toolKeysAboveDefault, toolKeysIgnored, toolKeysOff, validateToolsInput } from '../../shared/session-tools.mjs';
+import { mergeConversationTools, readConversationTools, readConversationToolsSetBy, toolsAboveDefaultRefusal, toolsDefaultFor, toolsSetByOrigin, writeConversationTools } from '../services/session-tools-service.mjs';
 import {
   bootstrapGroupRefusal,
   copilotImageModelRefusal,
@@ -290,7 +292,7 @@ export function registerConversationSettingsRoutes(app, deps, shared) {
    * an agent's update_session (PATCH …/settings). `body` uses the preferences
    * route's keys; a key it does not mention keeps the stored value.
    */
-  function applyConversationPreferences({ conversationId, existing, body = {}, senderClientId = null }) {
+  function applyConversationPreferences({ conversationId, existing, body = {}, senderClientId = null, toolsSetBy = null }) {
     const now = new Date().toISOString();
     // Every write replaces all four columns, so a caller that only wants to
     // change one field (the context modal's auto-compact slider) must not have
@@ -336,6 +338,12 @@ export function registerConversationSettingsRoutes(app, deps, shared) {
       createIfMissing: !existing,
       createTitle: 'Session',
     });
+    // The tool selection: a map merges into the session's, "default" makes
+    // it what the defaults give now. The route checked who may and what.
+    const toolsProvider = stmts.getRuntimeSessionByConversation?.get?.(conversationId)?.provider_type || 'github';
+    const toolsDefault = toolsDefaultFor(db, toolsProvider);
+    if (mentions('tools') && body.tools === 'default') writeConversationTools(db, conversationId, toolsDefault);
+    else if (mentions('tools')) mergeConversationTools(db, conversationId, body.tools, toolsSetBy);
     const payload = {
       conversationId,
       preferredRelayMode: persisted.preferredRelayMode,
@@ -346,6 +354,10 @@ export function registerConversationSettingsRoutes(app, deps, shared) {
       thinkingDisplay: persisted.thinkingDisplay ?? null,
       mayCreateSessions: persisted.mayCreateSessions === true,
       planOnly: persisted.planOnly === true,
+      tools: readConversationTools(db, conversationId),
+      toolsDefault,
+      // The agent's session that set the map last (null: the owner or the defaults).
+      toolsSetBy: readConversationToolsSetBy(db, conversationId),
       updatedAt: persisted.updatedAt,
       senderClientId,
     };
@@ -377,7 +389,7 @@ export function registerConversationSettingsRoutes(app, deps, shared) {
     }
     // Plan-only: the owner's toggle here. Agents set and clear it through
     // update_session only (its dry run and Allow card), never through this
-    // route, and they cannot change a plan-only session's mode here either.
+    // route, and they change no mode here either (below).
     const remoteRequest = notPerson(req, readRemoteRelayRequest(req, remoteRelayInbound));
     if (Object.prototype.hasOwnProperty.call(req.body || {}, 'planOnly')) {
       if (remoteRequest) {
@@ -390,6 +402,30 @@ export function registerConversationSettingsRoutes(app, deps, shared) {
         return res.status(503).json({ error: 'This setting is unavailable until the relay restarts (its storage is missing).' });
       }
     }
+    // The tool selection: the owner's here; agents change it through
+    // update_session (its rule and ceiling), never through this route.
+    if (Object.prototype.hasOwnProperty.call(req.body || {}, 'tools')) {
+      if (remoteRequest) {
+        return res.status(403).json({ error: 'Agents change tools through relay_tool update_session, not through this route.' });
+      }
+      if (req.body.tools !== 'default') {
+        const checked = validateToolsInput(req.body.tools);
+        if (!checked.ok) return res.status(400).json({ error: checked.error });
+        req.body.tools = checked.tools;
+      }
+      if (!stmts.conversationsHaveToolsJson) {
+        return res.status(503).json({ error: 'This setting is unavailable until the relay restarts (its storage is missing).' });
+      }
+    }
+    // The rest (mode, model, effort, auto-compact, thinking) is the owner's
+    // here too: an agent changes them through update_session, where its rule
+    // and the owner's Allow apply, its own conversation never.
+    if (remoteRequest) {
+      return res.status(403).json({
+        code: AUTH_ERROR_CODES.relayToolRequired,
+        error: 'Agents change a session\'s mode, model, effort, auto-compact and thinking through relay_tool update_session, not through this route.',
+      });
+    }
     // A Copilot chat cannot move to an image model: its runtime cannot serve
     // one. The model it has already is written back as before.
     if (
@@ -401,11 +437,6 @@ export function registerConversationSettingsRoutes(app, deps, shared) {
       const provider = String(runtime?.provider_type || '').trim().toLowerCase();
       const imageRefusal = provider === 'github' ? copilotImageModelRefusal(req.body.preferredModel) : null;
       if (imageRefusal) return res.status(400).json(imageRefusal);
-    }
-    if (remoteRequest && readPlanOnly(existing)
-      && Object.prototype.hasOwnProperty.call(req.body || {}, 'preferredRelayMode')
-      && planOnlyRefusesMode(req.body.preferredRelayMode)) {
-      return res.status(409).json(PLAN_ONLY_REFUSAL);
     }
 
     const persisted = applyConversationPreferences({ conversationId, existing, body: req.body || {}, senderClientId });
@@ -441,7 +472,15 @@ export function registerConversationSettingsRoutes(app, deps, shared) {
     }
   }
 
-  function currentSessionSettings(conversationId) {
+  /** `tools` (and `toolsSetBy`) for update_session's settings: when anything is off, or always (`always`). */
+  function sessionToolsSettings(toolsJson, always) {
+    const tools = readSessionTools(toolsJson);
+    if (!always && !toolKeysOff(tools).length) return {};
+    const setBy = readToolsSetBy(toolsJson);
+    return { tools, ...(setBy ? { toolsSetBy: setBy } : {}) };
+  }
+
+  function currentSessionSettings(conversationId, { withTools = false } = {}) {
     const conv = stmts.getConvAnyStatus.get(conversationId) || {};
     const runtime = stmts.getRuntimeSessionByConversation?.get?.(conversationId) || null;
     const workspace = resolveConversationWorkspaceState?.({ conversationId }) || null;
@@ -458,6 +497,9 @@ export function registerConversationSettingsRoutes(app, deps, shared) {
       thinking_display: parseThinkingDisplay(conv.thinking_display),
       cwd: String(workspace?.currentWorkspaceRootPath || workspace?.configuredWorkspaceRootPath || conv.configured_workspace_root_path || '').trim() || null,
       planOnly: readPlanOnly(conv),
+      // The tool selection, when anything is off (or the call named it), and
+      // the agent's session that set it last.
+      ...sessionToolsSettings(conv.tools_json, withTools),
       // The project slice, once the relay has its column: { homeRelayId, projectId, sliceId } or null.
       ...(Object.prototype.hasOwnProperty.call(conv, 'project_ref_json') ? { project: projectRefAnswer(conv.project_ref_json) } : {}),
       ...(Object.keys(imageDefaults).length ? { image: imageDefaults } : {}),
@@ -519,7 +561,7 @@ export function registerConversationSettingsRoutes(app, deps, shared) {
     const checked = validateRemoteRelaySessionSettings(settingsInput);
     if (!checked.ok) return fail(400, checked.error, { code: SESSION_SETTINGS_INVALID });
     const wanted = checked.values;
-    const current = currentSessionSettings(conversationId);
+    const current = currentSessionSettings(conversationId, { withTools: wanted.tools !== undefined });
     const runtime = stmts.getRuntimeSessionByConversation?.get?.(conversationId) || null;
     const provider = String(runtime?.provider_type || 'github').trim().toLowerCase() || 'github';
     const plan = { conversationId, provider, current, wanted, changed: [], preferences: {}, notes: [] };
@@ -685,6 +727,26 @@ export function registerConversationSettingsRoutes(app, deps, shared) {
       if (!sameAsStored) {
         plan.image = checkedImage.values;
         change('image');
+      }
+    }
+    // The tool selection: never above this relay's defaults for the
+    // session's provider (provider > global > built-in), whoever calls.
+    if (wanted.tools !== undefined) {
+      if (!stmts.conversationsHaveToolsJson) {
+        return fail(503, 'tools is unavailable until the relay restarts (its storage is missing). Nothing was changed.', { code: SESSION_SETTINGS_INVALID });
+      }
+      const toolsDefault = toolsDefaultFor(db, provider);
+      const above = toolKeysAboveDefault(wanted.tools, toolsDefault);
+      if (above.length) return { ok: false, ...toolsAboveDefaultRefusal(above, toolsDefault, provider, 'Nothing was changed.') };
+      const next = applyAgentTools(conversation.tools_json, wanted.tools, toolsDefault);
+      if (JSON.stringify(readSessionTools(next)) !== JSON.stringify(readSessionTools(conversation.tools_json))) {
+        plan.preferences.tools = next;
+        change('tools');
+      }
+      const ignored = wanted.tools === 'default' ? [] : toolKeysIgnored(provider, wanted.tools);
+      if (ignored.length) {
+        plan.toolsIgnored = ignored;
+        plan.notes.push(`tools ${ignored.join(', ')} cannot be switched for ${provider} sessions; they are stored but change nothing there.`);
       }
     }
     plan.changed.sort((a, b) => REMOTE_RELAY_SESSION_SETTINGS.indexOf(a) - REMOTE_RELAY_SESSION_SETTINGS.indexOf(b));
@@ -863,7 +925,7 @@ export function registerConversationSettingsRoutes(app, deps, shared) {
       }
     }
     if (!plan.changed.length) {
-      return res.json({ ok: true, ...facts, settings: plan.current, changed: [], ...(plan.notes.length ? { notes: plan.notes } : {}) });
+      return res.json({ ok: true, ...facts, settings: plan.current, changed: [], ...(plan.toolsIgnored ? { toolsIgnored: plan.toolsIgnored } : {}), ...(plan.notes.length ? { notes: plan.notes } : {}) });
     }
 
     // What is written so far: a step that fails later answers it, so a
@@ -902,6 +964,8 @@ export function registerConversationSettingsRoutes(app, deps, shared) {
         conversationId,
         existing: stmts.getConvAnyStatus.get(conversationId),
         body: plan.preferences,
+        // An agent's tool selection names its session; the person's does not.
+        toolsSetBy: byAgent ? toolsSetByOrigin(remoteRequest.origin) : null,
       });
       written.push(...plan.changed.filter((key) => !['cwd', 'title', 'group', 'image', 'project', 'slice'].includes(key)));
     }
@@ -965,8 +1029,9 @@ export function registerConversationSettingsRoutes(app, deps, shared) {
     return res.json({
       ok: true,
       ...facts,
-      settings: currentSessionSettings(conversationId),
+      settings: currentSessionSettings(conversationId, { withTools: plan.wanted.tools !== undefined }),
       changed: plan.changed,
+      ...(plan.toolsIgnored ? { toolsIgnored: plan.toolsIgnored } : {}),
       ...(cwdResult ? { relaunched: cwdResult.relaunched } : {}),
       ...(groupCreated ? { groupCreated } : {}),
       ...(notes.length ? { notes } : {}),

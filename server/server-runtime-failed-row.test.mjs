@@ -7,26 +7,28 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import Database from 'better-sqlite3';
 import { applySchema } from './db-schema.mjs';
-import { createMessageRepository, settleFailedRowControlsAndCards } from './repositories/message-repository.mjs';
+import { createMessageRepository } from './repositories/message-repository.mjs';
 import { createQuestionRepository } from './repositories/question-repository.mjs';
 import { createSessionRepository } from './repositories/session-repository.mjs';
+import { createTurnRecoveryWiring } from './services/turn-recovery-wiring.mjs';
 
 // failRecoveredRowTerminally fails a row every recovery path gives up on (the
 // dead-worker sweep, the stale sweep, a consumed row, the Claude API fence).
-// server-runtime.mjs boots a live server on import, so the function's own
-// source is cut out of the file and run against a real database.
+// It lives in services/turn-recovery-wiring.mjs, made here over a real
+// database; the dead-worker sweep's part (services/dead-worker-detection.mjs)
+// is read from its source as text.
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const runtimeSource = fs.readFileSync(path.join(__dirname, 'server-runtime.mjs'), 'utf8').replace(/\r\n/g, '\n');
+const wiringSource = fs.readFileSync(path.join(__dirname, 'services', 'turn-recovery-wiring.mjs'), 'utf8').replace(/\r\n/g, '\n');
 
-function sliceBetween(startMarker, endMarker) {
-  const start = runtimeSource.indexOf(startMarker);
-  assert.notEqual(start, -1, `expected server-runtime.mjs to contain ${startMarker}`);
-  const end = runtimeSource.indexOf(endMarker, start);
+function sliceBetween(startMarker, endMarker, source = runtimeSource) {
+  const start = source.indexOf(startMarker);
+  assert.notEqual(start, -1, `expected the source to contain ${startMarker}`);
+  const end = source.indexOf(endMarker, start);
   assert.notEqual(end, -1, `expected ${endMarker} after ${startMarker}`);
-  return runtimeSource.slice(start, end);
+  return source.slice(start, end);
 }
 
-const failSource = sliceBetween('function failRecoveredRowTerminally(', '\n// The stale-turn sweep itself');
 const AT = '2026-11-16T12:00:00.000Z';
 
 function createFixture({ wrapStmts = (stmts) => stmts } = {}) {
@@ -34,20 +36,16 @@ function createFixture({ wrapStmts = (stmts) => stmts } = {}) {
   applySchema(db);
   const stmts = wrapStmts({ ...createMessageRepository(db), ...createQuestionRepository(db), ...createSessionRepository(db) });
   const emitted = [];
-  let nextId = 0;
-  const { failRecoveredRowTerminally } = new Function(
-    'db', 'stmts', 'io', 'uuidv4', 'relayEventService', 'runtimeLogPrefix', 'settleFailedRowControlsAndCards', 'formatQuestionRow',
-    `${failSource}\nreturn { failRecoveredRowTerminally };`,
-  )(
+  const { failRecoveredRowTerminally } = createTurnRecoveryWiring({
     db,
     stmts,
-    { emit: (event, payload) => emitted.push({ event, payload }) },
-    () => `reply-${(nextId += 1)}`,
-    null,
-    () => '',
-    settleFailedRowControlsAndCards,
-    (row) => ({ id: row.id, status: row.status }),
-  );
+    MAX_REQUEUE_RETRIES: 3,
+    runtimeLogPrefix: () => '',
+    formatQuestionRow: (row) => ({ id: row.id, status: row.status }),
+    noteRestartTurnOutcome: () => {},
+    io: { emit: (event, payload) => emitted.push({ event, payload }) },
+    relayEventService: null,
+  });
   db.prepare(`INSERT INTO conversations (id, title, created_at, updated_at) VALUES ('conv-1', 'Chat', ?, ?)`).run(AT, AT);
   db.prepare(`
     INSERT INTO queue (id, conversation_id, status, text, timestamp, processing_at, owner_sdk_session_id, retry_count)
@@ -132,14 +130,15 @@ test('the failure\'s log line names its cause: the record\'s code, or the recove
 });
 
 test('the settle sits in the transaction, after the compare-and-set', () => {
-  const fail = sliceBetween('function failRecoveredRowTerminally(', '\n}\n');
-  const tx = fail.slice(fail.indexOf('const tx = db.transaction(() => {'), fail.indexOf('  });\n  if (!tx()) return;'));
+  const fail = sliceBetween('function failRecoveredRowTerminally(', '\n  }\n', wiringSource);
+  const tx = fail.slice(fail.indexOf('const tx = db.transaction(() => {'), fail.indexOf('    });\n    if (!tx()) return;'));
   assert.notEqual(tx.indexOf('const tx = db.transaction(() => {'), -1);
   assert.ok(tx.indexOf('if (result.changes === 0) return false;') < tx.indexOf('cancelledQuestionIds = settleFailedRowControlsAndCards(stmts, row.id, now);'));
   assert.notEqual(tx.indexOf('settleFailedRowControlsAndCards('), -1, 'inside the transaction body');
   assert.ok(fail.indexOf('if (!tx()) return;') < fail.indexOf('announceCancelledQuestions(cancelledQuestionIds);'), 'announced after the commit');
   // The dead-worker sweep's continuation teardown ends its cards the same way.
-  const sweep = sliceBetween('function recoverDeadWorkerProcessingRows(sessionId, reason) {', '\n}\n');
+  const detectionSource = fs.readFileSync(path.join(__dirname, 'services', 'dead-worker-detection.mjs'), 'utf8').replace(/\r\n/g, '\n');
+  const sweep = sliceBetween('function recoverDeadWorkerProcessingRows(sessionId, reason) {', '\n  }\n', detectionSource);
   assert.match(sweep, /db\.transaction\(\(\) => \(stmts\.dropStaleContinuation\.run\(row\.id\)\.changes \? settleFailedRowControlsAndCards\(stmts, row\.id, new Date\(\)\.toISOString\(\)\) : \[\]\)\)\(\);/);
   assert.match(sweep, /announceCancelledQuestions\(cardIds\);/);
 });

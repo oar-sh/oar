@@ -686,7 +686,7 @@ test('?push=1: this relay\'s own push decides first; a missed card is claimed by
 
   // The approval's push is not settled; the ask_user card was never pushed here (from before a restart).
   assert.deepEqual(noticesOf(await read(FROM_PAIRED)), { 'card-approval': ['wait', undefined], 'card-ask-user': ['you', 'now'] });
-  // Decision 5: only cards a turn waits on (relay_questions rows: approvals,
+  // Only cards a turn waits on (relay_questions rows: approvals,
   // ask_user) say who pushes; a non-blocking ask and a plan card never do.
   const listed = (await read(FROM_PAIRED)).items;
   assert.deepEqual(listed.filter((item) => item.kind === 'ask' || item.kind === 'plan').map((item) => [item.kind, 'notice' in item, 'claimed' in item]), [['ask', false, false], ['plan', false, false]]);

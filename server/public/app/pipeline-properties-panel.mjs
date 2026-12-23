@@ -20,6 +20,7 @@
 // pipeline-model-edit.mjs.
 
 import { fieldHelp, segmentHelp } from './pipeline-help.mjs';
+import { automaticLabel, SCRIPT_PROGRAM_LABELS, SCRIPT_PROGRAMS } from './pipeline-script-editor.mjs';
 import { fillPickerSelect, pipelineExecutorChoices, pipelineExecutorWithProvider, wordChoices } from './provider-model-picker.mjs';
 import {
   INPUTS_NODE,
@@ -127,7 +128,7 @@ function fits(spec, value) {
     case 'boolean':
       return typeof value === 'boolean';
     case 'choice':
-      // executor.tools mixes booleans and a word (S3.7).
+      // executor.tools mixes booleans and a word.
       return typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean';
     case 'list':
       return ['text', 'choice'].includes(spec.items?.kind) ? isTextList(value) : true;
@@ -357,8 +358,8 @@ const named = (value) => (typeof value === 'string' ? value.trim() : '');
  * What a field says besides its hint, { note, off } (off: its control is
  * disabled), or null. An executor's auto_compact_window is off under a
  * named provider that does not apply it, the segment's provider else the
- * pipeline's (none named: the session's provider decides; ps-0063). A
- * permanent executor makes `parallel` moot (S2.5).
+ * pipeline's (none named: the session's provider decides). A
+ * permanent executor makes `parallel` moot.
  */
 function fieldNote(ctx, { scope, key, parent }) {
   if (scope === 'executor' && key === 'auto_compact_window') {
@@ -896,6 +897,118 @@ function renderWiring(ctx, { path, value }) {
   return box;
 }
 
+// ─── A script segment's choice ───────────────────────────────────────────────
+
+// The fields of a script segment the choice below draws; the others are drawn as usual.
+const SCRIPT_CHOICE_KEYS = Object.freeze(['command', 'script', 'args', 'program']);
+const OWN_PROGRAM = '=own';
+
+/** Whether a script segment runs a script of this pipeline (else a program on the relay, `command`). */
+const runsStoredScript = (segment) => segment.script !== undefined || segment.command === undefined;
+
+/**
+ * A script segment's first choice: Script of this pipeline (a list of the
+ * pipeline's scripts, New script, Edit script, the arguments and the
+ * Program list) or Program on this relay (`command`). Switching drops the
+ * other side's fields in one change of the segment.
+ */
+function renderScriptChoice(ctx, { key, segment, path, own }) {
+  const { doc } = ctx;
+  const stored = runsStoredScript(segment);
+  const box = el(doc, 'fieldset', 'pipeline-props-field pipeline-props-script-choice');
+  box.dataset.path = JSON.stringify([...path, 'script']);
+  box.append(el(doc, 'legend', 'pipeline-props-label', 'Runs'));
+  const choice = el(doc, 'div', 'pipeline-props-radios');
+  choice.setAttribute('role', 'radiogroup');
+  const group = `pipeline-props-runs-${(nextId += 1)}`;
+  for (const [value, text] of [['script', 'Script of this pipeline'], ['command', 'Program on this relay']]) {
+    const radio = el(doc, 'input', '');
+    radio.type = 'radio';
+    radio.name = group;
+    radio.value = value;
+    radio.checked = (value === 'script') === stored;
+    radio.dataset.scriptChoice = value;
+    radio.addEventListener('change', () => {
+      if (!radio.checked || (value === 'script') === stored) return;
+      const { command, script, args, program, ...rest } = segment;
+      const names = ctx.scripts.map((entry) => named(entry?.name)).filter(Boolean);
+      ctx.change(path, value === 'script' ? { ...rest, ...(names.length ? { script: names[0] } : {}) } : { ...rest, command: ['command'] });
+    });
+    const label = el(doc, 'label', 'pipeline-props-radio');
+    label.append(radio, el(doc, 'span', '', text));
+    choice.append(label);
+  }
+  box.append(choice);
+  if (!stored) {
+    box.append(renderField(ctx, { scope: 'segment.script', key: 'command', spec: own.command || { kind: 'argv' }, path: [...path, 'command'], parent: segment }));
+    return box;
+  }
+  box.append(renderStoredScript(ctx, { key, segment, path }));
+  box.append(renderField(ctx, { scope: 'segment.script', key: 'args', spec: own.args || { kind: 'list', items: { kind: 'text' } }, path: [...path, 'args'], parent: segment }));
+  box.append(renderProgram(ctx, { segment, path, spec: own.program || {} }));
+  return box;
+}
+
+function renderStoredScript(ctx, { key, segment, path }) {
+  const { doc } = ctx;
+  const field = el(doc, 'div', 'pipeline-props-field');
+  field.dataset.path = JSON.stringify([...path, 'script']);
+  field.dataset.kind = 'script';
+  const head = el(doc, 'label', 'pipeline-props-label', 'Script');
+  field.append(head);
+  const names = ctx.scripts.map((entry) => named(entry?.name)).filter(Boolean);
+  const current = typeof segment.script === 'string' ? segment.script : undefined;
+  const select = selectControl(doc, [
+    { label: names.length ? '(choose a script)' : '(no scripts yet)', value: undefined },
+    ...names.map((name) => ({ label: name, value: name })),
+  ], current, (next) => ctx.change([...path, 'script'], next));
+  select.id = `pipeline-props-${(nextId += 1)}`;
+  head.htmlFor = select.id;
+  field.append(select);
+  const buttons = el(doc, 'div', 'pipeline-props-head-row');
+  addButton(ctx, buttons, 'New script', 'pipeline-props-script-new', () => ctx.newScript(key));
+  const editButton = addButton(ctx, buttons, 'Edit script', 'pipeline-props-script-edit', () => ctx.editScript(current));
+  if (editButton && (!current || !names.includes(current))) editButton.disabled = true;
+  if (buttons.childElementCount) field.append(buttons);
+  field.append(problemBox(ctx, [...path, 'script']));
+  return field;
+}
+
+/** The Program list: Automatic (what this relay finds), the named programs, and Own (an argument list). */
+function renderProgram(ctx, { segment, path, spec }) {
+  const { doc } = ctx;
+  const field = el(doc, 'div', 'pipeline-props-field');
+  const at = [...path, 'program'];
+  field.dataset.path = JSON.stringify(at);
+  field.dataset.kind = 'program';
+  const head = el(doc, 'label', 'pipeline-props-label', 'Program');
+  field.append(head);
+  const value = segment.program;
+  const own = Array.isArray(value);
+  const programs = Array.isArray(spec.values) && spec.values.length ? spec.values : SCRIPT_PROGRAMS;
+  const name = typeof segment.script === 'string' ? segment.script : '';
+  const entries = [
+    ...programs.map((program) => ({ label: program === 'auto' ? automaticLabel(name, ctx.scriptPrograms, ctx.scriptPlatform) : (SCRIPT_PROGRAM_LABELS[program] || program), value: program })),
+    { label: SCRIPT_PROGRAM_LABELS.own, value: OWN_PROGRAM },
+  ];
+  const { node: message, say } = messageSlot(doc);
+  const select = selectControl(doc, entries, own ? OWN_PROGRAM : (value === undefined ? 'auto' : value), (next) => {
+    say('');
+    if (next === OWN_PROGRAM) return ctx.change(at, own ? value : ['program']);
+    return ctx.change(at, next === 'auto' ? undefined : next);
+  });
+  select.id = `pipeline-props-${(nextId += 1)}`;
+  head.htmlFor = select.id;
+  field.append(select);
+  if (own) {
+    const list = buildControl(ctx, { kind: 'argv' }, value, { commit: (next) => (next === undefined ? say('Own needs the program on its first line.') : ctx.change(at, next)), say });
+    list.setAttribute('aria-label', 'Own program, one argument per line');
+    field.append(list, el(doc, 'p', 'pipeline-props-hint', 'one argument per line, the program first; the script and its arguments follow; placeholders allowed'));
+  }
+  field.append(message, problemBox(ctx, at));
+  return field;
+}
+
 // ─── The two selections ──────────────────────────────────────────────────────
 
 function renderPipeline(ctx, root) {
@@ -960,8 +1073,14 @@ function renderSegment(ctx, root, key, { onRename, onDelete }) {
     if (name === 'type') continue;
     root.append(renderField(ctx, { scope: 'segment', key: name, spec, path: [...path, name], parent: segment, fixed: name === 'outputs' ? fixed : [] }));
   }
+  let choiceShown = false;
   for (const [name, spec] of Object.entries(own)) {
     if (Object.hasOwn(common, name)) continue;
+    if (type === 'script' && SCRIPT_CHOICE_KEYS.includes(name)) {
+      if (!choiceShown) root.append(renderScriptChoice(ctx, { key, segment, path, own }));
+      choiceShown = true;
+      continue;
+    }
     root.append(renderField(ctx, { scope: `segment.${type}`, key: name, spec, path: [...path, name], parent: segment }));
   }
   root.append(renderField(ctx, { scope: 'segment', key: 'prompt', spec: { kind: 'longtext' }, path: [...path, 'prompt'] }));
@@ -1003,6 +1122,11 @@ export function renderPropertiesPanel(doc, {
   onDelete,
   onRenameControl,
   onRemoveControl,
+  scripts = [],
+  scriptPrograms = null,
+  scriptPlatform = '',
+  onNewScript,
+  onEditScript,
 } = {}) {
   const root = el(doc, 'div', 'pipeline-props');
   if (readOnly) root.classList.add('is-read-only');
@@ -1014,6 +1138,16 @@ export function renderPropertiesPanel(doc, {
     schema: isMap(schema) ? schema : {},
     readOnly: Boolean(readOnly),
     picker: isMap(picker) ? picker : null,
+    // A script segment's lists: the pipeline's scripts, and the programs this relay finds (or null) on its platform.
+    scripts: Array.isArray(scripts) ? scripts : [],
+    scriptPrograms: isMap(scriptPrograms) ? scriptPrograms : null,
+    scriptPlatform: typeof scriptPlatform === 'string' ? scriptPlatform : '',
+    newScript: (segment) => {
+      if (!readOnly && typeof onNewScript === 'function') onNewScript(segment);
+    },
+    editScript: (name) => {
+      if (typeof onEditScript === 'function' && name) onEditScript(name);
+    },
     slots: [],
     change: (path, value) => {
       if (!readOnly && typeof onChange === 'function') onChange([...path], clone(value));
@@ -1089,6 +1223,9 @@ export const PIPELINE_PROPERTIES_CSS = `
     background: var(--bg3); color: inherit; font: inherit; cursor: pointer; justify-self: start;
   }
   .pipeline-props-button:hover { border-color: var(--accent); color: var(--accent); }
+  .pipeline-props-radios { display: flex; flex-wrap: wrap; gap: calc(4px * var(--ui-scale)) calc(14px * var(--ui-scale)); }
+  .pipeline-props-radio { display: inline-flex; align-items: center; gap: calc(6px * var(--ui-scale)); min-height: 32px; font-size: var(--fs-meta-sm); cursor: pointer; }
+  .pipeline-props .pipeline-props-radio input { width: auto; min-height: 0; }
   .pipeline-props-delete { margin-left: auto; border-color: var(--warn); color: var(--warn); }
   .pipeline-props-delete:hover { border-color: var(--warn); color: var(--warn); background: color-mix(in srgb, var(--warn) 14%, var(--bg3)); }
 `;

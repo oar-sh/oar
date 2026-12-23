@@ -42,3 +42,14 @@ test('Windows rules apply only on Windows', () => {
   assert.equal(validateEntryName('console', windows).ok, true);
   assert.equal(validateEntryName('com10', windows).ok, true);
 });
+
+test('Windows also reserves CONIN$, CONOUT$ and the superscript COM and LPT ports', () => {
+  for (const name of ['CONIN$', 'conout$', 'CONIN$.txt', 'COM\u00b9', 'com\u00b2.log', 'LPT\u00b3', 'lpt\u00b9']) {
+    assert.equal(validateEntryName(name, windows).ok, false, name);
+    assert.equal(validateEntryName(name, windows).error, 'That name is reserved by Windows', name);
+    assert.equal(validateEntryName(name, linux).ok, true, name);
+  }
+  for (const name of ['CONIN', 'conin$x', 'COM\u2074', 'LPT\u00b9\u00b9']) {
+    assert.equal(validateEntryName(name, windows).ok, true, name);
+  }
+});

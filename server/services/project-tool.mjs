@@ -131,6 +131,8 @@ export function createProjectParts({
   relays = null,
   relayNameOf = (relayId) => relayNameFrom(relays, relayId),
   groupDeletes = null,
+  // Where a new milestone or slice goes without `after` (project-placement.mjs).
+  newItemsAt = undefined,
   now = () => Date.now(),
   logger = console,
   // Tests only, never set by the server: a move here lands at once without
@@ -196,7 +198,7 @@ export function createProjectParts({
       commitChecker ??= createCommitChecker();
       built = {
         self,
-        service: createProjectService({ db, selfRelayId: self, now, logger, onChange, onVerificationsChange }),
+        service: createProjectService({ db, selfRelayId: self, now, logger, onChange, onVerificationsChange, newItemsAt }),
         verifier: createProjectVerifier({ db, selfRelayId: self, checker: commitChecker, now }),
       };
     }

@@ -1,0 +1,16 @@
+{
+  "about": "Built-in tool names of a real Copilot runtime, read with session.rpc.tools.getBuiltinDescriptors (descriptors) and the server's tools.list (offered, logged out) on win32-x64. copilot-session-tools.test.mjs sorts every name into a category or the stays-on list.",
+  "version": "1.0.117",
+  "platform": "win32",
+  "descriptors": [
+    "apply_patch", "ask_user", "context_board", "create", "dynamic_workflows_manage", "edit", "exit_plan_mode",
+    "fetch_copilot_cli_documentation", "generic_tool_search", "glob", "grep", "list_agents", "list_powershell",
+    "manage_schedule", "powershell", "read_agent", "read_inbox", "read_powershell", "run_dynamic_workflow",
+    "semantic_code_search", "send_inbox", "skill", "sql", "stop_powershell", "str_replace_editor", "task",
+    "task_complete", "tool_search_tool", "update_todo", "view", "web_fetch", "write_agent"
+  ],
+  "offered": [
+    "create", "edit", "glob", "grep", "list_agents", "list_powershell", "powershell", "read_agent", "read_powershell",
+    "skill", "stop_powershell", "task", "view", "web_fetch", "write_agent"
+  ]
+}

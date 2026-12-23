@@ -403,6 +403,7 @@ function createFakeRemote() {
             ...(conv.origin ? { origin: conv.origin } : {}),
             ...(conv.mayCreateSessions ? { mayCreateSessions: true } : {}),
             ...(conv.planOnly !== undefined ? { planOnly: conv.planOnly === true } : {}),
+            ...(conv.tools ? { tools: conv.tools, toolsSetBy: conv.toolsSetBy || null } : {}),
             ...(conv.sessionState ? { sessionState: conv.sessionState } : {}),
             ...(conv.sessionTasks ? { sessionTasks: conv.sessionTasks } : {}),
             ...(conv.groupId ? { groupId: conv.groupId, groupRole: conv.groupRole || 'member' } : {}),
@@ -457,6 +458,7 @@ function createFakeRemote() {
             ...(conv.origin ? { origin: conv.origin } : {}),
             ...(conv.mayCreateSessions ? { mayCreateSessions: true } : {}),
             ...(conv.planOnly !== undefined ? { planOnly: conv.planOnly === true } : {}),
+            ...(conv.tools ? { tools: conv.tools, toolsSetBy: conv.toolsSetBy || null } : {}),
             backgroundTasks: conv.backgroundTasks || [],
             ...(conv.projectRef !== undefined ? { projectRef: conv.projectRef } : {}),
             ...(conv.pipelineRef !== undefined ? { pipelineRef: conv.pipelineRef } : {}),
@@ -564,6 +566,8 @@ function createFakeRemote() {
           ok: true,
           conversationId: id,
           ...(remote.bootstrapIgnoresPlanOnly ? {} : { planOnly: body.planOnly === true }),
+          // A relay that takes tools answers the map they resolved to.
+          ...(body.tools !== undefined && Array.isArray(remote.status.toolKeys) ? { tools: { relay_tool: true, preview: true, ...(body.tools === 'default' ? {} : body.tools) } } : {}),
           // A relay that predates the model checks swaps an unknown Copilot id.
           selectedModel: remote.bootstrapBinds || body.model,
           selectedProviderType: body.providerType,
@@ -850,8 +854,8 @@ test('list_relays needs no unlock and reports each relay with its unlock state',
   assert.equal(result.body.ok, true);
   assert.deepEqual(result.body.self, { name: 'win-test' });
   assert.deepEqual(result.body.relays, [
-    { name: 'linux-test', url: 'https://relay-b.example.test', online: true, version: '0.9.4', permission: 'full', unlocked: true },
-    { name: 'spare-test', url: 'https://relay-c.example.test', online: false, version: '0.9.3', permission: 'read', unlocked: false },
+    { name: 'linux-test', url: 'https://relay-b.example.test', online: true, version: '0.9.4', permission: 'full', unlocked: true, storageHold: null },
+    { name: 'spare-test', url: 'https://relay-c.example.test', online: false, version: '0.9.3', permission: 'read', unlocked: false, storageHold: null },
   ]);
   assert.match(result.body.hint, /@name/);
   assert.match(result.body.summary, /2 relays, 1 unlocked/);
@@ -1434,7 +1438,7 @@ test('send queues a prompt with the header and origin, then returns the reply', 
   });
   assert.equal(post.model, 'claude-sonnet-5', 'the session keeps the model it already uses');
   // The caller runs in autopilot; a send that names no mode leaves the
-  // target in its own (decision 5): no relayMode goes out.
+  // target in its own: no relayMode goes out.
   assert.equal(Object.prototype.hasOwnProperty.call(post, 'relayMode'), false, 'no mode named, none sent');
 });
 
@@ -3422,7 +3426,7 @@ test('list_relays puts this relay first, marked self, with the limits that apply
   const { run, local, remote } = setupLocal();
   const result = await run('list_relays');
   assert.equal(result.status, 200);
-  assert.deepEqual(result.body.relays[0], { name: 'win-test', self: true, online: true, version: '0.9.4', permission: 'full', unlocked: true });
+  assert.deepEqual(result.body.relays[0], { name: 'win-test', self: true, online: true, version: '0.9.4', permission: 'full', unlocked: true, storageHold: null });
   assert.deepEqual(result.body.relays.slice(1).map((relay) => [relay.name, relay.unlocked]), [['linux-test', false], ['spare-test', false]]);
   assert.deepEqual(result.body.limits, { maxWaitSeconds: 600, maxActiveSessions: 4 });
   assert.match(result.body.summary, /3 relays, 1 unlocked/);
@@ -6720,4 +6724,113 @@ test('create_session on github where Copilot is switched off is refused, with th
     assert.match(result.body.error, /Copilot is switched off on relay "linux-test", so no session was created\. Providers there: openai, claude\./);
   }
   assert.equal(remote.callsTo('POST', '/api/conversation/bootstrap').length, 0);
+});
+
+// ─── Tool selection (tools) ─────────────────────────────────────────
+
+const TOOL_KEYS = ['relay_tool', 'preview', 'builtin.shell', 'builtin.edit', 'builtin.read', 'builtin.web', 'builtin.subagents', 'builtin.skills'];
+
+test('relay_info lists the target\'s toolKeys; an older relay has none', async () => {
+  const { run, remote } = setup();
+  const older = await run('relay_info', { relay: 'linux-test' });
+  assert.equal(older.status, 200, JSON.stringify(older.body));
+  assert.equal('toolKeys' in older.body, false);
+  remote.status.toolKeys = TOOL_KEYS;
+  const current = await run('relay_info', { relay: 'linux-test' });
+  assert.deepEqual(current.body.toolKeys, TOOL_KEYS);
+});
+
+test('create_session tools to a relay that takes them: sent with the bootstrap, the resolved map answered, no warning', async () => {
+  const { run, remote } = setup();
+  remote.status.toolKeys = TOOL_KEYS;
+  const result = await run('create_session', { relay: 'linux-test', text: PROMPT, tools: { preview: false }, wait_seconds: 0 });
+  assert.equal(result.status, 200, JSON.stringify(result.body));
+  assert.deepEqual(remote.callsTo('POST', '/api/conversation/bootstrap')[0].body.tools, { preview: false });
+  assert.deepEqual(result.body.tools, { relay_tool: true, preview: false });
+  assert.equal(result.body.toolsWarning, undefined);
+});
+
+test('create_session tools to an older relay: sent without them, the session made, toolsWarning says so', async () => {
+  const { run, remote } = setup();
+  const result = await run('create_session', { relay: 'linux-test', text: PROMPT, tools: { relay_tool: false }, wait_seconds: 0 });
+  assert.equal(result.status, 200, JSON.stringify(result.body));
+  assert.equal(remote.callsTo('POST', '/api/conversation/bootstrap')[0].body.tools, undefined, 'never sent: that relay would refuse it');
+  assert.match(result.body.toolsWarning, /^Relay "linux-test" runs an older OAR; tools were not set/);
+  assert.match(result.body.note, /runs an older OAR; tools were not set/);
+  assert.equal(result.body.tools, undefined);
+  // Without tools nothing is asked of the target's status for them, and no warning.
+  const plain = setup();
+  const before = plain.remote.callsTo('GET', '/api/status').length;
+  const quiet = await plain.run('create_session', { relay: 'linux-test', text: PROMPT, wait_seconds: 0 });
+  assert.equal(quiet.body.toolsWarning, undefined);
+  assert.ok(plain.remote.callsTo('GET', '/api/status').length >= before);
+});
+
+test('update_session tools to an older relay: the rest goes on without them; tools alone change nothing and say why', async () => {
+  const { run, remote } = setup();
+  withSession(remote, { origin: AGENT_ORIGIN });
+  const both = await run('update_session', { relay: 'linux-test', session: 'conv-1', effort: 'high', tools: { preview: false } });
+  assert.equal(both.status, 200, JSON.stringify(both.body));
+  assert.deepEqual(both.body.changed, ['effort']);
+  assert.match(both.body.toolsWarning, /runs an older OAR; tools were not set\.$/);
+  for (const call of settingsCalls(remote)) assert.equal('tools' in call.body.settings, false);
+  const sentBefore = settingsCalls(remote).length;
+  const alone = await run('update_session', { relay: 'linux-test', session: 'conv-1', tools: 'default' });
+  assert.equal(alone.status, 200, JSON.stringify(alone.body));
+  assert.deepEqual(alone.body.changed, []);
+  assert.match(alone.body.toolsWarning, /runs an older OAR; tools were not set/);
+  assert.match(alone.body.summary, /nothing changed \(tools: target too old\)/);
+  assert.equal(settingsCalls(remote).length, sentBefore, 'nothing sent');
+  // A relay that takes tools gets them.
+  remote.status.toolKeys = TOOL_KEYS;
+  const current = await run('update_session', { relay: 'linux-test', session: 'conv-1', tools: { preview: false } });
+  assert.equal(current.status, 200, JSON.stringify(current.body));
+  assert.deepEqual(settingsCalls(remote).at(-1).body.settings.tools, { preview: false });
+  assert.equal(current.body.toolsWarning, undefined);
+});
+
+test('a target\'s ceiling refusal comes back as TOOL_ABOVE_DEFAULT: on create_session nothing was made, on update_session before any card', async () => {
+  const { run, remote, approvals } = setup({ caller: { mode: 'ask' } });
+  remote.status.toolKeys = TOOL_KEYS;
+  const ceiling = { ok: false, code: 'TOOL_ABOVE_DEFAULT', error: 'An agent may not turn on preview: this relay\'s defaults for github sessions have it off. No conversation was created.', tools: ['preview'], toolsDefault: { relay_tool: true, preview: false } };
+  remote.fail('POST', '/api/conversation/bootstrap', remoteError(`${CODES.httpPrefix}403`, 'Relay "linux-test" answered HTTP 403', 403, ceiling));
+  const created = await run('create_session', { relay: 'linux-test', text: PROMPT, tools: { preview: true }, wait_seconds: 0 });
+  assert.equal(created.status, 403, JSON.stringify(created.body));
+  assert.equal(created.body.code, 'TOOL_ABOVE_DEFAULT');
+  assert.deepEqual(created.body.tools, ['preview']);
+  assert.deepEqual(created.body.toolsDefault, { relay_tool: true, preview: false });
+  assert.match(created.body.error, /No conversation was created/);
+
+  withSession(remote, { origin: AGENT_ORIGIN });
+  const cards = approvals.length;
+  remote.settingsFailure = remoteError(`${CODES.httpPrefix}403`, 'Relay "linux-test" answered HTTP 403', 403, { ...ceiling, error: 'An agent may not turn on preview. Nothing was changed.' });
+  const updated = await run('update_session', { relay: 'linux-test', session: 'conv-1', tools: { preview: true } });
+  assert.equal(updated.status, 403);
+  assert.equal(updated.body.code, 'TOOL_ABOVE_DEFAULT');
+  assert.equal(approvals.length, cards, 'refused by the dry run, before a card');
+});
+
+test('update_session tools on the caller\'s own conversation is refused like any other setting', async () => {
+  const { run, local } = setupLocal();
+  local.addConversation({ id: 'c-1', title: 'report builder' });
+  const own = await run('update_session', { relay: 'this', session: 'c-1', tools: { relay_tool: false } });
+  assert.equal(own.status, 400);
+  assert.equal(own.body.code, CODES.ownSession);
+  assert.equal(local.callsTo('PATCH', '/api/conversation/c-1/settings').length, 0);
+});
+
+test('list_sessions and read_session show tools and who set them when one is off; all on shows nothing', async () => {
+  const { run, remote } = setup();
+  const setBy = { title: 'Release lead', session: 'c-9', at: '2026-12-20T10:00:00.000Z' };
+  withSession(remote, { tools: { relay_tool: true, preview: false, 'later.key': 'x' }, toolsSetBy: setBy });
+  remote.addConversation({ id: 'conv-2', title: 'all on', tools: { relay_tool: true, preview: true } });
+  const list = await run('list_sessions', { relay: 'linux-test' });
+  assert.equal(list.status, 200, JSON.stringify(list.body));
+  const listed = list.body.sessions.find((entry) => entry.id === 'conv-1');
+  assert.deepEqual(listed.tools, { relay_tool: true, preview: false });
+  assert.deepEqual(listed.toolsSetBy, setBy);
+  assert.equal('tools' in list.body.sessions.find((entry) => entry.id === 'conv-2'), false);
+  const read = await run('read_session', { relay: 'linux-test', session: 'conv-1' });
+  assert.deepEqual(read.body.session.tools, { relay_tool: true, preview: false });
+  assert.deepEqual(read.body.session.toolsSetBy, setBy);
 });

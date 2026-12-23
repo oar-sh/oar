@@ -131,6 +131,20 @@ const answer = (relay, conversationId, id, text, extra = {}) => relay.message(co
 
 // ─── Which waits close a prompt ──────────────────────────────────────────────
 
+test('a send whose own-prompt note cannot be written fails with the message id, instead of a late reply that never comes', async () => {
+  const { db, run, remote } = setup();
+  remote.add('conv-b');
+  db.exec(`CREATE TEMP TRIGGER fail_own BEFORE INSERT ON relay_event_own_prompts BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END;`);
+  const sent = await run('send', { relay: 'linux-test', session: 'conv-b', text: 'go', wait_seconds: 0 });
+  assert.equal(sent.status, 503, JSON.stringify(sent.body));
+  assert.equal(sent.body.code, CODES.internal);
+  assert.match(sent.body.error, /^The prompt was queued as message m-sent-\d+, but this relay could not note it as yours \(database or disk is full\), so no late reply will follow\. Use wait with this message_id for its reply; do not send it again\.$/);
+  db.exec(`DROP TRIGGER fail_own`);
+  const again = await run('send', { relay: 'linux-test', session: 'conv-b', text: 'go on', wait_seconds: 0 });
+  assert.equal(again.status, 200);
+  assert.ok(ledger(db, again.body.message_id));
+});
+
 test('wait 0 leaves the prompt open; a wait that returns done marks it returned', async () => {
   const { db, run, remote } = setup();
   remote.add('conv-b');

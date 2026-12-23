@@ -48,7 +48,7 @@ import {
 import { failure, homePermissionRefusal, isRemoteRelayError, isTransientRemoteError, isMissingRemoteRoute, shortId } from './remote-relay-replies.mjs';
 import { PROJECT_ERRORS, ProjectError, normalizeProjectKey } from './project-service.mjs';
 import { creatorLineageField, requestedProjectRef } from './session-project-ref.mjs';
-import { compactRead, findSliceIn, logCode, neededRights, planProjectWrite, projectRefusal, readAction, refusePeerOwnerStep, withCommitCheck } from './project-peer.mjs';
+import { compactRead, findSliceIn, logCode, neededRights, planProjectWrite, projectRefusal, readAction, refusePeerOwnerStep, sliceRead, withCommitCheck } from './project-peer.mjs';
 import { RECHECK_ACTION, isSlowDown, olderUpdatesText, outboxFailure } from './project-outbox.mjs';
 import { repoHintFor } from './project-repo-card.mjs';
 
@@ -533,6 +533,7 @@ export function createProjectRemote({
         return { ok: true, relay: ctx.relay.name, ...kept, projects: projects.filter((row) => row?.id === scope.own.projectId) };
       }
     }
+    if (action === 'read_project' && isPlainObject(rest.project) && args.slice) return sliceAnswer(ctx, args, rest);
     if (action === 'read_project' && isPlainObject(rest.project)) {
       markVerified(ctx, rest.project.id, sliceIdsOf(rest));
       if (rest.view === 'compact') return { ok: true, relay: ctx.relay.name, ...withPending(ctx, rest) };
@@ -547,6 +548,32 @@ export function createProjectRemote({
     }
     if (action === 'next_slice' && PROJECT_ID_RE.test(text(rest.projectId))) markVerified(ctx, rest.projectId, answeredSliceIds(action, rest));
     return { ok: true, relay: ctx.relay.name, ...rest };
+  }
+
+  // read_project with slice. An older home ignores slice and answers the
+  // whole project: this relay picks the slice out of it, or says it could not.
+  function sliceAnswer(ctx, args, rest) {
+    let answer = rest;
+    if (rest.view !== 'slice') {
+      if (!Array.isArray(rest.milestones)) {
+        stop(409, REMOTE_RELAY_ERROR_CODES.unsupported,
+          `the home relay "${ctx.relay.name}" is older and does not read one slice, and its answer held no slices to pick it from; read the project with milestone or view "compact" instead.`,
+          { relay: ctx.relay.name, slice: text(args.slice) });
+      }
+      outbox?.remember(ctx.relay.relayId, rest);
+      answer = sliceRead(rest, args.slice);
+    }
+    const sliceId = answer.slice?.id;
+    markVerified(ctx, answer.project.id, sliceId ? [sliceId] : []);
+    const pendingWrites = (outbox?.pending(ctx.relay.relayId, answer.project.id) || []).filter((row) => row.sliceId === sliceId);
+    const ignored = (Array.isArray(rest.ignored) ? rest.ignored : []).filter((name) => name !== 'slice');
+    return {
+      ok: true,
+      relay: ctx.relay.name,
+      ...answer,
+      ...(pendingWrites.length ? { slice: { ...answer.slice, updatePending: true }, pendingWrites } : {}),
+      ...(ignored.length ? { ignored } : {}),
+    };
   }
 
   // read_project lists this relay's updates still waiting for the project,

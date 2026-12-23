@@ -126,6 +126,7 @@ test('selfIdentity reports the injected platform and version, the protocol and t
     publicUrl: 'https://relay-a.example.test',
     remoteRelays: { protocol: 2, inbound: true, imageInputs: true, peerKeys: true, inboundKeys: true, projects: 5, browser: 1, pipelineScripts: 1 },
     capabilities: { answerLink: true },
+    storageHold: null,
   });
 });
 
@@ -1132,4 +1133,22 @@ test('the start writes full into stored entries without a permission, once; a st
   assert.equal(second.registry.get('rr_old').permission, 'full');
   assert.equal(second.registry.get('rr_ro').permission, 'read');
   assert.deepEqual(boot(undefined).writes, [], 'nothing stored: nothing written');
+});
+
+test('the storage hold: a paired relay\'s identity notes it (without the folder), and this relay\'s identity says its own', () => {
+  const { registry } = setup();
+  const entry = registry.add({ relayId: 'relay-b-0002', name: 'linux-test', url: 'https://relay-b.example.test/', token: CUSTOM_TOKEN });
+  assert.equal(registry.storageHoldOf(entry.id), null, 'never said');
+  registry.recordIdentity(entry.id, { relayId: 'relay-b-0002', name: 'linux-test', storageHold: { held: true, since: '2026-03-02T10:00:00.000Z', cause: 'low-space', freeBytes: 5, volume: '/home/dev/.oar/data' } });
+  assert.deepEqual(registry.storageHoldOf(entry.id), { held: true, since: '2026-03-02T10:00:00.000Z', cause: 'low-space', freeBytes: 5 });
+  registry.recordIdentity(entry.id, { relayId: 'relay-b-0002', name: 'linux-test' });
+  assert.ok(registry.storageHoldOf(entry.id), 'an identity without the field changes nothing');
+  registry.recordIdentity(entry.id, { relayId: 'relay-b-0002', name: 'linux-test', storageHold: null });
+  assert.equal(registry.storageHoldOf(entry.id), null);
+
+  let own = null;
+  const held = createRemoteRelayRegistry({ readSetting: () => null, writeSetting: () => {}, client: {}, storageHold: () => own });
+  assert.equal(held.selfIdentity().storageHold, null);
+  own = { held: true, since: '2026-03-02T10:00:00.000Z', cause: 'sqlite-full', where: 'exec COMMIT', freeBytes: 0, volume: '/home/dev/.oar/data' };
+  assert.deepEqual(held.selfIdentity().storageHold, { held: true, since: '2026-03-02T10:00:00.000Z', cause: 'sqlite-full', freeBytes: 0 });
 });

@@ -14,6 +14,8 @@ import {
   resolveCursorReasoningParams,
   startCursorRun,
 } from './cursor-sdk-adapter.mjs';
+import { loadAgentSdk } from '../agent-sdk-loader.mjs';
+import { BUILTIN_TOOL_NAMES } from '../../shared/session-tools.mjs';
 
 function createRecordingFactory(agent) {
   const calls = { create: [], resume: [] };
@@ -174,6 +176,58 @@ test('the subagent roster rides on both create and resume, and an empty one is o
   }
 });
 
+test('the disallowed built-ins ride on both create and resume; none is omitted', async () => {
+  const storeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cursor-adapter-test-'));
+  try {
+    const factory = createRecordingFactory({ agentId: 'agent-1' });
+    const base = { apiKey: 'k', model: 'composer-1', cwd: '/home/dev/project', storeDir, agentFactoryImpl: factory, storeFactoryImpl: () => ({}) };
+    await createCursorAgentHandle({ ...base, sdkSessionId: 'sess-deny-create', disallowedTools: ['shell', 'webFetch'] });
+    assert.deepEqual(factory.calls.create[0].disallowedTools, ['shell', 'webFetch']);
+    // Not persisted by the SDK: a resume without them would offer the tools again.
+    await createCursorAgentHandle({ ...base, sdkSessionId: 'sess-deny-resume', agentId: 'agent-9', disallowedTools: ['task'] });
+    assert.deepEqual(factory.calls.resume[0].options.disallowedTools, ['task']);
+    await createCursorAgentHandle({ ...base, sdkSessionId: 'sess-deny-none' });
+    assert.ok(!('disallowedTools' in factory.calls.create[1]), 'nothing off: the option is left out');
+  } finally {
+    fs.rmSync(storeDir, { recursive: true, force: true });
+  }
+});
+
+// The pinned SDK checks disallowedTools when an agent is made and throws on a
+// name it does not know: every name the tool selection maps for Cursor must
+// pass that check, and a made-up one must not (so the check really ran).
+test('the pinned Cursor SDK accepts every built-in name the tool selection maps', { timeout: 120000 }, async (t) => {
+  let sdk = null;
+  try { sdk = await loadAgentSdk('cursor'); } catch { return t.skip('the Cursor SDK is not installed (npm run test:sdks)'); }
+  const unknownName = /Unknown tool name\(s\) in `disallowedTools`/;
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'cursor-sdk-names-'));
+  const tryCreate = async (disallowedTools) => {
+    try {
+      // No model: the SDK looks a model up over the network before it checks the names.
+      const agent = await sdk.Agent.create({ apiKey: 'cursor-test-key-not-real', local: { cwd }, disallowedTools });
+      try { await agent?.close?.(); } catch {}
+      return null;
+    } catch (error) {
+      return error;
+    }
+  };
+  try {
+    const bogus = await tryCreate(['oar_no_such_tool']);
+    assert.match(String(bogus?.message || bogus), unknownName, 'the SDK checks the names at create');
+    const mapped = Object.values(BUILTIN_TOOL_NAMES.cursor).flat();
+    assert.ok(mapped.length > 0);
+    const error = await tryCreate(mapped);
+    assert.doesNotMatch(String(error?.message || ''), unknownName, `a mapped name is unknown to the SDK: ${error?.message}`);
+    // `fetch` is a protocol tool outside the public ToolName list: next to a
+    // made-up name, the SDK names only the made-up one, and lists `fetch` as valid.
+    const mixed = String((await tryCreate(['fetch', 'oar_no_such_tool']))?.message || '');
+    assert.match(mixed, /`disallowedTools`: oar_no_such_tool\. Valid tool names: /);
+    const valid = mixed.split('Valid tool names: ')[1].replace(/\.$/, '').split(', ');
+    for (const name of mapped) assert.ok(valid.includes(name), `${name} is not a tool name the SDK lists`);
+  } finally {
+    fs.rmSync(cwd, { recursive: true, force: true });
+  }
+});
 test('agentId falls back to the passed id and close survives agent.close throwing', async () => {
   const storeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cursor-adapter-test-'));
   try {

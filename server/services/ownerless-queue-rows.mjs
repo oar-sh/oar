@@ -14,6 +14,8 @@ export const GONE_CONVERSATION_GRACE_MS = 60_000;
 // longer than this is ended at boot instead of running that late.
 export const OWNERLESS_ROW_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
+import { recordRelayEventInTx, releaseRelayEventsInTx, runAfterCommit } from './relay-event-delivery.mjs';
+
 const id8 = (value) => String(value || '').slice(0, 8);
 
 // The failure record of a row that waited for a worker and did not run, as
@@ -65,7 +67,8 @@ export function failRowsOfGoneConversations({
  * conversations that are bound to no session, and fails those sent more
  * than `maxAgeMs` ago, with a note in their conversation. Younger ones are
  * left to run on their conversation's worker. Returns `{ count, oldestAt,
- * failed }`.
+ * failed }`. The row's error event (and the release of events it carried)
+ * is written in the row's transaction, like every other failure's.
  */
 export function failStaleOwnerlessRowsAtBoot({
   db,
@@ -75,7 +78,7 @@ export function failStaleOwnerlessRowsAtBoot({
   uuid,
   emit = () => {},
   log = () => {},
-  noteError = () => {},
+  relayEventService = null,
 } = {}) {
   const summary = stmts.summarizeUnboundPendingRows.get() || null;
   const count = Number(summary?.count || 0);
@@ -89,12 +92,17 @@ export function failStaleOwnerlessRowsAtBoot({
     const responseId = uuid();
     const model = String(row.model || '').trim() || null;
     const mode = String(row.relay_mode || '').trim() || null;
+    let afterCommit = [];
     const written = db.transaction(() => {
       if (stmts.setFailed.run(JSON.stringify(record), row.id).changes === 0) return false;
       stmts.setQueueResponseMessageId?.run(responseId, row.id);
       stmts.insertMsg.run(responseId, row.conversation_id, 'assistant', text, model || 'unknown', mode, null, now, model, null, model ? 'user' : 'auto');
       stmts.setMessageSourceId?.run(row.id, responseId);
       stmts.updateConvTime?.run(now, row.conversation_id);
+      afterCommit = [
+        recordRelayEventInTx(relayEventService, 'error', { conversationId: row.conversation_id, kind: 'turn_failed', message: text, queueMessageId: row.id }),
+        releaseRelayEventsInTx(relayEventService, row.id, record),
+      ];
       return true;
     })();
     if (!written) continue;
@@ -106,7 +114,7 @@ export function failStaleOwnerlessRowsAtBoot({
       message: { role: 'assistant', text, model: model || 'unknown', mode, timestamp: now },
     });
     emit('message_status', { messageId: row.id, conversationId: row.conversation_id, status: 'failed' });
-    try { noteError({ conversationId: row.conversation_id, kind: 'turn_failed', message: text, queueMessageId: row.id }); } catch {}
+    runAfterCommit(afterCommit, log);
   }
   const ageHours = oldestAt ? Math.floor((nowMs - Date.parse(oldestAt)) / 3_600_000) : 0;
   log(`QUEUE     ownerless pending rows=${count} oldest=${oldestAt || 'unknown'} age=${ageHours}h failed=${failed} (waited longer than ${Math.round(maxAgeMs / 3_600_000)}h)`);

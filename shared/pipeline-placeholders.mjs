@@ -1,6 +1,6 @@
 'use strict';
 
-// Placeholders in a pipeline's values (plan S1.2, S4): a segment's prompt, an
+// Placeholders in a pipeline's values: a segment's prompt, an
 // http segment's url, headers and body, a script's argv, the executor's cwd.
 //
 //   {{ inputs.<port>[.<path>] }}       a pipeline input

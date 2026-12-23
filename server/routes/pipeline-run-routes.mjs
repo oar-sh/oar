@@ -1,14 +1,14 @@
 'use strict';
 
-// The Pipelines view's run viewer (S9.6): a pipeline's runs, one run with
+// The Pipelines view's run viewer: a pipeline's runs, one run with
 // its steps, and a step's log tail, read from the run engine
 // (pipeline-engine.mjs), and the person's answer to a held run. For the
 // browser only: an agent token, and another relay's request, are refused
-// (agents get read_run and control_run, S8).
+// (agents get read_run and control_run).
 //
 //   GET /api/pipelines/:pipelineId/runs      the runs, newest first
 //                                            (`?before=<seq>&limit=&states=a,b`);
-//                                            a child run has `parent` (S14.7)
+//                                            a child run has `parent`
 //   GET /api/pipelines/:pipelineId/runs/:runId
 //                                            one run with every step row and
 //                                            `tree`, the call tree it is in
@@ -26,7 +26,7 @@
 // withRunFacts() adds each pipeline's run facts to the editor's list
 // (GET /api/pipelines): `runs: { last, queued, queueCap, full }`.
 //
-// A step's run log is `<data>/pipelines/runs/<run>/<step>.log` (S5.1).
+// A step's run log is `<data>/pipelines/runs/<run>/<step>.log`.
 // A refusal is { ok: false, error, code, details } with the engine's status.
 
 import path from 'node:path';
@@ -137,7 +137,7 @@ export function registerPipelineRunRoutes(app, {
     return answer;
   }
 
-  // S14.7: a child run's row names its parent run ({ ...link, stepId }), read once per parent.
+  // A child run's row names its parent run ({ ...link, stepId }), read once per parent.
   function withParents(runs) {
     const parents = new Map();
     return runs.map((run) => {

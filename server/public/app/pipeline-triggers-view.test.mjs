@@ -98,7 +98,7 @@ test('the Triggers tab: live schedules, hooks with their address, the secret onc
   assert.ok(tab.querySelector('[data-pipeline-hook-form] input[name="name"]'));
   assert.match(tab.textContent, /event:turn_end: 2 events its own runs caused, ignored/);
   assert.match(tab.textContent, /event:turn_end: 7 events over 30 a minute left out/);
-  // Paused (S2.6): the first trigger of a pause is a skipped run, the rest a count.
+  // Paused: the first trigger of a pause is a skipped run, the rest a count.
   assert.match(tab.textContent, /hourly: 3 more while paused, no run; the first one of the pause is a skipped run \(last t3\)/);
   assert.match(tab.textContent, /Triggers ignored/);
   assert.doesNotMatch(tab.textContent, /none:/);

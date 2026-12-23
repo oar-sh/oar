@@ -1,6 +1,6 @@
 'use strict';
 
-// A paired relay's project page, opened here (plan S1 item 7): this relay's
+// A paired relay's project page, opened here: this relay's
 // person reads the page its home answers (`owner_page`) and writes through
 // it (`owner_write`). The routes are person-only (project-routes.mjs); this
 // module finds the home, checks its tracker level, calls it and passes the
@@ -227,7 +227,7 @@ export function createProjectRemotePage({
     const key = (row) => keys.get(text(row?.sliceId)) || '';
     let filed = { sessions: [], cards: [] };
     try {
-      // With the sessions of this relay's groups the home lists as attached (S1.7).
+      // With the sessions of this relay's groups the home lists as attached.
       const groupIds = (Array.isArray(page?.groups) ? page.groups : []).filter((group) => group?.viewer === true).map((group) => text(group?.groupId));
       filed = parts.filings().ofProject({ homeRelayId, projectId, withActivity: true, ...(groupIds.length ? { groupIds } : {}) });
     } catch (error) {

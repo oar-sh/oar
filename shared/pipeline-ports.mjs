@@ -948,7 +948,7 @@ export function readSegmentInput(raw) {
 /**
  * A segment's output ports: the ones its type always has, then the ones it
  * declares. With the model, the ports a fanout and a join take from the
- * wiring are derived (S13.2): the fanout's `item` has the item type of the
+ * wiring are derived: the fanout's `item` has the item type of the
  * list wired into `items`, and each join input `x` reading a port of type T
  * gives an output `x` of type list<T> (before `dropped` and `skipped`).
  * Without the model `item` stays json and a join has only its fixed ports.
@@ -969,7 +969,7 @@ export function segmentOutputPorts(segment, model = null, seen = new Set()) {
   for (const [name, raw] of Object.entries(inputs)) {
     const from = sourcePort(raw);
     if (!from) {
-      // A pipeline segment's outputs are its child's (S14): a list of them, items not known here.
+      // A pipeline segment's outputs are its child's: a list of them, items not known here.
       const { source } = readSegmentInput(raw);
       if (source.kind === 'segment' && model.segments?.[source.segment]?.type === PIPELINE_SEGMENT_TYPE) lists.push({ name, type: 'list', items: { type: 'json' } });
       continue;
@@ -1002,11 +1002,14 @@ function wiredSourcePort(model, raw, seen = new Set()) {
  * (shared/pipeline-properties.mjs, routes included), its ports and schemas
  * as written, every wire (the source exists, the types match, required
  * inputs are wired or have a default), and that plain wires form no cycle.
- * Answers [{ code, message, path }], `path` into the model.
+ * Answers [{ code, message, path }], `path` into the model. `context`: the
+ * pipeline's own scripts and the platform they run on ({ scripts: [{ name,
+ * empty, shebang }], platform }); without it a text checked alone leaves out
+ * the checks that need them (script_unknown, script_empty, script_program).
  */
-export function checkPipelineModel(model) {
+export function checkPipelineModel(model, context = null) {
   if (!isMap(model)) return [{ code: 'shape', message: 'the pipeline model must be a map', path: [] }];
-  const out = checkPipelineProperties(model);
+  const out = checkPipelineProperties(model, context);
   const add = (code, message, path) => out.push({ code, message, path });
   const schemas = isMap(model.schemas) ? model.schemas : {};
   for (const [name, schema] of Object.entries(schemas)) checkSchemaDef(schema, ['schemas', name], out);
@@ -1119,9 +1122,9 @@ export function checkPipelineModel(model) {
   for (const [key] of segments) {
     if (!state.has(key)) visit(key);
   }
-  // Fan-out and join (S13.3): bodies, joins, wires and routes across them.
+  // Fan-out and join: bodies, joins, wires and routes across them.
   out.push(...checkFanouts(model, { readInput: readSegmentInput, sourcePortOf: (key, raw) => wiredSourcePort(model, raw) }));
-  // The pipeline's outputs (S14.1); those read from a pipeline segment only for their shape here.
+  // The pipeline's outputs; those read from a pipeline segment only for their shape here.
   out.push(...checkPipelineOutputs(model, {
     helpers: { readInput: readSegmentInput, outputPorts: segmentOutputPorts, checkPortDef, checkPortValue, portTypesMatch, portTypeText },
   }));

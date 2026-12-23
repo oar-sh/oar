@@ -46,7 +46,7 @@ export function testTelegramBaseUrl(hook = TELEGRAM_TEST_HOOK) {
   return `${url.origin}${url.pathname}`.replace(/\/+$/, '');
 }
 
-export function wireTelegramBots(app, { auth, db, ownerSecretStore, push = null, hasActiveDevice = () => false, logger = console, fetchImpl = globalThis.fetch, publicBaseUrl = null, loopback = null, relayAsks = null, hook = TELEGRAM_TEST_HOOK } = {}) {
+export function wireTelegramBots(app, { auth, db, ownerSecretStore, push = null, hasActiveDevice = () => false, logger = console, fetchImpl = globalThis.fetch, publicBaseUrl = null, loopback = null, relayAsks = null, hook = TELEGRAM_TEST_HOOK, isHeld = () => false, noteStorageError = () => {} } = {}) {
   // Inbound: built first, so the poll hands it each update of a linked chat.
   const inbound = createBotInbound({ db, messages: createBotMessageRepository(db), relayAsks, loopback, logger });
   const onLinkedUpdate = (event) => inbound.handleUpdate(event);
@@ -61,6 +61,8 @@ export function wireTelegramBots(app, { auth, db, ownerSecretStore, push = null,
     fetchImpl,
     baseUrl,
     onLinkedUpdate,
+    isHeld,
+    noteStorageError,
   });
   registerBotRoutes(app, { auth, botService });
   const outbound = createBotOutbound({ db, repository, botService, messages: createBotMessageRepository(db), hasActiveDevice, logger });

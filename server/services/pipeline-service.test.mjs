@@ -137,10 +137,10 @@ test('create and update refuse what cannot be stored', () => {
 
 test('the literal route names are reserved: create and rename refuse them', () => {
   const { service, changes } = setup();
-  assert.deepEqual(RESERVED_PIPELINE_KEYS, ['check', 'schema']);
+  assert.deepEqual(RESERVED_PIPELINE_KEYS, ['check', 'schema', 'script-programs']);
   for (const key of RESERVED_PIPELINE_KEYS) {
     const fromKey = refused(() => service.create(OWNER, { key }), PIPELINE_ERRORS.keyReserved);
-    assert.deepEqual([fromKey.status, fromKey.details], [400, { key, field: 'pipeline', reserved: ['check', 'schema'] }]);
+    assert.deepEqual([fromKey.status, fromKey.details], [400, { key, field: 'pipeline', reserved: ['check', 'schema', 'script-programs'] }]);
     refused(() => service.create(OWNER, { key: key.toUpperCase() }), PIPELINE_ERRORS.keyReserved);
     refused(() => service.create(OWNER, { text: TEXT.replace('pipeline: demo', `pipeline: ${key}`) }), PIPELINE_ERRORS.keyReserved);
   }
@@ -564,7 +564,7 @@ test('mirror: a link out of the cwd is refused', { skip: process.platform === 'w
   }
 });
 
-// -- what the checker found -------------------------------------------------
+// -- worst-case patterns at the caps -------------------------------------------------
 
 const elapsed = (fn) => {
   const started = performance.now();
@@ -612,7 +612,7 @@ test('a pattern whose parts share a character beyond ASCII is refused too, and f
 });
 
 test('one pair of overlapping repeats is allowed: create measured on the worst value at the cap; two pairs are refused with the port and line', (t) => {
-  // PIPELINES-PATTERN-ONE-PAIR. Times are reported, not asserted (Overseer ruling): the checker repeats them at the gate.
+  // Times are reported, not asserted: they depend on the machine.
   const { service } = setup();
   const portLine = (key, pattern, value) => lines('---', `pipeline: ${key}`, 'inputs:', `  - { name: x, type: text, default: '${value}', constraints: { pattern: '${pattern}' } }`, '---', '');
   const n = 4096;
@@ -684,7 +684,7 @@ test('problems stored under older checks are found again when read, stored on th
   assert.deepEqual(stored('safe'), { problems_json: '[]', problems_version: PIPELINE_CHECKS_VERSION });
 });
 
-// Checks version 8 (S3.7) built executor.tools decision and rotate_after_tokens:
+// Checks version 8 built executor.tools decision and rotate_after_tokens:
 // a row stored under version 7 with "not built yet" for them is checked again
 // when read and loses those problems.
 test('checks version 8: property_not_built stored under version 7 is gone when read; the same at the current version is taken as stored', () => {
@@ -772,7 +772,7 @@ test('property problems are kept on a draft, in the order of the file, and refus
   assert.equal(made.state, 'draft');
   const read = service.read('props');
   assert.deepEqual(read.problems.map((problem) => [problem.line, problem.code]), [[3, 'property_value'], [5, 'property_missing'], [9, 'property_unknown']]);
-  assert.match(read.problems[1].message, /^segment a: command is required/);
+  assert.match(read.problems[1].message, /^segment a: script or command is required/);
   assert.equal(read.usable, false);
   assert.deepEqual(service.list().map((item) => [item.key, item.problemCount]), [['props', 3]]);
   const error = refused(() => service.update(OWNER, 'props', { state: 'active' }), PIPELINE_ERRORS.unusable);
@@ -1040,7 +1040,7 @@ test('calls: a model with a pipeline segment and outputs is written as a file wi
   assert.match(read.text, /^ {4}type: pipeline\n {4}pipeline: kid$/m);
 });
 
-test('calls: an output read from a route target is a warning of the save, not a problem (S14.1)', () => {
+test('calls: an output read from a route target is a warning of the save, not a problem', () => {
   const { service } = setup();
   const text = lines('---', 'pipeline: branched', 'version: 1',
     'inputs:', '  - { name: n, type: number }',

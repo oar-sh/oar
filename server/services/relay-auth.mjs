@@ -46,7 +46,7 @@ export { isPerson, principalOf, tagPrincipal } from './relay-principal.mjs';
 //
 // resolvePrincipal tells who the request acts for, by the value's prefix:
 //   Bearer oara1_…   an agent token (one session's, or the cli one)
-//   Bearer oart1_…   a step token (S3.7): its session's step_result alone,
+//   Bearer oart1_…   a step token: its session's step_result alone,
 //                    on POST /api/remote-relays/tool (STEP_TOKEN_ROUTE)
 //   Bearer oarp1_…   a paired relay's key (remote-relay-peer-keys.mjs): never
 //                    the person, no cookie, only REMOTE_RELAY_PEER_ROUTES

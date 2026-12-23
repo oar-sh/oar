@@ -3,7 +3,7 @@
 /**
  * Who hears every event this relay records, whether a subscription wants it
  * or not (relay-event-service.mjs `observeEvents`): the pipelines' event
- * triggers (pipeline-triggers.mjs, plan S7.4). An observer gets
+ * triggers (pipeline-triggers.mjs). An observer gets
  * `{ type, sessionId, detail }` (sessionId '' for project and pipeline
  * events) and must not throw into the recording; one that throws changes
  * nothing there. A project_changed an agent of this relay caused also

@@ -288,7 +288,7 @@ test('refused with line numbers: the header\'s keys and shapes, all at once', ()
 
 test('the header keys and segment types are the plan\'s', () => {
   assert.deepEqual([...HEADER_KEYS], ['pipeline', 'title', 'version', 'executor', 'run', 'limits', 'triggers', 'inputs', 'outputs', 'segments', 'schemas', 'mirror', 'layout', 'project', 'controls', 'use']);
-  assert.deepEqual([...SEGMENT_TYPES], ['agent', 'script', 'image', 'check', 'owner_gate', 'branch', 'http', 'fanout', 'join', 'pipeline', 'wait_control', 'resources', 'pick']);
+  assert.deepEqual([...SEGMENT_TYPES], ['agent', 'script', 'image', 'audio', 'check', 'owner_gate', 'branch', 'http', 'fanout', 'join', 'pipeline', 'wait_control', 'resources', 'pick']);
   const every = lines(
     '---', 'pipeline: all', 'title: t', 'version: 1', 'executor: {}', 'run: {}', 'limits: {}', 'triggers: []', 'inputs: []', 'outputs: []',
     'segments: {}', 'schemas: {}', 'mirror: pipelines/all.pipeline.md', 'layout: { a: { x: 1, y: 2 } }', 'project: { key: demo, milestone: per_run }', '---', '',
@@ -378,7 +378,7 @@ test('validatePipelineText adds the property problems with their lines; the file
   assert.match(checked.problems[3].message, /unknown property "run\.burst" \(known: autostart, paused, parallel, queue_cap, max_steps\)/);
   assert.match(checked.problems[0].message, /^run\.parallel must be a whole number, 1 or more$/);
   assert.match(checked.problems[4].message, /^segment a: options is a property of owner_gate segments, not of agent$/);
-  assert.match(checked.problems[5].message, /^segment s: command is required$/);
+  assert.match(checked.problems[5].message, /^segment s: script or command is required$/);
 });
 
 // -- writing a model only as a file that reads back the same ----------------

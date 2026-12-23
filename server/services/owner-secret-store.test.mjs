@@ -292,7 +292,7 @@ test('--token: taken on the first start only; once relay-secrets.json exists it 
   }
 });
 
-test('B1: --token of an earlier supervisor + rotate + self-restart: the new token stays valid, the old one is refused', () => {
+test('--token of an earlier supervisor + rotate + self-restart: the new token stays valid, the old one is refused', () => {
   const env = scratch();
   try {
     // 0.9.26's launcher: the token in config.json and on the supervisor's argv.
@@ -550,7 +550,7 @@ test('a fresh headless first start prints no token; a terminal sees it once', ()
   }
 });
 
-test('S6: a rotatedVia "cli" in the file is not believed; only a recorded rotation is', () => {
+test('a rotatedVia "cli" in the file is not believed; only a recorded rotation is', () => {
   const env = scratch();
   try {
     writeJson(env.configPath, { authToken: LEGACY_TOKEN });
@@ -572,7 +572,7 @@ test('S6: a rotatedVia "cli" in the file is not believed; only a recorded rotati
   }
 });
 
-test('S6: a relay that stopped between the file and the database copy raises no alarm; an older relay rotation does', () => {
+test('a relay that stopped between the file and the database copy raises no alarm; an older relay rotation does', () => {
   const env = scratch();
   try {
     writeJson(env.configPath, { authToken: LEGACY_TOKEN });
@@ -609,7 +609,7 @@ test('S6: a relay that stopped between the file and the database copy raises no 
   }
 });
 
-test('S6: a failed database copy is logged, not swallowed', () => {
+test('a failed database copy is logged, not swallowed', () => {
   const env = scratch();
   try {
     const logger = captureLogger();
@@ -768,7 +768,7 @@ test('bot webhook secret hash: kept beside the token, lowercased, kept by a new 
   }
 });
 
-// ─── Step tokens (S3.7) ───────────────────────────────────────────────────────
+// ─── Step tokens ───────────────────────────────────────────────────────
 
 const STEP_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
 
@@ -784,7 +784,7 @@ function respell(value, index, unused) {
   return `${value.slice(0, index)}${STEP_ALPHABET[at | unused]}${value.slice(index + 1)}`;
 }
 
-test('step tokens: minted by the store, verified back to their conversation; another key, a tampered MAC or id refused (S3.7)', () => {
+test('step tokens: minted by the store, verified back to their conversation; another key, a tampered MAC or id refused', () => {
   const env = scratch();
   try {
     const store = createOwnerSecretStore({ dataDir: env.dataDir, logger: quiet });
@@ -821,7 +821,7 @@ test('step tokens: minted by the store, verified back to their conversation; ano
   }
 });
 
-test('step tokens: one spelling only; a MAC or id with its unused base64url bits set is refused (S3.7)', () => {
+test('step tokens: one spelling only; a MAC or id with its unused base64url bits set is refused', () => {
   const key = crypto.randomBytes(32);
   // 8 bytes of id and 32 of MAC: each part's last character carries two unused bits.
   const token = mintStepTokenWithKey(key, 'conv-123');
@@ -846,7 +846,7 @@ test('step tokens: one spelling only; a MAC or id with its unused base64url bits
   assert.equal(verifyStepTokenWithKey(key, standard), null);
 });
 
-test('step tokens and agent tokens never stand for each other under one key (S3.7)', () => {
+test('step tokens and agent tokens never stand for each other under one key', () => {
   const key = crypto.randomBytes(32);
   const step = mintStepTokenWithKey(key, 'conv-1');
   const agent = mintAgentTokenWithKey(key, { kind: 's', subject: 'conv-1' });
@@ -884,7 +884,7 @@ test('step tokens and agent tokens never stand for each other under one key (S3.
   }
 });
 
-test('step tokens: an id with control characters, an empty or overlong one is neither minted nor accepted (S3.7)', () => {
+test('step tokens: an id with control characters, an empty or overlong one is neither minted nor accepted', () => {
   const key = crypto.randomBytes(32);
   // The hand-made token is the relay's own construction.
   assert.equal(handMadeStepToken(key, 'conv-1'), mintStepTokenWithKey(key, 'conv-1'));
@@ -904,7 +904,7 @@ test('step tokens: an id with control characters, an empty or overlong one is ne
   assert.equal(verifyStepTokenWithKey('', mintStepTokenWithKey(key, 'conv-1')), null);
 });
 
-test('a step token is a relay credential: recognised and redacted by its prefix (S3.7)', () => {
+test('a step token is a relay credential: recognised and redacted by its prefix', () => {
   const step = mintStepTokenWithKey(crypto.randomBytes(32), 'conv-1');
   assert.equal(isRelayCredential(step), true);
   assert.equal(isRelayCredential(`${STEP_TOKEN_PREFIX}${'k'.repeat(20)}`), true);

@@ -27,10 +27,15 @@
 //   trigger                                 an entry of `triggers:`: a plain kind
 //                                           (`manual`), or a map with one key, the
 //                                           kind, whose value holds the properties
-//                                           of scope `trigger_<kind>` (S7.6)
-//   any                                     not checked here
+//                                           of scope `trigger_<kind>`
+//   any                                     not checked here (`values`, `orList`: facts
+//                                           for the editor; a script's `program`)
 //   ports, wiring, schemas, segments        checked by shared/pipeline-ports.mjs
 //                                           and shared/pipeline-format.mjs
+//
+// `required` with `unless: <sibling>`: required unless that sibling is set,
+// so exactly one of the two is written (a script segment's `command` and
+// `script`; both at once is checked by shared/pipeline-local-segments.mjs).
 //
 // `placeholders: true` marks where {{...}} is filled at run time; it is for
 // the editor and the engine, nothing here checks it. `secrets: true` marks
@@ -53,21 +58,21 @@
 
 import { conditionProblem } from './pipeline-conditions.mjs';
 import { CONTROL_KEY_PATTERN, CONTROL_LIMITS, CONTROL_TYPES, SWITCH_VALUES } from './pipeline-controls.mjs';
-import { checkLocalSegments, PICK_OUTPUTS, RESOURCES_OUTPUTS } from './pipeline-local-segments.mjs';
+import { checkLocalSegments, PICK_OUTPUTS, RESOURCES_OUTPUTS, SCRIPT_NAME_MAX, SCRIPT_PROGRAMS } from './pipeline-local-segments.mjs';
 import { PLACEHOLDER_SECRET_NAME, secretPlaceholderNames } from './pipeline-placeholders.mjs';
 import { OFFLINE_VALUES, relayRuleProblems } from './pipeline-relay-rules.mjs';
 
-export const SEGMENT_TYPES = Object.freeze(['agent', 'script', 'image', 'check', 'owner_gate', 'branch', 'http', 'fanout', 'join', 'pipeline', 'wait_control', 'resources', 'pick']);
+export const SEGMENT_TYPES = Object.freeze(['agent', 'script', 'image', 'audio', 'check', 'owner_gate', 'branch', 'http', 'fanout', 'join', 'pipeline', 'wait_control', 'resources', 'pick']);
 export const PROPERTY_KINDS = Object.freeze([
   'text', 'number', 'boolean', 'choice', 'list', 'argv', 'map', 'segment', 'control', 'trigger', 'any', 'ports', 'wiring', 'schemas', 'segments',
 ]);
-// Trigger kinds of `triggers:` (S7). `manual` is written as a plain word and
-// is documentation only: the Run button and run_pipeline always work
-// (Overseer 18.12). The others are one-key maps with the scope
-// `trigger_<kind>`. Chat and mail add theirs in 0.9.46 (S15).
+// Trigger kinds of `triggers:`. `manual` is written as a plain word and
+// is documentation only: the Run button and run_pipeline always work.
+// The others are one-key maps with the scope
+// `trigger_<kind>`. Chat and mail add theirs later.
 export const TRIGGER_KINDS = Object.freeze(['manual', 'schedule', 'webhook', 'event']);
 export const PLAIN_TRIGGER_KINDS = Object.freeze(['manual']);
-// Relay event types an `event` trigger may name (S7.4).
+// Relay event types an `event` trigger may name.
 export const EVENT_TRIGGER_TYPES = Object.freeze([
   'turn_end', 'error', 'question_asked', 'question_answered', 'task_finished', 'task_failed', 'stalled', 'project_changed', 'pipeline_changed',
 ]);
@@ -76,11 +81,11 @@ const TRIGGER_NAME_PATTERN = '^[a-z0-9][a-z0-9_-]{0,39}$';
 export const EXECUTOR_KINDS = Object.freeze(['permanent', 'temporary', 'spawned']);
 /** The methods an http segment may use (server/services/pipeline-http-request.mjs takes the same). */
 export const HTTP_SEGMENT_METHODS = Object.freeze(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD']);
-// `tools`: true (the relay's tools), false or decision (S3.7: step_result alone;
+// `tools`: true (the relay's tools), false or decision (step_result alone;
 // decision adds the decision footer and a decision-only session row).
 export const EXECUTOR_TOOLS = Object.freeze([true, false, 'decision']);
 // The providers whose sessions OAR builds with step_result as the only tool (the
-// Claude CLI family, S3.7); `tools` other than true is refused for any other.
+// Claude CLI family); `tools` other than true is refused for any other.
 export const TOOLS_POLICY_PROVIDERS = Object.freeze(['claude', 'claude-api', 'deepseek']);
 
 const freeze = (value) => {
@@ -109,7 +114,7 @@ export const PIPELINE_PROPERTY_SCOPES = freeze({
       limits: { kind: 'map', scope: 'limits' },
       triggers: { kind: 'list', items: { kind: 'trigger' }, maxItems: 32 },
       inputs: { kind: 'ports' },
-      // S14.1: what a run answers when its steps are done, each port with from: <segment>.<port>.
+      // What a run answers when its steps are done, each port with from: <segment>.<port>.
       outputs: { kind: 'ports' },
       segments: { kind: 'segments' },
       schemas: { kind: 'schemas' },
@@ -143,9 +148,9 @@ export const PIPELINE_PROPERTY_SCOPES = freeze({
       group: { kind: 'text', minLength: 1 },
       auto_compact_window: { kind: 'number', integer: true, minimum: 0 },
       scope: { kind: 'choice', values: ['step', 'run'], default: 'step' },
-      // kind permanent: the id of the existing session the steps run in (S3.1).
+      // kind permanent: the id of the existing session the steps run in.
       session: { kind: 'text', minLength: 1 },
-      // S3.7: a reused session above this many context tokens is retired before its next step.
+      // A reused session above this many context tokens is retired before its next step.
       rotate_after_tokens: { kind: 'number', integer: true, minimum: 10000 },
     },
   },
@@ -155,7 +160,7 @@ export const PIPELINE_PROPERTY_SCOPES = freeze({
       paused: { kind: 'boolean', default: false },
       parallel: { kind: 'number', integer: true, minimum: 1, default: 1 },
       queue_cap: { kind: 'number', integer: true, minimum: 0, default: 10 },
-      // S13.8: steps of one run at once; read from the run's pin (FANOUT ruling 1).
+      // Steps of one run at once; read from the run's pin.
       max_steps: { kind: 'number', integer: true, minimum: 1, maximum: 16, default: 4 },
     },
   },
@@ -163,6 +168,8 @@ export const PIPELINE_PROPERTY_SCOPES = freeze({
     properties: {
       images_per_run: count,
       image_spend_per_day_usd: { kind: 'number', minimum: 0 },
+      // Clips the audio steps of one run may make.
+      audio_per_run: count,
     },
   },
   project: {
@@ -225,7 +232,7 @@ export const PIPELINE_PROPERTY_SCOPES = freeze({
   },
 });
 
-// The step timeout the engine arms when a step starts (PIPELINES-ENGINE); a
+// The step timeout the engine arms when a step starts; a
 // step past it is a failed attempt. One range for every type, script's too.
 const stepTimeout = { kind: 'number', integer: true, minimum: 1, maximum: 1440 };
 
@@ -239,7 +246,13 @@ export const SEGMENT_TYPE_PROPERTIES = freeze({
     properties: {
       relay: { kind: 'text', minLength: 1 },
       needs: { kind: 'list', items: { kind: 'choice', values: ['gpu'] }, unique: true },
-      command: { kind: 'argv', required: true, placeholders: true },
+      // A program on the relay with its arguments, or `script`: one of this pipeline's own scripts by name
+      // (never a revision, no placeholder), with `args` and `program` (shared/pipeline-local-segments.mjs).
+      command: { kind: 'argv', required: true, unless: 'script', placeholders: true },
+      script: { kind: 'text', minLength: 1, maxLength: SCRIPT_NAME_MAX, plainLine: true },
+      args: { kind: 'list', items: { kind: 'text' }, placeholders: true },
+      // auto (by the file ending), one of the other names, or a list: the program and its own arguments.
+      program: { kind: 'any', values: SCRIPT_PROGRAMS, orList: true, default: 'auto', placeholders: true },
       // On a paired relay: skip the step (not fail) when that relay is offline (shared/pipeline-relay-rules.mjs).
       offline: { kind: 'choice', values: OFFLINE_VALUES, default: 'fail' },
       timeout_minutes: stepTimeout,
@@ -251,6 +264,20 @@ export const SEGMENT_TYPE_PROPERTIES = freeze({
       size: { kind: 'text', minLength: 1 },
       quality: { kind: 'text', minLength: 1 },
       count: { kind: 'number', integer: true, minimum: 1 },
+      timeout_minutes: stepTimeout,
+    },
+  },
+  // Speech from OpenAI's Realtime API (server/services/pipeline-audio-segment.mjs):
+  // the prompt is the words, one voice a step.
+  audio: {
+    properties: {
+      model: { kind: 'text', minLength: 1, default: 'gpt-realtime-2.1-mini' },
+      voice: { kind: 'text', minLength: 1, default: 'marin' },
+      // The Realtime API answers PCM 24 kHz: written as WAV, or raw.
+      format: { kind: 'choice', values: ['wav', 'pcm'], default: 'wav' },
+      // How to speak (tone, emotion, pace).
+      instructions: { kind: 'text', minLength: 1, maxLength: 4096, placeholders: true },
+      speed: { kind: 'number', minimum: 0.25, maximum: 1.5 },
       timeout_minutes: stepTimeout,
     },
   },
@@ -295,7 +322,7 @@ export const SEGMENT_TYPE_PROPERTIES = freeze({
     // The answer's status, and its body: parsed JSON when it is JSON, else its text.
     outputs: [{ name: 'status', type: 'number' }, { name: 'body', type: 'json' }],
   },
-  // S13: a fanout runs its body once per item of `items`; its join gathers the
+  // A fanout runs its body once per item of `items`; its join gathers the
   // body's ports into lists. `item` takes its type from the wired list, so
   // the ports check derives it (pipeline-ports.mjs:segmentOutputPorts).
   fanout: {
@@ -311,7 +338,7 @@ export const SEGMENT_TYPE_PROPERTIES = freeze({
     },
     outputs: [{ name: 'dropped', type: 'list', items: { type: 'number' } }, { name: 'skipped', type: 'list', items: { type: 'number' } }],
   },
-  // S14: a pipeline segment runs another pipeline of this relay; its inputs
+  // A pipeline segment runs another pipeline of this relay; its inputs
   // and outputs are that pipeline's ports (shared/pipeline-calls.mjs).
   pipeline: {
     properties: {
@@ -376,7 +403,7 @@ export function triggerEntry(entry) {
   return { kind: keys[0], spec: entry[keys[0]] };
 }
 
-// Across entries: at most 10 schedules (S7.2), one webhook entry per hook,
+// Across entries: at most 10 schedules, one webhook entry per hook,
 // and names unique within their kind (the name keys the schedule row).
 function checkTriggerEntries(list, add) {
   if (!Array.isArray(list)) return;
@@ -447,9 +474,12 @@ function regexOf(pattern) {
  * properties of another segment type, missing required ones, values of the
  * wrong kind or out of bounds, and segment keys that name no segment.
  * Answers [{ code, message, path }], `path` into the model. The ports, the
- * wiring and the schemas are left to shared/pipeline-ports.mjs.
+ * wiring and the schemas are left to shared/pipeline-ports.mjs. `context`:
+ * what the model alone does not tell ({ scripts, platform }: the pipeline's
+ * own scripts and where they run, shared/pipeline-local-segments.mjs); null
+ * leaves out the checks that need it.
  */
-export function checkPipelineProperties(model) {
+export function checkPipelineProperties(model, context = null) {
   const out = [];
   if (!isMap(model)) return out;
   const segmentKeys = new Set(isMap(model.segments) ? Object.keys(model.segments) : []);
@@ -579,7 +609,9 @@ export function checkPipelineProperties(model) {
     for (const [key, spec] of Object.entries(properties)) {
       if (notBuilt.has(key)) continue;
       if (value[key] === undefined) {
-        if (spec.required) add('property_missing', where, `${nameOf([...rel, key])} is required`, path);
+        if (spec.required && !(spec.unless && value[spec.unless] !== undefined)) {
+          add('property_missing', where, `${spec.unless ? `${nameOf([...rel, spec.unless])} or ` : ''}${nameOf([...rel, key])} is required`, path);
+        }
         continue;
       }
       checkValue(spec, value[key], { path: [...path, key], rel: [...rel, key], where, parent: value });
@@ -589,7 +621,7 @@ export function checkPipelineProperties(model) {
   checkScope(PIPELINE_PROPERTY_SCOPES.pipeline.properties, model, { path: [], rel: [], where: '', skip: MODEL_ONLY.pipeline });
   checkTriggerEntries(model.triggers, add);
   checkExecutorRules(model, add);
-  checkLocalSegments(model, add);
+  checkLocalSegments(model, add, context);
   out.push(...relayRuleProblems(model));
   for (const [key, segment] of Object.entries(isMap(model.segments) ? model.segments : {})) {
     if (!isMap(segment)) continue;
@@ -678,7 +710,7 @@ export function executorRuleProblems(exec) {
   return out;
 }
 
-// Across an executor's keys (S3.7): the pipeline default, and each segment
+// Across an executor's keys: the pipeline default, and each segment
 // whose own executor sets a key these rules read, on its merged settings.
 function checkExecutorRules(model, add) {
   const report = (where, base, layer, exec) => {

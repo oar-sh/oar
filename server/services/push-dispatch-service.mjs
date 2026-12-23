@@ -15,7 +15,9 @@ import { questionPushOpensApp } from './user-only-card.mjs';
  * reports outcomes through the status-events store instead.
  */
 
-export const PUSH_EVENT_TYPES = Object.freeze(['question', 'turnComplete', 'turnFailed', 'board', 'cliOffline', 'hostSuspend', 'relayRestart', 'newSignIn']);
+export const PUSH_EVENT_TYPES = Object.freeze(['question', 'turnComplete', 'turnFailed', 'board', 'cliOffline', 'hostSuspend', 'relayRestart', 'newSignIn', 'storageHold']);
+// The storage hold's pushes (on hold, resumed) share one tag: the later replaces the earlier.
+export const STORAGE_HOLD_PUSH_TAG = 'storage-hold';
 
 // A new browser signed in (agent auth §13.2, 2d): one notification, tag
 // NEW_SIGNIN_TAG. The first sign-in in a NEW_SIGNIN_COALESCE_MS window
@@ -68,6 +70,7 @@ const EVENT_LABELS = Object.freeze({
   hostSuspend: { title: 'Host suspend', generic: 'The queued host suspend changed state.' },
   relayRestart: { title: 'Relay restart waiting', generic: 'The queued relay restart has waited its maximum time.' },
   newSignIn: { title: 'New browser signed in', generic: 'A new browser signed in to this relay.' },
+  storageHold: { title: 'Relay on hold', generic: 'The relay is on hold: its disk does not take writes.' },
 });
 
 // A card on a paired relay: named by its kind and that relay.
@@ -85,7 +88,9 @@ function eventTitle(type, providerName, { relayName = null, remoteKind = null } 
 
 // System events carry their own body: no conversation text to preview, and
 // the body is the message itself regardless of the preview preference.
-const SYSTEM_BODY_TYPES = new Set(['hostSuspend', 'relayRestart', 'newSignIn']);
+const SYSTEM_BODY_TYPES = new Set(['hostSuspend', 'relayRestart', 'newSignIn', 'storageHold']);
+// Types whose event names its own title (a count, or on hold / resumed).
+const OWN_TITLE_TYPES = new Set(['newSignIn', 'storageHold']);
 
 function clampInt(value, min, max, fallback) {
   const numeric = Number(value);
@@ -143,7 +148,7 @@ export function renderPushNotification(event, preferences) {
   const remote = type === 'question' && String(event?.relayName || '').trim() !== '';
   const baseTitle = eventTitle(type, event?.providerName, { relayName: event?.relayName, remoteKind: event?.remoteKind }).slice(0, MAX_TITLE_CHARS);
   // A new sign-in names how many signed in ("3 new browsers signed in").
-  const ownTitle = type === 'newSignIn' ? String(event?.title || '').trim() : '';
+  const ownTitle = OWN_TITLE_TYPES.has(type) ? String(event?.title || '').trim() : '';
   let title = ownTitle ? ownTitle.slice(0, MAX_TITLE_CHARS) : baseTitle;
   const conversationTitle = String(event?.conversationTitle || '').trim();
   if (prefs.content.includeTitle && conversationTitle) {
@@ -185,7 +190,7 @@ export function renderPushNotification(event, preferences) {
   return {
     title,
     body,
-    tag: type === 'newSignIn' ? NEW_SIGNIN_TAG : `oar-${type}-${tagSeed}`,
+    tag: type === 'newSignIn' ? NEW_SIGNIN_TAG : (type === 'storageHold' ? `oar-${STORAGE_HOLD_PUSH_TAG}` : `oar-${type}-${tagSeed}`),
     timestamp: Date.now(),
     data,
   };
@@ -391,7 +396,7 @@ export function createPushDispatchService({
 
   // A turn another relay's agent started (its user message carries `origin`)
   // pushes no "reply ready" or "failed": that agent is the one waiting for the
-  // reply and reports back to the user itself (decision 22). Question pushes
+  // reply and reports back to the user itself. Question pushes
   // are unchanged. Prepared lazily: a schema without the column (before
   // migration 0005) simply means "not an agent's turn".
   let messageOriginStatement = null;
@@ -726,6 +731,16 @@ export function createPushDispatchService({
     return dispatch({ type: 'relayRestart', body: body || null, data: { relayRestartAt: Date.now() } });
   }
 
+  // The storage hold was entered or left (storage-hold-signals.mjs, which
+  // keeps the 15-minute cap). The sends need no write here: their outcome
+  // rows are tried and may fail while the disk is full. Past the active-device
+  // suppression, both states: the pair shares one tag, so a suppressed
+  // "resumed" would leave a stale "on hold" on the phone, and a suppressed
+  // "on hold" would still start the cap the signals keep.
+  function notifyStorageHold({ state = 'entered', title = null, body = null } = {}) {
+    return dispatch({ type: 'storageHold', title: title || null, body: body || null, data: { state: state === 'resumed' ? 'resumed' : 'entered', storageHoldAt: Date.now() }, bypassActiveSuppression: true });
+  }
+
   // The coalescing window of new sign-in pushes: { startedAt, count }.
   let signInWindow = null;
 
@@ -803,6 +818,7 @@ export function createPushDispatchService({
     notifyNewSignIn,
     notifyHostSuspend,
     notifyRelayRestart,
+    notifyStorageHold,
     listDevices,
     getDevice,
     upsertSubscription,

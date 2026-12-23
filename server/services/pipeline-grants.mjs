@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * A session's grants for single pipelines (plan S8.1, decisions 11 and 20):
+ * A session's grants for single pipelines:
  * what a conversation's agent may do with one pipeline besides reading it.
  *
  * - A grant has a level (PIPELINE_GRANT_LEVELS of the contract, broadest
@@ -21,7 +21,7 @@
  *   call, "for this session" stores the grant, no refuses. Parallel calls of
  *   one conversation for one pipeline wait on one card.
  * - Resolvers (addResolver) may grant on other grounds, e.g. a pipeline's
- *   maintainer session (S16): `({ pipelineId, conversationId, action,
+ *   maintainer session: `({ pipelineId, conversationId, action,
  *   level }) => true` grants, anything else passes on. A resolver that
  *   throws grants nothing.
  *
@@ -192,6 +192,8 @@ export function createPipelineGrants({
             scripts: Array.isArray(pipeline.scripts) ? pipeline.scripts : [],
             // Its calls of pipelines on paired relays, shown like its script segments.
             ...(Array.isArray(pipeline.remoteCalls) && pipeline.remoteCalls.length ? { remoteCalls: pipeline.remoteCalls } : {}),
+            // The pipeline's own script this call writes, named on the card.
+            ...(text(pipeline.script) ? { script: text(pipeline.script) } : {}),
           },
         })
         : { approved: false, error: 'No approval card can be shown on this relay.' };
@@ -205,8 +207,9 @@ export function createPipelineGrants({
   }
 
   /**
-   * The gate. `pipeline`: `{ id, key, scripts }` (scripts: its script
-   * segments' keys, for the card). Resolves `{ allowed:true, asked, scope }`
+   * The gate. `pipeline`: `{ id, key, scripts, remoteCalls?, script? }`
+   * (scripts: its script segments' keys; script: the name of its own script
+   * the call writes; both for the card). Resolves `{ allowed:true, asked, scope }`
    * (scope 'session' for a held grant or that answer, 'resolver', 'once') or
    * `{ allowed:false, code, error }`.
    */

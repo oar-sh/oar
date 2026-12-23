@@ -80,6 +80,7 @@ let pairedRelays = 0;
 let notices = [];
 let signins = [];
 let recommendations = [];
+let safeFolderRows = [];
 let failNext = null;
 // `{ path, release }`: the answer to that path is made when the request
 // comes in, as the relay makes it, and handed back once `release` settles.
@@ -165,6 +166,15 @@ async function answerOf(rawUrl, opts = {}) {
     signins = signins.filter((notice) => notice.id !== id);
     return reply(200, { ok: true, notices, signins, recommendations });
   }
+  if (url.pathname === '/api/settings/claude' && method === 'GET') return reply(200, { enabled: true, safeFolders: safeFolderRows });
+  if (url.pathname === '/api/settings/claude' && method === 'POST') {
+    // The relay's own check, in short: home is refused.
+    if ((body.safeFolders || []).some((folder) => folder.path === '/home/dev')) {
+      return reply(400, { error: '/home/dev: a safe folder may not be or hold the home folder' });
+    }
+    safeFolderRows = body.safeFolders.map((folder) => ({ path: folder.path.replace(/\/+$/, ''), label: folder.label }));
+    return reply(200, { ok: true, safeFolders: safeFolderRows });
+  }
   return reply(200, {});
 }
 
@@ -195,6 +205,7 @@ async function freshSection() {
   notices = [];
   signins = [];
   recommendations = [];
+  safeFolderRows = [];
   failNext = null;
   holdNext = null;
   drawn.length = 0;
@@ -214,7 +225,7 @@ test('Security is a deep-linkable settings tab after Relays', () => {
   assert.equal(el('settings-panel-security').hidden, false);
   assert.equal(el('settings-panel-relays').hidden, true);
   const titles = [...el('settings-panel-security').querySelectorAll('.settings-section-title')].map((node) => node.textContent);
-  assert.deepEqual(titles, ['Browsers signed in', 'Sign in another device', 'Relay token', 'Secrets', 'Pipeline folder']);
+  assert.deepEqual(titles, ['Browsers signed in', 'Sign in another device', 'Relay token', 'Safe folders', 'Secrets', 'Pipeline folder']);
 });
 
 test('the browsers signed in: this one first and tagged, created, last seen, address and how it signed in', async () => {
@@ -997,4 +1008,36 @@ test('3b: a quiet dot on the Security tab and a tag on the token row while a new
   await settle();
   assert.equal(dot(), null);
   assert.equal(el('security-token-recommended').hidden, true);
+});
+
+test('safe folders: listed with their labels, added and removed through the Claude settings; a refusal says why and keeps the list', async () => {
+  await freshSection();
+  assert.equal(el('safe-folders-status').textContent, 'No safe folders: every Safety check shows its card.');
+  assert.equal(el('safe-folders-list').children.length, 0);
+  el('safe-folders-path-input').value = '/srv/trees/';
+  el('safe-folders-label-input').value = '<b>Trees</b>';
+  el('safe-folders-form').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+  await settle();
+  const post = requests.filter((entry) => entry.method === 'POST' && entry.path === '/api/settings/claude');
+  assert.deepEqual(post.map((entry) => entry.body), [{ safeFolders: [{ path: '/srv/trees/', label: '<b>Trees</b>' }] }]);
+  const listed = () => [...el('safe-folders-list').querySelectorAll('.safe-folder-row')];
+  assert.equal(listed().length, 1);
+  assert.equal(listed()[0].querySelector('.security-session-name').textContent, '<b>Trees</b> — /srv/trees', 'a label is text');
+  assert.equal(el('safe-folders-list').querySelector('b'), null);
+  assert.equal(el('safe-folders-path-input').value, '', 'the form empties after a save');
+  assert.equal(el('safe-folders-status').hidden, true);
+
+  // The relay refuses home: the reason shows, the list stays, the typed path too.
+  el('safe-folders-path-input').value = '/home/dev';
+  el('safe-folders-form').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+  await settle();
+  assert.match(el('safe-folders-status').textContent, /^Not saved: .*home folder/);
+  assert.equal(el('safe-folders-status').dataset.state, 'error');
+  assert.equal(listed().length, 1);
+  assert.equal(el('safe-folders-path-input').value, '/home/dev');
+
+  click(listed()[0].querySelector('.safe-folder-remove'));
+  await settle();
+  assert.deepEqual(requests.at(-1).body, { safeFolders: [] });
+  assert.equal(listed().length, 0);
 });

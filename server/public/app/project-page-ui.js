@@ -90,7 +90,6 @@ let milestoneFilter = null;
 // a repaint asked for meanwhile comes once it is let go.
 let dragHeld = false;
 let heldPaint = false;
-const FILTERED_DRAG_TEXT = 'Clear the filter to reorder.';
 // A paired relay's page: its home's relay id ('' for this relay's own), its
 // name as the list showed it, the home's clock less the browser's, when the
 // page was last read, and `{ name, lastSeenAt }` while its home is offline.
@@ -1492,9 +1491,24 @@ function openMilestoneDialog(opener, milestoneId = '') {
     },
     focus: () => {
       const id = added || milestoneId;
-      return focusBack(() => (id ? milestoneMenuOf(id) : null) || (milestoneId ? null : document.querySelector('.project-page [data-page-action="add-milestone"]')), opener);
+      const menu = id ? milestoneMenuOf(id) : null;
+      if (added && menu) return showAdded(menu);
+      return focusBack(() => menu || (milestoneId ? null : document.querySelector('.project-page [data-page-action="add-milestone"]')), opener);
     },
   });
+}
+
+// A new milestone's ⋮ gets the focus; the milestone is scrolled into view
+// when the pinned bar hides it or it is out of the scroller's sight.
+function showAdded(menu) {
+  const row = menu.closest('.project-milestone') || menu;
+  const scroller = row.closest('#messages');
+  const bar = document.querySelector('.project-page-toolbar');
+  const box = row.getBoundingClientRect();
+  const top = Math.max(bar ? bar.getBoundingClientRect().bottom : 0, scroller ? scroller.getBoundingClientRect().top : 0);
+  const bottom = scroller ? scroller.getBoundingClientRect().bottom : window.innerHeight;
+  if (box.top < top || box.top >= bottom) row.scrollIntoView?.({ block: 'center' });
+  menu.focus({ preventScroll: true });
 }
 
 function showMilestoneOpen(milestoneId) {
@@ -1633,8 +1647,9 @@ async function sendOrder(rest, body, staleText) {
 
 /**
  * A row dropped (project-page-drag.mjs): a slice within its milestone, or a
- * milestone among those shown (the others keep their places). Returns the
- * call's promise, or null when the drop changes nothing.
+ * milestone, right next to the row it was dropped at; the rows a filter
+ * leaves out keep their order, a closed milestone left out its place.
+ * Returns the call's promise, or null when the drop changes nothing.
  */
 function dropRow(drop) {
   if (!page || !Array.isArray(page.milestones)) return null;
@@ -1649,7 +1664,9 @@ function dropRow(drop) {
     paint();
     return sendOrder(`/milestones/${encodeURIComponent(idOf(milestone))}/slices/order`,{ version: versionOf(milestone.version), order }, 'The milestone changed meanwhile.');
   }
-  const order = milestoneDropOrder(page.milestones.map(idOf), drop.shown, drop.id, drop.target, drop.edge);
+  const shown = new Set(drop.shown || []);
+  const fixed = page.milestones.filter((milestone) => milestone?.state === 'closed' && !shown.has(idOf(milestone))).map(idOf);
+  const order = milestoneDropOrder(page.milestones.map(idOf), fixed, drop.id, drop.target, drop.edge);
   if (!order) return null;
   const byId = new Map(page.milestones.map((milestone) => [idOf(milestone), milestone]));
   page = { ...page, milestones: order.map((milestoneId) => byId.get(milestoneId)) };
@@ -1691,6 +1708,5 @@ export function bindProjectPageHost(host, { back = () => {} } = {}) {
   bindProjectPageDrag(host, {
     onHold: holdRepaints,
     onDrop: (drop) => { void dropRow(drop); },
-    onRefused: () => showTransientRelayNotice(FILTERED_DRAG_TEXT, 4000),
   });
 }

@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * The project link of a pipeline (plan S10): `project: { key, milestone:
+ * The project link of a pipeline: `project: { key, milestone:
  * per_run | <key> }` mirrors each run into a project of this relay.
  *
  * - per_run: each run gets a milestone `<pipeline>-<run seq>`; a milestone
@@ -32,7 +32,7 @@
  * conversation id has a space in it, so no session row, agent token or peer
  * can ever be it (runActorId).
  *
- * - Fan-out items (S13.7): a body segment is one slice for all its items.
+ * - Fan-out items: a body segment is one slice for all its items.
  *   The first item step of a segment claims it (once per fanout step), a
  *   failed or cancelled item is a note, an item that succeeds (a check or
  *   gate too) moves nothing. When the fanout step succeeds, each body slice
@@ -324,17 +324,22 @@ export function createPipelineProjectLink({
         projectsHere.addMilestone(actor, link.key, { key: milestoneKey, title, goal: intro }, { writeId: writeId('milestone') });
       }
       const have = new Set(known.keys());
+      // In the pipeline's order also when new slices go on top: each after the one before.
+      let previous = null;
       for (const segment of wireOrder(graph)) {
         const key = slices.get(segment);
-        if (have.has(key)) continue;
+        if (have.has(key)) {
+          previous = known.get(key)?.id || previous;
+          continue;
+        }
         const type = text(graph.segment(segment)?.type);
-        projectsHere.addSlice(actor, link.key, {
+        previous = projectsHere.addSlice(actor, link.key, {
           milestone: milestoneKey,
           key,
           title: clip(`${segment}${type ? ` (${type})` : ''}: ${pipelineKey} run ${run.seq}`, 200),
           notes: intro,
           dependsOn: graph.sources(segment).map((source) => slices.get(source)).filter(Boolean),
-        }, { writeId: writeId(`slice:${segment}`) });
+        }, { writeId: writeId(`slice:${segment}`), topAfter: previous })?.sliceId || previous;
         have.add(key);
       }
       const projectId = view.project.id;
@@ -444,7 +449,7 @@ export function createPipelineProjectLink({
     return clip([text(error.code), text(error.message)].filter(Boolean).join(': ') || 'no reason given', 500);
   }
 
-  // -- fan-out items (S13.7) ------------------------------------------------------------
+  // -- fan-out items ------------------------------------------------------------
 
   /** The fanouts of the run's model with their bodies (shared fanoutPlan), read once per plan. */
   function fanoutsOf(plan) {

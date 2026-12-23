@@ -9,6 +9,11 @@ import {
   isRemoteRelayToolName,
   remoteRelayActivitySummary,
 } from '../../shared/remote-relay-tool-core.mjs';
+import {
+  SPAWN_SUBAGENT_TOOL,
+  createGrokSubagentTracker,
+  isSubagentOutputFrame,
+} from './grok-subagents.mjs';
 
 const MAX_TOOL_DETAIL_LENGTH = 140;
 const SUBAGENT_TOOL_NAMES = new Set(['task', 'agent', 'subagent']);
@@ -85,7 +90,11 @@ export function isSubagentToolName(name) {
  * One instance per turn. `normalizeAcpUpdate(update)` returns zero or more
  * `{ channel, payload }` actions.
  */
-export function createSdkMessageNormalizer() {
+export function createSdkMessageNormalizer({
+  // Whether an id names a sub-agent the session spawned in any turn (this
+  // turn's tracker knows only its own).
+  isKnownSubagentId = () => false,
+} = {}) {
   let streamText = '';
   let lastEmittedStreamText = '';
   let openThought = null; // { reasoningId, text }
@@ -93,6 +102,10 @@ export function createSdkMessageNormalizer() {
   let thoughtIndex = 0;
   let lastUsage = null;
   const knownSubagentRuns = new Map();
+  // Grok's spawn_subagent runs (grok-subagents.mjs).
+  const subagents = createGrokSubagentTracker();
+  // get_command_or_subagent_output calls → their activity label.
+  const outputWaitLabels = new Map();
   const seenToolFrames = new Set();
   // Separate text runs (a preamble, then tool calls, then the answer) are
   // joined with one blank line, as the Claude and Copilot workers join
@@ -132,6 +145,59 @@ export function createSdkMessageNormalizer() {
       });
     }
     openThought = null;
+  }
+
+  // A started run opens in the bubble (`background` keeps the relay from
+  // closing it with the turn); an ended one closes, its final output as the
+  // run's text.
+  function pushSubagentEvents(actions, events) {
+    for (const event of events) {
+      const { run } = event;
+      if (event.type === 'started') {
+        actions.push({
+          channel: 'subagent',
+          payload: {
+            subagentRunId: run.runId,
+            displayName: run.description,
+            status: 'running',
+            parentSubagentId: null,
+            ...(run.background ? { background: true } : {}),
+            ...(run.subagentType ? { subagentType: run.subagentType } : {}),
+          },
+        });
+        continue;
+      }
+      if (event.type !== 'ended') continue;
+      if (event.output.trim()) {
+        actions.push({
+          channel: 'stream',
+          payload: { text: event.output.trim(), done: true, subagentRunId: run.runId },
+        });
+      }
+      actions.push({
+        channel: 'subagent',
+        payload: {
+          subagentRunId: run.runId,
+          displayName: run.description,
+          status: event.status,
+          parentSubagentId: null,
+          ...(run.subagentType ? { subagentType: run.subagentType } : {}),
+        },
+      });
+    }
+  }
+
+  // get_command_or_subagent_output: what the agent waits for, in words.
+  function subagentOutputActivityText(input) {
+    const ids = Array.isArray(input?.task_ids) ? input.task_ids.map((id) => String(id || '').trim()).filter(Boolean) : [];
+    const count = ids.length || 1;
+    const allSubagents = ids.length > 0
+      && ids.every((id) => subagents.isSubagentId(id) || isKnownSubagentId(id) === true);
+    const noun = allSubagents
+      ? (count === 1 ? 'sub-agent' : 'sub-agents')
+      : (count === 1 ? 'background task' : 'background tasks');
+    const waits = Number(input?.timeout_ms) > 0;
+    return waits ? `Waiting for ${count} ${noun}` : `Reading the output of ${count} ${noun}`;
   }
 
   function normalizeAcpUpdate(update) {
@@ -202,6 +268,12 @@ export function createSdkMessageNormalizer() {
       return actions;
     }
 
+    // Grok's own sub-agents (`_x.ai/session/update`): their run's start and end.
+    if (kind === 'subagent_spawned' || kind === 'subagent_finished') {
+      pushSubagentEvents(actions, subagents.read(update));
+      return actions;
+    }
+
     if (kind === 'tool_call' || kind === 'tool_call_update') {
       const toolCallId = String(update.toolCallId || update.tool_call_id || update.id || '').trim();
       const title = String(update.title || '').trim();
@@ -229,19 +301,39 @@ export function createSdkMessageNormalizer() {
       if (toolCallId) seenToolFrames.add(frameKey);
 
       const input = update.rawInput || update.input || update.arguments || null;
-      const activityText = formatToolActivityText(toolName, input, title);
+      // Read before the activity line: a spawn_subagent call is labelled by
+      // its run, whatever the frame's title says.
+      const subagentEvents = subagents.read(update);
+      const spawnRun = subagents.runOfToolCall(toolCallId);
+      let activityText;
+      if (spawnRun) {
+        activityText = truncate(`Tool (${SPAWN_SUBAGENT_TOOL}): ${spawnRun.description}`);
+      } else if (isSubagentOutputFrame(update) || outputWaitLabels.has(toolCallId)) {
+        // Its later frames carry no input: the first frame's label holds.
+        activityText = outputWaitLabels.get(toolCallId) || subagentOutputActivityText(input);
+        if (toolCallId && !outputWaitLabels.has(toolCallId)) outputWaitLabels.set(toolCallId, activityText);
+      } else {
+        activityText = formatToolActivityText(toolName, input, title);
+      }
       if (activityText) {
         actions.push({
           channel: 'activity',
           payload: {
             text: activityText,
             subagentRunId: null,
+            // A tool call has started (shared/worker-runtime/turn-started.mjs).
+            toolCall: true,
           },
         });
       }
 
+      if (spawnRun) {
+        pushSubagentEvents(actions, subagentEvents);
+        return actions;
+      }
       // Subagent lifecycle keys on the explicit tool name when present, and
       // otherwise on a task/agent-shaped title — the category can never match.
+      pushSubagentEvents(actions, subagentEvents);
       const subagentLike = isSubagentToolName(explicitToolName)
         || (!explicitToolName && /^(task|agent|subagent)\b/i.test(title));
       if (subagentLike && toolCallId) {

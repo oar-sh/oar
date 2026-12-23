@@ -144,8 +144,10 @@ bound to its conversation: the relay takes the scope from the token, not from
 the request. Without a conversation named it lists, publishes and closes that
 conversation's previews only; naming another one gets 403
 `AUTH_PERSON_REQUIRED`, and the `cli` agent token (`oar agent-token`) gets no
-previews at all. Only the relay token and your signed-in browser get the
-relay-wide view. This keeps agents' tools apart; it is not a wall against an
+previews at all. A session whose preview tool is switched off in its
+settings gets 403 `TOOL_DISABLED` on all three routes, read fresh on every
+request; the owner's calls are not affected. Only the relay token and your
+signed-in browser get the relay-wide view. This keeps agents' tools apart; it is not a wall against an
 agent that sets out to act as another session (see
 [What agent tokens do not close](security.md#what-agent-tokens-do-not-close)).
 

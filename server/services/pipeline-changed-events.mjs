@@ -42,7 +42,7 @@ export const PIPELINE_CHANGED_DETAIL_FIELDS = Object.freeze({
   from: 'text',
   to: 'text',
   actor: 'text',
-  // S14: a child run's parent run.
+  // A child run's parent run.
   parentRun: 'text',
 });
 

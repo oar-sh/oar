@@ -15,7 +15,8 @@
 //
 // An agent token is bound to its conversation: it lists, publishes and closes
 // that conversation's previews only, whatever it names, and the relay-wide
-// view is the person's (agent auth §2.2).
+// view is the person's (agent auth §2.2). A session that has the preview tool
+// off gets 403 TOOL_DISABLED on all three.
 
 import { validateStaticRoot } from '../services/preview-static-handler.mjs';
 import {
@@ -26,6 +27,7 @@ import {
   previewMaxLiveSliderValue,
 } from '../services/preview-registry-service.mjs';
 import { agentConversationOf, notPerson } from '../services/relay-principal.mjs';
+import { createSessionToolGate } from '../services/session-tool-gate.mjs';
 import { AUTH_ERROR_CODES, AUTH_PERSON_REQUIRED_MESSAGE } from '../../shared/relay-route-policy.mjs';
 
 /**
@@ -70,6 +72,10 @@ export function registerPreviewRoutes(app, deps) {
     recordPreviewCard = () => {},
     // (scope id) => the conversation ids it covers; createPreviewScopeResolver.
     resolveConversationScope = (id) => (id ? [id] : []),
+    // The relay database: a session's agent token is refused for a tool its
+    // stored selection has off (session-tool-gate.mjs).
+    db = null,
+    sessionToolRefusal = createSessionToolGate(db),
   } = deps;
 
   function laneUnavailable(res) {
@@ -111,6 +117,11 @@ export function registerPreviewRoutes(app, deps) {
    */
   function agentScope(req, res, named = '') {
     if (!notPerson(req)) return { scope: undefined };
+    const switchedOff = sessionToolRefusal(req, 'preview');
+    if (switchedOff) {
+      res.status(switchedOff.status).json(switchedOff.body);
+      return null;
+    }
     const own = agentConversationOf(req);
     if (!own) {
       res.status(403).json({ error: 'Previews belong to a conversation: use the agent token of that session (OAR_AGENT_TOKEN).', code: AUTH_ERROR_CODES.personRequired });

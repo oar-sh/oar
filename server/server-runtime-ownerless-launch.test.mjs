@@ -17,6 +17,20 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const runtimeSource = fs.readFileSync(path.join(__dirname, 'server-runtime.mjs'), 'utf8').replace(/\r\n/g, '\n');
 // The launch environment is built in its own module.
 const launchEnvSource = fs.readFileSync(path.join(__dirname, 'services', 'session-worker-launch-env.mjs'), 'utf8').replace(/\r\n/g, '\n');
+// The claim checks are built in their own module.
+const claimChecksSource = fs.readFileSync(path.join(__dirname, 'services', 'worker-claim-checks.mjs'), 'utf8').replace(/\r\n/g, '\n');
+
+// The primer is built in services/pending-worker-priming.mjs, which the
+// runtime makes once.
+const primingSource = fs.readFileSync(path.join(__dirname, 'services', 'pending-worker-priming.mjs'), 'utf8').replace(/\r\n/g, '\n');
+
+function primingSlice(start, end) {
+  const from = primingSource.indexOf(start);
+  assert.notEqual(from, -1, `missing ${start} in pending-worker-priming.mjs`);
+  const to = primingSource.indexOf(end, from);
+  assert.notEqual(to, -1, `missing ${end} after ${start}`);
+  return primingSource.slice(from, to);
+}
 
 function sliceBetween(startMarker, endMarker) {
   const start = runtimeSource.indexOf(startMarker);
@@ -42,15 +56,18 @@ test('the launch cwd is the configured root of the chat named like the session',
 });
 
 test('no Claude API worker is launched for a never-bound chat while Claude API cannot run a turn', () => {
-  const skip = sliceBetween('function failClaudeApiRowsWithoutLaunch(sdkSessionId) {', '\n}\n');
+  const skipFrom = claimChecksSource.indexOf('function failClaudeApiRowsWithoutLaunch(sdkSessionId) {');
+  assert.notEqual(skipFrom, -1, 'expected worker-claim-checks.mjs to contain failClaudeApiRowsWithoutLaunch');
+  const skip = claimChecksSource.slice(skipFrom, claimChecksSource.indexOf('\n  }\n', skipFrom));
   assert.match(skip, /stmts\.getRuntimeSessionBySdkSessionId\.get\(sdkSessionId\)\n\s*\|\| stmts\.getRuntimeSessionByConversation\.get\(sdkSessionId\)/);
   // The session's rows as the claim reads them, ownerless ones included.
   assert.match(skip, /stmts\.listPendingClaudeApiRowsForSession\.all\(sdkSessionId, 'claude-api'\)/);
   assert.equal(runtimeSource.includes('listPendingClaudeApiRowsForOwner'), false);
+  assert.equal(claimChecksSource.includes('listPendingClaudeApiRowsForOwner'), false);
 });
 
 test('the waker\'s scan fails the rows of conversations that are gone', () => {
-  const wiring = sliceBetween('const pendingWorkerPrimer = createPendingWorkerPrimer({', '\n});');
+  const wiring = primingSlice('const pendingWorkerPrimer = createPendingWorkerPrimer({', '\n  });');
   assert.match(wiring, /failGoneRows: \(\) => failRowsOfGoneConversations\(\{ db, stmts, emit: \(event, payload\) => io\.emit\(event, payload\), log: \(line\) => console\.warn\(`\$\{runtimeLogPrefix\(\)\}\$\{line\}`\) \}\),/);
 });
 
@@ -59,7 +76,8 @@ test('the rows of gone conversations are failed once at boot with no grace, befo
   const sweep = runtimeSource.indexOf(`\n  ${marker}`);
   assert.notEqual(sweep, -1, 'a top-level call at start, not in a timer or a handler');
   assert.equal(runtimeSource.split(marker).length, 2, 'called once');
-  assert.ok(runtimeSource.indexOf('\nrecoverStaleMessages(); // run immediately on startup\n') < sweep);
+  const firstRecovery = runtimeSource.indexOf('\nrecoverStaleMessagesUnlessHeld(); // run immediately on startup\n');
+  assert.ok(firstRecovery !== -1 && firstRecovery < sweep);
   assert.ok(sweep < runtimeSource.indexOf("void primePendingSessionWorkers('startup');"));
   assert.ok(sweep < runtimeSource.indexOf('queueWakeStarted = true;'));
   const block = sliceBetween('try {\n  failRowsOfGoneConversations({ db, stmts, graceMs: 0,', '\n}\n');
@@ -74,5 +92,5 @@ test('ownerless rows older than a day are failed once at boot, before the first 
   assert.ok(guard < runtimeSource.indexOf('queueWakeStarted = true;'));
   const call = sliceBetween('failStaleOwnerlessRowsAtBoot({', '});');
   assert.match(call, /uuid: uuidv4,/);
-  assert.match(call, /noteError: \(payload\) => relayEventService\?\.noteError\?\.\(payload\),/);
+  assert.match(call, /\n    relayEventService,\n/);
 });

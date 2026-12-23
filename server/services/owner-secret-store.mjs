@@ -329,7 +329,7 @@ export function createOwnerSecretStore({
     const read = readRelaySecretsFile(filePath, { fsImpl });
     let generatedToken = '';
     if (read.status === 'unreadable') {
-      // Never written over (S5): the caller stops the relay on purpose.
+      // Never written over: the caller stops the relay on purpose.
       const error = new Error(unreadableSecretsMessage(filePath, read.error));
       error.code = RELAY_SECRETS_UNREADABLE;
       error.cause = read.error;
@@ -439,7 +439,7 @@ export function createOwnerSecretStore({
     return verifyAgentTokenWithKey(key, value);
   }
 
-  /** A step_result-only session's token (S3.7), bound to its conversation. */
+  /** A step_result-only session's token, bound to its conversation. */
   function mintStepToken(conversationId) {
     return mintStepTokenWithKey(requireKey(), conversationId);
   }

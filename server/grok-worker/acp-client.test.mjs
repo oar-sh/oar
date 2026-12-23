@@ -266,6 +266,55 @@ test('createGrokAgentHandle attaches host services before the first prompt', asy
   assert.equal(fakeServices.disposed, true);
 });
 
+test('sessionPrompt hands _x.ai/session/update frames of the session to onUpdate', async () => {
+  const { client, pushLine } = startClientWithCapturedWrites();
+  const updates = [];
+  const promptPromise = client.sessionPrompt('sess', [{ type: 'text', text: 'hi' }], (update) => updates.push(update), {}, { inactivityMs: 5_000 });
+  pushLine({ jsonrpc: '2.0', method: '_x.ai/session/update', params: { sessionId: 'sess', update: { sessionUpdate: 'subagent_spawned', subagent_id: 'sub-1' } } });
+  pushLine({ jsonrpc: '2.0', method: '_x.ai/session/update', params: { sessionId: 'other', update: { sessionUpdate: 'subagent_spawned', subagent_id: 'sub-2' } } });
+  pushLine({ jsonrpc: '2.0', id: 1, result: { stopReason: 'end_turn' } });
+  await promptPromise;
+  assert.deepEqual(updates.map((update) => update.subagent_id), ['sub-1']);
+});
+
+test('createGrokAgentHandle feeds the task observer the session frames from the open on, and says when the agent exits', async () => {
+  const frames = [];
+  let exited = 0;
+  const taskObserver = {
+    acpUpdate: (update) => frames.push(update.subagent_id || update.toolCallId),
+    agentExited: () => { exited += 1; },
+  };
+  let client = null;
+  class FakeClient extends AcpClient {
+    constructor(opts) {
+      super({ ...opts, spawnImpl: () => createFakeProc() });
+      client = this;
+    }
+    async request(method) {
+      if (method === 'initialize') return {};
+      if (method === 'session/new') {
+        // A frame before the session is open (a replay) is not live work.
+        this.emit('notification', { method: 'session/update', params: { sessionId: 'sess-live', update: { sessionUpdate: 'tool_call', toolCallId: 'replayed' } } });
+        return { sessionId: 'sess-live' };
+      }
+      return {};
+    }
+  }
+  const handle = await createGrokAgentHandle({
+    cwd: process.cwd(),
+    AcpClientImpl: FakeClient,
+    createHostServicesImpl: () => ({ attach() {}, hasPendingWork: () => false, disposeAll() {} }),
+    taskObserver,
+  });
+  client.emit('notification', { method: 'session/update', params: { sessionId: 'sess-live', update: { sessionUpdate: 'tool_call', toolCallId: 'call-1' } } });
+  client.emit('notification', { method: '_x.ai/session/update', params: { sessionId: 'sess-live', update: { sessionUpdate: 'subagent_finished', subagent_id: 'sub-1' } } });
+  client.emit('notification', { method: 'session/update', params: { sessionId: 'sess-other', update: { sessionUpdate: 'tool_call', toolCallId: 'call-x' } } });
+  assert.deepEqual(frames, ['call-1', 'sub-1']);
+  client.emit('exit', { code: 1, signal: null });
+  assert.equal(exited, 1);
+  await handle.close();
+});
+
 test('createGrokAgentHandle surfaces a missing CLI as a rejection, not a crash', async () => {
   await assert.rejects(
     createGrokAgentHandle({

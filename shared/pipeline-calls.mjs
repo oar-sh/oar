@@ -1,6 +1,6 @@
 'use strict';
 
-// Sub-pipelines (plan S14): a `pipeline` segment calls another pipeline of
+// Sub-pipelines: a `pipeline` segment calls another pipeline of
 // the same relay. Pure functions over pipeline models; shared by the model
 // check, the service's save check (server/services/pipeline-calls.mjs),
 // the engine and the editor.
@@ -51,7 +51,7 @@ export const CALL_PROBLEMS = Object.freeze({
   cycle: 'call_cycle',
   tooDeep: 'call_too_deep',
 });
-/** Call problems that refuse an active save outright (ruling c); the others make it unusable like any problem. */
+/** Call problems that refuse an active save outright; the others make it unusable like any problem. */
 export const CALL_GRAPH_PROBLEMS = Object.freeze([CALL_PROBLEMS.cycle, CALL_PROBLEMS.tooDeep]);
 
 const isMap = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -74,7 +74,7 @@ export function modelCalls(model) {
 /** The distinct pipeline keys a model calls, in segment order. */
 export const callKeys = (model) => [...new Set(modelCalls(model).map((call) => call.key))];
 
-/** The keys `next` calls that `previous` did not (lane B checks run rights on these). */
+/** The keys `next` calls that `previous` did not (the save checks run rights on these). */
 export function callsAdded(previous, next) {
   const had = new Set(callKeys(previous));
   return callKeys(next).filter((key) => !had.has(key));
@@ -106,7 +106,7 @@ function readFrom(from) {
 }
 
 /**
- * The pipeline-level `outputs:` (S14.1): a list of ports, each with
+ * The pipeline-level `outputs:`: a list of ports, each with
  * `from: <segment>.<port>` naming a segment of this pipeline and one of its
  * outputs of a fitting type. Without `lookup`, outputs read from a
  * `pipeline` segment are checked for their shape only (the save check
@@ -187,7 +187,7 @@ export function outputWarnings(model) {
 }
 
 /**
- * A run's outputs when its steps are done (S14.1). `valueOf(segment, port)`
+ * A run's outputs when its steps are done. `valueOf(segment, port)`
  * answers the value of the newest succeeded step, or undefined. A missing
  * value takes the port's default; a required one without default is
  * `missing`, unless `offlineSkipped(segment)` says its segment was skipped
@@ -216,8 +216,8 @@ export function runOutputs(model, valueOf, { helpers, offlineSkipped = null }) {
 }
 
 /**
- * The checks of each `pipeline` segment against the pipeline it calls
- * (S14.2, S14.3): the child exists and is active, declares its outputs;
+ * The checks of each `pipeline` segment against the pipeline it calls:
+ * the child exists and is active, declares its outputs;
  * the segment declares no outputs; its inputs are the child's input ports
  * with fitting types, the required ones all wired; every wire and output
  * that reads the segment names one of the child's outputs, of a fitting
@@ -246,7 +246,7 @@ export function callPortProblems(model, { lookup, helpers }) {
     const at = ['segments', key];
     if (segment.type === PIPELINE_SEGMENT_TYPE && childOf.has(key)) {
       const child = childOf.get(key);
-      // S14.2: the child is a pipeline of this relay; one on a paired relay is refused.
+      // The child is a pipeline of this relay; one on a paired relay is refused.
       const remoteKey = /[/@:]/.test(segment.pipeline);
       if (remoteKey) add(CALL_PROBLEMS.otherRelay, `segment ${key}: ${segment.pipeline} names a pipeline on another relay; a pipeline segment calls a pipeline of this relay only`, [...at, 'pipeline']);
       if (isMap(segment.executor) && segment.executor.relay !== undefined) {
@@ -307,7 +307,7 @@ export function callPortProblems(model, { lookup, helpers }) {
 }
 
 /**
- * The call-graph checks of pipeline `key` with `model` (S14.3) against
+ * The call-graph checks of pipeline `key` with `model` against
  * `heads` (Map key → { key, state, model }, the other pipelines as stored):
  * a call back to `key` (directly or through others) is `call_cycle`; a
  * chain through `key` longer than CALL_LIMITS.levels is `call_too_deep`.

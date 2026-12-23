@@ -71,6 +71,38 @@ export function processStartedAt(pid, { platform = process.platform, loadKoffi =
   }
 }
 
+let lockFileCalls;
+// Windows: a handle on a file that shares reading and writing but not
+// deleting, so no other process can unlink or rename the file while it is
+// open (EPERM/EBUSY there). Throws without koffi or when the file cannot be
+// opened. close() ends it; so does the process's end.
+export function openDenyDeleteHandle(filePath, { loadKoffi = loadRelayKoffi } = {}) {
+  if (lockFileCalls?.loadKoffi !== loadKoffi) {
+    const kernel32 = loadKoffi().load("kernel32.dll");
+    lockFileCalls = {
+      loadKoffi,
+      open: kernel32.func("intptr_t __stdcall CreateFileW(str16 name, uint32_t access, uint32_t share, void *security, uint32_t disposition, uint32_t flags, void *template)"),
+      lastError: kernel32.func("uint32_t __stdcall GetLastError()"),
+      close: kernel32.func("bool __stdcall CloseHandle(intptr_t h)"),
+    };
+  }
+  const calls = lockFileCalls;
+  // GENERIC_READ; FILE_SHARE_READ | FILE_SHARE_WRITE, no FILE_SHARE_DELETE;
+  // OPEN_EXISTING; FILE_ATTRIBUTE_NORMAL.
+  const handle = calls.open(path.resolve(String(filePath)), 0x80000000, 0x1 | 0x2, null, 3, 0x80, null);
+  if (handle === -1 || handle === -1n || !handle) {
+    throw Object.assign(new Error(`CreateFileW failed (error ${calls.lastError()})`), { code: "ELOCKHANDLE" });
+  }
+  let open = true;
+  return {
+    close() {
+      if (!open) return;
+      open = false;
+      calls.close(handle);
+    },
+  };
+}
+
 let bootId;
 // Linux's id of the running boot, '' elsewhere or when unreadable.
 export function currentBootId({ platform = process.platform, readFile = fs.readFileSync } = {}) {
@@ -283,6 +315,11 @@ export function createRelaySingletonGuard({
   clock = Date.now,
   sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms),
   logger = console,
+  // Windows: hold the lock open against deletion while it is ours (the
+  // relay's own lock), so that no other process, an older build included,
+  // can delete or move it aside. Without koffi one log line, and no handle.
+  denyDelete = false,
+  openDenyDelete = openDenyDeleteHandle,
 }) {
   const lockFilePath = path.resolve(String(lockPath || ""));
   const currentPid = Number.parseInt(String(pid || process.pid), 10);
@@ -412,9 +449,20 @@ export function createRelaySingletonGuard({
     }
   }
 
+  let deleteBlock = null;
+  function holdAgainstDelete() {
+    if (!denyDelete || platform !== "win32") return;
+    try {
+      deleteBlock = openDenyDelete(lockFilePath);
+    } catch (error) {
+      logger?.warn?.(`[server] The relay lock ${lockFilePath} is not held open (${error?.code === "ERR_MODULE_NOT_FOUND" ? "koffi is not installed yet" : error?.message || error}): an older relay could still delete it.`);
+    }
+  }
+
   function acquire() {
     const payload = takeLock();
     removeLeftovers();
+    holdAgainstDelete();
     return payload;
   }
 
@@ -499,6 +547,9 @@ export function createRelaySingletonGuard({
   }
 
   function release() {
+    // Closed first: the open handle would refuse this process's own unlink too.
+    try { deleteBlock?.close(); } catch {}
+    deleteBlock = null;
     const existingLock = safeReadLock(lockFilePath);
     if (!existingLock) return false;
     if (existingLock.pid !== currentPid) return false;

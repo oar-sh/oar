@@ -1,4 +1,4 @@
-// The image limits of a pipeline step (plan S6 item 4, decision 14): before an
+// The image limits of a pipeline step: before an
 // image step sends its turn, its images and estimate are checked and held
 // against the run's pinned `limits` (pipeline-image-limits.mjs). A step that
 // would cross `images_per_run` or `image_spend_per_day_usd` holds with a card:
@@ -28,8 +28,21 @@ export const PIPELINE_IMAGE_LIMIT_NAMES = Object.freeze({
   spendPerDay: 'image_spend_per_day_usd',
   relayCap: 'relay_daily_cap',
 });
+export const PIPELINE_AUDIO_LIMIT_NAMES = Object.freeze({
+  imagesPerRun: 'audio_per_run',
+  spendPerDay: null,
+  relayCap: 'relay_daily_cap',
+});
 export const IMAGE_HOLD_STOP = 'Stop run';
 export const IMAGE_HOLD_RETRY = 'Check again';
+
+// What a hold counts, in its card's words: images, or the audio segment's clips.
+export const IMAGE_HOLD_KIND = Object.freeze({
+  code: 'image', names: PIPELINE_IMAGE_LIMIT_NAMES, one: 'image', many: 'images', spend: 'image spend', perRun: 'images per run', stateKey: '__imageHold', bookings: 'image bookings',
+});
+export const AUDIO_HOLD_KIND = Object.freeze({
+  code: 'audio', names: PIPELINE_AUDIO_LIMIT_NAMES, one: 'audio clip', many: 'audio clips', spend: 'audio spend', perRun: 'audio clips per run', stateKey: '__audioHold', bookings: 'audio bookings',
+});
 
 const isMap = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const text = (value) => (typeof value === 'string' ? value.trim() : '');
@@ -38,30 +51,45 @@ const money = (value) => `$${cents(value).toFixed(2)}`;
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
 /** The card labels of a crossed limit; `parseLabel` reads them back. */
-export function imageHoldLabels(crossed) {
-  if (crossed.limit === PIPELINE_IMAGE_LIMIT_NAMES.imagesPerRun) {
+export function imageHoldLabels(crossed, what = IMAGE_HOLD_KIND) {
+  if (crossed.limit === what.names.imagesPerRun) {
     const need = Math.max(1, crossed.used + crossed.asking - crossed.max);
     const to = crossed.used + crossed.asking;
-    return { allow: `Allow ${plural(need, 'more image', 'more images')} for this run`, raise: `Raise the pipeline limit to ${plural(to, 'image', 'images')}` };
+    return { allow: `Allow ${plural(need, `more ${what.one}`, `more ${what.many}`)} for this run`, raise: `Raise the pipeline limit to ${plural(to, what.one, what.many)}` };
   }
   const need = Math.max(0.01, cents(crossed.used + crossed.asking - crossed.max));
   const to = cents(crossed.used + crossed.asking);
-  return { allow: `Allow ${money(need)} more image spend today for this run`, raise: `Raise the pipeline limit to ${money(to)} a day` };
+  return { allow: `Allow ${money(need)} more ${what.spend} today for this run`, raise: `Raise the pipeline limit to ${money(to)} a day` };
 }
 
-const ALLOW_IMAGES = /^Allow (\d{1,6}) more images? for this run$/;
-const ALLOW_USD = /^Allow \$(\d{1,6}(?:\.\d{1,2})?) more image spend today for this run$/;
-const RAISE_IMAGES = /^Raise the pipeline limit to (\d{1,6}) images?$/;
-const RAISE_USD = /^Raise the pipeline limit to \$(\d{1,6}(?:\.\d{1,2})?) a day$/;
+const escape = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const labelPatterns = new Map();
+function patternsOf(what) {
+  let found = labelPatterns.get(what);
+  if (!found) {
+    const one = escape(what.one);
+    const many = escape(what.many);
+    found = {
+      allowCount: new RegExp(`^Allow (\\d{1,6}) more (?:${one}|${many}) for this run$`),
+      allowUsd: new RegExp(`^Allow \\$(\\d{1,6}(?:\\.\\d{1,2})?) more ${escape(what.spend)} today for this run$`),
+      raiseCount: new RegExp(`^Raise the pipeline limit to (\\d{1,6}) (?:${one}|${many})$`),
+      raiseUsd: /^Raise the pipeline limit to \$(\d{1,6}(?:\.\d{1,2})?) a day$/,
+    };
+    labelPatterns.set(what, found);
+  }
+  return found;
+}
 
 /** A card label as `{ kind: 'allow'|'raise', limit, amount }`, or null. */
-export function parseImageHoldLabel(label) {
+export function parseImageHoldLabel(label, what = IMAGE_HOLD_KIND) {
   const value = text(label);
+  const p = patternsOf(what);
+  const spend = what.names.spendPerDay;
   let m;
-  if ((m = ALLOW_IMAGES.exec(value))) return { kind: 'allow', limit: PIPELINE_IMAGE_LIMIT_NAMES.imagesPerRun, amount: Number(m[1]) };
-  if ((m = ALLOW_USD.exec(value))) return { kind: 'allow', limit: PIPELINE_IMAGE_LIMIT_NAMES.spendPerDay, amount: Number(m[1]) };
-  if ((m = RAISE_IMAGES.exec(value))) return { kind: 'raise', limit: PIPELINE_IMAGE_LIMIT_NAMES.imagesPerRun, amount: Number(m[1]) };
-  if ((m = RAISE_USD.exec(value))) return { kind: 'raise', limit: PIPELINE_IMAGE_LIMIT_NAMES.spendPerDay, amount: Number(m[1]) };
+  if ((m = p.allowCount.exec(value))) return { kind: 'allow', limit: what.names.imagesPerRun, amount: Number(m[1]) };
+  if (spend && (m = p.allowUsd.exec(value))) return { kind: 'allow', limit: spend, amount: Number(m[1]) };
+  if ((m = p.raiseCount.exec(value))) return { kind: 'raise', limit: what.names.imagesPerRun, amount: Number(m[1]) };
+  if (spend && (m = p.raiseUsd.exec(value))) return { kind: 'raise', limit: spend, amount: Number(m[1]) };
   return null;
 }
 
@@ -74,10 +102,22 @@ export function parseImageHoldLabel(label) {
  * @param {Function} [deps.selfRelayId] () => this relay's id
  * @param {object}   [deps.logger]
  */
-export function createPipelineImageHold({ imageLimits, pipelines = null, stopRun, db, selfRelayId = () => '', logger = console } = {}) {
+export function createPipelineImageHold({
+  imageLimits,
+  pipelines = null,
+  stopRun,
+  db,
+  selfRelayId = () => '',
+  // IMAGE_HOLD_KIND, or AUDIO_HOLD_KIND for the audio segment's hold.
+  what = IMAGE_HOLD_KIND,
+  // The relay cap's refusal: { code, label } of its spend.
+  cap = { code: OPENAI_IMAGE_DAILY_CAP_REACHED_CODE, label: 'image' },
+  logger = console,
+} = {}) {
   if (!imageLimits) throw new Error('createPipelineImageHold requires imageLimits');
   if (!db) throw new Error('createPipelineImageHold requires db');
-  const warn = (message) => logger?.warn?.(`[pipelines] image hold: ${message}`);
+  const warn = (message) => logger?.warn?.(`[pipelines] ${what.one} hold: ${message}`);
+  const KEY = what.stateKey;
   let answersSql = null;
   let askSql = null;
 
@@ -117,9 +157,9 @@ export function createPipelineImageHold({ imageLimits, pipelines = null, stopRun
       if (!own(row.via)) continue;
       const label = text(row.choice) || text(row.answer);
       if (!optionsOf(row).includes(label)) continue;
-      const parsed = parseImageHoldLabel(label);
+      const parsed = parseImageHoldLabel(label, what);
       if (!parsed) continue;
-      const key = parsed.limit === PIPELINE_IMAGE_LIMIT_NAMES.imagesPerRun ? 'images' : 'usd';
+      const key = parsed.limit === what.names.imagesPerRun ? 'images' : 'usd';
       if (parsed.kind === 'allow') allow[key] += parsed.amount;
       else {
         const base = Number(limits[parsed.limit]);
@@ -132,8 +172,8 @@ export function createPipelineImageHold({ imageLimits, pipelines = null, stopRun
 
   function capFailure(entry) {
     return {
-      code: OPENAI_IMAGE_DAILY_CAP_REACHED_CODE,
-      message: openAIImageCapRefusalText({ tryNumber: 1, refusal: { spentUsd: entry.used, estimateUsd: entry.asking, capUsd: entry.max } }),
+      code: cap.code,
+      message: openAIImageCapRefusalText({ tryNumber: 1, refusal: { spentUsd: entry.used, estimateUsd: entry.asking, capUsd: entry.max }, label: cap.label, unit: 'step' }),
     };
   }
 
@@ -143,22 +183,22 @@ export function createPipelineImageHold({ imageLimits, pipelines = null, stopRun
       return {
         kind: 'unreadable',
         card: {
-          question: `${head} cannot check its image limits: the image bookings cannot be read.`,
+          question: `${head} cannot check its ${what.one} limits: the ${what.bookings} cannot be read.`,
           options: [IMAGE_HOLD_RETRY, IMAGE_HOLD_STOP],
-          detail: 'Nothing was sent. Check again once the relay can read its image bookings, or stop the run.',
+          detail: `Nothing was sent. Check again once the relay can read its ${what.bookings}, or stop the run.`,
         },
       };
     }
     const entry = answer.crossed[0];
-    const labels = imageHoldLabels(entry);
-    const images = entry.limit === PIPELINE_IMAGE_LIMIT_NAMES.imagesPerRun;
+    const labels = imageHoldLabels(entry, what);
+    const images = entry.limit === what.names.imagesPerRun;
     const figures = images
-      ? `This run has used ${plural(entry.used, 'image', 'images')} of ${entry.max}, and the step asks for ${entry.asking} more.`
-      : `The pipeline's estimated image spend today is ${money(entry.used)} of ${money(entry.max)}, and the step's estimate is ${money(entry.asking)}.`;
+      ? `This run has used ${plural(entry.used, what.one, what.many)} of ${entry.max}, and the step asks for ${entry.asking} more.`
+      : `The pipeline's estimated ${what.spend} today is ${money(entry.used)} of ${money(entry.max)}, and the step's estimate is ${money(entry.asking)}.`;
     return {
       kind: entry.limit,
       card: {
-        question: `${head} would pass the pipeline's ${images ? 'images per run' : 'image spend per day'} limit.`,
+        question: `${head} would pass the pipeline's ${images ? what.perRun : `${what.spend} per day`} limit.`,
         options: [labels.allow, labels.raise, IMAGE_HOLD_STOP],
         detail: `${figures} Nothing was sent. Allow more for this run, raise the pipeline's limit for the runs to come (this run counts it as its allow), or stop the run.`,
       },
@@ -183,11 +223,11 @@ export function createPipelineImageHold({ imageLimits, pipelines = null, stopRun
     });
     if (answer?.ok) return { ok: true, reservation: answer.reservation };
     const crossed = Array.isArray(answer?.crossed) ? answer.crossed : [];
-    const cap = crossed.find((entry) => entry.limit === PIPELINE_IMAGE_LIMIT_NAMES.relayCap);
-    if (cap) return { ok: false, failed: capFailure(cap) };
-    if (!answer?.unreadable && !crossed.length) return { ok: false, failed: { code: 'image_limits', message: 'the image limits could not be checked' } };
+    const capped = crossed.find((entry) => entry.limit === what.names.relayCap);
+    if (capped) return { ok: false, failed: capFailure(capped) };
+    if (!answer?.unreadable && !crossed.length) return { ok: false, failed: { code: `${what.code}_limits`, message: `the ${what.one} limits could not be checked` } };
     const { kind, card } = cardFor(ctx, answer);
-    ctx.setState({ __imageHold: { kind, card } });
+    ctx.setState({ [KEY]: { kind, card } });
     ctx.hold(card);
     return { ok: false, held: true };
   }
@@ -214,13 +254,13 @@ export function createPipelineImageHold({ imageLimits, pipelines = null, stopRun
     pipelines.update({ kind: 'person' }, ctx.pipeline.id, {
       model: { ...model, limits },
       version: head.version,
-      note: `image limit ${parsed.limit} raised to ${parsed.amount} from the hold card of run ${ctx.run?.seq ?? ''}`,
+      note: `${what.one} limit ${parsed.limit} raised to ${parsed.amount} from the hold card of run ${ctx.run?.seq ?? ''}`,
     });
   }
 
   // The same card again: an answer that does not count (another relay's Allow, a text) keeps the step held.
   function holdAgain(ctx) {
-    const { card } = ctx.state().__imageHold;
+    const { card } = ctx.state()[KEY];
     ctx.resume();
     ctx.hold(card);
   }
@@ -230,17 +270,17 @@ export function createPipelineImageHold({ imageLimits, pipelines = null, stopRun
    * 'kept' (held again), or null when it is not this hold's card.
    */
   function onAnswer(ctx, event) {
-    const state = ctx.state().__imageHold;
+    const state = ctx.state()[KEY];
     if (event?.kind !== 'card_answered' || !isMap(state?.card)) return null;
     const data = isMap(event.data) ? event.data : {};
     if (data.dismissed) return 'kept';
     const label = text(data.choice) || text(data.answer);
     if (label === IMAGE_HOLD_STOP) {
-      ctx.setState({ __imageHold: null });
+      ctx.setState({ [KEY]: null });
       try {
         stopRun(ctx.run.id, { action: 'stop', actor: { kind: 'person' } });
       } catch (error) {
-        ctx.fail({ code: 'image_limit', message: `stopped at the image limit card (${error?.message || error})` });
+        ctx.fail({ code: `${what.code}_limit`, message: `stopped at the ${what.one} limit card (${error?.message || error})` });
       }
       return 'stopped';
     }
@@ -249,11 +289,11 @@ export function createPipelineImageHold({ imageLimits, pipelines = null, stopRun
       return 'kept';
     }
     if (label === IMAGE_HOLD_RETRY) {
-      ctx.setState({ __imageHold: null });
+      ctx.setState({ [KEY]: null });
       ctx.resume();
       return 'resume';
     }
-    const parsed = parseImageHoldLabel(label);
+    const parsed = parseImageHoldLabel(label, what);
     if (!parsed || !own(answerRow(data.askId)?.via)) {
       holdAgain(ctx);
       return 'kept';
@@ -266,7 +306,7 @@ export function createPipelineImageHold({ imageLimits, pipelines = null, stopRun
         warn(`the pipeline limit was not raised: ${error?.message || error}`);
       }
     }
-    ctx.setState({ __imageHold: null });
+    ctx.setState({ [KEY]: null });
     ctx.resume();
     return 'resume';
   }

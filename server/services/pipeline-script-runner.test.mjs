@@ -21,6 +21,7 @@ import {
   validScriptId,
 } from './pipeline-script-runner.mjs';
 import { checkPortValue } from '../../shared/pipeline-ports.mjs';
+import { pointSqliteTempDir } from './database-file.mjs';
 
 const NODE = process.execPath;
 
@@ -98,6 +99,7 @@ test('paths: the log, inputs and result of a step sit in <data>/pipelines/runs/<
   assert.equal(paths.log, path.join(paths.runDir, 'stp_1.log'));
   assert.equal(paths.inputs, path.join(paths.runDir, 'stp_1.inputs.json'));
   assert.equal(paths.outputs, path.join(paths.runDir, 'stp_1.outputs.json'));
+  assert.equal(paths.scripts, path.join(paths.runDir, 'stp_1.scripts'));
   assert.equal(scriptPaths('/data', 'run_1', 'stp_1', path.join('/', 'peer')).runDir, path.join('/', 'peer', 'run_1'));
   assert.equal(isInside(path.join('/', 'a'), path.join('/', 'a', 'b')), true);
   assert.equal(isInside(path.join('/', 'a'), path.join('/', 'a')), true);
@@ -125,6 +127,19 @@ test('env: only the allowed names pass; tokens, peer and provider keys never rea
   const env = scriptEnv(source, { OAR_RUN_ID: 'run_1' });
   assert.deepEqual(Object.keys(env).sort(), ['CUDA_VISIBLE_DEVICES', 'NVIDIA_VISIBLE_DEVICES', 'OAR_RUN_ID', 'PATH', 'Path', 'SystemRoot']);
   assert.ok(!ENV_ALLOWED.some((name) => /TOKEN|KEY|SECRET|PASSWORD|OAR_|COPILOT|NODE_OPTIONS/.test(name)));
+});
+
+test('env: a script gets the temp folder from before the relay pointed SQLite\'s into its data folder', (t) => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'oar-script-env-'));
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  const source = { PATH: '/usr/bin', TEMP: '/home/dev/temp', TMP: '/home/dev/tmp' };
+  const pointed = pointSqliteTempDir(dataDir, { platform: 'win32', env: source, logger: null });
+  assert.equal(source.TMP, pointed, 'the relay itself runs on the data folder\'s tmp/');
+  const env = scriptEnv(source, { OAR_RUN_ID: 'run_1' });
+  assert.equal(env.TEMP, '/home/dev/temp');
+  assert.equal(env.TMP, '/home/dev/tmp');
+  assert.ok(!Object.values(env).includes(pointed), 'no name of the script\'s points at the data folder');
+  assert.equal(source.TMP, pointed, 'the relay\'s own environment stays as it is');
 });
 
 test('cwd: inside the workspace root only; .., absolute paths and links out are refused', async (t) => {
@@ -195,6 +210,35 @@ test('a script runs as an argv list without a shell, in its cwd, with the OAR_ v
   assert.ok(log.endsWith('# exit 0\n'), log);
 });
 
+test('onSpawn hears the pid right after the spawn, before the job assign has answered', async (t) => {
+  const p = place(t);
+  const { EventEmitter } = await import('node:events');
+  const child = Object.assign(new EventEmitter(), { pid: 4242, stdout: new EventEmitter(), stderr: new EventEmitter() });
+  let answer;
+  const assigned = [];
+  const job = {
+    // Never answers until the test lets it (a hung PowerShell round trip).
+    assign: (pid) => { assigned.push(pid); return new Promise((resolve) => { answer = resolve; }); },
+    end() {},
+    kill() {},
+  };
+  const spawned = [];
+  const starting = startScript({
+    dataDir: p.data, workspaceRoot: p.root, runId: 'run_1', stepId: 'stp_s', cwd: 'work', command: [NODE, '-e', ''],
+    platform: 'win32', scriptJob: async () => job, spawnImpl: () => child, onSpawn: (pid) => spawned.push(pid),
+  });
+  const until = Date.now() + 10_000;
+  while (!assigned.length && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(assigned, [4242], 'the assign is pending');
+  assert.deepEqual(spawned, [4242], 'onSpawn was called before it answered');
+  answer(true);
+  const started = await starting;
+  assert.deepEqual([started.ok, started.pid], [true, 4242]);
+  assert.deepEqual(spawned, [4242], 'once');
+  child.emit('close', 1, null);
+  assert.equal((await started.done).code, 'script_exit');
+});
+
 test('bad ids are refused before any path is made', async (t) => {
   const p = place(t);
   for (const [runId, stepId] of [['../escape', 'stp_1'], ['run_1', '..\\x'], ['run_1', 'a/b']]) {
@@ -254,7 +298,7 @@ test('result files: paths in the cwd or the run directory become refs; paths out
   });
   assert.equal(good.result.ok, true, JSON.stringify(good.result));
   const { mesh, frames, sheet, shots, note } = good.result.outputs;
-  assert.deepEqual(mesh, { relay: 'this', path: path.join(p.work, 'mesh.glb'), bytes: 9, sha256: createHash('sha256').update('glb-bytes').digest('hex') });
+  assert.deepEqual(mesh, { relay: 'this', path: path.join(p.work, 'mesh.glb'), bytes: 9, sha256: createHash('sha256').update('glb-bytes').digest('hex'), mime: 'text/plain' });
   assert.deepEqual(frames, { relay: 'this', path: path.join(p.work, 'frames'), files: 2, extensions: ['png'] });
   assert.equal(sheet.path, path.join(p.data, 'pipelines', 'runs', 'run_1', 'sheet.png'));
   assert.deepEqual([sheet.width, sheet.height, sheet.mime], [64, 32, 'image/png'], 'measured, not the claimed 10 x 5 gif');
@@ -297,7 +341,7 @@ test('result files: a list of files written as items: image gets the same refs a
 test('result files: type and dimensions are measured, never the result\'s claims; a claimed width or type does not pass a port\'s limits', async (t) => {
   const p = place(t);
   fs.writeFileSync(path.join(p.work, 'big.png'), pngBytes(64, 32));
-  fs.writeFileSync(path.join(p.work, 'fake.png'), 'not an image');
+  fs.writeFileSync(path.join(p.work, 'fake.png'), Buffer.from([0x00, 0x6e, 0x6f, 0xfe, 0x80]));
   const runDir = path.join(p.data, 'pipelines', 'runs', 'run_1');
   const ports = [{ name: 'big', type: 'image' }, { name: 'fake', type: 'image' }];
   const outputs = { big: { path: 'big.png', width: 10, height: 5, mime: 'image/gif', seconds: 3 }, fake: { path: 'fake.png', mime: 'image/png', width: 10, height: 10 } };

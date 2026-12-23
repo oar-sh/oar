@@ -169,6 +169,16 @@ export function imageSpendSettingsLine(state) {
 }
 
 /**
+ * The settings line from a raw spend state (an answer or a socket event):
+ * imageSpendSettingsLine, or "Today's <what> spend is not known yet."
+ * The audio cap's line reads its state the same way.
+ */
+export function spendSettingsLineText(raw, what = 'image') {
+  const state = normalizeImageSpendState(raw);
+  return state ? imageSpendSettingsLine(state) : `Today's ${what} spend is not known yet.`;
+}
+
+/**
  * The image chat's banner: `{ kind: 'reached' | 'warning', text }`, or null
  * when the spend is below the warning mark (or there is no cap).
  */

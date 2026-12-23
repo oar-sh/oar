@@ -376,6 +376,8 @@ export function createSdkMessageNormalizer() {
       payload: {
         text: formatToolActivityText(toolName, input),
         subagentRunId: subagentRunIdFor(parentToolUseId),
+        // A tool call starts here (shared/worker-runtime/turn-started.mjs).
+        toolCall: true,
       },
     });
     return actions;

@@ -2,7 +2,8 @@
  * The environment a session worker is launched with.
  *
  * buildSessionWorkerLaunchEnv() is the relay's base, built once at its start
- * from its own environment: no inherited agent token, and the package root,
+ * from its own environment: no inherited agent token, the user's own temp
+ * folder (not the data folder's tmp/ the relay points SQLite at), and the package root,
  * server folder, config file, relay tools and log folder filled in where the
  * environment names none.
  *
@@ -16,6 +17,8 @@ import path from 'node:path';
 
 import { AGENT_TOKEN_ENV, STEP_TOKEN_ENV, TOOLS_POLICY_ENV } from '../../shared/relay-credentials.mjs';
 import { toolsPolicyLaunchRefusal } from './conversation-tools-policy.mjs';
+import { SESSION_TOOLS_ENV, readSessionTools } from '../../shared/session-tools.mjs';
+import { restoreSqliteTempEnv } from './database-file.mjs';
 import { resolveCopilotSdkLaunchPath } from '../copilot-sdk-runtime.mjs';
 import { applyClaudeApiProviderEnvironment, applyClaudeCloudProviderEnvironment, applyClaudeProviderEnvironment, applyCopilotSdkProviderEnvironment, applyCursorProviderEnvironment, applyDeepSeekProviderEnvironment, applyGrokProviderEnvironment, applyOpenAIProviderEnvironment } from './session-worker-launch-service.mjs';
 
@@ -26,7 +29,9 @@ import { applyClaudeApiProviderEnvironment, applyClaudeCloudProviderEnvironment,
  * @param {string} paths.configPath the relay's config file (COPILOT_WEB_RELAY_CONFIG)
  */
 export function buildSessionWorkerLaunchEnv({ repoRoot, serverDir, configPath }) {
-  const next = { ...process.env };
+  // Workers and the CLIs they start keep the user's TEMP/TMP (SQLITE_TMPDIR):
+  // only the relay's own SQLite writes into the data folder's tmp/.
+  const next = restoreSqliteTempEnv({ ...process.env });
   // Each session gets its own agent token (buildSessionWorkerLaunchEnvWithAgentToken);
   // one this relay inherited (started from an agent's shell) is never passed on.
   delete next[AGENT_TOKEN_ENV];
@@ -186,10 +191,12 @@ function buildSessionWorkerLaunchEnvForSession(deps, targetSessionId) {
 // The session's environment plus its agent token: OAR_AGENT_TOKEN is what the
 // worker, its CLI, the CLI's tools and MCP servers authenticate with. It opens
 // only the routes agents may use (shared/relay-route-policy.mjs).
-// A conversation with a tools policy (S3.7, read from its row at every
+// A conversation with a tools policy (read from its row at every
 // launch) gets OAR_TOOLS_POLICY and its step token as well: its worker gives
 // the CLI step_result alone. Under a provider that cannot enforce that the
 // launch throws (no worker, a launch note without any token in it).
+// Every launch also gets OAR_SESSION_TOOLS, the session's tool selection as
+// its worker applies it (shared/session-tools.mjs; not a secret).
 function buildSessionWorkerLaunchEnvWithAgentToken(deps, targetSessionId) {
   const { stmts, agentTokenForConversation, readToolsPolicy, mintStepToken } = deps;
   const env = buildSessionWorkerLaunchEnvForSession(deps, targetSessionId);
@@ -204,6 +211,7 @@ function buildSessionWorkerLaunchEnvWithAgentToken(deps, targetSessionId) {
   delete next[STEP_TOKEN_ENV];
   delete next[TOOLS_POLICY_ENV];
   if (agentToken) next[AGENT_TOKEN_ENV] = agentToken;
+  next[SESSION_TOOLS_ENV] = JSON.stringify(readSessionTools(stmts.getConvAnyStatus?.get?.(conversationId)?.tools_json));
   const policy = readToolsPolicy(conversationId);
   if (!policy) return next;
   const refusal = toolsPolicyLaunchRefusal(policy, String(runtimeSession?.provider_type || 'github').trim().toLowerCase());

@@ -12,6 +12,7 @@ import Database from 'better-sqlite3';
 import { applySchema } from '../db-schema.mjs';
 import { OWNER_HASH_SETTING_KEY } from './owner-secret-store.mjs';
 import { OWNER_TOKEN_LAST_USE_SETTING_KEY } from './owner-token-use.mjs';
+import { isGuardedDb, isGuardedStatement } from './storage-health-service.mjs';
 import {
   DB_FILE_NAME,
   LEGACY_DB_FILE_NAME,
@@ -22,10 +23,16 @@ import {
   defaultCliDbPath,
   holdsStartupOnly,
   openRelayDatabase,
+  pointSqliteTempDir,
+  restoreSqliteTempEnv,
+  SQLITE_TEMP_DIR_NAME,
   renameWithRetry,
   resolveDatabaseFile,
   settleDatabaseFile,
   sideFiles,
+  readDatabase,
+  setAsideDatabase,
+  sqliteFilePath,
 } from './database-file.mjs';
 
 const NOW = new Date('2026-11-03T09:15:00.000Z');
@@ -302,6 +309,23 @@ test('oar.db newer: copilot.db with its -wal and -shm is set aside as copilot.db
   }
 });
 
+test('both names, oar.db a link: its -wal is copied from beside the file it points to, so its latest changes count', (t) => {
+  const dir = fs.realpathSync(tempDir());
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const data = path.join(dir, 'data');
+  const target = path.join(dir, 'elsewhere', 'real.db');
+  // Its only stamp is in its -wal, beside the target: newer than copilot.db's.
+  writeHotWalDatabase(target, {}, '2026-11-02T00:00:00.000Z');
+  writeDatabase(copilot(data), { marker: 'old', setting: '2026-10-15T00:00:00.000Z' });
+  try { fs.symlinkSync(target, oar(data)); } catch (error) { return t.skip(`no symlinks here: ${error.code}`); }
+  const { result } = settle(data);
+  assert.equal(result.status, 'set-aside', JSON.stringify(result));
+  assert.equal(setting(target, 'late'), 'in the wal');
+  // The adoption's copy of the pinned database, the same way.
+  const earlier = fs.readFileSync(path.join(import.meta.dirname, 'earlier-database-service.mjs'), 'utf8');
+  assert.match(earlier, /const from = sideFiles\(sqliteFilePath\(pinnedDb, \{ fsImpl \}\)\);\n\s+for \(const \[i, name\] of sideFiles\(dbName\)\.entries\(\)\) \{\n\s+if \(exists\(from\[i\]\)\) fsImpl\.copyFileSync\(from\[i\], path\.join\(pinnedCopy, name\)\);/);
+});
+
 test('the same latest changes, two identical files, or a copilot.db without a single stamp: set aside', () => {
   for (const variant of ['same', 'identical', 'schema-only', 'zero-bytes', 'neither-has-stamps']) {
     const dir = tempDir();
@@ -468,6 +492,7 @@ test('the start-up allowlist is the keys and tables a real start writes, and not
     'push_vapid_private_key',
     'push_vapid_public_key',
     'relay_last_exit',
+    'storage.probe.at',
   ]);
   assert.ok(STARTUP_SETTING_KEYS.includes(OWNER_HASH_SETTING_KEY), 'the owner hash copy every start writes');
   assert.ok(STARTUP_SETTING_KEYS.includes(OWNER_TOKEN_LAST_USE_SETTING_KEY), 'the use record every start begins');
@@ -806,6 +831,7 @@ function heldDatabase(failures, code = 'SQLITE_IOERR_TRUNCATE') {
     clock: () => now,
     sleep: (ms) => { seen.slept.push(ms); now += ms; },
     logger: { warn: (line) => seen.warned.push(line) },
+    pointTempDir: false,
   };
   return { FakeDatabase, seen, options };
 }
@@ -816,7 +842,7 @@ test('Windows: a database a relay just ended still holds is opened again every 1
   assert.equal(db.try, 4);
   assert.deepEqual(seen.slept, [100, 100, 100]);
   assert.equal(seen.closed, 3, 'each refused open is closed');
-  assert.deepEqual(seen.pragmas, Array(4).fill('journal_mode = WAL'));
+  assert.deepEqual(seen.pragmas, [...Array(4).fill('journal_mode = WAL'), 'busy_timeout = 5000'], 'the open relay waits 5 s on a held database again');
   assert.deepEqual(seen.warned, ['[data] C:\\relay\\oar.db opened after 300 ms (4 tries): another process held it.']);
 });
 
@@ -827,6 +853,40 @@ test('Windows: still held after the wait (5 s by default), the open fails with S
   assert.equal(seen.opens, 51);
   assert.equal(seen.closed, 51);
   assert.deepEqual(seen.warned, []);
+});
+
+test('a database another connection holds locked: the open gives up within its waitMs, not after SQLite\'s own 5 s', (t) => {
+  const dir = tempDir();
+  const file = path.join(dir, DB_FILE_NAME);
+  const holder = new Database(file);
+  t.after(() => { try { holder.close(); } catch {} fs.rmSync(dir, { recursive: true, force: true }); });
+  holder.exec('CREATE TABLE t (x)');
+  holder.exec('BEGIN EXCLUSIVE');
+  const started = Date.now();
+  assert.throws(() => openRelayDatabase(Database, file, { platform: 'win32', waitMs: 300, logger: null, pointTempDir: false }), (error) => /^SQLITE_BUSY/.test(error.code));
+  const took = Date.now() - started;
+  assert.ok(took < 2500, `gave up after ${took} ms at waitMs 300`);
+  holder.exec('COMMIT');
+  const db = openRelayDatabase(Database, file, { platform: 'win32', waitMs: 300, logger: null, pointTempDir: false });
+  try {
+    assert.equal(db.pragma('busy_timeout', { simple: true }), 5000, 'once open, the relay waits 5 s on a held database');
+  } finally {
+    db.close();
+  }
+});
+
+test('without a waitMs (0, the default off Windows), the open keeps SQLite\'s own 5 s wait on a held database', () => {
+  for (const [platform, extra] of [['linux', {}], ['darwin', {}], ['win32', { waitMs: 0 }]]) {
+    const timeouts = [];
+    class FakeDatabase {
+      constructor(file, opts) { timeouts.push(opts?.timeout); }
+      pragma() { return 'wal'; }
+      prepare() { return { get: () => ({}) }; }
+      close() {}
+    }
+    openRelayDatabase(FakeDatabase, 'oar.db', { platform, pointTempDir: false, logger: null, ...extra });
+    assert.deepEqual(timeouts, [5000], platform);
+  }
 });
 
 test('each code of a held database is waited out; any other error, and any error off Windows, fails at once', () => {
@@ -850,13 +910,185 @@ test('each code of a held database is waited out; any other error, and any error
 test('a real database opens in WAL mode, a new one is created', () => {
   const dir = tempDir();
   try {
-    const db = openRelayDatabase(Database, path.join(dir, DB_FILE_NAME), { logger: {} });
+    const db = openRelayDatabase(Database, path.join(dir, DB_FILE_NAME), { logger: {}, env: {} });
     try {
       assert.equal(db.pragma('journal_mode', { simple: true }), 'wal');
     } finally {
       db.close();
     }
     assert.ok(fs.existsSync(path.join(dir, DB_FILE_NAME)));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a linked database is opened, and its schema read, at the file the link points to, so its -wal and -shm sit there on every platform', (t) => {
+  const dir = tempDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const target = path.join(dir, 'elsewhere.db');
+  fs.writeFileSync(target, '');
+  try { fs.symlinkSync(target, oar(dir)); } catch (error) { return t.skip(`no symlinks here: ${error.code}`); }
+  const real = fs.realpathSync(target);
+  assert.equal(sqliteFilePath(oar(dir)), real);
+  assert.equal(sqliteFilePath(path.join(dir, 'none.db')), path.join(dir, 'none.db'), 'a path that does not resolve stays as it is');
+  const { FakeDatabase, options } = heldDatabase(0);
+  assert.equal(openRelayDatabase(FakeDatabase, oar(dir), { platform: 'win32', ...options }).file, real);
+  const asked = [];
+  checkDatabaseFile(resolveDatabaseFile(dir), { schemaRefusal: (file) => { asked.push(file); return null; } });
+  assert.deepEqual(asked, [real]);
+});
+
+test('the opens before the start read a linked database at the file it points to, where the relay keeps its -wal', (t) => {
+  const dir = fs.realpathSync(tempDir());
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const target = path.join(dir, 'elsewhere', 'real.db');
+  writeDatabase(target, { setting: '2026-11-01T00:00:00.000Z' });
+  const data = path.join(dir, 'data');
+  fs.mkdirSync(data);
+  try { fs.symlinkSync(target, oar(data)); } catch (error) { return t.skip(`no symlinks here: ${error.code}`); }
+  const opened = [];
+  class RecordingDatabase extends Database {
+    constructor(file, options) { super(file, options); opened.push(String(file)); }
+  }
+  readDatabase(RecordingDatabase, oar(data), { readonly: true });
+  holdsStartupOnly(RecordingDatabase, oar(data));
+  const aside = setAsideDatabase({ dir: data, name: DB_FILE_NAME, suffix: 'older-test', Database: RecordingDatabase, rename: fs.renameSync });
+  assert.equal(aside.ok, true);
+  assert.deepEqual(opened, [target, target, target]);
+  // The adoption's checkpoint of the pinned database, too.
+  const earlier = fs.readFileSync(path.join(import.meta.dirname, 'earlier-database-service.mjs'), 'utf8');
+  assert.match(earlier, /new Database\(sqliteFilePath\(pinnedDb, \{ fsImpl \}\), \{ fileMustExist: true \}\)/);
+});
+
+test('a -wal with changes beside a linked oar.db and none beside its target stops the start; an empty one, a -shm, one beside both or an unlinked database\'s -wal does not', (t) => {
+  const dir = fs.realpathSync(tempDir());
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const data = path.join(dir, 'data');
+  const target = path.join(dir, 'elsewhere', 'real.db');
+  fs.mkdirSync(data);
+  fs.mkdirSync(path.dirname(target));
+  fs.writeFileSync(target, '');
+  try { fs.symlinkSync(target, oar(data)); } catch (error) { return t.skip(`no symlinks here: ${error.code}`); }
+  const refusal = (where) => checkDatabaseFile(resolveDatabaseFile(where), { schemaRefusal: () => null }).refusal;
+  const link = oar(data);
+  fs.writeFileSync(`${link}-wal`, '');
+  fs.writeFileSync(`${link}-shm`, 'x'.repeat(32768));
+  assert.equal(refusal(data), null, 'a zero-byte -wal and a -shm hold no changes');
+  fs.writeFileSync(`${link}-wal`, 'x'.repeat(4096));
+  const line = `[data] Not starting: ${link}-wal lies beside the link ${link} and holds changes not yet written into ${target}, the file it points to, which has no -wal with changes. `
+    + `Start the previous version once so it writes them in, or move ${link}-wal (and ${link}-shm) beside ${target}, then start again.`;
+  assert.equal(refusal(data), line);
+  // The first step of the start, before the adoption opens anything.
+  const opened = [];
+  class Recording { constructor(file) { opened.push(file); throw new Error('not opened'); } }
+  assert.deepEqual(settleDatabaseFile({ dataDir: data, Database: Recording, logger: {} }), { status: 'refused', error: line });
+  assert.deepEqual(opened, []);
+  fs.writeFileSync(`${target}-wal`, '');
+  fs.writeFileSync(`${target}-shm`, Buffer.alloc(32768));
+  assert.equal(refusal(data), line, 'an empty -wal and a -shm beside the target, as a read-only open leaves them, hide nothing');
+  fs.writeFileSync(`${target}-wal`, 'x'.repeat(4096));
+  assert.equal(refusal(data), null, 'a -wal beside the target too: SQLite reads that one (the gate\'s stale and live case)');
+  const plain = path.join(dir, 'plain');
+  fs.mkdirSync(plain);
+  fs.writeFileSync(oar(plain), '');
+  fs.writeFileSync(`${oar(plain)}-wal`, 'x'.repeat(4096));
+  assert.equal(refusal(plain), null, 'no link: the -wal is the database\'s own');
+});
+
+test('the relay\'s database comes with the storage guard on, and SQLite\'s temp folder in the data folder\'s tmp/', () => {
+  const dir = tempDir();
+  try {
+    fs.mkdirSync(path.join(dir, SQLITE_TEMP_DIR_NAME));
+    fs.writeFileSync(path.join(dir, SQLITE_TEMP_DIR_NAME, 'etilqs_from_a_dead_relay'), 'x');
+    const env = { SQLITE_TMPDIR: '/home/dev/own-temp' };
+    const noted = [];
+    const lines = [];
+    const db = openRelayDatabase(Database, path.join(dir, DB_FILE_NAME), { logger: { log: (line) => lines.push(line) }, env, platform: 'linux', onStorageError: (error) => noted.push(error) });
+    try {
+      assert.equal(isGuardedDb(db), true);
+      assert.equal(isGuardedStatement(db.prepare('SELECT 1')), true);
+      assert.equal(env.SQLITE_TMPDIR, path.join(dir, SQLITE_TEMP_DIR_NAME));
+      assert.deepEqual(fs.readdirSync(path.join(dir, SQLITE_TEMP_DIR_NAME)), [], 'what a dead process left is gone');
+      assert.deepEqual(lines, [`[data] removed 1 stale temp file(s) from ${path.join(dir, SQLITE_TEMP_DIR_NAME)}.`]);
+      assert.deepEqual(restoreSqliteTempEnv({ SQLITE_TMPDIR: env.SQLITE_TMPDIR }, { env }), { SQLITE_TMPDIR: '/home/dev/own-temp' });
+    } finally {
+      db.close();
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('pointSqliteTempDir removes only regular etilqs_* files in tmp/ itself; a user\'s file, a folder and a link stay', () => {
+  const dir = tempDir();
+  try {
+    const tmp = path.join(dir, SQLITE_TEMP_DIR_NAME);
+    fs.mkdirSync(path.join(tmp, 'etilqs_folder'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, 'etilqs_folder', 'etilqs_inner'), 'x');
+    fs.writeFileSync(path.join(tmp, 'notes.txt'), 'mine');
+    fs.writeFileSync(path.join(tmp, 'etilqs_stale'), 'x');
+    const outside = path.join(dir, 'outside.txt');
+    fs.writeFileSync(outside, 'mine');
+    let linked = true;
+    try { fs.symlinkSync(outside, path.join(tmp, 'etilqs_link')); } catch { linked = false; }
+    const lines = [];
+    pointSqliteTempDir(dir, { env: {}, platform: 'linux', logger: { log: (line) => lines.push(line) } });
+    assert.deepEqual(fs.readdirSync(tmp).sort(), ['etilqs_folder', ...(linked ? ['etilqs_link'] : []), 'notes.txt']);
+    assert.deepEqual(fs.readdirSync(path.join(tmp, 'etilqs_folder')), ['etilqs_inner']);
+    assert.equal(fs.readFileSync(outside, 'utf8'), 'mine');
+    assert.deepEqual(lines, [`[data] removed 1 stale temp file(s) from ${tmp}.`]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('pointSqliteTempDir leaves a symlinked tmp/ and its target alone', (t) => {
+  const dir = tempDir();
+  try {
+    const elsewhere = path.join(dir, 'elsewhere');
+    fs.mkdirSync(elsewhere);
+    fs.writeFileSync(path.join(elsewhere, 'etilqs_x'), 'x');
+    fs.writeFileSync(path.join(elsewhere, 'notes.txt'), 'mine');
+    const data = path.join(dir, 'data');
+    fs.mkdirSync(data);
+    try { fs.symlinkSync(elsewhere, path.join(data, SQLITE_TEMP_DIR_NAME), 'dir'); } catch (error) {
+      t.skip(`no symlinks here: ${error.code}`);
+      return;
+    }
+    const lines = [];
+    pointSqliteTempDir(data, { env: {}, platform: 'linux', logger: { log: (line) => lines.push(line) } });
+    assert.equal(fs.lstatSync(path.join(data, SQLITE_TEMP_DIR_NAME)).isSymbolicLink(), true);
+    assert.deepEqual(fs.readdirSync(elsewhere).sort(), ['etilqs_x', 'notes.txt']);
+    assert.deepEqual(lines, []);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('pointSqliteTempDir: TMP and TEMP on Windows, SQLITE_TMPDIR elsewhere; children get the values it replaced, unset ones stay unset', () => {
+  const dir = tempDir();
+  try {
+    const windows = { TMP: 'R:\\temp', Path: 'C:\\Windows' };
+    const pointed = pointSqliteTempDir(dir, { env: windows, platform: 'win32', logger: null });
+    assert.equal(pointed, path.join(dir, SQLITE_TEMP_DIR_NAME));
+    assert.ok(fs.statSync(pointed).isDirectory());
+    assert.deepEqual(windows, { TMP: pointed, TEMP: pointed, Path: 'C:\\Windows' });
+    // A copied environment can spell the names in another case.
+    assert.deepEqual(restoreSqliteTempEnv({ Tmp: pointed, temp: pointed, Path: 'C:\\Windows' }, { env: windows }), { TMP: 'R:\\temp', Path: 'C:\\Windows' });
+
+    const posix = { HOME: '/home/dev' };
+    pointSqliteTempDir(dir, { env: posix, platform: 'linux', logger: null });
+    assert.deepEqual(posix, { HOME: '/home/dev', SQLITE_TMPDIR: pointed });
+    assert.deepEqual(restoreSqliteTempEnv({ ...posix }, { env: posix }), { HOME: '/home/dev' });
+
+    // Pointed at another folder later: the first originals still go to children.
+    const other = path.join(dir, 'other');
+    pointSqliteTempDir(other, { env: posix, platform: 'linux', logger: null });
+    assert.equal(posix.SQLITE_TMPDIR, path.join(other, SQLITE_TEMP_DIR_NAME));
+    assert.deepEqual(restoreSqliteTempEnv({ ...posix }, { env: posix }), { HOME: '/home/dev' });
+
+    // An environment never pointed passes unchanged.
+    assert.deepEqual(restoreSqliteTempEnv({ SQLITE_TMPDIR: '/x' }, { env: {} }), { SQLITE_TMPDIR: '/x' });
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

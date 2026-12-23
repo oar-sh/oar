@@ -34,6 +34,14 @@ import {
   formatOpenAIImageUsd,
 } from '../../shared/openai-image-spend.mjs';
 import {
+  OPENAI_AUDIO_BOOKING_BILLING,
+  OPENAI_AUDIO_COST_SOURCES,
+  OPENAI_AUDIO_DAILY_CAP_DEFAULT_USD,
+  OPENAI_AUDIO_DAILY_CAP_REACHED_CODE,
+  OPENAI_AUDIO_SPEND_SETTING_KEYS,
+  OPENAI_AUDIO_USAGE_EVENT,
+} from '../../shared/openai-audio-spend.mjs';
+import {
   estimateOpenAIImageCost,
   openAIImageBookingModel,
   openAIImageCostFloor,
@@ -109,14 +117,16 @@ export function openAIImageTryCharge({ tried, request }) {
  * (`refusal`: reserveTry's). On the first try nothing went to OpenAI; on the
  * second the first may have been billed.
  */
-export function openAIImageCapRefusalText({ tryNumber = 1, refusal = {} } = {}) {
+export function openAIImageCapRefusalText({ tryNumber = 1, refusal = {}, label = 'image', unit = 'turn' } = {}) {
   const first = tryNumber <= 1;
+  // A chat turn is retried as a message; a pipeline step as a step.
+  const retry = unit === 'step' ? 'Retry the step.' : 'Retry the message.';
   if (refusal.unreadable) {
     return first
-      ? 'The relay could not read today\'s OpenAI image spend, so nothing was sent to OpenAI. Retry the message.'
-      : 'The first try may have been billed, and the relay could not read today\'s OpenAI image spend, so the second was not sent. Retry the message.';
+      ? `The relay could not read today's OpenAI ${label} spend, so nothing was sent to OpenAI. ${retry}`
+      : `The first try may have been billed, and the relay could not read today's OpenAI ${label} spend, so the second was not sent. ${retry}`;
   }
-  const figures = `today's estimated OpenAI image spend on this relay, ${formatOpenAIImageUsd(refusal.spentUsd)}, and this ${first ? 'turn' : 'try'}'s estimate, ${formatOpenAIImageUsd(refusal.estimateUsd)}, would pass the daily cap of ${formatOpenAIImageUsd(refusal.capUsd)}`;
+  const figures = `today's estimated OpenAI ${label} spend on this relay, ${formatOpenAIImageUsd(refusal.spentUsd)}, and this ${first ? unit : 'try'}'s estimate, ${formatOpenAIImageUsd(refusal.estimateUsd)}, would pass the daily cap of ${formatOpenAIImageUsd(refusal.capUsd)}`;
   return first
     ? `${figures.charAt(0).toUpperCase()}${figures.slice(1)}, so nothing was sent to OpenAI. ${CAP_REMEDY}`
     : `The first try may have been billed, and the daily cap stopped the second: ${figures}. ${CAP_REMEDY}`;
@@ -152,7 +162,22 @@ function countGeneratedImages(attachmentsJson) {
   }
 }
 
+/**
+ * The spend service of one OpenAI billing kind. Images are the default; the
+ * audio cap (shared/openai-audio-spend.mjs) is the same service with its own
+ * billing, setting keys, default cap, refusal code, event and words.
+ */
 export function createOpenAIImageSpendService({
+  billing = OPENAI_IMAGE_BOOKING_BILLING,
+  settingKeys = OPENAI_IMAGE_SPEND_SETTING_KEYS,
+  defaultCapUsd = OPENAI_IMAGE_DAILY_CAP_DEFAULT_USD,
+  reachedCode = OPENAI_IMAGE_DAILY_CAP_REACHED_CODE,
+  usageEvent = OPENAI_IMAGE_USAGE_EVENT,
+  estimateSource = OPENAI_IMAGE_COST_SOURCES.estimate,
+  // The word in the cap's texts and logs: 'image' or 'audio'.
+  label = 'image',
+  // The model name a booking row carries.
+  bookingModel = openAIImageBookingModel,
   tokenUsageService = null,
   // (key) → the app_settings value as text, '' when unset.
   readSetting = () => '',
@@ -182,20 +207,20 @@ export function createOpenAIImageSpendService({
 
   function readCap(nowMs) {
     const day = localDay(nowMs);
-    let capUsd = OPENAI_IMAGE_DAILY_CAP_DEFAULT_USD;
+    let capUsd = defaultCapUsd;
     let overrideDay = '';
     let overrideAt = '';
     try {
-      const raw = settingText(readSetting(OPENAI_IMAGE_SPEND_SETTING_KEYS.dailyCapUsd));
+      const raw = settingText(readSetting(settingKeys.dailyCapUsd));
       if (raw !== '') {
         const value = Number(raw);
         // A value that cannot be read keeps the default: never no cap.
         if (Number.isFinite(value) && value >= 0) capUsd = value;
       }
-      overrideDay = settingText(readSetting(OPENAI_IMAGE_SPEND_SETTING_KEYS.overrideDay));
-      overrideAt = settingText(readSetting(OPENAI_IMAGE_SPEND_SETTING_KEYS.overrideAt));
+      overrideDay = settingText(readSetting(settingKeys.overrideDay));
+      overrideAt = settingText(readSetting(settingKeys.overrideAt));
     } catch (error) {
-      warnOnce('settings', `[image-spend] the cap settings could not be read; the default cap applies: ${error?.message || error}`);
+      warnOnce('settings', `[${label}-spend] the cap settings could not be read; the default cap applies: ${error?.message || error}`);
     }
     const allowedToday = Boolean(overrideDay) && overrideDay === day;
     return { day, capUsd: capUsd > 0 ? capUsd : null, allowedToday, allowedAt: allowedToday ? (overrideAt || null) : null };
@@ -206,10 +231,10 @@ export function createOpenAIImageSpendService({
     if (!tokenUsageService?.readPeriods) return { today: 0, month: 0 };
     try {
       const periods = tokenUsageService.readPeriods({ provider: OPENAI_IMAGE_BOOKING_PROVIDER, now: nowMs });
-      const group = periods?.groups?.find((entry) => entry.billing === OPENAI_IMAGE_BOOKING_BILLING);
+      const group = periods?.groups?.find((entry) => entry.billing === billing);
       return { today: Number(group?.periods?.today?.costUsd || 0), month: Number(group?.periods?.month?.costUsd || 0) };
     } catch (error) {
-      warnOnce('read', `[image-spend] today's image spend could not be read: ${error?.message || error}`);
+      warnOnce('read', `[${label}-spend] today's ${label} spend could not be read: ${error?.message || error}`);
       return null;
     }
   }
@@ -268,7 +293,7 @@ export function createOpenAIImageSpendService({
     try {
       return Boolean(tokenUsageService.recordTurn(entry.args));
     } catch (error) {
-      warnOnce(`book:${error?.message || error}`, `[image-spend] booking an image try failed; it stays counted in memory: ${error?.message || error}`);
+      warnOnce(`book:${error?.message || error}`, `[${label}-spend] booking an ${label} try failed; it stays counted in memory: ${error?.message || error}`);
       return false;
     }
   }
@@ -282,7 +307,7 @@ export function createOpenAIImageSpendService({
       for (const earlier of unbooked) {
         if (tryRecord(earlier)) continue;
         if (earlier.day < today) {
-          logger?.warn?.(`[image-spend] an image try of ${earlier.day} (${formatOpenAIImageUsd(earlier.usd)}) could not be booked and is dropped with its day`);
+          logger?.warn?.(`[${label}-spend] an ${label} try of ${earlier.day} (${formatOpenAIImageUsd(earlier.usd)}) could not be booked and is dropped with its day`);
           continue;
         }
         kept.push(earlier);
@@ -290,23 +315,34 @@ export function createOpenAIImageSpendService({
       unbooked = kept;
     }
     if (tryRecord(entry)) return true;
-    if (!tokenUsageService?.recordTurn) warnOnce('no-service', '[image-spend] no token usage storage: image costs are counted in memory only');
-    else warnOnce('null', '[image-spend] the token usage tables are not there: image costs are counted in memory until they are');
+    if (!tokenUsageService?.recordTurn) warnOnce('no-service', `[${label}-spend] no token usage storage: ${label} costs are counted in memory only`);
+    else warnOnce('null', `[${label}-spend] the token usage tables are not there: ${label} costs are counted in memory until they are`);
     unbooked.push(entry);
     return false;
   }
 
-  // `pipeline`: { runId, stepId, images } of a pipeline step's try, or null.
+  // `pipeline`: { runId, stepId, images } of a pipeline step's image try, or
+  // { runId, stepId, clips, seconds } of an audio try; or null. The row's
+  // count column (`images`) holds the images or the clips.
   function bookingEntry({ conversationId, turnId, runId, model, atMs, charge, pipeline = null }) {
     const nowMs = now();
     const dayMs = Number.isFinite(atMs) && Math.abs(atMs - nowMs) <= AT_SKEW_MS ? atMs : nowMs;
+    const count = (value) => (Number.isInteger(value) ? value : null);
     const tag = pipeline?.runId
-      ? { pipeline: { runId: String(pipeline.runId), stepId: String(pipeline.stepId || ''), images: Number.isInteger(pipeline.images) ? pipeline.images : null } }
+      ? {
+        pipeline: {
+          runId: String(pipeline.runId),
+          stepId: String(pipeline.stepId || ''),
+          ...(pipeline.clips !== undefined
+            ? { clips: count(pipeline.clips), ...(Number.isFinite(pipeline.seconds) ? { seconds: pipeline.seconds } : {}) }
+            : { images: count(pipeline.images) }),
+        },
+      }
       : {};
     return {
       day: localDay(dayMs),
       usd: usd(charge.costUsd),
-      estimate: charge.costSource === OPENAI_IMAGE_COST_SOURCES.estimate,
+      estimate: charge.costSource === estimateSource,
       unknown: charge.costUnknown === true,
       conversationId: String(conversationId || ''),
       turnId: String(turnId || ''),
@@ -314,7 +350,7 @@ export function createOpenAIImageSpendService({
       args: {
         conversationId: String(conversationId || ''),
         provider: OPENAI_IMAGE_BOOKING_PROVIDER,
-        billing: OPENAI_IMAGE_BOOKING_BILLING,
+        billing,
         report: {
           turnId: String(turnId || ''),
           runId,
@@ -322,7 +358,7 @@ export function createOpenAIImageSpendService({
           responseMessageId: null,
           at: new Date(dayMs).toISOString(),
           models: [{
-            model: openAIImageBookingModel(model),
+            model: bookingModel(model),
             inputTokens: charge.inputTokens ?? null,
             outputTokens: charge.outputTokens ?? null,
             costUsd: usd(charge.costUsd),
@@ -383,7 +419,7 @@ export function createOpenAIImageSpendService({
   }
 
   function imageRows(rows) {
-    return (rows || []).filter((row) => row.provider === OPENAI_IMAGE_BOOKING_PROVIDER && row.billing === OPENAI_IMAGE_BOOKING_BILLING);
+    return (rows || []).filter((row) => row.provider === OPENAI_IMAGE_BOOKING_PROVIDER && row.billing === billing);
   }
 
   /**
@@ -397,7 +433,7 @@ export function createOpenAIImageSpendService({
       rows = imageRows(tokenUsageService?.readTurn?.(id)?.rows);
     } catch {}
     const parts = [
-      ...rows.map((row) => ({ usd: Number(row.costUsd || 0), estimate: row.costSource === OPENAI_IMAGE_COST_SOURCES.estimate, unknown: row.costUnknown === true })),
+      ...rows.map((row) => ({ usd: Number(row.costUsd || 0), estimate: row.costSource === estimateSource, unknown: row.costUnknown === true })),
       ...unbooked.filter((entry) => entry.turnId === id).map((entry) => ({ usd: entry.usd, estimate: entry.estimate, unknown: entry.unknown })),
     ];
     if (!parts.length) return null;
@@ -413,7 +449,7 @@ export function createOpenAIImageSpendService({
     try {
       return imageRows(tokenUsageService?.readTurnRows?.({
         provider: OPENAI_IMAGE_BOOKING_PROVIDER,
-        billing: OPENAI_IMAGE_BOOKING_BILLING,
+        billing,
         ...filter,
       }));
     } catch {
@@ -441,7 +477,7 @@ export function createOpenAIImageSpendService({
     const state = snapshot(nowMs);
     const todayRows = readImageTurnRows({ day: state.day });
     const todayUnbooked = unbooked.filter((entry) => entry.day === state.day);
-    const estimatedUsd = todayRows.filter((row) => row.costSource === OPENAI_IMAGE_COST_SOURCES.estimate).reduce((sum, row) => sum + Number(row.costUsd || 0), 0)
+    const estimatedUsd = todayRows.filter((row) => row.costSource === estimateSource).reduce((sum, row) => sum + Number(row.costUsd || 0), 0)
       + todayUnbooked.filter((entry) => entry.estimate).reduce((sum, entry) => sum + entry.usd, 0);
     const unknownPriceUsd = todayRows.filter((row) => row.costUnknown).reduce((sum, row) => sum + Number(row.costUsd || 0), 0)
       + todayUnbooked.filter((entry) => entry.unknown).reduce((sum, entry) => sum + entry.usd, 0);
@@ -467,7 +503,7 @@ export function createOpenAIImageSpendService({
       const pending = unbooked.filter((entry) => entry.conversationId === id);
       out.conversation = {
         costUsd: usd(rows.reduce((sum, row) => sum + Number(row.costUsd || 0), 0) + pending.reduce((sum, entry) => sum + entry.usd, 0)),
-        estimatedUsd: usd(rows.filter((row) => row.costSource === OPENAI_IMAGE_COST_SOURCES.estimate).reduce((sum, row) => sum + Number(row.costUsd || 0), 0)
+        estimatedUsd: usd(rows.filter((row) => row.costSource === estimateSource).reduce((sum, row) => sum + Number(row.costUsd || 0), 0)
           + pending.filter((entry) => entry.estimate).reduce((sum, entry) => sum + entry.usd, 0)),
         images: conversationImages(id),
         tries: rows.length + pending.length,
@@ -486,15 +522,15 @@ export function createOpenAIImageSpendService({
     if (state.capUsd === null || state.allowedToday) return null;
     if (state.unreadable) {
       return {
-        code: OPENAI_IMAGE_DAILY_CAP_REACHED_CODE,
-        error: 'The relay could not read today\'s OpenAI image spend, so it cannot check the daily cap. Nothing was sent.',
+        code: reachedCode,
+        error: `The relay could not read today's OpenAI ${label} spend, so it cannot check the daily cap. Nothing was sent.`,
       };
     }
     const used = state.spentUsd + state.reservedUsd;
     if (used < state.capUsd - 1e-9) return null;
     return {
-      code: OPENAI_IMAGE_DAILY_CAP_REACHED_CODE,
-      error: `Today's estimated OpenAI image spend on this relay, ${formatOpenAIImageUsd(used)}, has reached the daily cap of ${formatOpenAIImageUsd(state.capUsd)} (${CAP_PLACE}). Nothing was sent. Allow more for today there, or wait until tomorrow (relay time).`,
+      code: reachedCode,
+      error: `Today's estimated OpenAI ${label} spend on this relay, ${formatOpenAIImageUsd(used)}, has reached the daily cap of ${formatOpenAIImageUsd(state.capUsd)} (${CAP_PLACE}). Nothing was sent. Allow more for today there, or wait until tomorrow (relay time).`,
     };
   }
 
@@ -502,9 +538,9 @@ export function createOpenAIImageSpendService({
   function notifyImageSpendChanged() {
     if (typeof emit !== 'function') return;
     try {
-      emit(OPENAI_IMAGE_USAGE_EVENT, buildState());
+      emit(usageEvent, buildState());
     } catch (error) {
-      warnOnce(`emit:${error?.message || error}`, `[image-spend] the spend state could not be sent: ${error?.message || error}`);
+      warnOnce(`emit:${error?.message || error}`, `[${label}-spend] the spend state could not be sent: ${error?.message || error}`);
     }
   }
 
@@ -519,4 +555,22 @@ export function createOpenAIImageSpendService({
     sendRefusal,
     notifyImageSpendChanged,
   };
+}
+
+/**
+ * OpenAI speech (the pipelines' audio segment) against its own daily cap:
+ * the same service, billing 'audio' (shared/openai-audio-spend.mjs).
+ */
+export function createOpenAIAudioSpendService(deps = {}) {
+  return createOpenAIImageSpendService({
+    billing: OPENAI_AUDIO_BOOKING_BILLING,
+    settingKeys: OPENAI_AUDIO_SPEND_SETTING_KEYS,
+    defaultCapUsd: OPENAI_AUDIO_DAILY_CAP_DEFAULT_USD,
+    reachedCode: OPENAI_AUDIO_DAILY_CAP_REACHED_CODE,
+    usageEvent: OPENAI_AUDIO_USAGE_EVENT,
+    estimateSource: OPENAI_AUDIO_COST_SOURCES.estimate,
+    label: 'audio',
+    bookingModel: (model) => String(model || '').trim() || 'unknown',
+    ...deps,
+  });
 }

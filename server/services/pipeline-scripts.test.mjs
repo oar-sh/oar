@@ -109,10 +109,14 @@ function fakeRunner(probe = fakeProbe()) {
     calls.push(call);
     if (options.command?.[0] === 'refuse') return { ok: false, code: 'cwd_refused', message: 'the working directory is outside' };
     probe.procs.set(call.pid, { at: `t${call.pid}`, alive: true });
+    // As the real runner: the pid is told before anything else is awaited.
+    options.onSpawn?.(call.pid);
+    // A launch that never returns after the spawn (the job assign on Windows hangs, the relay dies).
+    if (self.hangAfterSpawn) await new Promise(() => {});
     // The handle asks call.kill when it is used, so a test may swap in a slow exit.
     return { ok: true, pid: call.pid, cwd: `/ws/${options.cwd || ''}`, paths: {}, done: call.done, kill: (reason) => call.kill(reason) };
   };
-  const self = { calls, runScript, probe, holdLaunch, slowKill: false, last: () => calls.at(-1) };
+  const self = { calls, runScript, probe, holdLaunch, slowKill: false, hangAfterSpawn: false, last: () => calls.at(-1) };
   return self;
 }
 
@@ -475,6 +479,33 @@ test('a crash and the script\'s process is gone: no kill, the attempt is lost an
   const again = home.step(runId, 'a');
   assert.deepEqual([again.attempt, again.state], [2, 'running']);
   assert.deepEqual(gpuLine(home), [[again.id, true]]);
+});
+
+test('a crash while the launch still runs after the spawn (the job assign on Windows): the pid was stored at the spawn, so the step waits on it and no attempt 2 starts', async () => {
+  const clock = fakeClock();
+  const home = relay({ texts: [gpuText('gpu')], clock });
+  home.runner.hangAfterSpawn = true;
+  // Not home.start: its flush waits for the engine to be idle, and this start never returns.
+  const { runId } = home.engine.trigger({ pipeline: 'gpu', source: MANUAL, inputs: { id: 'one' } });
+  for (let i = 0; i < 50 && !home.runner.calls.length; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  const first = home.step(runId, 'a');
+  assert.equal(home.runner.calls.length, 1);
+  const state = handlerOf(home, first.id);
+  assert.deepEqual([state.where, state.pid, state.startedAt], ['here', 4001, undefined], 'stored by onSpawn, before runScript returned');
+  home.runner.hangAfterSpawn = false;
+  await home.crash();
+  const held = home.step(runId, 'a');
+  assert.deepEqual([held.id, held.attempt, held.state], [first.id, 1, 'running']);
+  assert.match(held.waitReason, /its start time cannot be confirmed \(pid 4001\)/);
+  await clock.tick(PIPELINE_SCRIPT_LIMITS.orphanPollMs * 3, home);
+  assert.equal(home.runner.calls.length, 1, 'no second copy started');
+  assert.deepEqual(home.runner.probe.killed, []);
+  assert.deepEqual(gpuLine(home), [[first.id, true]]);
+  // The copy ends: the attempt is lost and only then attempt 2 runs.
+  home.runner.probe.procs.get(4001).alive = false;
+  await clock.tick(PIPELINE_SCRIPT_LIMITS.orphanPollMs, home);
+  assert.match(rowOf(home, runId, first.id).error.message, /has ended since/);
+  assert.equal(home.runner.calls.length, 2);
 });
 
 // Two relays: "home" runs the pipeline, "gpu-box" runs its scripts. The
@@ -1069,6 +1100,23 @@ test('a ticket stopped while its process launches keeps its GPU slot until that 
   assert.deepEqual(lineOf(box), [['peer:relay-a:run_1:stp_2:1', true]]);
 });
 
+test('a ticket cancelled while its process launches: the process is stopped and the restart record written at the spawn is gone', async () => {
+  const { box, entry } = pair();
+  const call = peerCalls(box, entry);
+  const release = box.runner.holdLaunch();
+  const starting = call(startBody());
+  await flush(box.engine);
+  await call({ op: 'cancel', runId: 'run_1', stepId: 'stp_1', attempt: 1 });
+  assert.equal(ticketOf(box).state, 'waiting', 'not ended while its process may be starting');
+  release();
+  await starting;
+  await flush(box.engine);
+  const first = box.runner.last();
+  assert.equal(first.killed, 'cancelled');
+  assert.deepEqual(recordsOf(box), []);
+  assert.deepEqual(lineOf(box), []);
+});
+
 test('a ticket whose relay crashes while its script runs: after the restart the old process is ended by pid and start time, the hold freed, the next attempt runs', async () => {
   const { box, entry } = pair();
   const call = peerCalls(box, entry);
@@ -1087,6 +1135,30 @@ test('a ticket whose relay crashes while its script runs: after the restart the 
   box.runner.last().end({ ok: true, outputs: { n: 1 } });
   await flush(box.engine);
   assert.deepEqual(recordsOf(box), []);
+});
+
+test('a ticket whose relay crashes while the launch still runs after the spawn: the record was written at the spawn, so the pid is held over and the next attempt waits', async () => {
+  const { clock, box, entry } = pair();
+  const call = peerCalls(box, entry);
+  box.runner.hangAfterSpawn = true;
+  // Never answers: the launch hangs after the spawn.
+  call(startBody());
+  await flush(box.engine);
+  const first = box.runner.last();
+  assert.deepEqual(recordsOf(box).map((one) => [one.id, one.attempt, one.pid, one.startedAt]), [['peer:relay-a:stp_1', 1, first.pid, null]]);
+  box.runner.hangAfterSpawn = false;
+
+  await box.crash();
+  assert.deepEqual(box.runner.probe.killed, [], 'no start time: not ended');
+  assert.deepEqual(lineOf(box), [[holdRow, true]]);
+  const retried = await call(startBody({ attempt: 2 }));
+  assert.equal(retried.body.state, 'waiting', 'never two copies at once');
+  assert.equal(ticketOf(box).waitReason, PIPELINE_HOLDOVER_WAIT);
+  await clock.tick(PIPELINE_SCRIPT_LIMITS.orphanPollMs, box);
+  assert.equal(box.runner.calls.length, 1);
+  box.runner.probe.procs.get(first.pid).alive = false;
+  await clock.tick(PIPELINE_SCRIPT_LIMITS.orphanPollMs, box);
+  assert.equal(box.runner.calls.length, 2, 'the next attempt runs once that pid is gone');
 });
 
 test('after a crash a ticket\'s pid belongs to a process that started at another time: it is not ended, it keeps the GPU, and the next attempt waits until that pid ends', async () => {

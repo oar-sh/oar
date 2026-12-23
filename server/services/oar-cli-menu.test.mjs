@@ -83,6 +83,14 @@ test('the header says stopped, LAN and a missing config in words', () => {
   assert.ok(!fresh.some((line) => line.startsWith('  URL')));
 });
 
+test('the header says a relay that does not answer and one on hold in words, in red', () => {
+  const silent = renderMenu({ status: { version: '9.9.9', relay: 'not answering', port: 3340, service: 'none' }, color: true });
+  assert.equal(silent[0], '\x1b[1mOAR 9.9.9\x1b[0m · \x1b[31mrelay not answering (its process holds the lock; see oar status)\x1b[0m');
+  const held = renderMenu({ status: { ...STATUS, hold: { cause: 'sqlite-full', since: null }, warnings: ['The relay is on hold: …'] }, color: true });
+  assert.equal(held[0], '\x1b[1mOAR 9.9.9\x1b[0m · \x1b[31mrelay on hold\x1b[0m');
+  assert.ok(held.includes('\x1b[33m  ! The relay is on hold: …\x1b[0m'));
+});
+
 test('colour is used only on a terminal and never with NO_COLOR', () => {
   assert.equal(menuUsesColor({ env: {}, output: { isTTY: true } }), true);
   assert.equal(menuUsesColor({ env: { NO_COLOR: '1' }, output: { isTTY: true } }), false);

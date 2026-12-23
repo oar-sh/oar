@@ -859,7 +859,7 @@ test('create_session refuses an argument it does not take and lists its argument
   assert.equal(refused.ok, false);
   assert.equal(refused.code, REMOTE_RELAY_ERROR_CODES.invalidInput);
   assert.match(refused.error, /^create_session does not take: groupId, scope, session\./);
-  assert.match(refused.error, /Its arguments: relay, text, provider, model, cwd, repo, branch, mode, effort, title, group, wait_seconds, planOnly, images, image, project, slice, project_relay\./);
+  assert.match(refused.error, /Its arguments: relay, text, provider, model, cwd, repo, branch, mode, effort, title, group, wait_seconds, planOnly, tools, images, image, project, slice, project_relay\./);
   assert.match(refused.error, /Nothing was created\./);
   // The refusal comes first, before any other check of the call.
   assert.equal(validateRemoteRelayToolInput({ action: 'create_session', relay: 'this', bogus: 1 }).error.startsWith('create_session does not take: bogus'), true);
@@ -938,7 +938,7 @@ test('update_session: a full-permission write action on one session, with the se
   assert.equal(isRemoteRelayWriteAction('update_session'), true);
   assert.equal(remoteRelayPermissionAllows('prompt', 'update_session'), false);
   assert.equal(remoteRelayPermissionAllows('full', 'update_session'), true);
-  assert.deepEqual([...REMOTE_RELAY_SESSION_SETTINGS], ['model', 'effort', 'mode', 'auto_compact_window', 'title', 'group', 'thinking_enabled', 'thinking_display', 'cwd', 'planOnly', 'image', 'project', 'slice']);
+  assert.deepEqual([...REMOTE_RELAY_SESSION_SETTINGS], ['model', 'effort', 'mode', 'auto_compact_window', 'title', 'group', 'thinking_enabled', 'thinking_display', 'cwd', 'planOnly', 'tools', 'image', 'project', 'slice']);
   assert.deepEqual([...REMOTE_RELAY_ACTION_ARGUMENTS.update_session], ['session', ...REMOTE_RELAY_SESSION_SETTINGS, 'project_relay']);
   const parsed = validateRemoteRelayToolInput({
     action: 'update_session', relay: 'this', session: ' conv-a ', model: ' claude-opus-5 ', effort: 'HIGH', mode: 'Plan',
@@ -1027,7 +1027,7 @@ test('update_session: auto_compact_window, thinking and mode are checked for the
 test('update_session refuses an argument it does not take, the owner-only switch with a word on why', () => {
   const refused = validateRemoteRelayToolInput({ action: 'update_session', relay: 'this', session: 'conv-a', model: 'x', text: 'go' });
   assert.equal(refused.ok, false);
-  assert.match(refused.error, /^update_session does not take: text\. Its arguments: relay, session, model, effort, mode, auto_compact_window, title, group, thinking_enabled, thinking_display, cwd, planOnly, image, project, slice, project_relay\. Nothing was changed\.$/);
+  assert.match(refused.error, /^update_session does not take: text\. Its arguments: relay, session, model, effort, mode, auto_compact_window, title, group, thinking_enabled, thinking_display, cwd, planOnly, tools, image, project, slice, project_relay\. Nothing was changed\.$/);
   const owner = validateRemoteRelayToolInput({ action: 'update_session', relay: 'this', session: 'conv-a', may_create_sessions: true });
   assert.equal(owner.ok, false);
   assert.match(owner.error, /does not take: may_create_sessions\..*the owner's setting alone/);
@@ -1404,8 +1404,24 @@ test('read_project takes view full or compact and, with compact, states as slice
   const schema = REMOTE_RELAY_TOOL_INPUT_SCHEMA.properties;
   assert.deepEqual(schema.view.enum, ['full', 'compact']);
   assert.deepEqual(schema.states.items.enum, [...contract.REMOTE_RELAY_SLICE_STATES]);
-  assert.match(contract.REMOTE_RELAY_TOOL_DESCRIPTION, /read_project \{project, milestone\?, view\?, states\?\}/);
+  assert.match(contract.REMOTE_RELAY_TOOL_DESCRIPTION, /read_project \{project, milestone\?, view\?, states\?, slice\?\}/);
   assert.match(contract.REMOTE_RELAY_TOOL_DESCRIPTION, /sizeNote/);
+});
+
+test('read_project takes slice alone: not with view, states or milestone', async () => {
+  const contract = await import('./remote-relay-contract.mjs');
+  const one = validateRemoteRelayToolInput({ action: 'read_project', project: 'garden', slice: ' s1 ' });
+  assert.equal(one.ok, true, one.error);
+  assert.deepEqual(one.args, { project: 'garden', slice: 's1' });
+  assert.equal(one.ignored, undefined);
+  for (const [input, named] of [[{ view: 'compact' }, 'view'], [{ view: 'full' }, 'view'], [{ milestone: 'm1' }, 'milestone'], [{ view: 'compact', states: ['ready'], milestone: 'm1' }, 'view, states, milestone']]) {
+    const result = validateRemoteRelayToolInput({ action: 'read_project', project: 'garden', slice: 's1', ...input });
+    assert.equal(result.ok, false, JSON.stringify(input));
+    assert.equal(result.error, `read_project with slice reads that one slice and takes no ${named}: leave ${named.includes(',') ? 'them' : 'it'} out, or read without slice`);
+  }
+  assert.match(contract.REMOTE_RELAY_TOOL_DESCRIPTION, /slice \(key or id\) answers that one slice in full/);
+  assert.match(contract.REMOTE_RELAY_TOOL_DESCRIPTION, /per slice its key, title, state, version, claimer/);
+  assert.match(REMOTE_RELAY_TOOL_INPUT_SCHEMA.properties.slice.description, /read_project: read only this slice/);
 });
 
 test('update_project takes slices.move: slice and milestone required, after optional, at most addMax, unknown fields named and dropped', async () => {
@@ -1538,4 +1554,72 @@ test('browser: full permission, the relay\'s refusal codes, its schema propertie
   assert.match(REMOTE_RELAY_TOOL_DESCRIPTION, /image \{path, width, height, mime, bytes\}: a file on the relay you run on/);
   assert.equal(summarizeRemoteRelayCall({ action: 'browser', relay: 'relay-a', op: 'screenshot', tab: 4 }), 'browser screenshot on relay-a, tab 4');
   assert.equal(summarizeRemoteRelayCall({ action: 'browser', relay: 'this', op: 'tabs' }), 'browser tabs on this');
+});
+
+test('read_pipeline and update_pipeline with script: one script of the pipeline; its refusals change nothing', () => {
+  const validate = (input) => validateRemoteRelayToolInput(input);
+  assert.deepEqual(validate({ action: 'read_pipeline', pipeline: 'demo', script: ' room.py ', rev: 2 }).args, { relay: 'this', pipeline: 'demo', script: 'room.py', rev: 2 });
+  assert.deepEqual(validate({ action: 'update_pipeline', pipeline: 'demo', script: 'room.py', version: 3, text: 'print(1)\n', note: 'n' }),
+    { ok: true, action: 'update_pipeline', args: { relay: 'this', pipeline: 'demo', script: 'room.py', version: 3, note: 'n', text: 'print(1)\n' } });
+  assert.deepEqual(validate({ action: 'update_pipeline', pipeline: 'demo', script: 'room.py', create: true }).args, { relay: 'this', pipeline: 'demo', script: 'room.py', create: true });
+  assert.equal(validate({ action: 'update_pipeline', pipeline: 'demo', script: 'room.py', version: 3, name: 'hall.py' }).args.name, 'hall.py');
+  assert.equal(validate({ action: 'update_pipeline', pipeline: 'demo', script: 'room.py', version: 3, delete: true }).args.delete, true);
+  assert.equal(validate({ action: 'update_pipeline', pipeline: 'demo', script: 'room.py', version: 3, revert: 1 }).args.revert, 1);
+  // Providers that send every property empty: no argument.
+  assert.equal(validate({ action: 'update_pipeline', pipeline: 'demo', script: 'room.py', version: 3, text: 'x', name: '', state: '', revert: null }).ok, true);
+  assert.deepEqual(validate({ action: 'update_pipeline', pipeline: 'demo', version: 3, text: 'x', script: '' }).args, { relay: 'this', pipeline: 'demo', version: 3, text: 'x' });
+
+  assert.match(validate({ action: 'update_pipeline', pipeline: 'demo', version: 3, name: 'hall.py' }).error, /name goes with script/);
+  assert.match(validate({ action: 'update_pipeline', pipeline: 'demo', script: 'room.py', version: 3, state: 'active' }).error, /takes no state/);
+  assert.match(validate({ action: 'update_pipeline', pipeline: 'demo', script: 'room.py', text: 'x' }).error, /needs version \(the script's version/);
+  assert.match(validate({ action: 'update_pipeline', pipeline: 'demo', script: 'room.py', version: 3 }).error, /needs something to do/);
+  assert.match(validate({ action: 'update_pipeline', pipeline: 'demo', script: 'room.py', version: 3, text: 'x', delete: true }).error, /one thing per call, not text and delete/);
+  assert.match(validate({ action: 'update_pipeline', pipeline: 'demo', script: 'room.py', version: 3, name: 'b', revert: 1 }).error, /one thing per call, not name and revert/);
+  assert.match(validate({ action: 'update_pipeline', pipeline: 'demo', script: 'room.py', create: true, version: 1 }).error, /takes no version/);
+  assert.match(validate({ action: 'update_pipeline', pipeline: 'demo', script: 'room.py', create: true, delete: true }).error, /takes text \(its code\) and note only/);
+  assert.match(validate({ action: 'update_pipeline', script: 'room.py', version: 1, text: 'x' }).error, /needs pipeline/);
+  assert.match(validate({ action: 'update_pipeline', pipeline: 'demo', script: 'room.py', version: 1, text: 7 }).error, /text must be a string: the whole code of the script/);
+
+  assert.deepEqual(REMOTE_RELAY_ACTION_ARGUMENTS.read_pipeline, ['pipeline', 'script', 'view', 'rev', 'before']);
+  assert.deepEqual(REMOTE_RELAY_ACTION_ARGUMENTS.update_pipeline, ['pipeline', 'script', 'create', 'text', 'name', 'state', 'delete', 'revert', 'note', 'version']);
+  assert.equal(REMOTE_RELAY_TOOL_INPUT_SCHEMA.properties.script.type, 'string');
+  assert.match(REMOTE_RELAY_TOOL_INPUT_SCHEMA.properties.script.description, /0\.9\.46 or later/);
+  assert.match(REMOTE_RELAY_TOOL_DESCRIPTION, /update_pipeline \{pipeline, script, version, text\? \| name\? \| revert\? \| delete\?, note\?\}/);
+  assert.match(REMOTE_RELAY_TOOL_DESCRIPTION, /read_pipeline \{pipeline, script, rev\?, before\?\}/);
+});
+
+test('tools on create_session and update_session: a map of tool keys (true, false, null) or "default"; anything else refused', () => {
+  assert.ok(REMOTE_RELAY_ACTION_ARGUMENTS.create_session.includes('tools'));
+  assert.ok(REMOTE_RELAY_SESSION_SETTINGS.includes('tools'));
+  const update = (tools) => validateRemoteRelayToolInput({ action: 'update_session', relay: 'this', session: 'conv-a', tools });
+  const create = (tools) => validateRemoteRelayToolInput({ action: 'create_session', relay: 'this', text: 'Go', tools });
+  assert.deepEqual(update({ relay_tool: false, preview: null, 'builtin.shell': true }).args.tools, { relay_tool: false, preview: null, 'builtin.shell': true });
+  assert.equal(update(' Default ').args.tools, 'default');
+  assert.deepEqual(create({ preview: false }).args.tools, { preview: false });
+  assert.equal(create('default').args.tools, 'default');
+  // Not named, or an empty map: no tools.
+  assert.equal(Object.hasOwn(create(undefined).args, 'tools'), false);
+  assert.equal(Object.hasOwn(create({}).args, 'tools'), false);
+  assert.match(update({}).error, /update_session needs at least one setting/);
+  for (const tools of [{ shell: false }, { preview: 'off' }, { preview: 1 }, 'all', ['preview'], true]) {
+    for (const check of [update, create]) {
+      const refused = check(tools);
+      assert.equal(refused.ok, false, JSON.stringify(tools));
+      assert.equal(refused.code, REMOTE_RELAY_ERROR_CODES.invalidInput);
+    }
+  }
+  assert.match(update({ shell: false }).error, /unknown tool key "shell"; known keys: relay_tool, preview, builtin\.shell/);
+  // The output is what the check takes again (the worker's tool and the relay both run it).
+  const once = update({ preview: null, relay_tool: false }).args;
+  assert.deepEqual(update(once.tools).args.tools, once.tools);
+});
+
+test('the schema and the description name tools, the ceiling and the older-peer warning', () => {
+  const property = REMOTE_RELAY_TOOL_INPUT_SCHEMA.properties.tools;
+  assert.equal(property.type, 'object');
+  assert.match(property.description, /relay_tool, preview, builtin\.shell, builtin\.edit, builtin\.read, builtin\.web, builtin\.subagents, builtin\.skills/);
+  assert.match(property.description, /"default"/);
+  assert.match(property.description, /TOOL_ABOVE_DEFAULT/);
+  assert.match(property.description, /toolKeys.*toolsWarning/);
+  assert.match(REMOTE_RELAY_TOOL_DESCRIPTION, /tools \(create_session, update_session\) turns the session's tools on or off within the target relay's defaults, never above them \(TOOL_ABOVE_DEFAULT\); list_sessions and read_session show tools when one is off\./);
 });

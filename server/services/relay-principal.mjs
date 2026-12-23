@@ -7,7 +7,7 @@
 //   { kind: 'agent', agentKind: 's', conversationId }   one session's agent token
 //   { kind: 'agent', agentKind: 'c' }         the cli agent token (the `oar` CLI, tools started by hand)
 //   { kind: 'peer', entryId, relayId, epoch } a paired relay's key (remote-relay-peer-keys.mjs)
-//   { kind: 'step', conversationId }          a step token: that session's step_result alone (S3.7)
+//   { kind: 'step', conversationId }          a step token: that session's step_result alone
 //   { kind: 'internal' }                      a call the relay makes to itself
 //   { kind: 'internal', origin: 'pipelines', conversationId }  a pipeline image step's call: that step's session alone
 //

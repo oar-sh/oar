@@ -1283,8 +1283,8 @@ a real process, or touches `server/data`.
 The suite is expected to be green on every platform. A failure after your change is a
 regression — fix it before moving on.
 
-In CI the unit workflow (`.github/workflows/unit.yml`) runs on each push to `main` and when started
-by hand (**Run workflow**), not on pushes of topic branches: run the suite yourself before you push one.
+In CI the unit workflow (`.github/workflows/unit.yml`) runs once a night on `main` and when started
+by hand (**Run workflow**), not on pushes: run the suite yourself before you push.
 
 The hygiene guard's test-file rules walk the working tree on disk (not `git ls-files`), so
 leftover agent worktrees under `.claude/worktrees/` get scanned too and can fail `npm test` in

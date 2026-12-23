@@ -5,6 +5,13 @@
  * spool file (shared/worker-runtime/task-output-spool.mjs), a Stop that kills
  * the terminal, and a settle notice with the exit code when it ends.
  *
+ * Every sub-agent Grok spawns (spawn_subagent, read from the session's ACP
+ * frames by grok-subagents.mjs) is an agent row from its spawn until
+ * `subagent_finished`, however long after the turn that is: its console holds
+ * the final output, its end is a settle notice, and the run in the turn
+ * bubble is closed with it. No Stop: Grok's ACP has no cancel for one
+ * sub-agent.
+ *
  * Same relay contract as the Claude and Copilot workers: the set is posted
  * whole (REPLACE semantics) with its place in this worker's order
  * (`{ epoch, seq }`); the heartbeat carries the live ids and the relay asks
@@ -13,6 +20,7 @@
  */
 import { createKeptPosts } from '../../shared/worker-runtime/kept-posts.mjs';
 import { createTaskOutputSpool } from '../../shared/worker-runtime/task-output-spool.mjs';
+import { createGrokSubagentTracker } from './grok-subagents.mjs';
 
 const MAX_DESCRIPTION_CHARS = 500;
 // A bound on the post: the relay scrubs the command, then cuts it to 2,000.
@@ -33,6 +41,9 @@ export function createGrokTaskPublisher({
   // it to requestPulse), at most once per ten seconds.
   onBackgroundTaskSetStale = () => {},
   publishAfterMs = GROK_TERMINAL_PUBLISH_AFTER_MS,
+  // The queue message id of the turn running now, '' between turns (the
+  // worker wires it to the turn runner).
+  activeTurnId = () => '',
   now = () => Date.now(),
   dbg = () => {},
 } = {}) {
@@ -45,6 +56,11 @@ export function createGrokTaskPublisher({
   // terminalId → { taskId, description, startedAt, kill, live, published,
   // publishTimer, exited, stopRequested, killRequested }. `live`: in the set.
   const terminals = new Map();
+  // Grok's own sub-agents (grok-subagents.mjs): runId → { taskId,
+  // description, startedAt, subagentType, model }, while they run. A row from
+  // the spawn to `subagent_finished`, the turn's end notwithstanding.
+  const subagents = createGrokSubagentTracker({ now });
+  const subagentRows = new Map();
   const keptSettles = createKeptPosts({ api, dbg: (...args) => dbg('background task settle:', ...args) });
   const epoch = now();
   let seq = 0;
@@ -77,8 +93,32 @@ export function createGrokTaskPublisher({
     };
   }
 
+  function subagentRowOf(entry) {
+    const outputPath = outputPathFor(entry.taskId);
+    return {
+      taskId: entry.taskId,
+      taskType: 'local_agent',
+      description: entry.description,
+      startedAt: entry.startedAt,
+      // Grok's ACP has no cancel for one sub-agent: no Stop.
+      stoppable: false,
+      // The run in the turn bubble this row is.
+      toolUseId: entry.taskId,
+      ...(entry.subagentType ? { subagentType: entry.subagentType } : {}),
+      ...(entry.model ? { model: entry.model } : {}),
+      ...(outputPath ? { outputPath, outputKind: 'spool' } : {}),
+    };
+  }
+
   function liveEntries() {
     return [...terminals.values()].filter((entry) => entry.live);
+  }
+
+  function liveRows() {
+    return [
+      ...liveEntries().map(rowOf),
+      ...[...subagentRows.values()].map(subagentRowOf),
+    ];
   }
 
   function publish({ resync = false } = {}) {
@@ -86,7 +126,7 @@ export function createGrokTaskPublisher({
     return Promise.resolve()
       .then(() => api('POST', '/api/background-tasks', {
         conversationId: sdkSessionId,
-        tasks: liveEntries().map(rowOf),
+        tasks: liveRows(),
         order,
         ...(resync ? { resync: true } : {}),
       }))
@@ -212,6 +252,125 @@ export function createGrokTaskPublisher({
     if (wasLive) await publish();
   }
 
+  function spoolLine(taskId, line) {
+    if (!taskSpool || !line) return;
+    const result = taskSpool.append(taskId, line.endsWith('\n') ? line : `${line}\n`);
+    if (result && result.ok === false) dbg('task output spool append failed', taskId);
+  }
+
+  function currentTurnId() {
+    try { return String(activeTurnId() || ''); } catch { return ''; }
+  }
+
+  function subagentStarted(run) {
+    if (subagentRows.has(run.runId)) return null;
+    const entry = {
+      taskId: run.runId,
+      description: run.description,
+      startedAt: run.startedAt,
+      subagentType: run.subagentType,
+      model: run.model,
+      turnId: currentTurnId(),
+    };
+    subagentRows.set(run.runId, entry);
+    // The console has something to show while it runs; the output follows
+    // at its end.
+    spoolLine(entry.taskId, `Sub-agent started: ${entry.description}`);
+    return entry;
+  }
+
+  async function subagentEnded(event) {
+    const { run } = event;
+    const entry = subagentRows.get(run.runId);
+    if (!entry) return;
+    subagentRows.delete(run.runId);
+    if (event.output.trim()) spoolLine(entry.taskId, `\n${event.output.trim()}`);
+    spoolLine(entry.taskId, `\nSub-agent ${event.status}${event.summary ? ` (${event.summary})` : ''}.`);
+    try { taskSpool?.end?.(entry.taskId); } catch {}
+    const outputPath = outputPathFor(entry.taskId);
+    await keptSettles.post('/api/background-task-settled', {
+      conversationId: sdkSessionId,
+      taskId: entry.taskId,
+      toolUseId: entry.taskId,
+      status: event.status,
+      summary: event.summary || null,
+      description: entry.description,
+      taskType: 'local_agent',
+      startedAt: entry.startedAt,
+      ...(Number.isInteger(run.steps) ? { steps: run.steps } : {}),
+      ...(outputPath ? { outputPath, outputKind: 'spool' } : {}),
+    });
+    await publish();
+    // A sub-agent that ends in the turn that spawned it has its output put
+    // into its run by that turn (a stream on the run's lane). One that ends
+    // later, or between turns, has no turn that knows it: its output goes
+    // into the run's record here, for the sub-agent viewer.
+    const output = event.output.trim();
+    if (output && (!entry.turnId || entry.turnId !== currentTurnId())) {
+      await Promise.resolve()
+        .then(() => api('POST', '/api/subagent-timeline', {
+          conversationId: sdkSessionId,
+          subagentRunId: entry.taskId,
+          entries: [{ key: `grok:output:${entry.taskId}`, kind: 'text', text: output, done: true }],
+        }))
+        .catch((error) => dbg('sub-agent output post failed', error?.message || String(error)));
+    }
+    // The run in the bubble ends too, also when its turn is long over (a
+    // post without messageId updates a run the relay knows; one it does not
+    // know is refused, and that is fine).
+    await Promise.resolve()
+      .then(() => api('POST', '/api/subagent-run', {
+        conversationId: sdkSessionId,
+        subagentRunId: entry.taskId,
+        status: event.status,
+      }))
+      .catch((error) => dbg('sub-agent run close failed', error?.message || String(error)));
+  }
+
+  async function applySubagentEvents(events) {
+    let added = false;
+    for (const event of events) {
+      if (event.type === 'started') {
+        if (subagentStarted(event.run)) added = true;
+        continue;
+      }
+      if (event.type === 'ended') {
+        if (added) {
+          added = false;
+          await publish();
+        }
+        await subagentEnded(event);
+      }
+    }
+    if (added) await publish();
+  }
+
+  /** A `session/update` or `_x.ai/session/update` frame of the session. */
+  function acpUpdate(update) {
+    const events = subagents.read(update);
+    if (!events.length) return Promise.resolve();
+    return applySubagentEvents(events).catch((error) => {
+      dbg('sub-agent row update failed', error?.message || String(error));
+    });
+  }
+
+  /**
+   * The turn's reader saw a sub-agent end (its run in the bubble closed): the
+   * row ends too, should this reader have missed the frame that said so.
+   */
+  function subagentRunEnded(runId, status) {
+    const id = String(runId || '').trim();
+    if (!id || !subagentRows.has(id)) return Promise.resolve();
+    return applySubagentEvents(subagents.endRun(id, status, ''))
+      .catch((error) => dbg('sub-agent row close failed', error?.message || String(error)));
+  }
+
+  /** The Grok agent process is gone, and its sub-agents with it. */
+  function agentExited() {
+    return applySubagentEvents(subagents.endAll('failed', ''))
+      .catch((error) => dbg('sub-agent rows close failed', error?.message || String(error)));
+  }
+
   /** The panel's Stop (worker control `stop_background_task`). */
   function stop(taskId) {
     const entry = terminals.get(String(taskId || '').trim());
@@ -233,8 +392,11 @@ export function createGrokTaskPublisher({
     released,
     exited,
     stop,
-    /** The ids of the live terminals, for the heartbeat's digest. */
-    backgroundTaskIds: () => liveEntries().map((entry) => entry.taskId),
+    acpUpdate,
+    agentExited,
+    subagentRunEnded,
+    /** The ids of the live rows (terminals and sub-agents), for the heartbeat's digest. */
+    backgroundTaskIds: () => liveRows().map((row) => row.taskId),
     /**
      * Terminals whose process runs and that the agent has not released, from
      * the moment they start: a superset of the live ids, which wait out the

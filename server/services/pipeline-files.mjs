@@ -1,6 +1,6 @@
 'use strict';
 
-// The file registry of pipeline runs (S6.1): the files, images, 3D models,
+// The file registry of pipeline runs: the files, images, 3D models,
 // audio, video and folders a step hands on, on the run's home relay.
 //
 // When a step hands on its result, `beforeResult` looks at each file ref of
@@ -20,7 +20,7 @@
 // or are refused while it runs (`fileForUse`). `resume` hashes again at boot
 // what the last process left in `hashing`.
 //
-// Refs of other relays are left as they are here (S6.2 copies them).
+// Refs of other relays are left as they are here (pipeline-file-copy.mjs copies them).
 // Files stay where the step wrote them; nothing here deletes them.
 
 import crypto from 'node:crypto';
@@ -31,6 +31,7 @@ import { readImageHeader } from '../../shared/image-header.mjs';
 import { FILE_PORT_TYPES, checkPortValue, listItemPort, portConstraints } from '../../shared/pipeline-ports.mjs';
 import { createPipelineFileRepository } from '../repositories/pipeline-file-repository.mjs';
 import { sniffMimeType } from './mime-sniffer.mjs';
+import { sniffAudio, sniffText } from './media-measure.mjs';
 
 export const SNIFF_BYTES = 64 * 1024;
 export const HASH_PARALLEL = 2;
@@ -87,20 +88,48 @@ const realRoots = (roots) => roots.flatMap((root) => {
   }
 });
 
-function sniff(realPath) {
-  const buffer = Buffer.alloc(SNIFF_BYTES);
+export function readRange(realPath, offset, length) {
+  const buffer = Buffer.alloc(length);
   const fd = fs.openSync(realPath, 'r');
   try {
-    const read = fs.readSync(fd, buffer, 0, SNIFF_BYTES, 0);
+    const read = fs.readSync(fd, buffer, 0, length, offset);
     return buffer.subarray(0, read);
   } finally {
     fs.closeSync(fd);
   }
 }
 
+const sniff = (realPath) => readRange(realPath, 0, SNIFF_BYTES);
+
+/**
+ * A file's media type and length from its head (and, for some audio, one
+ * more small read): `{ mime, width, height, seconds }`; what is not known is
+ * null. Images first, then the magic bytes, then audio, then plain text.
+ * A sniffer that throws on a malformed head counts as one that found nothing.
+ */
+const quietly = (sniffer) => {
+  try {
+    return sniffer();
+  } catch {
+    return null;
+  }
+};
+
+export function measureHead(head, { size = head.length, readAt = null } = {}) {
+  const image = quietly(() => readImageHeader(head));
+  const audio = image ? null : quietly(() => sniffAudio(head, { size, readAt }));
+  const mime = image?.mime || quietly(() => sniffMimeType(head)) || audio?.mime || quietly(() => sniffText(head, { truncated: size > head.length })) || null;
+  return {
+    mime,
+    width: image?.width ?? null,
+    height: image?.height ?? null,
+    seconds: audio && audio.mime === mime ? (audio.seconds ?? null) : null,
+  };
+}
+
 /**
  * A ref's path looked at with small reads only: `{ ok: true, path, bytes,
- * mtimeMs, mime, width, height }` for a file, `{ ok: true, path, files,
+ * mtimeMs, mime, width, height, seconds }` for a file, `{ ok: true, path, files,
  * extensions, mtimeMs }` for a folder, or `{ ok: false, code }` (a key of
  * PIPELINE_FILE_REFUSALS). `roots` are the directories it may lie in; a
  * relative path is read from the first.
@@ -157,30 +186,23 @@ export function inspectFile(filePath, { roots = [], folder = false } = {}) {
   } catch {
     return { ok: false, code: 'unreadable' };
   }
-  const image = readImageHeader(head);
-  return {
-    ok: true,
-    path: real,
-    bytes: stat.size,
-    mtimeMs,
-    mime: image?.mime || sniffMimeType(head) || null,
-    width: image?.width ?? null,
-    height: image?.height ?? null,
-  };
+  const measured = measureHead(head, { size: stat.size, readAt: (offset, length) => readRange(real, offset, length) });
+  return { ok: true, path: real, bytes: stat.size, mtimeMs, ...measured };
 }
 
 /**
  * A file ref with what the relay measured taken from its registry row, never
  * from the ref's claims: path, fileId, bytes, mime, width, height, files and
  * sha256; a field the row has none of is dropped, and so are a folder's
- * claimed extensions. The relay measures no length, so a claimed `seconds`
- * stays where the row has none.
+ * claimed extensions. A length the relay measured (audio headers) wins; a
+ * claimed `seconds` stays where the row has none.
  */
 export function fileRefFromRow(ref, row) {
   const out = { ...ref, path: row.path, fileId: row.id };
   delete out.extensions;
   for (const field of ['bytes', 'mime', 'width', 'height', 'files', 'sha256', 'seconds']) {
-    if (row[field] !== null && row[field] !== undefined) out[field] = row[field];
+    // A stored length of 0 is no measurement: the claimed one stays.
+    if (row[field] !== null && row[field] !== undefined && !(field === 'seconds' && !(row[field] > 0))) out[field] = row[field];
     else if (field !== 'seconds') delete out[field];
   }
   return out;
@@ -383,7 +405,7 @@ export function createPipelineFiles({
         const row = {
           id, run_id: runId, step_id: stepId, port: port.name, idx, relay: '', path: seen.path, kind: kind.type,
           bytes: folder ? null : seen.bytes, sha256: null, mime: folder ? null : seen.mime,
-          width: folder ? null : seen.width, height: folder ? null : seen.height, seconds: null,
+          width: folder ? null : seen.width, height: folder ? null : seen.height, seconds: folder ? null : (seen.seconds ?? null),
           files: folder ? seen.files : null, mtime_ms: seen.mtimeMs, state: folder ? 'ready' : 'hashing', error: null,
         };
         rows.push(row);
@@ -510,7 +532,7 @@ export function createPipelineFiles({
       repo.deleteFileByKey(step, port, idx);
       repo.insertFile({
         id, run_id: runId, step_id: step, port, idx, relay: '', path: seen.path, kind, bytes: seen.bytes, sha256: null, mime: seen.mime,
-        width: seen.width, height: seen.height, seconds: null, files: null, mtime_ms: seen.mtimeMs, state: 'hashing', error: null, created_at: at, updated_at: at,
+        width: seen.width, height: seen.height, seconds: seen.seconds ?? null, files: null, mtime_ms: seen.mtimeMs, state: 'hashing', error: null, created_at: at, updated_at: at,
       });
     });
     enqueue(id);
@@ -548,7 +570,7 @@ export function createPipelineFiles({
     if (!path.isAbsolute(raw)) return refused('relative');
     const seen = inspectInput(path.resolve(raw), roots);
     if (!seen.ok) return refused(seen.code);
-    return { ok: true, bytes: seen.bytes, mime: seen.mime, width: seen.width, height: seen.height };
+    return { ok: true, bytes: seen.bytes, mime: seen.mime, width: seen.width, height: seen.height, seconds: seen.seconds ?? null };
   }
 
   return { beforeResult, checkFileRef, whenReady, fileForUse, resume, close, isLocal, repo, rootOf, sameRoot, registerInput, inspectInput, measureRef };

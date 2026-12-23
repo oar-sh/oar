@@ -39,7 +39,7 @@ const storedAttachment = (relativePath, extra = {}) => ({
 });
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
-/** The run's images against its pinned limits (lane A's image limits, faked): `used` images, a relay cap. */
+/** The run's images against its pinned limits (the image limits, faked): `used` images, a relay cap. */
 function fakeLimits({ used = 0, cap = null } = {}) {
   const limits = { calls: [], released: [], used, cap };
   limits.reserve = (args) => {

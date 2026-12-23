@@ -341,7 +341,7 @@ test('the project slice goes along; a chat without one leaves none', () => {
   assert.equal(conversation(plain, TARGET).project_ref_json, null);
 });
 
-test('S3.7: a step_result-only session\'s tools policy goes along; a chat without one leaves none', () => {
+test('a step_result-only session\'s tools policy goes along; a chat without one leaves none', () => {
   for (const policy of ['decision', 'none']) {
     const ctx = setup();
     seedSource(ctx);
@@ -353,6 +353,19 @@ test('S3.7: a step_result-only session\'s tools policy goes along; a chat withou
   seedSource(plain);
   plain.service.createCompactedConversation(SOURCE);
   assert.equal(conversation(plain, TARGET).tools_policy, '');
+});
+
+test('the successor keeps its source\'s tool selection as stored, the empty one too', () => {
+  const ctx = setup();
+  seedSource(ctx);
+  const stored = '{"preview":false,"relay_tool.browser":false}';
+  ctx.db.prepare('UPDATE conversations SET tools_json = ? WHERE id = ?').run(stored, SOURCE);
+  ctx.service.createCompactedConversation(SOURCE);
+  assert.equal(conversation(ctx, TARGET).tools_json, stored);
+  const plain = setup();
+  seedSource(plain);
+  plain.service.createCompactedConversation(SOURCE);
+  assert.equal(conversation(plain, TARGET).tools_json, '');
 });
 
 test('a paused project does not hold the successor: compaction carries its slice without asking', () => {

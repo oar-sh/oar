@@ -10,10 +10,43 @@ export const REMOTE_RELAY_PIPELINE_STATES = Object.freeze(['draft', 'active']);
 // What control_run does to a run (pipeline-engine.mjs PIPELINE_CONTROL_ACTIONS
 // without the owner's `continue` of a route-loop hold).
 export const REMOTE_RELAY_PIPELINE_CONTROLS = Object.freeze(['pause', 'resume', 'cancel', 'stop', 'retry_step', 'send_back', 'cancel_step', 'retry_item', 'drop_item']);
-// The controls of one fanout item (S13.5): they take item, an item key.
+// The controls of one fanout item: they take item, an item key.
 const ITEM_CONTROLS = Object.freeze(['retry_item', 'drop_item']);
-// step_result's status (S2.3).
+// step_result's status.
 export const REMOTE_RELAY_STEP_RESULT_STATUSES = Object.freeze(['ok', 'failed']);
+// The writes that refuse an argument naming the owner's "Agents may run and control" (no agent sets it).
+const OWNER_SETTING_ACTIONS = Object.freeze(['update_pipeline', 'control_run']);
+const OWNER_SETTING_ARGUMENT = /^agents_?may_?run/i;
+
+// The pipeline actions' own properties of relay_tool's input schema, in the
+// contract's order (REMOTE_RELAY_TOOL_INPUT_SCHEMA spreads them).
+export const REMOTE_RELAY_PIPELINE_TOOL_PROPERTIES = Object.freeze({
+    rev: { type: 'integer', minimum: 1, description: 'read_pipeline: read this one revision (its text and its diff to the one before) instead of the pipeline; with script, that script\'s revision (its code and diff).' },
+    script: {
+      type: 'string',
+      description: 'read_pipeline / update_pipeline: one of the pipeline\'s own scripts, by name or id (read_pipeline lists them). read_pipeline: its code and revisions (rev, before: as for the pipeline). '
+        + 'update_pipeline: write that script only, never the pipeline\'s text: version is the script\'s, with text (its whole code), name (renames it and the segments that use it), revert or delete; '
+        + 'create:true with text makes it. The pipeline\'s edit grant covers it. A paired relay needs OAR 0.9.46 or later for it.',
+    },
+    delete: { type: 'boolean', description: 'update_pipeline: delete the pipeline (its history is kept; it no longer runs or takes edits); with script, that script (refused while a segment uses it).' },
+    revert: { type: 'integer', minimum: 1, description: 'update_pipeline: make this revision\'s text the pipeline\'s text again, as a new revision; with script, that script\'s revision\'s code.' },
+    inputs: {
+      type: 'object',
+      description: 'run_pipeline: the run\'s inputs, keyed by the names of the pipeline\'s inputs (read_pipeline lists them).',
+    },
+    dedupe_key: { type: 'string', description: 'run_pipeline: a run with the same key that is still kept is not started again; you get that run instead.' },
+    run: { type: 'string', description: 'read_run / control_run / step_result: the run\'s id (run_pipeline and read_run answer it).' },
+    control: {
+      type: 'string',
+      enum: [...REMOTE_RELAY_PIPELINE_CONTROLS],
+      description: 'control_run: pause, resume, cancel or stop the run; retry_step a failed step (step: which, else the one that holds the run); '
+        + 'send_back the work to segment; cancel_step a running step (step); retry_item a fanout item\'s failed step, drop_item the item (item).',
+    },
+    step: { type: 'string', description: 'control_run: the step (an id read_run lists). step_result: your step\'s id, as its prompt names it.' },
+    segment: { type: 'string', description: 'control_run with send_back: the segment the work goes back to.' },
+    item: { type: 'string', description: 'control_run with retry_item or drop_item: the fanout item, its key as read_run lists it (split#3).' },
+    controls: { type: 'object', description: 'control_run with pipeline (no run): the switches to set, keyed by the control keys the pipeline declares, each "on" or "off".' },
+});
 
 function toText(value) {
   return String(value ?? '').trim();
@@ -61,6 +94,10 @@ function pipelineFlag(input, key) {
  */
 export function validatePipelineArgs(action, input, args, { invalid, views, runsPageMax, waitMax }) {
   if (action === 'list_pipelines') return { ok: true, action, args };
+  // A pipeline's "Agents may run and control" is the owner's alone, set on the pipeline's page.
+  if (OWNER_SETTING_ACTIONS.includes(action) && Object.keys(isPlainObject(input) ? input : {}).some((key) => OWNER_SETTING_ARGUMENT.test(key))) {
+    return invalid(`${action} cannot set whether agents may run a pipeline: that is the owner's setting alone, on the pipeline's page. Nothing was changed.`);
+  }
   const take = (key, check) => {
     const result = check(input, key);
     if (!result.ok) return result.error;
@@ -79,7 +116,7 @@ export function validatePipelineArgs(action, input, args, { invalid, views, runs
   let error;
 
   if (action === 'read_pipeline') {
-    error = takeAll([['pipeline', pipelineText], ['view', pipelineText], ['rev', pipelineNumber], ['before', pipelineNumber]]);
+    error = takeAll([['pipeline', pipelineText], ['script', pipelineText], ['view', pipelineText], ['rev', pipelineNumber], ['before', pipelineNumber]]);
     if (error) return invalid(error);
     if (!args.pipeline) return invalid('read_pipeline needs pipeline (its key or id from list_pipelines)');
     if (args.view !== undefined) {
@@ -89,6 +126,10 @@ export function validatePipelineArgs(action, input, args, { invalid, views, runs
     }
     if (args.rev !== undefined && args.before !== undefined) return invalid('read_pipeline takes rev (one revision) or before (a page of the history), not both');
     return done();
+  }
+
+  if (action === 'update_pipeline' && input?.script !== undefined && input?.script !== null && toText(input.script) !== '') {
+    return validateScriptWrite(input, args, { invalid, take, takeAll, done });
   }
 
   if (action === 'update_pipeline') {
@@ -108,6 +149,9 @@ export function validatePipelineArgs(action, input, args, { invalid, views, runs
     }
     const kinds = [args.create && 'create', args.delete && 'delete', args.revert !== undefined && 'revert'].filter(Boolean);
     if (kinds.length > 1) return invalid(`update_pipeline does one thing per call, not ${kinds.join(' and ')}. Nothing was changed.`);
+    if (args.name !== undefined || (input?.name !== undefined && input?.name !== null && toText(input.name) !== '')) {
+      return invalid('name goes with script: update_pipeline {pipeline, script, version, name} renames that script. Nothing was changed.');
+    }
     if (args.create) {
       if (args.version !== undefined) return invalid('update_pipeline with create takes no version (a new pipeline has none). Nothing was created.');
       if (!args.text && !args.pipeline) return invalid('update_pipeline with create needs text (the pipeline file) or pipeline (the key of an empty draft). Nothing was created.');
@@ -202,5 +246,39 @@ export function validatePipelineArgs(action, input, args, { invalid, views, runs
   args.status = (args.status || 'ok').toLowerCase();
   if (!REMOTE_RELAY_STEP_RESULT_STATUSES.includes(args.status)) return invalid(`status must be one of: ${REMOTE_RELAY_STEP_RESULT_STATUSES.join(', ')}`);
   if (args.status === 'ok' && !args.outputs) return invalid('step_result with status ok needs outputs: a JSON object keyed by your step\'s output port names');
+  return done();
+}
+
+/**
+ * update_pipeline with script: one write of one of the pipeline's own
+ * scripts, never the pipeline's text. create:true with text (or none: an
+ * empty script) makes it; else version (the script's, as read_pipeline
+ * {pipeline, script} showed it) and exactly one of text (its whole code),
+ * name (a new name), revert (a revision of the script) or delete.
+ */
+function validateScriptWrite(input, args, { invalid, take, takeAll, done }) {
+  const error = takeAll([['pipeline', pipelineText], ['script', pipelineText], ['name', pipelineText], ['revert', pipelineNumber], ['version', pipelineNumber]])
+    || take('note', (source, key) => pipelineText(source, key, PIPELINE_NOTE_MAX));
+  if (error) return invalid(error);
+  const text = input?.text;
+  if (text !== undefined && text !== null && text !== '') {
+    if (typeof text !== 'string') return invalid('text must be a string: the whole code of the script');
+    args.text = text;
+  }
+  if (pipelineFlag(input, 'create')) args.create = true;
+  if (pipelineFlag(input, 'delete')) args.delete = true;
+  if (!args.pipeline) return invalid('update_pipeline with script needs pipeline (its key or id). Nothing was changed.');
+  if (input?.state !== undefined && input?.state !== null && toText(input.state) !== '') {
+    return invalid('update_pipeline with script writes that script only and takes no state; change the state in a call without script. Nothing was changed.');
+  }
+  if (args.create) {
+    if (args.version !== undefined) return invalid('update_pipeline with script and create takes no version (a new script has none). Nothing was created.');
+    if (args.name !== undefined || args.revert !== undefined || args.delete) return invalid('update_pipeline with script and create takes text (its code) and note only; script is the new script\'s name. Nothing was created.');
+    return done();
+  }
+  if (args.version === undefined) return invalid('update_pipeline with script needs version (the script\'s version as read_pipeline {pipeline, script} showed it): a script changed since is not overwritten. Nothing was changed.');
+  const kinds = [args.text !== undefined && 'text', args.name !== undefined && 'name', args.revert !== undefined && 'revert', args.delete && 'delete'].filter(Boolean);
+  if (kinds.length > 1) return invalid(`update_pipeline with script does one thing per call, not ${kinds.join(' and ')}. Nothing was changed.`);
+  if (!kinds.length) return invalid('update_pipeline with script needs something to do: text (its whole code), name, revert, delete, or create. Nothing was changed.');
   return done();
 }

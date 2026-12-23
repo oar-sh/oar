@@ -1,6 +1,6 @@
 'use strict';
 
-// Fan-out and join at run time (plan S13.4, S13.5): pure functions over a
+// Fan-out and join at run time: pure functions over a
 // run's step rows that the engine (pipeline-engine.mjs) calls. The engine
 // owns every write; nothing here touches a table.
 //
@@ -74,7 +74,7 @@ export function progressText(progress) {
 }
 
 /**
- * The join's outputs (S13.2, S13.4; FANOUT ruling 3), gathered in item
+ * The join's outputs, gathered in item
  * order, never in finishing order:
  * - a dropped item adds nothing to any list and its index goes into
  *   `dropped`;

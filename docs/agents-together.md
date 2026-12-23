@@ -173,6 +173,21 @@ is started with `provider: "claude-cloud"`, a `repo` (a GitHub URL or `owner/rep
 the caller's model when the cloud offers it, else it is refused with the list. Claude Cloud must be switched on there.
 A cloud session that exists can be read, prompted, waited for and stopped like any other.
 
+**A session's tool selection.** A Claude, Claude API or DeepSeek session leaves out what its tool selection
+turns off: `relay_tool` and `preview` are left off its `relay` MCP server (with both off it has none), and the
+built-in tools of a category that is off (shell, edit, read, web, sub-agents, skills) are hidden from the model
+and refused if it calls one anyway. The Claude CLI takes the selection when it starts, so after a change OAR
+restarts the idle session once before the next message, resuming its transcript; a change during a turn applies
+from the next one. Pipeline step sessions keep their own fixed tools.
+
+**Pipelines.** The same tool reads, changes and runs a paired relay's pipelines (`list_pipelines`,
+`read_pipeline`, `update_pipeline`, `run_pipeline`, `read_run`, `control_run`), under the pairing's
+permission and that relay's grants; see [Agents and relay_tool](pipelines.md#agents-and-relay_tool). A
+pipeline's own scripts live on its relay: `read_pipeline` and `update_pipeline` with `script` read and
+write one there, on the pipeline's edit grant, and need OAR 0.9.46 or later on that relay (an older one is
+refused with 409 `REMOTE_RELAY_UNSUPPORTED` and nothing is sent). An agent cannot restore a deleted script
+or empty one's code; see [Scripts through relay_tool](pipelines.md#scripts-through-relay_tool).
+
 A [Claude API](providers.md#claude-api) session is started with `provider: "claude-api"`; Claude
 API must be switched on there with a saved key. When the month's spend has reached its cap, the
 answer is a 409 `CLAUDE_API_CAP_REACHED` and nothing is created. A `create_session` without a
@@ -239,6 +254,17 @@ only in the same `update_session` that names a mode other than plan (`{planOnly:
 mode, at any time. `list_sessions` and `read_session` show `planOnly: true`. A relay on 0.9.19
 still sends its caller's mode with every `send`, so a `send` from a 0.9.19 caller that is not in
 plan mode to a plan-only session on 0.9.20 is refused.
+
+**A session's tools.** An agent's `create_session` or `update_session` may name `tools`: a map
+of `relay_tool`, `preview` and the built-in kinds (`builtin.shell`, `.edit`, `.read`, `.web`,
+`.subagents`, `.skills`), each `true` or `false` (`null`: as the defaults give it), or `"default"`.
+The target relay decides, under the same rule as other settings, and never above its own defaults
+(provider, else global, else on): `true` for a tool they have off is refused (403,
+`TOOL_ABOVE_DEFAULT`) and nothing changes. `relay_info` lists `toolKeys`; toward a relay without
+them (an older OAR) the call goes on without `tools` and answers `toolsWarning`. Keys the session's
+provider cannot switch (Cursor's `builtin.skills`, Grok's built-in kinds) are stored but change
+nothing; the answer names them in `toolsIgnored`. `list_sessions` and
+`read_session` show `tools` when one is off, and `toolsSetBy`, the session of the agent that set it.
 
 **A session's project.** An agent's `create_session` or `update_session` may name a project of the
 target relay (`project`, by key or id) and one of its slices (`slice`) for the session to work on.
@@ -767,6 +793,14 @@ last), `next_slice` (the first ready slice whose dependencies are verified), `up
 `update_slice`. On this relay these actions need no mention and no setting, and they show no
 approval card, not even in ask or plan mode. Each write counts toward the agent's write limit and
 shows in the relay's activity like other agent writes.
+
+**Where a new milestone or slice goes.** An add without `after` goes to the end of its list, or to
+the top when the owner set **Settings → General → Projects** to Top (for milestones and slices
+apart); the relay that keeps the project decides. Several adds of one call without `after` stay one
+block in their given order. An `after` always wins, a slice moved to another milestone without
+`after` still goes last, and an import keeps the order it read. The current milestone and
+`next_slice` follow the order: with Top, a new open milestone becomes the current one, so a plan
+that must keep M1 before M2 names `after`.
 
 **A big project read briefly.** `read_project` with `view: "compact"` answers only what an agent
 needs to find its way: per milestone its key, title, state and the count of its slices by state;

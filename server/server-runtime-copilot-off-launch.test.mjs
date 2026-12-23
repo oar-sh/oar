@@ -14,11 +14,13 @@ import { createSessionWorkerSupervisor } from './services/session-worker-supervi
 const source = fs.readFileSync(fileURLToPath(new URL('./server-runtime.mjs', import.meta.url)), 'utf8');
 // The launch itself is its own module's (services/session-worker-spawn.mjs).
 const spawnSource = fs.readFileSync(fileURLToPath(new URL('./services/session-worker-spawn.mjs', import.meta.url)), 'utf8');
+// The worker replacements are built in services/worker-replacement-wiring.mjs.
+const wiringSource = fs.readFileSync(fileURLToPath(new URL('./services/worker-replacement-wiring.mjs', import.meta.url)), 'utf8').replace(/\r\n/g, '\n');
 
-function sliceFunction(name, text = source) {
+function sliceFunction(name, text = source, endMarker = '\n}\n') {
   const start = text.search(new RegExp(`(?:async )?function ${name}\\(`));
   assert.ok(start >= 0, `${name} is defined`);
-  const end = text.indexOf('\n}\n', start);
+  const end = text.indexOf(endMarker, start);
   return text.slice(start, end + 2);
 }
 
@@ -51,11 +53,11 @@ test('every worker launch goes through that check: the supervisor\'s spawnWorker
 });
 
 test('a worker replacement (recycle, billing swap) is refused its launch for a Copilot chat while Copilot is off', () => {
-  const replacement = sliceFunction('createRuntimeWorkerReplacement');
+  const replacement = sliceFunction('createRuntimeWorkerReplacement', wiringSource, '\n  }\n');
   assert.match(replacement, /refuseLaunch: \(sid\) => \(failCopilotRowsWithoutLaunch\(sid\) \? 'COPILOT_SWITCHED_OFF' : null\),/);
   // Both replacements are made by it.
-  assert.match(source, /const billingSwapWorkerReplacement = createRuntimeWorkerReplacement\('BILLING SWAP'\);/);
-  assert.match(source, /const recycleWorkerReplacement = createRuntimeWorkerReplacement\('WORKER RECYCLE'\);/);
+  assert.match(wiringSource, /const billingSwapWorkerReplacement = createRuntimeWorkerReplacement\('BILLING SWAP'\);/);
+  assert.match(wiringSource, /const recycleWorkerReplacement = createRuntimeWorkerReplacement\('WORKER RECYCLE'\);/);
 });
 
 test('the supervisor takes the launch\'s refusal as no worker and no failure: no restart backoff, no launch note', async () => {

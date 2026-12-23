@@ -51,6 +51,12 @@ const LINK_EVENT_TYPES = Object.freeze([RELAY_EVENT_LINK_LOST_TYPE, RELAY_EVENT_
 // names nothing else needs no sessions.
 export const RELAY_EVENT_RELAY_RESTARTED_TYPE = 'relay_restarted';
 export const RELAY_EVENT_RELAY_LEVEL_TYPES = Object.freeze([RELAY_EVENT_RELAY_RESTARTED_TYPE]);
+// The relay's storage hold (services/storage-hold-signals.mjs): entered or
+// resumed, with its cause, the free space and since when. Named only, never
+// the default, watches no sessions; unlike relay_restarted a paired relay's
+// agent may watch it too (it learns it from the event fetch at once).
+export const RELAY_EVENT_STORAGE_HOLD_TYPE = 'storage_hold';
+export const RELAY_EVENT_HOLD_LEVEL_TYPES = Object.freeze([RELAY_EVENT_STORAGE_HOLD_TYPE]);
 // An event of a project on this relay (services/project-changed-events.mjs):
 // a slice changed state or moved to another milestone, a milestone closed,
 // the project paused or resumed.
@@ -117,7 +123,7 @@ export const RELAY_EVENT_PROJECT_REOPENED_TYPE = 'project_reopened';
 export const PROJECT_VERIFICATION_NOTE_CHARS = 200;
 export const RELAY_EVENT_DELIVERY_TYPES = Object.freeze([RELAY_EVENT_LATE_REPLY_TYPE, RELAY_EVENT_REPLY_UNDELIVERED_TYPE,
   RELAY_EVENT_PROJECT_OUTBOX_TYPE, RELAY_EVENT_PROJECT_VERIFICATION_TYPE, RELAY_EVENT_PROJECT_REOPENED_TYPE]);
-const ALL_EVENT_TYPES = Object.freeze([...RELAY_EVENT_TYPES, RELAY_EVENT_HEARTBEAT_TYPE, ...LINK_EVENT_TYPES, ...RELAY_EVENT_RELAY_LEVEL_TYPES,
+const ALL_EVENT_TYPES = Object.freeze([...RELAY_EVENT_TYPES, RELAY_EVENT_HEARTBEAT_TYPE, ...LINK_EVENT_TYPES, ...RELAY_EVENT_RELAY_LEVEL_TYPES, ...RELAY_EVENT_HOLD_LEVEL_TYPES,
   ...RELAY_EVENT_PROJECT_LEVEL_TYPES, ...RELAY_EVENT_BROWSER_LEVEL_TYPES, ...RELAY_EVENT_DELIVERY_TYPES, ...RELAY_EVENT_PIPELINE_LEVEL_TYPES]);
 
 // Not an event of its own but a narrower task_finished a subscription can
@@ -142,6 +148,7 @@ export const RELAY_EVENT_SUBSCRIBABLE_TYPES = Object.freeze([
   ...RELAY_EVENT_PROJECT_LEVEL_TYPES,
   ...RELAY_EVENT_BROWSER_LEVEL_TYPES,
   ...RELAY_EVENT_PIPELINE_LEVEL_TYPES,
+  ...RELAY_EVENT_HOLD_LEVEL_TYPES,
 ]);
 
 // What a subscription gets when it names no events: everything but the
@@ -153,12 +160,12 @@ export const RELAY_EVENT_SUBSCRIBABLE_TYPES = Object.freeze([
 export const RELAY_EVENT_DEFAULT_TYPES = Object.freeze(RELAY_EVENT_SUBSCRIBABLE_TYPES
   .filter((type) => type !== 'task_started' && type !== 'task_finished' && !RELAY_EVENT_RELAY_LEVEL_TYPES.includes(type)
     && !RELAY_EVENT_PROJECT_LEVEL_TYPES.includes(type) && !RELAY_EVENT_BROWSER_LEVEL_TYPES.includes(type)
-    && !RELAY_EVENT_PIPELINE_LEVEL_TYPES.includes(type)));
+    && !RELAY_EVENT_PIPELINE_LEVEL_TYPES.includes(type) && !RELAY_EVENT_HOLD_LEVEL_TYPES.includes(type)));
 
-/** Whether `events` names relay-level events only (then no sessions are needed). */
+/** Whether `events` names relay-level events only (relay_restarted, storage_hold: then no sessions are needed). */
 export function isRelayLevelOnly(types) {
   const list = (Array.isArray(types) ? types : []).map(toText).filter(Boolean);
-  return list.length > 0 && list.every((type) => RELAY_EVENT_RELAY_LEVEL_TYPES.includes(type));
+  return list.length > 0 && list.every((type) => RELAY_EVENT_RELAY_LEVEL_TYPES.includes(type) || RELAY_EVENT_HOLD_LEVEL_TYPES.includes(type));
 }
 
 /** Whether `events` names project-level events only (a project's subscription: no sessions). */
@@ -255,7 +262,8 @@ export function relayEventTypesTake(types, event) {
 // Never held back: not by the 30 s coalescing, not by the digest past the
 // hourly cap (they still count toward it). An answer is a decision the
 // asking session may be waiting for.
-export const RELAY_EVENT_URGENT_TYPES = Object.freeze(['question_asked', 'question_answered', 'error']);
+// A storage hold too: what a watcher would send there is refused until it resumes.
+export const RELAY_EVENT_URGENT_TYPES = Object.freeze(['question_asked', 'question_answered', 'error', RELAY_EVENT_STORAGE_HOLD_TYPE]);
 
 export const RELAY_EVENT_SCOPES = Object.freeze(['sessions', 'all']);
 
@@ -661,6 +669,33 @@ function relayRestartedLine(prefix, detail) {
   return `${since}, ${how}. ${RELAY_RESTARTED_ADVICE}`;
 }
 
+// The storage hold's cause in plain words (the browser's banner says the same).
+const STORAGE_HOLD_CAUSES = Object.freeze({
+  'sqlite-full': 'database writes fail (SQLITE_FULL)',
+  'sqlite-cantopen': 'the database cannot open a file (SQLITE_CANTOPEN)',
+  'sqlite-ioerr': 'database writes fail with an I/O error (SQLITE_IOERR)',
+  'low-space': 'the disk with the database is nearly full',
+  preflight: 'the test write at the start failed',
+});
+
+/** "the disk with the database has 12 MB free" or the cause's words; '' for none. */
+export function storageHoldCauseText(cause, freeBytes = null) {
+  const key = toText(cause);
+  const free = Number.isFinite(Number(freeBytes)) && freeBytes !== null && freeBytes !== '' ? Math.max(0, Math.floor(Number(freeBytes) / (1024 * 1024))) : null;
+  if (key === 'low-space' && free !== null) return `the disk with the database has ${free} MB free`;
+  return STORAGE_HOLD_CAUSES[key] || (key ? `storage error (${oneLine(key, 40)})` : 'storage error');
+}
+
+function storageHoldLine(prefix, event, detail) {
+  const where = isRemoteEvent(event) ? `relay ${quote(relayDisplayName(event), 60)}` : 'this relay';
+  const since = utcMinute(detail.since);
+  const cause = storageHoldCauseText(detail.cause, detail.freeBytes);
+  if (toText(detail.state) === 'resumed') {
+    return `${prefix}${RELAY_EVENT_STORAGE_HOLD_TYPE}: ${where} resumed: its storage hold${since ? ` from ${since}` : ''} is over (the cause was: ${cause}). It takes new work again.`;
+  }
+  return `${prefix}${RELAY_EVENT_STORAGE_HOLD_TYPE}: ${where} is on hold${since ? ` since ${since}` : ''}: ${cause}. Nothing new is accepted there (prompts, sessions, schedules and runs answer RELAY_STORAGE_HOLD); reading works. Wait for storage_hold resumed before you send.`;
+}
+
 /** `14:05Z`, or '' for a time that does not parse. */
 function utcClock(value) {
   const ms = Date.parse(String(value || ''));
@@ -908,6 +943,7 @@ export function formatRelayEventLine(event) {
   if (type === RELAY_EVENT_PROJECT_VERIFICATION_TYPE) return projectVerificationLine(detail);
   if (type === RELAY_EVENT_PROJECT_REOPENED_TYPE) return projectReopenedLine(prefix, detail);
   if (type === RELAY_EVENT_RELAY_RESTARTED_TYPE) return relayRestartedLine(prefix, detail);
+  if (type === RELAY_EVENT_STORAGE_HOLD_TYPE) return storageHoldLine(prefix, event, detail);
   if (type === RELAY_EVENT_PROJECT_CHANGED_TYPE) return projectChangedLine(prefix, detail);
   if (RELAY_EVENT_PIPELINE_LEVEL_TYPES.includes(type)) return pipelineChangedLine(prefix, type, detail);
   if (RELAY_EVENT_BROWSER_LEVEL_TYPES.includes(type)) return browserTabLine(prefix, type, detail);

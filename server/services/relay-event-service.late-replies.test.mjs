@@ -6,7 +6,7 @@ import { applySchema } from '../db-schema.mjs';
 import { createMessageRepository } from '../repositories/message-repository.mjs';
 import { createSessionRepository } from '../repositories/session-repository.mjs';
 import { RELAY_EVENT_LIMITS, RELAY_EVENT_MESSAGE_KIND } from '../../shared/relay-events.mjs';
-import { RELAY_EVENT_OPEN_PROMPT_KEEP_MS, RELAY_EVENT_OWN_PROMPT_KEEP_MS, createRelayEventService } from './relay-event-service.mjs';
+import { RELAY_EVENT_DELIVERED_KEEP_MS, RELAY_EVENT_OPEN_PROMPT_KEEP_MS, RELAY_EVENT_OWN_PROMPT_KEEP_MS, createRelayEventService } from './relay-event-service.mjs';
 import { LATE_REPLY_NUDGED_AT } from './relay-late-reply-service.mjs';
 
 // Late replies in the event service: recording, delivery, acks riding along,
@@ -385,7 +385,7 @@ test('a paired relay past its reads: each other due row moves on by one pass fro
   assert.equal(ledger(db, 'msg-p0').late_next_at, at(pass), 'read: by its cadence, after the deferred ones');
 });
 
-test('retention keeps open prompts 7 days and the others 25 h', () => {
+test('retention keeps open prompts 7 days and an hour, and closed ones as long as delivered events (7 days)', () => {
   const { db, service, clock } = setup();
   sent(service, 'msg-open');
   sent(service, 'msg-closed');
@@ -393,9 +393,12 @@ test('retention keeps open prompts 7 days and the others 25 h', () => {
   service.stop();
   clock.advance(RELAY_EVENT_OWN_PROMPT_KEEP_MS + MINUTE);
   service.pruneDelivered();
+  assert.ok(ledger(db, 'msg-closed'), 'a closed one is kept past a day');
+  clock.advance(RELAY_EVENT_DELIVERED_KEEP_MS - RELAY_EVENT_OWN_PROMPT_KEEP_MS);
+  service.pruneDelivered();
   assert.ok(ledger(db, 'msg-open'));
   assert.equal(ledger(db, 'msg-closed'), undefined);
-  clock.advance(RELAY_EVENT_OPEN_PROMPT_KEEP_MS - RELAY_EVENT_OWN_PROMPT_KEEP_MS);
+  clock.advance(RELAY_EVENT_OPEN_PROMPT_KEEP_MS - RELAY_EVENT_DELIVERED_KEEP_MS);
   service.pruneDelivered();
   assert.equal(ledger(db, 'msg-open'), undefined);
 });

@@ -56,7 +56,7 @@ function createClock() {
   };
 }
 
-function setup({ db = null, clock = createClock(), admitFiring = undefined } = {}) {
+function setup({ db = null, clock = createClock(), admitFiring = undefined, isHeld = undefined } = {}) {
   const database = db || new Database(':memory:');
   if (!db) {
     applySchema(database);
@@ -78,6 +78,7 @@ function setup({ db = null, clock = createClock(), admitFiring = undefined } = {
     clearTimer: clock.clearTimer,
     newId: () => `sch_fixture${String(++ids).padStart(2, '0')}`,
     ...(admitFiring ? { admitFiring } : {}),
+    ...(isHeld ? { isHeld } : {}),
     logger: { log() {}, warn() {} },
   });
   service.start();
@@ -125,6 +126,21 @@ test('a schedule at a time fires once into the conversation, marked as the relay
   assert.deepEqual(service.listActive(), []);
   clock.advance(24 * 60 * MIN);
   assert.equal(scheduledMessages(db, AGENT).length, 1);
+});
+
+test('on storage hold nothing fires; rearm() after the hold fires what came due, once', () => {
+  let held = true;
+  const { db, service, clock } = setup({ isHeld: () => held });
+  const created = service.create({ conversationId: AGENT, createdBy: AGENT, text: 'Sweep.', everyMinutes: 10 });
+  clock.advance(35 * MIN);
+  assert.equal(scheduledMessages(db, AGENT).length, 0, 'nothing fired while held');
+  assert.equal(service.fireIfDue(created.id), null);
+  assert.equal(service.get(created.id).nextFireAt, iso(T0 + 10 * MIN), 'still due');
+  held = false;
+  service.rearm();
+  clock.advance(0);
+  assert.equal(scheduledMessages(db, AGENT).length, 1, 'fired once on resume, not once per missed interval');
+  assert.equal(service.get(created.id).firedCount, 1);
 });
 
 test('a repeating schedule re-arms itself, skips while its last message still waits, and keeps to its grid', () => {

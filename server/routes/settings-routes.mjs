@@ -2,6 +2,7 @@
 
 // The settings routes (/api/settings/*) and the OpenAI image presets,
 // registered by registerSessionsRoutes.
+import { createOpenAIAudioSpendService } from '../services/openai-image-spend-service.mjs';
 import { describeWindowsAutostart, handMadeLines, switchBlockers } from '../services/windows-boot-autostart-service.mjs';
 import {
   claudeBackgroundCommandLimitSettingsFields,
@@ -22,6 +23,7 @@ import {
   DEEPSEEK_PROVIDER_TYPE,
 } from '../../shared/deepseek-models.mjs';
 import { readRemoteRelayRequest } from '../services/remote-relay-inbound.mjs';
+import { claudeSafeFoldersSettingsFields } from '../../shared/claude-safe-folders.mjs';
 import { notPerson } from '../services/relay-principal.mjs';
 import {
   OPENAI_IMAGE_DAILY_CAP_DEFAULT_USD,
@@ -29,6 +31,11 @@ import {
   OPENAI_IMAGE_SETTINGS_FIELDS,
   OPENAI_IMAGE_SPEND_SETTING_KEYS,
 } from '../../shared/openai-image-spend.mjs';
+import {
+  OPENAI_AUDIO_DAILY_CAP_DEFAULT_USD,
+  OPENAI_AUDIO_SETTINGS_FIELDS,
+  OPENAI_AUDIO_SPEND_SETTING_KEYS,
+} from '../../shared/openai-audio-spend.mjs';
 import {
   OPENAI_IMAGE_PRESET_REFUSED_CODE,
   OPENAI_IMAGE_PRESETS_SETTING_KEY,
@@ -77,6 +84,8 @@ import { deepseekStartingBalanceNote } from '../services/plan-usage-deepseek.mjs
 import { stopIdleWorkspaceRootSession } from './sessions-helpers.mjs';
 import { grokSettingsPayload } from '../services/grok-provider-settings.mjs';
 import { redactProviderSecrets } from '../services/provider-model-refresh.mjs';
+import { registerToolsSettingsRoutes } from './tools-settings-routes.mjs';
+import { DEFAULT_PROJECT_PLACEMENT, parseProjectPlacementUpdate, readProjectPlacement } from '../services/project-placement.mjs';
 
 export function parseDefaultSessionWorkspaceRootUpdateRequest(body = {}) {
   const payload = body && typeof body === 'object' ? body : {};
@@ -144,18 +153,21 @@ export function parseOpenAISettingsUpdateRequest(body = {}) {
 
 // The highest daily cap of OpenAI image spend the settings take, in USD.
 export const OPENAI_IMAGE_DAILY_CAP_MAX_USD = 10_000;
+// The lowest positive daily cap (image and audio), in USD.
+export const OPENAI_DAILY_CAP_MIN_USD = 0.01;
 
 /**
  * The image cap fields of POST /api/settings/openai: `imageDailyCapUsd` (USD,
- * 0 to OPENAI_IMAGE_DAILY_CAP_MAX_USD, to the cent; 0 or null: no cap) and
+ * 0, or OPENAI_DAILY_CAP_MIN_USD to OPENAI_IMAGE_DAILY_CAP_MAX_USD, to the cent;
+ * 0 or null: no cap) and
  * `allowImagesToday` (true sets the owner's override for the relay's day,
  * false clears it). `{ ok, present, dailyCapUsd?, allowToday? }`, or
  * `{ ok:false, present:true, error }`.
  */
-export function parseOpenAIImageSpendSettingsRequest(body = {}) {
+export function parseOpenAIImageSpendSettingsRequest(body = {}, fields = OPENAI_IMAGE_SETTINGS_FIELDS) {
   const payload = body && typeof body === 'object' ? body : {};
-  const capField = OPENAI_IMAGE_SETTINGS_FIELDS.dailyCapUsd;
-  const allowField = OPENAI_IMAGE_SETTINGS_FIELDS.allowToday;
+  const capField = fields.dailyCapUsd;
+  const allowField = fields.allowToday;
   const hasCap = payload[capField] !== undefined;
   const hasAllow = payload[allowField] !== undefined;
   if (!hasCap && !hasAllow) return { ok: true, present: false };
@@ -166,6 +178,10 @@ export function parseOpenAIImageSpendSettingsRequest(body = {}) {
     if (typeof number !== 'number' || !Number.isFinite(number) || number < 0 || number > OPENAI_IMAGE_DAILY_CAP_MAX_USD) {
       return { ok: false, present: true, error: `${capField} must be a number of USD from 0 (no cap) to ${OPENAI_IMAGE_DAILY_CAP_MAX_USD}` };
     }
+    // Kept to the cent: a positive cap below one cent would round to 0, no cap.
+    if (number > 0 && number < OPENAI_DAILY_CAP_MIN_USD) {
+      return { ok: false, present: true, error: `${capField} must be 0 (no cap) or at least ${OPENAI_DAILY_CAP_MIN_USD} USD` };
+    }
     result.dailyCapUsd = Math.round(number * 100) / 100;
   }
   if (hasAllow) {
@@ -173,6 +189,11 @@ export function parseOpenAIImageSpendSettingsRequest(body = {}) {
     result.allowToday = payload[allowField];
   }
   return result;
+}
+
+/** The audio cap fields (`audioDailyCapUsd`, `allowAudioToday`), read as the image cap's. */
+export function parseOpenAIAudioSpendSettingsRequest(body = {}) {
+  return parseOpenAIImageSpendSettingsRequest(body, OPENAI_AUDIO_SETTINGS_FIELDS);
 }
 
 export function parseClaudeSettingsUpdateRequest(body = {}) {
@@ -188,7 +209,9 @@ export function parseClaudeSettingsUpdateRequest(body = {}) {
   const backgroundCommandLimit = hasBackgroundCommandLimit
     ? parseClaudeBackgroundCommandLimitUpdate(payload.backgroundCommandLimitMinutes)
     : null;
-  if (!hasEnabled && !hasModel && !hasModels && !hasEnabledModels && !hasAutoEnableNew && !hasAttributionMode && !hasBackgroundCommandLimit) {
+  // Checked in full by the settings service (shared/claude-safe-folders.mjs).
+  const hasSafeFolders = Object.prototype.hasOwnProperty.call(payload, 'safeFolders');
+  if (!hasEnabled && !hasModel && !hasModels && !hasEnabledModels && !hasAutoEnableNew && !hasAttributionMode && !hasBackgroundCommandLimit && !hasSafeFolders) {
     return { ok: false, error: 'No Claude settings update provided' };
   }
   if (backgroundCommandLimit && !backgroundCommandLimit.ok) {
@@ -207,6 +230,7 @@ export function parseClaudeSettingsUpdateRequest(body = {}) {
     ...(hasAttributionMode ? { attributionMode } : {}),
     // Clamped to 30 min … 8 h and snapped to 30-minute steps.
     ...(backgroundCommandLimit ? { backgroundCommandLimitMinutes: backgroundCommandLimit.minutes } : {}),
+    ...(hasSafeFolders ? { safeFolders: payload.safeFolders } : {}),
   };
 }
 
@@ -305,6 +329,7 @@ export function registerSettingsRoutes(app, deps, shared) {
     // (plan-usage-claude-api.mjs): a saved setting starts every chat afresh.
     claudeApiStopLedger = null,
     notifyOpenAIImageSpendChanged = () => {},
+    notifyOpenAIAudioSpendChanged = null,
     setCursorDashboardTokenSettings = () => ({ ok: false, error: 'Cursor dashboard token settings are unavailable' }),
     setCursorPlanAllowanceSettings = () => ({ ok: false, error: 'Cursor allowance settings are unavailable' }),
     setGrokPlanAllowanceSettings = () => ({ ok: false, error: 'Grok allowance settings are unavailable' }),
@@ -323,6 +348,8 @@ export function registerSettingsRoutes(app, deps, shared) {
     setTaskStallMinutes = () => ({ ok: false, error: 'Task stall settings are unavailable' }),
     getRestartResumeEnabled = () => false,
     setRestartResumeEnabled = () => ({ ok: false, error: 'Restart settings are unavailable' }),
+    getProjectPlacement = () => DEFAULT_PROJECT_PLACEMENT,
+    setProjectPlacement = () => ({ ok: false, error: 'Project settings are unavailable' }),
     windowsAutostartService,
     windowsBootAutostartService,
     // Cuts a provider's keys out of a text (provider-model-refresh.mjs).
@@ -449,40 +476,85 @@ export function registerSettingsRoutes(app, deps, shared) {
    * owner allowed image turns past the cap for the relay's current day) and
    * `imagesAllowedAt` (when, while it holds).
    */
+  const spendSettingsOf = (keys, defaultCapUsd) => {
+    const stored = readJsonAppSetting(keys.dailyCapUsd);
+    const cap = stored === undefined ? defaultCapUsd : Number(stored);
+    const allowed = readJsonAppSetting(keys.overrideDay) === relayLocalDay();
+    const allowedAt = allowed ? readJsonAppSetting(keys.overrideAt) : null;
+    // An unreadable value is the default, never "no cap".
+    return { capUsd: Number.isFinite(cap) && cap >= 0 ? cap : defaultCapUsd, allowed, allowedAt: allowed && typeof allowedAt === 'string' ? allowedAt : null };
+  };
+  // The key's honest state: none, untested (saved, no call yet), ok or failed (the last real call).
+  const openAILastCallOf = (settings) => (settings?.lastCall && typeof settings.lastCall.state === 'string'
+    ? settings.lastCall
+    : { state: settings?.configured === true ? 'untested' : 'none', at: null, source: null, error: null });
+  // Today's audio spend for the settings line, read from the bookings (the
+  // pipelines' audio steps book them; a try in flight shows once booked).
+  const audioSpendReader = createOpenAIAudioSpendService({
+    tokenUsageService,
+    readSetting: (key) => {
+      try {
+        const value = stmts?.getAppSetting?.get?.(key)?.value;
+        return value === null || value === undefined ? '' : String(value);
+      } catch {
+        return '';
+      }
+    },
+    emit: (event, payload) => io?.emit?.(event, payload),
+  });
+  const notifyAudioSpend = typeof notifyOpenAIAudioSpendChanged === 'function'
+    ? notifyOpenAIAudioSpendChanged
+    : () => audioSpendReader.notifyImageSpendChanged();
+  const audioSpendToday = () => {
+    try {
+      const state = audioSpendReader.buildState();
+      return { day: state.day, spentUsd: state.spentUsd, monthUsd: state.monthUsd, capUsd: state.capUsd, reached: state.reached, warning: state.warning, allowedToday: state.allowedToday };
+    } catch {
+      return null;
+    }
+  };
   const openAIImageSpendSettingsPayload = () => {
-    const stored = readJsonAppSetting(OPENAI_IMAGE_SPEND_SETTING_KEYS.dailyCapUsd);
-    const cap = stored === undefined ? OPENAI_IMAGE_DAILY_CAP_DEFAULT_USD : Number(stored);
-    const allowed = readJsonAppSetting(OPENAI_IMAGE_SPEND_SETTING_KEYS.overrideDay) === relayLocalDay();
-    const allowedAt = allowed ? readJsonAppSetting(OPENAI_IMAGE_SPEND_SETTING_KEYS.overrideAt) : null;
+    const image = spendSettingsOf(OPENAI_IMAGE_SPEND_SETTING_KEYS, OPENAI_IMAGE_DAILY_CAP_DEFAULT_USD);
+    const audio = spendSettingsOf(OPENAI_AUDIO_SPEND_SETTING_KEYS, OPENAI_AUDIO_DAILY_CAP_DEFAULT_USD);
     return {
-      // An unreadable value is the default, never "no cap".
-      imageDailyCapUsd: Number.isFinite(cap) && cap >= 0 ? cap : OPENAI_IMAGE_DAILY_CAP_DEFAULT_USD,
-      imagesAllowedToday: allowed,
-      imagesAllowedAt: allowed && typeof allowedAt === 'string' ? allowedAt : null,
+      imageDailyCapUsd: image.capUsd,
+      imagesAllowedToday: image.allowed,
+      imagesAllowedAt: image.allowedAt,
+      // The audio cap (the pipelines' audio segment), kept the same way.
+      audioDailyCapUsd: audio.capUsd,
+      audioAllowedToday: audio.allowed,
+      audioAllowedAt: audio.allowedAt,
+      // Today against the audio cap ("Today USD x of y"), or null when unread.
+      audioSpendToday: audioSpendToday(),
     };
   };
-  /** Writes the parsed cap fields together; throws when the settings cannot be written. */
-  const writeOpenAIImageSpendSettings = (change) => {
+  /** Writes the parsed cap fields of one spend (image or audio) together; throws when the settings cannot be written. */
+  const writeOpenAISpendSettings = (change, keys, notify) => {
     if (typeof stmts?.upsertAppSetting?.run !== 'function' || typeof stmts?.deleteAppSetting?.run !== 'function') {
       throw new Error('OpenAI image settings are unavailable');
     }
     const nowIso = new Date().toISOString();
     db.transaction(() => {
       if (change.dailyCapUsd !== undefined) {
-        stmts.upsertAppSetting.run(OPENAI_IMAGE_SPEND_SETTING_KEYS.dailyCapUsd, JSON.stringify(change.dailyCapUsd), nowIso);
+        stmts.upsertAppSetting.run(keys.dailyCapUsd, JSON.stringify(change.dailyCapUsd), nowIso);
       }
       // Changing the cap keeps the override; only the switch sets or ends it.
       if (change.allowToday === true) {
-        stmts.upsertAppSetting.run(OPENAI_IMAGE_SPEND_SETTING_KEYS.overrideDay, JSON.stringify(relayLocalDay()), nowIso);
-        stmts.upsertAppSetting.run(OPENAI_IMAGE_SPEND_SETTING_KEYS.overrideAt, JSON.stringify(nowIso), nowIso);
+        stmts.upsertAppSetting.run(keys.overrideDay, JSON.stringify(relayLocalDay()), nowIso);
+        stmts.upsertAppSetting.run(keys.overrideAt, JSON.stringify(nowIso), nowIso);
       } else if (change.allowToday === false) {
-        stmts.deleteAppSetting.run(OPENAI_IMAGE_SPEND_SETTING_KEYS.overrideDay);
-        stmts.deleteAppSetting.run(OPENAI_IMAGE_SPEND_SETTING_KEYS.overrideAt);
+        stmts.deleteAppSetting.run(keys.overrideDay);
+        stmts.deleteAppSetting.run(keys.overrideAt);
       }
     })();
     try {
-      notifyOpenAIImageSpendChanged();
+      notify();
     } catch {}
+  };
+  // Both caps' fields of one request, each written when it is there.
+  const writeOpenAICapSettings = (imageChange, audioChange) => {
+    if (imageChange.present) writeOpenAISpendSettings(imageChange, OPENAI_IMAGE_SPEND_SETTING_KEYS, notifyOpenAIImageSpendChanged);
+    if (audioChange.present) writeOpenAISpendSettings(audioChange, OPENAI_AUDIO_SPEND_SETTING_KEYS, notifyAudioSpend);
   };
 
   app.get('/api/settings/openai', auth, (_req, res) => {
@@ -491,6 +563,7 @@ export function registerSettingsRoutes(app, deps, shared) {
       configured: settings?.configured === true,
       enabled: settings?.enabled === true,
       baseUrl: String(settings?.baseUrl || 'https://api.openai.com/v1').trim() || 'https://api.openai.com/v1',
+      lastCall: openAILastCallOf(settings),
       ...openAIImageSpendSettingsPayload(),
     });
   });
@@ -500,16 +573,21 @@ export function registerSettingsRoutes(app, deps, shared) {
     // this relay or a paired one could lift the cap on itself. Nothing of the
     // request is applied then.
     const imageSpend = parseOpenAIImageSpendSettingsRequest(req.body);
-    if (imageSpend.present && notPerson(req, readRemoteRelayRequest(req, remoteRelayInbound))) {
-      return res.status(403).json({ error: 'The OpenAI image cap and "Allow for today" are this relay\'s owner\'s settings alone.' });
+    const audioSpend = parseOpenAIAudioSpendSettingsRequest(req.body);
+    const capsPresent = imageSpend.present || audioSpend.present;
+    if (capsPresent && notPerson(req, readRemoteRelayRequest(req, remoteRelayInbound))) {
+      return res.status(403).json({ error: imageSpend.present
+        ? 'The OpenAI image cap and "Allow for today" are this relay\'s owner\'s settings alone.'
+        : 'The OpenAI audio cap and "Allow for today" are this relay\'s owner\'s settings alone.' });
     }
     if (!imageSpend.ok) return res.status(400).json({ error: imageSpend.error });
+    if (!audioSpend.ok) return res.status(400).json({ error: audioSpend.error });
     const parsed = parseOpenAISettingsUpdateRequest(req.body);
-    if (!parsed.ok && !(parsed.empty && imageSpend.present)) return res.status(400).json({ error: parsed.error });
+    if (!parsed.ok && !(parsed.empty && capsPresent)) return res.status(400).json({ error: parsed.error });
     if (!parsed.ok) {
       // The cap fields alone: the provider settings stay as they are.
       try {
-        writeOpenAIImageSpendSettings(imageSpend);
+        writeOpenAICapSettings(imageSpend, audioSpend);
       } catch (error) {
         return res.status(500).json({ error: String(error?.message || error) });
       }
@@ -518,6 +596,7 @@ export function registerSettingsRoutes(app, deps, shared) {
         configured: current?.configured === true,
         enabled: current?.enabled === true,
         baseUrl: String(current?.baseUrl || 'https://api.openai.com/v1').trim() || 'https://api.openai.com/v1',
+        lastCall: openAILastCallOf(current),
         ...openAIImageSpendSettingsPayload(),
       };
       io.emit('openai_settings_updated', payload);
@@ -536,11 +615,11 @@ export function registerSettingsRoutes(app, deps, shared) {
       });
     }
     let imageSpendError = null;
-    if (imageSpend.present) {
+    if (capsPresent) {
       try {
-        writeOpenAIImageSpendSettings(imageSpend);
+        writeOpenAICapSettings(imageSpend, audioSpend);
       } catch (error) {
-        imageSpendError = `The image cap was not saved: ${String(error?.message || error)}`;
+        imageSpendError = `The ${imageSpend.present ? 'image' : 'audio'} cap was not saved: ${String(error?.message || error)}`;
       }
     }
     const shouldDiscover = result.enabled === true && (
@@ -560,6 +639,7 @@ export function registerSettingsRoutes(app, deps, shared) {
       configured: currentSettings?.configured === true,
       enabled: currentSettings?.enabled === true,
       baseUrl: String(currentSettings?.baseUrl || 'https://api.openai.com/v1').trim() || 'https://api.openai.com/v1',
+      lastCall: openAILastCallOf(currentSettings),
       ...openAIImageSpendSettingsPayload(),
     };
     io.emit('models_updated', modelsUpdatedPayload(
@@ -672,7 +752,14 @@ export function registerSettingsRoutes(app, deps, shared) {
     });
   });
 
-  app.get('/api/settings/claude', auth, (_req, res) => {
+  // The safe folders' paths are the owner's: an agent of this relay or a
+  // paired relay reads the Claude settings without them. The socket event
+  // carries them, as sockets are a person's only.
+  const safeFoldersFieldsFor = (req, settings) => (
+    notPerson(req, readRemoteRelayRequest(req, remoteRelayInbound)) ? {} : claudeSafeFoldersSettingsFields(settings)
+  );
+
+  app.get('/api/settings/claude', auth, (req, res) => {
     const settings = getClaudeProviderSettings();
     return res.json({
       configured: settings?.configured === true,
@@ -681,10 +768,17 @@ export function registerSettingsRoutes(app, deps, shared) {
       availableModels: Array.isArray(settings?.availableModels) ? settings.availableModels : [],
       ...claudeAttributionSettingsFields(settings),
       ...claudeBackgroundCommandLimitSettingsFields(settings),
+      ...safeFoldersFieldsFor(req, settings),
     });
   });
 
   app.post('/api/settings/claude', auth, async (req, res) => {
+    // The safe folders turn a Safety check card off: the owner's alone. An
+    // agent of this relay or a paired one gets nothing of the request applied.
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    if (Object.prototype.hasOwnProperty.call(body, 'safeFolders') && notPerson(req, readRemoteRelayRequest(req, remoteRelayInbound))) {
+      return res.status(403).json({ error: 'Safe folders are this relay\'s owner\'s setting alone.' });
+    }
     const parsed = parseClaudeSettingsUpdateRequest(req.body);
     if (!parsed.ok) return res.status(400).json({ error: parsed.error });
     const previous = getClaudeProviderSettings();
@@ -711,10 +805,11 @@ export function registerSettingsRoutes(app, deps, shared) {
       ...claudeBackgroundCommandLimitSettingsFields(currentSettings),
     };
     io.emit('models_updated', modelsUpdatedPayload(getModelCatalogState()));
-    io.emit('claude_settings_updated', settingsPayload);
+    io.emit('claude_settings_updated', { ...settingsPayload, ...claudeSafeFoldersSettingsFields(currentSettings) });
     return res.json({
       ok: true,
       ...settingsPayload,
+      ...safeFoldersFieldsFor(req, currentSettings),
       models: Array.isArray(currentSettings?.models) ? currentSettings.models : [],
       warning: discoveryWarning('claude', discovery, 'Claude model discovery failed'),
     });
@@ -989,6 +1084,9 @@ export function registerSettingsRoutes(app, deps, shared) {
     });
   });
 
+  // Settings → Tools: the tool selection's defaults (tools-settings-routes.mjs).
+  registerToolsSettingsRoutes(app, { auth, io, db, stmts, remoteRelayInbound });
+
   app.get('/api/settings/turn-ceiling', auth, (_req, res) => {
     res.json({
       ceilingMinutes: getTurnCeilingMinutes(),
@@ -1107,6 +1205,23 @@ export function registerSettingsRoutes(app, deps, shared) {
     const result = setRestartResumeEnabled(parsed.enabled);
     if (!result.ok) return res.status(500).json({ error: result.error });
     return res.json({ enabled: result.enabled, default: false });
+  });
+
+  // Where a new milestone or slice goes without `after`: bottom (default) or
+  // top (project_new_items, services/project-placement.mjs). The service reads
+  // it at each add, so an open page follows it at once.
+  const projectPlacementPayload = (placement) => ({ ...readProjectPlacement(placement), default: DEFAULT_PROJECT_PLACEMENT });
+
+  app.get('/api/settings/project-placement', auth, (_req, res) => {
+    res.json(projectPlacementPayload(getProjectPlacement()));
+  });
+
+  app.post('/api/settings/project-placement', auth, (req, res) => {
+    const parsed = parseProjectPlacementUpdate(req.body, getProjectPlacement());
+    if (!parsed.ok) return res.status(400).json({ error: parsed.error });
+    const result = setProjectPlacement(parsed.placement);
+    if (!result.ok) return res.status(500).json({ error: result.error });
+    return res.json(projectPlacementPayload(result.placement));
   });
 
   const pwaAppNamePayload = (appName) => ({

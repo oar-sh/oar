@@ -5,6 +5,7 @@ import { applySchema } from '../db-schema.mjs';
 import { createMessageRepository, settleFailedRowControlsAndCards } from '../repositories/message-repository.mjs';
 import { createQuestionRepository } from '../repositories/question-repository.mjs';
 import { createStaleTurnRecovery } from './stale-turn-recovery.mjs';
+import { MAY_HAVE_RUN_STABLE_CODE, turnStartLedgerFor } from './turn-start-ledger.mjs';
 
 const NOW_MS = Date.now();
 const MINUTE_MS = 60_000;
@@ -48,6 +49,7 @@ function createFixture({ wrapStmts = (stmts) => stmts } = {}) {
       failLikeRuntime(db, repo, row);
     },
     noteRestartTurnOutcome: (row, outcome) => outcomes.push([row.id, outcome]),
+    toolStarted: (row) => turnStartLedgerFor(db).toolStarted(row),
     warn: () => {},
   });
   const insertTurn = db.prepare(`
@@ -336,4 +338,42 @@ test('a row whose terminal failure did not take keeps its Stop pending', () => {
   recovery.recoverProcessingOlderThan(isoAgo(10 * MINUTE_MS), isoAgo(0), { ceilingBeforeIso: isoAgo(60 * MINUTE_MS) });
   assert.equal(fixture.row('q-over-budget').status, 'done');
   assert.equal(fixture.db.prepare(`SELECT status FROM relay_control_requests WHERE id = 'stop-1'`).get().status, 'pending');
+});
+
+test('the started-turn rule: a stale turn with no tool started is requeued; one whose tool had started fails as may-have-run', () => {
+  const fx = createFixture();
+  fx.addTurn({ id: 'turn-model-only', startedMsAgo: 90 * MINUTE_MS });
+  fx.addTurn({ id: 'turn-tool-ran', startedMsAgo: 90 * MINUTE_MS });
+  fx.db.prepare(`UPDATE queue SET attempt_id = 'attempt-1', started_at = ? WHERE id IN ('turn-model-only', 'turn-tool-ran')`).run(isoAgo(90 * MINUTE_MS));
+  // As POST /api/turn-started stores it for the row's attempt.
+  turnStartLedgerFor(fx.db).note({ id: 'turn-tool-ran', attemptId: 'attempt-1', toolStarted: true });
+
+  assert.deepEqual(fx.sweep(), ['turn-model-only']);
+  assert.equal(fx.row('turn-model-only').status, 'pending');
+  assert.equal(fx.row('turn-tool-ran').status, 'failed');
+  assert.deepEqual(fx.failed, [{ id: 'turn-tool-ran', reason: 'stale-recovery' }]);
+  assert.equal(fx.failureOptions.get('turn-tool-ran').failureRecord.stableCode, MAY_HAVE_RUN_STABLE_CODE);
+  assert.match(fx.failureOptions.get('turn-tool-ran').failureText, /tools had started\)\. Error code: relay\.may-have-run\./);
+  assert.deepEqual(fx.outcomes.find(([id]) => id === 'turn-tool-ran'), ['turn-tool-ran', 'cut']);
+});
+
+test('the started-turn rule reads the memory too: a tool start whose row write failed still stops the re-run', () => {
+  const fx = createFixture();
+  fx.addTurn({ id: 'turn-unwritten', startedMsAgo: 90 * MINUTE_MS });
+  fx.db.prepare(`UPDATE queue SET attempt_id = 'attempt-2' WHERE id = 'turn-unwritten'`).run();
+  fx.db.exec(`CREATE TEMP TRIGGER fail_mark BEFORE UPDATE OF tool_started_at ON queue BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END;`);
+  const result = turnStartLedgerFor(fx.db, { warn: () => {} }).note({ id: 'turn-unwritten', attemptId: 'attempt-2', toolStarted: true });
+  fx.db.exec(`DROP TRIGGER fail_mark`);
+  assert.deepEqual(result, { stored: false });
+  assert.equal(fx.db.prepare(`SELECT tool_started_at FROM queue WHERE id = 'turn-unwritten'`).get().tool_started_at, null);
+  assert.deepEqual(fx.sweep(), []);
+  assert.equal(fx.row('turn-unwritten').status, 'failed');
+});
+
+test('the started-turn rule is per attempt: a tool start of an earlier attempt does not stop the re-run', () => {
+  const fx = createFixture();
+  fx.addTurn({ id: 'turn-new-attempt', startedMsAgo: 90 * MINUTE_MS });
+  fx.db.prepare(`UPDATE queue SET attempt_id = 'attempt-new' WHERE id = 'turn-new-attempt'`).run();
+  turnStartLedgerFor(fx.db).note({ id: 'turn-new-attempt', attemptId: 'attempt-old', toolStarted: true });
+  assert.deepEqual(fx.sweep(), ['turn-new-attempt']);
 });

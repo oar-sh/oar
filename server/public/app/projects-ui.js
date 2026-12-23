@@ -18,7 +18,9 @@
 // names a paired relay whose project page is read from there. A paired
 // relay at tracker level 4 or more opens its rows' pages here the same way.
 // "Import a project" in the view's toolbar opens New Chat in its import mode
-// (project-import-ui.js).
+// (project-import-ui.js). The list's order is this browser's own
+// (projects-view.mjs readProjectOrder): Manual, set by dragging a row, its ⋮
+// menu or Alt+↑/↓, or by name (A–Z, Z–A), the order button cycling them.
 
 import { apiFetch, readableServerError } from './api-client.js';
 import {
@@ -31,13 +33,20 @@ import {
   showTransientRelayNotice,
 } from './store.js';
 import { createCoalescedRefresh } from './inbox-view.mjs';
+import { openContextMenu } from './context-menu.mjs';
+import { bindProjectPageDrag } from './project-page-drag.mjs';
 import {
   attachChoices,
   forgetLastProject,
   groupProjectLines,
   isProjectGone,
   movePageScroll,
+  nextOrderMode,
+  PROJECT_ORDER_KEY,
+  projectMoveOrder,
+  projectMoveStep,
   PROJECTS_CSS,
+  readProjectOrder,
   readLastProject,
   readListScroll,
   readPageScroll,
@@ -48,6 +57,7 @@ import {
   writeLastProject,
   writeListScroll,
   writePageScroll,
+  writeProjectOrder,
 } from './projects-view.mjs';
 import {
   bindProjectPageHost,
@@ -70,6 +80,8 @@ const REFRESH_MS = 60_000;
 const CHANGE_DEBOUNCE_MS = 400;
 const MENU_NAME_MAX = 60;
 const ATTACH_KIND = 'project-attach';
+const SORTED_TEXT = 'Sorted by name. Switch the order to Manual to move projects.';
+const MOVE_ITEMS = Object.freeze([['top', 'Move to top'], ['up', 'Move up'], ['down', 'Move down'], ['bottom', 'Move to bottom']]);
 // A link's project this relay does not hold: the list instead, with a note.
 const NOT_HERE = Object.freeze({
   PROJECT_NOT_FOUND: 'That project is not on this relay.',
@@ -103,6 +115,16 @@ let hostBound = false;
 let pageScroll = null;
 let listScroll = null;
 let listRestore = false;
+// This browser's order of the list (readProjectOrder), read at view open and
+// on another tab's write. `listHeld`: a row is lifted or dragged, the list
+// paints once it is let go (`heldPaint`). `announce`: a move's words for the
+// live region, `refocus` what takes the focus after the paint that moves a row.
+let order = { mode: 'manual', sections: {} };
+let listHeld = false;
+let heldPaint = false;
+let announce = '';
+let refocus = null;
+let sortedNoted = false;
 
 export function isProjectsViewActive() {
   return active;
@@ -142,10 +164,29 @@ function renderNow() {
     host.scrollTop = top;
     return;
   }
+  // A row lifted or dragged: the rows under it stay; one paint when it is let go.
+  if (listHeld) {
+    heldPaint = true;
+    return;
+  }
+  // The focus on a row or a control of the list stays there across the paint.
+  const had = document.activeElement instanceof Element && host.contains(document.activeElement) ? document.activeElement : null;
+  const keep = refocus || focusOf(had);
+  refocus = null;
   // A paired relay not online: "last seen 5 min ago", as Settings → Relays says it.
-  const view = renderProjects(document, { relays, loading: !loaded && !failed, failed, showArchived, focusProjectId, formatSeen: formatRelativeTime });
+  const view = renderProjects(document, { relays, loading: !loaded && !failed, failed, showArchived, focusProjectId, formatSeen: formatRelativeTime, order });
   view.querySelector('.projects-toolbar')?.prepend(buildProjectImportButton(document));
   host.replaceChildren(view);
+  if (keep) focusAgain(host, keep);
+  if (announce) {
+    const words = announce;
+    announce = '';
+    // Set after the region is in the page, so it is read out.
+    setTimeout(() => {
+      const live = host.querySelector(':scope > .projects-view .projects-live');
+      if (live) live.textContent = words;
+    }, 50);
+  }
   const title = document.getElementById('chat-title');
   if (title) title.textContent = 'Projects';
   const focused = focusProjectId ? host.querySelector('.project-row.is-focused') : null;
@@ -160,6 +201,96 @@ function renderNow() {
     host.scrollTop = top;
   }
   if (loaded && !listRestore) listScroll = host.scrollTop;
+}
+
+// What has the focus in the list, to put it back after a paint: a row, its ⋮, the order button.
+function focusOf(node) {
+  if (!node?.closest?.('.projects-view')) return null;
+  if (node.matches('[data-projects-order]')) return { part: 'order' };
+  const row = node.closest('li.project-row[data-project-id]');
+  if (!row) return null;
+  return { id: row.dataset.projectId, part: node.matches('.project-row-menu') ? 'menu' : node === row ? 'row' : '' };
+}
+
+function focusAgain(host, keep) {
+  let node = null;
+  if (keep.part === 'order') node = host.querySelector('.projects-view [data-projects-order]');
+  else if (keep.part) {
+    const row = [...host.querySelectorAll('.projects-view li.project-row[data-project-id]')].find((item) => item.dataset.projectId === keep.id);
+    node = keep.part === 'menu' ? row?.querySelector('.project-row-menu') || row : row;
+  }
+  node?.focus?.({ preventScroll: true });
+}
+
+// ─── The list's order ───────────────────────────────────────────────────────
+
+function holdList(on) {
+  listHeld = on;
+  if (on || !heldPaint) return;
+  heldPaint = false;
+  renderNow();
+}
+
+function noteSorted() {
+  if (sortedNoted) return;
+  sortedNoted = true;
+  showTransientRelayNotice(SORTED_TEXT, 4000);
+}
+
+const rowsOfList = (list) => [...(list?.querySelectorAll(':scope > li.project-row[data-project-id]') || [])];
+
+// `id` of section `relayId` (its order key) lands on `target`'s `edge`; `shown`:
+// the ids on screen when the move began. Kept in this browser, painted, announced.
+function moveProject({ relayId, id, target, edge, shown, name = '', part = '' }) {
+  const next = projectMoveOrder(order.sections[relayId]?.ids || [], shown, id, target, edge);
+  if (!next) return false;
+  order = writeProjectOrder(storage(), { ...order, sections: { ...order.sections, [relayId]: { ids: next, at: Date.now() } } });
+  const visible = new Set(shown);
+  const place = next.filter((item) => visible.has(item)).indexOf(id) + 1;
+  announce = `Moved “${name || id}” to position ${place} of ${shown.length}`;
+  if (part) refocus = { id, part };
+  renderNow();
+  return true;
+}
+
+function moveRow(row, step, part) {
+  const list = row?.parentElement;
+  if (!list?.matches('ul.projects-list[data-project-drag]')) return;
+  if (list.dataset.projectDrag !== 'on') {
+    noteSorted();
+    return;
+  }
+  const shown = rowsOfList(list).map((item) => item.dataset.projectId);
+  const to = projectMoveStep(shown, row.dataset.projectId, step);
+  if (!to) return;
+  moveProject({ relayId: list.dataset.relayId || '', id: row.dataset.projectId, ...to, shown, name: rowName(row), part });
+}
+
+const rowName = (row) => row.querySelector('.project-name')?.textContent || '';
+
+// ⋮: Move to top, up, down, to the bottom; those that cannot apply are left out.
+function openRowMenu(button, part) {
+  const row = button.closest('li.project-row[data-project-id]');
+  const list = row?.parentElement;
+  if (!row || !list) return;
+  const shown = rowsOfList(list).map((item) => item.dataset.projectId);
+  const items = MOVE_ITEMS
+    .filter(([step]) => projectMoveStep(shown, row.dataset.projectId, step))
+    .map(([step, label]) => ({ id: `project-move-${step}`, label, onSelect: () => moveRow(row, step, part) }));
+  if (!items.length) return;
+  const rect = button.getBoundingClientRect();
+  openContextMenu(rect.left, rect.bottom, items, { label: `Move ${rowName(row)}`, onEscape: () => button.focus?.() });
+}
+
+function setOrderMode(mode) {
+  order = writeProjectOrder(storage(), { ...order, mode });
+  refocus = { part: 'order' };
+  renderNow();
+}
+
+// A project of this relay, or of a paired relay whose page opens here.
+function openRow(row) {
+  void showProjectPage(row.dataset.projectId, { relayId: row.dataset.openRelayId || '', relayName: row.dataset.openRelayName || '' });
 }
 
 // A scroll of the transcript's place: the position of the page or list shown.
@@ -392,6 +523,8 @@ export async function toggleProjectsView({ returnTo = '', focus = '', slice = ''
   addStyle();
   previousConversationId = String(currentConvId || '').trim() || cameFrom;
   active = true;
+  order = readProjectOrder(storage());
+  sortedNoted = false;
   // No project asked for: the one open last in this browser, if any.
   const remembered = focusId ? null : readLastProject(storage());
   const pageId = focusId || remembered?.projectId || '';
@@ -617,7 +750,50 @@ function bindHost() {
     const selection = window.getSelection?.();
     if (selection && !selection.isCollapsed && row.contains(selection.anchorNode)) return;
     event.preventDefault();
-    void showProjectPage(id, { relayId: row.dataset.openRelayId || '', relayName: row.dataset.openRelayName || '' });
+    openRow(row);
+  });
+  host.addEventListener('click', (event) => {
+    const onList = active && !isProjectPageOpen() && event.target instanceof Element;
+    const toggle = onList ? event.target.closest('[data-projects-order]') : null;
+    if (toggle?.closest('.projects-view')) {
+      event.preventDefault();
+      setOrderMode(nextOrderMode(order.mode));
+      return;
+    }
+    const menu = onList ? event.target.closest('.project-row-menu') : null;
+    if (menu?.closest('.projects-view')) {
+      event.preventDefault();
+      openRowMenu(menu, 'menu');
+    }
+  });
+  // A focused row: Enter opens it as a tap does, Alt+↑/↓ moves it, Shift+F10
+  // or the menu key opens its ⋮.
+  host.addEventListener('keydown', (event) => {
+    const row = active && !isProjectPageOpen() && event.target instanceof Element && event.target.matches('li.project-row[data-project-id]') ? event.target : null;
+    if (!row?.closest('.projects-view')) return;
+    if (event.key === 'Enter' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+      if (row.classList.contains('is-read-only')) return;
+      event.preventDefault();
+      openRow(row);
+    } else if (event.altKey && !event.ctrlKey && !event.metaKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
+      event.preventDefault();
+      moveRow(row, event.key === 'ArrowUp' ? 'up' : 'down', 'row');
+    } else if ((event.shiftKey && event.key === 'F10') || event.key === 'ContextMenu') {
+      const menu = row.querySelector('.project-row-menu');
+      if (!menu) return;
+      event.preventDefault();
+      openRowMenu(menu, 'row');
+    }
+  });
+  // A row of the list drags (manual order); the page's own binding drags slices and milestones.
+  bindProjectPageDrag(host, {
+    kinds: ['project'],
+    onHold: holdList,
+    onDrop: (drop) => {
+      const row = [...host.querySelectorAll('.projects-view li.project-row[data-project-id]')].find((item) => item.dataset.projectId === drop.id);
+      moveProject({ ...drop, name: row ? rowName(row) : '' });
+    },
+    onRefused: noteSorted,
   });
   host.addEventListener('click', (event) => {
     const button = active && event.target instanceof Element ? event.target.closest('[data-project-import]') : null;
@@ -648,6 +824,12 @@ export function startProjects() {
   window.addEventListener?.('oar:relay-connected', () => { if (active) noteProjectPageCards(); });
   // A reload or the app closed: the position survives it.
   window.addEventListener?.('pagehide', () => { if (active) keepScroll(); });
+  // Another tab changed the order: this one shows it on its next paint.
+  window.addEventListener?.('storage', (event) => {
+    if (event.key !== PROJECT_ORDER_KEY && event.key !== null) return;
+    order = readProjectOrder(storage());
+    if (active && !isProjectPageOpen()) renderNow();
+  });
   document.addEventListener?.('visibilitychange', () => { if (active && document.visibilityState === 'hidden') keepScroll(); });
   refreshTimer = setInterval(() => { if (active && !isProjectPageOpen()) void refreshProjects(); }, REFRESH_MS);
   refreshTimer?.unref?.();

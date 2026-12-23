@@ -9,12 +9,40 @@
  */
 
 import { isOpenAIModelId, isSafeProviderModelId } from '../../shared/model-id.mjs';
+import { scrubOpenAIKey } from '../../shared/openai-key-scrub.mjs';
 
 export const OPENAI_API_KEY_SETTING_KEY = 'openai_api_key';
 const OPENAI_ENABLED_SETTING_KEY = 'openai_enabled';
 const OPENAI_MODELS_SETTING_KEY = 'openai_models';
 const OPENAI_BASE_URL_SETTING_KEY = 'openai_base_url';
 const DEFAULT_OPENAI_BASE_URL = 'https://api.openai.com/v1';
+// The last real call to OpenAI with the stored key and base URL (JSON
+// { at, ok, source, error }); dropped when either changes.
+export const OPENAI_LAST_CALL_SETTING_KEY = 'openai_last_call';
+const LAST_CALL_ERROR_MAX = 300;
+const LAST_CALL_SOURCES = new Set(['models', 'image', 'audio']);
+
+/**
+ * What the settings show of the key: `{ state, at, source, error }`, state
+ * `none` (no key), `untested` (saved, no call made with it yet), `ok` or
+ * `failed` (the last real call's result, its error scrubbed).
+ */
+export function openAILastCallView(raw, configured) {
+  if (!configured) return { state: 'none', at: null, source: null, error: null };
+  let value = null;
+  try {
+    value = raw ? JSON.parse(raw) : null;
+  } catch {
+    value = null;
+  }
+  if (!value || typeof value !== 'object' || typeof value.ok !== 'boolean') return { state: 'untested', at: null, source: null, error: null };
+  return {
+    state: value.ok ? 'ok' : 'failed',
+    at: typeof value.at === 'string' ? value.at : null,
+    source: LAST_CALL_SOURCES.has(value.source) ? value.source : null,
+    error: value.ok ? null : (String(value.error || '').slice(0, LAST_CALL_ERROR_MAX) || 'failed'),
+  };
+}
 
 /**
  * @param {object} deps
@@ -36,16 +64,19 @@ export function createOpenAIProviderSettings(deps) {
         signal: AbortSignal.timeout(10_000),
       });
     } catch (error) {
-      return { ok: false, models: settings.models, error: error?.message || 'OpenAI model discovery failed' };
+      const failed = scrubOpenAIKey(error?.message || 'OpenAI model discovery failed', settings.apiKey);
+      noteOpenAICall({ ok: false, source: 'models', error: failed });
+      return { ok: false, models: settings.models, error: failed };
     }
     if (!response.ok) {
       const detail = String(await response.text().catch(() => '')).trim().slice(0, 240);
-      return {
-        ok: false,
-        models: settings.models,
-        error: `OpenAI model discovery failed (${response.status})${detail ? `: ${detail}` : ''}`,
-      };
+      // OpenAI's wrong-key answer quotes the key masked.
+      const failed = scrubOpenAIKey(`OpenAI model discovery failed (${response.status})${detail ? `: ${detail}` : ''}`, settings.apiKey);
+      noteOpenAICall({ ok: false, source: 'models', error: failed });
+      return { ok: false, models: settings.models, error: failed };
     }
+    // The endpoint answered with the key: it works, whatever the list holds.
+    noteOpenAICall({ ok: true, source: 'models' });
     let payload;
     try {
       payload = await response.json();
@@ -64,6 +95,24 @@ export function createOpenAIProviderSettings(deps) {
     stmts.upsertAppSetting.run(OPENAI_MODELS_SETTING_KEY, JSON.stringify(models), new Date().toISOString());
     const { added } = providerModelState.reconcile('openai', { availableModels: getOpenAIProviderSettings().availableModels });
     return { ok: true, models, newModels: added, error: null };
+  }
+
+  /**
+   * A real call with the stored key ended: `{ ok, source, error? }` (source
+   * models, image or audio; error scrubbed of the key here as well). A
+   * request OpenAI never saw (the cap, a bad step) is no call: not noted.
+   */
+  function noteOpenAICall({ ok, source, error = '' } = {}) {
+    const { stmts, readAppSettingValue } = deps;
+    if (typeof stmts?.upsertAppSetting?.run !== 'function') return;
+    try {
+      const apiKey = readAppSettingValue(OPENAI_API_KEY_SETTING_KEY);
+      if (!apiKey) return;
+      const at = new Date().toISOString();
+      const value = { at, ok: ok === true, source: LAST_CALL_SOURCES.has(source) ? source : null };
+      if (!value.ok) value.error = scrubOpenAIKey(String(error || 'failed'), apiKey).replace(/\s+/g, ' ').trim().slice(0, LAST_CALL_ERROR_MAX);
+      stmts.upsertAppSetting.run(OPENAI_LAST_CALL_SETTING_KEY, JSON.stringify(value), at);
+    } catch {}
   }
 
   function getOpenAIProviderSettings() {
@@ -96,6 +145,10 @@ export function createOpenAIProviderSettings(deps) {
       unseenModels: enabledModels.unseen,
       baseUrl: readAppSettingValue(OPENAI_BASE_URL_SETTING_KEY) || DEFAULT_OPENAI_BASE_URL,
       providerType: 'openai',
+      // The last real call with this key and base URL (openAILastCallView).
+      lastCall: openAILastCallView(readAppSettingValue(OPENAI_LAST_CALL_SETTING_KEY), !!apiKey),
+      // For the image and audio requests: their result, as the settings show it.
+      noteCall: noteOpenAICall,
     };
   }
 
@@ -142,9 +195,16 @@ export function createOpenAIProviderSettings(deps) {
       // The model map stays: a key added again finds its models as they were.
       stmts.deleteAppSetting.run(OPENAI_API_KEY_SETTING_KEY);
       stmts.deleteAppSetting.run(OPENAI_MODELS_SETTING_KEY);
+      stmts.deleteAppSetting.run(OPENAI_LAST_CALL_SETTING_KEY);
       stmts.upsertAppSetting.run(OPENAI_ENABLED_SETTING_KEY, 'false', nowIso);
     } else {
       const normalizedApiKey = String(apiKey || '').trim();
+      // A new key, or the same one against another endpoint, is untested again.
+      const baseUrlChanges = hasBaseUrl
+        && (String(baseUrl || '').trim() || DEFAULT_OPENAI_BASE_URL) !== existing.baseUrl;
+      if ((normalizedApiKey && normalizedApiKey !== existing.apiKey) || baseUrlChanges) {
+        stmts.deleteAppSetting.run(OPENAI_LAST_CALL_SETTING_KEY);
+      }
       if (normalizedApiKey) {
         stmts.deleteAppSetting.run(OPENAI_MODELS_SETTING_KEY);
         stmts.upsertAppSetting.run(OPENAI_API_KEY_SETTING_KEY, normalizedApiKey, nowIso);
@@ -185,8 +245,9 @@ export function createOpenAIProviderSettings(deps) {
       availableModels: current.availableModels,
       autoEnableNew: current.autoEnableNew,
       baseUrl: current.baseUrl,
+      lastCall: current.lastCall,
     };
   }
 
-  return { refreshOpenAIProviderModels, getOpenAIProviderSettings, setOpenAIProviderSettings };
+  return { noteOpenAICall, refreshOpenAIProviderModels, getOpenAIProviderSettings, setOpenAIProviderSettings };
 }

@@ -244,6 +244,9 @@ export function makeRunner({ stub, startImpl, ...overrides }) {
     relocateTranscriptImpl: noopRelocate,
     startClaudeSessionImpl: startImpl,
     continuationRetryDelayMs: 10,
+    // A stub route that fails is a relay that refuses, at once; the outage
+    // tests opt in to patience.
+    continuationOutageWindowMs: 0,
     ...overrides,
   });
 }

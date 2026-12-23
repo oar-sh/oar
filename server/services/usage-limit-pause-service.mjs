@@ -248,7 +248,16 @@ export function createUsageLimitPauseService({
    * is saved. A conversation holds one: a second refusal before the reset
    * moves the one that is there.
    */
-  function schedulePause(plan, { queueRow = null } = {}) {
+  function schedulePause(plan, options = {}) {
+    return schedulePauseInTx(plan, options)?.announce() ?? null;
+  }
+
+  /**
+   * The follow-up's write alone, for the caller's transaction (the refused
+   * turn's done mark, so both commit or neither). `announce()`, after the
+   * commit, tells the clients and returns what schedulePause returns.
+   */
+  function schedulePauseInTx(plan, { queueRow = null } = {}) {
     if (!plan?.conversationId) return null;
     const at = new Date(now()).toISOString();
     // On the key: due now, never held.
@@ -352,39 +361,42 @@ export function createUsageLimitPauseService({
       return messageId;
     });
     const messageId = write();
-    if (created?.unarchived) {
-      try { emit(...unarchivedConversationEvent(plan.conversationId)); } catch {}
-    }
-    if (created) {
+    const announce = () => {
+      if (created?.unarchived) {
+        try { emit(...unarchivedConversationEvent(plan.conversationId)); } catch {}
+      }
+      if (created) {
+        try {
+          emit('user_message', {
+            conversationId: plan.conversationId,
+            messageId: created.messageId,
+            senderClientId: null,
+            message: {
+              role: 'user',
+              text: created.text,
+              model: created.model,
+              modelOrigin: String(created.model || '').trim().toLowerCase() === 'auto' ? 'auto' : 'manual',
+              mode: created.relayMode,
+              attachments: [],
+              timestamp: created.timestamp,
+              kind: USAGE_LIMIT_KIND,
+            },
+          });
+        } catch {}
+      }
+      const state = getPause(plan.conversationId);
       try {
-        emit('user_message', {
-          conversationId: plan.conversationId,
-          messageId: created.messageId,
-          senderClientId: null,
-          message: {
-            role: 'user',
-            text: created.text,
-            model: created.model,
-            modelOrigin: String(created.model || '').trim().toLowerCase() === 'auto' ? 'auto' : 'manual',
-            mode: created.relayMode,
-            attachments: [],
-            timestamp: created.timestamp,
-            kind: USAGE_LIMIT_KIND,
-          },
-        });
+        logger.log?.(`[usage-limit] conv=${plan.conversationId.slice(0, 8)} ${plan.onApiKey
+          ? `stopped at the ${usageLimitWindowLabel(plan.rateLimitType)}; carries on on the API key`
+          : `paused at the ${usageLimitWindowLabel(plan.rateLimitType)}; ${plan.auto ? `resumes ${plan.resumeAt}` : `resets ${plan.resetsAt}, waits for the user`}`}`);
       } catch {}
-    }
-    const state = getPause(plan.conversationId);
-    try {
-      logger.log?.(`[usage-limit] conv=${plan.conversationId.slice(0, 8)} ${plan.onApiKey
-        ? `stopped at the ${usageLimitWindowLabel(plan.rateLimitType)}; carries on on the API key`
-        : `paused at the ${usageLimitWindowLabel(plan.rateLimitType)}; ${plan.auto ? `resumes ${plan.resumeAt}` : `resets ${plan.resetsAt}, waits for the user`}`}`);
-    } catch {}
-    emitPause(plan.conversationId, state);
-    if (plan.onApiKey) {
-      try { onQueueChanged('usage-limit-on-api-key'); } catch {}
-    }
-    return { messageId, created: Boolean(created), state };
+      emitPause(plan.conversationId, state);
+      if (plan.onApiKey) {
+        try { onQueueChanged('usage-limit-on-api-key'); } catch {}
+      }
+      return { messageId, created: Boolean(created), state };
+    };
+    return { messageId, created: Boolean(created), announce };
   }
 
   function getPause(conversationId) {
@@ -495,6 +507,7 @@ export function createUsageLimitPauseService({
   return {
     planPause,
     schedulePause,
+    schedulePauseInTx,
     getPause,
     listPauses,
     resumeNow,

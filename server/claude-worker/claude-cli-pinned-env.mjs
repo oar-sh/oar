@@ -22,7 +22,7 @@
  * SSL_CERT_FILE and SSL_CERT_DIR: '' empties OpenSSL's and Node's system
  * store, so those two are pinned only when the worker sets them.
  *
- * Source: the names Claude Code 2.1.319 (the bundled CLI) reads, by a grep
+ * Source: the names Claude Code 2.1.354 (the bundled CLI) reads, by a grep
  * of the binary; the CLI's own lists of endpoints (with their selection
  * switches and companions) and credentials are in it as they are there. A
  * deny-list, because a settings layer can only pin names known in advance.
@@ -41,6 +41,10 @@ export const CLAUDE_CLI_PINNED_ENV = Object.freeze([
   'ANTHROPIC_BASE_URL',
   '_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL',
   'ANTHROPIC_CUSTOM_HEADERS',
+  // 2.1.354: ANTHROPIC_BASE_URL's other companions in the CLI's list, the
+  // host gateway switch and its key helper command.
+  'CLAUDE_CODE_HOST_GATEWAY',
+  'CLAUDE_CODE_HOST_GATEWAY_KEY_HELPER',
   'ANTHROPIC_BEDROCK_BASE_URL',
   'ANTHROPIC_VERTEX_BASE_URL',
   'ANTHROPIC_FOUNDRY_BASE_URL',
@@ -56,6 +60,8 @@ export const CLAUDE_CLI_PINNED_ENV = Object.freeze([
   'CLAUDE_CODE_ARTIFACT_VIEWER_BASE_URL',
   'CLAUDE_CODE_MEMORY_API_BASE_URL',
   'CLAUDE_CODE_MEMORY_API_TOKEN',
+  // 2.1.354: model requests over a unix socket of the caller's.
+  'CLAUDE_CODE_RUNNER_MODEL_SOCKET',
   // Provider switches.
   'CLAUDE_CODE_USE_BEDROCK',
   'CLAUDE_CODE_USE_VERTEX',
@@ -64,12 +70,15 @@ export const CLAUDE_CLI_PINNED_ENV = Object.freeze([
   'CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD',
   'CLAUDE_CODE_USE_MANTLE',
   'CLAUDE_CODE_USE_GATEWAY',
+  'CLAUDE_CODE_USE_GATEWAY_AUTH',
   'CLAUDE_CODE_SKIP_BEDROCK_AUTH',
   'CLAUDE_CODE_SKIP_VERTEX_AUTH',
   'CLAUDE_CODE_SKIP_FOUNDRY_AUTH',
   'CLAUDE_CODE_SKIP_ANTHROPIC_AWS_AUTH',
   'CLAUDE_CODE_SKIP_ANTHROPIC_GOOGLE_CLOUD_AUTH',
   'CLAUDE_CODE_SKIP_MANTLE_AUTH',
+  // 2.1.354: the host says it routes the requests to the provider.
+  'CLAUDE_CODE_HOST_ROUTES_TO_PROVIDER',
   // Credentials: the CLI's list, the OAuth login, the federation profile and
   // the proxy credential helper.
   'ANTHROPIC_API_KEY',
@@ -92,6 +101,8 @@ export const CLAUDE_CLI_PINNED_ENV = Object.freeze([
   'ANTHROPIC_SCOPE',
   'ANTHROPIC_WORKSPACE_ID',
   'CLAUDE_CODE_ENABLE_PROXY_AUTH_HELPER',
+  // 2.1.354: turns off the CLI's early check of the key.
+  'CLAUDE_CODE_DISABLE_EARLY_KEY_GUARD',
   // Proxies: the CLI reads both cases, the lower one first.
   'HTTPS_PROXY',
   'https_proxy',

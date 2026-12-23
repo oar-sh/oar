@@ -179,7 +179,7 @@ test('a model asked for with the switch is checked against the target list and b
   assert.equal(s.runtime().model, 'claude-opus-5-5');
 });
 
-test('decision 23 blocked: refused once the chat has turns on the other billing, with its reason', () => {
+test('history rule blocked: refused once the chat has turns on the other billing, with its reason', () => {
   const historyRule = { 'claude-api': 'blocked', claude: 'allowed' };
   const fresh = setup({ historyRule });
   // A relay note is no turn.

@@ -1,8 +1,8 @@
 'use strict';
 
-// A pipeline file where a step runs (S6.2). A step that needs a file or an
+// A pipeline file where a step runs. A step that needs a file or an
 // image of its run gets a local path for it:
-//   - a file this relay registered (S6.1) is used where it lies, once its
+//   - a file this relay registered is used where it lies, once its
 //     sha256 is known and while it is unchanged;
 //   - a file on another relay is fetched: its size and sha256 first
 //     (file-stat), then its bytes (file-content) into the run's `in/`
@@ -32,8 +32,7 @@ import { OPENAI_IMAGE_LIMITS } from '../../shared/openai-image-options.mjs';
 import { REMOTE_RELAY_PIPELINE_FILE_PATHS } from '../../shared/remote-relay-contract.mjs';
 import { listItemPort } from '../../shared/pipeline-ports.mjs';
 import { IMAGE_INPUT_EDGE_MAX, IMAGE_INPUT_PIXELS_MAX } from './image-input-paths.mjs';
-import { SNIFF_BYTES, inspectFile, pipelineRunDir } from './pipeline-files.mjs';
-import { sniffMimeType } from './mime-sniffer.mjs';
+import { SNIFF_BYTES, inspectFile, measureHead, pipelineRunDir, readRange } from './pipeline-files.mjs';
 
 export const PIPELINE_FILE_COPY_BYTES_MAX = 2 * 1024 ** 3;
 // A copy whose bytes stop arriving for this long fails (`stalled`).
@@ -324,7 +323,8 @@ export function createPipelineFileCopy({
     const { sha256 } = await hashFile(seen.path);
     return {
       ok: true, path: seen.path, fileId: text(ref.fileId) || null, bytes: seen.bytes, sha256, mime: seen.mime,
-      ...(seen.width !== null ? { width: seen.width } : {}), ...(seen.height !== null ? { height: seen.height } : {}), copied: false,
+      ...(seen.width !== null ? { width: seen.width } : {}), ...(seen.height !== null ? { height: seen.height } : {}),
+      ...(Number.isFinite(seen.seconds) ? { seconds: seen.seconds } : {}), copied: false,
     };
   }
 
@@ -408,15 +408,17 @@ export function createPipelineFileCopy({
     }
     repo.updateCopy(copyId, { state: 'done' }, now());
     const head = readHead(target);
-    const image = readImageHeader(head);
+    let image = null;
+    try { image = readImageHeader(head); } catch { image = null; }
     // A relay running another's step measures its copy itself (its check reads these values), as a registry does.
-    const mime = image?.mime || (home ? sniffMimeType(head) : text(stat.mime)) || null;
+    const measured = measureHead(head, { size: bytes, readAt: (offset, length) => readRange(target, offset, length) });
+    const mime = image?.mime || (home ? measured.mime : text(stat.mime)) || null;
     let fileId = text(query.fileId) || null;
     if (!home) {
       // The home relay registers the copy as a ready file of the run.
       // One row per copy (its port names the copy), made ready again when
       // the file was fetched anew.
-      const fields = { bytes, sha256, mime, width: image?.width ?? null, height: image?.height ?? null, mtime_ms: Math.trunc(fs.statSync(target).mtimeMs), state: 'ready', error: null };
+      const fields = { bytes, sha256, mime, width: image?.width ?? null, height: image?.height ?? null, seconds: measured.seconds, mtime_ms: Math.trunc(fs.statSync(target).mtimeMs), state: 'ready', error: null };
       const port = `copy:${copyId}:${sha256.slice(0, 16)}`;
       const row = repo.fileByKey(stepId, port, 0) || repo.fileByPath(runId, '', target);
       if (row && row.port === port) {
@@ -426,7 +428,7 @@ export function createPipelineFileCopy({
         fileId = randomId('pf');
         repo.insertFile({
           id: fileId, run_id: runId, step_id: stepId, port, idx: 0, relay: '', path: target, kind: kindOfMime(mime),
-          seconds: null, files: null, ...fields, created_at: now(), updated_at: now(),
+          files: null, ...fields, created_at: now(), updated_at: now(),
         });
       }
     }

@@ -156,6 +156,14 @@ test('the grouped session options reach the wire of the newest cached SDK', asyn
   assert.deepEqual(received.map((entry) => entry.id), ['real-bundle-event']);
 });
 
+test('the tool selection\'s excluded built-ins reach the wire of the newest cached SDK', async (t) => {
+  if (!supported) return t.skip('no Copilot SDK bundle of 1.0.113 or later cached');
+  const sdk = await importBundle(supported);
+  const { client, sent } = workerClient(sdk, supported.version);
+  await client.createSession(copilotSessionOptions({ ...flatSessionConfig('real-bundle-excluded', []), excludedTools: ['powershell', 'skill'] }));
+  assert.deepEqual(sent('session.create').tools?.excludedTools, ['powershell', 'skill']);
+});
+
 test('a BYOK session sends its inference block to the newest cached SDK', async (t) => {
   if (!supported) return t.skip('no Copilot SDK bundle of 1.0.113 or later cached');
   const sdk = await importBundle(supported);

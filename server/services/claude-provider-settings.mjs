@@ -1,8 +1,8 @@
 /**
  * The Claude provider's settings: its switch, the models and effort levels
- * its discovery found, the attribution mode and the background command
- * limit, all kept in the app_settings table; what a Claude session's commits
- * say; and the model discovery through the Claude Agent SDK.
+ * its discovery found, the attribution mode, the background command limit
+ * and the safe folders, all kept in the app_settings table; what a Claude
+ * session's commits say; and the model discovery through the Claude Agent SDK.
  *
  * createClaudeProviderSettings(deps) binds the relay's settings reader, its
  * statements, its model map (provider-model-state.mjs), the folder override
@@ -10,6 +10,7 @@
  * each call. It keeps no state of its own: the table is the only copy.
  */
 
+import fs from 'node:fs';
 import os from 'node:os';
 
 import { AgentSdkMissingError, loadAgentSdk } from '../agent-sdk-loader.mjs';
@@ -24,6 +25,7 @@ import {
   readClaudeBackgroundCommandLimitSetting,
 } from '../../shared/claude-background-command-limit.mjs';
 import { mergeClaudeModelEfforts, mergeDiscoveredClaudeModels } from '../../shared/claude-model-catalog.mjs';
+import { parseSafeFoldersUpdate, readSafeFoldersSetting } from '../../shared/claude-safe-folders.mjs';
 import { isSafeClaudeModelId } from '../../shared/model-id.mjs';
 import { DEFAULT_CLAUDE_REASONING_EFFORTS, withClaudeUltracodeTier } from './provider-reasoning-effort.mjs';
 
@@ -39,6 +41,10 @@ const CLAUDE_ATTRIBUTION_SETTING_KEY = 'claude_attribution_mode';
 // Minutes a backgrounded Bash command of a Claude session may run without its
 // own timeout (shared/claude-background-command-limit.mjs); absent means 2 h.
 const CLAUDE_BACKGROUND_COMMAND_LIMIT_SETTING_KEY = 'claude_background_command_limit_minutes';
+// The folders in which a person-only delete runs without the Safety check
+// card (Settings → Security; shared/claude-safe-folders.mjs): a JSON list of
+// {path, label}; absent means none.
+const CLAUDE_SAFE_FOLDERS_SETTING_KEY = 'claude_safe_folders';
 // The set of levels the SDK itself can report/accept as EffortLevel values.
 // Discovery results are filtered through this, so it must NOT contain the
 // relay's derived 'ultracode' sentinel — supportedModels() never reports it
@@ -55,6 +61,10 @@ const CLAUDE_MODEL_DISCOVERY_TIMEOUT_MS = 20_000;
  * @param {object} deps.providerModelState the relay's one model map
  * @param {(rootPath: string) => string|null} deps.workspaceRootAttributionMode the folder override
  * @param {() => string} deps.currentWorkspaceRootPath the relay's workspace root
+ * @param {string} [deps.dataDir] the relay's data folder, never part of a safe folder
+ * @param {string} [deps.configDir] the folder of its config.json, likewise
+ * @param {(target: string) => string} [deps.realpath] resolves symlinks; with
+ *   deps.platform and deps.homeDir, tests stand in for the host's
  */
 export function createClaudeProviderSettings(deps) {
   function readClaudeModelListSetting(settingKey) {
@@ -131,6 +141,7 @@ export function createClaudeProviderSettings(deps) {
       modelsDiscovered,
       attributionMode: normalizeClaudeAttributionMode(readAppSettingValue(CLAUDE_ATTRIBUTION_SETTING_KEY)) || DEFAULT_CLAUDE_ATTRIBUTION_MODE,
       backgroundCommandLimitMinutes: getClaudeBackgroundCommandLimitMinutes(),
+      safeFolders: readClaudeSafeFolders(),
       providerType: 'claude',
     };
   }
@@ -138,6 +149,33 @@ export function createClaudeProviderSettings(deps) {
   function getClaudeBackgroundCommandLimitMinutes() {
     const { readAppSettingValue } = deps;
     return readClaudeBackgroundCommandLimitSetting(readAppSettingValue(CLAUDE_BACKGROUND_COMMAND_LIMIT_SETTING_KEY));
+  }
+
+  // Stored as JSON in app_settings, read as readJsonAppSetting reads it.
+  function readClaudeSafeFolders() {
+    const { readAppSettingValue } = deps;
+    try {
+      return readSafeFoldersSetting(JSON.parse(readAppSettingValue(CLAUDE_SAFE_FOLDERS_SETTING_KEY) || '[]'));
+    } catch {
+      return [];
+    }
+  }
+
+  // What a safe folder may not be or touch, on this host.
+  function safeFolderContext() {
+    return {
+      platform: deps.platform || process.platform,
+      homeDirs: [deps.homeDir || os.homedir()],
+      dataDir: deps.dataDir || '',
+      configDir: deps.configDir || '',
+      realpath: deps.realpath || ((target) => fs.realpathSync.native(target)),
+    };
+  }
+
+  /** The safe folders as a Claude worker gets them with each delivery. */
+  function getClaudeSafeFolders() {
+    const { homeDirs, dataDir, configDir } = safeFolderContext();
+    return { folders: readClaudeSafeFolders(), homeDir: homeDirs[0] || '', dataDir, configDir };
   }
 
   function setClaudeProviderSettings(update = {}) {
@@ -162,6 +200,10 @@ export function createClaudeProviderSettings(deps) {
     if (backgroundCommandLimit && !backgroundCommandLimit.ok) {
       return { ok: false, error: backgroundCommandLimit.error };
     }
+    const safeFolders = payload.safeFolders === undefined ? null : parseSafeFoldersUpdate(payload.safeFolders, safeFolderContext());
+    if (safeFolders && !safeFolders.ok) {
+      return { ok: false, error: safeFolders.error };
+    }
     const nowIso = new Date().toISOString();
     const nextEnabled = typeof enabled === 'boolean' ? enabled : existing.enabled;
     stmts.upsertAppSetting.run(CLAUDE_ENABLED_SETTING_KEY, nextEnabled ? 'true' : 'false', nowIso);
@@ -170,6 +212,11 @@ export function createClaudeProviderSettings(deps) {
     }
     if (backgroundCommandLimit) {
       stmts.upsertAppSetting.run(CLAUDE_BACKGROUND_COMMAND_LIMIT_SETTING_KEY, String(backgroundCommandLimit.minutes), nowIso);
+    }
+    if (safeFolders?.folders.length) {
+      stmts.upsertAppSetting.run(CLAUDE_SAFE_FOLDERS_SETTING_KEY, JSON.stringify(safeFolders.folders), nowIso);
+    } else if (safeFolders) {
+      stmts.deleteAppSetting.run(CLAUDE_SAFE_FOLDERS_SETTING_KEY);
     }
     if (Array.isArray(models)) {
       const normalizedModels = models
@@ -204,6 +251,7 @@ export function createClaudeProviderSettings(deps) {
       availableModels: current.availableModels,
       autoEnableNew: current.autoEnableNew,
       attributionMode: current.attributionMode,
+      safeFolders: current.safeFolders,
     };
   }
 
@@ -312,6 +360,7 @@ export function createClaudeProviderSettings(deps) {
   return {
     getClaudeProviderSettings,
     getClaudeBackgroundCommandLimitMinutes,
+    getClaudeSafeFolders,
     setClaudeProviderSettings,
     claudeAttributionForConversation,
     refreshClaudeProviderModels,

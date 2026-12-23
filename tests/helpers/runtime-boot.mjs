@@ -147,7 +147,11 @@ function tail(text, bytes = 20_000) {
  */
 // 90 s: a start takes about 2 s alone but was seen at 22.6 s on a host under
 // load; a slow start is not what the boot test is for.
-export async function bootRuntime({ token = BOOT_TEST_TOKEN, readyTimeoutMs = 90_000, envChange = (env) => env } = {}) {
+// `prepare({ databasePath, stateRoot })` runs before the child starts (to
+// place a database there); `onFailedStart({ databasePath, stateRoot, exit })`
+// runs on a failed start before the state root is removed, and what it
+// returns is the error's `inspected`.
+export async function bootRuntime({ token = BOOT_TEST_TOKEN, readyTimeoutMs = 90_000, envChange = (env) => env, prepare = null, onFailedStart = null } = {}) {
   const port = await reserveFreePort();
   const scratch = await createScratchRelayEnv({ port });
   const probeOut = path.join(scratch.stateRoot, 'runtime-probe.json');
@@ -164,6 +168,14 @@ export async function bootRuntime({ token = BOOT_TEST_TOKEN, readyTimeoutMs = 90
     throw new Error(`boot refused: the runtime would use paths outside the state root: ${outside.join('; ')}`);
   }
   const databasePath = paths.database;
+  if (prepare) {
+    try {
+      await prepare({ databasePath, stateRoot: scratch.stateRoot });
+    } catch (error) {
+      scratch.cleanup();
+      throw error;
+    }
+  }
 
   let stdout = '';
   let stderr = '';
@@ -199,10 +211,16 @@ export async function bootRuntime({ token = BOOT_TEST_TOKEN, readyTimeoutMs = 90
   } catch (error) {
     await kill();
     const probe = readProbe();
+    let inspected;
+    if (onFailedStart) {
+      const exit = await within(exited, 5_000);
+      try { inspected = await onFailedStart({ databasePath, stateRoot: scratch.stateRoot, exit }); } catch (inspectError) { inspected = { error: inspectError }; }
+    }
     scratch.cleanup();
     const refused = probe?.refusedDatabases?.length ? `\nrefused databases: ${probe.refusedDatabases.join(', ')}` : '';
     const failure = new Error(`${error?.message || error}${refused}\n${output()}`);
     failure.probe = probe;
+    failure.inspected = inspected;
     throw failure;
   }
   const readyMs = Date.now() - startedAt;

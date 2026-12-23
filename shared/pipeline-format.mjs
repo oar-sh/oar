@@ -55,7 +55,7 @@ export const PIPELINE_FORMAT_VERSION = 1;
  * change to what they find bumps it, so problems stored under an older one
  * are found again when read.
  */
-export const PIPELINE_CHECKS_VERSION = 12;
+export const PIPELINE_CHECKS_VERSION = 13;
 export const HEADER_KEYS = Object.freeze(Object.keys(HEADER_PROPERTIES));
 export const PIPELINE_KEY_RE = new RegExp(HEADER_PROPERTIES.pipeline.pattern);
 export const SEGMENT_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
@@ -357,14 +357,15 @@ export function writePipelineText(model, { base = null } = {}) {
  * problems, lineOf }: `errors` are what parsePipelineText refuses (no
  * model then); `problems` are the port, schema, wiring and route findings
  * of checkPipelineModel, each with its `line`. A pipeline with problems may
- * be kept as a draft; it cannot be active or run.
+ * be kept as a draft; it cannot be active or run. `context` goes to
+ * checkPipelineModel (the pipeline's own scripts and their platform).
  */
-export function validatePipelineText(text) {
+export function validatePipelineText(text, context = null) {
   try {
     const parsed = parsePipelineText(text);
     if (!parsed.ok) return { ...parsed, problems: [] };
     // In the order of the file; problems of the same line keep the order they were found in.
-    const problems = checkPipelineModel(parsed.model)
+    const problems = checkPipelineModel(parsed.model, context)
       .map((problem) => ({ line: parsed.lineOf(problem.path), ...problem }))
       .sort((a, b) => (a.line ?? 0) - (b.line ?? 0));
     return { ...parsed, problems };

@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createFinishedTurnStore } from '../../shared/worker-runtime/finished-turns.mjs';
 
 import {
   FAKE_SDK_PATHS,
@@ -633,10 +634,12 @@ test('an auth failure names the relay-host fix', async () => {
   assert.match(response.text, /Run `copilot` on the relay host and sign in/);
 });
 
-test('a rejected /api/response requeues the row', async () => {
+test('a /api/response the relay cannot take keeps the reply and never requeues the row', async () => {
   const { stub, runner } = setup({ apiStubOptions: { failRoutes: new Set(['/api/response']) } });
   await runner.handlePendingPayload({ message: baseMessage });
-  assert.deepEqual(bodyOf(stub, '/api/requeue'), { messageId: 'q-1' });
+  assert.equal(stub.bodiesFor('/api/requeue').length, 0);
+  assert.deepEqual(runner.finishedTurns.heldIds(), ['q-1']);
+  runner.finishedTurns.stop();
 });
 
 test('a delivered attempt id is echoed on every write for the row', async () => {
@@ -654,10 +657,25 @@ test('a delivered attempt id is echoed on every write for the row', async () => 
   assert.equal(activities.every((body) => body.attemptId === 'attempt-1'), true);
 });
 
-test('a response rejected with a non-409 still requeues, fenced to the attempt', async () => {
-  const { stub, runner } = setup({ apiStubOptions: { failRoutes: new Set(['/api/response']) } });
+test('a kept reply goes again under the attempt of the row\'s next delivery, and the turn does not run again', async () => {
+  let relayDown = true;
+  const { stub, runner, client } = setup({
+    apiStubOptions: {
+      routeResponses: {
+        '/api/response': () => {
+          if (relayDown) throw Object.assign(new Error('HTTP 503 /api/response: RELAY_STORAGE_HOLD'), { status: 503 });
+          return { ok: true };
+        },
+      },
+    },
+  });
   await runner.handlePendingPayload({ message: { ...baseMessage, attemptId: 'attempt-1' } });
-  assert.deepEqual(bodyOf(stub, '/api/requeue'), { messageId: 'q-1', attemptId: 'attempt-1' });
+  assert.equal(stub.bodiesFor('/api/requeue').length, 0);
+  relayDown = false;
+  assert.equal(runner.finishedTurns.redeliver({ id: 'q-1', attemptId: 'attempt-2' }), true);
+  await waitFor(() => stub.bodiesFor('/api/response').some((body) => body.attemptId === 'attempt-2'));
+  assert.deepEqual(runner.finishedTurns.heldIds(), []);
+  assert.equal(client.session.sends.length, 1, 'the prompt went to Copilot once');
 });
 
 test('a stale_attempt 409 on the response drops the reply instead of requeueing', async () => {
@@ -1391,10 +1409,12 @@ test('a reply the relay could not take is offered again, not run again', async (
     },
   });
   const client = createFakeCopilotClient({ onSend: (session) => session.replay(loadFixture('happy-turn')) });
-  const { runner } = makeRunner({ stub, client, responseRetryWindowMs: 5_000, settleRetryDelaysMs: [1, 1, 1] });
+  const finishedTurns = createFinishedTurnStore({ api: stub, firstRetryMs: 1, maxRetryMs: 4 });
+  const { runner } = makeRunner({ stub, client, finishedTurns, settleRetryDelaysMs: [1, 1, 1] });
 
   assert.equal(await runner.handlePendingPayload({ message: baseMessage }), true);
 
+  await waitFor(() => !finishedTurns.heldIds().length, { label: 'reply taken' });
   const responses = stub.bodiesFor('/api/response');
   assert.equal(responses.length, 4);
   assert.equal(new Set(responses.map((body) => body.text)).size, 1, 'the same reply every time');
@@ -1403,28 +1423,18 @@ test('a reply the relay could not take is offered again, not run again', async (
   assert.deepEqual(runner.getSettleFailed(), []);
 });
 
-test('the relay\'s own refusal of a reply is not retried', async () => {
+test('the relay\'s own refusal of a reply is not retried, and the row is failed with a note, not requeued', async () => {
   const stub = makeApiStub({
     routeResponses: {
       '/api/response': () => { throw Object.assign(new Error('HTTP 400 /api/response: Empty response'), { status: 400 }); },
     },
   });
   const client = createFakeCopilotClient({ onSend: (session) => session.replay(loadFixture('happy-turn')) });
-  const { runner } = makeRunner({ stub, client, responseRetryWindowMs: 5_000, settleRetryDelaysMs: [1] });
+  const { runner } = makeRunner({ stub, client, settleRetryDelaysMs: [1] });
 
   assert.equal(await runner.handlePendingPayload({ message: baseMessage }), true);
   assert.equal(stub.bodiesFor('/api/response').length, 1);
-  assert.equal(stub.bodiesFor('/api/requeue').length, 1);
-});
-
-test('a reply that reached the relay in no way is failed with a note, never left to be re-run', async () => {
-  const stub = makeApiStub({ failRoutes: new Set(['/api/response', '/api/requeue']) });
-  const client = createFakeCopilotClient({ onSend: (session) => session.replay(loadFixture('happy-turn')) });
-  const { runner } = makeRunner({ stub, client, responseRetryWindowMs: 30, settleRetryDelaysMs: [5] });
-
-  assert.equal(await runner.handlePendingPayload({ message: baseMessage }), true);
-
-  assert.ok(stub.bodiesFor('/api/response').length > 1, 'offered again within the window');
+  assert.equal(stub.bodiesFor('/api/requeue').length, 0);
   // The heartbeat keeps claiming the row and hands the relay its failure.
   const handed = runner.getSettleFailed();
   assert.equal(handed.length, 1);
@@ -1452,21 +1462,39 @@ test('a relay that takes a reply and never answers is asked again, not left with
   api.calls = stub.calls;
   api.bodiesFor = stub.bodiesFor;
   const client = createFakeCopilotClient({ onSend: (session) => session.replay(loadFixture('happy-turn')) });
-  const { runner } = makeRunner({
-    stub: api, client, responseRetryWindowMs: 5_000, responseRequestTimeoutMs: 30, settleRetryDelaysMs: [1],
-  });
+  const finishedTurns = createFinishedTurnStore({ api, requestTimeoutMs: 30, firstRetryMs: 1, maxRetryMs: 4 });
+  const { runner } = makeRunner({ stub: api, client, finishedTurns, settleRetryDelaysMs: [1] });
 
   assert.equal(await runner.handlePendingPayload({ message: baseMessage }), true);
+  await waitFor(() => !finishedTurns.heldIds().length, { label: 'reply taken' });
   assert.equal(api.bodiesFor('/api/response').length, 3);
   assert.equal(api.bodiesFor('/api/requeue').length, 0);
 });
 
-test('a failure note that cannot be saved is not reported as an answer', async () => {
+test('a failure note the relay cannot take is kept like a reply, never requeued', async () => {
   const stub = makeApiStub({ failRoutes: new Set(['/api/response', '/api/requeue']) });
   const client = createFakeCopilotClient({ onSend: () => {} });
   const { runner } = makeRunner({ stub, client, turnStallTimeoutMs: 100 });
 
   assert.equal(await runner.handlePendingPayload({ message: baseMessage }), true);
+  assert.ok(stub.bodiesFor('/api/response')[0].terminalError, 'the failure note was posted');
+  assert.equal(stub.bodiesFor('/api/requeue').length, 0);
+  assert.deepEqual(runner.finishedTurns.heldIds(), ['q-1']);
+  assert.deepEqual(runner.getSettleFailed(), []);
+  runner.finishedTurns.stop();
+});
+
+test('a failure note the relay refuses is not reported as an answer', async () => {
+  const stub = makeApiStub({
+    routeResponses: {
+      '/api/response': () => { throw Object.assign(new Error('HTTP 400 /api/response: refused'), { status: 400 }); },
+    },
+  });
+  const client = createFakeCopilotClient({ onSend: () => {} });
+  const { runner } = makeRunner({ stub, client, turnStallTimeoutMs: 100 });
+
+  assert.equal(await runner.handlePendingPayload({ message: baseMessage }), true);
+  assert.ok(stub.bodiesFor('/api/response')[0].terminalError, 'the failure note was posted');
   const handed = runner.getSettleFailed();
   assert.equal(handed.length, 1);
   assert.match(handed[0].terminalError.message, /failed, and what went wrong could not be saved/);

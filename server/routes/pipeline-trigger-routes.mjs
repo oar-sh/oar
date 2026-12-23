@@ -1,13 +1,13 @@
 'use strict';
 
-// Pipeline triggers over HTTP (plan S7; services/pipeline-triggers.mjs).
+// Pipeline triggers over HTTP (services/pipeline-triggers.mjs).
 //
 //   POST   /api/pipelines/hooks/:hookId       a webhook call. Public by design:
 //                                             the caller cannot send the relay's
 //                                             credentials. Fenced by the hook's
 //                                             secret in X-OAR-Hook-Secret, checked
 //                                             in constant time against its stored
-//                                             SHA-256. Order (Overseer 18.12): the
+//                                             SHA-256. Order: the
 //                                             body cap while it streams (413,
 //                                             pipelineHookBodyParser, before the
 //                                             relay's JSON parser), the secret
@@ -28,7 +28,7 @@
 // The person's own routes (this relay's user only, like routes/pipeline-routes.mjs):
 //
 //   POST   /api/pipelines/:pipelineId/runs   the Run button ({ inputs }): a run
-//                                             now, autostart or not (decision 22)
+//                                             now, autostart or not
 //   POST   /api/pipelines/:pipelineId/runs/:runId/start
 //                                             the manual Start of a run that waits
 //                                             for one (autostart off)

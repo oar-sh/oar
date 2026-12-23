@@ -10,7 +10,7 @@
  * transaction:
  * - checks the target: the provider usable (a key for the API, the Claude
  *   provider on for the subscription), the monthly cap, the chat's model in
- *   the target's list, and the history rule of decision 23; an import
+ *   the target's list, and the history rule (CLAUDE_BILLING_HISTORY_RULE); an import
  *   session keeps its billing until its draft is confirmed or discarded;
  * - writes the billing, when and by whom;
  * - re-stamps the chat's rows that have not started (`queue.provider`), so
@@ -34,8 +34,8 @@ export const CLAUDE_BILLING_PROVIDERS = Object.freeze(['claude', 'claude-api']);
 export const CLAUDE_BILLING_NOTE_KIND = 'billing-switch';
 export const CLAUDE_BILLING_SWITCHED_BY = Object.freeze(['user', 'agent', 'usage-limit']);
 
-// Decision 23: whether a chat with turns on the other billing may move to
-// this one. Set from the WP3 live check (a subscription session's history on
+// Whether a chat with turns on the other billing may move to
+// this one. Set from a live check (a subscription session's history on
 // the key, and back); 'blocked' disables the switch for such chats.
 export const CLAUDE_BILLING_HISTORY_RULE = Object.freeze({
   'claude-api': 'allowed',
@@ -84,8 +84,8 @@ export function createClaudeBillingSwitchService({
   getClaudeProviderSettings = () => null,
   getClaudeApiProviderSettings = () => null,
   // The monthly cap: `{ reached, error? }`, from the runtime's
-  // getClaudeApiCapState seam (the claim check asks the same one; WP5 fills
-  // it in). Not reached by default.
+  // getClaudeApiCapState seam (the claim check asks the same one). Not
+  // reached by default.
   getClaudeApiCapState = () => ({ reached: false }),
   historyRule = CLAUDE_BILLING_HISTORY_RULE,
   // Releases a turn held at the subscription's usage limit

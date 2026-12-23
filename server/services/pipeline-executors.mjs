@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * The executors of agent steps (plan S3): which session a step's prompt goes
+ * The executors of agent steps: which session a step's prompt goes
  * to, creating that session when there is none, and when it is archived.
  *
  * - permanent: an existing session by id (`executor.session`); never archived.
@@ -31,7 +31,7 @@
  * such a step is that relay's id; its sessions are archived through the
  * pairing; a permanent one is only read there.
  *
- * Segment handlers (agent, check; PIPELINES-SEGMENTS) call `start(ctx, { text, images })`
+ * Segment handlers (agent, check) call `start(ctx, { text, images })`
  * (images: the step's input images, attached to a prompt queued here; a
  * paired relay's send carries none) and let `onEvent(ctx, event)` see their events first; `ownTurnEnd` tells a
  * turn_end of the step's own prompt from others in a shared session.
@@ -55,9 +55,9 @@ import { sameLineage } from './project-slice-rules.mjs';
 
 export const PIPELINE_EXECUTOR_TYPES = Object.freeze(['agent', 'check', 'image']);
 export const PIPELINE_EXECUTOR_DEFAULTS = Object.freeze({ kind: 'temporary', scope: 'step', relay: 'this', tools: true });
-// Decision 17: the window a session the pipeline creates starts with when the file sets none.
+// The window a session the pipeline creates starts with when the file sets none.
 export const PIPELINE_EXECUTOR_WINDOWS = Object.freeze({ temporary: 500_000, spawned: 300_000 });
-// The providers whose sessions apply an auto-compact window (the others are not checked; ps-0063).
+// The providers whose sessions apply an auto-compact window (the others are not checked).
 export const PIPELINE_WINDOW_PROVIDERS = Object.freeze(['claude', 'claude-api', 'deepseek']);
 // The creator of the sessions the engine makes: the relay's own budget, not a conversation's.
 export const PIPELINE_EXECUTOR_CREATOR = 'pipelines';
@@ -108,7 +108,7 @@ export function executorWindow(exec) {
 /**
  * What an executor asks for that is not built yet, or null. Such a step
  * fails with `executor_not_built`; nothing is ignored or passed on raw.
- * The property check's executor rules (S3.7: `tools` where it is not
+ * The property check's executor rules (`tools` where it is not
  * enforced, `rotate_after_tokens` where it does not apply) hold here too,
  * for a model that did not go through it.
  */
@@ -125,7 +125,7 @@ export function executorToolsPolicy(exec) {
   return exec?.tools === false ? 'none' : '';
 }
 
-/** sha256 over the settings that decide whether a session can be reused (S3.1 B1). */
+/** sha256 over the settings that decide whether a session can be reused. */
 export function executorSettingsHash(exec) {
   const picked = {};
   for (const key of SETTINGS_KEYS) picked[key] = exec?.[key] ?? null;
@@ -223,7 +223,7 @@ export function createPipelineExecutors({
       if ((holder && holder !== step.id) || repo.occupant(planned.key, step.id)) return { wait: 'session busy: another step works in this session' };
     }
     if (planned.local && planned.exec.kind !== 'permanent') {
-      // Only the cap waits (S3.6); any other refusal fails the step in start().
+      // Only the cap waits; any other refusal fails the step in start().
       const refused = calls()?.refuseLocalCreate?.(PIPELINE_EXECUTOR_CREATOR, { name: 'this' });
       if (refused?.body?.code === REMOTE_RELAY_ERROR_CODES.sessionLimit) {
         armCapPoke();
@@ -345,7 +345,7 @@ export function createPipelineExecutors({
       caller: { conversationId: PIPELINE_EXECUTOR_CREATOR, title: `Pipeline ${ctx.pipeline.key}`, provider: args.provider || null, model: args.model || null, mode: args.mode || null, effort: args.effort || null },
       bootstrapOnly: true,
       autoCompactWindow: asked || 0,
-      // S3.7: step_result alone, fixed at the bootstrap (bootstrapExecutorFields).
+      // step_result alone, fixed at the bootstrap (bootstrapExecutorFields).
       ...(toolsPolicy ? { toolsPolicy } : {}),
       projectRef: null,
       // The step the session works for, kept on a paired relay (it sends step_result back here; d).
@@ -359,7 +359,7 @@ export function createPipelineExecutors({
         // The window the paired relay stored, as its bootstrap answered (undefined: it did not say).
         return { conversationId: text(created?.session), relay, provider, window: PIPELINE_WINDOW_PROVIDERS.includes(provider) ? asked : null, stored: created?.autoCompactWindow };
       } catch (error) {
-        // The cap filled between the wait and here: wait on, never fail for it (S3.6).
+        // The cap filled between the wait and here: wait on, never fail for it.
         if (error?.code !== REMOTE_RELAY_ERROR_CODES.sessionLimit || tries >= CREATE_TRIES) throw error;
         // The step ended meanwhile (cancelled, run stopped): nothing to create.
         if (ctx.wait('session cap: waiting for a place to start a session') === false) throw Object.assign(new Error('the step ended'), { code: 'executor_ended' });
@@ -463,7 +463,7 @@ export function createPipelineExecutors({
     const row = repo.live(ctx.pipeline.id, role, runId, itemKey);
     if (row) {
       const live = liveConversationId(row.conversation_id);
-      // S3.7: a decision step only in a decision-only row and the reverse; a full session is rotated.
+      // A decision step only in a decision-only row and the reverse; a full session is rotated.
       const due = row.settings_hash === hash && await rotationDue(exec, row.relay, live);
       const there = row.settings_hash === hash && !!row.decision_only === decision && !due && await alive(row.relay, live);
       if (there) {
@@ -497,7 +497,7 @@ export function createPipelineExecutors({
     return Number.isFinite(Number(used)) && used !== null ? Number(used) : null;
   }
 
-  // S3.7: a reused session above `rotate_after_tokens` takes no further step (the property
+  // A reused session above `rotate_after_tokens` takes no further step (the property
   // check keeps it to this relay). Unread, it is kept: the next step reads again.
   async function rotationDue(exec, stored, conversationId) {
     if (!Number.isInteger(exec.rotate_after_tokens) || !isLocal(stored || 'this')) return false;
@@ -529,7 +529,7 @@ export function createPipelineExecutors({
 
   // On a paired relay the session's step_result goes to this relay whatever it names (its
   // pipeline_ref routes it); this relay's name is a hint, left out when it has none.
-  // S3.7: a session with step_result alone (tools false or decision) is told to call that tool;
+  // A session with step_result alone (tools false or decision) is told to call that tool;
   // a decision session, reused across items, that earlier items were data.
   function footer(ctx, local = true) {
     const home = local ? 'this' : text(selfName());
@@ -600,7 +600,7 @@ export function createPipelineExecutors({
   }
 
   /**
-   * An image step's turn (S6.3): relay_tool send's own in-process call to this
+   * An image step's turn: relay_tool send's own in-process call to this
    * relay (callerAuth internal: no token, no network), with the step's images
    * and options and no step_result footer; the image route answers it. The
    * daily cap's refusal keeps its code.
@@ -758,7 +758,7 @@ export function createPipelineExecutors({
     return true;
   }
 
-  // The place under the cap a held step gave up (S3.6): taken again, or false at the cap.
+  // The place under the cap a held step gave up: taken again, or false at the cap.
   function takePlace(stepId) {
     const ports = calls();
     if (ports?.refuseLocalCreate?.(PIPELINE_EXECUTOR_CREATOR, { name: 'this' })?.body?.code === REMOTE_RELAY_ERROR_CODES.sessionLimit) return false;

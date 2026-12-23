@@ -11,6 +11,7 @@ import path from 'node:path';
 import { createAcpHostServices } from './acp-host-services.mjs';
 import { createGrokTaskPublisher } from './grok-background-tasks.mjs';
 import { createTaskOutputSpool } from '../../shared/worker-runtime/task-output-spool.mjs';
+import { finishedFrame, spawnFrames, spawnedFrame, turnCompletedFrame } from './grok-subagent-test-fixtures.mjs';
 
 function createFakeTermProc(pid) {
   const proc = new EventEmitter();
@@ -38,12 +39,12 @@ function makeApi({ answers = {}, failRoutes = new Set() } = {}) {
 }
 
 // Most cases publish at once; the grace window has tests of its own.
-function setup(t, { answers, onBackgroundTaskSetStale, publishAfterMs = 0 } = {}) {
+function setup(t, { answers, onBackgroundTaskSetStale, publishAfterMs = 0, activeTurnId } = {}) {
   const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'oar-grok-spool-'));
   t.after(() => fs.rmSync(baseDir, { recursive: true, force: true }));
   const spool = createTaskOutputSpool({ sessionId: 'conv-grok', baseDir });
   const stub = makeApi({ answers });
-  const publisher = createGrokTaskPublisher({ api: stub.api, sdkSessionId: 'conv-grok', spool, onBackgroundTaskSetStale, publishAfterMs });
+  const publisher = createGrokTaskPublisher({ api: stub.api, sdkSessionId: 'conv-grok', spool, onBackgroundTaskSetStale, publishAfterMs, ...(activeTurnId ? { activeTurnId } : {}) });
   t.after(() => publisher.close());
   const procs = [];
   const services = createAcpHostServices({
@@ -288,4 +289,149 @@ test('a terminal is open from its start until it exits or is released, inside th
   services.handlers['terminal/release']({ terminalId: first.terminalId });
   assert.equal(publisher.openTerminalCount(), 0, 'nor does a released one');
   services.handlers['terminal/release']({ terminalId: second.terminalId });
+});
+
+// Grok's own sub-agents (spawn_subagent): an agent row from the spawn until
+// subagent_finished, past the turn's end, with no Stop.
+
+async function feedFrames(publisher, frames) {
+  for (const frame of frames) await publisher.acpUpdate(frame);
+}
+
+test('a background sub-agent is an agent row from its spawn, kept past the turn, until subagent_finished', async (t) => {
+  const { stub, spool, publisher } = setup(t);
+  await feedFrames(publisher, spawnFrames());
+  const set = lastSet(stub);
+  assert.equal(set.tasks.length, 1);
+  const [row] = set.tasks;
+  assert.equal(row.taskId, 'call-spawn-1');
+  assert.equal(row.taskType, 'local_agent');
+  assert.equal(row.toolUseId, 'call-spawn-1');
+  assert.equal(row.description, 'Survey the widget parser');
+  assert.equal(row.stoppable, false);
+  assert.equal(row.outputKind, 'spool');
+  assert.equal(row.outputPath, spool.pathFor('call-spawn-1'));
+  assert.ok(Number.isFinite(row.startedAt));
+  // The spawn call's immediate "completed" ended nothing.
+  assert.deepEqual(stub.posts('/api/background-task-settled'), []);
+  assert.deepEqual(publisher.backgroundTaskIds(), ['call-spawn-1']);
+
+  // The turn ends; the row stays. No Stop for it.
+  await feedFrames(publisher, [spawnedFrame(), turnCompletedFrame()]);
+  assert.deepEqual(publisher.backgroundTaskIds(), ['call-spawn-1']);
+  assert.equal(publisher.stop('call-spawn-1'), false);
+  const setsBefore = stub.posts('/api/background-tasks').length;
+
+  await feedFrames(publisher, [finishedFrame()]);
+  const [settle] = stub.posts('/api/background-task-settled');
+  assert.equal(settle.taskId, 'call-spawn-1');
+  assert.equal(settle.toolUseId, 'call-spawn-1');
+  assert.equal(settle.status, 'completed');
+  assert.equal(settle.taskType, 'local_agent');
+  assert.equal(settle.description, 'Survey the widget parser');
+  assert.equal(settle.steps, 4);
+  assert.equal(settle.summary, '4 tool calls, 12 s');
+  assert.equal(settle.outputPath, spool.pathFor('call-spawn-1'));
+  assert.equal(settle.outputKind, 'spool');
+  // The final output is in its console.
+  assert.match(fs.readFileSync(settle.outputPath, 'utf8'), /Sub-agent started: Survey the widget parser[\s\S]*two entry points[\s\S]*Sub-agent completed/);
+  // The set without it, then the run in the bubble closed (no turn needed).
+  assert.equal(stub.posts('/api/background-tasks').length, setsBefore + 1);
+  assert.deepEqual(lastSet(stub).tasks, []);
+  assert.deepEqual(stub.posts('/api/subagent-run'), [{ conversationId: 'conv-grok', subagentRunId: 'call-spawn-1', status: 'completed' }]);
+  assert.deepEqual(publisher.backgroundTaskIds(), []);
+});
+
+test('a failed sub-agent settles as failed; terminals and sub-agents share one set', async (t) => {
+  const { stub, publisher, services } = setup(t);
+  const { terminalId } = await services.handlers['terminal/create']({ command: 'npm', args: ['run', 'watch'] });
+  await flush();
+  await feedFrames(publisher, spawnFrames());
+  assert.deepEqual(lastSet(stub).tasks.map((row) => [row.taskId, row.taskType]), [[terminalId, 'local_bash'], ['call-spawn-1', 'local_agent']]);
+  // Its order goes on in the one sequence.
+  const seqs = stub.posts('/api/background-tasks').map((set) => set.order.seq);
+  assert.deepEqual(seqs, seqs.map((_, index) => index + 1));
+
+  await feedFrames(publisher, [spawnedFrame(), finishedFrame({ status: 'failed', output: 'The folder was empty.' })]);
+  const settle = stub.posts('/api/background-task-settled').at(-1);
+  assert.equal(settle.status, 'failed');
+  assert.deepEqual(lastSet(stub).tasks.map((row) => row.taskId), [terminalId]);
+});
+
+test('a foreground sub-agent is a row while its call runs and settles with it', async (t) => {
+  const { stub, publisher } = setup(t);
+  const [first, second, answer] = spawnFrames({ background: false });
+  await feedFrames(publisher, [first, second]);
+  assert.deepEqual(publisher.backgroundTaskIds(), ['call-spawn-1']);
+  await feedFrames(publisher, [answer]);
+  assert.equal(stub.posts('/api/background-task-settled').at(-1).status, 'completed');
+  assert.deepEqual(publisher.backgroundTaskIds(), []);
+  // Its own subagent_finished after that settles nothing twice.
+  await feedFrames(publisher, [spawnedFrame(), finishedFrame()]);
+  assert.equal(stub.posts('/api/background-task-settled').length, 1);
+});
+
+test('a sub-agent settle the relay could not take is kept and sent again', async (t) => {
+  const { stub, publisher } = setup(t);
+  await feedFrames(publisher, spawnFrames());
+  stub.failRoutes.add('/api/background-task-settled');
+  await feedFrames(publisher, [spawnedFrame(), finishedFrame()]);
+  assert.equal(publisher.keptSettleCount(), 1);
+  stub.failRoutes.delete('/api/background-task-settled');
+  await publisher.flushKeptSettles();
+  assert.equal(publisher.keptSettleCount(), 0);
+  assert.equal(stub.posts('/api/background-task-settled').at(-1).taskId, 'call-spawn-1');
+});
+
+test('the agent process exiting ends its sub-agents as failed', async (t) => {
+  const { stub, publisher } = setup(t);
+  await feedFrames(publisher, spawnFrames());
+  await publisher.agentExited();
+  const settle = stub.posts('/api/background-task-settled').at(-1);
+  assert.equal(settle.taskId, 'call-spawn-1');
+  assert.equal(settle.status, 'failed');
+  assert.deepEqual(publisher.backgroundTaskIds(), []);
+});
+
+test('the resync answer carries the sub-agent rows', async (t) => {
+  const { stub, publisher } = setup(t);
+  await feedFrames(publisher, spawnFrames());
+  await publisher.resync();
+  const set = lastSet(stub);
+  assert.equal(set.resync, true);
+  assert.deepEqual(set.tasks.map((row) => row.taskId), ['call-spawn-1']);
+});
+
+test('a sub-agent that ends after its turn puts its final output into its run; one that ends in its turn leaves that to the turn', async (t) => {
+  let turn = 'msg-turn-1';
+  const { stub, publisher } = setup(t, { activeTurnId: () => turn });
+  await feedFrames(publisher, [...spawnFrames(), spawnedFrame()]);
+  // Ended in the next turn: no turn knows it, the publisher writes its output.
+  turn = 'msg-turn-2';
+  await feedFrames(publisher, [finishedFrame()]);
+  assert.deepEqual(stub.posts('/api/subagent-timeline'), [{
+    conversationId: 'conv-grok',
+    subagentRunId: 'call-spawn-1',
+    entries: [{ key: 'grok:output:call-spawn-1', kind: 'text', text: 'The parser has two entry points: parse() and parseStream().', done: true }],
+  }]);
+  // Before the run's close.
+  const routes = stub.calls.map((call) => call.routePath);
+  assert.ok(routes.lastIndexOf('/api/subagent-timeline') < routes.lastIndexOf('/api/subagent-run'));
+
+  // Ended in the turn that spawned it: the turn's stream already carries it.
+  await feedFrames(publisher, [...spawnFrames({ toolCallId: 'call-spawn-2', subagentId: 'sub-0002' }), spawnedFrame({ subagentId: 'sub-0002' })]);
+  await feedFrames(publisher, [finishedFrame({ subagentId: 'sub-0002' })]);
+  assert.equal(stub.posts('/api/subagent-timeline').length, 1);
+
+  // Ended between turns: written here too.
+  await feedFrames(publisher, [...spawnFrames({ toolCallId: 'call-spawn-3', subagentId: 'sub-0003' }), spawnedFrame({ subagentId: 'sub-0003' })]);
+  turn = '';
+  await feedFrames(publisher, [finishedFrame({ subagentId: 'sub-0003', output: 'Third.' })]);
+  assert.equal(stub.posts('/api/subagent-timeline').at(-1).subagentRunId, 'call-spawn-3');
+  // An empty output posts nothing.
+  turn = 'msg-turn-3';
+  await feedFrames(publisher, [...spawnFrames({ toolCallId: 'call-spawn-4', subagentId: 'sub-0004' }), spawnedFrame({ subagentId: 'sub-0004' })]);
+  turn = 'msg-turn-4';
+  await feedFrames(publisher, [finishedFrame({ subagentId: 'sub-0004', output: '' })]);
+  assert.equal(stub.posts('/api/subagent-timeline').length, 2);
 });

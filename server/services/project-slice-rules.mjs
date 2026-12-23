@@ -63,3 +63,14 @@ export function claimTakenBy(actor, slice) {
   if (!holder || sameLineage(actor, holder)) return null;
   return { relayId: holder.relayId || null, conversationId: holder.conversationId, since: holder.at || null };
 }
+
+// PROJECT_CONFLICT's text: what changed, who changed it, and how to retry
+// (a slice's refusal carries the slice as it is now in details.slice). The
+// person reads it on the projects page, in plain words.
+export function versionConflictText(kind, wanted, now, who, at, person = false) {
+  if (person) return `the ${kind} was changed by ${who}${at ? ` at ${at}` : ''} after this page showed it, so your change was not saved: reload the page and try again`;
+  const retry = kind === 'slice'
+    ? `the slice as it is now is in details.slice: if your change still holds, retry with version ${now}`
+    : 're-read and retry if still valid';
+  return `the ${kind} changed since version ${wanted} (now ${now}): changed by ${who}${at ? ` at ${at}` : ''}; ${retry}`;
+}

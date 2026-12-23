@@ -477,7 +477,7 @@ test('the cookie without its key (a page on another port of the host) cannot rot
   }
 });
 
-test('S1: an upgraded browser (no device id at first) sends its device id once; revoking it then removes its push rows', async () => {
+test('an upgraded browser (no device id at first) sends its device id once; revoking it then removes its push rows', async () => {
   const relay = await startRelay();
   try {
     const old = await relay.call('/api/auth/session', { method: 'POST', headers: { Cookie: `${COOKIE}=${relay.legacyToken}`, 'Sec-Fetch-Site': 'same-origin' }, body: {} });
@@ -518,7 +518,7 @@ test('a session pushed out by the 50 drops its sockets and push rows like a revo
   }
 });
 
-test('B1: a --token on the command line never brings the old token back after a rotation and a restart', async () => {
+test('a --token on the command line never brings the old token back after a rotation and a restart', async () => {
   const relay = await startRelay();
   const old = relay.legacyToken;
   let restarted = null;

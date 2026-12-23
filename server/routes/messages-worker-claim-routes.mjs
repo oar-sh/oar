@@ -1,4 +1,5 @@
 import { randomUUID } from 'crypto';
+import { MAY_HAVE_RUN_STABLE_CODE, buildMayHaveRunFailure, mayHaveRunFailureText, turnStartLedgerFor } from '../services/turn-start-ledger.mjs';
 import { normalizeWorkerKind } from '../services/session-worker-registry-service.mjs';
 import { STEER_SETTLE_FAILED_STABLE_CODE } from '../../shared/steer-settle-failure.mjs';
 import { validateOpenAIImageOptions } from '../../shared/openai-image-options.mjs';
@@ -1022,6 +1023,7 @@ export function registerMessagesWorkerRequeueRoute(app, deps, shared) {
     imageTurnRequeueStop,
     failConsumedQueueRow,
   } = shared;
+  const turnStarts = turnStartLedgerFor(db);
 
   // POST /api/requeue — relay re-queues a message it failed to process
   app.post('/api/requeue', auth, (req, res) => {
@@ -1139,6 +1141,27 @@ export function registerMessagesWorkerRequeueRoute(app, deps, shared) {
         }
         return res.json({ ok: true, terminal: true, code: `relay.${normalizeTerminalErrorCode(imageStop.failure.code)}` });
       }
+    }
+    if (q && q.status === 'processing' && (req.body?.toolStarted === true || turnStarts.toolStarted(q))) {
+      // A tool had started in this attempt (stored, or said in this body when
+      // the requeue overtook the tool report): it may have run partly, so it
+      // is not run again (the started-turn rule), held hand-back or not.
+      const failed = failQueueMessage({
+        queueRow: q,
+        messageId,
+        conversationId: q.conversation_id,
+        relayMode: normalizeRelayMode(q.relay_mode) || DEFAULT_RELAY_MODE,
+        model: q.model || null,
+        responseText: mayHaveRunFailureText(),
+        failureRecord: buildMayHaveRunFailure({ reason: 'requeue', retryCount: Number(q.retry_count || 0) }),
+        attemptId: claimedAttemptId,
+      });
+      if (failed) {
+        settleRelayAbortControlsForQueueMessage(messageId, { ok: false, error: 'queue-terminal-failure' });
+        settleRelaySubagentAbortControlsForQueueMessage(messageId, { ok: false, error: 'queue-terminal-failure' });
+        console.warn(`[${ts()}] FAILED    ${messageId?.slice(0,8)} reason=requeue code=${MAY_HAVE_RUN_STABLE_CODE}`);
+      }
+      return res.json({ ok: true, terminal: true, code: MAY_HAVE_RUN_STABLE_CODE });
     }
     const handBackClass = String(req.body?.class || '').trim();
     if (q && q.status === 'processing' && (handBackClass === 'steering-held' || handBackClass === 'kind-mismatch')) {

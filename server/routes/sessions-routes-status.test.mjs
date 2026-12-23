@@ -229,3 +229,17 @@ test('/api/status reports no feature flags, and the worker payload no routing sw
   assert.equal(response.body.activeRuntimeSessionCount, 0);
   assert.equal(response.body.runtimeSessionBindingCount, 3);
 });
+
+test('/api/status carries storageHold: null while the relay takes writes, the hold\'s state while it is held', async () => {
+  let hold = null;
+  const { app } = registerStatusRoutes({
+    overrides: {
+      runtimeState: { storageHold: () => hold },
+      stmts: { countRuntimeSessions: { get: () => ({ cnt: 0 }) } },
+      sessionWorkerSupervisor: { snapshot: () => ({ workers: [] }) },
+    },
+  });
+  assert.equal((await callRoute(app.routes.get('GET /api/status'))).body.storageHold, null);
+  hold = { held: true, since: '2026-12-17T21:04:00.000Z', cause: 'sqlite-full', where: 'run INSERT INTO messages', freeBytes: 0, volume: '/home/dev/.oar/data' };
+  assert.deepEqual((await callRoute(app.routes.get('GET /api/status'))).body.storageHold, hold);
+});

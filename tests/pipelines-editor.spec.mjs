@@ -6,7 +6,7 @@ import { apiOf } from "./project-seed-helpers.mjs";
 import { startRelayServer } from "./relay-server-harness.mjs";
 
 /**
- * The Pipelines view and its editor (S9 items 1–5 and 7), on a relay of its own:
+ * The Pipelines view and its editor, on a relay of its own:
  *
  * - Desktop: a new pipeline from the list, three segments from the palette,
  *   a wire dragged from an output port onto a segment, saved; the file has it.

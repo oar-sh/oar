@@ -37,6 +37,10 @@ export function createHeartbeatController({
   // onAnswered). While any is, the worker counts as busy, so the next beat,
   // which flushes them, is not an idle wait away.
   getKeptPostCount = null,
+  // Optional: the queue ids whose finished result the worker holds and the
+  // relay has not taken yet (finished-turns.mjs). The relay leaves those rows
+  // alone; while any is held the worker counts as busy.
+  getHeldResultIds = null,
   // Optional: the kind of worker this is ("claude", "claude-api", ...). The
   // relay hands a Claude chat's row only to a worker of the row's billing,
   // and knows a worker's kind from what it says here and in its hello.
@@ -72,11 +76,15 @@ export function createHeartbeatController({
       const backgroundTaskIds = typeof getBackgroundTaskIds === "function"
         ? getBackgroundTaskIds()
         : null;
+      const heldResultIds = typeof getHeldResultIds === "function"
+        ? (getHeldResultIds() || []).map((id) => String(id || "").trim()).filter(Boolean)
+        : [];
       const body = {
         ...(activeQueueMessageId ? { activeQueueMessageId } : {}),
         ...(activeQueueMessageIds.length ? { activeQueueMessageIds } : {}),
         ...(steering && typeof steering === "object" ? { steering } : {}),
         ...(settleFailed.length ? { settleFailed } : {}),
+        ...(heldResultIds.length ? { heldResultIds } : {}),
         ...(Array.isArray(backgroundTaskIds) ? { backgroundTasks: backgroundTaskDigest(backgroundTaskIds) } : {}),
         ...(workerKind ? { workerKind: String(workerKind) } : {}),
         ...(typeof buildId === "string" && buildId.trim() ? { buildId: buildId.trim() } : {}),
@@ -117,6 +125,7 @@ export function createHeartbeatController({
       if (typeof getBackgroundTaskIds === "function" && (getBackgroundTaskIds() || []).length) return true;
       if (typeof getSettleFailed === "function" && (getSettleFailed() || []).length) return true;
       if (typeof getKeptPostCount === "function" && Number(getKeptPostCount()) > 0) return true;
+      if (typeof getHeldResultIds === "function" && (getHeldResultIds() || []).length) return true;
       if (typeof getSteeringState === "function" && getSteeringState()?.turnActive === true) return true;
       return false;
     } catch {

@@ -88,6 +88,7 @@ import {
   parseAskUserToolArguments,
 } from './copilot-ask-user-tool.mjs';
 import { buildCopilotRemoteRelayTool } from './copilot-remote-relay-tool.mjs';
+import { createCopilotToolState } from './copilot-session-tools.mjs';
 import { isRemoteRelayToolName } from '../../shared/remote-relay-tool-core.mjs';
 import { IMPORT_SESSION_REASON } from '../../shared/import-session-guard.mjs';
 import {
@@ -111,7 +112,9 @@ import { buildSteerSettleFailure } from '../../shared/steer-settle-failure.mjs';
 import { shouldEmitStreamUpdate } from '../../shared/stream-emit-gating.mjs';
 import { withSteerNote } from '../../shared/steer-note.mjs';
 import { isRelayAutomatedDelivery } from '../../shared/relay-events.mjs';
-import { isTransientRelayError } from '../../shared/worker-runtime/relay-errors.mjs';
+import { registerContinuationRow as requestContinuationRow } from '../../shared/worker-runtime/continuation-registration.mjs';
+import { createFinishedTurnStore, isStaleAttemptError } from '../../shared/worker-runtime/finished-turns.mjs';
+import { createTurnStartReporter } from '../../shared/worker-runtime/turn-started.mjs';
 import {
   isOpenAIImageTerminalError,
   runDirectOpenAIImageTurn,
@@ -184,17 +187,11 @@ const DEFAULT_CONTINUATION_RETRY_DELAY_MS = 500;
  * inside it, and the whole continuation (the report of a background agent
  * that had worked for an hour) was dropped.
  */
-const DEFAULT_CONTINUATION_OUTAGE_WINDOW_MS = 120_000;
+const DEFAULT_CONTINUATION_OUTAGE_WINDOW_MS = 30 * 60_000;
 /** One registration request; the transport itself would wait 300 s. */
 const DEFAULT_CONTINUATION_REQUEST_TIMEOUT_MS = 15_000;
 /** How long a continuation's actions may buffer before its row is abandoned. */
 const CONTINUATION_REGISTRATION_TIMEOUT_MS = 10_000;
-/**
- * How long a finished reply is offered to a relay that cannot be reached
- * before the row is given up. The reply exists once; a requeue runs the
- * prompt again, in a session that already holds it and its answer.
- */
-const DEFAULT_RESPONSE_RETRY_WINDOW_MS = 5 * 60_000;
 /**
  * One attempt to save a reply, or to requeue its row. Without a limit of its
  * own an attempt lasts as long as the transport lets it (300 s), which is the
@@ -337,13 +334,6 @@ function attemptFields(message) {
   return message?.attemptId ? { attemptId: message.attemptId } : {};
 }
 
-/** A 409 whose detail names `stale_attempt`: this attempt was superseded. */
-function isStaleAttemptError(error) {
-  if (Number(error?.status) !== 409) return false;
-  const detail = typeof error?.detail === 'string' ? error.detail : JSON.stringify(error?.detail || '');
-  return detail.includes('stale_attempt');
-}
-
 /**
  * Whether publishing `action` makes its row worth keeping (`entry.showedWork`).
  * A bookkeeping line only tracks background work the task card already shows,
@@ -434,8 +424,12 @@ export function createCopilotSdkSessionRunner({
   continuationRegistrationTimeoutMs = CONTINUATION_REGISTRATION_TIMEOUT_MS,
   continuationOutageWindowMs = DEFAULT_CONTINUATION_OUTAGE_WINDOW_MS,
   continuationRequestTimeoutMs = DEFAULT_CONTINUATION_REQUEST_TIMEOUT_MS,
-  responseRetryWindowMs = DEFAULT_RESPONSE_RETRY_WINDOW_MS,
   responseRequestTimeoutMs = DEFAULT_RESPONSE_REQUEST_TIMEOUT_MS,
+  // The turns this worker finished, kept until the relay has their result
+  // (shared/worker-runtime/finished-turns.mjs): a reply the relay cannot take
+  // is posted again there until it does, never requeued. The worker's main
+  // hands the same store to its socket link and heartbeat.
+  finishedTurns: finishedTurnsOption = null,
   livePostTimeoutMs = DEFAULT_LIVE_POST_TIMEOUT_MS,
   livePostPauseMs = DEFAULT_LIVE_POST_PAUSE_MS,
   compactionStaleMs = DEFAULT_COMPACTION_STALE_MS,
@@ -454,6 +448,7 @@ export function createCopilotSdkSessionRunner({
   // runtime's built-in one. A runtime that refuses the override falls back
   // to the built-in for the rest of this worker's life.
   relayAskUserTool = true,
+  getSessionTools = () => null, // the latest delivery's tool selection (copilot-session-tools.mjs)
   taskRefreshMs = DEFAULT_TASK_REFRESH_MS,
   taskPublishThrottleMs = DEFAULT_TASK_PUBLISH_THROTTLE_MS,
   // Called with `true`/`false` whenever the runner flips between accepting
@@ -479,6 +474,8 @@ export function createCopilotSdkSessionRunner({
   // (shared/worker-runtime/task-output-spool.mjs). Tests pass their own.
   taskOutputSpool = null,
   dbg = () => {},
+  // A delivered row's start and first tool call, told the relay (shared/worker-runtime/turn-started.mjs).
+  turnStartReporter: turnStarts = createTurnStartReporter({ api, dbg }),
 } = {}) {
   let client = null;
   let session = null;
@@ -545,6 +542,9 @@ export function createCopilotSdkSessionRunner({
   // The session open in flight, if any (see ensureSession).
   let opening = null;
   let disposed = false;
+  const finishedTurns = finishedTurnsOption || createFinishedTurnStore({
+    api, dbg, requestTimeoutMs: responseRequestTimeoutMs,
+  });
   let detachRuntimeExit = () => {};
   // The process tree of the live runtime, or null where its pid is not known.
   let runtimeTree = null;
@@ -715,6 +715,7 @@ export function createCopilotSdkSessionRunner({
   // "what did the runtime get?" never disagree. See `resolveByokSession`.
   let byokProvider = null;
   let byokModel = '';
+  const toolState = createCopilotToolState(getSessionTools);
   // Drops the history a `session.resume` replays through the live callback, so
   // a two-day-old `assistant.message` can never mint a continuation row.
   const replayGate = createReplayGate();
@@ -850,6 +851,7 @@ export function createCopilotSdkSessionRunner({
     getPreviewInstructions: getPreviewInstructionsImpl === undefined
       ? createPreviewInstructionsProvider({ api })
       : getPreviewInstructionsImpl,
+    getSessionTools,
   });
   // Every event is handled on one chain so the relay POSTs for a turn land in
   // the order the runtime produced them; the SDK's callback is synchronous and
@@ -1100,16 +1102,16 @@ export function createCopilotSdkSessionRunner({
   }
 
   /**
-   * Publish a row's outcome. Returns 'published' | 'stale' | 'failed' |
-   * 'requeued' so the settle paths can tell a landed marker from a lost one.
+   * Publish a row's outcome. Returns 'published' | 'kept' | 'stale' |
+   * 'failed' so the settle paths can tell a landed marker from a lost one
+   * ('kept': not taken yet, posted again until it is).
    *
    * `kind` ('folded' | 'stopped') stamps the settle stubs of a steered row the
    * runtime consumed without answering on its own row; `consumedSteerIds`
    * names the steers folded into the turn this response finishes, so the
-   * relay marks them consumed in the same fenced write. A response carrying a
-   * kind is never requeued on failure (the prompt was consumed — re-running it
-   * is the one thing that must not happen); `requeueOnFailure: false` opts an
-   * ordinary response out of the requeue too.
+   * relay marks them consumed in the same fenced write. Nothing is ever
+   * requeued here. A response carrying a kind, or `requeueOnFailure: false`,
+   * is posted once and not kept: its caller owns the retry.
    */
   async function publishResponse(message, {
     text, model, terminalError = null, modelOrigin, kind = null, consumedSteerIds = null,
@@ -1135,37 +1137,25 @@ export function createCopilotSdkSessionRunner({
       ...(consumed.length ? { consumedSteerIds: consumed } : {}),
       ...attemptFields(message),
     };
-    // A row's own reply is offered again while the relay cannot be reached:
-    // it exists once, and the route answers a repeat of one it already saved
-    // with `already_done`. Settle markers carry their own ladder
-    // (publishSettleMarker), and a Stop's note is not worth a wait.
-    const patient = !kind && requeueOnFailure;
-    const requestLimit = () => (responseRequestTimeoutMs > 0 ? { signal: AbortSignal.timeout(responseRequestTimeoutMs) } : {});
-    const startedAt = Date.now();
-    for (let attempt = 0; ; attempt += 1) {
-      try {
-        await api('POST', '/api/response', body, requestLimit());
-        if (attempt) dbg('response saved after the relay came back', message.id, `attempt ${attempt + 1}`);
-        return 'published';
-      } catch (error) {
-        // A stale_attempt 409 means the row already moved on to another attempt
-        // (requeued and re-delivered); the requeue would 409 the same way, and
-        // the newer attempt owes the row its answer — drop this one.
-        if (isStaleAttemptError(error)) {
-          dbg('response refused as stale_attempt; dropping', message.id);
-          return 'stale';
-        }
-        if (patient && !disposed && isTransientRelayError(error) && Date.now() - startedAt < responseRetryWindowMs) {
-          if (!attempt) dbg('the relay did not take the response; trying again', message.id, error?.message || String(error));
-          await sleep(settleRetryDelaysMs[Math.min(attempt, settleRetryDelaysMs.length - 1)] ?? 8_000);
-          continue;
-        }
-        dbg('response could not be saved', message.id, error?.message || String(error));
-        if (kind || !requeueOnFailure) return 'failed';
-        const requeued = await api('POST', '/api/requeue', { messageId: message.id, ...attemptFields(message) }, requestLimit())
-          .then(() => true, () => false);
-        return requeued ? 'requeued' : 'failed';
+    // A row's own reply is kept while the relay cannot take it, and posted
+    // again until it does (the finished turns, each post limited to
+    // responseRequestTimeoutMs): it exists once, and the route answers a
+    // repeat of one it already saved with `already_done`. It is never
+    // requeued: that ran the prompt a second time. Settle markers carry their
+    // own ladder (publishSettleMarker), and a Stop's note is not worth a wait.
+    try {
+      const outcome = await finishedTurns.post(body, { keep: !kind && requeueOnFailure });
+      return outcome === 'gone' ? 'failed' : outcome;
+    } catch (error) {
+      // A stale_attempt 409 means the row already moved on to another attempt
+      // (requeued and re-delivered), and the newer attempt owes the row its
+      // answer — drop this one.
+      if (isStaleAttemptError(error)) {
+        dbg('response refused as stale_attempt; dropping', message.id);
+        return 'stale';
       }
+      dbg('response could not be saved', message.id, error?.message || String(error));
+      return 'failed';
     }
   }
 
@@ -2256,6 +2246,8 @@ export function createCopilotSdkSessionRunner({
     }
     if (String(event?.type || '') === 'tool.execution_start') {
       turn.toolCalls += 1;
+      // Every row this run answers: a tool started in its attempt (turn-started.mjs).
+      for (const entry of turn.entries) if (!entry.settled && (entry.role === 'primary' || (entry.role === 'steer' && entry.consumed))) turnStarts.noteToolStarted(entry.message);
       // A command may be starting: its process is read once it is there.
       runtimeTree?.commandStarting();
     }
@@ -2404,17 +2396,6 @@ export function createCopilotSdkSessionRunner({
     }
   }
 
-  /** The relay's own session tools: `relay_tool` always, `ask_user` while it applies. */
-  function relaySessionTools() {
-    return [
-      // The relay's `ask_user` (see copilot-ask-user-tool.mjs): the built-in's
-      // fields plus `multi_select`, so a model can declare a multi-select
-      // question instead of the relay guessing from its wording.
-      ...(relayAskUserTool && !askUserOverrideRejected ? [buildRelayAskUserTool()] : []),
-      buildRemoteRelayTool(),
-    ];
-  }
-
   function buildSessionConfig(model, reasoningEffort = null) {
     const generation = runtimeGeneration;
     // Built once per session, not per request. Reads the mode off the LIVE turn
@@ -2422,7 +2403,8 @@ export function createCopilotSdkSessionRunner({
     // session serves every turn and the user can switch modes between them.
     // With no turn live (a background agent's request) it is the mode of the
     // last delivered turn, as for a continuation.
-    const decidePermission = createCopilotPermissionHandler({
+    // The selection's guard goes first: what it turns off is refused in any mode.
+    const decidePermission = toolState.guard(createCopilotPermissionHandler({
       // Only the ask-mode branch actually blocks on a human; wrapping it keeps
       // the stall watchdog off a turn where someone is deciding, and only
       // there can an approval open a row of its own.
@@ -2444,7 +2426,7 @@ export function createCopilotSdkSessionRunner({
       // nothing will read; the bridge times the card out instead.
       getSignal: () => activeTurn?.abortController?.signal || null,
       importRoot: cwd, dbg, // the session's workingDirectory: an import reads nothing outside it
-    });
+    }));
     const effort = normalizeRelayEffort(reasoningEffort);
     // BYOK: the provider and the model it was built for are remembered for
     // `applySelection` (see `resolveByokSession`; nothing for hosted sessions).
@@ -2453,7 +2435,11 @@ export function createCopilotSdkSessionRunner({
     });
     byokProvider = byok.provider;
     byokModel = byok.model;
-    const tools = relaySessionTools();
+    // The relay's tools (its ask_user adds `multi_select`) and the built-ins the selection turns off.
+    const { tools, options: toolOptions } = toolState.build({
+      askUser: relayAskUserTool && !askUserOverrideRejected ? buildRelayAskUserTool : null,
+      relayTool: buildRemoteRelayTool,
+    });
     return {
       // The relay session id IS the SDK session id, so the runtime's own state
       // under ~/.copilot/session-state/<id> is addressable by conversation and
@@ -2472,8 +2458,9 @@ export function createCopilotSdkSessionRunner({
       // more: the SDK keeps delivering them until the detach is answered, and
       // by then the next delivery may already be waiting as the active turn.
       onEvent: (event) => { if (generation === runtimeGeneration) routeEvent(event); },
-      // The relay's own tools (`relaySessionTools`); omitted when there are none.
+      // The relay's own tools; omitted when there are none.
       ...(tools.length ? { tools } : {}),
+      ...toolOptions,
       // Permission policy follows the conversation's relay mode: agent and
       // autopilot auto-approve, plan denies non-read tools with feedback, and
       // ask asks the human through a relay question card. The handler reads the
@@ -2743,8 +2730,8 @@ export function createCopilotSdkSessionRunner({
    * `inference.models`), so this path never re-enters the RPC attempt —
    * which is also what makes it terminate: RPC refusal → rebuild → done.
    */
-  async function rebuildByokSession(model, effort) {
-    dbg('rebuilding the copilot session for a BYOK model/effort switch', model);
+  async function rebuildByokSession(model, effort, why = 'a BYOK model/effort switch') {
+    dbg(`rebuilding the copilot session for ${why}`, model);
     const closing = session;
     session = null;
     modelSwitch.reset();
@@ -2770,6 +2757,7 @@ export function createCopilotSdkSessionRunner({
    */
   async function ensureSession(model, effort) {
     while (opening) await opening.catch(() => {});
+    if (session && toolState.changed()) return rebuildByokSession(model, effort, 'a tool selection change');
     if (session) return applySelection(model, effort);
     return openSessionOnce(model, effort);
   }
@@ -3498,6 +3486,7 @@ export function createCopilotSdkSessionRunner({
    */
   async function adoptSegment(turn, entry, { index, delivery, interactionId }) {
     entry.consumed = true;
+    if (entry.role !== 'self') turnStarts.noteTurnStarted(entry.message);
     noteCancellableChange();
     entry.delivery = delivery || null;
     entry.interactionId = interactionId || null;
@@ -4092,6 +4081,7 @@ export function createCopilotSdkSessionRunner({
           // The runtime has the prompt: the delivery hold ends and later
           // deliveries steer into this turn.
           turn.primarySent = true;
+          if (turn.kind !== 'continuation') turnStarts.noteTurnStarted(message);
           turn.resolvePrimaryReady();
           syncDeliveryReadiness();
         }
@@ -4346,84 +4336,50 @@ export function createCopilotSdkSessionRunner({
    * session.
    */
   async function registerContinuationRow(turn) {
-    // One idempotency key for the whole loop: a retry whose predecessor was
-    // created server-side but whose response was lost must get the SAME row
-    // back, not mint a sibling nobody will ever settle.
-    const operationId = randomUUID();
     // Abandonment is decided elsewhere (the drive path's deadline) while this
     // loop is parked on an HTTP await, so the state is RE-checked after every
     // await — the transport has no abort plumbing, which makes these recheck
-    // points the only cancellation this request has.
+    // points the only cancellation this request has. A row made meanwhile is
+    // torn down (the requeue route's continuation branch): starting controls
+    // or flushing output would resurrect an abandoned turn.
     const signal = turn.registrationAbort?.signal || null;
-    const abandoned = () => turn.discarded || signal?.aborted === true;
-    let response = null;
-    // Two ways of not getting a row, counted apart. The relay ANSWERED without
-    // one (it refused, or sent an empty body): three attempts, as ever. The
-    // relay could not be REACHED (it is restarting): the attempts go on, spaced
-    // further apart, for the outage window — the turn's output is buffered
-    // meanwhile and nothing else can tell the user what the runtime did.
-    let refusals = 0;
-    let outageSince = 0;
-    let outageDelayMs = continuationRetryDelayMs;
-    while (!response?.messageId) {
-      if (abandoned()) return;
-      let failure = null;
+    // While the relay cannot be reached the turn's output is buffered, and
+    // nothing else can tell the user what the runtime did: the outage window.
+    const { response, outcome, outageMs } = await requestContinuationRow({
+      api,
+      body: { conversationId: sdkSessionId, sdkSessionId, relayMode: turn.message.relayMode, trigger: CONTINUATION_TRIGGER },
+      requestTimeoutMs: continuationRequestTimeoutMs,
+      retryDelayMs: continuationRetryDelayMs,
+      outageWindowMs: continuationOutageWindowMs,
+      outageMaxDelayMs: 8_000,
+      isAbandoned: () => turn.discarded || signal?.aborted === true,
+      onFailure: (error) => dbg('continuation turn registration failed', error?.message || String(error)),
       // The drive path waits at least as long as the request in flight may
-      // take: a relay that took the connection and is slow to answer is not
-      // one that refused.
-      if (continuationOutageWindowMs > 0) {
+      // take (a relay slow to answer is not one that refused), and through an
+      // outage for as long as the registration may still succeed.
+      beforeRequest: () => {
+        if (continuationOutageWindowMs <= 0) return;
         turn.registrationDeadline = Math.max(turn.registrationDeadline || 0, Date.now() + continuationRequestTimeoutMs);
-      }
-      response = await api('POST', '/api/continuation-turn', {
-        conversationId: sdkSessionId,
-        sdkSessionId,
-        relayMode: turn.message.relayMode,
-        trigger: CONTINUATION_TRIGGER,
-        operationId,
-      }, continuationRequestTimeoutMs > 0 ? { signal: AbortSignal.timeout(continuationRequestTimeoutMs) } : {}).catch((error) => {
-        failure = error;
-        dbg('continuation turn registration failed', error?.message || String(error));
-        return null;
-      });
-      if (response?.messageId) break;
-      if (abandoned()) return;
-      if (failure && continuationOutageWindowMs > 0 && isTransientRelayError(failure)) {
-        outageSince = outageSince || Date.now();
-        if (Date.now() - outageSince >= continuationOutageWindowMs) break;
-        // The drive path waits for as long as this loop may still succeed.
+      },
+      onOutagePause: (outageSince) => {
         turn.registrationDeadline = outageSince + continuationOutageWindowMs + continuationRequestTimeoutMs;
-        await sleep(outageDelayMs);
-        outageDelayMs = Math.min(outageDelayMs * 2, 8_000);
-        continue;
-      }
-      refusals += 1;
-      if (refusals >= 3) break;
-      await sleep(continuationRetryDelayMs);
+      },
+      sleep,
+    });
+    if (outcome === 'abandoned') return;
+    if (outcome === 'dropped') {
+      dbg('late continuation registration; tore the orphan row down', String(response.messageId));
+      return;
     }
     turn.registrationDeadline = 0;
-    if (!response?.messageId) {
-      abandonContinuationRegistration(turn, outageSince && refusals < 3
-        ? `the relay could not be reached for ${Math.round((Date.now() - outageSince) / 1000)}s`
+    if (outcome !== 'registered') {
+      abandonContinuationRegistration(turn, outcome === 'outage'
+        ? `the relay could not be reached for ${Math.round(outageMs / 1000)}s`
         : 'no relay message id after 3 attempts');
       return;
     }
     const messageId = String(response.messageId);
     const attemptId = String(response.attemptId || '') || null;
-    if (abandoned()) {
-      // The drive path gave up on this turn while the request was in flight,
-      // and the server has just created a row nobody will publish into.
-      // Starting controls or flushing output here would resurrect an abandoned
-      // turn; instead the orphan row is settled explicitly — the requeue
-      // route's continuation branch tears a processing continuation down as
-      // `dropped: 'continuation'` (the same teardown the Claude worker uses
-      // for a registration that outlived its hand-off).
-      dbg('late continuation registration; tearing the orphan row down', messageId);
-      await api('POST', '/api/requeue', {
-        messageId,
-        ...(attemptId ? { attemptId } : {}),
-      }).catch(() => {});
-      return;
-    }
     turn.message.id = messageId;
     // The attempt the row was minted under; every publish echoes it, exactly
     // as a delivered row echoes the attempt id its delivery carried.
@@ -4534,7 +4490,7 @@ export function createCopilotSdkSessionRunner({
       entry.resolveDone(true);
       steerSendsInFlight = Math.max(0, steerSendsInFlight - 1);
       dbg('steering send failed, requeuing the row', message.id, error?.message || String(error));
-      await api('POST', '/api/requeue', { messageId: message.id, ...attemptFields(message) }).catch(() => {});
+      await api('POST', '/api/requeue', { messageId: message.id, ...attemptFields(message), ...turnStarts.requeueFields(message) }).catch(() => {});
       return true;
     }
     assignRuntimeId(turn, entry, runtimeId);
@@ -4710,7 +4666,7 @@ export function createCopilotSdkSessionRunner({
    * it would not — why. `supported` is how the client learns this Copilot
    * conversation steers at all (the provider type is not consulted);
    * `cancellableIds` are the pushed rows
-   * that may still be pulled back out of the runtime (decision 8).
+   * that may still be pulled back out of the runtime.
    */
   function steeringState() {
     const turn = activeTurn;
@@ -4840,7 +4796,7 @@ export function createCopilotSdkSessionRunner({
   }
 
   /**
-   * Un-steer (decision 8, narrowed 2026-09-25 after the live check): pull a
+   * Un-steer (narrowed 2026-09-25 after the live check): pull a
    * pushed-but-unconsumed row back out of the runtime and cancel it. Immediate
    * sends wait in the runtime's id-less steering lane, so only the NEWEST
    * waiting one is recallable (`queue.removeMostRecent`); a row in the queued
@@ -5022,7 +4978,7 @@ export function createCopilotSdkSessionRunner({
         });
       } else {
         dbg('image turn failed; requeueing', message.id, error?.message || String(error));
-        await api('POST', '/api/requeue', { messageId: message.id, ...attemptFields(message) }).catch(() => {});
+        await api('POST', '/api/requeue', { messageId: message.id, ...attemptFields(message), ...turnStarts.requeueFields(message) }).catch(() => {});
       }
     } finally {
       directImageMessages.delete(id);
@@ -5069,7 +5025,7 @@ export function createCopilotSdkSessionRunner({
         if (terminalError && !existing.terminalError) existing.terminalError = terminalError;
         return;
       }
-      const entry = { id, attemptId: message?.attemptId || null, ...(terminalError ? { terminalError } : {}) };
+      const entry = { id, attemptId: message?.attemptId || null, ...turnStarts.requeueFields(message), ...(terminalError ? { terminalError } : {}) };
       byId.set(id, entry);
       entries.push(entry);
     };
@@ -5086,6 +5042,7 @@ export function createCopilotSdkSessionRunner({
 
   async function dispose() {
     disposed = true;
+    finishedTurns.stop();
     stopLifecycleTimer();
     clearInterval(spoolSweepTimer);
     if (queueLaneTimer) {
@@ -5099,6 +5056,7 @@ export function createCopilotSdkSessionRunner({
   }
 
   return {
+    finishedTurns,
     handlePendingPayload,
     getActiveQueueMessageId,
     getActiveQueueMessageIds,

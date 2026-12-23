@@ -135,17 +135,45 @@ test('a slice dropped in its own list: the full new order, or null when nothing 
   assert.deepEqual(ids, ['a', 'b', 'c', 'd'], 'the list is not changed');
 });
 
-test('a milestone dropped among those shown: the hidden ones keep their places', () => {
+test('a milestone dropped: right next to its target; the closed ones left out keep their places', () => {
   const all = ['m1', 'shut1', 'm2', 'shut2', 'm3'];
-  const shown = ['m1', 'm2', 'm3'];
-  assert.deepEqual(milestoneDropOrder(all, shown, 'm3', 'm1', 'before'), ['m3', 'shut1', 'm1', 'shut2', 'm2']);
-  assert.deepEqual(milestoneDropOrder(all, shown, 'm1', 'm2', 'after'), ['m2', 'shut1', 'm1', 'shut2', 'm3']);
-  assert.equal(milestoneDropOrder(all, shown, 'm2', 'm1', 'after'), null, 'where it was');
-  assert.equal(milestoneDropOrder(all, shown, 'shut1', 'm1', 'before'), null, 'a hidden one does not move');
-  assert.deepEqual(milestoneDropOrder(all, all, 'm3', 'm1', 'before'), ['m3', 'm1', 'shut1', 'm2', 'shut2'], 'all shown: all move');
+  const fixed = ['shut1', 'shut2'];
+  assert.deepEqual(milestoneDropOrder(all, fixed, 'm3', 'm1', 'before'), ['m3', 'shut1', 'm1', 'shut2', 'm2']);
+  assert.deepEqual(milestoneDropOrder(all, fixed, 'm1', 'm2', 'after'), ['m2', 'shut1', 'm1', 'shut2', 'm3']);
+  assert.equal(milestoneDropOrder(all, fixed, 'm2', 'm1', 'after'), null, 'where it was');
+  assert.equal(milestoneDropOrder(all, fixed, 'shut1', 'm1', 'before'), null, 'a closed one left out does not move');
+  assert.deepEqual(milestoneDropOrder(all, [], 'm3', 'm1', 'before'), ['m3', 'm1', 'shut1', 'm2', 'shut2'], 'none fixed: all move');
 });
 
-test('the view marks what may move: open and parked lists and heads; not a closed milestone, a read-only page, a filter or Finished', () => {
+// The rule while a filter shows part of a list: the dropped row stands right
+// next to the shown row it was dropped at, the rows left out (h…) keep their
+// order among themselves, none is lost. Slices take the whole list; so do
+// milestones a search leaves out (only closed ones left out stay fixed).
+const FILTERED_DROPS = [
+  // [why, whole list, dragged, target, edge, expected]
+  ['hidden before: on top of the shown ones', ['h1', 'a', 'b', 'c'], 'c', 'a', 'before', ['h1', 'c', 'a', 'b']],
+  ['hidden before: after the first shown', ['h1', 'a', 'b', 'c'], 'c', 'a', 'after', ['h1', 'a', 'c', 'b']],
+  ['hidden between: before the next shown', ['a', 'h1', 'h2', 'b', 'c'], 'c', 'b', 'before', ['a', 'h1', 'h2', 'c', 'b']],
+  ['hidden between: after the one above', ['a', 'h1', 'h2', 'b', 'c'], 'c', 'a', 'after', ['a', 'c', 'h1', 'h2', 'b']],
+  ['hidden between: down past them', ['a', 'h1', 'b', 'h2', 'c'], 'a', 'b', 'after', ['h1', 'b', 'a', 'h2', 'c']],
+  ['hidden after: at the end of the shown ones', ['a', 'b', 'c', 'h1', 'h2'], 'a', 'c', 'after', ['b', 'c', 'a', 'h1', 'h2']],
+  ['hidden after: before the last shown', ['a', 'b', 'c', 'h1'], 'a', 'c', 'before', ['b', 'a', 'c', 'h1']],
+  ['hidden all round', ['h1', 'a', 'h2', 'b', 'h3'], 'b', 'a', 'before', ['h1', 'b', 'a', 'h2', 'h3']],
+];
+
+test('a drop while a filter shows part of the list: the table (slices and milestones alike)', () => {
+  for (const [why, ids, dragged, target, edge, expected] of FILTERED_DROPS) {
+    assert.deepEqual(sliceDropOrder(ids, dragged, target, edge), expected, `slices: ${why}`);
+    assert.deepEqual(milestoneDropOrder(ids, [], dragged, target, edge), expected, `milestones: ${why}`);
+    const hidden = ids.filter((id) => id.startsWith('h'));
+    assert.deepEqual(expected.filter((id) => id.startsWith('h')), hidden, `${why}: the hidden keep their order`);
+    assert.equal(expected.length, ids.length, `${why}: none lost`);
+  }
+  // A search that also leaves out a closed milestone: that one keeps its place.
+  assert.deepEqual(milestoneDropOrder(['a', 'shut', 'h1', 'b'], ['shut'], 'b', 'a', 'before'), ['b', 'shut', 'a', 'h1']);
+});
+
+test('the view marks what may move: open and parked lists and heads, also under a filter; not a closed milestone or a read-only page', () => {
   const marks = (data, options = {}) => {
     const { host } = setup({ data, options });
     return {
@@ -163,13 +191,13 @@ test('the view marks what may move: open and parked lists and heads; not a close
   });
   assert.deepEqual(marks(page(), { filterMode: 'unfinished' }).heads, { mil_rows: 'on', mil_fence: 'on', mil_later: 'on' });
   assert.deepEqual(marks(page(), { search: 'r2' }), {
-    slices: { mil_rows: 'filtered' },
-    heads: { mil_rows: 'filtered' },
-  }, 'a search: nothing moves, a press says why');
-  assert.deepEqual(marks(page(), { sliceFilters: new Map([['mil_fence', { states: ['planned'] }]]) }).slices.mil_fence, 'filtered');
-  assert.deepEqual(marks(page(), { sliceFilters: new Map([['mil_fence', { search: 'f' }]]) }).slices, { mil_rows: 'on', mil_done: '', mil_fence: 'filtered', mil_later: '' });
+    slices: { mil_rows: 'on' },
+    heads: { mil_rows: 'on' },
+  }, 'a search: still moves');
+  assert.deepEqual(marks(page(), { sliceFilters: new Map([['mil_fence', { states: ['planned'] }]]) }).slices.mil_fence, 'on');
+  assert.deepEqual(marks(page(), { sliceFilters: new Map([['mil_fence', { search: 'f' }]]) }).slices, { mil_rows: 'on', mil_done: '', mil_fence: 'on', mil_later: '' });
   const finished = marks(page(), { filterMode: 'finished', shownAnyway: ['mil_rows'] });
-  assert.equal(finished.heads.mil_rows, 'filtered');
+  assert.equal(finished.heads.mil_rows, 'on', 'an open one shown under Finished moves among the shown');
   assert.equal(finished.slices.mil_rows, 'on', 'Finished filters milestones, not a shown one\'s slices');
   const lone = page();
   lone.milestones = [lone.milestones[0], lone.milestones[1]];
@@ -245,14 +273,26 @@ test('the click after a drop folds and opens nothing; a later one does', () => {
   assert.equal(clicks, 1);
 });
 
-test('a press on a filtered list drags nothing and says why; a closed milestone neither', () => {
-  const env = setup({ options: { search: 'r2' } });
-  mouseDrag(env, env.sliceHead('r2'), 60, 400);
-  assert.deepEqual(env.calls.refused, ['slice']);
-  assert.deepEqual(env.calls.hold, []);
-  assert.deepEqual(env.calls.drops, []);
-  mouseDrag(env, env.milestoneHead('mil_rows'), 60, 400);
-  assert.deepEqual(env.calls.refused, ['slice', 'milestone']);
+// r2 ready, the rest planned: a funnel on Planned shows r1 and r3 only.
+function mixedPage() {
+  const data = page();
+  data.milestones[0].slices[1].state = 'ready';
+  return data;
+}
+const PLANNED_ONLY = { sliceFilters: new Map([['mil_rows', { states: ['planned'] }]]) };
+
+test('on a filtered list a slice drags among the shown ones, and a milestone under a search; a closed milestone not', () => {
+  const env = setup({ data: mixedPage(), options: PLANNED_ONLY });
+  assert.equal(env.sliceHead('r2'), null, 'r2 left out');
+  const r1 = env.host.querySelector('li[data-slice-id="slc_r1"]').getBoundingClientRect();
+  mouseDrag(env, env.sliceHead('r3'), 60, r1.top + 5);
+  assert.deepEqual(env.calls.drops.map(({ kind, id, target, edge, shown }) => [kind, id, target, edge, shown]), [['slice', 'slc_r3', 'slc_r1', 'before', ['slc_r1', 'slc_r3']]]);
+  assert.deepEqual(env.calls.refused, []);
+  const searched = setup({ options: { search: 'e' } });
+  const fence = () => searched.host.querySelector('.project-milestone-fold[data-milestone-id="mil_fence"]').parentElement.getBoundingClientRect();
+  assert.equal(searched.milestoneHead('mil_rows'), null, 'mil_rows left out by the search');
+  mouseDrag(searched, searched.milestoneHead('mil_later'), 60, fence().top + 5);
+  assert.deepEqual(searched.calls.drops.map(({ kind, id, target, edge }) => [kind, id, target, edge]), [['milestone', 'mil_later', 'mil_fence', 'before']]);
   const open = setup();
   mouseDrag(open, open.sliceHead('d1'), 60, 10);
   mouseDrag(open, open.milestoneHead('mil_done'), 60, 10);
@@ -315,14 +355,15 @@ test('a pressed slice the repaint took away drags nothing and says nothing', () 
   assert.equal(env.drag.isActive(), false);
 });
 
-test('a pressed slice whose list the repaint filtered says why and drags nothing', () => {
-  const env = setup();
-  dragAcrossRepaint(env, () => env.sliceHead('r2'), () => env.repaint(page(), { search: 'r2' }), 60, 200);
-  assert.deepEqual(env.calls.refused, ['slice']);
-  assert.deepEqual([env.calls.drops, env.calls.hold], [[], []]);
+test('a pressed slice whose list the repaint filtered still drags among the rows shown', () => {
+  const env = setup({ data: mixedPage() });
+  const r1 = () => env.host.querySelector('li[data-slice-id="slc_r1"]').getBoundingClientRect();
+  dragAcrossRepaint(env, () => env.sliceHead('r3'), () => env.repaint(mixedPage(), PLANNED_ONLY), 60, r1().top + 5);
+  assert.deepEqual(env.calls.drops.map(({ id, target, edge }) => [id, target, edge]), [['slc_r3', 'slc_r1', 'before']]);
+  assert.deepEqual(env.calls.refused, []);
 });
 
-test('touch: a long press lifts the slice and a move drags it; on a filtered list the long press says why', () => {
+test('touch: a long press lifts the slice and a move drags it, on a filtered list too', () => {
   let fire = null;
   const longPress = (root, selector, handler, options) => bindLongPress(root, selector, handler, { ...options, setTimeoutImpl: (fn) => { fire = fn; return 1; }, clearTimeoutImpl: () => {} });
   const env = setup({ longPress });
@@ -340,12 +381,17 @@ test('touch: a long press lifts the slice and a move drags it; on a filtered lis
   assert.deepEqual(env.calls.drops.map(({ id, target, edge }) => [id, target, edge]), [['slc_r3', 'slc_r1', 'before']]);
   assert.equal(env.calls.hold.at(-1), false);
 
-  const filtered = setup({ longPress, options: { sliceFilters: new Map([['mil_rows', { states: ['planned'] }]]) } });
-  const pressed = filtered.sliceHead('r1');
-  filtered.pointer(pressed, 'pointerdown', 30, 50, touch);
+  const filtered = setup({ longPress, data: mixedPage(), options: PLANNED_ONLY });
+  const pressed = filtered.sliceHead('r3');
+  const [px, py] = filtered.centre(pressed);
+  filtered.pointer(pressed, 'pointerdown', px, py, touch);
   fire();
-  assert.deepEqual(filtered.calls.refused, ['slice']);
-  assert.deepEqual(filtered.calls.hold, []);
+  assert.deepEqual(filtered.calls.hold, [true]);
+  const top = filtered.host.querySelector('li[data-slice-id="slc_r1"]').getBoundingClientRect().top;
+  filtered.pointer(pressed, 'pointermove', px, top + 5, touch);
+  filtered.pointer(filtered.document, 'pointerup', px, top + 5, touch);
+  assert.deepEqual(filtered.calls.drops.map(({ id, target, edge }) => [id, target, edge]), [['slc_r3', 'slc_r1', 'before']]);
+  assert.deepEqual(filtered.calls.refused, []);
 });
 
 // Touch with the long press's delay in the test's hands: `fire()` ends it.
@@ -366,18 +412,19 @@ function touchSetup(extra = {}) {
   return env;
 }
 
-test('touch: a long press on a filtered list says why, also when the page repainted before the delay ended', () => {
-  const env = touchSetup({ heldRepaints: true, options: { sliceFilters: new Map([['mil_rows', { states: ['planned'] }]]) } });
+test('touch: a long press on a filtered list lifts its row, also when a repaint came before the delay ended', () => {
+  const env = touchSetup({ heldRepaints: true, data: mixedPage(), options: PLANNED_ONLY });
   const head = env.sliceHead('r1');
-  env.pointer(head, 'pointerdown', 30, 50, env.touch());
-  // A reload lands while the finger is down (the drop before, a change from the socket).
+  const [x, y] = env.centre(head);
+  env.pointer(head, 'pointerdown', x, y, env.touch());
+  // A reload lands while the finger is down: the page holds it, the row stays.
   env.repaint();
-  assert.equal(head.isConnected, false);
+  assert.equal(head.isConnected, true);
   env.fire();
-  assert.deepEqual(env.calls.refused, ['slice']);
-  assert.deepEqual(env.calls.hold, []);
-  assert.deepEqual(env.calls.drops, []);
-  assert.equal(env.drag.isActive(), false);
+  assert.deepEqual(env.calls.refused, []);
+  assert.deepEqual(env.calls.hold, [true]);
+  assert.ok(head.closest('li').classList.contains('project-drag-lifted'));
+  env.drag.cancel();
 });
 
 test('touch: the page holds from the press on a row that may move, so a repaint meanwhile does not take the row away', () => {
@@ -494,4 +541,84 @@ test('touch: a second long-press drag right after a drop moves its row once', ()
   assert.deepEqual(env.calls.drops.map(({ id, target, edge }) => [id, target, edge]), [['slc_r3', 'slc_r1', 'before'], ['slc_r2', 'slc_r1', 'before']]);
   assert.deepEqual(env.calls.hold, [true, false, true, false]);
   assert.equal(env.document.querySelector('.project-drag-ghost'), null);
+});
+
+// The Projects list's rows (kind "project"): the row is its own handle.
+async function projectList({ mode = 'manual', kinds = ['project'] } = {}) {
+  const { renderProjects } = await import('./projects-view.mjs');
+  const dom = new JSDOM('<!doctype html><body><div id="messages"></div></body>', { url: 'http://localhost/' });
+  const { window } = dom;
+  const { document } = window;
+  const host = document.getElementById('messages');
+  const row = (key) => ({ id: `prj_${key}`, key, name: key, state: 'active', archived: false, progress: null, groups: [] });
+  host.replaceChildren(renderProjects(document, { order: { mode, sections: {} }, relays: [
+    { id: 'self', relayId: 'relay-a', name: 'relay A', self: true, reachable: true, projects: [row('apple'), row('birch'), row('cedar')] },
+    { id: 'r-b', relayId: 'relay-b', name: 'relay B', url: 'https://relay-b.example.test/', reachable: true, projects: [row('dune'), row('elm')] },
+  ] }));
+  host.getBoundingClientRect = () => rect(0, 0, 600, 4000);
+  let y = 0;
+  for (const list of host.querySelectorAll('ul.projects-list')) {
+    const top = y;
+    for (const li of list.querySelectorAll(':scope > li')) {
+      const at = y;
+      li.getBoundingClientRect = () => rect(0, at, 600, 36);
+      y += 40;
+    }
+    const bottom = y;
+    list.getBoundingClientRect = () => rect(0, top, 600, bottom - top);
+    y += 60;
+  }
+  window.requestAnimationFrame = () => 1;
+  window.cancelAnimationFrame = () => {};
+  const calls = { hold: [], drops: [], refused: [] };
+  bindProjectPageDrag(host, { kinds, onHold: (on) => calls.hold.push(on), onDrop: (drop) => calls.drops.push(drop), onRefused: (kind) => calls.refused.push(kind), documentRef: document, windowRef: window });
+  const pointer = (target, type, x, py) => target.dispatchEvent(new window.PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 1, pointerType: 'mouse', clientX: x, clientY: py, button: 0, buttons: type === 'pointerup' ? 0 : 1 }));
+  const rowOf = (key) => host.querySelector(`li.project-row[data-project-id="prj_${key}"]`);
+  return { window, document, host, calls, pointer, rowOf };
+}
+
+test('a project row of the list is its own handle; not its ⋮ or Open there; "sorted" is passed on', async () => {
+  const { host, rowOf } = await projectList();
+  const pick = (drag) => drag && (({ kind, id, relayId, state }) => ({ kind, id, relayId, state }))(drag);
+  assert.deepEqual(pick(dragHandleOf(host, rowOf('birch').querySelector('.project-name'))), { kind: 'project', id: 'prj_birch', relayId: 'relay-a', state: 'on' });
+  assert.deepEqual(pick(dragHandleOf(host, rowOf('elm'))), { kind: 'project', id: 'prj_elm', relayId: 'relay-b', state: 'on' }, 'a paired relay\'s read-only row moves too');
+  assert.equal(dragHandleOf(host, rowOf('birch').querySelector('.project-row-menu')), null, 'its ⋮');
+  assert.equal(dragHandleOf(host, rowOf('elm').querySelector('.projects-open-there')), null, 'its Open there');
+  const sorted = await projectList({ mode: 'name-asc' });
+  assert.deepEqual(pick(dragHandleOf(sorted.host, sorted.rowOf('apple'))), { kind: 'project', id: 'prj_apple', relayId: 'relay-a', state: 'sorted' });
+});
+
+test('a project row dragged: drops within its own section with its relay; another section lands nowhere; sorted refuses', async () => {
+  const env = await projectList();
+  const { calls, pointer, rowOf, document } = env;
+  pointer(rowOf('cedar'), 'pointerdown', 30, 90);
+  pointer(rowOf('cedar'), 'pointermove', 30, 96);
+  assert.ok(document.querySelector('body > .project-drag-ghost'), 'a ghost');
+  assert.equal(document.querySelector('body > .project-drag-ghost').dataset.projectId, undefined, 'the ghost carries no id');
+  pointer(document, 'pointermove', 30, 5);
+  assert.ok(rowOf('apple').classList.contains('project-drop-before'));
+  pointer(document, 'pointerup', 30, 5);
+  assert.deepEqual(calls.drops, [{ kind: 'project', id: 'prj_cedar', milestoneId: '', relayId: 'relay-a', target: 'prj_apple', edge: 'before', shown: ['prj_apple', 'prj_birch', 'prj_cedar'] }]);
+  assert.deepEqual(calls.hold, [true, false]);
+  // Onto relay B's rows: no mark, no drop.
+  pointer(rowOf('apple'), 'pointerdown', 30, 10);
+  pointer(rowOf('apple'), 'pointermove', 30, 16);
+  pointer(document, 'pointermove', 30, 200);
+  assert.equal(env.host.querySelector('.project-drop-before, .project-drop-after'), null);
+  pointer(document, 'pointerup', 30, 200);
+  assert.equal(calls.drops.length, 1);
+  const sorted = await projectList({ mode: 'name-desc' });
+  sorted.pointer(sorted.rowOf('apple'), 'pointerdown', 30, 90);
+  sorted.pointer(sorted.rowOf('apple'), 'pointermove', 30, 100);
+  assert.deepEqual(sorted.calls.refused, ['project']);
+  assert.equal(sorted.document.querySelector('.project-drag-ghost'), null);
+});
+
+test('the page\'s own binding (slices and milestones) leaves the list\'s rows alone', async () => {
+  const { calls, pointer, rowOf, document } = await projectList({ kinds: ['slice', 'milestone'] });
+  pointer(rowOf('cedar'), 'pointerdown', 30, 90);
+  pointer(rowOf('cedar'), 'pointermove', 30, 96);
+  pointer(document, 'pointermove', 30, 5);
+  pointer(document, 'pointerup', 30, 5);
+  assert.deepEqual(calls, { hold: [], drops: [], refused: [] });
 });

@@ -122,6 +122,7 @@ const TABLE = [
   ['GET', '/api/settings/task-stall-minutes', A, D],
   ['GET', '/api/settings/preview-max-live', A, D],
   ['GET', '/api/settings/restart-resume', A, D],
+  ['GET', '/api/settings/project-placement', A, D],
   ['GET', '/api/settings/pwa-app-name', A, D],
   ['GET', '/api/settings/windows-autostart', A, D],
   ['GET', '/api/settings/cursor-allowance', A, D],
@@ -160,6 +161,7 @@ const TABLE = [
   ['POST', '/api/thought', A, D],
   ['POST', '/api/activity', A, D],
   ['POST', '/api/heartbeat', A, D],
+  ['POST', '/api/turn-started', A, D],
   ['GET', '/api/pending', A, D],
   ['GET', '/api/control/active', A, D],
   ['POST', '/api/control/:controlId/result', A, D],
@@ -265,12 +267,12 @@ const TABLE = [
   // The browsers linked to this relay, for the agents of a paired relay the
   // owner lets use them (the route refuses anything but a current pairing's key).
   ['POST', '/api/remote-browser/call', D, A],
-  // The pipelines of this relay, for the agents of a paired relay (S8.3; the
+  // The pipelines of this relay, for the agents of a paired relay (the
   // route refuses anything but a current pairing's key).
   ['POST', '/api/remote-pipelines/call', D, A],
   // A paired relay's pipeline script step (pipeline-scripts.mjs; the same key check).
   ['POST', '/api/remote-pipeline-script/call', D, A],
-  // A pipeline run's file, for the relay that runs a step needing it (S6.2;
+  // A pipeline run's file, for the relay that runs a step needing it (
   // a current pairing's key with full permission only).
   ['POST', '/api/remote-pipelines/file-stat', D, A],
   ['GET', '/api/remote-pipelines/file-content', D, A],
@@ -304,7 +306,7 @@ const TABLE = [
   ['POST', '/api/projects/:projectId/import/answer', D, D],
   ['POST', '/api/inbox/project-moves/:moveId/answer', D, D],
   ['POST', '/api/inbox/project-same-name/dismiss', D, D],
-  // The Pipelines view: the person's editor (agents get their own actions, S8).
+  // The Pipelines view: the person's editor (agents get their own actions).
   ['GET', '/api/pipelines', D, D],
   ['POST', '/api/pipelines', D, D],
   ['GET', '/api/pipelines/schema', D, D],
@@ -320,7 +322,22 @@ const TABLE = [
   ['POST', '/api/pipelines/:pipelineId/mirror/overwrite', D, D],
   // Its switches (controls:): an agent sets them with relay_tool control_run {pipeline, controls}.
   ['POST', '/api/pipelines/:pipelineId/controls', D, D],
-  // Its triggers (S7): the Run button, the manual Start, the hooks and their
+  // The owner's "Agents may run and control": never an agent's or a paired relay's.
+  ['POST', '/api/pipelines/:pipelineId/agents-may-run', D, D],
+  // Its own scripts and their revisions: the person's editor (agents get their own actions).
+  ['GET', '/api/pipelines/:pipelineId/scripts', D, D],
+  ['POST', '/api/pipelines/:pipelineId/scripts', D, D],
+  ['GET', '/api/pipelines/:pipelineId/scripts/:script', D, D],
+  ['PATCH', '/api/pipelines/:pipelineId/scripts/:script', D, D],
+  ['DELETE', '/api/pipelines/:pipelineId/scripts/:script', D, D],
+  ['POST', '/api/pipelines/:pipelineId/scripts/:script/rename', D, D],
+  ['POST', '/api/pipelines/:pipelineId/scripts/:script/restore', D, D],
+  ['POST', '/api/pipelines/:pipelineId/scripts/:script/revert', D, D],
+  ['GET', '/api/pipelines/:pipelineId/scripts/:script/revisions', D, D],
+  ['GET', '/api/pipelines/:pipelineId/scripts/:script/revisions/:rev', D, D],
+  // What each program of a script segment finds on this relay (the segment panel).
+  ['GET', '/api/pipelines/script-programs', D, D],
+  // Its triggers: the Run button, the manual Start, the hooks and their
   // secrets (shown once). An agent runs a pipeline with relay_tool run_pipeline.
   ['POST', '/api/pipelines/:pipelineId/runs', D, D],
   ['POST', '/api/pipelines/:pipelineId/runs/:runId/start', D, D],
@@ -328,14 +345,14 @@ const TABLE = [
   ['POST', '/api/pipelines/:pipelineId/hooks', D, D],
   ['POST', '/api/pipelines/:pipelineId/hooks/:hookId/rotate', D, D],
   ['DELETE', '/api/pipelines/:pipelineId/hooks/:hookId', D, D],
-  // A run's registered file, for the person (S6.1); a step reads it through its run.
+  // A run's registered file, for the person; a step reads it through its run.
   ['GET', '/api/pipelines/runs/:runId/files/:fileId', D, D],
   ['GET', '/api/pipelines/:pipelineId/runs', D, D],
   ['GET', '/api/pipelines/:pipelineId/runs/:runId', D, D],
   ['GET', '/api/pipelines/:pipelineId/runs/:runId/steps/:stepId/log', D, D],
   // The person's answer to a held run, as its card's (an agent uses control_run).
   ['POST', '/api/pipelines/:pipelineId/runs/:runId/holds/:holdId/answer', D, D],
-  // Settings → Secrets: the person's; no route answers a value (S4.7).
+  // Settings → Secrets: the person's; no route answers a value.
   ['GET', '/api/settings/secrets', D, D],
   ['PUT', '/api/settings/secrets/:name', D, D],
   ['DELETE', '/api/settings/secrets/:name', D, D],
@@ -352,6 +369,7 @@ const TABLE = [
   ['POST', '/api/repo/mkdir', A, D],
   ['POST', '/api/repo/rename', A, D],
   ['POST', '/api/repo/delete', A, D],
+  ['POST', '/api/repo/upload', A, D],
   ['GET', '/api/drives/roots', A, D],
   ['GET', '/api/drives/list', A, D],
   ['GET', '/api/drives/file', A, D],
@@ -359,6 +377,7 @@ const TABLE = [
   ['POST', '/api/drives/mkdir', A, D],
   ['POST', '/api/drives/rename', A, D],
   ['POST', '/api/drives/delete', A, D],
+  ['POST', '/api/drives/upload', A, D],
   ['GET', '/api/session-root/list', A, D],
   ['GET', '/api/git/remote', A, D],
   ['GET', '/api/git/status', A, D],
@@ -380,6 +399,8 @@ const TABLE = [
   // ── Restart: the queued restart only, and its cancel (§3.5)
   ['POST', '/api/relay/shutdown', R, D],
   ['POST', '/api/relay/shutdown/cancel', A, D],
+  // The storage hold's "Check now and resume": the person, or the oar command's token (the route decides).
+  ['POST', '/api/relay/storage-hold/check', R, D],
 
   // ── `oar url --sign-in`: the cli token straight over loopback only (the
   // route refuses every other principal, the person included; §13.2, 2c)
@@ -459,7 +480,7 @@ export const TELEGRAM_WEBHOOK_API_ROUTES = Object.freeze([
 ]);
 
 // Registered without `auth` because a webhook caller cannot send the relay's
-// credentials: a pipeline's hook starts a run here (plan S7.3). Fenced by the
+// credentials: a pipeline's hook starts a run here. Fenced by the
 // hook's own secret (X-OAR-Hook-Secret), checked in constant time against its
 // stored SHA-256; every refusal is the same empty 401, the body is capped at
 // 256 KB while it streams, 30 calls a minute per hook. It only hands the body,
@@ -576,6 +597,10 @@ export const PERSON_ONLY_ROUTES = Object.freeze([
   'POST /api/settings/deepseek',
   'POST /api/settings/claude-api',
   'POST /api/settings/claude-cloud',
+  // The tool selection's defaults and "Set all sessions to default"
+  'GET /api/settings/tools',
+  'POST /api/settings/tools',
+  'POST /api/settings/tools/apply-to-sessions',
   'POST /api/settings/turn-ceiling',
   'POST /api/settings/subagent-record-retention',
   'POST /api/settings/share-path-privacy',
@@ -583,6 +608,7 @@ export const PERSON_ONLY_ROUTES = Object.freeze([
   'POST /api/settings/task-stall-minutes',
   'POST /api/settings/preview-max-live',
   'POST /api/settings/restart-resume',
+  'POST /api/settings/project-placement',
   'POST /api/settings/pwa-app-name',
   'POST /api/settings/windows-autostart',
   'POST /api/settings/cursor-allowance',

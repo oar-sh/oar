@@ -16,6 +16,9 @@ import { TAKEOVER_PROGRESS_FILE } from './services/earlier-database-service.mjs'
 import { generatedCopilotWrapperSources } from './services/oar-cli-helpers.mjs';
 import { scratchEnv } from './services/scratch-env-test-harness.mjs';
 
+// The dispatch tests run without an install: the version gate lets them through.
+const passGate = async () => ({ ok: true });
+
 // A config of this version: no token in it (the relay keeps its hash).
 const CONFIG = { port: 4100, localhostOnly: true };
 const TASK = 'scheduled task \\oar-relay';
@@ -377,15 +380,15 @@ test('the command line takes autostart, uninstall and setup --autostart', async 
   const commands = Object.fromEntries(['autostart', 'uninstall', 'setup'].map((name) => [name, async ({ argv }) => { calls.push([name, argv]); return { code: 0 }; }]));
   const logger = { log() {}, error() {} };
   for (const argv of [['autostart', 'boot'], ['autostart'], ['uninstall', '--purge'], ['uninstall', '--yes'], ['setup', '--autostart', 'off'], ['--autostart', 'signin', 'setup']]) {
-    assert.equal((await main({ argv, commands, logger })).code, 0);
+    assert.equal((await main({ argv, commands, logger, versionGate: passGate })).code, 0);
   }
   assert.deepEqual(calls, [
     ['autostart', ['boot']], ['autostart', []], ['uninstall', ['--purge']], ['uninstall', ['--yes']], ['setup', ['--autostart', 'off']], ['setup', ['--autostart', 'signin']],
   ]);
-  assert.equal((await main({ argv: ['autostart', 'boot', '--replace'], commands, logger })).code, 0);
+  assert.equal((await main({ argv: ['autostart', 'boot', '--replace'], commands, logger, versionGate: passGate })).code, 0);
   assert.deepEqual(calls.at(-1), ['autostart', ['boot', '--replace']]);
   for (const argv of [['autostart', 'reboot'], ['uninstall', '--now'], ['setup', '--replace'], ['uninstall', '--replace']]) {
-    assert.equal((await main({ argv, commands, logger })).code, 2);
+    assert.equal((await main({ argv, commands, logger, versionGate: passGate })).code, 2);
   }
 });
 

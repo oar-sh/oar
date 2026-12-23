@@ -13,7 +13,7 @@
  */
 /**
  * Post a bounded, fenced requeue for each owed row. Entries are plain ids or
- * { id, attemptId, terminalError } objects: the attempt id fences the requeue
+ * { id, attemptId, terminalError, toolStarted } objects: the attempt id fences the requeue
  * (a row that has moved on to another attempt must not be yanked back by a
  * dying predecessor), and a `terminalError` makes the requeue route fail the
  * row outright — for a row whose prompt was already consumed, which must not
@@ -27,8 +27,10 @@ export async function requeueOwedRows({ api, entries = [], timeoutMs = 2_000 } =
         id: String(entry.id || '').trim(),
         attemptId: String(entry.attemptId || '').trim() || null,
         terminalError: entry.terminalError && typeof entry.terminalError === 'object' ? entry.terminalError : null,
+        // A tool ran in this delivery: the route must not run it again.
+        toolStarted: entry.toolStarted === true,
       }
-      : { id: String(entry || '').trim(), attemptId: null, terminalError: null }))
+      : { id: String(entry || '').trim(), attemptId: null, terminalError: null, toolStarted: false }))
     .filter((entry) => {
       if (!entry.id || seen.has(entry.id)) return false;
       seen.add(entry.id);
@@ -41,6 +43,7 @@ export async function requeueOwedRows({ api, entries = [], timeoutMs = 2_000 } =
       messageId: entry.id,
       ...(entry.attemptId ? { attemptId: entry.attemptId } : {}),
       ...(entry.terminalError ? { terminalError: entry.terminalError } : {}),
+      ...(entry.toolStarted ? { toolStarted: true } : {}),
     }))),
     new Promise((resolve) => {
       timer = setTimeout(resolve, Math.max(0, Number(timeoutMs) || 0));

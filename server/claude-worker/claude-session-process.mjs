@@ -30,9 +30,9 @@ import {
   normalizeAutoCompactWindow,
   permissionModeForRelayMode,
 } from './claude-sdk-adapter.mjs';
+import { createDeliveryRespawn, takeSettingsRespawn } from './claude-delivery-respawn.mjs';
 import { parseThinkingDisplay, parseThinkingEnabled } from '../../shared/claude-thinking.mjs';
 import { sameClaudeAttribution } from '../../shared/claude-attribution.mjs';
-import { formatAutoCompactWindowLabel } from '../../shared/auto-compact-window.mjs';
 import { relocateClaudeTranscriptForCwd } from './claude-transcript-relocator.mjs';
 import {
   attemptFields,
@@ -47,6 +47,8 @@ import { buildRelayStopFailure } from '../../shared/relay-stop-failure.mjs';
 import { createClaudeQuietTurnWatch } from './claude-quiet-turn.mjs';
 import { abortCliProcess, killWindowsProcessTree } from './claude-cli-process.mjs';
 import { createKeptPosts } from '../../shared/worker-runtime/kept-posts.mjs';
+import { createFinishedTurnStore } from '../../shared/worker-runtime/finished-turns.mjs';
+import { registerContinuationRow } from '../../shared/worker-runtime/continuation-registration.mjs';
 import { explainLaunchFailure, missingWorkingDirectoryError } from '../../shared/worker-runtime/working-directory.mjs';
 import {
   ANSWERED_ELSEWHERE_KIND,
@@ -480,12 +482,17 @@ export function createClaudeSessionRunner({
   getAutoCompactWindow = () => null,
   // What this session's commits say (shared/claude-attribution.mjs); null
   // leaves the CLI's own attribution. Piggybacked on deliveries like the
-  // window above.
+  // window above, as are the safe folders (shared/claude-safe-folders.mjs).
   getAttribution = () => null,
+  getSafeFolders = () => null,
   // How long a backgrounded Bash command may run without its own timeout
   // (ms; the relay's Claude setting). Read at spawn only: the CLI takes it
   // from its environment, so a change applies to the next process.
   getBackgroundCommandLimitMs = () => null,
+  // The session's tool selection (claude-session-tools.mjs; null: every tool
+  // on). The CLI takes it at spawn only: a changed map respawns an idle CLI
+  // with resume before the turn (adaptProcess).
+  getSessionTools = () => null,
   // The per-conversation thinking state ({enabled, display}); read per turn
   // like the window, so a settings change reaches a running process on its
   // next delivery.
@@ -545,6 +552,17 @@ export function createClaudeSessionRunner({
   // by the first turn to open regardless.
   compactReplayAdoptionMs = 60_000,
   continuationRetryDelayMs = 500,
+  // While the relay cannot be reached or answers 5xx (a restart, a full
+  // disk), registering a continuation goes on for this long, the pause
+  // doubling up to its cap; a relay that answers without a row gets three
+  // tries as ever.
+  continuationOutageWindowMs = 30 * 60_000,
+  continuationOutageMaxDelayMs = 60_000,
+  // The turns this worker finished, kept until the relay has their result
+  // (shared/worker-runtime/finished-turns.mjs). The worker's main hands the
+  // same store to its socket link and heartbeat.
+  finishedTurns: finishedTurnsOption = null,
+  turnStartReporter = null, // the publisher's turn start reports (shared/worker-runtime/turn-started.mjs)
   // How long a delivered turn that opens over a finished continuation waits
   // for that continuation's row to register, so its answer publishes first.
   continuationRegistrationWaitMs = 10_000,
@@ -607,11 +625,10 @@ export function createClaudeSessionRunner({
   // Neither Claude's plan windows nor its usage limit exist on another backend.
   const readPlanUsageForTurn = backend && !backend.reportsPlanUsage ? async () => null : readPlanUsageImpl;
   const timelineRecorder = subagentTimelineRecorder || createSubagentTimelineRecorder({ api, conversationId: sdkSessionId, dbg });
+  const finishedTurns = finishedTurnsOption || createFinishedTurnStore({ api, dbg });
   const publisher = createClaudeTurnPublisher({
-    api,
-    dbg,
+    api, dbg, finishedTurns, turnStartReporter, scanPlanBehaviorsImpl,
     takeWorkflowRuns: () => drainSettledWorkflowRuns(),
-    scanPlanBehaviorsImpl,
     // Both Claude billings report to the Claude API booking; DeepSeek has its own.
     ...(claudeBillingOf(workerKind) ? { billingUsageRoute: '/api/claude-api-usage', billingKind: workerKind } : {}),
     // Every Claude-family worker books its turns' tokens.
@@ -766,7 +783,7 @@ export function createClaudeSessionRunner({
     ];
     const entries = live.map((message) => ({
       id: String(message?.id || '').trim(),
-      attemptId: message?.attemptId || null,
+      attemptId: message?.attemptId || null, ...publisher.turnStarts.requeueFields(message),
     }));
     // A stopped row whose abort ack has not landed yet: the crash guard (and
     // SIGTERM) must fail it the way the ack would, never requeue it — that
@@ -982,6 +999,7 @@ export function createClaudeSessionRunner({
     // the queue; its un-mark waits for the adoption to commit.
     if (!provisional) unmarkConsumedOnOwnTurn(entry);
     activateContext(entry.ctx);
+    publisher.turnStarts.noteTurnStarted(entry.ctx.message);
     return entry.ctx;
   }
 
@@ -1178,54 +1196,34 @@ export function createClaudeSessionRunner({
     proc.settleSeqAtContinuationOpen = proc.taskSettleSeq;
     activateContext(ctx);
     (async () => {
-      // One idempotency key for the whole loop: a retry whose predecessor was
-      // created server-side but whose response was lost must get the SAME row
-      // back, not mint a sibling nobody will ever settle.
-      const operationId = randomUUID();
-      let response = null;
-      // Retry on any registration that produced no message id — a truthy but
-      // empty response body must not end the loop early.
-      for (let attempt = 0; attempt < 3 && !response?.messageId; attempt += 1) {
-        // Handed off / settled before a row was created: stop before making one.
-        if (ctx.finalized || ctx.discarded) return;
-        response = await api('POST', '/api/continuation-turn', {
-          conversationId: sdkSessionId,
-          sdkSessionId,
-          relayMode: ctx.message.relayMode,
-          trigger: 'background_task',
-          operationId,
-        }).catch((error) => {
-          dbg('continuation turn registration failed', error?.message || String(error));
-          return null;
-        });
-        if (!response?.messageId) await new Promise((resolve) => setTimeout(resolve, continuationRetryDelayMs));
-      }
-      if (!response?.messageId) {
-        ctx.discarded = true;
-        ctx.bufferedActions = [];
+      const { response, outcome, outageMs } = await registerContinuationRow({
+        api,
+        body: { conversationId: sdkSessionId, sdkSessionId, relayMode: ctx.message.relayMode, trigger: 'background_task' },
+        retryDelayMs: continuationRetryDelayMs,
+        outageWindowMs: continuationOutageWindowMs,
+        outageMaxDelayMs: continuationOutageMaxDelayMs,
+        pauseAfterLastRefusal: true,
+        // Handed off / settled: no row is made, and one made meanwhile is dropped.
+        isAbandoned: () => ctx.finalized || ctx.discarded,
+        onFailure: (error) => dbg('continuation turn registration failed', error?.message || String(error)),
+      });
+      if (outcome === 'abandoned') return;
+      if (outcome !== 'registered') {
+        if (outcome !== 'dropped') {
+          ctx.discarded = true;
+          ctx.bufferedActions = [];
+        }
         controlPoller?.stop?.(ctx.controlState);
         ctx.controlState = null;
-        dbg('continuation turn discarded (no relay message id)');
-        return;
-      }
-      const attemptId = String(response.attemptId || '') || null;
-      if (ctx.discarded || ctx.finalized) {
-        // The context was handed off or settled while registration was in
-        // flight; drop the just-created server row (requeue fails a
-        // processing continuation quietly) instead of leaving it orphaned.
-        await api('POST', '/api/requeue', {
-          messageId: String(response.messageId),
-          ...(attemptId ? { attemptId } : {}),
-        }).catch(() => {});
-        controlPoller?.stop?.(ctx.controlState);
-        ctx.controlState = null;
-        dbg('continuation turn dropped (handed off during registration)');
+        dbg(outcome === 'dropped' ? 'continuation turn dropped (handed off during registration)'
+          : outcome === 'refused' ? 'continuation turn discarded (no relay message id)'
+            : `continuation turn discarded (the relay could not register it for ${Math.round(outageMs / 1000)}s)`);
         return;
       }
       ctx.message.id = String(response.messageId);
       // The attempt the row was minted under; every publish echoes it, exactly
       // as a delivered row echoes the attempt id its delivery carried.
-      ctx.message.attemptId = attemptId;
+      ctx.message.attemptId = String(response.attemptId || '') || null;
       // The route reports which conversation the synthetic row landed on;
       // trusting it beats assuming worker session id === conversation id.
       if (String(response.conversationId || '').trim()) {
@@ -1506,6 +1504,7 @@ export function createClaudeSessionRunner({
       if (action.channel === 'result') ctx.resultBuffered = true;
       return;
     }
+    if (ctx.kind === 'delivered') publisher.noteTurnAction(ctx.message, action);
     await publisher.dispatchAction(ctx.message, action, ctx.state);
     if (action.channel === 'result') await finalizeContext(ctx);
   }
@@ -1634,7 +1633,7 @@ export function createClaudeSessionRunner({
         model: ctx.state.responseModel || model || null,
       });
     } else if (ctx.message?.id) {
-      await api('POST', '/api/requeue', { messageId: ctx.message.id, ...attemptFields(ctx.message) })
+      await api('POST', '/api/requeue', { messageId: ctx.message.id, ...attemptFields(ctx.message), ...publisher.turnStarts.requeueFields(ctx.message) })
         .catch((error) => {
           // Superseded attempt: the row already belongs to a newer delivery,
           // so there is nothing left for this one to put back.
@@ -1740,7 +1739,7 @@ export function createClaudeSessionRunner({
       await publisher.publishFinalStream(ctx.message, fallbackText);
       await publisher.publishResponse(ctx.message, { text: fallbackText, model });
     } else if (ctx.message?.id) {
-      await api('POST', '/api/requeue', { messageId: ctx.message.id, ...attemptFields(ctx.message) })
+      await api('POST', '/api/requeue', { messageId: ctx.message.id, ...attemptFields(ctx.message), ...publisher.turnStarts.requeueFields(ctx.message) })
         .catch((error) => {
           if (isStaleAttemptError(error)) dbg('requeue refused as stale_attempt', ctx.message.id);
         });
@@ -3618,6 +3617,7 @@ export function createClaudeSessionRunner({
     const thinkingDisplay = parseThinkingDisplay(thinkingState.display);
     const attribution = getAttribution() || null;
     const backgroundCommandLimitMs = getBackgroundCommandLimitMs() ?? null;
+    const sessionTools = getSessionTools() || null;
     const abortController = new AbortController();
     const processRef = {
       turn: null,
@@ -3634,6 +3634,7 @@ export function createClaudeSessionRunner({
       effort,
       autoCompactWindow,
       attribution,
+      sessionTools, // the selection this CLI was built with (adaptProcess compares it)
       // Seeded from what the process is SPAWNED with, so the adapt diff is
       // against reality rather than against a delivered setting the CLI may
       // never have honored.
@@ -3759,6 +3760,7 @@ export function createClaudeSessionRunner({
       askUserBridge,
       readOnlyImport: () => readOnlyImport,
       importRoot: cwd, // the CLI's spawn folder: an import reads nothing outside it
+      getSafeFolders,
       dbg,
       onExitPlanMode: async (input) => {
         const ctx = processRef.activeCtx || processRef.pendingDelivered[0]?.ctx || null;
@@ -3778,13 +3780,11 @@ export function createClaudeSessionRunner({
       syncDeliveryReadiness();
       try {
         // A question from a background agent between turns has no active turn
-        // to attach to, and /api/relay-question requires a processing queue
-        // row — without one the bridge 409s and the question is silently
-        // denied. Register a continuation turn first: it is born processing,
-        // gives the card a real queue row, and the flow's eventual top-level
-        // result (or stream end) closes it like any other continuation.
-        // A person-only safety ask and a sensitive-file edit ask are
-        // question cards too.
+        // to attach to, and /api/relay-question needs a processing queue row,
+        // else it 409s and the question is denied. A continuation turn gives
+        // the card that row; the flow's top-level result (or stream end) ends
+        // it. Person-only and sensitive-file asks are question cards too (a
+        // safe-folder delete then just runs inside that continuation).
         if (
           (toolName === 'AskUserQuestion' || isPersonOnlyAsk(options) || isSensitiveFileAsk(options))
           && proc === processRef
@@ -3827,6 +3827,7 @@ export function createClaudeSessionRunner({
       thinkingDisplay,
       attribution,
       backgroundCommandLimitMs,
+      sessionTools,
       abortController,
       canUseTool,
       pathToClaudeCodeExecutable,
@@ -4010,26 +4011,22 @@ export function createClaudeSessionRunner({
       return releaseForRespawn('mode-change');
     }
 
-    // The window is spawn-only: a running CLI ignores a flag-layer
-    // autoCompactWindow in either direction (probe 2026-10-03). A changed
-    // window is applied by releasing the process the way an idle release does
-    // and letting this delivery cold-start a fresh one on the same session.
-    // Nothing else is set on the old process first — the new one is spawned
-    // with every current setting. Blocked (background work), the delivery
-    // runs on the old process and the next turn-opening one tries again.
-    const autoCompactWindow = normalizeAutoCompactWindow(getAutoCompactWindow());
-    if (autoCompactWindow !== proc.autoCompactWindow && !delivery.windowRespawn && canReleaseForRespawn()) {
-      delivery.windowRespawn = { from: proc.autoCompactWindow, to: autoCompactWindow, resume: String(proc.nativeSessionId || '').trim() };
-      return releaseForRespawn('compact-window');
-    }
+    // A changed compaction window or tool selection (both spawn-only)
+    // releases the idle process (claude-delivery-respawn.mjs).
+    const respawnReason = takeSettingsRespawn(delivery, proc, {
+      autoCompactWindow: normalizeAutoCompactWindow(getAutoCompactWindow()),
+      getSessionTools,
+      canRelease: canReleaseForRespawn,
+    });
+    if (respawnReason) return releaseForRespawn(respawnReason);
 
     const permissionMode = permissionModeForRelayMode(relayMode);
     if (permissionMode !== proc.permissionMode) {
       expectSettingsReinit();
-      await Promise.resolve(proc.turn.setPermissionMode?.(permissionMode)).catch((error) => {
+      const applied = await Promise.resolve(proc.turn.setPermissionMode?.(permissionMode)).catch((error) => {
         dbg('setPermissionMode failed', error?.message || String(error));
       });
-      proc.permissionMode = permissionMode;
+      proc.permissionMode = applied?.mode || permissionMode;
     }
     // A falsy model/effort is a real setting too: switching the composer back
     // to `auto` (model '') or effort `none` must reset the live process to the
@@ -4351,22 +4348,8 @@ export function createClaudeSessionRunner({
         { kind: 'billing_switch_respawn', from: claudeBillingOf(billingSwap.from) || null, to },
       );
     }
-    // This delivery's own record: a window respawn taken for it (one at most).
-    const delivery = { windowRespawn: null };
-    // Its note goes on this message's row, once, whichever delivery's spawn
-    // the message then runs on.
-    let respawnNoted = false;
-    const noteWindowRespawn = () => {
-      if (!delivery.windowRespawn || respawnNoted) return;
-      respawnNoted = true;
-      const { from, to } = delivery.windowRespawn;
-      publisher.postActivity(
-        message,
-        `Restarted the session to apply the compaction window (${formatAutoCompactWindowLabel(from)} → ${formatAutoCompactWindowLabel(to)})`,
-        null,
-        { kind: 'compact_window_respawn', from, to },
-      );
-    };
+    // This delivery's own record: a window or tools respawn taken for it (claude-delivery-respawn.mjs).
+    const delivery = createDeliveryRespawn({ message, publisher });
     try {
       // A steered delivery (a turn is live) must not run the settings diffs:
       // setModel/effort/mode against a mid-flight turn would disturb the very
@@ -4388,10 +4371,9 @@ export function createClaudeSessionRunner({
         // process (a mode change), and a process can wind down under any of
         // these waits. Only a live one takes the push below.
         if (proc && (proc.closing || proc.aborted)) await drainClosingProcess();
-        // A window respawn resumes the session the released process ran.
-        const respawnResume = delivery.windowRespawn?.resume || '';
+        const respawnResume = delivery.resume();
         if (!proc) spawnProcess(message, { resume: respawnResume });
-        noteWindowRespawn();
+        delivery.note();
         // A cold start is the one moment a turn can sit silent for many
         // seconds (transcript load + first request); say so instead of
         // showing bare dots. Posted once here — not in spawnProcess — so a
@@ -4405,7 +4387,7 @@ export function createClaudeSessionRunner({
       }
       // Released for the window, then joined a process another delivery
       // spawned in the meantime.
-      noteWindowRespawn();
+      delivery.note();
       // A model that takes no image input gets every image by its path.
       const content = buildClaudeUserContent(message, {
         embedImages: modelBackend ? modelBackend.acceptsImages(resolvePerTurnModel(message)) : true,
@@ -4461,7 +4443,7 @@ export function createClaudeSessionRunner({
           // Belt and braces: the stream was already ending, but make sure the
           // superseded CLI cannot linger next to its replacement.
           try { procRef.turn.close?.(); } catch {}
-          spawnProcess(message, { resume: delivery.windowRespawn?.resume || '' });
+          spawnProcess(message, { resume: delivery.resume() });
           continue;
         }
         // Pushed: the pending entry now holds the gate on its own.
@@ -4547,6 +4529,7 @@ export function createClaudeSessionRunner({
 
   return {
     workerKind,
+    finishedTurns,
     handlePendingPayload,
     canAcceptSteering,
     isDeliveryHeld,

@@ -181,3 +181,99 @@ test('the CLI after an idle wind-down carries relay_tool', async () => {
   spawns[1].turn.endInput();
   await settled(runner);
 });
+
+// The session's tool selection is spawn-only: a changed map respawns the idle
+// CLI with resume before the turn; the same map keeps the CLI.
+
+const selection = (off = []) => ({
+  relay_tool: true,
+  preview: true,
+  'builtin.shell': true,
+  'builtin.edit': true,
+  'builtin.read': true,
+  'builtin.web': true,
+  'builtin.subagents': true,
+  'builtin.skills': true,
+  ...Object.fromEntries(off.map((key) => [key, false])),
+});
+
+test('a changed tool selection respawns the idle CLI with resume, built with the new tools', async () => {
+  const stub = relayStub();
+  const { spawns, startImpl } = spawningStart();
+  let tools = selection();
+  const runner = makeRunner({ stub, startImpl, getSessionTools: () => tools });
+  await answerTurn(runner, spawns, { ...baseMessage }, { init: initMessage('native-1') });
+  assert.equal(spawns.length, 1);
+  await relayToolReachesRelayB(spawns[0], stub);
+  tools = selection(['preview', 'builtin.web']);
+  await answerTurn(runner, spawns, { ...baseMessage, id: 'q-2', text: 'second' }, { init: initMessage('native-1') });
+  assert.equal(spawns.length, 2, 'one respawn');
+  assert.ok(spawns[0].turn.endInputCalls > 0, 'the old CLI was released');
+  assert.equal(spawns[1].params.resume, 'native-1', 'the context is kept');
+  assert.deepEqual(spawns[1].params.sessionTools, tools);
+  assert.deepEqual(Object.keys(spawns[1].options.mcpServers[RELAY_MCP_SERVER_NAME].instance._registeredTools), ['relay_tool']);
+  assert.deepEqual(spawns[1].options.disallowedTools, ['WebFetch', 'WebSearch']);
+  assert.equal(stub.calls.some((call) => /tool selection/.test(JSON.stringify(call.body || ''))), true, 'the restart is noted');
+  // The same map on the next turn keeps the new CLI.
+  await answerTurn(runner, spawns, { ...baseMessage, id: 'q-3', text: 'third' });
+  assert.equal(spawns.length, 2, 'no respawn for an unchanged selection');
+  spawns[1].turn.endInput();
+  await settled(runner);
+});
+
+test('an unchanged tool selection keeps the CLI; a missing selection counts as everything on', async () => {
+  for (const first of [selection(['builtin.shell']), null]) {
+    const stub = relayStub();
+    const { spawns, startImpl } = spawningStart();
+    let tools = first;
+    const runner = makeRunner({ stub, startImpl, getSessionTools: () => tools });
+    await answerTurn(runner, spawns, { ...baseMessage }, { init: initMessage('native-1') });
+    // A fresh copy of the same map (each delivery parses its own), or every tool on for a missing one.
+    tools = first ? { ...first } : selection();
+    await answerTurn(runner, spawns, { ...baseMessage, id: 'q-2', text: 'second' });
+    assert.equal(spawns.length, 1, 'no respawn');
+    spawns[0].turn.endInput();
+    await settled(runner);
+  }
+});
+
+test('a tool selection changed while background work runs waits for a later turn', async () => {
+  const stub = relayStub();
+  const { spawns, startImpl } = spawningStart();
+  let tools = selection();
+  const runner = makeRunner({ stub, startImpl, getSessionTools: () => tools });
+  await answerTurn(runner, spawns, { ...baseMessage }, { init: initMessage('native-1') });
+  runner._getProcess().liveTasks.set('task-1', { taskId: 'task-1' });
+  tools = selection(['relay_tool', 'preview']);
+  await answerTurn(runner, spawns, { ...baseMessage, id: 'q-2', text: 'second' });
+  assert.equal(spawns.length, 1, 'busy: the turn runs with the old tools');
+  runner._getProcess().liveTasks.clear();
+  await answerTurn(runner, spawns, { ...baseMessage, id: 'q-3', text: 'third' }, { init: initMessage('native-1') });
+  assert.equal(spawns.length, 2, 'the next turn applies it');
+  assert.equal('mcpServers' in spawns[1].options, false, 'both OAR tools off: no relay server');
+  spawns[1].turn.endInput();
+  await settled(runner);
+});
+
+test('a tools respawn whose first push races a teardown still resumes the released session', async () => {
+  const stub = relayStub();
+  const { spawns, startImpl } = spawningStart();
+  // The respawned CLI's stream has already ended: its first push throws.
+  const racingStart = (params) => {
+    const turn = startImpl(params);
+    if (spawns.length === 2) turn.pushUserMessage = () => { throw new Error('user message stream already ended'); };
+    return turn;
+  };
+  let tools = selection();
+  const runner = makeRunner({ stub, startImpl: racingStart, getSessionTools: () => tools });
+  await answerTurn(runner, spawns, { ...baseMessage }, { init: initMessage('native-1') });
+  tools = selection(['builtin.shell']);
+  // The message carries an older session id than the one the released CLI ran.
+  await answerTurn(runner, spawns, { ...baseMessage, id: 'q-2', text: 'second', claudeNativeSessionId: 'native-old' }, { init: initMessage('native-1') });
+  assert.equal(spawns.length, 3, 'the tools respawn, then the push-race respawn');
+  assert.equal(spawns[1].params.resume, 'native-1');
+  assert.equal(spawns[2].params.resume, 'native-1', 'the push-race respawn resumes the released session, not the message\'s');
+  assert.deepEqual(spawns[2].params.sessionTools, tools);
+  spawns[2].turn.endInput();
+  await settled(runner);
+});

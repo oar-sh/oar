@@ -31,7 +31,7 @@
 #
 # The start runs isolated (tests/helpers/scratch-relay-env.mjs), on an empty
 # database, so these start-up paths are skipped or idle and are outside this
-# file's reach (a move inside them needs the checker's reading):
+# file's reach (a move inside them is not caught here; read it by hand):
 # - COPILOT_WEB_RELAY_DISABLE_CLI_SPAWN=1: no session worker launch
 #   (session-worker-launch-service), no CLI install or version probe
 #   (cli-install-service), no Claude or Grok sign-in spawn, no agent SDK
@@ -214,6 +214,7 @@ keyset K1 getModelCatalogState
 keyset K1 getOpenAIImageSpendState
 keyset K1 getOpenAIProviderSettings
 keyset K1 getOrCreateConversation
+keyset K1 getProjectPlacement
 keyset K1 getPwaAppName
 keyset K1 getRestartResumeEnabled
 keyset K1 getSharePathPrivacyMode
@@ -344,6 +345,7 @@ keyset K1 setEnabledModelVariants
 keyset K1 setGrokPlanAllowanceSettings
 keyset K1 setGrokProviderSettings
 keyset K1 setOpenAIProviderSettings
+keyset K1 setProjectPlacement
 keyset K1 setPwaAppName
 keyset K1 setRestartResumeEnabled
 keyset K1 setSharePathPrivacyMode
@@ -394,6 +396,7 @@ keyset K4 auth
 keyset K4 getPushVapidPublicKey
 keyset K4 pushDispatchService
 keyset K5 auth
+keyset K5 db
 keyset K5 dispatcher
 keyset K5 pairing
 keyset K5 peerKeys
@@ -403,6 +406,7 @@ keyset K5 remoteRelayInbound
 keyset K6 auth
 keyset K6 relayEventService
 keyset K6 remoteRelayInbound
+keyset K6 storageHold
 keyset K7 auth
 keyset K7 relayScheduleService
 keyset K7 remoteRelayInbound
@@ -469,6 +473,7 @@ keyset K15 readSetting
 keyset K15 relayIdentity
 keyset K15 writeSetting
 keyset K16 auth
+keyset K16 db
 keyset K16 previewHealthProbe
 keyset K16 previewRegistry
 keyset K16 recordPreviewCard
@@ -480,6 +485,8 @@ route USE / [jsonParser]
 route USE / [anonymous]
 route USE / [anonymous]
 route USE / [workerPostRedaction]
+route USE / [refuseNewWorkSignedIn]
+route POST /api/relay/storage-hold/check
 route USE / [anonymous]
 route GET /socket.io/socket.io.js
 route GET /manifest.webmanifest
@@ -516,6 +523,8 @@ route POST /api/repo/delete
 route POST /api/drives/mkdir
 route POST /api/drives/rename
 route POST /api/drives/delete
+route POST /api/repo/upload
+route POST /api/drives/upload
 route GET /api/drives/file
 route GET /api/drives/files-preview
 route POST /api/message
@@ -535,6 +544,7 @@ route POST /api/cursor-plan-usage
 route POST /api/cursor-agent-id
 route POST /api/cursor-context-usage
 route POST /api/grok-context-usage
+route POST /api/turn-started
 route POST /api/queue-consumed
 route POST /api/queue-cancelled
 route GET /api/pending
@@ -624,6 +634,9 @@ route GET /api/settings/deepseek
 route POST /api/settings/deepseek
 route GET /api/settings/claude-api
 route POST /api/settings/claude-api
+route GET /api/settings/tools
+route POST /api/settings/tools
+route POST /api/settings/tools/apply-to-sessions
 route GET /api/settings/turn-ceiling
 route POST /api/settings/turn-ceiling
 route GET /api/settings/subagent-record-retention
@@ -636,6 +649,8 @@ route GET /api/settings/task-stall-minutes
 route POST /api/settings/task-stall-minutes
 route GET /api/settings/restart-resume
 route POST /api/settings/restart-resume
+route GET /api/settings/project-placement
+route POST /api/settings/project-placement
 route GET /api/settings/pwa-app-name
 route POST /api/settings/pwa-app-name
 route GET /api/settings/windows-autostart
@@ -813,6 +828,7 @@ route GET /api/pipelines
 route POST /api/pipelines
 route GET /api/pipelines/schema
 route POST /api/pipelines/check
+route GET /api/pipelines/script-programs
 route GET /api/pipelines/:pipelineId
 route PATCH /api/pipelines/:pipelineId
 route DELETE /api/pipelines/:pipelineId
@@ -823,6 +839,17 @@ route GET /api/pipelines/:pipelineId/mirror
 route POST /api/pipelines/:pipelineId/mirror/import
 route POST /api/pipelines/:pipelineId/mirror/overwrite
 route POST /api/pipelines/:pipelineId/controls
+route POST /api/pipelines/:pipelineId/agents-may-run
+route GET /api/pipelines/:pipelineId/scripts
+route POST /api/pipelines/:pipelineId/scripts
+route GET /api/pipelines/:pipelineId/scripts/:script
+route PATCH /api/pipelines/:pipelineId/scripts/:script
+route DELETE /api/pipelines/:pipelineId/scripts/:script
+route POST /api/pipelines/:pipelineId/scripts/:script/rename
+route POST /api/pipelines/:pipelineId/scripts/:script/restore
+route POST /api/pipelines/:pipelineId/scripts/:script/revert
+route GET /api/pipelines/:pipelineId/scripts/:script/revisions
+route GET /api/pipelines/:pipelineId/scripts/:script/revisions/:rev
 route GET /api/pipelines/:pipelineId/runs
 route GET /api/pipelines/:pipelineId/runs/:runId
 route GET /api/pipelines/:pipelineId/runs/:runId/steps/:stepId/log
@@ -882,6 +909,7 @@ route POST /api/previews
 route DELETE /api/previews/:token
 route GET /api/settings/preview-max-live
 route POST /api/settings/preview-max-live
+route USE / [storageErrorMiddleware]
 timer after-start setInterval 10000ms ref x1
 timer after-start setInterval 15000ms ref x1
 timer after-start setInterval 21600000ms unref x1
@@ -891,7 +919,7 @@ timer after-start setInterval 3000ms ref x1
 timer after-start setInterval 600000ms unref x1
 timer after-start setInterval 60000ms unref x1
 timer after-start setInterval 86400000ms unref x1
-timer after-start setInterval computed unref x8
+timer after-start setInterval computed unref x9
 timer after-start setTimeout 30000ms unref x1
 timer after-start setTimeout 60000ms unref x1
 timer after-start setTimeout computed unref x10
@@ -900,6 +928,7 @@ listener after-start process SIGTERM x1
 listener after-start process exit x1
 listener after-start process newListener x2
 listener after-start process removeListener x2
+listener after-start process uncaughtException x1
 listener after-start process uncaughtExceptionMonitor x1
 listener after-start process warning x1
 listener after-start server close x1

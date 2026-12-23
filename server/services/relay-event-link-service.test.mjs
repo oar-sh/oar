@@ -52,7 +52,7 @@ function createClock() {
   };
 }
 
-function eventRelay(conversations, clock) {
+function eventRelay(conversations, clock, { isHeld = () => false } = {}) {
   const db = new Database(':memory:');
   applySchema(db);
   const iso = new Date(T0 - 60_000).toISOString();
@@ -61,14 +61,14 @@ function eventRelay(conversations, clock) {
   }
   const stmts = { ...createSessionRepository(db), ...createMessageRepository(db) };
   const service = createRelayEventService({
-    db, stmts, now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer, logger: { log() {}, warn() {} },
+    db, stmts, now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer, isHeld, logger: { log() {}, warn() {} },
   });
   return { db, service };
 }
 
-function setup() {
+function setup({ aHeld = () => false, bHold = () => undefined } = {}) {
   const clock = createClock();
-  const a = eventRelay([[WATCHER, 'relay assistant']], clock);
+  const a = eventRelay([[WATCHER, 'relay assistant']], clock, { isHeld: aHeld });
   const b = eventRelay([[BUILDER, 'Orbit camera']], clock);
   const state = { offline: false, missing: false, calls: 0, entries: new Map([[B_ON_A, ENTRY]]) };
   const client = {
@@ -77,23 +77,26 @@ function setup() {
       if (state.offline) throw new RemoteRelayError(CODES.offline, `Relay "${relay.name}" is not reachable (ECONNREFUSED)`);
       if (state.missing) throw new RemoteRelayError(CODES.notFound, `Relay "${relay.name}": not found`, { status: 404 });
       assert.equal(path, RELAY_EVENT_REMOTE_PULL_PATH);
-      return { ok: true, ...b.service.pullServed({ subscriberRelayId: A_ID, ...body }) };
+      // B's storage hold as its fetch route answers it (undefined: an older relay, no field).
+      const hold = bHold();
+      return { ok: true, ...(hold === undefined ? {} : { storageHold: hold }), ...b.service.pullServed({ subscriberRelayId: A_ID, ...body }) };
     },
   };
+  const noted = [];
   const link = createRelayEventLinkService({
     relayEvents: a.service,
-    registry: { get: (id) => state.entries.get(id) || null },
+    registry: { get: (id) => state.entries.get(id) || null, noteStorageHold: (id, hold) => noted.push([id, hold]) },
     client,
     now: clock.now,
     setTimer: clock.setTimer,
     clearTimer: clock.clearTimer,
     logger: { log() {}, warn() {} },
   });
-  function subscribe() {
-    const remote = b.service.subscribeServed({ subscriberRelayId: A_ID, watcherId: WATCHER, sessionIds: [BUILDER] });
+  function subscribe(options = { sessionIds: [BUILDER] }) {
+    const remote = b.service.subscribeServed({ subscriberRelayId: A_ID, watcherId: WATCHER, ...options });
     return a.service.addMirror({ watcherConversationId: WATCHER, relayId: B_ON_A, relayName: 'linux-test', remote });
   }
-  return { a, b, clock, state, link, subscribe };
+  return { a, b, clock, state, link, subscribe, noted };
 }
 
 // A worker took the watcher's event rows: later events start a row of their own.
@@ -120,6 +123,27 @@ test('fetches every few seconds while subscriptions exist, and stops when none a
   await link.fetchNow(B_ON_A);
   assert.equal(b.service.listActive().length, 0);
   assert.equal(link.isPolling(B_ON_A), false);
+  link.stop();
+});
+
+test('on storage hold the watching relay pulls and acks nothing; after it the events come, once', async () => {
+  let held = false;
+  const { a, b, clock, state, link, subscribe } = setup({ aHeld: () => held });
+  link.start();
+  subscribe();
+  await link.fetchNow(B_ON_A);
+  held = true;
+  const callsBefore = state.calls;
+  b.service.noteTurnEnd({ conversationId: BUILDER, replyText: 'rendered while held' });
+  const answer = await link.fetchNow(B_ON_A);
+  assert.equal(answer.held, true);
+  assert.equal(state.calls, callsBefore, 'no pull while held');
+  held = false;
+  await link.fetchNow(B_ON_A);
+  await clock.advance(RELAY_EVENT_LIMITS.coalesceMs);
+  const texts = eventTexts(a.db);
+  assert.equal(texts.length, 1);
+  assert.match(texts[0], /turn_end \(done\) "rendered while held"/);
   link.stop();
 });
 
@@ -213,4 +237,38 @@ test('a pairing removed without the hook ends the mirrors at the next fetch', as
   const result = await link.fetchNow(B_ON_A);
   assert.equal(result.removed, true);
   assert.equal(a.service.listSubscriptions({ watcherConversationId: WATCHER })[0].endReason, 'pairing-removed');
+});
+
+test('a paired relay\'s storage hold reaches the watcher that names storage_hold with the next fetch, and its resume too', async () => {
+  const hold = { current: null };
+  const { a, clock, link, subscribe, noted } = setup({ bHold: () => hold.current });
+  subscribe({ events: ['storage_hold'] });
+  link.start();
+  await clock.advance(RELAY_EVENT_LIMITS.remotePollMs);
+  assert.equal(eventTexts(a.db).length, 0, 'not held: nothing');
+  hold.current = { held: true, since: '2026-03-02T10:00:30.000Z', cause: 'sqlite-full', freeBytes: 0 };
+  await clock.advance(RELAY_EVENT_LIMITS.remotePollMs);
+  let texts = eventTexts(a.db);
+  assert.equal(texts.length, 1, 'urgent: no 30 s wait');
+  assert.match(texts[0], /linux-test · storage_hold: relay "linux-test" is on hold since 2026-03-02 10:00 UTC: database writes fail \(SQLITE_FULL\)/);
+  assert.deepEqual(noted.at(-1), [B_ON_A, { held: true, since: '2026-03-02T10:00:30.000Z', cause: 'sqlite-full', freeBytes: 0 }]);
+  await clock.advance(RELAY_EVENT_LIMITS.remotePollMs * 3);
+  assert.equal(eventTexts(a.db).length, 1, 'the same hold is told once');
+  settleEventRows(a.db);
+  hold.current = null;
+  await clock.advance(RELAY_EVENT_LIMITS.remotePollMs);
+  texts = eventTexts(a.db);
+  assert.equal(texts.length, 2);
+  assert.match(texts[1], /storage_hold: relay "linux-test" resumed/);
+  assert.deepEqual(noted.at(-1), [B_ON_A, null]);
+  link.stop();
+});
+
+test('a watcher whose subscription there does not name storage_hold hears nothing of the hold', async () => {
+  const { a, clock, link, subscribe } = setup({ bHold: () => ({ held: true, since: '2026-03-02T10:00:30.000Z', cause: 'low-space', freeBytes: 1 }) });
+  subscribe();
+  link.start();
+  await clock.advance(RELAY_EVENT_LIMITS.remotePollMs * 2);
+  assert.equal(eventTexts(a.db).length, 0);
+  link.stop();
 });

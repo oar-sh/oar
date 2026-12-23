@@ -64,6 +64,22 @@ test('an event row folds to a summary and opens for a question', () => {
   assert.equal(relayEventSummaryText({ count: 45, types: ['task_finished'], digest: true }), 'Digest · 45 events · task done');
 });
 
+test('a storage hold row carries the urgent style, open, as a question or an error does', () => {
+  const text = shared.buildRelayEventMessageText([{ type: 'storage_hold', session: null, relay: { id: 'self', name: 'bench-relay' }, detail: { state: 'entered', cause: 'low-space', freeBytes: 0, since: '2026-01-01T10:00:00.000Z' } }]);
+  assert.deepEqual(parseRelayEventMessageText(text).types, ['storage_hold']);
+  assert.match(renderRelayEventRowHtml({ role: 'user', kind: RELAY_EVENT_MESSAGE_KIND, text }), /^<details class="relay-event-row relay-event-urgent" open>/);
+  assert.ok(shared.RELAY_EVENT_URGENT_TYPES.includes('storage_hold'), 'urgent on the relay as well');
+});
+
+test('a chip with no session says what it watches: the storage hold, a project, several things', () => {
+  const sub = (events) => ({ id: `sub_${events.join('_')}`, watcher: 'conv-w', relay: 'self', scope: 'sessions', sessions: [], events });
+  const chip = (subs) => [watchingChipText(watchingSummary(subs, 'conv-w')), watchingChipShortText(watchingSummary(subs, 'conv-w'))];
+  assert.deepEqual(chip([sub(['storage_hold'])]), ['watching the storage hold', 'hold']);
+  assert.deepEqual(chip([sub(['project_changed'])]), ['watching a project', 'project']);
+  assert.deepEqual(chip([sub(['relay_restarted'])]), ['waiting for a relay restart', 'restart']);
+  assert.deepEqual(chip([sub(['relay_restarted']), sub(['storage_hold'])]), ['watching a relay restart, the storage hold', 'events']);
+});
+
 test('a replayed row carries its tag and keeps the paired relay\'s name on each line', () => {
   const remote = { id: 'rr_fixture', name: 'lab-relay' };
   const text = shared.buildRelayEventMessageText([

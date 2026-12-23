@@ -5,7 +5,7 @@ import path from 'path';
 
 import { resolveDataDir, resolveUploadDir } from './data-dir-resolution.mjs';
 import {
-  DB_FILE_NAMES, LEGACY_DB_FILE_NAME, newerOf, oneLine, readDatabase, renameWithRetry, resolveDatabaseFile, setAsideDatabase, sideFiles, sleepSync,
+  DB_FILE_NAMES, LEGACY_DB_FILE_NAME, newerOf, oneLine, readDatabase, renameWithRetry, resolveDatabaseFile, setAsideDatabase, sideFiles, sleepSync, sqliteFilePath,
 } from './database-file.mjs';
 import { resolveOarRoot } from './oar-state-migration-service.mjs';
 import { resolveStateLayout } from './oar-state-layout.mjs';
@@ -471,8 +471,9 @@ function considerCandidate({
     try {
       progress.step('pinned');
       fsImpl.mkdirSync(pinnedCopy, { recursive: true });
-      for (const name of sideFiles(dbName)) {
-        if (exists(path.join(dataDir, name))) fsImpl.copyFileSync(path.join(dataDir, name), path.join(pinnedCopy, name));
+      const from = sideFiles(sqliteFilePath(pinnedDb, { fsImpl }));
+      for (const [i, name] of sideFiles(dbName).entries()) {
+        if (exists(from[i])) fsImpl.copyFileSync(from[i], path.join(pinnedCopy, name));
       }
       pinned = readDatabase(Database, path.join(pinnedCopy, dbName), { tick: progress.tick });
     } catch (error) {
@@ -506,7 +507,7 @@ function considerCandidate({
     // Everything of the pinned database into its main file, so it moves as
     // one: no row left behind in a -wal that moves separately.
     if (pinned) {
-      const db = new Database(pinnedDb, { fileMustExist: true });
+      const db = new Database(sqliteFilePath(pinnedDb, { fsImpl }), { fileMustExist: true });
       try { db.pragma('wal_checkpoint(TRUNCATE)'); } finally { db.close(); }
     }
   } catch (error) {

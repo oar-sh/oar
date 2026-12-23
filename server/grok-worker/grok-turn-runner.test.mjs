@@ -556,6 +556,48 @@ test('a delivered attemptId is echoed on stream and response writes and absent f
   await runner.dispose();
 });
 
+test('a result the relay cannot store is kept and posted again, never requeued', async () => {
+  const calls = [];
+  let relayDown = true;
+  const api = async (method, path, body) => {
+    calls.push({ method, path, body });
+    if (path === '/api/response' && relayDown) {
+      throw Object.assign(new Error('HTTP 500 /api/response: SQLITE_FULL'), { status: 500, detail: 'SQLITE_FULL' });
+    }
+    return { ok: true };
+  };
+  let starts = 0;
+  async function* answeredTurn() {
+    starts += 1;
+    yield {
+      channel: 'result',
+      payload: { text: 'the answer', isError: false, errorMessage: '', stopReason: 'end_turn', model: 'grok-4.5' },
+    };
+  }
+  const runner = createGrokTurnRunner({
+    api,
+    sdkSessionId: 'conv-kept',
+    cwd: process.cwd(),
+    defaultModel: 'grok-4.5',
+    createAgentHandleImpl: async () => makeHandle(),
+    startGrokTurnImpl: () => answeredTurn(),
+  });
+  assert.equal(await runner.handlePendingPayload({
+    message: { id: 'msg-kept', conversationId: 'conv-kept', text: 'x', relayMode: 'agent', attemptId: 'attempt-1' },
+  }), true);
+  assert.ok(!calls.some((c) => c.path === '/api/requeue'), 'a turn that ran is never requeued');
+  assert.deepEqual(runner.finishedTurns.heldIds(), ['msg-kept']);
+  relayDown = false;
+  assert.equal(runner.finishedTurns.redeliver({ id: 'msg-kept', attemptId: 'attempt-2' }), true);
+  await new Promise((resolve) => setImmediate(resolve));
+  const last = calls.filter((c) => c.path === '/api/response').at(-1);
+  assert.equal(last.body.attemptId, 'attempt-2');
+  assert.equal(last.body.text, 'the answer');
+  assert.deepEqual(runner.finishedTurns.heldIds(), []);
+  assert.equal(starts, 1, 'the prompt ran once');
+  await runner.dispose();
+});
+
 test('a stale_attempt 409 on the response is dropped instead of requeued', async () => {
   const calls = [];
   const api = async (method, path, body) => {
@@ -881,4 +923,144 @@ test('a Grok spawn that fails because the folder went away meanwhile is not a mi
 
 test('a missing Grok CLI in a folder that is there is still a missing CLI', () => {
   assert.equal(classifyGrokError(Object.assign(new Error('spawn grok ENOENT'), { code: 'ENOENT' })).code, 'grok.cli_missing');
+});
+
+test('a delivered Grok turn reports its start and its first tool call once each, under its attempt', async () => {
+  const api = createMockApi();
+  const handle = {
+    sessionId: 'sess-1',
+    model: 'grok-4.5',
+    client: { off() {}, on() {}, sessionCancel() {} },
+    async close() {},
+  };
+  async function* fakeTurn() {
+    yield { channel: 'init', payload: { sessionId: 'sess-1', model: 'grok-4.5' } };
+    yield { channel: 'activity', payload: { text: 'Tool (execute): ls', subagentRunId: null, toolCall: true } };
+    yield { channel: 'activity', payload: { text: 'Tool (execute): ls', subagentRunId: null, toolCall: true } };
+    yield { channel: 'stream', payload: { text: 'Done.', done: true, subagentRunId: null } };
+    yield { channel: 'result', payload: { text: 'Done.', isError: false, errorMessage: '', stopReason: 'end_turn', model: 'grok-4.5' } };
+  }
+  fakeTurn.cancel = async () => {};
+  const runner = createGrokTurnRunner({
+    api,
+    sdkSessionId: 'conv-1',
+    cwd: process.cwd(),
+    defaultModel: 'grok-4.5',
+    createAgentHandleImpl: async () => handle,
+    startGrokTurnImpl: () => fakeTurn(),
+  });
+  await runner.handlePendingPayload({
+    message: { id: 'msg-1', attemptId: 'att-3', conversationId: 'conv-1', text: 'Hello', relayMode: 'agent', model: 'auto' },
+  });
+  const reports = api.calls.filter((c) => c.path === '/api/turn-started');
+  assert.deepEqual(reports.map((c) => c.body), [
+    { messageId: 'msg-1', attemptId: 'att-3', conversationId: 'conv-1' },
+    { messageId: 'msg-1', attemptId: 'att-3', conversationId: 'conv-1', toolStarted: true },
+  ]);
+  await runner.dispose();
+});
+
+test('an injected turn start reporter receives the delivered turn\'s actions', async () => {
+  const api = createMockApi();
+  const noted = [];
+  const handle = { sessionId: 'sess-1', model: 'grok-4.5', client: { off() {}, on() {}, sessionCancel() {} }, async close() {} };
+  async function* fakeTurn() {
+    yield { channel: 'activity', payload: { text: 'Tool (read): a', subagentRunId: null, toolCall: true } };
+    yield { channel: 'result', payload: { text: 'ok', isError: false, errorMessage: '', stopReason: 'end_turn', model: 'grok-4.5' } };
+  }
+  fakeTurn.cancel = async () => {};
+  const runner = createGrokTurnRunner({
+    api,
+    sdkSessionId: 'conv-1',
+    cwd: process.cwd(),
+    defaultModel: 'grok-4.5',
+    createAgentHandleImpl: async () => handle,
+    startGrokTurnImpl: () => fakeTurn(),
+    turnStartReporter: { noteAction: (message, action) => noted.push([message.id, action.channel]) },
+  });
+  await runner.handlePendingPayload({ message: { id: 'msg-2', conversationId: 'conv-1', text: 'Hi', relayMode: 'agent', model: 'auto' } });
+  assert.deepEqual(noted, [['msg-2', 'activity'], ['msg-2', 'result']]);
+  assert.equal(api.calls.some((c) => c.path === '/api/turn-started'), false);
+  await runner.dispose();
+});
+
+// ─── the session's tool selection ────────────────────────────────────────────
+
+const grokTools = (overrides = {}) => ({
+  relay_tool: true, preview: true, 'builtin.shell': true, 'builtin.edit': true, 'builtin.read': true,
+  'builtin.web': true, 'builtin.subagents': true, 'builtin.skills': true, ...overrides,
+});
+const grokMessage = (id, text = 'hi') => ({ message: { id, conversationId: 'conv-mcp', text, relayMode: 'agent' } });
+
+test('the tool selection reaches the OAR MCP server as --tools, and the note names only the tools on', async () => {
+  const { runner, handleOptions, turnOptions } = createMcpRunner({ getSessionTools: () => grokTools({ preview: false }) });
+  await runner.handlePendingPayload(grokMessage('msg-t1'));
+  const [server] = handleOptions[0].mcpServers;
+  assert.deepEqual(server.args.slice(1), ['--conversation-id', 'conv-mcp', '--tools', 'relay_tool']);
+  const note = grokOarToolNamesNote('oar', [REMOTE_RELAY_TOOL_NAME]);
+  assert.ok(turnOptions[0].text.includes(note));
+  assert.equal(turnOptions[0].text.includes(`oar__${PREVIEW_TOOL_NAME}`), false, 'preview is not named');
+  assert.equal(turnOptions[0].text.includes(PREVIEW_TOOL_DESCRIPTION), false, 'nor its HTTP block');
+  await runner.dispose();
+});
+
+test('with both OAR tools off there is no OAR MCP server, no note and no preview block', async () => {
+  const { runner, handleOptions, turnOptions } = createMcpRunner({ getSessionTools: () => grokTools({ preview: false, relay_tool: false }) });
+  await runner.handlePendingPayload(grokMessage('msg-t2', 'show me the app'));
+  assert.equal('mcpServers' in handleOptions[0], false);
+  assert.equal(turnOptions[0].text.includes('oar__'), false);
+  assert.equal(turnOptions[0].text.includes(PREVIEW_TOOL_DESCRIPTION), false);
+  await runner.dispose();
+});
+
+test('a changed selection restarts the CLI on the same session with the new server list; a built-in key alone does not', async () => {
+  let tools = grokTools();
+  const { runner, handleOptions, turnOptions } = createMcpRunner({ getSessionTools: () => tools });
+  await runner.handlePendingPayload(grokMessage('msg-t3', 'first'));
+  assert.deepEqual(handleOptions[0].mcpServers[0].args.slice(3), ['--tools', 'relay_tool,preview']);
+
+  tools = grokTools({ 'builtin.edit': false });
+  await runner.handlePendingPayload(grokMessage('msg-t4', 'second'));
+  assert.equal(handleOptions.length, 1, 'Grok built-ins are not switchable: nothing to restart');
+
+  tools = grokTools({ 'builtin.edit': false, relay_tool: false });
+  await runner.handlePendingPayload(grokMessage('msg-t5', 'third'));
+  assert.equal(handleOptions.length, 2);
+  assert.equal(handleOptions[1].nativeSessionId, 'sess-mcp', 'the same Grok session is loaded');
+  assert.deepEqual(handleOptions[1].mcpServers[0].args.slice(3), ['--tools', 'preview']);
+  assert.ok(turnOptions[2].text.includes(grokOarToolNamesNote('oar', [PREVIEW_TOOL_NAME])), 'the note again, for the new list');
+  await runner.dispose();
+});
+
+test('a changed selection closes the old CLI exactly once, before the new one opens', async () => {
+  let tools = grokTools();
+  const events = [];
+  let opened = 0;
+  const { runner } = createMcpRunner({
+    getSessionTools: () => tools,
+    createAgentHandleImpl: async () => {
+      opened += 1;
+      const n = opened;
+      events.push(`open ${n}`);
+      return { ...makeHandle('sess-mcp'), close: async () => { events.push(`close ${n}`); } };
+    },
+  });
+  await runner.handlePendingPayload(grokMessage('msg-c1', 'first'));
+  tools = grokTools({ preview: false });
+  await runner.handlePendingPayload(grokMessage('msg-c2', 'second'));
+  await runner.handlePendingPayload(grokMessage('msg-c3', 'third'));
+  assert.deepEqual(events, ['open 1', 'close 1', 'open 2'], 'one close, then one open; the same selection keeps the CLI');
+  await runner.dispose();
+});
+
+// The worker runs only as a process linked to a relay (main() at import), so
+// its wiring is pinned by its text: the launch map from OAR_SESSION_TOOLS,
+// the runner reading the live variable, and each delivery's map taken before
+// the turn is handed on.
+test('the worker hands the runner its tool selection: OAR_SESSION_TOOLS at launch, then each delivery before its turn', () => {
+  const source = fs.readFileSync(new URL('./grok-session-worker.mjs', import.meta.url), 'utf8');
+  assert.match(source, /\n\s+let sessionTools = sessionToolsFromEnv\(process\.env\);\n/);
+  assert.match(source, /\n\s+getSessionTools: \(\) => sessionTools,\n/);
+  assert.match(source, /onDeliver: async \(pending, reason\) => \{[\s\S]*?\n\s+sessionTools = resolveDeliveredSessionTools\(sessionTools, pending\?\.settings\);\n\s+try \{\n\s+return await turnRunner\.handlePendingPayload\(pending\);/);
+  assert.equal(source.match(/sessionTools = /g).length, 2, 'set at launch and on delivery, nowhere else');
 });

@@ -1,4 +1,4 @@
-// The Pipelines editor's trigger actions (plan S7): the Run form (Run… in
+// The Pipelines editor's trigger actions: the Run form (Run… in
 // the head) and the Triggers tab with its hooks. pipelines-ui.js keeps the
 // editor and hands this its request, its repaint and the open editor; the
 // state lives on the editor (editor.run, editor.triggers), so it goes with

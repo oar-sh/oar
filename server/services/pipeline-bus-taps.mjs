@@ -1,7 +1,7 @@
 'use strict';
 
 // What relay-event-service.mjs's hooks hand the pipeline engine's bus
-// (pipeline-events.mjs, plan S2.7): a turn's end or error, a task edge, a
+// (pipeline-events.mjs): a turn's end or error, a task edge, a
 // session gone, a queue row absorbed into the turn that followed it. Only for
 // sessions the engine watches (its steps' sessions), so a relay without
 // pipelines does nothing more than one Set lookup per hook.

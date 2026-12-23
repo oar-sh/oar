@@ -72,15 +72,22 @@ export function loadDefaultRelayToolInstructions({ env = process.env } = {}) {
 export function createCopilotPromptContextBuilder({
   toolInstructions = '',
   getPreviewInstructions = null,
+  // The session's tool selection: with `preview` off the guidance leaves the
+  // preview section out (Copilot has no preview tool, only the localhost API
+  // the relay refuses then), and a change sends the guidance again.
+  getSessionTools = () => null,
 } = {}) {
-  let lastPromptedRelayMode = null;
+  let lastPrompted = null;
   return async function buildRelayContextPrefix(message) {
     const relayMode = String(message?.relayMode || 'agent').trim().toLowerCase() || 'agent';
-    const includeInstructions = lastPromptedRelayMode !== relayMode;
+    const previewOn = getSessionTools()?.preview !== false;
+    const prompted = `${relayMode}|${previewOn}`;
+    const includeInstructions = lastPrompted !== prompted;
     let instructions = '';
     if (includeInstructions) {
       // Advisory: a preview lookup that fails costs the block, never the turn.
-      const previewBlock = typeof getPreviewInstructions === 'function'
+      // An empty block drops the section.
+      const previewBlock = previewOn && typeof getPreviewInstructions === 'function'
         ? await Promise.resolve()
           .then(() => getPreviewInstructions({ conversationId: String(message?.conversationId || '') }))
           .catch(() => '')
@@ -90,7 +97,7 @@ export function createCopilotPromptContextBuilder({
     const prefix = buildModePrompt(relayMode, instructions, { includeInstructions });
     return {
       prefix,
-      commit: () => { lastPromptedRelayMode = relayMode; },
+      commit: () => { lastPrompted = prompted; },
     };
   };
 }

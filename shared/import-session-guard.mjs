@@ -40,26 +40,27 @@ const GIT_DOT_DOT_SEGMENT = /(^|[\\/:])\.\.([\\/:]|$)/;
 // The real path of `target`: realpath of its nearest existing ancestor, with
 // the rest (which does not exist, so holds no symlink) joined back on. Null
 // when not even the filesystem root resolves, or a path fails for any other
-// reason than not being there (a loop, no access).
-function realPathOf(target, realpath) {
+// reason than not being there (a loop, no access). `paths` is the path
+// module of the platform the paths are of (path.win32 in a test of Windows).
+export function realPathOf(target, realpath, paths = path) {
   const tail = [];
   let head = target;
   for (;;) {
     try {
-      return path.join(realpath(head), ...tail);
+      return paths.join(realpath(head), ...tail);
     } catch (error) {
       if (error?.code !== 'ENOENT' && error?.code !== 'ENOTDIR') return null;
-      const parent = path.dirname(head);
+      const parent = paths.dirname(head);
       if (parent === head) return null;
-      tail.unshift(path.basename(head));
+      tail.unshift(paths.basename(head));
       head = parent;
     }
   }
 }
 
-function isInside(child, parent) {
-  const relative = path.relative(parent, child);
-  return relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
+export function isInside(child, parent, paths = path) {
+  const relative = paths.relative(parent, child);
+  return relative === '' || (relative !== '..' && !relative.startsWith(`..${paths.sep}`) && !paths.isAbsolute(relative));
 }
 
 /**

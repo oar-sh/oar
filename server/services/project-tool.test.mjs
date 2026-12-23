@@ -501,7 +501,8 @@ test('read_project view compact: per milestone key, title, state, counts; per sl
   const [m1] = body.milestones;
   assert.deepEqual({ ...m1, slices: undefined, id: undefined }, { id: undefined, key: 'm1', title: 'Beds', state: 'open', counts: { total: 2, planned: 1, in_progress: 1 }, slices: undefined });
   const [s1, s2] = m1.slices;
-  assert.deepEqual(Object.keys(s1).sort(), ['id', 'key', 'state', 'title']);
+  assert.deepEqual(Object.keys(s1).sort(), ['id', 'key', 'state', 'title', 'version']);
+  assert.deepEqual([s1.version, s2.version], ctx.service.readProject('garden').milestones[0].slices.map((slice) => slice.version));
   assert.deepEqual([s2.key, s2.state, s2.claimer.session], ['s2', 'in_progress', 'c-1']);
   assert.equal(JSON.stringify(body).includes('Loam'), false);
   assert.deepEqual(body.warnings, { count: 0, kinds: {} });
@@ -521,6 +522,43 @@ test('read_project view compact: per milestone key, title, state, counts; per sl
   assert.deepEqual(one.body.milestones.map((milestone) => milestone.key), ['m2']);
 });
 
+test('read_project slice: by key or id, that one slice with version, notes, links, dependencies, claimer and milestone; nothing else', async () => {
+  const ctx = setup();
+  ctx.service.editSlice(owner, 'garden', 's1', { notes: 'Loam and compost', dependsOn: ['s2'] });
+  ctx.service.addLink(owner, 'garden', { kind: 'url', ref: 'https://example.com/soil', slice: 's1' });
+  ctx.service.addLink(owner, 'garden', { kind: 'url', ref: 'https://example.com/paths', slice: 's2' });
+  assert.equal((await ctx.run('update_slice', { project: 'garden', slice: 's1', state: 'in_progress' })).status, 200);
+  const stored = ctx.service.readProject('garden').milestones[0].slices;
+  const byKey = await ctx.run('read_project', { project: 'garden', slice: 's1' });
+  assert.equal(byKey.status, 200, JSON.stringify(byKey.body));
+  const body = byKey.body;
+  assert.deepEqual(Object.keys(body).sort(), ['milestone', 'ok', 'project', 'relay', 'slice', 'view']);
+  assert.equal(body.view, 'slice');
+  assert.deepEqual([body.project.key, body.project.version], ['garden', ctx.service.readProject('garden').project.version]);
+  assert.deepEqual([body.milestone.key, body.milestone.title], ['m1', 'Beds']);
+  const { slice } = body;
+  assert.deepEqual([slice.id, slice.key, slice.state, slice.version, slice.notes], [stored[0].id, 's1', 'in_progress', stored[0].version, 'Loam and compost']);
+  assert.equal(slice.claimer.session, 'c-1');
+  assert.deepEqual(slice.dependencies, [{ id: stored[1].id, key: 's2', state: stored[1].state }]);
+  assert.deepEqual(slice.links.map((link) => link.ref), ['https://example.com/soil']);
+  assert.equal(JSON.stringify(body).includes('example.com/paths'), false, 'no other slice');
+  const byId = await ctx.run('read_project', { project: 'garden', slice: stored[0].id.toUpperCase() });
+  assert.equal(byId.status, 200, JSON.stringify(byId.body));
+  assert.deepEqual(byId.body.slice, slice);
+});
+
+test('read_project slice: an unknown slice is refused; with view, states or milestone it is refused with a clear text', async () => {
+  const ctx = setup();
+  const unknown = await ctx.run('read_project', { project: 'garden', slice: 'nope' });
+  assert.equal(unknown.status, 404, JSON.stringify(unknown.body));
+  assert.equal(unknown.body.code, E.sliceNotFound);
+  for (const [extra, named] of [[{ view: 'compact' }, 'view'], [{ view: 'full' }, 'view'], [{ view: 'compact', states: ['ready'] }, 'view, states'], [{ milestone: 'm1' }, 'milestone']]) {
+    const answer = await ctx.run('read_project', { project: 'garden', slice: 's1', ...extra });
+    assert.equal(answer.status, 400, JSON.stringify(answer.body));
+    assert.equal(answer.body.error, `read_project with slice reads that one slice and takes no ${named}: leave ${named.includes(',') ? 'them' : 'it'} out, or read without slice`);
+  }
+});
+
 test('read_project compact carries warning kinds; a full read over the size limit says so first and names view and milestone', async () => {
   const ctx = setup();
   ctx.service.editSlice(owner, 'garden', 's1', { dependsOn: ['s2'] });
@@ -531,6 +569,9 @@ test('read_project compact carries warning kinds; a full read over the size limi
   const s1 = compact.body.milestones[0].slices.find((slice) => slice.key === 's1');
   assert.ok(s1.warnings?.includes('verified_before_dependency'), JSON.stringify(s1));
   assert.ok(compact.body.warnings.kinds.verified_before_dependency >= 1);
+  // A slice read carries that slice's warnings too.
+  const one = await ctx.run('read_project', { project: 'garden', slice: 's1' });
+  assert.deepEqual((one.body.slice.warnings || []).map((warning) => warning.kind), ['verified_before_dependency'], JSON.stringify(one.body.slice));
 
   const small = await ctx.run('read_project', { project: 'garden' });
   assert.equal(small.body.sizeNote, undefined);

@@ -69,7 +69,6 @@ import {
   REMOTE_RELAY_LOCAL_ID,
   REMOTE_RELAY_PROVIDERS,
   REMOTE_RELAY_SEND_PROVIDERS,
-  REMOTE_RELAY_SESSION_SETTINGS,
   isRemoteRelayPromptAction,
   isRemoteRelayWriteAction,
   normalizeRemoteRelayAgentPromptsBeforeAsking,
@@ -120,6 +119,7 @@ import { createPipelineTool } from './pipeline-tool.mjs';
 import { BROWSER_ERROR_CODES } from '../../shared/browser-link-protocol.mjs';
 import { importRelayRefusal } from './project-import.mjs';
 import { EFFORT_SOURCES, bootstrapExecutorFields, bootstrapOnlyAnswer, createEffortChoice } from './remote-relay-session-create.mjs';
+import { changedText, createToolsFields, requestedSettings, sessionToolsField, settleTargetTools, toolsRefusalFailure, updateToolsFields } from './remote-relay-session-settings.mjs';
 
 // The one place a `relay_tool` tool call is decided and carried out (plan
 // §5.6). Every provider adapter ends up at POST /api/remote-relays/tool, whose
@@ -949,6 +949,7 @@ export function createRemoteRelayDispatcher({
       ...(row?.mayCreateSessions === true ? { mayCreateSessions: true } : {}),
       // Agents cannot take it out of plan mode.
       ...(row?.planOnly === true ? { planOnly: true } : {}),
+      ...sessionToolsField(row),
       // The session group it sits in (sessions an agent started here are
       // grouped under that agent's session; the owner can group by hand).
       ...sessionGroupField(row, groups),
@@ -1156,6 +1157,7 @@ export function createRemoteRelayDispatcher({
         ...(via ? { via } : {}),
         ...(conversation?.mayCreateSessions === true ? { mayCreateSessions: true } : {}),
         ...(conversation?.planOnly === true ? { planOnly: true } : {}),
+        ...sessionToolsField(conversation),
         ...projectRefField(conversation, { relay: ctx.relay }),
         ...pipelineSessionField(conversation, ctx.relay),
         ...workerField(worker),
@@ -1539,12 +1541,12 @@ export function createRemoteRelayDispatcher({
     try {
       relayEvents?.noteOwnPrompt?.({
         watcherConversationId: ctx.conversationId,
-        // This relay's own sessions: the service's default.
-        ...(ctx.relay.local ? {} : { relayId: ctx.relay.id }),
-        sessionId: session,
-        messageId,
+        ...(ctx.relay.local ? {} : { relayId: ctx.relay.id }), // this relay's own sessions: the service's default
+        sessionId: session, messageId, strict: true,
       });
-    } catch {}
+    } catch (error) { // the agent hears it: without the note no late reply ever comes
+      throw new DispatchFailure(503, REMOTE_RELAY_ERROR_CODES.internal, `The prompt was queued as message ${messageId}, but this relay could not note it as yours (${toText(error?.message || error).slice(0, 200)}), so no late reply will follow. Use wait with this message_id for its reply; do not send it again.`, { session, message_id: messageId });
+    }
   }
 
   /**
@@ -1805,6 +1807,7 @@ export function createRemoteRelayDispatcher({
         ...(model ? { model } : {}),
         ...(mode ? { relayMode: mode } : {}),
         ...(planOnly ? { planOnly: true } : {}),
+        ...(args.tools !== undefined ? { tools: args.tools } : {}),
         ...(effort ? { reasoningEffort: effort } : {}),
         title,
         ...(args.cwd ? { cwd: args.cwd } : {}),
@@ -1821,7 +1824,7 @@ export function createRemoteRelayDispatcher({
         origin,
       },
     }).catch((error) => projectTool.holdPaused(ctx, args, error, () => bootstrapWith(effort), () => {
-      throw bootstrapGroupFailure(ctx, error, args.group) || error;
+      throw bootstrapGroupFailure(ctx, error, args.group) || toolsRefusalFailure(error) || error;
     }));
     let bootstrap;
     try {
@@ -1945,6 +1948,7 @@ export function createRemoteRelayDispatcher({
         ...(groupWarning ? { groupWarning } : {}),
         ...(planOnly ? { planOnly: bootstrap?.planOnly === true } : {}),
         ...(planOnlyWarning ? { planOnlyWarning } : {}),
+        ...createToolsFields(args, bootstrap, sentence(groupWhere(ctx))),
         ...project.fields,
       },
     });
@@ -2032,15 +2036,6 @@ export function createRemoteRelayDispatcher({
   }
 
   // ─── update_session ────────────────────────────────────────────────────────
-
-  /** The settings of a call (`args` without relay and session), as the target's route takes them. */
-  function requestedSettings(args) {
-    const settings = {};
-    for (const key of REMOTE_RELAY_SESSION_SETTINGS) {
-      if (Object.prototype.hasOwnProperty.call(args, key)) settings[key] = args[key];
-    }
-    return settings;
-  }
 
   /**
    * A refusal of the target's settings route, as the agent reads it (a
@@ -2183,21 +2178,6 @@ export function createRemoteRelayDispatcher({
     };
   }
 
-  /**
-   * The changed settings for the summary line. Names only, but the image
-   * defaults (an object) with what they were set to:
-   * `image {size 1536x1024, quality low}`.
-   */
-  function changedText(changed, settings) {
-    return changed.map((key) => {
-      if (key !== 'image' || !isPlainObject(settings?.image)) return key;
-      const parts = Object.entries(settings.image)
-        .filter(([, value]) => toText(value))
-        .map(([name, value]) => `${name} ${clipLine(value, 40)}`);
-      return parts.length ? `image {${parts.join(', ')}}` : key;
-    }).join(', ');
-  }
-
   /** The `settings` of an answer as the agent reads it: the target's, the group in list_sessions' shape. */
   function settingsResult(settings, relay) {
     if (!isPlainObject(settings)) return null;
@@ -2229,6 +2209,7 @@ export function createRemoteRelayDispatcher({
       session: plan.session,
       settings: settingsResult(answer?.settings, ctx.relay),
       changed,
+      ...updateToolsFields(answer),
       ...(typeof answer?.relaunched === 'boolean' ? { relaunched: answer.relaunched } : {}),
       ...(isPlainObject(answer?.groupCreated) ? { groupCreated: { id: toText(answer.groupCreated.id), name: toText(answer.groupCreated.name) || null } } : {}),
       openUrl,
@@ -3022,10 +3003,10 @@ export function createRemoteRelayDispatcher({
       online: toText(relay.lastStatus).toLowerCase() === 'online',
       version: relay.version || null,
       permission: relay.permission,
-      unlocked: relayAccess(conversationId, relay) !== null,
+      unlocked: relayAccess(conversationId, relay) !== null, storageHold: registry.storageHoldOf?.(relay.id) || null, // as last answered
     }));
     // This relay itself comes first: no address, always online, never locked.
-    if (local) listed.unshift({ name: local.name, self: true, online: true, version: local.version, permission: 'full', unlocked: true, ...(browserLink ? { browser: browserTool.summary() } : {}) });
+    if (local) listed.unshift({ name: local.name, self: true, online: true, version: local.version, permission: 'full', unlocked: true, storageHold: registry.selfIdentity?.()?.storageHold || null, ...(browserLink ? { browser: browserTool.summary() } : {}) });
     const unlocked = listed.filter((relay) => relay.unlocked).length;
     return {
       status: 200,
@@ -3354,6 +3335,9 @@ export function createRemoteRelayDispatcher({
         throw error;
       }
     }
+    // tools toward a paired relay too old for them: taken out before anyone is asked, and the answer says so.
+    const toolsSettled = await settleTargetTools({ local, action, args, relay, readStatus: () => call({ relay, caller, hops, conversationId, signal, callerAuth }, 'GET', '/api/status') });
+    if (toolsSettled.early) return finish({ status: 200, body: toolsSettled.early });
     // The group a create_session names, looked up on the target before anyone
     // is asked, like the model: the card names it; an unknown id, an ambiguous
     // name or a target whose groups cannot be read refuses the call.
@@ -3521,7 +3505,7 @@ export function createRemoteRelayDispatcher({
       const body = await ACTIONS[action](ctx, args);
       if (prompting) agentPrompts(conversationId).count += 1;
       const { summary, ...rest } = body;
-      const note = [rest.note, waitNote].map(toText).filter(Boolean).join(' ');
+      const note = [rest.note, toolsSettled.warning, waitNote].map(toText).filter(Boolean).join(' ');
       return finish({
         status: 200,
         body: {
@@ -3529,6 +3513,7 @@ export function createRemoteRelayDispatcher({
           relay: relay.name,
           summary: summary || summarizeRemoteRelayCall({ action, ...args, relay: relay.name }),
           ...rest,
+          ...(toolsSettled.warning ? { toolsWarning: toolsSettled.warning } : {}),
           ...(note ? { note } : {}),
         },
       });

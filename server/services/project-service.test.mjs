@@ -181,7 +181,7 @@ test('a slice conflict carries the whole slice as it is now and says who changed
     assert.equal(error.code, E.conflict);
     assert.equal(error.status, 409);
     assert.equal(error.details.at, '2026-12-01T10:01:00.000Z');
-    assert.equal(error.message, 'the slice changed since version 1 (now 2): changed by session conv-a on relay "relay A" at 2026-12-01T10:01:00.000Z; re-read and retry if still valid');
+    assert.equal(error.message, 'the slice changed since version 1 (now 2): changed by session conv-a on relay "relay A" at 2026-12-01T10:01:00.000Z; the slice as it is now is in details.slice: if your change still holds, retry with version 2');
     const { slice } = error.details;
     assert.equal(slice.id, sliceRow(db, 's1').id);
     assert.deepEqual({ key: slice.key, title: slice.title, state: slice.state, version: slice.version, claimed: slice.claimed },
@@ -195,8 +195,15 @@ test('a slice conflict carries the whole slice as it is now and says who changed
   service.editSlice(owner, 'alpha', 's1', { notes: 'dig deeper' });
   assert.throws(() => service.setSliceState(agent('conv-b'), 'alpha', 's1', { state: 'in_progress' }, { version: 2 }), (error) => {
     assert.equal(error.code, E.conflict);
-    assert.equal(error.message, 'the slice changed since version 2 (now 3): changed by the owner at 2026-12-01T10:02:00.000Z; re-read and retry if still valid');
+    assert.equal(error.message, 'the slice changed since version 2 (now 3): changed by the owner at 2026-12-01T10:02:00.000Z; the slice as it is now is in details.slice: if your change still holds, retry with version 3');
     assert.equal(error.details.slice.notes, 'dig deeper');
+    return true;
+  });
+  // The person reads it on the projects page: plain words, no agent retry recipe.
+  assert.throws(() => service.editSlice(owner, 'alpha', 's1', { title: 'Late' }, { version: 2 }), (error) => {
+    assert.equal(error.code, E.conflict);
+    assert.equal(error.message, 'the slice was changed by the owner at 2026-12-01T10:02:00.000Z after this page showed it, so your change was not saved: reload the page and try again');
+    assert.equal(error.details.slice.version, 3);
     return true;
   });
 });

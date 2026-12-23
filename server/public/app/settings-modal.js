@@ -62,6 +62,8 @@ import { refreshGrokAuthSection } from './grok-auth-ui.js';
 import { syncDeepSeekSettingsInputs } from './deepseek-settings-ui.js';
 import { syncClaudeApiSettingsInputs } from './claude-api-settings-ui.js';
 import { applyOpenAIImageSpendSettings, syncOpenAIImageSpendSettings } from './openai-image-cost-ui.js';
+import { applyOpenAIAudioCapSettings } from './openai-audio-cap-ui.js';
+import { openAIKeyStateLine } from './openai-key-state.mjs';
 
 export {
   applyDeepSeekSettingsState,
@@ -89,9 +91,11 @@ import { refreshRemoteRelaysSection } from './remote-relays-settings.js';
 import { hideSigninQr, refreshSecuritySection } from './security-settings.js';
 import { refreshSecretsSection } from './secrets-settings.js';
 import { refreshPipelineFolderSection } from './pipeline-folder-settings.js';
+import { refreshProjectPlacementSection } from './project-placement-settings.js';
 import { clearPairingCode, refreshBrowserLinkSection } from './browser-link-settings.js';
 import { clearBotStartCodes, refreshBotsSection } from './bots-settings.js';
 import { refreshAgentSessionsSection } from './agent-sessions-settings-ui.js';
+import { refreshToolsSettingsSection } from './tools-settings-ui.js';
 import { refreshSharedConversationsSection } from './shared-conversations-settings.js';
 import { syncScrollOnSendToggle } from './transcript-jump-bottom.mjs';
 import { syncThoughtsExpandedToggle } from './thoughts-preference.mjs';
@@ -719,11 +723,16 @@ function setOpenAISettingsControlsDisabled(disabled) {
 export function applyOpenAISettingsState(settings = {}, { resetInputs = false } = {}) {
   ensureOpenAISettingsInputTracking();
   // The daily image cap, when the answer names it (openai-image-cost-ui.js).
-  if (typeof document !== 'undefined') applyOpenAIImageSpendSettings(settings || {});
+  if (typeof document !== 'undefined') {
+    applyOpenAIImageSpendSettings(settings || {});
+    applyOpenAIAudioCapSettings(settings || {});
+  }
   openAISettingsState = {
     configured: settings?.configured === true,
     enabled: settings?.configured === true && settings?.enabled === true,
     baseUrl: String(settings?.baseUrl || openAISettingsState.baseUrl || 'https://api.openai.com/v1').trim() || 'https://api.openai.com/v1',
+    // The last real call with the key (openai-key-state.mjs); kept when an answer names none.
+    lastCall: settings?.lastCall || (settings?.configured === true ? openAISettingsState.lastCall || null : null),
   };
   const keyInput = document.getElementById('openai-api-key-input');
   const baseUrlInput = document.getElementById('openai-base-url-input');
@@ -752,9 +761,12 @@ export function applyOpenAISettingsState(settings = {}, { resetInputs = false } 
       : (openAISettingsState.configured
           ? 'API key saved but currently disabled. Enable it to allow OpenAI selection in New Chat.'
           : 'Not configured.');
-    status.dataset.state = openAISettingsState.enabled
-      ? 'active'
-      : (openAISettingsState.configured ? 'saved' : 'unconfigured');
+    // Saved is not working: the key's last real call, or "not tested yet".
+    const keyLine = openAISettingsState.configured ? openAIKeyStateLine(openAISettingsState.lastCall) : null;
+    if (keyLine) status.textContent += ` ${keyLine.text}`;
+    status.dataset.state = keyLine?.state === 'failed'
+      ? 'error'
+      : (openAISettingsState.enabled ? 'active' : (openAISettingsState.configured ? 'saved' : 'unconfigured'));
   }
   window.syncAutoModelAvailability?.();
   return openAISettingsState;
@@ -2016,6 +2028,7 @@ export function openSettingsModal(tab, providerTab) {
   void refreshRestartResumeSetting();
   syncSubagentRecordRetentionSelect();
   void refreshSubagentRecordRetentionSetting();
+  void refreshProjectPlacementSection();
   void refreshModelRefreshSettings();
   void refreshRelayRestartMaxWaitSetting();
   void refreshPushSettingsSection();
@@ -2030,6 +2043,7 @@ export function openSettingsModal(tab, providerTab) {
   void refreshBrowserLinkSection();
   void refreshBotsSection();
   void refreshAgentSessionsSection();
+  void refreshToolsSettingsSection();
   void refreshUpdateSection();
   const wasOpen = !!modal?.classList.contains('visible');
   modal?.classList.add('visible');

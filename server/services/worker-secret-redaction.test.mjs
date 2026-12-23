@@ -745,7 +745,7 @@ test('a key inside a string control is hidden there, also beside a cut key, and 
   assert.equal(redactSecretsInText(`\u001b]8;;https://x.test/?k=${key}\u0007link`, [key]), '\u001b]8;;https://x.test/?k=[redacted]\u0007link');
 });
 
-test('task output: a step token (oart1_) loses its value, in an environment dump and on a Bearer line (S3.7)', () => {
+test('task output: a step token (oart1_) loses its value, in an environment dump and on a Bearer line', () => {
   // Built at run time: no credential-shaped literal is in the file.
   const step = ['oar', 't1_', 'Y29udi0x', '.', 'k'.repeat(43)].join('');
   const cleaned = cleanTaskOutput(`$ env | grep OAR\nOAR_TOOLS_POLICY=decision\nOAR_STEP_TOKEN=${step}\ncurl -H "Authorization: Bearer ${step}"\nplain ${step} end\n`);

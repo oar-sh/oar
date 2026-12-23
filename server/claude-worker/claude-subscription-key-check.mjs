@@ -1,14 +1,14 @@
-// The subscription side of the Claude billing check (plan decision 4).
+// The subscription side of the Claude billing check.
 //
 // A Claude chat on the host's subscription must never run on an API key
 // without being asked: the key's owner would pay. The worker strips every
-// Anthropic credential from the CLI's environment (WP0), but a settings
+// Anthropic credential from the CLI's environment, but a settings
 // file's `env.ANTHROPIC_API_KEY`, an `apiKeyHelper` or a Console `/login`
 // can still hand Claude Code a key. Its `system/init` names where the
 // credential came from (`apiKeySource`); a turn that comes up on an API key
 // is stopped there, as the Claude API worker stops one that comes up on
 // anything but its key (claude-api-backend.mjs, checkClaudeApiInit). At most
-// the one request that may beat the init has gone out (decision 24).
+// the one request that may beat the init has gone out.
 
 export const CLAUDE_SUBSCRIPTION_KEY_SOURCE_CODE = 'subscription-key-source';
 

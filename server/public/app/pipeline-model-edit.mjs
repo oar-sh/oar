@@ -149,7 +149,7 @@ export function edgesOf(model) {
 }
 
 /**
- * The fan-outs the canvas frames (S13.10): [{ fanout, body: [segment], join }]
+ * The fan-outs the canvas frames: [{ fanout, body: [segment], join }]
  * in file order. The body is every segment that reads `<fanout>.item` or
  * `<fanout>.index`, directly or through other body segments; a join is never
  * in it. `join` is the first join naming the fanout, or null.
@@ -414,7 +414,7 @@ export function controlKeyProblem(model, from, to) {
 /**
  * Renames control `from` to `to` where the file names it: its key under
  * controls: (its place kept), a wait_control's control and every wire from
- * controls.<from>. The relay starts the new key at its default.
+ * controls.<from>. The relay starts the new key off.
  */
 export function renameControl(model, from, to) {
   const problem = controlKeyProblem(model, from, to);
@@ -544,7 +544,7 @@ export function getAt(model, path) {
 
 /**
  * Whether the pipeline's or a segment's executor is one permanent session:
- * such a pipeline runs serially (S2.5). Mirrors hasPermanentExecutor of
+ * such a pipeline runs serially. Mirrors hasPermanentExecutor of
  * server/services/pipeline-engine.mjs, which the browser cannot import.
  */
 export function hasPermanentExecutor(model) {

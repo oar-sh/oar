@@ -32,7 +32,7 @@
  *   (`origin_json`, with that turn's hops): a schedule passes no prompt on
  *   with fewer hops than it came with.
  *
- * Pipeline schedules (plan S7.2, migration 0066, `target_kind = 'pipeline'`):
+ * Pipeline schedules (migration 0066, `target_kind = 'pipeline'`):
  * a schedule entry of a pipeline's `triggers:` is a row that starts a run of
  * the pipeline (`firePipeline`, the triggers service) instead of queueing a
  * prompt. The pipeline text is the source: `syncPipeline` makes the rows
@@ -69,7 +69,7 @@ const MAX_TIMER_MS = 6 * 60 * 60_000;
 const ENDED_KEEP_MS = 7 * 24 * 60 * 60_000;
 const ENDED_LISTED_MS = 60 * 60_000;
 const TEXT_PREVIEW_CHARS = 200;
-// Live schedule rows per pipeline (S7.2; the property check refuses more).
+// Live schedule rows per pipeline (the property check refuses more).
 export const RELAY_SCHEDULE_PIPELINE_LIMIT = 10;
 // A firing held for the user's approval is looked at again this often.
 export const RELAY_SCHEDULE_HOLD_RECHECK_MS = 60_000;
@@ -131,6 +131,9 @@ export function createRelayScheduleService({
   // `(runId)` → the run's state, or '' (a repeat waits while the run of the
   // firing before is still queued).
   pipelineRunState: pipelineRunStateOption = () => '',
+  // True while the relay is on storage hold: nothing fires; rearm() on
+  // resume fires what came due meanwhile, once.
+  isHeld = () => false,
   logger = console,
 } = {}) {
   if (!db) throw new Error('db is required');
@@ -546,7 +549,7 @@ export function createRelayScheduleService({
    * Returns `{ fired, skipped, held, ended, messageId }` or null.
    */
   function fireIfDue(scheduleId) {
-    if (!available) return null;
+    if (!available || isHeld()) return null;
     const row = sql.get.get(toText(scheduleId));
     if (!row || row.ended_at) return null;
     const dueMs = msOf(row.next_fire_at);
@@ -806,6 +809,12 @@ export function createRelayScheduleService({
     for (const row of sql.listArmed.all()) arm(row);
   }
 
+  /** After a storage hold: every active schedule gets its timer again; a due one fires now, once. */
+  function rearm() {
+    if (!available || !started) return;
+    for (const row of sql.listArmed.all()) arm(row);
+  }
+
   function stop() {
     started = false;
     for (const timer of timers.values()) clearTimer(timer);
@@ -828,6 +837,7 @@ export function createRelayScheduleService({
     scheduledPipelines,
     pruneEnded,
     start,
+    rearm,
     stop,
   };
 }

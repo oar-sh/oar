@@ -35,9 +35,9 @@ test('the table holds the properties the plan names, per scope and per segment t
   assert.deepEqual(keys('pipeline'), [...HEADER_KEYS]);
   assert.deepEqual(keys('executor'), ['kind', 'relay', 'provider', 'model', 'effort', 'mode', 'tools', 'cwd', 'title', 'group', 'auto_compact_window', 'scope', 'session', 'rotate_after_tokens']);
   assert.deepEqual(keys('run'), ['autostart', 'paused', 'parallel', 'queue_cap', 'max_steps']);
-  // S13.8: whole, 1 to 16, default 4.
+  // Whole, 1 to 16, default 4.
   assert.deepEqual({ ...scopeProperties('run').max_steps }, { kind: 'number', integer: true, minimum: 1, maximum: 16, default: 4 });
-  assert.deepEqual(keys('limits'), ['images_per_run', 'image_spend_per_day_usd']);
+  assert.deepEqual(keys('limits'), ['images_per_run', 'image_spend_per_day_usd', 'audio_per_run']);
   assert.deepEqual(keys('failure'), ['retries', 'then', 'max_sendbacks']);
   // Plan l.241: the defaults the engine applies are named in the table.
   const defaults = (scope) => Object.fromEntries(Object.entries(scopeProperties(scope)).filter(([, spec]) => spec.default !== undefined).map(([key, spec]) => [key, spec.default]));
@@ -58,7 +58,10 @@ test('the table holds the properties the plan names, per scope and per segment t
   assert.deepEqual(own('check'), ['executor_must_differ_from', 'on', 'timeout_minutes']);
   assert.deepEqual(own('owner_gate'), ['options', 'on']);
   assert.deepEqual(own('branch'), ['when', 'else', 'on']);
-  assert.deepEqual(own('script'), ['relay', 'needs', 'command', 'offline', 'timeout_minutes']);
+  assert.deepEqual(own('script'), ['relay', 'needs', 'command', 'script', 'args', 'program', 'offline', 'timeout_minutes']);
+  // Exactly one of command and script; program auto by default.
+  assert.deepEqual({ ...SEGMENT_TYPE_PROPERTIES.script.properties.command }, { kind: 'argv', required: true, unless: 'script', placeholders: true });
+  assert.equal(SEGMENT_TYPE_PROPERTIES.script.properties.program.default, 'auto');
   assert.deepEqual({ ...SEGMENT_TYPE_PROPERTIES.script.properties.offline, values: [...SEGMENT_TYPE_PROPERTIES.script.properties.offline.values] }, { kind: 'choice', values: ['fail', 'skip'], default: 'fail' });
   assert.deepEqual(own('http'), ['method', 'url', 'headers', 'body', 'expect_status', 'request_timeout_seconds', 'allow_private', 'timeout_minutes']);
   assert.deepEqual(own('image'), ['preset', 'size', 'quality', 'count', 'timeout_minutes']);
@@ -66,7 +69,7 @@ test('the table holds the properties the plan names, per scope and per segment t
   assert.deepEqual({ ...SEGMENT_TYPE_PROPERTIES.fanout.properties.max_parallel }, { kind: 'number', integer: true, minimum: 1, maximum: 16, default: 4 });
   assert.deepEqual({ ...SEGMENT_TYPE_PROPERTIES.fanout.properties.max_items }, { kind: 'number', integer: true, minimum: 1, maximum: 1000, default: 100 });
   assert.deepEqual(own('join'), ['fanout']);
-  // S14: the key of the pipeline it runs.
+  // The key of the pipeline it runs.
   assert.deepEqual(own('pipeline'), ['pipeline', 'relay', 'offline', 'timeout_minutes']);
   assert.deepEqual({ ...SEGMENT_TYPE_PROPERTIES.pipeline.properties.pipeline }, { kind: 'text', required: true, pattern: '^[a-z0-9][a-z0-9_-]{0,39}$' });
   assert.deepEqual({ ...SEGMENT_TYPE_PROPERTIES.join.properties.fanout }, { kind: 'segment', required: true });
@@ -74,16 +77,16 @@ test('the table holds the properties the plan names, per scope and per segment t
   assert.deepEqual(own('resources'), ['min_mem_mb', 'min_disk_mb', 'max_load', 'needs_gpu']);
   assert.deepEqual(own('pick'), ['where', 'order_by', 'prefer']);
   assert.deepEqual(keys('control'), ['type', 'title', 'default']);
-  // The engine's step timeout (PIPELINES-ENGINE): whole minutes, 1 to 1440.
+  // The engine's step timeout: whole minutes, 1 to 1440.
   assert.deepEqual({ ...SEGMENT_TYPE_PROPERTIES.agent.properties.timeout_minutes }, { kind: 'number', integer: true, minimum: 1, maximum: 1440 });
-  assert.deepEqual(Object.keys(segmentProperties('script')), ['type', 'inputs', 'outputs', 'failure', 'executor', 'relay', 'needs', 'command', 'offline', 'timeout_minutes']);
+  assert.deepEqual(Object.keys(segmentProperties('script')), ['type', 'inputs', 'outputs', 'failure', 'executor', 'relay', 'needs', 'command', 'script', 'args', 'program', 'offline', 'timeout_minutes']);
   assert.equal(segmentProperties('magic'), null);
 
   // What pipeline-ports took from its own lists now comes from the table.
   assert.deepEqual([...ROUTING_SEGMENT_TYPES], ['check', 'owner_gate', 'branch']);
   assert.deepEqual(IMPLICIT_OUTPUTS, {
     check: [{ name: 'verdict', type: 'json' }],
-    // S13: item is json here; with the model its type comes from the wired list.
+    // Item is json here; with the model its type comes from the wired list.
     fanout: [{ name: 'item', type: 'json' }, { name: 'index', type: 'number' }],
     join: [{ name: 'dropped', type: 'list', items: { type: 'number' } }, { name: 'skipped', type: 'list', items: { type: 'number' } }],
     owner_gate: [{ name: 'choice', type: 'text' }, { name: 'note', type: 'text', required: false }],
@@ -190,18 +193,18 @@ test('an unknown property, or one of another segment type, is a problem with its
   only((m) => { m.segments.mesh.url = 'https://example.com'; }, 'property_type', /^segment mesh: url is a property of http segments, not of script$/, ['segments', 'mesh', 'url']);
   only((m) => { m.segments.design.on = { a: 'gate' }; }, 'property_type', /on is a property of check, owner_gate, branch segments/);
   only((m) => { m.segments.pick.when[0].unless = 'y'; }, 'property_unknown', /"when\[0\]\.unless"/, ['segments', 'pick', 'when', 0, 'unless']);
-  only((m) => { m.limits.runs_per_day = 3; }, 'property_unknown', /^unknown property "limits\.runs_per_day" \(known: images_per_run, image_spend_per_day_usd\)$/, ['limits', 'runs_per_day']);
+  only((m) => { m.limits.runs_per_day = 3; }, 'property_unknown', /^unknown property "limits\.runs_per_day" \(known: images_per_run, image_spend_per_day_usd, audio_per_run\)$/, ['limits', 'runs_per_day']);
   only((m) => { m.project.owner = 'x'; }, 'property_unknown', /^unknown property "project\.owner" \(known: key, milestone\)$/, ['project', 'owner']);
   only((m) => { m.segments.review.strictness = 2; }, 'property_unknown', /^segment review: unknown property "strictness" \(known: type, inputs, outputs, failure, executor, executor_must_differ_from, on, timeout_minutes\)$/, ['segments', 'review', 'strictness']);
   only((m) => { m.segments.post.retry_on = [500]; }, 'property_unknown', /^segment post: unknown property "retry_on" \(known: .*method, url, headers, body, expect_status, request_timeout_seconds, allow_private, timeout_minutes\)$/, ['segments', 'post', 'retry_on']);
   only((m) => { m.segments.paint.style = 'flat'; }, 'property_unknown', /^segment paint: unknown property "style" \(known: .*preset, size, quality, count, timeout_minutes\)$/, ['segments', 'paint', 'style']);
   // A property of other segment types names them.
-  only((m) => { m.segments.gate.timeout_minutes = 5; }, 'property_type', /timeout_minutes is a property of agent, script, image, check, http, pipeline segments, not of owner_gate/);
+  only((m) => { m.segments.gate.timeout_minutes = 5; }, 'property_type', /timeout_minutes is a property of agent, script, image, audio, check, http, pipeline segments, not of owner_gate/);
   assert.deepEqual(check((m) => { m.segments.design.timeout_minutes = 5; }), []);
   only((m) => { m.segments.design.timeout_minutes = 1441; }, 'property_value', /timeout_minutes must be a whole number from 1 to 1440/);
 });
 
-test('tools: false and decision, rotate_after_tokens: values and where they hold (S3.7)', () => {
+test('tools: false and decision, rotate_after_tokens: values and where they hold', () => {
   assert.deepEqual(NOT_BUILT_PROPERTIES, {});
   assert.deepEqual([...EXECUTOR_TOOLS], [true, false, 'decision']);
   assert.deepEqual([...TOOLS_POLICY_PROVIDERS], ['claude', 'claude-api', 'deepseek']);
@@ -217,7 +220,7 @@ test('tools: false and decision, rotate_after_tokens: values and where they hold
   only((m) => { m.run.rotate_after_tokens = 1; }, 'property_unknown', /^unknown property "run\.rotate_after_tokens" \(known: autostart, paused, parallel, queue_cap, max_steps\)$/, ['run', 'rotate_after_tokens']);
 });
 
-test('tools: false and decision only where OAR enforces them: its own session, a Claude CLI provider, this relay (S3.7)', () => {
+test('tools: false and decision only where OAR enforces them: its own session, a Claude CLI provider, this relay', () => {
   only((m) => { m.executor.tools = 'decision'; m.executor.provider = 'codex'; }, 'tools_not_enforced', /^executor\.tools: decision is not enforced by codex$/, ['executor', 'tools']);
   only((m) => { m.executor.tools = false; delete m.executor.provider; }, 'tools_not_enforced', /^executor\.tools: false is not enforced by the default provider$/, ['executor', 'tools']);
   only((m) => { m.executor.tools = 'decision'; m.executor.relay = 'relay-b'; }, 'tools_not_enforced', /^executor\.tools: decision is not enforced on a peer executor$/, ['executor', 'tools']);
@@ -233,14 +236,14 @@ test('tools: false and decision only where OAR enforces them: its own session, a
   assert.deepEqual(check((m) => { m.executor.provider = 'codex'; m.segments.design.executor.tools = true; }), []);
 });
 
-test('rotate_after_tokens: a session OAR made and reuses, on this relay (S3.7)', () => {
+test('rotate_after_tokens: a session OAR made and reuses, on this relay', () => {
   only((m) => { m.executor.rotate_after_tokens = 50000; m.executor.scope = 'step'; }, 'rotate_not_applicable', /^executor\.rotate_after_tokens applies to kind spawned, or temporary with scope run$/, ['executor', 'rotate_after_tokens']);
   only((m) => { m.executor.rotate_after_tokens = 50000; m.executor.kind = 'permanent'; m.executor.session = 'abc'; }, 'rotate_not_applicable', /applies to kind spawned, or temporary with scope run/);
   only((m) => { m.executor.rotate_after_tokens = 50000; m.executor.relay = 'relay-b'; }, 'rotate_not_applicable', /^executor\.rotate_after_tokens is not built for a peer executor$/);
   only((m) => { m.segments.design.executor.rotate_after_tokens = 50000; m.segments.design.executor.scope = 'step'; }, 'rotate_not_applicable', /^segment design: executor\.rotate_after_tokens applies to/, ['segments', 'design', 'executor', 'rotate_after_tokens']);
 });
 
-test('effectiveExecutor and executorRuleProblems: the defaults under the layers, empty values skipped (S3.7)', () => {
+test('effectiveExecutor and executorRuleProblems: the defaults under the layers, empty values skipped', () => {
   const model = { executor: { provider: 'claude', tools: 'decision' }, segments: { a: { executor: { kind: 'spawned', provider: '', rotate_after_tokens: 20000 } } } };
   assert.deepEqual(effectiveExecutor(model), { kind: 'temporary', scope: 'step', relay: 'this', tools: 'decision', provider: 'claude' });
   assert.deepEqual(effectiveExecutor(model, 'a'), { kind: 'spawned', scope: 'step', relay: 'this', tools: 'decision', provider: 'claude', rotate_after_tokens: 20000 });
@@ -250,7 +253,7 @@ test('effectiveExecutor and executorRuleProblems: the defaults under the layers,
 });
 
 test('a missing required property is told at its owner', () => {
-  only((m) => { delete m.segments.mesh.command; }, 'property_missing', /^segment mesh: command is required$/, ['segments', 'mesh']);
+  only((m) => { delete m.segments.mesh.command; }, 'property_missing', /^segment mesh: script or command is required$/, ['segments', 'mesh']);
   only((m) => { delete m.segments.gate.options; delete m.segments.gate.on; }, 'property_missing', /options is required/, ['segments', 'gate']);
   only((m) => { delete m.segments.post.url; }, 'property_missing', /url is required/);
   only((m) => { delete m.project.key; }, 'property_missing', /^project\.key is required$/, ['project']);
@@ -440,4 +443,88 @@ test('{{ secret.NAME }} stands only in an http segment\'s url, header values and
   only((m) => { m.segments.post.headers.authorization = 'Bearer {{ secret.api_key }}'; }, 'secret_placeholder', /^segment post: headers\.authorization: api_key is no secret name/, ['segments', 'post', 'headers', 'authorization']);
   // An unknown property is told once as unknown, and its secret as misplaced.
   assert.deepEqual(codes(check((m) => { m.segments.post.query = '{{ secret.API_KEY }}'; })), ['property_unknown', 'secret_placeholder']);
+});
+
+test('a script segment runs a script of its pipeline (script) or a program (command): exactly one', () => {
+  const scriptOf = (edit) => (m) => {
+    delete m.segments.mesh.command;
+    m.segments.mesh.script = 'mesh.py';
+    edit?.(m.segments.mesh);
+  };
+  assert.deepEqual(check(scriptOf()), []);
+  assert.deepEqual(check(scriptOf((s) => { s.args = ['--id', '{{ inputs.id }}']; s.program = 'python'; })), []);
+  assert.deepEqual(check(scriptOf((s) => { s.program = ['/home/dev/venv/bin/python', '-I']; })), []);
+  only(scriptOf((s) => { s.command = ['python']; }), 'property_value', /^segment mesh: script and command exclude each other/, ['segments', 'mesh', 'script']);
+  only((m) => { m.segments.mesh.args = ['x']; }, 'property_value', /^segment mesh: args goes with script/, ['segments', 'mesh', 'args']);
+  only((m) => { m.segments.mesh.program = 'python'; }, 'property_value', /^segment mesh: program goes with script/, ['segments', 'mesh', 'program']);
+  only(scriptOf((s) => { s.program = 'perl'; }), 'property_value', /program must be one of auto, python, bash, node, powershell, cmd, or a list/, ['segments', 'mesh', 'program']);
+  only(scriptOf((s) => { s.program = []; }), 'property_kind', /program must be one of .* or a list of texts/);
+  only(scriptOf((s) => { s.program = [' ']; }), 'property_value', /program must start with the program/, ['segments', 'mesh', 'program', 0]);
+  only(scriptOf((s) => { s.args = 'x'; }), 'property_kind', /args must be a list/);
+  only(scriptOf((s) => { s.script = 'a..py'; }), 'property_value', /^segment mesh: script: a script name has no \.\.$/, ['segments', 'mesh', 'script']);
+  only(scriptOf((s) => { s.script = 'con.py'; }), 'property_value', /device name on Windows/);
+  // A step names its script: no placeholder, no revision.
+  only(scriptOf((s) => { s.script = '{{ inputs.id }}'; }), 'property_value', /script is plain text: no \{\{\.\.\.\}\} placeholders/);
+  only(scriptOf((s) => { s.script = 'mesh.py@3'; }), 'property_value', /script: a script name has letters/);
+});
+
+test('cmd reads its line again: an argument with & | < > ^ % ! " or a line break is refused', () => {
+  const cmd = (args, extra = {}) => (m) => {
+    delete m.segments.mesh.command;
+    Object.assign(m.segments.mesh, { script: 'build.cmd', args, ...extra });
+  };
+  assert.deepEqual(check(cmd(['--out', 'dist', '{{ inputs.id }}'])), []);
+  for (const bad of ['a&b', 'a|b', 'a<b', 'a>b', 'a^b', '50%', 'hi!', 'say "x"', 'two\nlines']) {
+    only(cmd(['ok', bad]), 'script_args_cmd', /^segment mesh: args\[1\]: cmd reads its line again/, ['segments', 'mesh', 'args', 1]);
+  }
+  only(cmd(['a&b'], { script: 'build.py', program: 'cmd' }), 'script_args_cmd', /args\[0\]/);
+  // Another program reads its arguments as given.
+  assert.deepEqual(check(cmd(['a&b'], { script: 'build.py' })), []);
+});
+
+test('with the pipeline\'s scripts as context: unknown, empty, and the program auto cannot find', () => {
+  const withScript = (name, extra = {}) => (m) => {
+    delete m.segments.mesh.command;
+    Object.assign(m.segments.mesh, { script: name, ...extra });
+  };
+  const context = (scripts, platform = 'linux') => ({ scripts, platform });
+  const run = (edit, ctx) => {
+    const value = model();
+    edit(value);
+    return checkPipelineProperties(value, ctx);
+  };
+  // Without the context (a text checked alone) these checks are left out.
+  assert.deepEqual(run(withScript('tool.rb'), null), []);
+  assert.deepEqual(run(withScript('mesh.py'), context([{ name: 'mesh.py' }])), []);
+  const unknown = run(withScript('mesh.py'), context([{ name: 'a.py' }, { name: 'b.sh' }]));
+  assert.deepEqual(codes(unknown), ['script_unknown']);
+  assert.match(unknown[0].message, /^segment mesh: script names "mesh\.py", which is no script of this pipeline \(scripts: a\.py, b\.sh\)$/);
+  assert.deepEqual(unknown[0].path, ['segments', 'mesh', 'script']);
+  assert.match(run(withScript('mesh.py'), context([]))[0].message, /\(it has none\)$/);
+  assert.match(run(withScript('mesh.py'), context([{ name: 'Mesh.py' }]))[0].message, /\(did you mean Mesh\.py\?\)$/);
+  assert.deepEqual(codes(run(withScript('mesh.py'), context([{ name: 'mesh.py', empty: true }]))), ['script_empty']);
+  // auto: by the ending, else the #! line on POSIX, else choose one.
+  assert.deepEqual(codes(run(withScript('tool.rb'), context([{ name: 'tool.rb' }]))), ['script_program']);
+  assert.match(run(withScript('tool.rb'), context([{ name: 'tool.rb' }]))[0].message, /^segment mesh: choose a program for tool\.rb$/);
+  assert.deepEqual(run(withScript('tool.rb'), context([{ name: 'tool.rb', shebang: true }])), []);
+  assert.deepEqual(codes(run(withScript('tool.rb'), context([{ name: 'tool.rb', shebang: true }], 'win32'))), ['script_program']);
+  assert.deepEqual(run(withScript('tool.rb', { program: ['ruby'] }), context([{ name: 'tool.rb' }])), []);
+  // bash is never auto on Windows; cmd runs on Windows only.
+  assert.deepEqual(run(withScript('a.sh'), context([{ name: 'a.sh' }])), []);
+  assert.deepEqual(codes(run(withScript('a.sh'), context([{ name: 'a.sh' }], 'win32'))), ['script_program']);
+  assert.deepEqual(run(withScript('a.sh', { program: 'bash' }), context([{ name: 'a.sh' }], 'win32')), []);
+  assert.deepEqual(codes(run(withScript('a.bat'), context([{ name: 'a.bat' }]))), ['script_program']);
+  assert.deepEqual(run(withScript('a.bat'), context([{ name: 'a.bat' }], 'win32')), []);
+  assert.deepEqual(codes(run(withScript('a.py', { program: 'cmd' }), context([{ name: 'a.py' }]))), ['script_program']);
+  for (const [name, platform] of [['a.py', 'win32'], ['a.js', 'linux'], ['a.mjs', 'darwin'], ['a.cjs', 'win32'], ['a.ps1', 'linux'], ['a.ps1', 'win32'], ['a.bash', 'linux'], ['a.cmd', 'win32']]) {
+    assert.deepEqual(run(withScript(name), context([{ name }], platform)), [], `${name} on ${platform}`);
+  }
+});
+
+test('a segment called scripts stays allowed, and nothing about it changes', () => {
+  assert.deepEqual(check((m) => { m.segments.scripts = { type: 'agent' }; }), []);
+  const text = ['---', 'pipeline: demo', 'segments:', '  scripts:', '    type: script', '    command: [echo, hi]', '    outputs: [{ name: out, type: text }]', '  next:', '    type: agent', '    inputs: { a: scripts.out }', '---', ''].join('\n');
+  const result = validatePipelineText(text, { scripts: [], platform: 'linux' });
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.problems, []);
 });

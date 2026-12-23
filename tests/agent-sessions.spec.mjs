@@ -196,6 +196,7 @@ test.describe.serial("agent sessions on this relay", () => {
       version: expect.any(String),
       permission: "full",
       unlocked: true,
+      storageHold: null,
       browser: { connected: 0, linked: 0, tabs: 0 },
     });
     expect(listed.payload.limits).toEqual({ maxWaitSeconds: 1800, maxActiveSessions: 4 });

@@ -10,6 +10,7 @@ import {
 import { BROWSER_LINK_MAX_FRAME_BYTES } from '../../shared/browser-link-protocol.mjs';
 import { PEER_KEY_PREFIX } from '../../shared/relay-credentials.mjs';
 import { identityHeld, usablePeerToken } from './remote-relay-peer-keys.mjs';
+import { publicStorageHold } from './storage-hold-signals.mjs';
 
 // The outbound HTTP client a relay uses to call the OTHER relays it is paired
 // with (plan §5.3). Deliberately separate from the worker `api` helper: that
@@ -217,6 +218,8 @@ function normalizeIdentity(identity, host) {
     inboundKeys: remoteRelays.inboundKeys === true,
     // Its tracker's level (remoteRelays.projects); left out below 1.
     ...(Number.isInteger(projects) && projects > 0 ? { projects } : {}),
+    // Its storage hold (null: none); left out by a relay from before it.
+    ...('storageHold' in identity ? { storageHold: publicStorageHold(identity.storageHold) } : {}),
   };
 }
 

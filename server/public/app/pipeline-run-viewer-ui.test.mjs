@@ -73,7 +73,7 @@ function setup({ steps = [step('design', 1, 'running')], runRev = 2, more = {}, 
   return { viewer, calls, opened, elsewhere, timers, settle, draw, click, paints: () => paints };
 }
 
-// S14.7: run_2 of demo is a child of main run 3 (step stp_call) and calls sub run 4 from its design step.
+// run_2 of demo is a child of main run 3 (step stp_call) and calls sub run 4 from its design step.
 const ref = (runId, pipelineId, pipelineKey, seq, state, extra = {}) => ({ runId, seq, pipelineId, pipelineKey, state, parentRunId: null, parentStepId: null, depth: 0, ...extra });
 const TREE = {
   rootRunId: 'run_m3',

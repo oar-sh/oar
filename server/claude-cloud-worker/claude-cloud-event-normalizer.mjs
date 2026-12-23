@@ -261,7 +261,8 @@ export function createClaudeCloudEventNormalizer() {
         }
         actions.push({
           channel: 'activity',
-          payload: { text: formatToolActivityText(toolName, input), subagentRunId: parentToolUseId },
+          // toolCall: a tool call starts here (shared/worker-runtime/turn-started.mjs).
+          payload: { text: formatToolActivityText(toolName, input), subagentRunId: parentToolUseId, toolCall: true },
         });
       }
     }

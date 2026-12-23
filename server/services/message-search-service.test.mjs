@@ -7,7 +7,7 @@ import { Worker } from 'node:worker_threads';
 import Database from 'better-sqlite3';
 
 import { applySchema } from '../db-schema.mjs';
-import { openRelayDatabase } from './database-file.mjs';
+import { openRelayDatabase, sqliteFilePath } from './database-file.mjs';
 import { createMessageRepository } from '../repositories/message-repository.mjs';
 import { buildMessageSearchMatchQuery } from './message-search-query.mjs';
 import { runMessageSearch } from './message-search-run.mjs';
@@ -21,7 +21,7 @@ import { createMessageSearchService, MessageSearchError } from './message-search
 function makeDb(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oar-search-worker-'));
   const dbPath = path.join(dir, 'relay.db');
-  const db = openRelayDatabase(Database, dbPath, { logger: null });
+  const db = openRelayDatabase(Database, dbPath, { logger: null, env: {} });
   applySchema(db);
   const stmts = createMessageRepository(db);
   const services = [];
@@ -207,6 +207,35 @@ test('the worker sees a write once it is committed', async (t) => {
   assert.match(found.results[0].snippet, /<mark>kumquat<\/mark>/);
 });
 
+test('through a linked oar.db the worker reads the file the relay writes, and leaves nothing beside the link', async (t) => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'oar-search-link-')));
+  const target = path.join(dir, 'elsewhere', 'real.db');
+  const link = path.join(dir, 'data', 'oar.db');
+  fs.mkdirSync(path.dirname(target));
+  fs.mkdirSync(path.dirname(link));
+  fs.writeFileSync(target, '');
+  try { fs.symlinkSync(target, link); } catch (error) { fs.rmSync(dir, { recursive: true, force: true }); return t.skip(`no symlinks here: ${error.code}`); }
+  const db = openRelayDatabase(Database, link, { logger: null, env: {} });
+  const services = [];
+  t.after(async () => {
+    await Promise.allSettled(services.map((service) => service.dispose()));
+    try { db.close(); } catch {}
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  applySchema(db);
+  db.prepare("INSERT INTO conversations (id, title, created_at, status, archived, updated_at) VALUES ('conv-l', 'Linked', '2026-10-05T09:00:00.000Z', 'active', 0, '2026-10-05T09:00:00.000Z')").run();
+  db.prepare("INSERT INTO messages (id, conversation_id, role, text, timestamp) VALUES ('m-l', 'conv-l', 'user', 'A quince through the link.', '2026-10-05T10:00:00.000Z')").run();
+  assert.equal(sqliteFilePath(link), target);
+  const service = createMessageSearchService({ dbPath: sqliteFilePath(link), stmts: createMessageRepository(db), logger: { warn() {} } });
+  services.push(service);
+  const found = await service.search(params('quince'));
+  assert.deepEqual(found.results.map((item) => item.messageId), ['m-l']);
+  assert.equal(service.status().mode, 'worker');
+  await service.dispose();
+  assert.deepEqual(fs.readdirSync(path.dirname(link)).filter((name) => /-(wal|shm)$/.test(name)), [], 'no -wal or -shm beside the link');
+  assert.ok(fs.existsSync(`${target}-wal`), 'the -wal lies beside the target');
+});
+
 test('dispose closes the worker; later searches are refused', async (t) => {
   const fx = makeDb(t);
   seed(fx);
@@ -227,7 +256,7 @@ test('the worker says ready, answers a search and ends cleanly on close', async 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oar-search-worker-ro-'));
   try {
     const dbPath = path.join(dir, 'relay.db');
-    const db = openRelayDatabase(Database, dbPath, { logger: null });
+    const db = openRelayDatabase(Database, dbPath, { logger: null, env: {} });
     applySchema(db);
     db.close();
     const worker = new Worker(new URL('./message-search-worker.mjs', import.meta.url), { workerData: { dbPath } });

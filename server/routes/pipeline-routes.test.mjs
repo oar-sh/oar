@@ -10,6 +10,7 @@ import { applySchema } from '../db-schema.mjs';
 import { PIPELINE_ERRORS as E, RESERVED_PIPELINE_KEYS, createPipelineService } from '../services/pipeline-service.mjs';
 import { agentPrincipal, peerPrincipal, withPrincipal } from '../services/relay-principal-test-harness.mjs';
 import { PIPELINE_ROUTE_PATHS as P, checkPipelineDraft, pipelineSchema, registerPipelineRoutes } from './pipeline-routes.mjs';
+import { PIPELINE_STORED_SCRIPT_ROUTE_PATHS as S } from './pipeline-stored-script-routes.mjs';
 
 // The Pipelines view's routes: the person's list, editor, check, history,
 // revert and mirror, over the real service on an in-memory database.
@@ -85,10 +86,20 @@ test('every route is registered and person-only in the route policy', () => {
     `PATCH ${P.one}`,
     `POST ${P.check}`,
     `POST ${P.controls}`,
+    `POST ${P.agentsMayRun}`,
     `POST ${P.list}`,
     `POST ${P.mirrorImport}`,
     `POST ${P.mirrorOverwrite}`,
     `POST ${P.revert}`,
+    // A pipeline's own scripts (pipeline-stored-script-routes.test.mjs).
+    ...['GET', 'POST'].map((method) => `${method} ${S.list}`),
+    ...['GET', 'PATCH', 'DELETE'].map((method) => `${method} ${S.one}`),
+    `POST ${S.rename}`,
+    `POST ${S.restore}`,
+    `POST ${S.revert}`,
+    `GET ${S.revisions}`,
+    `GET ${S.revision}`,
+    `GET ${S.programs}`,
   ].sort());
   for (const key of keys) {
     const [method, path] = key.split(' ');
@@ -99,14 +110,15 @@ test('every route is registered and person-only in the route policy', () => {
   }
 });
 
-test('schema and check are registered before /:pipelineId (Express matches in order)', () => {
+test('schema, check and script-programs are registered before /:pipelineId (Express matches in order)', () => {
   const { routes } = setup();
   const order = [...routes.keys()];
   assert.ok(order.indexOf(`GET ${P.schema}`) < order.indexOf(`GET ${P.one}`));
+  assert.ok(order.indexOf(`GET ${S.programs}`) !== -1 && order.indexOf(`GET ${S.programs}`) < order.indexOf(`GET ${P.one}`));
 });
 
 test('every literal path in the place of :pipelineId is a reserved key; create refuses it', async () => {
-  const literals = Object.values(P)
+  const literals = [...Object.values(P), ...Object.values(S)]
     .map((path) => path.match(/^\/api\/pipelines\/([^/:]+)$/)?.[1])
     .filter(Boolean)
     .sort();
@@ -417,4 +429,24 @@ test('controls: the owner sets a switch (one, or several at once); a refusal nam
   assert.equal(agent.status, 403);
   const policy = routePolicyFor('POST', P.controls);
   assert.deepEqual([policy.agent, policy.peer], [ROUTE_ACCESS.deny, ROUTE_ACCESS.deny]);
+});
+
+test('agents may run: the owner turns it on and off; the answer and the change carry it; agents and peers never reach it', async () => {
+  const { call, changes } = setup();
+  await call('POST', P.list, { body: { text: TEXT } });
+  const on = await call('POST', P.agentsMayRun, { params: { pipelineId: 'demo' }, body: { on: true } });
+  assert.equal(on.status, 200, JSON.stringify(on.body));
+  assert.equal(on.body.agentsMayRun, true);
+  assert.equal(on.body.changed, true);
+  assert.equal(on.body.agentsMayRunChange.reason, 'owner');
+  assert.equal(changes.at(-1).action, 'agents_may_run');
+  assert.equal(changes.at(-1).agentsMayRun, true);
+  assert.equal((await call('GET', P.one, { params: { pipelineId: 'demo' } })).body.pipeline.agentsMayRun, true);
+  const bad = await call('POST', P.agentsMayRun, { params: { pipelineId: 'demo' }, body: { on: 'yes' } });
+  assert.equal(bad.status, 400);
+  const agent = await call('POST', P.agentsMayRun, { params: { pipelineId: 'demo' }, body: { on: false }, principal: agentPrincipal('conv-a') });
+  assert.equal(agent.status, 403);
+  assert.equal((await call('POST', P.agentsMayRun, { params: { pipelineId: 'demo' }, body: { on: false } })).body.agentsMayRun, false);
+  const policy = routePolicyFor('POST', P.agentsMayRun);
+  assert.deepEqual([policy.listed, policy.agent, policy.peer], [true, ROUTE_ACCESS.deny, ROUTE_ACCESS.deny]);
 });

@@ -25,6 +25,7 @@ import {
 } from '../../shared/model-id.mjs';
 import { openAIReasoningEffortsForModel } from '../../shared/openai-reasoning.mjs';
 import { isOpenAIImageModelId } from '../../shared/openai-image-options.mjs';
+import { SESSION_TOOL_KEYS } from '../../shared/session-tools.mjs';
 import {
   DEFAULT_SHARE_PATH_PRIVACY_MODE,
 } from '../../shared/share-path-privacy.mjs';
@@ -49,6 +50,7 @@ import { registerConversationBootstrapRoutes } from './conversation-bootstrap-ro
 import { registerModelRoutes } from './model-routes.mjs';
 import { registerHostRoutes } from './host-routes.mjs';
 import { registerConversationReadRoutes } from './conversation-read-routes.mjs';
+import { SCHEMA_VERSION } from '../db-schema.mjs';
 
 const SESSION_WORKER_STATUS_QUEUE_STATES = Object.freeze(['pending', 'processing', 'parked']);
 function normalizeWorkerStatusText(value, fallback = null) {
@@ -1235,6 +1237,8 @@ export function registerSessionsRoutes(app, deps) {
     res.json({
       cliOnline: runtimeState.cliOnline,
       relayPaused: runtimeState.relayPaused,
+      // null, or the storage hold's state (services/storage-hold.mjs).
+      storageHold: typeof runtimeState.storageHold === 'function' ? (runtimeState.storageHold() || null) : null,
       pendingCount,
       processingCount,
       parkedCount,
@@ -1248,6 +1252,8 @@ export function registerSessionsRoutes(app, deps) {
       modelWarning: modelState.warning,
       supportedRelayModes: SUPPORTED_RELAY_MODES,
       defaultRelayMode: DEFAULT_RELAY_MODE,
+      // The keys a session's tool selection takes: an agent's relay tells a relay that takes `tools` by them.
+      toolKeys: [...SESSION_TOOL_KEYS],
       supportedConversationSessionModes: SUPPORTED_CONVERSATION_SESSION_MODES,
       conversationSessionMode: configuredConversationSessionMode,
       contextIndicatorMode,
@@ -1290,6 +1296,7 @@ export function registerSessionsRoutes(app, deps) {
       platform: process.platform,
       sessionWorker: sessionWorkerStatus,
       version: runningVersion || null,
+      schemaVersion: SCHEMA_VERSION,
       update: typeof buildUpdateStatePayload === 'function' ? buildUpdateStatePayload() : null,
     });
   });
