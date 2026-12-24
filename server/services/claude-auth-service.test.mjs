@@ -12,6 +12,7 @@ import {
   scrubSecrets,
   stripTerminalEscapes,
 } from './claude-auth-service.mjs';
+import { assertSystemTemp, pointedWindowsEnv } from './sqlite-temp-test-harness.mjs';
 
 const STUB_BIN = '/opt/claude';
 const STUB_URL = 'https://claude.com/oauth/authorize?code=true&client_id=stub-client&code_challenge=Xk3nQ7pLm2vB8sT1wY6zR0aC5dF9gH4jK7lN2oP3qS8&redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback';
@@ -782,6 +783,17 @@ test('a .cmd claude on win32 spawns through a shell with every token quoted', as
     assert.equal(call.options.shell, true);
     assert.equal(call.command, '"C:\Users\dev\AppData\Roaming\npm\claude.cmd"');
     assert.deepEqual(call.args, ['"auth"', '"login"']);
+  } finally {
+    harness.cleanup();
+  }
+});
+
+test('on Windows claude auth gets the system\'s TEMP from a copy of the relay\'s env pointed at data/tmp', () => {
+  // The harness hands the service a copy ({ COPILOT_WEB_RELAY_CLAUDE_AUTH_BIN, ...env }).
+  const harness = createHarness({ platform: 'win32', env: pointedWindowsEnv() });
+  try {
+    assert.equal(harness.service.startLogin().ok, true);
+    assertSystemTemp(harness.calls.at(-1).options.env, 'claude auth login');
   } finally {
     harness.cleanup();
   }

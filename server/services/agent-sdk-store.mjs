@@ -32,6 +32,7 @@ import {
   stripTerminalEscapes,
   tailOf,
 } from './cli-process-runner.mjs';
+import { restoreSqliteTempEnv } from './database-file.mjs';
 import { resolveNpmInvocation } from './oar-cli-helpers.mjs';
 import { windowsSystemToolPath } from '../../shared/windows-system-tools.mjs';
 import { checkKillTarget } from '../../shared/process-kill-guard.mjs';
@@ -753,7 +754,7 @@ export function createAgentSdkStore({
     return spawnImpl(batch ? [command, ...args].map(quoteForCmd).join(' ') : command, batch ? [] : args, {
       cwd,
       stdio: ['ignore', 'pipe', 'pipe'],
-      env: agentSdkNpmEnv(npm.env || env),
+      env: restoreSqliteTempEnv(agentSdkNpmEnv(npm.env || env), { env }),
       ...(platform === 'win32' ? { windowsHide: true, ...(batch ? { shell: true } : {}) } : { detached: true }),
     });
   }

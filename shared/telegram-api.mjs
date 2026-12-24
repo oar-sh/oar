@@ -1,8 +1,12 @@
 // A small client for the Telegram Bot API methods the relay's bots use
 // (docs/plans/bot-interface.md): getMe, getUpdates, sendMessage,
-// answerCallbackQuery, editMessageReplyMarkup, setWebhook and deleteWebhook.
+// answerCallbackQuery, editMessageReplyMarkup, editMessageText, setWebhook
+// and deleteWebhook.
 // Node's built-in fetch, injectable (`fetchImpl`) so tests never reach
-// Telegram. Messages are plain text: no parse_mode is ever sent.
+// Telegram. No parse_mode is ever sent: a message is plain text, formatted
+// only by the message entities sent with it (telegram-markdown.mjs), and a
+// formatted piece Telegram refuses (400) goes again as the same plain text,
+// each link written "label (url)".
 //
 // The bot token is part of every request's URL and nowhere in what this
 // module returns or throws: an error's message is taken out of the token
@@ -132,6 +136,91 @@ export function chunkTelegramText(text, limit = TELEGRAM_MESSAGE_LIMIT) {
   return chunks;
 }
 
+/**
+ * The text of a formatted piece with no entities left, so nothing it says is
+ * lost: each text_link's URL follows its label as " (url)", unless the label
+ * is the URL already.
+ */
+export function plainWithLinks({ text, entities = [] } = {}) {
+  let out = String(text ?? '');
+  const links = entities
+    .filter((entity) => entity.type === 'text_link' && entity.url)
+    .sort((a, b) => (b.offset + b.length) - (a.offset + a.length));
+  for (const link of links) {
+    const end = link.offset + link.length;
+    if (out.slice(link.offset, end) === link.url) continue;
+    out = `${out.slice(0, end)} (${link.url})${out.slice(end)}`;
+  }
+  return out;
+}
+
+// Offsets and lengths inside [start, end), shifted to start; empty ones dropped.
+function entitiesWithin(entities, start, end) {
+  const out = [];
+  for (const entity of entities) {
+    const from = Math.max(start, entity.offset);
+    const to = Math.min(end, entity.offset + entity.length);
+    if (to > from) out.push({ ...entity, offset: from - start, length: to - from });
+  }
+  return out;
+}
+
+/**
+ * Splits formatted text (`{ text, entities }`, offsets in UTF-16 units) into
+ * pieces of at most `limit` units, each with its own entities. A piece ends,
+ * in this order of choice, at a line break that keeps it at least half full,
+ * at a blank, or just before an entity starts, wherever that cuts no entity;
+ * only an entity longer than what is left of the piece (a long code block) is
+ * split, at a line break or blank inside it when it has one, into two
+ * entities of the same kind, each closed in its own piece. The break a piece
+ * ends at is dropped, and each piece is trimmed; blank pieces are left out.
+ */
+export function splitTelegramEntities({ text, entities = [] } = {}, limit = TELEGRAM_MESSAGE_LIMIT) {
+  const max = Math.floor(Number(limit));
+  if (!Number.isFinite(max) || max < 2) throw new RangeError('chunk limit must be at least 2');
+  const value = String(text ?? '');
+  const list = (Array.isArray(entities) ? entities : [])
+    .filter((e) => e && Number.isSafeInteger(e.offset) && Number.isSafeInteger(e.length) && e.length > 0);
+  // Dropping the character at `at` (a break) leaves every entity whole.
+  const cutsWhenDropped = (at) => list.some((e) => e.offset < at && e.offset + e.length > at + 1);
+  // Cutting before `at`, nothing dropped, leaves every entity whole.
+  const cutsBefore = (at) => list.some((e) => e.offset < at && e.offset + e.length > at);
+  const pieces = [];
+  const push = (start, end) => {
+    const raw = value.slice(start, end);
+    const lead = raw.length - raw.trimStart().length;
+    const body = raw.trim();
+    if (!body) return;
+    pieces.push({ text: body, entities: entitiesWithin(list, start + lead, start + lead + body.length) });
+  };
+  let start = 0;
+  while (value.length - start > max) {
+    const last = start + max;
+    const half = start + Math.ceil(max / 2);
+    let cut = -1;
+    let drop = 1;
+    for (let i = last; i >= half && cut < 0; i -= 1) if (value[i] === '\n' && !cutsWhenDropped(i)) cut = i;
+    for (let i = last; i > start && cut < 0; i -= 1) if (/\s/.test(value[i]) && !cutsWhenDropped(i)) cut = i;
+    if (cut < 0) {
+      for (const e of list) {
+        if (e.offset > start && e.offset <= last && e.offset > cut && !cutsBefore(e.offset) && value.slice(start, e.offset).trim()) cut = e.offset;
+      }
+      if (cut >= 0) drop = 0;
+    }
+    for (let i = last; i >= half && cut < 0; i -= 1) if (value[i] === '\n') cut = i;
+    for (let i = last; i > start && cut < 0; i -= 1) if (/\s/.test(value[i])) cut = i;
+    if (cut < 0) {
+      cut = last;
+      if (isHighSurrogate(value.charCodeAt(cut - 1))) cut -= 1;
+      drop = 0;
+    }
+    push(start, cut);
+    start = cut + drop;
+  }
+  push(start, value.length);
+  return pieces;
+}
+
 function chatIdOf(value) {
   if (typeof value === 'number' && Number.isSafeInteger(value)) return value;
   const text = String(value ?? '').trim();
@@ -201,7 +290,7 @@ export function createTelegramApiClient({
    * text still goes out when that message is gone. `signal` ends the call
    * early (the poller's stop).
    */
-  async function sendMessage({ chatId, text, replyToMessageId = null, replyMarkup = null, disableNotification = false, signal = null } = {}) {
+  async function sendMessage({ chatId, text, entities = null, replyToMessageId = null, replyMarkup = null, disableNotification = false, signal = null } = {}) {
     const method = 'sendMessage';
     const body = String(text ?? '');
     if (!body.trim()) throw new TelegramApiError('Telegram sendMessage: the text is empty', { code: 'invalid_argument', method });
@@ -209,6 +298,7 @@ export function createTelegramApiClient({
       throw new TelegramApiError(`Telegram sendMessage: the text is longer than ${TELEGRAM_MESSAGE_LIMIT} characters`, { code: 'invalid_argument', method });
     }
     const params = { chat_id: requireChatId(chatId, method), text: body };
+    if (Array.isArray(entities) && entities.length) params.entities = entities;
     if (replyToMessageId !== null && replyToMessageId !== undefined) {
       params.reply_parameters = { message_id: requireMessageId(replyToMessageId, method), allow_sending_without_reply: true };
     }
@@ -241,25 +331,46 @@ export function createTelegramApiClient({
     sendMessage,
 
     /**
-     * Sends text of any length as consecutive messages (chunkTelegramText).
+     * Sends text of any length as consecutive messages (chunkTelegramText;
+     * with `entities`, an array, splitTelegramEntities, and a piece Telegram
+     * refuses with a 400 goes again without its entities, the same text with
+     * each link written "label (url)", split again if that makes it too long).
      * The first piece carries the reply, the last the buttons. Resolves the
      * sent messages in order; a failure stops the rest and throws (its
      * `sent` holds the pieces that went out before it). `signal` ends it early.
      */
-    async sendText({ chatId, text, replyToMessageId = null, replyMarkup = null, disableNotification = false, signal = null } = {}) {
-      const pieces = chunkTelegramText(text);
+    async sendText({ chatId, text, entities = null, replyToMessageId = null, replyMarkup = null, disableNotification = false, signal = null } = {}) {
+      const formatted = Array.isArray(entities);
+      const pieces = formatted ? splitTelegramEntities({ text, entities }) : chunkTelegramText(text).map((piece) => ({ text: piece, entities: [] }));
       if (!pieces.length) throw new TelegramApiError('Telegram sendMessage: the text is empty', { code: 'invalid_argument', method: 'sendMessage' });
       const sent = [];
       for (let i = 0; i < pieces.length; i += 1) {
+        const piece = {
+          chatId,
+          text: pieces[i].text,
+          replyToMessageId: i === 0 ? replyToMessageId : null,
+          replyMarkup: i === pieces.length - 1 ? replyMarkup : null,
+          disableNotification,
+          signal,
+        };
         try {
-          sent.push(await sendMessage({
-            chatId,
-            text: pieces[i],
-            replyToMessageId: i === 0 ? replyToMessageId : null,
-            replyMarkup: i === pieces.length - 1 ? replyMarkup : null,
-            disableNotification,
-            signal,
-          }));
+          try {
+            sent.push(await sendMessage({ ...piece, entities: pieces[i].entities }));
+          } catch (error) {
+            // Formatting Telegram refuses (400): the same words again, plain,
+            // a link's target written out after its label. Should that make
+            // the piece too long, it goes as more than one message.
+            if (!(error instanceof TelegramApiError) || error.code !== 'bad_request' || !pieces[i].entities.length) throw error;
+            const parts = chunkTelegramText(plainWithLinks(pieces[i]));
+            for (let p = 0; p < parts.length; p += 1) {
+              sent.push(await sendMessage({
+                ...piece,
+                text: parts[p],
+                replyToMessageId: p === 0 ? piece.replyToMessageId : null,
+                replyMarkup: p === parts.length - 1 ? piece.replyMarkup : null,
+              }));
+            }
+          }
         } catch (error) {
           if (error && typeof error === 'object') error.sent = sent;
           throw error;
@@ -286,6 +397,25 @@ export function createTelegramApiClient({
         message_id: requireMessageId(messageId, method),
         reply_markup: replyMarkup || { inline_keyboard: [] },
       });
+    },
+
+    /**
+     * Replaces a message's text (plain, at most TELEGRAM_MESSAGE_LIMIT units:
+     * a longer one is refused here, not cut) and its inline keyboard;
+     * `replyMarkup: null` removes the keyboard.
+     */
+    async editMessageText({ chatId, messageId, text, replyMarkup = null, signal = null } = {}) {
+      const method = 'editMessageText';
+      const body = String(text ?? '');
+      if (!body.trim() || body.length > TELEGRAM_MESSAGE_LIMIT) {
+        throw new TelegramApiError(`Telegram ${method}: the text must be 1-${TELEGRAM_MESSAGE_LIMIT} units`, { code: 'invalid_argument', method });
+      }
+      return call(method, {
+        chat_id: requireChatId(chatId, method),
+        message_id: requireMessageId(messageId, method),
+        text: body,
+        reply_markup: replyMarkup || { inline_keyboard: [] },
+      }, { signal });
     },
 
     /** An https URL only; `secretToken` comes back in X-Telegram-Bot-Api-Secret-Token. */

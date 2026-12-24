@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { relayToken } from "./e2e-env.mjs";
+import { waitForApp } from "./helpers/browser-signin.mjs";
 
 // The settings modal was split from one long scrolling column into tab
 // panels (General | Appearance | Providers | … ) with per-provider
@@ -7,10 +8,9 @@ import { relayToken } from "./e2e-env.mjs";
 // restructure is only safe as long as each legacy ID survives the move — that
 // is what the bulk of this spec pins down.
 
-// The page imports the app only after its service worker's first install has
-// cached the shell (index.html, sw.js), with no time limit: one stalled fetch
-// there keeps the start screen up and no sign-in is sent. Nothing here uses
-// the worker, so it is not registered.
+// On a first visit the page waits for its service worker's install (up to
+// 15 s), then the worker takes the page over in the background, in the
+// middle of a test. Nothing here uses the worker, so it is not registered.
 test.use({ serviceWorkers: "block" });
 
 // Every element ID that lived inside #settings-modal before the tab
@@ -159,32 +159,13 @@ const TABS = ["general", "appearance", "providers", "tools", "relays", "security
 // provider, so its panel is the one a first-time visitor lands on.
 const PROVIDER_TABS = ["copilot", "openai", "claude", "claude-api", "claude-cloud", "grok", "cursor", "deepseek"];
 
-const START_SIGNAL_TIMEOUT_MS = 30_000;
-
-// The page's session renewal: the app sends it once its start has finished
-// (announceDeviceId), and the relay answers it `renewed: true`. The sign-in
-// with the token, earlier in the same load, is answered without it.
-async function isStartFinished(response) {
-  if (new URL(response.url()).pathname !== "/api/auth/session") return false;
-  if (response.request().method() !== "POST" || !response.ok()) return false;
-  return (await response.json().catch(() => null))?.renewed === true;
-}
-
+// A test that acts before the app's start is over opens Settings during the
+// sign-in (its requests go without the session's key and are refused), and
+// the start, still running, takes the focus and adds the Security tab's dot
+// afterwards: waitForApp waits for the start's end.
 async function loadApp(page) {
-  // Neither networkidle nor a bound global says the app has started: the
-  // globals are bound when the modules load, before the sign-in and the start,
-  // and on a slow host the network is idle while the modules still evaluate.
-  // A test that acts then opens Settings during the sign-in (its requests go
-  // without the session's key and are refused), and the start, still running,
-  // takes the focus and adds the Security tab's dot afterwards.
-  // A load of a page that is signed in already (the second loadApp of a test)
-  // sends no sign-in, only the renewal, so the same wait covers it.
-  const started = page.waitForResponse(isStartFinished, { timeout: START_SIGNAL_TIMEOUT_MS }).catch((error) => {
-    throw new Error(`app start signal not seen within ${START_SIGNAL_TIMEOUT_MS} ms (no session renewal answered): ${error.message}`);
-  });
-  await Promise.all([started, page.goto(`/?token=${encodeURIComponent(relayToken())}`)]);
-  await page.waitForLoadState("networkidle");
-  await page.waitForFunction(() => typeof window.openSettingsModal === "function");
+  await page.goto(`/?token=${encodeURIComponent(relayToken())}`);
+  await waitForApp(page);
 }
 
 async function openSettings(page, tab, providerTab) {

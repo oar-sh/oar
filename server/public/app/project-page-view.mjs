@@ -619,6 +619,8 @@ function activityModel(relays, { now, selfNow = now, homeUrl = '' }) {
       const at = toText(session?.lastActivityAt);
       const age = at ? formatInboxAge(at, clock) : '';
       const working = session?.working === true;
+      // A session with no turn that waits on a background task names it.
+      const waitingOn = working ? toText(session?.waitingOn) : '';
       // A session of an attached group: the group's name, where its relay gave it.
       const groupId = session?.via === 'group' ? toText(session?.groupId) : '';
       const groupName = groupId && Object.hasOwn(groupNames, groupId) ? toText(groupNames[groupId]) : '';
@@ -629,7 +631,7 @@ function activityModel(relays, { now, selfNow = now, homeUrl = '' }) {
         sliceId: toText(session?.sliceId),
         sliceKey: toText(session?.sliceKey),
         working,
-        stateText: working ? (stale ? 'was working' : 'working') : 'idle',
+        stateText: working ? `${stale ? 'was working' : 'working'}${waitingOn ? `: waiting on ${waitingOn}` : ''}` : 'idle',
         lastText: age ? `last activity ${age === 'just now' ? 'just now' : `${age} ago`}` : '',
         ...(stale ? { stale: true, seenText: seenAgo ? `last seen ${seenAgo}` : '' } : {}),
         ...(groupName ? { groupName } : {}),

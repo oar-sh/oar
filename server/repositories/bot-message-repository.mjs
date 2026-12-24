@@ -71,5 +71,21 @@ export function createBotMessageRepository(db, { now = () => Date.now() } = {}) 
       if (!Number.isSafeInteger(id)) return null;
       return rowToMessage(db.prepare(`SELECT * FROM ${BOT_MESSAGES_TABLE} WHERE bot_id = ? AND chat_id = ? AND message_id = ?`).get(toText(botId), toText(chatId), id));
     },
+
+    /** The messages the bot sent about an ask card, oldest first; [] when none. */
+    listForAsk(botId, askId) {
+      if (!available() || !toText(botId) || !toText(askId)) return [];
+      return db.prepare(`SELECT * FROM ${BOT_MESSAGES_TABLE} WHERE bot_id = ? AND ask_id = ? ORDER BY chat_id, message_id`)
+        .all(toText(botId), toText(askId)).map(rowToMessage);
+    },
+
+    /** The bot's latest message in the chat that is about a session, or null. */
+    latest(botId, chatId) {
+      if (!available()) return null;
+      return rowToMessage(db.prepare(`
+        SELECT * FROM ${BOT_MESSAGES_TABLE} WHERE bot_id = ? AND chat_id = ? AND conversation_id IS NOT NULL
+        ORDER BY message_id DESC LIMIT 1
+      `).get(toText(botId), toText(chatId)));
+    },
   };
 }

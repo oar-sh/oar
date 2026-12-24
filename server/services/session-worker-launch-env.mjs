@@ -18,6 +18,7 @@ import path from 'node:path';
 import { AGENT_TOKEN_ENV, STEP_TOKEN_ENV, TOOLS_POLICY_ENV } from '../../shared/relay-credentials.mjs';
 import { toolsPolicyLaunchRefusal } from './conversation-tools-policy.mjs';
 import { SESSION_TOOLS_ENV, readSessionTools } from '../../shared/session-tools.mjs';
+import { REMOTE_RELAY_NOTIFY_ENV } from '../../shared/remote-relay-notify.mjs';
 import { restoreSqliteTempEnv } from './database-file.mjs';
 import { resolveCopilotSdkLaunchPath } from '../copilot-sdk-runtime.mjs';
 import { applyClaudeApiProviderEnvironment, applyClaudeCloudProviderEnvironment, applyClaudeProviderEnvironment, applyCopilotSdkProviderEnvironment, applyCursorProviderEnvironment, applyDeepSeekProviderEnvironment, applyGrokProviderEnvironment, applyOpenAIProviderEnvironment } from './session-worker-launch-service.mjs';
@@ -70,6 +71,7 @@ export function buildSessionWorkerLaunchEnv({ repoRoot, serverDir, configPath })
  * @param {(id: string) => string} deps.agentTokenForConversation the agent token of a session's conversation
  * @param {(id: string) => string} deps.readToolsPolicy the tools policy on a conversation's row ('' for none)
  * @param {(id: string) => string} deps.mintStepToken the step token of a conversation
+ * @param {() => boolean} [deps.hasTelegramBot] Telegram is set up here: agents are offered relay_tool notify
  */
 export function createSessionWorkerLaunchEnv(deps) {
   // No stand-in for either: a relay that cannot read the policy must not
@@ -196,7 +198,9 @@ function buildSessionWorkerLaunchEnvForSession(deps, targetSessionId) {
 // the CLI step_result alone. Under a provider that cannot enforce that the
 // launch throws (no worker, a launch note without any token in it).
 // Every launch also gets OAR_SESSION_TOOLS, the session's tool selection as
-// its worker applies it (shared/session-tools.mjs; not a secret).
+// its worker applies it (shared/session-tools.mjs; not a secret), and
+// OAR_TELEGRAM_NOTIFY=1 only while a bot has a linked chat
+// (shared/remote-relay-notify.mjs).
 function buildSessionWorkerLaunchEnvWithAgentToken(deps, targetSessionId) {
   const { stmts, agentTokenForConversation, readToolsPolicy, mintStepToken } = deps;
   const env = buildSessionWorkerLaunchEnvForSession(deps, targetSessionId);
@@ -212,6 +216,10 @@ function buildSessionWorkerLaunchEnvWithAgentToken(deps, targetSessionId) {
   delete next[TOOLS_POLICY_ENV];
   if (agentToken) next[AGENT_TOKEN_ENV] = agentToken;
   next[SESSION_TOOLS_ENV] = JSON.stringify(readSessionTools(stmts.getConvAnyStatus?.get?.(conversationId)?.tools_json));
+  delete next[REMOTE_RELAY_NOTIFY_ENV];
+  let telegram = false;
+  try { telegram = deps.hasTelegramBot?.() === true; } catch { telegram = false; }
+  if (telegram) next[REMOTE_RELAY_NOTIFY_ENV] = '1';
   const policy = readToolsPolicy(conversationId);
   if (!policy) return next;
   const refusal = toolsPolicyLaunchRefusal(policy, String(runtimeSession?.provider_type || 'github').trim().toLowerCase());

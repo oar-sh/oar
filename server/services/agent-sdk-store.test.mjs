@@ -24,6 +24,7 @@ import {
   createAgentSdkStore,
 } from './agent-sdk-store.mjs';
 import { CLI_SPAWN_DISABLED_ERROR } from './cli-process-runner.mjs';
+import { assertSystemTemp, pointedWindowsEnvCopy } from './sqlite-temp-test-harness.mjs';
 
 // Fictional pins, hosts and pids throughout: the pins folders, the host and
 // the platform are passed in, npm is a fake that writes the files `npm ci`
@@ -1464,4 +1465,14 @@ test('cancel while the new folder is synced to disk: it never goes into place', 
   assert.equal(store.readyDir('cursor'), null);
   assert.deepEqual(folderNames(h.sdkDir('cursor')).filter((name) => !name.startsWith('.')), [], 'nothing renamed into place');
   assert.equal(store.status('cursor').state, 'error');
+});
+
+test('install on Windows: npm ci gets the system\'s TEMP from copies of the relay\'s env pointed at data/tmp', async (t) => {
+  const h = createHarness({ platform: 'win32' });
+  t.after(() => h.dispose());
+  const store = h.createStore({ env: pointedWindowsEnvCopy(), npmInvocation: () => ({ command: 'C:\\node\\npm.exe', env: pointedWindowsEnvCopy() }) });
+  store.install('cursor');
+  await flush();
+  assert.equal(h.npm.calls.length, 1);
+  assertSystemTemp(h.npm.calls[0].options.env, 'npm ci');
 });

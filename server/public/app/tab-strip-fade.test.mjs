@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-const { tabStripFadeState, syncTabStripFade, revealTab } = await import('./tab-strip-fade.mjs');
+const { tabStripFadeState, syncTabStripFade, revealTab, keepSelectedTabInView } = await import('./tab-strip-fade.mjs');
 
 test('the fade follows the scroll: right at the start, both between, left at the end, none when it fits', () => {
   assert.equal(tabStripFadeState({ scrollLeft: 0, scrollWidth: 300, clientWidth: 300 }), '');
@@ -61,6 +61,72 @@ test('a chosen tab is scrolled whole into view, clear of the fade; at an end the
   revealTab(strip, tabs[0]);
   assert.equal(strip.scrollLeft, 0);
   assert.equal(strip.getAttribute('data-fade'), 'right');
+});
+
+// A strip whose tabs can grow (a dot that comes or goes), one of them selected.
+function growingStrip({ clientWidth, widths, selected, gap = 4, fade = 44 }) {
+  const attributes = new Map();
+  const sizes = [...widths];
+  const leftOf = (index) => sizes.slice(0, index).reduce((sum, width) => sum + width + gap, 0);
+  const tabs = sizes.map((_, index) => ({
+    getBoundingClientRect: () => ({ left: leftOf(index) - strip.scrollLeft, width: sizes[index] }),
+  }));
+  const strip = {
+    clientWidth,
+    clientLeft: 0,
+    get scrollWidth() { return Math.max(clientWidth, leftOf(sizes.length) - gap); },
+    scrollLeft: 0,
+    fade,
+    getAttribute: (name) => (attributes.has(name) ? attributes.get(name) : null),
+    setAttribute: (name, value) => attributes.set(name, String(value)),
+    hasAttribute: (name) => attributes.has(name),
+    removeAttribute: (name) => attributes.delete(name),
+    getBoundingClientRect: () => ({ left: 0, width: clientWidth }),
+    contains: (node) => tabs.includes(node),
+    querySelector: (selector) => (selector === '[aria-selected="true"]' ? tabs[selected] ?? null : null),
+  };
+  const grow = (index, by) => () => { sizes[index] += by; return true; };
+  return { strip, tabs, grow };
+}
+
+test('a tab that grows keeps the selected tab in view when it was, clear of the fade', () => {
+  globalThis.getComputedStyle = (element) => ({ scrollPaddingLeft: `${element.fade}px` });
+  // Six tabs, the fourth selected and shown just clear of the right fade.
+  const { strip, tabs, grow } = growingStrip({ clientWidth: 300, widths: [60, 60, 60, 60, 60, 60], selected: 3 });
+  revealTab(strip, tabs[3]);
+  const shown = strip.scrollLeft;
+  // A dot on the first tab: the selected one would slide under the fade.
+  assert.equal(keepSelectedTabInView(strip, grow(0, 24)), true, 'answers what the change answers');
+  const box = tabs[3].getBoundingClientRect();
+  assert.ok(box.left >= 44 && box.left + box.width <= 300 - 44, JSON.stringify(box));
+  assert.ok(strip.scrollLeft > shown, 'scrolled on by the dot');
+  // A dot that goes: the selected tab is still clear, nothing jumps back.
+  const after = strip.scrollLeft;
+  keepSelectedTabInView(strip, grow(0, -24));
+  const back = tabs[3].getBoundingClientRect();
+  assert.ok(back.left >= 44 && back.left + back.width <= 300 - 44, JSON.stringify(back));
+  assert.equal(strip.scrollLeft, after);
+});
+
+test('a strip the person scrolled away from the selected tab stays where it is', () => {
+  globalThis.getComputedStyle = (element) => ({ scrollPaddingLeft: `${element.fade}px` });
+  const { strip, grow } = growingStrip({ clientWidth: 300, widths: [60, 60, 60, 60, 60, 60, 60, 60], selected: 0 });
+  strip.scrollLeft = 150;
+  keepSelectedTabInView(strip, grow(5, 24));
+  assert.equal(strip.scrollLeft, 150);
+  assert.equal(strip.getAttribute('data-fade'), 'both', 'its fade is marked again');
+});
+
+test('a strip that fits does not move when a dot comes, nor when its tab then overflows nothing', () => {
+  globalThis.getComputedStyle = (element) => ({ scrollPaddingLeft: `${element.fade}px` });
+  const { strip, grow } = growingStrip({ clientWidth: 300, widths: [60, 60, 60], selected: 2 });
+  keepSelectedTabInView(strip, grow(0, 24));
+  assert.equal(strip.scrollLeft, 0);
+  assert.equal(strip.hasAttribute('data-fade'), false);
+  // Without a strip, the change still runs.
+  let ran = false;
+  assert.equal(keepSelectedTabInView(null, () => { ran = true; return 'x'; }), 'x');
+  assert.equal(ran, true);
 });
 
 test('a strip that fits loses its mark', () => {

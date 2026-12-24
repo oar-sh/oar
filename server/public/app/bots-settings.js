@@ -2,7 +2,8 @@
 // Telegram bots. Add one (its token; the name from Telegram unless one is
 // typed), make a start code and its t.me
 // link, see whether the bot polls and restart a stopped poll, set its four
-// notice flags, replace its token, unlink its chat, remove it.
+// notice flags and what each linked session sends (every reply, or what its
+// agent decides), replace its token, unlink its chat, remove it.
 //
 // Every route here is the person's. A token is typed into a password field,
 // read once when the form is sent, and the field is emptied at that moment:
@@ -11,10 +12,12 @@
 // goes when it expires, when the chat is linked, and when Settings closes.
 // What the bots show (names, usernames, errors) goes into the page as text.
 
-import { IS_SHARED_VIEW, showTransientRelayNotice } from './store.js';
+import { IS_SHARED_VIEW, conversations, showTransientRelayNotice } from './store.js';
 import { apiFetchOrThrow } from './api-client.js';
 import { SETTINGS_TAB_SHOWN_EVENT } from './settings-tabs.js';
 import {
+  BOT_LINK_MODE_HELP,
+  BOT_LINK_MODE_OPTIONS,
   botFlagValues,
   chatLinkAction,
   describeBot,
@@ -22,8 +25,10 @@ import {
   describeInboundMode,
   describePoll,
   flagRequest,
+  linkedSessionRows,
   modeRequest,
   newBotRequest,
+  sessionModeRequest,
   startCodeFrom,
   validateBotToken,
 } from './bots-settings-view.mjs';
@@ -239,6 +244,44 @@ function buildFlagsPart(bot) {
   return part;
 }
 
+// Each linked session and what it sends: the owner's choice, never an agent's.
+function buildSessionsPart(bot) {
+  const rows = linkedSessionRows(bot, (id) => conversations[id]?.title);
+  const part = make('fieldset', { className: 'bots-sessions settings-gap-sm' });
+  if (!rows.length) return part;
+  part.append(make('legend', { className: 'settings-help', text: 'Linked sessions', attrs: { title: BOT_LINK_MODE_HELP } }));
+  for (const row of rows) {
+    const id = `bots-session-${bot.id}-${row.conversationId}`;
+    const line = make('div', { className: 'settings-row settings-row-full settings-gap-xs' });
+    const label = make('label', { text: `${row.title}${row.isDefault ? ' (default)' : ''}${row.archived ? ' (archived)' : ''}`, attrs: { for: id, title: BOT_LINK_MODE_HELP } });
+    const select = make('select', { attrs: { id } });
+    select.dataset.sessionMode = row.conversationId;
+    for (const option of BOT_LINK_MODE_OPTIONS) {
+      const node = make('option', { text: option.label, attrs: { value: option.value } });
+      node.selected = option.value === row.mode;
+      select.append(node);
+    }
+    select.disabled = busy.has(`session-mode:${bot.id}`);
+    select.addEventListener('change', () => { void setSessionMode(bot, row.conversationId, select.value); });
+    line.append(label, select);
+    part.append(line);
+  }
+  return part;
+}
+
+export async function setSessionMode(bot, conversationId, mode) {
+  const body = sessionModeRequest(mode);
+  if (!body) return null;
+  const result = await run(`session-mode:${bot.id}`, async () => {
+    const payload = await apiFetchOrThrow(`/api/bots/${encodeURIComponent(bot.id)}/sessions/${encodeURIComponent(conversationId)}/mode`, { method: 'POST', body: JSON.stringify(body) });
+    replaceBot(payload?.bot);
+    return payload?.bot || null;
+  }, 'The setting could not be saved.');
+  // A refused change shows the stored value again.
+  if (!result) renderBotsSection();
+  return result;
+}
+
 function buildTokenPart(bot) {
   const part = make('div', { className: 'bots-replace-token settings-gap-sm' });
   const id = `bots-token-${bot.id}`;
@@ -258,7 +301,7 @@ function buildBot(bot, now) {
   card.dataset.botId = toText(bot.id);
   const head = make('div', { className: 'security-session-info' });
   head.append(make('div', { className: 'security-session-name bots-bot-name', text: describeBot(bot) }));
-  card.append(head, buildPollPart(bot, now), buildChatPart(bot, now), buildFlagsPart(bot), buildTokenPart(bot));
+  card.append(head, buildPollPart(bot, now), buildChatPart(bot, now), buildFlagsPart(bot), buildSessionsPart(bot), buildTokenPart(bot));
   const key = `remove:${bot.id}`;
   const actions = make('div', { className: 'security-actions settings-gap-sm' });
   actions.append(button(busy.has(key) ? 'Removing…' : 'Remove bot', () => removeBot(bot), { disabled: busy.has(key), className: 'danger', action: 'remove' }));

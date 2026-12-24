@@ -3,6 +3,7 @@
 import path from 'path';
 import fs from 'fs';
 import { spawn } from 'child_process';
+import { restoreSqliteTempEnv } from './database-file.mjs';
 
 const BACKOFF_STEPS = [5_000, 10_000, 20_000, 40_000, 60_000];
 const READINESS_WINDOW_MS = 5_000;
@@ -196,9 +197,11 @@ export function redactCloudflaredArgs(args = []) {
   return out;
 }
 
-function buildSpawnOptions(platform, stdio) {
-  if (platform === 'win32') return { stdio, windowsHide: true };
-  return { stdio };
+// The tunnel writes its temp files to the system's folder, not the relay's data/tmp.
+function buildSpawnOptions(platform, stdio, env) {
+  const spawnEnv = restoreSqliteTempEnv({ ...env }, { env });
+  if (platform === 'win32') return { stdio, env: spawnEnv, windowsHide: true };
+  return { stdio, env: spawnEnv };
 }
 
 function isRegistrationLine(text) {
@@ -327,7 +330,7 @@ export function createCloudflaredTunnelManager({
 
     const args = buildCloudflaredArgs(tunnelConfig);
     log(`Spawning: ${located} ${redactCloudflaredArgs(args).join(' ')}`);
-    const proc = spawnImpl(located, args, buildSpawnOptions(platform, ['ignore', 'pipe', 'pipe']));
+    const proc = spawnImpl(located, args, buildSpawnOptions(platform, ['ignore', 'pipe', 'pipe'], env));
     state.proc = proc;
     state.lastError = null;
     updateBlockingState();

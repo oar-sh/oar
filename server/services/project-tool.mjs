@@ -133,6 +133,9 @@ export function createProjectParts({
   groupDeletes = null,
   // Where a new milestone or slice goes without `after` (project-placement.mjs).
   newItemsAt = undefined,
+  // The session-activity tracker, or null: a session's running background
+  // tasks for "Running now" (project-filings.mjs).
+  tracker = () => null,
   now = () => Date.now(),
   logger = console,
   // Tests only, never set by the server: a move here lands at once without
@@ -275,7 +278,7 @@ export function createProjectParts({
     // A socket event to this relay's browsers (the import card's renames).
     emit: (event, payload) => { try { emit?.(event, payload); } catch {} },
     filings: () => {
-      filings ??= createProjectFilings({ db, selfRelayId: selfNow });
+      filings ??= createProjectFilings({ db, selfRelayId: selfNow, tracker });
       return filings;
     },
     // The usage of a project's turns (project-usage.mjs; null without the database).

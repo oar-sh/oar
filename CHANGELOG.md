@@ -3,6 +3,240 @@
 All notable changes to OAR are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow semver.
 
+## [0.9.47] — 2026-12-24
+
+Highlights: agents prompt sessions only through relay_tool. A direct prompt
+with an agent token is refused; relay_tool `send`, with its loop guard,
+limits, ask-mode card and model check, is the way. For your own scripts on
+the relay host, Settings → Security → **Direct prompts from host scripts**
+(off by default) lets the CLI token prompt a session directly. An agent token
+also changes only its own session and the ones it started. Telegram bots
+get a link mode **Agent decides**, and agents get relay_tool `notify` to
+write to you there; replies arrive formatted, and a card answered in OAR
+updates its Telegram message. Secrets get a description each. Pipelines get
+`failure: { skip: true }`, so one failed step no longer has to hold a run,
+and the editor lays a pipeline out with **Arrange** and routes its lines
+around the cards. A
+message sent right after a chat reopens is no longer lost, a relay that
+froze for a moment no longer calls its live workers offline, and a stuck app
+update no longer holds the app's start screen. Two database migrations:
+going back to 0.9.46 means restoring the backup made before the update.
+
+### Added
+
+- Settings → Security: **Direct prompts from host scripts**, off by
+  default. With it on, a script on the relay host that uses the CLI token
+  (`oar agent-token`) can prompt a session with `POST /api/message`, without
+  relay_tool. Such a prompt skips the loop guard, the hop and rate limits,
+  the ask-mode card and the model check. It is queued as the session stands:
+  it cannot change the model, effort, mode, billing or archive state (409
+  `HOST_SCRIPT_SEND_CHANGE`, `HOST_SCRIPT_SEND_ARCHIVED`, and nothing is
+  stored). A session's own agent token stays refused. Only you can turn it
+  on or off, and it applies from the next send. While it is on, any process
+  that can run `oar agent-token` can use it, an agent with a shell included.
+- Pipelines: `failure: { skip: true }`. A step that failed and has no
+  retries left ends as *skipped after failure* instead of holding the run.
+  It keeps its error, and its outputs are left out. Steps that need them are
+  skipped, an input marked `required: false` runs without the value, and the
+  rest of the run goes on. It cannot be combined with `then`. Some failures
+  still hold the run, such as a cancel, a stopped child, a restart loss or
+  a limit. The run's
+  head, `read_run` and `run_pipeline` with `wait_seconds` count such steps
+  (`skippedAfterFailure`); a fan-out's progress counts its skipped items.
+- Pipelines on Windows: a script step finds a Python installed from the
+  Microsoft Store. The Store's placeholder, which only opens the Store,
+  still counts as not found.
+- Telegram bots: a linked session can be set to **Agent decides**, under
+  **Linked sessions** on a bot's card in Settings → **Bots** or with **Let
+  the agent decide for bot** in the session's row menu. The bot then sends
+  the reply and error of a turn you started (or steered) from Telegram,
+  urgent cards always, other cards and errors by the bot's **Send to
+  Telegram** switches, and what the agent sends with `notify`. **Every
+  reply** switches back; every existing link keeps sending everything. Only
+  you change it.
+- relay_tool `notify`: an agent sends a message (`text`, with
+  `urgency: "now"` for *Urgent*) through the bots linked to its own session,
+  or its running turn's final reply once at the end (`forward_reply`). A
+  reply in Telegram comes back to that session. At most 10 per session in
+  an hour; refusals `NO_BOT_LINKED`, `SESSION_ARCHIVED`, `NO_RUNNING_TURN`,
+  `NOTIFY_RATE_LIMITED`, `BOT_SEND_FAILED`. Agents see `notify` only on a
+  relay with a bot linked to a chat.
+- Telegram: final replies, errors and `notify` texts arrive with their
+  formatting (bold, italic, strikethrough, code, code blocks, links,
+  quotes); headings become a bold line, tables one plain line per row. A
+  piece Telegram refuses is sent again as plain text.
+- Telegram: a card that went to a bot and is closed in OAR has its message
+  edited once, with *Answered in OAR: …*, *Dismissed in OAR* or *Withdrawn by
+  the agent*, and its buttons removed.
+- Telegram: a plain message that went to the bot's default session while
+  another linked session wrote last gets a one-line reply naming the default
+  and how to reach the other session (reply to its message, or `/use`).
+- Settings → Security → **Secrets**: a description per secret (which bot,
+  which platform), plain text up to 200 characters, shown under the name and
+  edited in place. `PUT /api/settings/secrets/:name` takes it with the value
+  or alone.
+- Pipeline editor: **Arrange** lays all segments out anew in columns, from
+  the inputs on the left. A pipeline without positions (a new or imported
+  text) is arranged when it opens; positions you placed stay until you press
+  **Arrange**. Lines on the canvas and in the run view keep clear of the
+  cards: a soft curve where that fits, else at right angles around them,
+  straight into the card for the last stretch, with shared stretches spread
+  apart and labels off the lines. In very large or crowded layouts some
+  lines may still cross a card; **Arrange** fixes it.
+
+### Changed
+
+- Agents prompt a session only through relay_tool `send`. A direct
+  `POST /api/message` with an agent token, and a billing switch with a
+  message, answer 403 `AUTH_RELAY_TOOL_REQUIRED` before anything is stored,
+  switched, unarchived or uploaded. This holds for every session, the
+  agent's own included, and for the CLI token while **Direct prompts from
+  host scripts** is off.
+- An agent token changes only its own session and the sessions it started.
+  On any other session, renaming, the workspace root, the draft, moving into
+  or out of a group, compacting, archiving, pins and stopping a turn, a
+  sub-agent or a background task answer 403 and change nothing. A `cd …`
+  message to another session is refused the same way.
+  `AUTH_RELAY_TOOL_REQUIRED` names the relay_tool action that does it under
+  the rule for agents (`update_session`, `archive`, `stop`, or `send` with
+  `provider`); the rest is yours (`AUTH_PERSON_REQUIRED`). A worker reports
+  its native session id for its own conversation only.
+- Import a project: the import is refused only when Settings → **Tools**
+  switches `relay_tool` off for the import's provider, and the refusal names
+  the column to change (OpenAI sessions follow the Global column). Before,
+  it asked you to switch on Agent sessions, which an import does not need.
+- Settings: section titles are in the OAR amber.
+- **Developers:** the npm pack guard's entry ceiling is 1041 (1027 in
+  0.9.46); the 16.5 MiB unpacked ceiling is unchanged.
+
+### Fixed
+
+- A relay that was frozen for a moment (a busy or suspended host) no longer
+  calls its live workers offline or stuck. After the relay itself stalls,
+  workers get 30 seconds of grace before their silence counts (at most
+  5 minutes for a series of stalls).
+- A stuck app update no longer holds the start screen: the app starts after
+  about 15 seconds.
+- Model, mode, effort and billing picks: a pick made while a chat loads wins
+  over the older answer, and a refused pick goes back to the relay's value,
+  in the pickers too. **Apply tool defaults** no longer sends one read per
+  chat.
+- New Chat: the composer takes the new chat's model, mode and effort at
+  once, so a Send before its history loads carries the chat's own. On a slow
+  relay the dialog closes only once the new chat owns the composer, so text
+  you type is no longer wiped and a Send no longer starts a second chat. A
+  new chat that does not load shows the relay's reason and keeps your text.
+- Chats: a message sent while a chat opens or reopens keeps its bubble and
+  reaches the relay; only a refusal by the relay drops it. A sent message
+  takes its place by the time the relay stored it, so paging on from a later
+  reply leaves no gap.
+- Inbox: **Open** on a question while the page is still starting keeps that
+  session open, with 📓 at the question. A blocking question's automatic
+  open no longer replaces the session a link opened.
+- Storage hold bar: it makes room at the top, so the header buttons stay
+  below it and clickable. Settings, the Context panel, the file viewer, the
+  sub-agent viewer, the task console, the worker log and the repository
+  browser open below it; on a phone the list no longer gets a second gap,
+  and New Chat keeps its own height.
+- A storage hold names the disk that is short of room: the data folder's,
+  or the one its `tmp/` leads to.
+- Windows: the relay's own helper programs (git, gh, npm, installs, Claude's
+  model discovery, the Copilot clients, the worker list's PowerShell) work
+  in the system TEMP folder again, not in the data folder's `tmp/`.
+- Settings → **Tools**: the **Apply** buttons grow with their wrapped
+  labels, and in a session's **🧰 Tools** tab a changed tool's dot sits right
+  after its name. The selected Settings tab stays in view when a tab's dot
+  comes or goes.
+- Inbox: a held answer that the other relay refused (**Lost**) is told once,
+  in the first browser that sees it, no longer once in each browser.
+- Projects: a dropped milestone lands right next to its target also past a
+  hidden closed milestone; a new milestone that a filter would hide shows,
+  with the focus on it; moving a project in the Projects list leaves the
+  hidden ones in their places again.
+- Pipelines: a pipeline script renamed to a name that is not allowed is
+  refused before the card, here and on a paired relay. In the editor, a
+  conflict keeps its banner when another revision came in while your write
+  was on its way.
+- Pipelines: after a relay restart, a script step's next attempt follows in
+  a moment, not after 30 seconds.
+- A billing refusal for a send with no text no longer says it kept anything
+  in the draft.
+- Running now (a project's page): a session that waits on a running
+  background task after its turn no longer reads as idle. It counts as
+  working and reads *working: waiting on* with the task's description. A
+  task whose description is its command line shows only its kind, so no
+  command shows on the page or on a paired relay.
+
+### Upgrade notes
+
+- **Two database migrations, 0077 and 0078;** the schema version is 78.
+  They add columns and change no data: a description per secret
+  (`relay_secrets.description`), the link mode (`bot_session_links.mode`,
+  *all* for every existing link) and the channel a message came from
+  (`messages.via`). With backups on, the relay first writes a copy of the
+  database named for 0.9.46 (`oar-0.9.46-<date and time>-pre-update.db`);
+  it is what going back to 0.9.46 takes (see Downgrade notes). If backups
+  are off, run `oar backup` before the update.
+- **`notify` shows in a session only after its worker restarts once a bot
+  is linked.** A session whose worker started before a bot was linked to a
+  chat does not offer it until its next start.
+- **Scripts or agents that prompt with `POST /api/message` and an agent
+  token now get 403 `AUTH_RELAY_TOOL_REQUIRED`.** Use relay_tool `send`
+  (`POST /api/remote-relays/tool` with `"action": "send"`), or, for your own
+  scripts with `oar agent-token`, turn on **Direct prompts from host
+  scripts**. Agents that renamed, moved or archived other sessions directly
+  use relay_tool `update_session` and `archive`.
+- **No default changes for what you have:** **Direct prompts from host
+  scripts** starts off, every bot link keeps sending every reply, and no
+  pipeline skips a failed step unless it says `failure: { skip: true }`.
+- **Paired relays:** a relay still on 0.9.46 counts a 0.9.47 peer's session
+  that waits on a background task as active, so its stale-work warning can
+  come late; this ends once both run 0.9.47.
+- **No new packages.** The root `package.json` and `package-lock.json`
+  change only their version. 0.9.46's **Update** button and `oar update`
+  install 0.9.47 as before.
+- **Coming from 0.9.45 or older,** the 0.9.46 upgrade notes apply as well.
+
+### Downgrade notes
+
+Going back to 0.9.46 is possible: `oar update --to 0.9.46` or `npm install
+-g @oar-sh/oar@0.9.46` (in a git checkout: `git checkout v0.9.46`, `npm ci`,
+then a relay restart). 0.9.46 reads the schema stamp: on the database
+0.9.47 has run on (schema 78) it does not start, stops with exit code 78 and
+`DB_SCHEMA_NEWER`, and changes nothing. So restore the backup the relay
+wrote before 0.9.47 first ran, `oar-0.9.46-<date and time>-pre-update.db`
+(from a git checkout the name ends in `-pre-update-<7 hex>.db`), as
+[Restore a database backup](docs/troubleshooting.md#restore-a-database-backup)
+says, then start 0.9.46. Everything since that backup is not in it: new
+sessions and messages, secrets set or described, links and their modes,
+project and pipeline changes. What else changes:
+
+- **Agent tokens prompt sessions directly again** with `POST /api/message`,
+  and change other sessions' title, group, folder and the rest as in 0.9.46.
+  The **Direct prompts from host scripts** switch is not read; its value
+  stays.
+- **`failure: { skip: true }` is unknown to 0.9.46,** which counts it as an
+  unknown property, a problem: such a pipeline is not usable there until
+  you take the key out.
+- **Running now** shows a session that waits on a background task as idle
+  again.
+- **Telegram bots send everything again** from every linked session, with
+  no formatting, and leave a card's message as it was when it closes in OAR.
+  Agents have no `notify`.
+- **Secrets have no descriptions.**
+- **Going back to 0.9.45 or older,** the 0.9.46 downgrade notes apply as
+  well.
+
+### Known issues
+
+- Tool selection: Grok's own built-in tools and Cursor's skills cannot be
+  switched; a Cursor sub-agent keeps its own tools unless sub-agents are
+  off too.
+- Grok's own sub-agents have no Stop in the background-tasks panel: Grok
+  offers no way to stop a single sub-agent.
+- Safe folders apply to Claude, Claude API and DeepSeek sessions only;
+  Copilot, Cursor and Grok sessions raise no Safety check card.
+- On a phone, the ⋮ menu buttons and a milestone's funnel and fold-all button on a project's page are smaller (38 px wide, 24 px high) than the page's other 44 px touch targets.
 ## [0.9.46] — 2026-12-23
 
 Highlights: a relay that keeps going when its disk does not. When the disk

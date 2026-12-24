@@ -7,7 +7,7 @@ import { createQuestionRepository } from '../repositories/question-repository.mj
 import { createRelayAskService } from '../services/relay-ask-service.mjs';
 import { createRelayHeldAnswers } from '../services/relay-held-answers.mjs';
 import { RemoteRelayError } from '../services/remote-relay-client.mjs';
-import { asOwner, asPeer } from '../services/relay-principal-test-harness.mjs';
+import { asAgent, asOwner, asPeer } from '../services/relay-principal-test-harness.mjs';
 import { RELAY_ASK_REMOTE_PATHS } from '../services/relay-ask-link-service.mjs';
 import { REMOTE_RELAY_ERROR_CODES as CODES } from '../../shared/remote-relay-contract.mjs';
 import { questionExpiresAt } from '../../shared/question-timeout.mjs';
@@ -233,6 +233,7 @@ function bootB(x) {
     },
   };
   const lost = [];
+  const changes = { count: 0 };
   let heldIds = 0;
   const heldAnswers = createRelayHeldAnswers({
     db,
@@ -240,6 +241,7 @@ function bootB(x) {
     client,
     newId: () => `held_${++heldIds}`,
     onLost: (held) => lost.push(held),
+    onChange: () => { changes.count += 1; },
     setTimer: () => null,
     clearTimer() {},
     logger: { warn() {} },
@@ -263,7 +265,7 @@ function bootB(x) {
     heldAnswers,
     newAnswerId: () => `ans_b${++answerIds}`,
   });
-  async function call(method, path, { body = {}, params = {}, query = {} } = {}) {
+  async function call(method, path, { body = {}, params = {}, query = {}, agent = false } = {}) {
     const handler = routes.get(`${method} ${path}`);
     assert.ok(handler, `${method} ${path} is registered`);
     const captured = { status: 200, body: null };
@@ -272,7 +274,7 @@ function bootB(x) {
       status(code) { captured.status = code; return res; },
       json(payload) { captured.body = payload; return res; },
     };
-    const req = asOwner({ body, params, query, headers: {} });
+    const req = (agent ? asAgent : asOwner)({ body, params, query, headers: {} });
     await handler(req, res);
     for (let i = 0; i < 8; i += 1) await new Promise((resolve) => setImmediate(resolve));
     return captured;
@@ -290,7 +292,7 @@ function bootB(x) {
     link.down = true;
     xEntry.lastStatus = 'offline';
   }
-  return { db, xEntry, link, heldAnswers, lost, call, answerThere, xReturns, xGoesDown };
+  return { db, xEntry, link, heldAnswers, lost, changes, call, answerThere, xReturns, xGoesDown };
 }
 
 test('B\'s Inbox lists X\'s cards with what B answers there; B\'s person answers an ask, a question, an approval, a Cloud permission, a plan and a move from it', async () => {
@@ -603,7 +605,61 @@ test('a held answer X refuses as answered meanwhile is lost, and the person is t
   await b.heldAnswers.pass();
   assert.equal(b.lost.length, 1, 'told once');
   const inbox = await b.call('GET', '/api/inbox');
-  assert.deepEqual(inbox.body.relays.find((relay) => relay.id === 'rb-x').held.map((answer) => answer.state), ['lost']);
+  assert.deepEqual(inbox.body.relays.find((relay) => relay.id === 'rb-x').held.map((answer) => [answer.state, answer.toldAt]), [['lost', null]], 'not told yet: the Inbox tells it');
+});
+
+test('one browser claims telling a lost answer: the first gets told, every other not, and the Inbox reads again', async () => {
+  const x = bootX();
+  const b = bootB(x);
+  const ask = x.newAsk();
+  b.xGoesDown();
+  const held = await b.answerThere(ask.id, { kind: 'ask', choice: 'SQLite' });
+  const id = held.body.heldAnswer.id;
+  const tell = (heldId = id, options = {}) => b.call('POST', '/api/inbox/held-answers/:id/told', { params: { id: heldId }, ...options });
+  // Still held: nothing to tell.
+  assert.deepEqual([(await tell()).status, (await tell()).body.told], [200, false]);
+  assert.equal((await x.call('POST', '/api/relay-question/:id/answer', { params: { id: ask.id }, body: { choice: 'Postgres' } })).status, 200);
+  await b.xReturns();
+  const before = b.changes.count;
+  const first = await tell();
+  assert.deepEqual([first.status, first.body], [200, { ok: true, told: true }]);
+  assert.equal(b.changes.count, before + 1, 'the other Inboxes read again');
+  const second = await tell();
+  assert.deepEqual(second.body, { ok: true, told: false }, 'told once');
+  assert.equal(b.changes.count, before + 1, 'no read again for a claim that took nothing');
+  const [listed] = b.heldAnswers.list('rb-x');
+  assert.match(listed.toldAt, /^\d{4}-\d\d-\d\dT/);
+  // An id not kept here: 404 with its code (a relay without the route answers no code).
+  const unknown = await tell('held_nope');
+  assert.deepEqual([unknown.status, unknown.body.code], [404, CODES.notFound]);
+  // Only this relay's person: an agent is refused, and nothing is claimed.
+  const fresh = bootB(x);
+  const other = x.newAsk('Other?');
+  fresh.xGoesDown();
+  const kept = await fresh.answerThere(other.id, { kind: 'ask', choice: 'SQLite' });
+  const refused = await fresh.call('POST', '/api/inbox/held-answers/:id/told', { params: { id: kept.body.heldAnswer.id }, agent: true });
+  assert.deepEqual([refused.status, refused.body.code], [403, CODES.forbidden]);
+});
+
+test('a lost answer no longer listed (past its day) or withdrawn is not claimed', async () => {
+  const x = bootX();
+  const b = bootB(x);
+  const ask = x.newAsk();
+  b.xGoesDown();
+  const held = await b.answerThere(ask.id, { kind: 'ask', choice: 'SQLite' });
+  await x.call('POST', '/api/relay-question/:id/answer', { params: { id: ask.id }, body: { choice: 'Postgres' } });
+  await b.xReturns();
+  const id = held.body.heldAnswer.id;
+  b.db.prepare('UPDATE relay_held_answers SET settled_at = ? WHERE id = ?').run(new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString(), id);
+  const late = await b.call('POST', '/api/inbox/held-answers/:id/told', { params: { id } });
+  assert.deepEqual([late.status, late.body.told], [200, false]);
+  const other = x.newAsk('Other?');
+  b.xGoesDown();
+  const withdrawnHeld = await b.answerThere(other.id, { kind: 'ask', choice: 'SQLite' });
+  await b.call('POST', '/api/inbox/held-answers/:id/withdraw', { params: { id: withdrawnHeld.body.heldAnswer.id } });
+  const withdrawn = await b.call('POST', '/api/inbox/held-answers/:id/told', { params: { id: withdrawnHeld.body.heldAnswer.id } });
+  assert.deepEqual([withdrawn.status, withdrawn.body.told], [200, false]);
+  assert.equal(b.heldAnswers.list('rb-x').find((answer) => answer.id === withdrawnHeld.body.heldAnswer.id).toldAt, undefined, 'only a lost answer says toldAt');
 });
 
 test('the person withdraws a held answer before it goes out; it never does', async () => {

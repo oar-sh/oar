@@ -242,7 +242,7 @@ test('a waiting question opens its conversation in place of nothing, never out o
   ui.noteConversationShown('conv-plover', 'none');
   assert.equal(ui.isConversationAutoOpenHeld(), false);
   await loadRelayQuestions(null);
-  assert.deepEqual(jumps, [['conv-kestrel', { history: 'replace' }]], 'nothing open: it replaces');
+  assert.deepEqual(jumps, [['conv-kestrel', { history: 'replace', automatic: true }]], 'nothing open: it replaces, not as the person\'s open');
   await wait(50);
 });
 

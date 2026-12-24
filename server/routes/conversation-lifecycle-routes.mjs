@@ -9,6 +9,7 @@ import { randomUUID } from 'crypto';
 import { sessionLaunchMutex } from '../services/session-launch-mutex-service.mjs';
 import { admitRemoteRelayRequest, readRemoteRelayRequest } from '../services/remote-relay-inbound.mjs';
 import { notPerson } from '../services/relay-principal.mjs';
+import { admitSessionWrite } from '../services/agent-session-reach.mjs';
 import { removeClaudeSessionLeftovers } from '../services/claude-session-leftovers.mjs';
 import { DEEPSEEK_USAGE_CHECKPOINTS_TABLE } from '../migrations/0024-deepseek-usage-totals.mjs';
 import { claudeProjectDirSlug } from '../services/claude-session-root-service.mjs';
@@ -324,7 +325,9 @@ export function registerConversationLifecycleRoutes(app, deps, shared) {
   }
 
   app.post('/api/conversation/:id/compact', auth, (req, res) => {
-    const sourceConversationId = req.params.id;
+    const admitted = admitSessionWrite(req, res, { stmts, requestedId: req.params.id, kind: 'person' });
+    if (!admitted) return;
+    const sourceConversationId = admitted.id;
     const compacted = createCompactedConversation(sourceConversationId);
     if (!compacted) return res.status(404).json({ error: 'Conversation not found' });
     // Its provider cannot take a new chat now: nothing was created or archived.
@@ -517,8 +520,10 @@ export function registerConversationLifecycleRoutes(app, deps, shared) {
   // them (`asksKept`, `asksWithdrawn`).
   app.post('/api/conversation/:id/archive', auth, async (req, res) => {
     if (!admitRemoteRelayRequest(req, res, remoteRelayInbound)) return;
-    const id = String(req.params.id || '').trim();
-    if (!id) return res.status(400).json({ error: 'Missing conversation id' });
+    if (!String(req.params.id || '').trim()) return res.status(400).json({ error: 'Missing conversation id' });
+    const admitted = admitSessionWrite(req, res, { stmts, requestedId: req.params.id, kind: 'archive' });
+    if (!admitted) return;
+    const id = admitted.id;
     const withdrawAsks = String(req.body?.asks || '').trim() === 'withdraw';
     try {
       const outcome = await archiveConversationNow(id, { withdrawAsks });
@@ -938,8 +943,10 @@ export function registerConversationLifecycleRoutes(app, deps, shared) {
   // launches a stopped worker.
   app.post('/api/conversation/:id/unarchive', auth, (req, res) => {
     if (!admitRemoteRelayRequest(req, res, remoteRelayInbound)) return;
-    const id = String(req.params.id || '').trim();
-    if (!id) return res.status(400).json({ error: 'Missing conversation id' });
+    if (!String(req.params.id || '').trim()) return res.status(400).json({ error: 'Missing conversation id' });
+    const admitted = admitSessionWrite(req, res, { stmts, requestedId: req.params.id, kind: 'person' });
+    if (!admitted) return;
+    const id = admitted.id;
     try {
       const existing = stmts.getConvAnyStatus.get(id);
       if (!existing || String(existing.status || '').trim() === 'deleted') {

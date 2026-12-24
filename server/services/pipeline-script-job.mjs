@@ -15,6 +15,7 @@
  * script then runs without a job, as on other systems before (taskkill /T).
  */
 import { spawn as nodeSpawn } from 'node:child_process';
+import { restoreSqliteTempEnv } from './database-file.mjs';
 
 const KEEPER_TYPE = `
 using System;
@@ -89,7 +90,7 @@ export function startScriptJob({ spawnImpl = nodeSpawn, readyTimeoutMs = 30_000,
   return new Promise((resolve) => {
     let keeper;
     try {
-      keeper = spawnImpl('powershell.exe', SCRIPT_JOB_KEEPER_ARGS, { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+      keeper = spawnImpl('powershell.exe', SCRIPT_JOB_KEEPER_ARGS, { env: restoreSqliteTempEnv({ ...process.env }), windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
     } catch (error) {
       warn(`a script runs without a job object: its keeper did not start (${error?.message || error})`);
       resolve(null);

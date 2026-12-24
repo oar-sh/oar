@@ -462,7 +462,12 @@ export function createProjectWarnings({
       const seen = ms(relay?.seenAt);
       if (seen == null) continue;
       for (const session of Array.isArray(relay.sessions) ? relay.sessions : []) {
-        const value = session.working ? seen : Math.min(ms(session.lastActivityAt) ?? -Infinity, seen);
+        // A turn keeps the session active up to the answer; a session that
+        // works only on a background task (it names it in waitingOn; one
+        // with a turn names none) counts by its last activity, as on this
+        // relay (sessionActivity reads turns only).
+        const inTurn = session.working === true && !session.waitingOn;
+        const value = inTurn ? seen : Math.min(ms(session.lastActivityAt) ?? -Infinity, seen);
         if (!Number.isFinite(value)) continue;
         if (session.sliceId) lastBySlice.set(session.sliceId, latest(lastBySlice.get(session.sliceId) ?? null, value));
         byConversation.set(text(session.id), latest(byConversation.get(text(session.id)) ?? null, value));

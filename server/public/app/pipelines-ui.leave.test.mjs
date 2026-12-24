@@ -327,3 +327,187 @@ test('a revision from elsewhere during both saves, the pipeline\'s Save refused 
     assert.match(banner.textContent, /revision 8/);
   }
 });
+
+/** Unsaved pipeline text, a script save out, then Revert, a mirror action or Delete held too. */
+async function scriptSaveAndOwnWriteOut(action) {
+  await unsavedScript();
+  click('[data-pipeline-tab="text"]');
+  await ticks();
+  const text = messages().querySelector('[data-pipeline-text]');
+  text.value = `${text.value}# mine\n`;
+  text.dispatchEvent(new window.Event('input', { bubbles: true }));
+  click('[data-pipeline-tab="scripts"]');
+  await ticks();
+  const held = {};
+  route('PATCH /api/pipelines/ppl_1/scripts/psc_a', () => new Promise((resolve) => { held.script = resolve; }));
+  route(action.route, () => new Promise((resolve) => { held.own = resolve; }));
+  click('[data-script-save]');
+  await ticks();
+  answerYes = true;
+  const button = document.createElement('button');
+  button.dataset[action.data] = action.value;
+  messages().querySelector('.pipeline-editor').append(button);
+  button.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  await ticks();
+  assert.ok(held.script && held.own, `both writes are out (${action.name})`);
+  return held;
+}
+const OWN_WRITES = [
+  { name: 'Revert', route: 'POST /api/pipelines/ppl_1/revert', data: 'pipelineRevert', value: '5' },
+  { name: 'the mirror import', route: 'POST /api/pipelines/ppl_1/mirror/import', data: 'pipelineMirror', value: 'import' },
+  { name: 'Delete', route: 'DELETE /api/pipelines/ppl_1?version=7', data: 'pipelineDelete', value: '' },
+];
+
+test('a revision from elsewhere during a script save that ends while Revert, the mirror or Delete is out, then refused: the banner over the unsaved text', async () => {
+  for (const action of OWN_WRITES) {
+    const held = await scriptSaveAndOwnWriteOut(action);
+    ui.notePipelinesChanged({ action: 'update', pipelineId: 'ppl_1', key: 'demo-1', version: 8 });
+    held.script(scriptAnswer);
+    await ticks();
+    assert.equal(pipelineBanner(), null, `${action.name}: not while it is out`);
+    held.own({ status: 500, refusal: { code: 'WRITE_FAILED', error: 'disk full' } });
+    await ticks(8);
+    const banner = pipelineBanner();
+    assert.ok(banner, `${action.name}: the banner`);
+    assert.match(banner.textContent, /revision 8/);
+  }
+});
+
+test('Revert\'s own revision heard while it is out is no change from elsewhere', async () => {
+  const held = await scriptSaveAndOwnWriteOut(OWN_WRITES[0]);
+  ui.notePipelinesChanged({ action: 'update', pipelineId: 'ppl_1', key: 'demo-1', version: 8 });
+  held.script(scriptAnswer);
+  await ticks();
+  route('GET /api/pipelines/ppl_1', { ok: true, pipeline: pipeline('ppl_1', 8) });
+  held.own({ ok: true, version: 8 });
+  await ticks(8);
+  assert.equal(pipelineBanner(), null);
+  assert.match(messages().textContent, /Reverted to revision 5 \(now revision 8\)\./);
+});
+
+test('a revision from elsewhere while only the pipeline\'s Save is out, refused for another reason: the banner all the same', async () => {
+  await unsavedScript();
+  click('[data-pipeline-tab="text"]');
+  await ticks();
+  const text = messages().querySelector('[data-pipeline-text]');
+  text.value = `${text.value}# mine\n`;
+  text.dispatchEvent(new window.Event('input', { bubbles: true }));
+  let answer;
+  route('POST /api/pipelines/check', { ok: true, errors: [], problems: [], model: null });
+  route('PATCH /api/pipelines/ppl_1', () => new Promise((resolve) => { answer = resolve; }));
+  click('[data-pipeline-save]');
+  await ticks();
+  assert.ok(answer, 'the Save is out');
+  ui.notePipelinesChanged({ action: 'update', pipelineId: 'ppl_1', key: 'demo-1', version: 8 });
+  assert.equal(pipelineBanner(), null, 'not while it is out');
+  answer({ status: 500, refusal: { code: 'WRITE_FAILED', error: 'disk full' } });
+  await ticks(8);
+  const banner = pipelineBanner();
+  assert.ok(banner, 'the banner');
+  assert.match(banner.textContent, /revision 8/);
+});
+
+// A conflict refusal keeps its banner, whatever was heard while the write was
+// out: a revision up to the server's number is that one, a later one is named
+// in it. Keep mine stays where the refusal puts it (Save, Make active, Delete).
+const REFUSED_WRITES = [
+  { name: 'Save', route: 'PATCH /api/pipelines/ppl_1', data: 'pipelineSave', value: '1', keep: true },
+  { name: 'Make active', route: 'PATCH /api/pipelines/ppl_1', data: 'pipelineState', value: 'active', keep: true },
+  { name: 'Revert', route: 'POST /api/pipelines/ppl_1/revert', data: 'pipelineRevert', value: '5', keep: false },
+  { name: 'the mirror import', route: 'POST /api/pipelines/ppl_1/mirror/import', data: 'pipelineMirror', value: 'import', keep: false },
+  { name: 'Delete', route: 'DELETE /api/pipelines/ppl_1?version=7', data: 'pipelineDelete', value: '', keep: true },
+];
+
+/** ppl_1 at revision 7, its text unsaved or not, and one of its writes out. */
+async function ownWriteOut(action, { unsaved }) {
+  await unsavedScript();
+  click('[data-pipeline-tab="text"]');
+  await ticks();
+  if (unsaved) {
+    const text = messages().querySelector('[data-pipeline-text]');
+    text.value = `${text.value}# mine\n`;
+    text.dispatchEvent(new window.Event('input', { bubbles: true }));
+  }
+  let answer;
+  route('POST /api/pipelines/check', { ok: true, errors: [], problems: [], model: null });
+  route(action.route, () => new Promise((resolve) => { answer = resolve; }));
+  answerYes = true;
+  const button = document.createElement('button');
+  button.dataset[action.data] = action.value;
+  messages().querySelector('.pipeline-editor').append(button);
+  button.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  await ticks();
+  assert.ok(answer, `${action.name} is out`);
+  return (body) => answer(body);
+}
+const conflictAt = (version) => ({ status: 409, refusal: { code: 'PIPELINE_CONFLICT', error: 'changed elsewhere', details: version === undefined ? {} : { version, by: { kind: 'agent' } } } });
+const keepMine = () => pipelineBanner()?.querySelector('[data-pipeline-keep-mine]') || null;
+
+test('a conflict refusal keeps its banner over a revision heard while it was out: lower, equal or higher than the server\'s, clean or unsaved', async () => {
+  for (const action of REFUSED_WRITES) {
+    for (const unsaved of [false, true]) {
+      for (const heard of [8, 9, 10]) {
+        const at = `${action.name}, ${unsaved ? 'unsaved' : 'clean'}, heard ${heard}`;
+        const answer = await ownWriteOut(action, { unsaved });
+        ui.notePipelinesChanged({ action: 'update', pipelineId: 'ppl_1', key: 'demo-1', version: heard });
+        assert.equal(pipelineBanner(), null, `${at}: not while it is out`);
+        calls.length = 0;
+        answer(conflictAt(9));
+        await ticks(8);
+        const banner = pipelineBanner();
+        assert.ok(banner, `${at}: the banner`);
+        assert.match(banner.textContent, heard > 9 ? /revision 10/ : /revision 9/, at);
+        if (heard <= 9) assert.match(banner.textContent, /by an agent/, `${at}: the refusal's own words`);
+        assert.equal(Boolean(keepMine()), action.keep, `${at}: Keep mine as before`);
+        assert.ok(!calls.includes('GET /api/pipelines/ppl_1'), `${at}: not read again`);
+        assert.equal(openId(), 'ppl_1');
+      }
+    }
+  }
+});
+
+test('a conflict refusal without the server\'s number keeps its banner', async () => {
+  for (const action of REFUSED_WRITES) {
+    for (const unsaved of [false, true]) {
+      const at = `${action.name}, ${unsaved ? 'unsaved' : 'clean'}`;
+      const answer = await ownWriteOut(action, { unsaved });
+      ui.notePipelinesChanged({ action: 'update', pipelineId: 'ppl_1', key: 'demo-1', version: 8 });
+      calls.length = 0;
+      answer(conflictAt(undefined));
+      await ticks(8);
+      const banner = pipelineBanner();
+      assert.ok(banner, `${at}: the banner`);
+      assert.doesNotMatch(banner.textContent, /revision 8/, at);
+      assert.equal(Boolean(keepMine()), action.keep, `${at}: Keep mine as before`);
+      assert.ok(!calls.includes('GET /api/pipelines/ppl_1'), `${at}: not read again`);
+    }
+  }
+});
+
+test('another refusal with a clean editor reads the heard revision, as before', async () => {
+  for (const action of REFUSED_WRITES) {
+    const answer = await ownWriteOut(action, { unsaved: false });
+    ui.notePipelinesChanged({ action: 'update', pipelineId: 'ppl_1', key: 'demo-1', version: 8 });
+    route('GET /api/pipelines/ppl_1', { ok: true, pipeline: pipeline('ppl_1', 8) });
+    calls.length = 0;
+    answer({ status: 500, refusal: { code: 'WRITE_FAILED', error: 'disk full' } });
+    await ticks(8);
+    assert.ok(calls.includes('GET /api/pipelines/ppl_1'), `${action.name}: revision 8 read`);
+    assert.equal(pipelineBanner(), null, action.name);
+  }
+});
+
+test('a conflict refusal while a script save is out: its banner stays, and the newer revision is named once the script save answers', async () => {
+  for (const action of OWN_WRITES) {
+    const held = await scriptSaveAndOwnWriteOut(action);
+    ui.notePipelinesChanged({ action: 'update', pipelineId: 'ppl_1', key: 'demo-1', version: 10 });
+    held.own(conflictAt(9));
+    await ticks(8);
+    assert.match(pipelineBanner()?.textContent || '', /revision 9/, `${action.name}: the refusal's banner`);
+    assert.doesNotMatch(pipelineBanner().textContent, /revision 10/, `${action.name}: not weighed while the script save is out`);
+    held.script(scriptAnswer);
+    await ticks(8);
+    assert.match(pipelineBanner()?.textContent || '', /revision 10/, `${action.name}: named once it answers`);
+    assert.equal(Boolean(keepMine()), action.name === 'Delete', `${action.name}: Keep mine as before`);
+  }
+});

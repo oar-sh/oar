@@ -10,11 +10,11 @@
 
 import {
   REMOTE_RELAY_CALL_FAILED,
-  REMOTE_RELAY_TOOL_DESCRIPTION,
   REMOTE_RELAY_TOOL_NAME,
   cloneRemoteRelayToolInputSchema,
   executeRemoteRelayTool,
   formatRemoteRelayToolResult,
+  remoteRelayToolDescription,
 } from '../../shared/remote-relay-tool-core.mjs';
 
 /**
@@ -37,7 +37,7 @@ export function buildCopilotRemoteRelayTool({
 } = {}) {
   return {
     name: REMOTE_RELAY_TOOL_NAME,
-    description: REMOTE_RELAY_TOOL_DESCRIPTION,
+    description: remoteRelayToolDescription(),
     parameters: cloneRemoteRelayToolInputSchema(),
     skipPermission: true,
     handler: async (args, invocation) => {

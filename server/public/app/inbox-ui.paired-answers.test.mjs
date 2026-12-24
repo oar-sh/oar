@@ -7,7 +7,7 @@ import { JSDOM } from 'jsdom';
 // A paired relay's card answered in this Inbox against the real index.html:
 // what is sent (kind, answer id, the card's question), an answer held while
 // that relay does not answer, the same answer id when sent again, Withdraw,
-// and a lost answer told once in this browser.
+// and a lost answer told once, by the page that claims it on the relay.
 const indexHtml = await readFile(fileURLToPath(new URL('../index.html', import.meta.url)), 'utf8');
 const dom = new JSDOM(indexHtml, { url: 'http://localhost/' });
 globalThis.window = dom.window;
@@ -36,6 +36,9 @@ const board = {
 let lab = { ...LAB, items: [far], held: [] };
 let answerReply = { status: 200, body: { ok: true, answerId: 'x' } };
 let withdrawReply = { status: 200, body: { ok: true } };
+// The relay's claims on telling a lost answer: told once, then listed as told.
+const toldHere = new Map();
+let toldReply = null;
 const posts = [];
 let inboxLoads = 0;
 
@@ -45,11 +48,19 @@ globalThis.fetch = async (rawUrl, opts = {}) => {
   let reply = { status: 200, body: {} };
   if (url.pathname === '/api/inbox') {
     inboxLoads += 1;
-    reply.body = { relays: [{ id: 'self', name: 'bench-relay', self: true, reachable: true, items: [] }, lab], pending: 0, pairedAnswers: true };
+    const listed = { ...lab, held: lab.held.map((answer) => (toldHere.has(answer.id) ? { ...answer, toldAt: toldHere.get(answer.id) } : answer)) };
+    reply.body = { relays: [{ id: 'self', name: 'bench-relay', self: true, reachable: true, items: [] }, listed], pending: 0, pairedAnswers: true };
   } else if (method === 'POST') {
     posts.push({ path: url.pathname, body: JSON.parse(String(opts.body || '{}')), timed: !!opts.signal });
-    reply = url.pathname.endsWith('/withdraw') ? withdrawReply : answerReply;
+    const told = url.pathname.match(/^\/api\/inbox\/held-answers\/([^/]+)\/told$/);
+    if (told && toldReply) reply = toldReply;
+    else if (told) {
+      const id = decodeURIComponent(told[1]);
+      reply.body = { ok: true, told: !toldHere.has(id) };
+      if (!toldHere.has(id)) toldHere.set(id, created);
+    } else reply = url.pathname.endsWith('/withdraw') ? withdrawReply : answerReply;
   }
+  if (typeof reply.body === 'string') return new Response(reply.body, { status: reply.status, headers: { 'Content-Type': 'text/html' } });
   return new Response(JSON.stringify(reply.body), { status: reply.status, headers: { 'Content-Type': 'application/json' } });
 };
 
@@ -144,20 +155,85 @@ test('a plan-only plan card asks before an action that leaves plan mode', async 
   assert.equal(posts[0].body.kind, 'plan');
 });
 
-test('a lost answer is told once in this browser', async () => {
-  lab = {
-    ...LAB,
-    items: [far],
-    held: [{ id: 'h9', relayId: 'r-lab', cardKind: 'ask', cardId: 'far', action: 'answer', answer: { choice: 'Tonight' }, card: { question: far.question }, state: 'lost', lastError: 'That card is closed there.', createdAt: created, settledAt: created, tries: 3 }],
-  };
+const lostAnswer = (id) => ({ id, relayId: 'r-lab', cardKind: 'ask', cardId: 'far', action: 'answer', answer: { choice: 'Tonight' }, card: { question: far.question }, state: 'lost', lastError: 'That card is closed there.', createdAt: created, settledAt: created, tries: 3, toldAt: null });
+const toldPosts = () => posts.filter((entry) => entry.path.endsWith('/told')).map((entry) => entry.path);
+let visibility = 'visible';
+Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => visibility });
+const show = async (state) => {
+  visibility = state;
+  document.dispatchEvent(new dom.window.Event('visibilitychange'));
+  await settle();
+};
+
+test('a lost answer is told once: this page claims it on the relay, then the list says it is told', async () => {
+  lab = { ...LAB, items: [far], held: [lostAnswer('h9')] };
+  posts.length = 0;
   clearNotice();
   await refreshInbox();
   await settle();
   assert.equal(notice(), 'Your answer to "Run the migration tonight?" did not reach lab-relay: That card is closed there.');
+  assert.deepEqual(toldPosts(), ['/api/inbox/held-answers/h9/told']);
+  assert.equal(posts.at(-1).timed, true, 'the claim waits a bounded time');
   assert.match(document.querySelector('[data-item-id="far"] .inbox-held-lost').textContent, /Lost: That card is closed there\./);
   clearNotice();
   await refreshInbox();
   await settle();
   assert.equal(notice(), '', 'not told again');
+  assert.deepEqual(toldPosts(), ['/api/inbox/held-answers/h9/told'], 'listed as told: not claimed again');
   assert.deepEqual(JSON.parse(localStorage.getItem('oar_inbox_lost_told')), ['h9']);
+});
+
+test('another browser claimed it first: nothing is told here', async () => {
+  lab = { ...LAB, items: [far], held: [lostAnswer('h10')] };
+  toldReply = { status: 200, body: { ok: true, told: false } };
+  posts.length = 0;
+  clearNotice();
+  await refreshInbox();
+  await settle();
+  toldReply = null;
+  assert.deepEqual(toldPosts(), ['/api/inbox/held-answers/h10/told']);
+  assert.equal(notice(), '', 'told: false tells nothing');
+  assert.equal(localStorage.getItem('oar_inbox_lost_told'), null, 'nothing listed is in the mark: the key goes');
+});
+
+test('a hidden page claims nothing; shown, it looks again with the same list, once', async () => {
+  lab = { ...LAB, items: [far], held: [lostAnswer('h11')] };
+  posts.length = 0;
+  clearNotice();
+  visibility = 'hidden';
+  await refreshInbox();
+  await settle();
+  await refreshInbox();
+  await settle();
+  assert.deepEqual(toldPosts(), [], 'not claimed while hidden');
+  await show('visible');
+  assert.deepEqual(toldPosts(), ['/api/inbox/held-answers/h11/told']);
+  assert.match(notice(), /^Your answer to "Run the migration tonight\?" did not reach lab-relay/);
+  await show('hidden');
+  await show('visible');
+  assert.deepEqual(toldPosts(), ['/api/inbox/held-answers/h11/told'], 'one listener, no claim when nothing waits');
+});
+
+test('a relay without the route: told from the mark; an answer the relay no longer keeps: nothing', async () => {
+  lab = { ...LAB, items: [far], held: [lostAnswer('h12')] };
+  toldReply = { status: 404, body: '<!doctype html><title>Not Found</title>' };
+  posts.length = 0;
+  clearNotice();
+  await refreshInbox();
+  await settle();
+  assert.match(notice(), /^Your answer to "Run the migration tonight\?"/);
+  assert.ok(JSON.parse(localStorage.getItem('oar_inbox_lost_told')).includes('h12'));
+  clearNotice();
+  await refreshInbox();
+  await settle();
+  assert.equal(notice(), '', 'not twice from the mark');
+  assert.equal(toldPosts().length, 2, 'one claim per list, no loop');
+  lab = { ...LAB, items: [far], held: [lostAnswer('h13')] };
+  toldReply = { status: 404, body: { error: 'No held answer with that id.', code: 'REMOTE_RELAY_NOT_FOUND' } };
+  clearNotice();
+  await refreshInbox();
+  await settle();
+  toldReply = null;
+  assert.equal(notice(), '', 'gone: no notice, no error');
+  assert.equal(localStorage.getItem('oar_inbox_lost_told'), null);
 });

@@ -33,7 +33,7 @@ const MANUAL = { kind: 'manual', actor: { kind: 'person', conversationId: 'conv-
 const lines = (...parts) => parts.join('\n');
 const SHA = 'ab'.repeat(32);
 
-const gpuText = (key, { relay = '', timeout = 0 } = {}) => lines(
+const gpuText = (key, { relay = '', timeout = 0, skip = false } = {}) => lines(
   '---',
   `pipeline: ${key}`,
   'version: 1',
@@ -47,6 +47,7 @@ const gpuText = (key, { relay = '', timeout = 0 } = {}) => lines(
   '    inputs: { id: inputs.id }',
   '    command: ["python", "a.py", "{{inputs.id}}", "{{run.marker}}", "{{run.id}}"]',
   ...(timeout ? [`    timeout_minutes: ${timeout}`] : []),
+  ...(skip ? ['    failure: { skip: true }'] : []),
   '    outputs: [{ name: n, type: number }, { name: mesh, type: file, required: false }]',
   '  b:',
   '    type: script',
@@ -382,6 +383,26 @@ test('timeout and cancel here end the process tree; a restart fails the attempt 
   assert.deepEqual([lost.state, lost.error.code], ['failed', 'lost_on_restart']);
 });
 
+test('failure.skip: a script past its timeout is stopped as a failed one would be; a late exit changes nothing', async () => {
+  const clock = fakeClock();
+  const home = relay({ texts: [gpuText('gpu', { timeout: 1, skip: true })], clock });
+  home.runner.slowKill = true;
+  const runId = await home.start('gpu');
+  const call = home.runner.last();
+  await clock.tick(60_000, home);
+  assert.equal(call.killed, 'cancelled', 'the stop is asked as for a failed step');
+  const a = home.step(runId, 'a');
+  assert.deepEqual([a.state, a.error.code, a.error.after, a.outputs], ['skipped', 'timeout', 'failure', null]);
+  // The process ends late with outputs: the skipped row keeps its error, nothing reads them.
+  call.end({ ok: true, outputs: { n: 7 } });
+  await clock.tick(1_000, home);
+  const after = home.engine.readRun(runId);
+  assert.deepEqual(after.steps.map((step) => [step.segment, step.state]), [['a', 'skipped'], ['b', 'skipped']]);
+  assert.deepEqual([after.steps[0].error.code, after.steps[0].outputs], ['timeout', null]);
+  assert.equal(home.runner.calls.length, 1, 'b never starts');
+  assert.deepEqual([after.run.state, after.run.skippedAfterFailure], ['succeeded', 1]);
+});
+
 const handlerOf = (r, stepId) => JSON.parse(r.db.prepare('SELECT handler_json FROM pipeline_steps WHERE id = ?').get(stepId).handler_json);
 const rowOf = (r, runId, stepId) => r.engine.readRun(runId).steps.find((step) => step.id === stepId);
 const gpuLine = (r) => r.resources.line().map((entry) => [entry.stepId, entry.granted]);
@@ -411,6 +432,51 @@ test('a crash while a script runs here: pid and start time match, so its tree is
   assert.deepEqual(home.runner.probe.killed, [4001]);
   assert.equal(home.runner.calls.length, 3);
   assert.equal(home.engine.readRun(runId).run.state, 'succeeded');
+});
+
+// A tree ended at the restart that takes a moment to exit (a killed leader counts as alive until it is reaped).
+const lingering = (probe) => {
+  probe.killTree = async (pid) => {
+    probe.killed.push(pid);
+    return true;
+  };
+};
+
+test('a crash, and the tree it ends takes a moment to exit: the new attempt follows within the short looks, not after the orphan look', async () => {
+  const clock = fakeClock();
+  const home = relay({ texts: [gpuText('gpu')], clock });
+  const runId = await home.start('gpu');
+  const first = home.step(runId, 'a');
+  lingering(home.runner.probe);
+  await home.crash();
+  assert.deepEqual(home.runner.probe.killed, [4001]);
+  assert.match(home.step(runId, 'a').waitReason, /\(pid 4001\) was ended after the restart; waiting for it to exit/);
+  await clock.tick(PIPELINE_SCRIPT_LIMITS.exitPollMs * 3, home);
+  assert.equal(home.runner.calls.length, 1, 'no second copy while the first lives');
+  home.runner.probe.procs.get(4001).alive = false;
+  await clock.tick(PIPELINE_SCRIPT_LIMITS.exitPollMs, home);
+  const lost = rowOf(home, runId, first.id);
+  assert.deepEqual([lost.state, lost.error.code], ['failed', 'lost_on_restart']);
+  assert.match(lost.error.message, /\(pid 4001\) were ended/);
+  assert.deepEqual([home.step(runId, 'a').attempt, home.step(runId, 'a').state], [2, 'running']);
+  assert.deepEqual(gpuLine(home), [[home.step(runId, 'a').id, true]]);
+});
+
+test('a crash, and the tree it ends outlives the short looks: the step keeps the GPU and is looked at like an orphan', async () => {
+  const clock = fakeClock();
+  const home = relay({ texts: [gpuText('gpu')], clock });
+  const runId = await home.start('gpu');
+  const first = home.step(runId, 'a');
+  lingering(home.runner.probe);
+  await home.crash();
+  await clock.tick(PIPELINE_SCRIPT_LIMITS.exitWaitMs, home);
+  home.runner.probe.procs.get(4001).alive = false;
+  await clock.tick(PIPELINE_SCRIPT_LIMITS.exitPollMs, home);
+  assert.deepEqual([home.step(runId, 'a').id, home.step(runId, 'a').state], [first.id, 'running'], 'past the short looks, the next look is the orphan look');
+  assert.deepEqual(gpuLine(home), [[first.id, true]]);
+  await clock.tick(PIPELINE_SCRIPT_LIMITS.orphanPollMs, home);
+  assert.match(rowOf(home, runId, first.id).error.message, /\(pid 4001\) were ended/);
+  assert.deepEqual([home.step(runId, 'a').attempt, home.step(runId, 'a').state], [2, 'running']);
 });
 
 test('a crash, then the pid belongs to another process: nothing is killed, the step keeps the GPU and waits; a second boot changes nothing; once that pid ends the line moves on', async () => {
@@ -463,6 +529,28 @@ test('a crash before the start time was written: nothing is killed and the step 
   home.engine.controlRun(runId, { action: 'cancel', actor: OWNER });
   await flush(home.engine);
   assert.deepEqual(gpuLine(home), []);
+});
+
+test('a waiting orphan step ended elsewhere: its next look finds the step over and stops, the pid is not looked at again', async () => {
+  const clock = fakeClock();
+  const home = relay({ texts: [gpuText('gpu')], clock });
+  const runId = await home.start('gpu');
+  home.runner.probe.procs.set(4001, { at: 'another start', alive: true });
+  await home.crash();
+  const waiting = home.step(runId, 'a');
+  assert.match(waiting.waitReason, /now belongs to/);
+  // Ended without the handler hearing of it, so its look stays armed.
+  home.db.prepare("UPDATE pipeline_steps SET state = 'cancelled' WHERE id = ?").run(waiting.id);
+  const { probe } = home.runner;
+  const alive = probe.alive;
+  let looks = 0;
+  probe.alive = (pid) => {
+    if (pid === 4001) looks += 1;
+    return alive.call(probe, pid);
+  };
+  await clock.tick(PIPELINE_SCRIPT_LIMITS.orphanPollMs * 3, home);
+  assert.equal(looks, 0);
+  assert.equal(home.step(runId, 'a').state, 'cancelled');
 });
 
 test('a crash and the script\'s process is gone: no kill, the attempt is lost and a new one runs', async () => {
@@ -1135,6 +1223,24 @@ test('a ticket whose relay crashes while its script runs: after the restart the 
   box.runner.last().end({ ok: true, outputs: { n: 1 } });
   await flush(box.engine);
   assert.deepEqual(recordsOf(box), []);
+});
+
+test('a ticket whose relay crashes, and the process it ends takes a moment to exit: the hold goes within the short looks and the next attempt runs', async () => {
+  const { clock, box, entry } = pair();
+  const call = peerCalls(box, entry);
+  await call(startBody());
+  await flush(box.engine);
+  const first = box.runner.last();
+  lingering(box.runner.probe);
+
+  await box.crash();
+  assert.deepEqual(box.runner.probe.killed, [first.pid]);
+  assert.deepEqual(lineOf(box), [[holdRow, true]]);
+  assert.equal((await call(startBody({ attempt: 2 }))).body.state, 'waiting', 'never two copies at once');
+  box.runner.probe.procs.get(first.pid).alive = false;
+  await clock.tick(PIPELINE_SCRIPT_LIMITS.exitPollMs, box);
+  assert.equal(box.runner.calls.length, 2, 'the next attempt runs once that pid is gone');
+  assert.deepEqual(recordsOf(box).map((one) => one.attempt), [2]);
 });
 
 test('a ticket whose relay crashes while the launch still runs after the spawn: the record was written at the spawn, so the pid is held over and the next attempt waits', async () => {

@@ -55,7 +55,42 @@ export const AUTH_SESSION_PROOF_MESSAGE = 'This browser is not signed in here (t
 export const AUTH_COOKIE_UPGRADE_MESSAGE = 'This browser signed in before browser sessions: its page trades the cookie at POST /api/auth/session first.';
 export const AUTH_UPGRADE_PENDING_MESSAGE = 'This browser\'s cookie was traded for a session a moment ago (another tab); its session key is on its way.';
 export const AUTH_RELAY_TOOL_REQUIRED_MESSAGE = 'An agent starts a session with relay_tool create_session (relay "this"), where this relay\'s rules for agents apply: whether this session may start sessions, the number running, and the owner\'s Allow.';
-export const AUTH_FILE_CAPABILITY_MESSAGE = 'This file link is no longer valid (expired, for another file, or its browser session was signed out). Open the file again.';
+// An agent token's own request for a session that is neither its own nor one
+// it started (server/services/agent-session-reach.mjs): what to use instead.
+const AGENT_SESSION_WAYS = Object.freeze({
+  settings: [AUTH_ERROR_CODES.relayToolRequired, 'change its title, group or folder with relay_tool update_session (relay "this"), where this relay\'s rule for agents and the owner\'s Allow apply.'],
+  archive: [AUTH_ERROR_CODES.relayToolRequired, 'archive it with relay_tool archive (relay "this").'],
+  stop: [AUTH_ERROR_CODES.relayToolRequired, 'stop its turn with relay_tool stop (relay "this").'],
+  billing: [AUTH_ERROR_CODES.relayToolRequired, 'switch its billing with relay_tool send and its provider argument (relay "this").'],
+  person: [AUTH_ERROR_CODES.personRequired, 'this is the owner\'s, or the agent of that session or of the session that started it.'],
+});
+export const AGENT_SESSION_WRITE_KINDS = Object.freeze(Object.keys(AGENT_SESSION_WAYS));
+
+// An agent token's own POST /api/message (server/services/agent-session-reach.mjs:
+// agentMaySendDirectly): a prompt goes through relay_tool send.
+export const AUTH_DIRECT_SEND_MESSAGE = 'An agent token prompts a session only with relay_tool send (relay "this" and the session\'s id), where this relay\'s rules for agents apply: the loop guard, the hop and rate limits, the ask-mode card and the model check. A session does not prompt itself. Nothing was sent.';
+
+// The CLI token's (`oar agent-token`): the same way, or the person's switch.
+export const AUTH_DIRECT_SEND_CLI_MESSAGE = 'The CLI token prompts a session with relay_tool send (relay "this" and the session\'s id), where this relay\'s rules for agents apply: the loop guard, the hop and rate limits, the ask-mode card and the model check. Or the person allows host scripts to prompt directly in Settings → Security → "Direct prompts from host scripts". Nothing was sent.';
+
+/** The 403 body for an agent token's own send (`cli`: the CLI token's). */
+export function agentDirectSendRefusal(sessionId, { cli = false } = {}) {
+  const id = String(sessionId ?? '').replace(/[^\w.:-]+/g, '').slice(0, 80) || 'unknown';
+  return { ok: false, code: AUTH_ERROR_CODES.relayToolRequired, session: id, error: cli === true ? AUTH_DIRECT_SEND_CLI_MESSAGE : AUTH_DIRECT_SEND_MESSAGE };
+}
+
+/** The 403 body for an agent token's write to a session it may not change directly. */
+export function agentSessionRefusal(kind, sessionId) {
+  const [code, way] = AGENT_SESSION_WAYS[kind] || AGENT_SESSION_WAYS.person;
+  const id = String(sessionId ?? '').replace(/[^\w.:-]+/g, '').slice(0, 80) || 'unknown';
+  return {
+    ok: false,
+    code,
+    session: id,
+    error: `Session ${id} is neither this agent's own session nor one it started: ${way} Nothing was changed.`,
+  };
+}
+export const AUTH_FILE_CAPABILITY_MESSAGE ='This file link is no longer valid (expired, for another file, or its browser session was signed out). Open the file again.';
 export const FILE_PROTECTED_MESSAGE = 'Refused: OAR\'s file routes never read, change, move or delete the relay\'s own secrets file, database or config, or a folder holding them.';
 export const AUTH_AGENT_TOKEN_HINT ='The relay token is no longer in the config; use OAR_AGENT_TOKEN';
 
@@ -135,25 +170,27 @@ const TABLE = [
   ['GET', '/api/openai-image-presets', A, A],
 
   // ── Prompt and session life (owner_approved ignored, plan-only and
-  // mayCreateSessions held, as for a remote caller: decided in the routes)
+  // mayCreateSessions held, as for a remote caller: decided in the routes).
+  // The R rows that change a session: an agent token's own request only for
+  // its own session or one it started (server/services/agent-session-reach.mjs).
   ['POST', '/api/message', R, A],
   ['POST', '/api/conversation/bootstrap', R, A],
-  ['POST', '/api/conversation/:conversationId/cancel-turn', A, A],
-  ['POST', '/api/conversation/:conversationId/cancel-queued-turn', A, D],
-  ['POST', '/api/conversation/:conversationId/subagent/:subagentRunId/cancel', A, D],
-  ['POST', '/api/conversation/:conversationId/background-task/:taskId/stop', A, D],
-  ['POST', '/api/conversation/:id/archive', A, A],
-  ['POST', '/api/conversation/:id/unarchive', A, D],
-  ['POST', '/api/conversation/:id/compact', A, D],
-  ['POST', '/api/conversation/:id/relaunch-with-workspace-root', A, D],
-  ['POST', '/api/conversation/:id/workspace-root', A, D],
+  ['POST', '/api/conversation/:conversationId/cancel-turn', R, A],
+  ['POST', '/api/conversation/:conversationId/cancel-queued-turn', R, D],
+  ['POST', '/api/conversation/:conversationId/subagent/:subagentRunId/cancel', R, D],
+  ['POST', '/api/conversation/:conversationId/background-task/:taskId/stop', R, D],
+  ['POST', '/api/conversation/:id/archive', R, A],
+  ['POST', '/api/conversation/:id/unarchive', R, D],
+  ['POST', '/api/conversation/:id/compact', R, D],
+  ['POST', '/api/conversation/:id/relaunch-with-workspace-root', R, D],
+  ['POST', '/api/conversation/:id/workspace-root', R, D],
   ['POST', '/api/conversation/:id/refresh-history', A, D],
-  ['POST', '/api/conversation/:id/billing', A, D],
-  ['PATCH', '/api/conversation/:id', A, D],
+  ['POST', '/api/conversation/:id/billing', R, D],
+  ['PATCH', '/api/conversation/:id', R, D],
   ['PATCH', '/api/conversation/:id/settings', R, R],
   ['PATCH', '/api/conversation/:id/preferences', R, D],
-  ['PATCH', '/api/conversation/:id/draft', A, D],
-  ['PATCH', '/api/conversation/:id/message/:messageId/pin', A, D],
+  ['PATCH', '/api/conversation/:id/draft', R, D],
+  ['PATCH', '/api/conversation/:id/message/:messageId/pin', R, D],
 
   // ── Worker plumbing
   ['POST', '/api/response', A, D],
@@ -222,6 +259,7 @@ const TABLE = [
   ['POST', '/api/inbox/relays/:relayId/asks/:id/answer', D, D],
   ['POST', '/api/inbox/relays/:relayId/asks/:id/dismiss', D, D],
   ['POST', '/api/inbox/held-answers/:id/withdraw', D, D],
+  ['POST', '/api/inbox/held-answers/:id/told', D, D],
   ['POST', '/api/projects/:projectId/verifications/:verificationId/answer', D, D],
   ['POST', '/api/projects/:projectId/rule-proposals/:proposalId/answer', D, D],
   ['POST', '/api/projects/:projectId/repo-proposals/:proposalId/answer', D, D],
@@ -389,12 +427,12 @@ const TABLE = [
   ['POST', '/api/previews', R, D],
   ['DELETE', '/api/previews/:token', R, D],
 
-  // ── Conversation groups: reads; moving a session into an existing group
-  // or out of one. Creating, renaming, deleting, stopping and archiving
-  // groups are the person's.
+  // ── Conversation groups: reads; moving a session (an agent token: its own
+  // or one it started) into an existing group or out of one. Creating,
+  // renaming, deleting, stopping and archiving groups are the person's.
   ['GET', '/api/conversation-groups', A, A],
   ['PUT', '/api/conversation/:id/group', R, D],
-  ['DELETE', '/api/conversation/:id/group', A, D],
+  ['DELETE', '/api/conversation/:id/group', R, D],
 
   // ── Restart: the queued restart only, and its cancel (§3.5)
   ['POST', '/api/relay/shutdown', R, D],
@@ -608,6 +646,8 @@ export const PERSON_ONLY_ROUTES = Object.freeze([
   'POST /api/settings/task-stall-minutes',
   'POST /api/settings/preview-max-live',
   'POST /api/settings/restart-resume',
+  'GET /api/settings/cli-direct-send',
+  'POST /api/settings/cli-direct-send',
   'POST /api/settings/project-placement',
   'POST /api/settings/pwa-app-name',
   'POST /api/settings/windows-autostart',
@@ -664,6 +704,7 @@ export const PERSON_ONLY_ROUTES = Object.freeze([
   'POST /api/bots/:id/sessions/:conversationId',
   'DELETE /api/bots/:id/sessions/:conversationId',
   'POST /api/bots/:id/sessions/:conversationId/default',
+  'POST /api/bots/:id/sessions/:conversationId/mode',
   // Push devices (a subscription would receive card contents)
   'GET /api/push/vapid-public-key',
   'GET /api/push/devices',

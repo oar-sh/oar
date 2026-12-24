@@ -62,6 +62,26 @@ function ensureBanner() {
   return banner;
 }
 
+// The bar's height while it shows: the page starts below it (index.html,
+// body.storage-held). A bar that wraps to more lines (a phone turned,
+// a larger text size) or whose top inset changes (its padding: the keyboard
+// moving the visual viewport) sets it again.
+let barObserver = null;
+function makeRoom(banner) {
+  const root = document.documentElement;
+  const held = !!banner && !banner.hidden;
+  document.body?.classList.toggle('storage-held', held);
+  if (held && !barObserver && typeof ResizeObserver === 'function') {
+    barObserver = new ResizeObserver(() => makeRoom(document.getElementById(BANNER_ID)));
+    barObserver.observe(banner, { box: 'border-box' });
+  }
+  const height = held ? Math.ceil(banner.getBoundingClientRect().height) : 0;
+  if (root.style.getPropertyValue('--storage-hold-height') === `${height}px`) return;
+  root.style.setProperty('--storage-hold-height', `${height}px`);
+  // The phone's list sheet opens under the chat header, which moved.
+  try { window.dispatchEvent(new Event('resize')); } catch {}
+}
+
 function render() {
   if (typeof document === 'undefined') return;
   const banner = hold ? ensureBanner() : document.getElementById(BANNER_ID);
@@ -70,6 +90,7 @@ function render() {
     banner.replaceChildren();
     banner.hidden = true;
     banner.classList.remove('visible');
+    makeRoom(banner);
     return;
   }
   const text = document.createElement('span');
@@ -88,6 +109,7 @@ function render() {
   banner.replaceChildren(...children);
   banner.hidden = false;
   banner.classList.add('visible');
+  makeRoom(banner);
 }
 
 function showResumed() {

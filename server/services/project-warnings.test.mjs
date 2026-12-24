@@ -313,6 +313,21 @@ test('activity: the slice\'s sessions here, the claimer\'s notes, a compacted su
   assert.deepEqual(w.evaluate(ctx.projectId).all.map((x) => x.sliceKey), ['parser']);
 });
 
+test('activity: a paired session working only on a background task counts by its last activity; with a turn (with or without a task) up to the answer', () => {
+  const ctx = relay();
+  addSlices(ctx, ['lexer']);
+  const w = ctx.parts.warnings();
+  ctx.clock.now = T0 + 5 * DAY;
+  const lexerId = ctx.service.readProject('walnut', { historyLimit: 0 }).milestones[0].slices[0].id;
+  const far = (extra) => [{ seenAt: iso(T0 + 5 * DAY), sessions: [{ id: 'conv-far', sliceId: lexerId, working: true, lastActivityAt: iso(T0), ...extra }] }];
+  // A task alone (its wait named): nothing moved since T0, the slice is stale.
+  w.notePaired(ctx.projectId, far({ waitingOn: 'shell task' }));
+  assert.deepEqual(w.evaluate(ctx.projectId).all.map((x) => x.sliceKey), ['lexer']);
+  // A turn, also one with a task beside it (filings names no wait then).
+  w.notePaired(ctx.projectId, far({}));
+  assert.deepEqual(w.evaluate(ctx.projectId).all.map((x) => x.sliceKey), []);
+});
+
 test('activity: a note of the claimer\'s compacted successor here counts as the claimer\'s; another session\'s does not', () => {
   const ctx = relay();
   addSlices(ctx, ['lexer']);

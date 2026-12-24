@@ -202,9 +202,9 @@ export function createTelegramBotService({
     };
   }
 
-  // The sessions a bot is linked to (slice 4): `[{ conversationId, isDefault, archived }]`, oldest first.
+  // The sessions a bot is linked to (slice 4): `[{ conversationId, isDefault, archived, mode }]`, oldest first.
   function linkedSessions(botId) {
-    try { return (links?.listForBot(botId) || []).map(({ conversationId, isDefault, archived }) => ({ conversationId, isDefault, archived: archived === true })); } catch { return []; }
+    try { return (links?.listForBot(botId) || []).map(({ conversationId, isDefault, archived, mode }) => ({ conversationId, isDefault, archived: archived === true, mode: mode || 'all' })); } catch { return []; }
   }
 
   function requireBot(botId) {
@@ -648,14 +648,15 @@ export function createTelegramBotService({
   // ── Outbound (slice 5) ─────────────────────────────────────────────────────
 
   /**
-   * One notice to the bot's linked chat, plain text (split at
-   * TELEGRAM_MESSAGE_LIMIT units, the buttons on the last piece). Resolves
+   * One notice to the bot's linked chat, plain text or, with `entities`,
+   * formatted (split at TELEGRAM_MESSAGE_LIMIT units, the buttons on the last
+   * piece; a formatted piece Telegram refuses goes again plain). Resolves
    * `{ chatId, messages }` with what Telegram sent (`partial: true` when a
    * later piece failed), or null: no linked chat, no token, the bots do not
    * run, or nothing went out (logged, without the token). Never throws.
    * The token stays in here, as it does for the poll.
    */
-  async function sendNotice(botId, { text = '', replyMarkup = null } = {}) {
+  async function sendNotice(botId, { text = '', entities = null, replyMarkup = null } = {}) {
     if (!started) return null;
     let bot = null;
     try { bot = repository.get(botId); } catch {}
@@ -663,13 +664,39 @@ export function createTelegramBotService({
     const token = tokenOf(bot.id);
     if (!token) return null;
     try {
-      const messages = await client(token).sendText({ chatId: bot.chatId, text, replyMarkup, signal: outboundController.signal });
+      const messages = await client(token).sendText({ chatId: bot.chatId, text, entities, replyMarkup, signal: outboundController.signal });
       return { chatId: bot.chatId, messages };
     } catch (error) {
       const code = error instanceof TelegramApiError ? error.code : 'error';
       log('warn', `bot ${bot.id}: a notice could not be sent (${code}): ${error?.message || error}`);
       const sent = Array.isArray(error?.sent) ? error.sent : [];
       return sent.length ? { chatId: bot.chatId, messages: sent, partial: true } : null;
+    }
+  }
+
+  /**
+   * Edits one message the bot sent: its new text (plain, at most
+   * TELEGRAM_MESSAGE_LIMIT units) and no buttons. Resolves true once
+   * Telegram took it, else false: the bots do not run, no token, the
+   * message's chat is no longer the bot's linked chat (an unlinked chat gets
+   * no further edits), or Telegram refused it (a message too old or deleted,
+   * the bot blocked, "message is not modified"), logged once without the
+   * token. Never throws.
+   */
+  async function editNotice(botId, { chatId, messageId, text = '' } = {}) {
+    if (!started) return false;
+    let bot = null;
+    try { bot = repository.get(botId); } catch {}
+    if (!bot || bot.chatId === null || String(chatId ?? '') !== String(bot.chatId)) return false;
+    const token = tokenOf(bot.id);
+    if (!token) return false;
+    try {
+      await client(token).editMessageText({ chatId, messageId, text, replyMarkup: null, signal: outboundController.signal });
+      return true;
+    } catch (error) {
+      const code = error instanceof TelegramApiError ? error.code : 'error';
+      log('warn', `bot ${bot.id}: a sent message could not be edited (${code}): ${error?.message || error}`);
+      return false;
     }
   }
 
@@ -877,6 +904,16 @@ export function createTelegramBotService({
     return getView(bot.id);
   }
 
+  /** The owner's mode of a link: `all` (every reply, card and error) or `agent` (the agent decides). */
+  function setSessionMode(botId, conversationId, mode) {
+    const { bot, conversation } = requireLinkTarget(botId, conversationId);
+    if (!['all', 'agent'].includes(mode)) throw new BotServiceError('mode must be all or agent', { code: 'BOT_LINK_MODE_INVALID' });
+    if (!links.setMode(bot.id, conversation.id, mode)) {
+      throw new BotServiceError('This conversation is not linked to the bot.', { status: 409, code: 'BOT_SESSION_NOT_LINKED' });
+    }
+    return getView(bot.id);
+  }
+
   // replaceToken in webhook mode: before the swap, the old token's
   // deleteWebhook (best effort; resolves whether it went).
   function deleteWebhookWithOldToken(botId) {
@@ -940,9 +977,11 @@ export function createTelegramBotService({
 
   return {
     sendNotice,
+    editNotice,
     linkSession,
     unlinkSession,
     setDefaultSession,
+    setSessionMode,
     start,
     stop,
     dispose: stop,

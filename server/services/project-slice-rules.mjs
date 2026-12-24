@@ -66,9 +66,10 @@ export function claimTakenBy(actor, slice) {
 
 // PROJECT_CONFLICT's text: what changed, who changed it, and how to retry
 // (a slice's refusal carries the slice as it is now in details.slice). The
-// person reads it on the projects page, in plain words.
+// person reads it on the projects page, in plain words; the page reloads on
+// it by itself, so the text does not ask for a reload.
 export function versionConflictText(kind, wanted, now, who, at, person = false) {
-  if (person) return `the ${kind} was changed by ${who}${at ? ` at ${at}` : ''} after this page showed it, so your change was not saved: reload the page and try again`;
+  if (person) return `the ${kind} was changed by ${who}${at ? ` at ${at}` : ''} after this page showed it, so your change was not saved: the page now shows it as it is; make your change again if it still holds`;
   const retry = kind === 'slice'
     ? `the slice as it is now is in details.slice: if your change still holds, retry with version ${now}`
     : 're-read and retry if still valid';

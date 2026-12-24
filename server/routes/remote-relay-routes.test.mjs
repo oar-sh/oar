@@ -9,6 +9,7 @@ import { createRemoteRelayRegistry } from '../services/remote-relay-registry-ser
 import { createRemoteRelayPairing } from '../services/remote-relay-pairing.mjs';
 import { RemoteRelayError } from '../services/remote-relay-client.mjs';
 import { tagPrincipal } from '../services/relay-principal.mjs';
+import { createSessionProjectRefs } from '../services/session-project-ref.mjs';
 import { REMOTE_RELAY_ERROR_CODES, REMOTE_RELAY_SETTING_KEYS } from '../../shared/remote-relay-contract.mjs';
 
 const OWN_TOKEN = 'o'.repeat(36);
@@ -85,7 +86,7 @@ function identity(overrides = {}) {
   };
 }
 
-function setup({ dispatcher = null, probeAnswers = {}, repository = null, getConversation = null, db = null } = {}) {
+function setup({ dispatcher = null, probeAnswers = {}, repository = null, getConversation = null, db = null, botNotify = null } = {}) {
   const values = new Map([
     [REMOTE_RELAY_SETTING_KEYS.instanceId, JSON.stringify(OWN_ID)],
   ]);
@@ -119,7 +120,7 @@ function setup({ dispatcher = null, probeAnswers = {}, repository = null, getCon
   const app = createMockApp();
   const auth = (_req, _res, next) => next();
   const remoteRelayInbound = { listRelays: () => [], inboundEnabled: () => true };
-  registerRemoteRelayRoutes(app, { auth, registry, pairing, dispatcher, remoteRelayInbound, ...(db ? { db } : {}) });
+  registerRemoteRelayRoutes(app, { auth, registry, pairing, dispatcher, remoteRelayInbound, ...(db ? { db } : {}), ...(botNotify ? { botNotify } : {}) });
   const route = (key) => {
     const handlers = app.routes.get(key);
     assert.ok(handlers, `${key} is registered`);
@@ -945,4 +946,41 @@ test('the tool endpoint: a step token reaches the dispatcher with step_result fo
   assert.equal(other.statusCode, 403);
   assert.equal(other.body.code, 'AUTH_CONVERSATION_MISMATCH');
   assert.equal(calls.length, 2, 'none of the refused calls reached the dispatcher');
+});
+
+test('notify goes to the bots for the session the agent token is bound to, never a session the body names', async () => {
+  const calls = [];
+  const dispatched = [];
+  const botNotify = { async call(input) { calls.push(input); return { status: 200, body: { ok: true, sent: ['bot'] } }; } };
+  const dispatcher = { async dispatch(input) { dispatched.push(input); return { status: 200, body: { ok: true } }; }, inflight: () => 0 };
+  const { route } = setup({ dispatcher, botNotify });
+  const agentReq = (body) => tagPrincipal({ body, headers: {} }, { kind: 'agent', agentKind: 's', conversationId: 'c-own' });
+
+  const unnamed = await callRoute(route('POST /api/remote-relays/tool'), agentReq({ action: 'notify', args: { text: 'hi' } }));
+  assert.equal(unnamed.statusCode, 200);
+  const named = await callRoute(route('POST /api/remote-relays/tool'), agentReq({ conversationId: 'c-own', action: 'notify', args: { text: 'hi' } }));
+  assert.equal(named.statusCode, 200);
+  const other = await callRoute(route('POST /api/remote-relays/tool'), agentReq({ conversationId: 'c-other', action: 'notify', args: { text: 'hi' } }));
+  assert.equal(other.body.code, 'AUTH_CONVERSATION_MISMATCH');
+  assert.deepEqual(calls.map((call) => call.conversationId), ['c-own', 'c-own']);
+  assert.deepEqual(calls[0].args, { text: 'hi' });
+  assert.equal(dispatched.length, 0, 'notify never reaches the dispatcher');
+});
+
+test('notify is refused for an import session, as its other session actions are', async () => {
+  const db = new Database(':memory:');
+  applySchema(db);
+  const NOW = '2026-12-12T00:00:00.000Z';
+  db.prepare(`INSERT INTO conversations (id, title, sdk_session_id, status, created_at, updated_at) VALUES ('c-imp', 'Import', 'c-imp', 'active', ?, ?)`).run(NOW, NOW);
+  createSessionProjectRefs({ db, selfRelayId: () => OWN_ID }).writeImport('c-imp', 'prj-draft');
+  const calls = [];
+  const botNotify = { async call(input) { calls.push(input); return { status: 200, body: { ok: true } }; } };
+  const dispatcher = { async dispatch() { return { status: 200, body: { ok: true } }; }, inflight: () => 0 };
+  const { route } = setup({ dispatcher, botNotify, db });
+  const req = tagPrincipal({ body: { action: 'notify', args: { text: 'hi' } }, headers: {} }, { kind: 'agent', agentKind: 's', conversationId: 'c-imp' });
+  const answer = await callRoute(route('POST /api/remote-relays/tool'), req);
+  assert.equal(answer.statusCode, 403);
+  assert.equal(answer.body.code, 'PROJECT_IMPORT_ONLY');
+  assert.equal(calls.length, 0);
+  db.close();
 });

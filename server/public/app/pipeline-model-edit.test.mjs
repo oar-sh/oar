@@ -12,6 +12,7 @@ import {
   RESERVED_SEGMENT_KEYS,
   SEGMENT_KEY_RE,
   addSegment,
+  arrangedPositions,
   checkWire,
   connectWire,
   controlKeyProblem,
@@ -269,19 +270,22 @@ test('setAt and getAt: set, remove, and empty maps above it go (not a segment)',
   assert.deepEqual(setAt(MODEL, ['nothing', 'here'], undefined), MODEL);
 });
 
-test('layout: given positions are kept; the rest is laid out by wire depth', () => {
+test('layout: with no positions the pipeline is arranged; given positions are kept', () => {
   const { positions, placed } = layoutOf(MODEL);
   assert.equal(placed, true);
-  assert.deepEqual(positions.get(INPUTS_NODE), [40, 40]);
-  assert.deepEqual(positions.get('design'), [300, 40]);
-  assert.deepEqual(positions.get('review'), [560, 40]);
-  assert.deepEqual(positions.get('gate'), [560, 190]);
+  assert.deepEqual(positions, arrangedPositions(MODEL));
+  assert.deepEqual(positions.get(INPUTS_NODE), [40, positions.get(INPUTS_NODE)[1]]);
+  assert.ok(positions.get(INPUTS_NODE)[0] < positions.get('design')[0]);
+  assert.ok(positions.get('design')[0] < positions.get('review')[0]);
+  assert.equal(positions.get('review')[0], positions.get('gate')[0], 'review and gate share the column after design');
   const laid = withAutoLayout(MODEL);
-  assert.deepEqual(Object.keys(laid.layout), [INPUTS_NODE, 'design', 'review', 'gate']);
+  assert.deepEqual(Object.keys(laid.layout).sort(), [INPUTS_NODE, 'design', 'gate', 'review'].sort());
   assert.equal(withAutoLayout(laid), laid, 'a full layout stays');
   const { model, problems } = roundTrip(laid);
   assert.deepEqual(problems, []);
-  assert.deepEqual(model.layout.design, [300, 40]);
+  assert.deepEqual(model.layout.design, laid.layout.design);
+  const moved = moveNode(laid, 'design', [900, 700]);
+  assert.deepEqual(layoutOf(moved).positions.get('design'), [900, 700], 'a hand-placed position is not arranged away');
 });
 
 test('problemsByNode: by the segment a path names, the rest the pipeline\'s', () => {

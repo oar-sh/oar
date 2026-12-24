@@ -153,6 +153,34 @@ export function startCodeFrom(payload, bot) {
   return { code, link, expiresAt: toText(payload?.expiresAt) };
 }
 
+// ─── What a linked session sends ────────────────────────────────────────────
+
+// A link's mode, the owner's choice: every reply, card and error of the
+// session (`all`, the default), or what its agent decides (`agent`).
+export const BOT_LINK_MODE_OPTIONS = Object.freeze([
+  Object.freeze({ value: 'all', label: 'Every reply' }),
+  Object.freeze({ value: 'agent', label: 'Agent decides' }),
+]);
+export const BOT_LINK_MODE_HELP = 'Agent decides: only the replies to what you wrote in Telegram, urgent cards, the flags above, and what the agent sends itself.';
+
+/** The bot's linked sessions as Settings lists them: `[{ conversationId, title, mode, isDefault, archived }]`. */
+export function linkedSessionRows(bot, titleOf = () => '') {
+  return (Array.isArray(bot?.sessions) ? bot.sessions : [])
+    .filter((link) => toText(link?.conversationId))
+    .map((link) => ({
+      conversationId: toText(link.conversationId),
+      title: toText(titleOf(link.conversationId)) || 'Untitled session',
+      mode: link.mode === 'agent' ? 'agent' : 'all',
+      isDefault: link.isDefault === true,
+      archived: link.archived === true,
+    }));
+}
+
+/** The body of POST /api/bots/:id/sessions/:conversationId/mode, or null for a mode that is not one. */
+export function sessionModeRequest(mode) {
+  return BOT_LINK_MODE_OPTIONS.some((option) => option.value === mode) ? { mode } : null;
+}
+
 // ─── Inbound mode (slice 7) ─────────────────────────────────────────────────
 
 /**

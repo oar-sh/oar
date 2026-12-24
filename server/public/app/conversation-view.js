@@ -169,6 +169,7 @@ import { buildInFlightSnapshotKey } from './in-flight-snapshot.mjs';
 import { computeStablePrefixLength, planListPatch } from './streaming-dom-patch.mjs';
 import { prefixToolActivityEmoji } from './tool-activity-emoji.mjs';
 import { conversationPayloadCache, windowPageInfo } from './conversation-payload-cache.mjs';
+import { appendNewerPage, forgetOwnSend, lastRelayRow, markOwnSendRow, rowsKeptOnMerge } from './own-sends-since-open.mjs';
 import { noteConversationShown } from './session-history-ui.js';
 
 const CONVERSATION_HISTORY_PAGE_SIZE = 20;
@@ -484,11 +485,7 @@ const conversationFutureLoader = createInfiniteLoader({
     if (!IS_SHARED_VIEW) conversationPayloadCache.addNewer(currentId, ordered, { hasMoreNewer: page.hasMore });
     let inserted = 0;
     withSuspendedSeparatorSync(() => {
-      for (const m of ordered) {
-        const msgId = String(m?.id || '').trim() || null;
-        const node = appendMessage(m, false, msgId, true, null, false);
-        if (node) inserted += 1;
-      }
+      inserted = appendNewerPage(getMessagesElement(), ordered, (m, msgId) => appendMessage(m, false, msgId, true, null, false));
     });
     syncSeparatorsNow();
     setConversationHistoryState({
@@ -1534,6 +1531,7 @@ function createMessageNode(msg, msgId = null, force = false) {
   div.dataset.messageTextFingerprint = fingerprint.text || '';
   div.dataset.messageTimestamp = String(msg?.timestamp || '').trim();
   if (fingerprint.sourceMessageId) div.dataset.sourceMessageId = fingerprint.sourceMessageId;
+  markOwnSendRow(div, msg);
   setAgentExchangeRow(div, msg, msgId);
 
   const label = msg.role === 'user' ? 'You' : '';
@@ -3521,6 +3519,7 @@ async function resendStoppedSteer(conversationId, markerId) {
     if (!r) {
       if (!hasSendEchoArrived(clientMessageId)) {
         dropOptimisticBubble();
+        forgetOwnSend(clientMessageId);
         showTransientRelayNotice(refusal || 'Could not resend the message. Please try again.', refusal ? 8000 : undefined);
         return;
       }
@@ -4340,10 +4339,10 @@ export function renderMessages(msgs, scroll = true, meta = {}) {
     || ordered[0]?.timestamp
     || '',
   ).trim();
-  const newestMessageId = String(meta.historyNewestMessageId || ordered[ordered.length - 1]?.id || '').trim();
+  const newestMessageId = String(meta.historyNewestMessageId || lastRelayRow(ordered)?.id || '').trim();
   const newestMessageTimestamp = String(
     pageInfo?.newerCursor?.afterTimestamp
-    || ordered[ordered.length - 1]?.timestamp
+    || lastRelayRow(ordered)?.timestamp
     || '',
   ).trim();
   el.innerHTML = hasMoreOlder ? buildHistoryLoadMoreMarkup(false) : '';
@@ -4712,7 +4711,7 @@ export function mergeMessagesIntoTranscript(previousMessages, msgs, meta = {}) {
   const ordered = sortConversationMessages(msgs || []);
   const snapshotKey = buildMessageSnapshotKey(ordered, meta);
   if (snapshotKey === lastRenderedMessageSnapshotKey) return false;
-  const previousById = new Map((previousMessages || []).map((m) => [String(m?.id || '').trim(), m]));
+  const previousById = new Map(rowsKeptOnMerge(previousMessages, ordered, el, seenMessageIds).map((m) => [String(m?.id || '').trim(), m]));
   const messageById = new Map(ordered.map((m) => [String(m?.id || '').trim(), m]).filter(([id]) => !!id));
   let previousId = '';
   withSuspendedSeparatorSync(() => {
@@ -5024,6 +5023,7 @@ export async function sendMessage() {
         clearPendingUserMessage(clientMessageId);
         const pendingNode = document.querySelector(`[data-message-id="${clientMessageId}"]`);
         pendingNode?.remove();
+        forgetOwnSend(clientMessageId);
         pendingUserMessageIds.delete(clientMessageId);
         seenMessageIds.delete(clientMessageId);
       }

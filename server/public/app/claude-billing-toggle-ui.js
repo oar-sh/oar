@@ -12,6 +12,7 @@ import {
   claudeBillingSwitchedText,
   claudeBillingToggleModel,
 } from './claude-billing-toggle.mjs';
+import { noteTakenPreferences } from './conversation-preferences.mjs';
 import { conversations, currentConvId, showTransientRelayNotice } from './store.js';
 import { conversationBillingState, onConversationBillingChange, setConversationBilling } from './usage-limit-ui.js';
 
@@ -188,6 +189,8 @@ export async function switchClaudeBilling(conversationId, to) {
     return result;
   }
   if (result.changed && result.provider === 'claude-api') warnCacheConversationId = id;
+  // A transcript answer asked before the switch must not put the older side back.
+  if (result.provider) noteTakenPreferences(id, { runtimeProviderType: result.provider, ...(result.billing ? { billing: result.billing } : {}) });
   if (result.billing) setConversationBilling(id, result.billing);
   else followBilling(id, { provider: result.provider });
   if (result.changed) showTransientRelayNotice(claudeBillingSwitchedText(result.provider), 6000);

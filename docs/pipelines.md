@@ -543,8 +543,10 @@ collect:
   retries holds the run with a card: **Retry this item**, **Drop this item
   and go on** or **Stop run**.
 - The item steps show `[split item 3 of 10 (index 2)]` on their cards, and the
-  fanout's step reads *items 3/10 done, 4 running*; failed and dropped
-  items are added when there are any (*items 9/10 done, 1 failed*).
+  fanout's step reads *items 3/10 done, 4 running*; failed, dropped and
+  skipped items are added when there are any (*items 9/10 done, 1 failed*,
+  *2 skipped after failure*). An item step with `failure: { skip: true }`
+  that runs out of retries is skipped in its item instead of holding the run.
 
 ### script
 
@@ -693,8 +695,9 @@ one:
 - While the child works, the step reads *child run N running* (or queued,
   or *waiting for the owner*). A child that fails, is skipped or is
   cancelled fails the step (`child_failed`, `child_skipped`,
-  `child_cancelled`); the failure policy applies, except that a cancelled
-  child is not retried. Cancelling the step, a send-back past it, or the end
+  `child_cancelled`; `child_stopped` when its owner stopped it); the failure
+  policy applies, except that a cancelled child is not retried, and
+  `failure.skip` never skips a cancelled or stopped child. Cancelling the step, a send-back past it, or the end
   of the run cancels the child.
 - One call tree holds at most 1000 runs; a call past that, past 3 levels or
   back into a calling pipeline fails the step without a retry.
@@ -914,7 +917,10 @@ fit.
 
 A step is `waiting`, `ready`, `running`, `held`, `succeeded`, `failed`,
 `skipped` or `cancelled`. A segment that a route did not choose is skipped,
-and so is a segment whose required input comes from a skipped one. While a
+and so is a segment whose required input comes from a skipped one. A step
+that failed under `failure: { skip: true }` is skipped too; it keeps its
+error and reads *skipped after failure* (see
+[Failures](#failures-retries-and-send-backs)). While a
 step waits, its wait text says why: *waiting for GPU (2nd in line)*, *session
 cap: ...*, *in the queue (2nd in line)* for a run, and so on.
 
@@ -934,6 +940,7 @@ failure:
   retries: 1        # new attempts of the same segment (default 0)
   then: draft       # after that, send the work back here (default stop)
   max_sendbacks: 2  # how often (default 2)
+  skip: false       # true: once the retries are spent, skip the step and go on
 ```
 
 When a step fails:
@@ -945,6 +952,30 @@ When a step fails:
    that depends on it runs again; segments that do not depend on it keep
    their results.
 3. Otherwise the run holds and asks you on a card (see below).
+
+With `skip: true` (and no `then`; the two together are a problem), a step
+that has no retries left ends `skipped` instead of holding the run. It keeps
+its error, marked *skipped after failure*; its outputs are left out, even
+ones a failed agent result carried. What needs its outputs is skipped as for
+any skipped step, an input marked `required: false` runs without the value,
+and the rest of the run goes on. A run whose steps were all skipped this way
+still ends `succeeded`; the run head, `read_run` (`skippedAfterFailure`) and
+`run_pipeline` with `wait_seconds` (`skippedAfterFailure` next to the outputs)
+give the count. A step skipped after a timeout is stopped first, as a failed
+one is, and a result that comes later changes nothing. **Send back** still
+works on such a step while the run goes on; **Retry** does not (the step did
+not fail).
+
+Some failures hold the run even with `skip: true`, because they are a
+decision or a fault, not a step that failed in its work: a step cancelled by
+you (`cancelled_by_control`), a called child cancelled (by you, an agent or on
+the paired relay) or stopped by its owner (`child_cancelled`,
+`child_stopped`), a step lost or not sent again after a relay restart, a stop
+at a limit card that did not go through, a handler error and a segment type
+the relay cannot run (`no_handler`). A call cycle, a call too deep or past the
+tree's size and `fanout_too_many` do skip; their error is kept and shown. An
+OAR older than this one reads `skip` as an unknown property: there the
+pipeline has a problem and cannot run until the key is removed.
 
 A step lost to a relay restart gets one free attempt that does not count as a
 retry.
@@ -1170,7 +1201,7 @@ render:
   | `program` | Runs |
   | --------- | ---- |
   | `auto` (default) | By the ending: `.py` python, `.sh` and `.bash` bash, `.js`, `.mjs` and `.cjs` node, `.ps1` powershell, `.cmd` and `.bat` cmd. On Linux and macOS a script with no known ending runs as its own program when it starts with `#!`. On Windows `auto` never picks bash (it could be WSL's, which sees other paths): choose it |
-  | `python` | `python3`, else `python`; on Windows `py -3`, else `python` |
+  | `python` | `python3`, else `python`; on Windows `py -3`, else `python` (a Python installed from the Microsoft Store counts; the Store's placeholder, which only opens the Store, does not) |
   | `bash` | `bash` |
   | `node` | The relay's own Node.js |
   | `powershell` | `pwsh`; on Windows `pwsh`, else `powershell`; always with `-NoProfile -NonInteractive -ExecutionPolicy Bypass -File` |
@@ -1343,7 +1374,8 @@ render:
   This holds only for the skipped segment's own outputs: a segment that
   needs them is skipped as after any skipped segment, and a required run
   output read from it fails the run (*output m missing*), so declare such an
-  output `required: false`.
+  output `required: false`. The same holds for a step skipped after it failed
+  (`failure.skip`).
 
 ### Relay conditions
 
@@ -1764,6 +1796,13 @@ The editor has six tabs:
   port, and select a segment to edit its properties in the panel beside it.
   A wire the pipeline cannot take is refused with the reason (*Not wired:
   ...*). **Delete** or **Backspace** removes the selected wire or segment.
+  A line is a soft curve where that keeps it clear of the cards, else it
+  runs at right angles around them, and it goes straight into its card for
+  the last stretch. In very large or crowded layouts some lines may cross
+  cards; **Arrange** fixes it: it lays all
+  segments out anew in columns, from the inputs on the left; a
+  pipeline without positions (a new or imported text) is arranged when it
+  opens, and positions you placed stay until you press **Arrange**.
 - **Text**: the file itself, checked as you type, with each error and problem
   marked on its line. Text with errors cannot be edited on the canvas until
   it reads again.
@@ -1839,7 +1878,8 @@ are dimmed, a held step has a warning border, and a gate that waits for
 you glows. Wires into running steps move. The steps of fan-out items show
 only in the step list. The head of the run says which revision it runs
 (*revision 3 (the pipeline is at 5 now)*), when it started and ended, why
-it waits, its error and its inputs. A held run reads *Held: ... Answer here
+it waits, its error, how many steps were skipped after failure, and its
+inputs. A held run reads *Held: ... Answer here
 or on its card in the Inbox.* and shows each question with its buttons: a
 gate's question, details and options, with a field for a typed answer; a
 failed step's **Retry**, **Send back to** and **Stop run**; the 20-jumps
@@ -1888,6 +1928,9 @@ without writing them into the file:
 
 - A secret is never shown again: the list shows only names and when each was
   set, changed and last used.
+- A secret can have a **description** (which bot, which platform), plain
+  text up to 200 characters, shown under its name and edited in place.
+  It is not part of the value.
 - Wherever a value would show up (the step's outputs, its error texts, the
   HTTP answer), it is replaced by `[secret NAME]`, also in its URL-encoded,
   JSON-escaped and lowercased forms.
@@ -1946,7 +1989,9 @@ project:
   progress when the step starts, implemented when it succeeds, verified when
   a check of it passes or you choose an option that goes on at a gate. A
   failure or a send-back adds a note; a segment the run's route leaves out
-  is dropped. A fan-out body segment is one slice for all its items.
+  is dropped. A step skipped by its own policy (`failure.skip`, `offline:
+  skip`) adds a note and leaves its slice as it is. A fan-out body segment
+  is one slice for all its items.
 - The run is the source: editing a slice does not steer the run, and a move
   the project refuses becomes a note instead.
 - If the project or milestone cannot be found, or the milestone is not
@@ -2273,7 +2318,7 @@ inclusive; a property without a default is unset.
 | `type` | Required: `agent`, `script`, `image`, `check`, `owner_gate`, `branch`, `http`, `fanout`, `join`, `pipeline`, `wait_control`, `resources`, `pick` |
 | `inputs` | The wiring, see [Wiring inputs](#wiring-inputs) |
 | `outputs` | A list of ports |
-| `failure` | `retries` (≥ 0, default 0), `then` (a segment or `stop`, default `stop`), `max_sendbacks` (≥ 0, default 2) |
+| `failure` | `retries` (≥ 0, default 0), `then` (a segment or `stop`, default `stop`), `max_sendbacks` (≥ 0, default 2), `skip` (true or false, default false; not with `then`) |
 | `executor` | Overrides the pipeline's executor for this segment |
 
 ### Per type

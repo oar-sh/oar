@@ -91,6 +91,7 @@ import { refreshRemoteRelaysSection } from './remote-relays-settings.js';
 import { hideSigninQr, refreshSecuritySection } from './security-settings.js';
 import { refreshSecretsSection } from './secrets-settings.js';
 import { refreshPipelineFolderSection } from './pipeline-folder-settings.js';
+import { refreshCliDirectSendSection } from './cli-direct-send-settings.js';
 import { refreshProjectPlacementSection } from './project-placement-settings.js';
 import { clearPairingCode, refreshBrowserLinkSection } from './browser-link-settings.js';
 import { clearBotStartCodes, refreshBotsSection } from './bots-settings.js';
@@ -2040,6 +2041,7 @@ export function openSettingsModal(tab, providerTab) {
   void refreshSecuritySection();
   void refreshSecretsSection();
   void refreshPipelineFolderSection();
+  void refreshCliDirectSendSection();
   void refreshBrowserLinkSection();
   void refreshBotsSection();
   void refreshAgentSessionsSection();

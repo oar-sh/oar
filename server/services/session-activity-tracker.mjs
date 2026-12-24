@@ -357,6 +357,7 @@ export function createSessionActivityTracker({
           entry.lastActivityAt = at;
         }
         known.description = toText(raw.description) || known.description;
+        known.command = toText(raw.command).slice(0, 2000) || known.command;
         known.toolUseId = toText(raw.toolUseId) || known.toolUseId;
         known.taskRunId = taskRunId || known.taskRunId;
         known.summary = toText(raw.summary) || known.summary;
@@ -400,6 +401,8 @@ export function createSessionActivityTracker({
         taskType: toText(raw.taskType),
         kind: taskKindOf(raw.taskType),
         description: toText(raw.description).slice(0, 500),
+        // A shell task's command line, for `describe(…, { commands })`.
+        command: toText(raw.command).slice(0, 2000) || null,
         startedAtMs: taskStartedAtMs || revived?.startedAtMs || at,
         lastActivityAtMs: at,
         summary: toText(raw.summary) || null,
@@ -654,9 +657,11 @@ export function createSessionActivityTracker({
   /**
    * `{ state, tasks, lastActivityAt, turnSince }` of one conversation.
    * `tasks` lists the running ones, then up to five that ended within the
-   * hour, newest first.
+   * hour, newest first. With `commands`, a live shell task also carries its
+   * `command` (for project-filings.mjs, which keeps it to itself; the
+   * other readers never get it).
    */
-  function describe(conversationId) {
+  function describe(conversationId, { commands = false } = {}) {
     const id = toText(conversationId);
     const entry = sessions.get(id) || null;
     const at = now();
@@ -674,7 +679,7 @@ export function createSessionActivityTracker({
       try { unreported = hasUnreportedBackgroundWork(id) === true; } catch {}
     }
     const tasks = [
-      ...live.map(publicTask),
+      ...live.map((task) => (commands && task.command ? { ...publicTask(task), command: task.command } : publicTask(task))),
       ...(unreported ? [{
         id: UNREPORTED_BACKGROUND_TASK_ID,
         kind: 'unknown',

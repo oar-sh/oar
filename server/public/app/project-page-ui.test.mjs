@@ -1784,7 +1784,7 @@ test('drag a slice: the page holds its repaints while the row moves and paints o
   }
 });
 
-test('drag a milestone under a search: it lands right next to its target, a hidden open one keeps its order, a closed one left out its place', async () => {
+test('drag a milestone under a search: it lands right next to its target, a hidden open one keeps its order, a closed one left out stays put', async () => {
   window.localStorage.clear();
   // Beds, Shed (parked), Raised beds, Done (closed).
   moreMilestones = [SHED, BEDS, SHUT];
@@ -1815,6 +1815,41 @@ test('drag a milestone under a search: it lands right next to its target, a hidd
     await wait(30);
     const sent = requests.find((request) => request.path === '/api/projects/prj_walnut/milestones/order');
     assert.deepEqual(sent?.body.order, ['mil_b', 'mil_1', 'mil_p', 'mil_c']);
+    ui.closeProjectPage();
+  } finally {
+    ui.closeProjectPage();
+    [window.requestAnimationFrame, window.cancelAnimationFrame] = frames;
+    moreMilestones = [];
+    window.localStorage.clear();
+  }
+});
+
+test('drag a milestone with the closed ones shown: a closed one is a target like any other', async () => {
+  window.localStorage.clear();
+  // Beds, Done (closed), Raised beds; the funnel on All.
+  moreMilestones = [SHUT, BEDS];
+  const frames = [window.requestAnimationFrame, window.cancelAnimationFrame];
+  window.requestAnimationFrame = () => 1;
+  window.cancelAnimationFrame = () => {};
+  try {
+    host.replaceChildren();
+    await ui.openProjectPage('prj_walnut', { repaint });
+    const folds = () => [...host.querySelectorAll('.project-milestone-fold[data-milestone-id]')];
+    assert.deepEqual(folds().map((fold) => fold.dataset.milestoneId), ['mil_1', 'mil_c', 'mil_b']);
+    host.getBoundingClientRect = () => BOX(0, 0, 600, 4000);
+    folds().forEach((fold, i) => {
+      const row = fold.parentElement.matches('.project-milestone') ? fold.parentElement : fold;
+      row.getBoundingClientRect = () => BOX(0, 100 + i * 60, 600, 50);
+    });
+    const head = host.querySelector('.project-milestone-fold[data-milestone-id="mil_b"] > summary');
+    clear();
+    pointer(head, 'pointerdown', 40, 230);
+    pointer(head, 'pointermove', 40, 240);
+    pointer(document, 'pointermove', 40, 165);
+    pointer(document, 'pointerup', 40, 165);
+    await wait(30);
+    const sent = requests.find((request) => request.path === '/api/projects/prj_walnut/milestones/order');
+    assert.deepEqual(sent?.body.order, ['mil_1', 'mil_b', 'mil_c'], 'right before the closed one');
     ui.closeProjectPage();
   } finally {
     ui.closeProjectPage();

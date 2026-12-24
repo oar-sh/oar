@@ -14,8 +14,13 @@
  *   delivered  that relay took it
  *   lost       that relay refused it for good: the card was answered there
  *              meanwhile (or closed, or is gone), or the pairing may not
- *              answer it; the person is told once
+ *              answer it
  *   withdrawn  the person took it back before it went out
+ *
+ * A lost answer is told to the person once, in the first browser that shows
+ * it (`tell`): told_at is the time that browser claimed it, and a lost answer
+ * listed with no `toldAt` is not told yet. Rows lost before this meaning were
+ * stamped when they were lost, and count as told.
  *
  * A held answer is no answer: the card stays pending on its relay (a turn
  * that waits on it keeps waiting) until the answer is delivered.
@@ -115,7 +120,8 @@ export function createRelayHeldAnswers({
         UPDATE ${HELD_ANSWERS_TABLE} SET state = ?, settled_at = ?, tries = tries + ?, last_code = ?, last_error = ?
         WHERE id = ? AND state = ?
       `),
-      told: db.prepare(`UPDATE ${HELD_ANSWERS_TABLE} SET told_at = ? WHERE id = ? AND told_at IS NULL`),
+      // One browser claims telling the person of a lost answer, while it is listed.
+      tell: db.prepare(`UPDATE ${HELD_ANSWERS_TABLE} SET told_at = ? WHERE id = ? AND state = 'lost' AND settled_at >= ? AND told_at IS NULL`),
     };
   }
   // relay id → the delivery running for it.
@@ -155,6 +161,7 @@ export function createRelayHeldAnswers({
       ...(row.settled_at ? { settledAt: row.settled_at } : {}),
       ...(row.last_code ? { lastCode: row.last_code } : {}),
       ...(row.last_error ? { lastError: row.last_error } : {}),
+      ...(row.state === 'lost' ? { toldAt: row.told_at || null } : {}),
     };
   }
 
@@ -192,11 +199,15 @@ export function createRelayHeldAnswers({
     return shape(sql.get.get(id));
   }
 
+  function listedSince() {
+    return new Date(now() - SETTLED_LISTED_MS).toISOString();
+  }
+
   /** What the Inbox lists for a paired relay: held, and lost or withdrawn in the last day. */
   function list(relayId) {
     if (!available) return [];
     try {
-      return sql.listedOf.all(toText(relayId), new Date(now() - SETTLED_LISTED_MS).toISOString()).map(shape);
+      return sql.listedOf.all(toText(relayId), listedSince()).map(shape);
     } catch {
       return [];
     }
@@ -219,16 +230,28 @@ export function createRelayHeldAnswers({
     return { status: 409, body: { error: `This answer is ${current?.state || row.state} already.`, code: HELD_ANSWER_SETTLED_CODE, heldAnswer: shape(current) } };
   }
 
+  /**
+   * A browser is about to tell the person of a lost answer: `{ status, body }`,
+   * `told: true` for the first claim only. One not lost, told already, or no
+   * longer listed answers `told: false`; one not kept here, 404.
+   */
+  function tell(id) {
+    if (!available) return { status: 503, body: { error: 'Held answers are not available on this relay.', code: REMOTE_RELAY_ERROR_CODES.unsupported } };
+    const row = sql.get.get(toText(id));
+    if (!row) return { status: 404, body: { error: 'No held answer with that id.', code: REMOTE_RELAY_ERROR_CODES.notFound } };
+    const told = sql.tell.run(isoNow(), row.id, listedSince()).changes === 1;
+    if (told) changed();
+    return { status: 200, body: { ok: true, told } };
+  }
+
   function markLost(row, error) {
     const there = error?.remoteBody && typeof error.remoteBody === 'object' ? error.remoteBody : {};
     const code = toText(there.code) || toText(error?.code) || 'REFUSED';
     const text = (toText(there.error) || toText(error?.message) || 'Refused there.').slice(0, 300);
+    // Once: only the call that settles the row goes on. The person is told by
+    // the Inbox (`tell`).
     if (!sql.settle.run('lost', isoNow(), 1, code, text, row.id, 'sending').changes) return;
-    const lost = shape(sql.get.get(row.id));
-    // Told once: the stamp is set by the first and only call.
-    if (sql.told.run(isoNow(), row.id).changes) {
-      try { onLost(lost); } catch (failure) { warn(`lost answer ${row.id} not told: ${toText(failure?.message || failure).slice(0, 200)}`); }
-    }
+    try { onLost(shape(sql.get.get(row.id))); } catch (failure) { warn(`lost answer ${row.id} not noted: ${toText(failure?.message || failure).slice(0, 200)}`); }
   }
 
   async function sendOne(relay, row) {
@@ -321,6 +344,7 @@ export function createRelayHeldAnswers({
     heldCount,
     list,
     withdraw,
+    tell,
     deliver,
     pass,
     start,

@@ -7,7 +7,8 @@ import { PROJECT_REF_COLUMN } from '../migrations/0045-session-project-ref.mjs';
 import { PROJECT_FILINGS_TABLE, PROJECT_FILING_TRIGGERS } from '../migrations/0047-project-filings.mjs';
 import { createQuestionRepository } from '../repositories/question-repository.mjs';
 import { createRelayAskService } from './relay-ask-service.mjs';
-import { createProjectFilings } from './project-filings.mjs';
+import { createProjectFilings, describesCommand } from './project-filings.mjs';
+import { createSessionActivityTracker } from './session-activity-tracker.mjs';
 
 // The read of a project's or a slice's sessions and cards on this relay.
 
@@ -187,4 +188,94 @@ test('the attached groups\' sessions: after the ref\'d ones, once each, none arc
   // With activity: group sessions say whether they work, too.
   const busy = s.filings.ofProject({ homeRelayId: SELF, projectId: 'prj_walnut', withActivity: true, groupIds: ['grp_beds'] });
   assert.deepEqual(busy.sessions.map((row) => [row.id, row.working]), [['conv-parser', false], ['conv-bed', false]]);
+});
+
+test('with activity: a session with only a running background task works and names it; an ended task or none: idle', () => {
+  const s = setup();
+  let clock = Date.parse(AT);
+  const tracker = createSessionActivityTracker({ db: s.db, now: () => clock, setTimer: () => ({}), clearTimer: () => {}, logger: quiet });
+  const filings = createProjectFilings({ db: s.db, selfRelayId: () => SELF, tracker: () => tracker });
+  s.session('conv-kiln', ref());
+  s.session('conv-glaze', ref());
+  s.session('conv-jars', ref());
+  s.session('conv-wheel', ref());
+  const kilnTask = `fire the kiln to cone six ${'and hold it there '.repeat(20)}`;
+  tracker.noteTaskSet('conv-kiln', [{ taskId: 'task-kiln', taskType: 'local_bash', description: kilnTask, startedAt: clock }]);
+  // Ended within the hour: read_session still lists it, it waits on nothing.
+  tracker.noteTaskSet('conv-glaze', [{ taskId: 'task-glaze', taskType: 'local_bash', description: 'mix the glaze', startedAt: clock }]);
+  tracker.noteTaskSettled('conv-glaze', { taskId: 'task-glaze', status: 'completed' });
+  // A turn runs: working as before, no wait named.
+  tracker.noteTaskSet('conv-jars', [{ taskId: 'task-jars', taskType: 'local_bash', description: 'count the clay jars', startedAt: clock }]);
+  s.db.prepare(`INSERT INTO queue (id, conversation_id, text, timestamp, status) VALUES ('q-jars', 'conv-jars', 'go on', ?, 'processing')`).run(AT);
+  clock += 10 * 60 * 1000;
+  assert.deepEqual(tracker.describe('conv-glaze').tasks.map((task) => task.status), ['completed']);
+  const read = filings.ofProject({ homeRelayId: SELF, projectId: 'prj_walnut', withActivity: true });
+  const byId = Object.fromEntries(read.sessions.map((row) => [row.id, row]));
+  assert.equal(byId['conv-kiln'].working, true);
+  assert.ok(byId['conv-kiln'].waitingOn.startsWith('fire the kiln to cone six'), byId['conv-kiln'].waitingOn);
+  assert.ok(byId['conv-kiln'].waitingOn.length <= 200);
+  assert.deepEqual([byId['conv-glaze'].working, 'waitingOn' in byId['conv-glaze']], [false, false]);
+  assert.deepEqual([byId['conv-jars'].working, 'waitingOn' in byId['conv-jars']], [true, false]);
+  assert.deepEqual([byId['conv-wheel'].working, 'waitingOn' in byId['conv-wheel']], [false, false]);
+  // Without a tracker (or one that throws): the turn alone, as before.
+  const bare = createProjectFilings({ db: s.db, selfRelayId: () => SELF, tracker: () => ({ describe() { throw new Error('gone'); } }) })
+    .ofProject({ homeRelayId: SELF, projectId: 'prj_walnut', withActivity: true });
+  assert.deepEqual(bare.sessions.filter((row) => row.working).map((row) => row.id), ['conv-jars']);
+});
+
+test('describesCommand: the same line, a cut or clipped copy of it, the same start scrubbed apart; another text is not', () => {
+  const line = 'make kiln-firing CONE=6 && tail -f logs/kiln.log';
+  assert.equal(describesCommand(line, line), true);
+  assert.equal(describesCommand(`${line.slice(0, 20)}…`, line), true, 'clipped for a page');
+  assert.equal(describesCommand(line.slice(0, 12), line), true, 'cut shorter by the worker');
+  assert.equal(describesCommand(`  ${line.replace(/ /g, '   ')} `, line), true, 'spaces folded');
+  assert.equal(describesCommand('make kiln-firing CONE=6 GLAZE=raw-half-secr', 'make kiln-firing CONE=6 GLAZE=[redacted] && tail'), true, 'scrubbed apart after the shared start');
+  assert.equal(describesCommand('fire the kiln overnight', line), false);
+  assert.equal(describesCommand('', line), false);
+  assert.equal(describesCommand(line, ''), false);
+});
+
+test('with activity: a shell task whose description is its command names the kind, never the command (a Grok terminal, a Copilot shell)', () => {
+  const s = setup();
+  const clock = Date.parse(AT);
+  const tracker = createSessionActivityTracker({ db: s.db, now: () => clock, setTimer: () => ({}), clearTimer: () => {}, logger: quiet });
+  const filings = createProjectFilings({ db: s.db, selfRelayId: () => SELF, tracker: () => tracker });
+  for (const id of ['conv-grok', 'conv-copilot', 'conv-claude']) s.session(id, ref());
+  const MARK = 'KILN-COMMAND-MARKER-7731';
+  const grokCommand = `./fire-kiln.sh --cone 6 --note ${MARK} ${'--hold '.repeat(120)}`;
+  // Grok's terminal: the description is the command cut at 500 characters.
+  tracker.noteTaskSet('conv-grok', [{ taskId: 'term-1', taskType: 'local_bash', description: grokCommand.slice(0, 500), command: grokCommand, startedAt: clock }]);
+  // A Copilot shell without a description: the command stands in for it.
+  tracker.noteTaskSet('conv-copilot', [{ taskId: 'shell-1', taskType: 'local_bash', description: `mix-glaze --batch ${MARK}`, command: `mix-glaze --batch ${MARK}`, startedAt: clock }]);
+  // A description of its own is named, the command is not.
+  tracker.noteTaskSet('conv-claude', [{ taskId: 'bash-1', taskType: 'local_bash', description: 'count the clay jars', command: `count-jars ${MARK}`, startedAt: clock }]);
+  const read = filings.ofProject({ homeRelayId: SELF, projectId: 'prj_walnut', withActivity: true });
+  const byId = Object.fromEntries(read.sessions.map((row) => [row.id, row]));
+  assert.deepEqual(['conv-grok', 'conv-copilot', 'conv-claude'].map((id) => [byId[id].working, byId[id].waitingOn]),
+    [[true, 'shell task'], [true, 'shell task'], [true, 'count the clay jars']]);
+  assert.ok(!JSON.stringify(read).includes(MARK));
+  // The other readers of the tracker never get the command.
+  assert.deepEqual(['conv-grok', 'conv-copilot', 'conv-claude'].map((id) => 'command' in tracker.describe(id).tasks[0]), [false, false, false]);
+  assert.equal(tracker.describe('conv-grok', { commands: true }).tasks[0].command, grokCommand.trim().slice(0, 2000));
+});
+
+test('with activity: a sub-agent of the turn names no wait, a background one does; work not reported since a restart is "background work"', () => {
+  const s = setup();
+  const clock = Date.parse(AT);
+  const unreported = new Set(['conv-restart']);
+  const tracker = createSessionActivityTracker({ db: s.db, now: () => clock, setTimer: () => ({}), clearTimer: () => {}, logger: quiet, hasUnreportedBackgroundWork: (id) => unreported.has(id) });
+  const filings = createProjectFilings({ db: s.db, selfRelayId: () => SELF, tracker: () => tracker });
+  for (const id of ['conv-turn-agent', 'conv-bg-agent', 'conv-restart']) s.session(id, ref());
+  const run = (id, conv, background) => s.db.prepare(`
+    INSERT INTO subagent_runs (id, queue_message_id, conversation_id, display_name, status, started_at, updated_at, background)
+    VALUES (?, 'q-fixture', ?, 'glaze the clay jars', 'running', ?, ?, ?)`).run(id, conv, AT, AT, background);
+  // Its turn's queue row is gone; the run row still says running.
+  run('toolu_fixture_turn', 'conv-turn-agent', 0);
+  run('toolu_fixture_bg', 'conv-bg-agent', 1);
+  assert.equal(tracker.describe('conv-turn-agent').tasks[0].inTurn, true);
+  const read = filings.ofProject({ homeRelayId: SELF, projectId: 'prj_walnut', withActivity: true });
+  const byId = Object.fromEntries(read.sessions.map((row) => [row.id, row]));
+  assert.deepEqual([byId['conv-turn-agent'].working, 'waitingOn' in byId['conv-turn-agent']], [false, false]);
+  assert.deepEqual([byId['conv-bg-agent'].working, byId['conv-bg-agent'].waitingOn], [true, 'glaze the clay jars']);
+  assert.deepEqual([byId['conv-restart'].working, byId['conv-restart'].waitingOn], [true, 'background work']);
 });

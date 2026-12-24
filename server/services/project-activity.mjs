@@ -35,6 +35,9 @@ export const PROJECT_ACTIVITY_ACTION = 'project_activity';
 // Sessions and cards one relay answers at most.
 export const PROJECT_ACTIVITY_ROWS_MAX = 200;
 export const PROJECT_ACTIVITY_TITLE_MAX = 80;
+// What a session that only waits on a background task names: the task's
+// description, clipped (never its output or its command).
+export const PROJECT_ACTIVITY_WAITING_MAX = 80;
 export const PROJECT_ACTIVITY_TIMEOUT_MS = 5_000;
 export const PROJECT_ACTIVITY_CONCURRENCY = 4;
 // A project's paired relays are asked at most this often.
@@ -80,8 +83,18 @@ function cleanSession(row) {
     sliceId: clip(row?.sliceId, ID_MAX) || null,
     working: row?.working === true,
     lastActivityAt: time(row?.lastActivityAt),
+    ...waitingOf(row),
     ...groupOf(row),
   };
+}
+
+// A working session's background task, where it waits on one. A wait
+// that cleans to nothing still says there is one: the stale-work warning
+// tells a task from a turn by it (project-warnings.mjs).
+function waitingOf(row) {
+  const said = row?.working === true && typeof row?.waitingOn === 'string' && row.waitingOn.trim();
+  const waitingOn = said ? cleanHintValue(row.waitingOn, PROJECT_ACTIVITY_WAITING_MAX) || 'background task' : '';
+  return waitingOn ? { waitingOn } : {};
 }
 
 // A group session's mark; a ref'd one has none.

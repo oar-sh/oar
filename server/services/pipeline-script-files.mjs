@@ -49,14 +49,39 @@ export function envPath(env, platform = process.platform) {
   return key && typeof env[key] === 'string' ? env[key] : '';
 }
 
-function defaultIsFile(platform) {
+// The App Installer's stand-in for a Python not installed yet: it only opens
+// the Store.
+const STORE_PLACEHOLDER = 'appinstallerpythonredirector.exe';
+
+/**
+ * Windows: whether `file` is an app-execution alias that starts a program,
+ * as a program from the Microsoft Store is in the WindowsApps folder. stat
+ * cannot open one (EACCES); readlink answers the packaged .exe it starts,
+ * below a WindowsApps folder, and fails on anything that is no link. The App
+ * Installer's placeholder is no program.
+ */
+export function isAppExecutionAlias(file, fsImpl = fs) {
+  let target;
+  try {
+    target = fsImpl.readlinkSync(file);
+  } catch {
+    return false;
+  }
+  if (typeof target !== 'string' || !path.win32.isAbsolute(target)) return false;
+  const parts = path.win32.normalize(target).toLowerCase().split('\\');
+  const exe = parts.pop();
+  return exe.endsWith('.exe') && exe !== STORE_PLACEHOLDER && parts.includes('windowsapps');
+}
+
+/** Whether `file` is a program a step can start (POSIX: executable; Windows: also an app-execution alias). */
+export function defaultIsFile(platform, fsImpl = fs) {
   return (file) => {
     try {
-      if (!fs.statSync(file).isFile()) return false;
-      if (platform !== 'win32') fs.accessSync(file, fs.constants.X_OK);
+      if (!fsImpl.statSync(file).isFile()) return false;
+      if (platform !== 'win32') fsImpl.accessSync(file, fs.constants.X_OK);
       return true;
-    } catch {
-      return false;
+    } catch (error) {
+      return platform === 'win32' && error?.code === 'EACCES' && isAppExecutionAlias(file, fsImpl);
     }
   };
 }

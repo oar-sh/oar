@@ -1,7 +1,8 @@
 // Settings → Security → Secrets: the relay's write-only secret
 // store, which an http pipeline segment reads as {{ secret.NAME }}.
 //
-// The list shows names and times only; no route answers a value, and this
+// The list shows names, descriptions (the owner's note: which bot, which
+// platform; edited in place) and times; no route answers a value, and this
 // page never shows one. A value is typed into a password field, sent once
 // with PUT, and the field is emptied at once, whether the save worked or not.
 // Every route is the person's; agents and paired relays are refused by the
@@ -14,11 +15,13 @@ import { formatRelativeTime } from './remote-relays-settings.js';
 
 export const SECRET_NAME_PATTERN = /^[A-Z][A-Z0-9_]{0,63}$/;
 export const SECRET_VALUE_MAX = 8192;
+export const SECRET_DESCRIPTION_MAX = 200;
 
 let secrets = [];
 let loaded = false;
 let loadError = '';
 const busy = new Set();
+let editing = '';
 let controlsBound = false;
 
 function el(id) {
@@ -39,6 +42,12 @@ export function secretFormProblem(name, value) {
   const text = String(value ?? '');
   if (!text) return 'Enter a value.';
   if (text.length > SECRET_VALUE_MAX) return `A value is ${SECRET_VALUE_MAX} characters at most.`;
+  return '';
+}
+
+/** '' when the description can be sent, else why not. */
+export function secretDescriptionProblem(description) {
+  if (toText(description).length > SECRET_DESCRIPTION_MAX) return `A description is ${SECRET_DESCRIPTION_MAX} characters at most.`;
   return '';
 }
 
@@ -74,7 +83,7 @@ function buildRow(secret, now) {
   const line = document.createElement('div');
   line.className = 'settings-help security-session-meta';
   line.textContent = describeSecret(secret, now);
-  info.append(title, line);
+  info.append(title, buildDescription(secret), line);
   const key = `delete:${name}`;
   const button = document.createElement('button');
   button.type = 'button';
@@ -87,6 +96,51 @@ function buildRow(secret, now) {
   });
   row.append(info, button);
   return row;
+}
+
+// The description under the name: a button that turns into a field. Enter or
+// leaving the field saves, Escape keeps what was there; empty clears it.
+function buildDescription(secret) {
+  const name = secret.name;
+  const text = toText(secret.description);
+  if (editing === name) {
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'secret-description-input';
+    input.maxLength = SECRET_DESCRIPTION_MAX;
+    input.value = text;
+    input.placeholder = 'Which bot, which platform';
+    input.setAttribute('aria-label', `Description of ${name}`);
+    let done = false;
+    const finish = (save) => {
+      if (done) return;
+      done = true;
+      editing = '';
+      if (save && toText(input.value) !== text) void saveDescription(name, input.value);
+      else renderSecrets();
+    };
+    input.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') { event.preventDefault(); finish(true); }
+      else if (event.key === 'Escape') { event.preventDefault(); finish(false); }
+    });
+    input.addEventListener('blur', () => finish(true));
+    queueMicrotask(() => input.focus());
+    return input;
+  }
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'secret-description';
+  button.dataset.empty = text ? 'false' : 'true';
+  button.textContent = busy.has(`describe:${name}`) ? 'Saving…' : text || '—';
+  button.title = 'Edit the description';
+  button.setAttribute('aria-label', text ? `Description of ${name}: ${text}. Edit` : `Add a description to ${name}`);
+  button.disabled = busy.has(`describe:${name}`);
+  button.addEventListener('click', (event) => {
+    event.preventDefault();
+    editing = name;
+    renderSecrets();
+  });
+  return button;
 }
 
 export function renderSecrets(now = Date.now()) {
@@ -114,7 +168,7 @@ async function loadSecrets() {
     if (!payload) return;
     secrets = (Array.isArray(payload.secrets) ? payload.secrets : [])
       .filter((secret) => secret && toText(secret.name))
-      .map(({ name, createdAt, updatedAt, lastUsedAt }) => ({ name: toText(name), createdAt, updatedAt, lastUsedAt }));
+      .map(({ name, description, createdAt, updatedAt, lastUsedAt }) => ({ name: toText(name), description: toText(description), createdAt, updatedAt, lastUsedAt }));
     loaded = true;
     loadError = '';
   } catch (error) {
@@ -122,12 +176,17 @@ async function loadSecrets() {
   }
 }
 
-/** Sets or replaces one secret; the value field is emptied either way. */
-export async function saveSecret(name, value) {
+/**
+ * Sets or replaces one secret; the value field is emptied either way. A
+ * description is sent only when one was typed, so replacing a value keeps
+ * the description it has.
+ */
+export async function saveSecret(name, value, description = '') {
   const valueInput = el('secrets-value-input');
   if (valueInput) valueInput.value = '';
   const key = toText(name);
-  const problem = secretFormProblem(key, value);
+  const note = toText(description);
+  const problem = secretFormProblem(key, value) || secretDescriptionProblem(note);
   if (problem) {
     setStatus('secrets-form-status', 'error', problem);
     return false;
@@ -138,10 +197,12 @@ export async function saveSecret(name, value) {
   try {
     const payload = await apiFetchOrThrow(`/api/settings/secrets/${encodeURIComponent(key)}`, {
       method: 'PUT',
-      body: JSON.stringify({ value: String(value) }),
+      body: JSON.stringify(note ? { value: String(value), description: note } : { value: String(value) }),
     });
     const nameInput = el('secrets-name-input');
     if (nameInput) nameInput.value = '';
+    const descriptionInput = el('secrets-description-input');
+    if (descriptionInput) descriptionInput.value = '';
     setStatus('secrets-form-status', '', payload?.created === false ? `${key} was replaced.` : `${key} was set.`);
     await loadSecrets();
     return true;
@@ -150,6 +211,37 @@ export async function saveSecret(name, value) {
     return false;
   } finally {
     busy.delete('save');
+    renderSecrets();
+  }
+}
+
+/** Changes or clears (empty) one secret's description; its value is not sent. */
+export async function saveDescription(name, description) {
+  const key = toText(name);
+  const note = toText(description);
+  const busyKey = `describe:${key}`;
+  const problem = secretDescriptionProblem(note);
+  if (problem) {
+    showTransientRelayNotice(problem);
+    renderSecrets();
+    return false;
+  }
+  if (!key || busy.has(busyKey)) return false;
+  busy.add(busyKey);
+  renderSecrets();
+  try {
+    const payload = await apiFetchOrThrow(`/api/settings/secrets/${encodeURIComponent(key)}`, {
+      method: 'PUT',
+      body: JSON.stringify({ description: note || null }),
+    });
+    const saved = toText(payload?.secret?.description);
+    secrets = secrets.map((secret) => (secret.name === key ? { ...secret, description: saved } : secret));
+    return true;
+  } catch (error) {
+    showTransientRelayNotice(error?.message || 'The description could not be saved.');
+    return false;
+  } finally {
+    busy.delete(busyKey);
     renderSecrets();
   }
 }
@@ -186,7 +278,7 @@ function bindControls() {
   form.dataset.bound = 'true';
   form.addEventListener('submit', (event) => {
     event.preventDefault();
-    void saveSecret(el('secrets-name-input')?.value, el('secrets-value-input')?.value);
+    void saveSecret(el('secrets-name-input')?.value, el('secrets-value-input')?.value, el('secrets-description-input')?.value);
   });
 }
 
@@ -205,6 +297,7 @@ export function resetSecretsSettingsForTest() {
   loaded = false;
   loadError = '';
   busy.clear();
+  editing = '';
   controlsBound = false;
 }
 

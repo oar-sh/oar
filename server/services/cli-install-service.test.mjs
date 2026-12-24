@@ -15,6 +15,7 @@ import {
   parseClaudeDoctor,
   writeCliBinariesToConfigFile,
 } from './cli-install-service.mjs';
+import { assertSystemTemp, pointedWindowsEnv } from './sqlite-temp-test-harness.mjs';
 
 // Fictional host layout (DEVELOPING.md test-data rules): the platform and the
 // path module are injected into the service, so both halves run everywhere.
@@ -1865,4 +1866,17 @@ test('a rename that fails cleans up its temp file and surfaces the failure', () 
   assert.equal(unlinked.length, 1);
   assert.equal(path.posix.dirname(unlinked[0]), '/etc/relay');
   assert.notEqual(unlinked[0], '/etc/relay/config.json', 'the config itself is never unlinked');
+});
+
+test('on Windows an install and the probes get the system\'s TEMP from a copy of the relay\'s env pointed at data/tmp', async () => {
+  // The harness hands the service a copy ({ PATH, ...env }).
+  const harness = createHarness({ platform: 'win32', pathImpl: path.win32, env: pointedWindowsEnv({ PATH: 'C:\\Windows', PATHEXT: '.COM;.EXE;.CMD' }) });
+  try {
+    await harness.service.probeCliStatus('copilot');
+    startInstall(harness, 'copilot');
+    assert.ok(harness.calls.length >= 1);
+    for (const call of harness.calls) assertSystemTemp(call.options.env, call.command);
+  } finally {
+    harness.cleanup();
+  }
 });

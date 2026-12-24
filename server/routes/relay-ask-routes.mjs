@@ -20,6 +20,9 @@
 //   POST /api/inbox/held-answers/:id/withdraw
 //                                          take a held answer back before it
 //                                          goes out
+//   POST /api/inbox/held-answers/:id/told  a browser claims telling the person
+//                                          of a lost answer (`told`: true for
+//                                          the first only)
 //   POST /api/projects/:projectId/verifications/:verificationId/answer
 //                                          Verify or Reject a verification an
 //                                          agent asked for (project-owner-card.mjs)
@@ -794,6 +797,14 @@ export function registerRelayAskRoutes(app, deps) {
     if (refuseRemote(req, res)) return;
     if (!heldAnswers?.withdraw) return res.status(503).json({ error: 'Held answers are not available on this relay.', code: REMOTE_RELAY_ERROR_CODES.unsupported });
     const { status, body } = heldAnswers.withdraw(toText(req.params.id));
+    res.status(status).json(body);
+  });
+
+  // POST /api/inbox/held-answers/:id/told — a browser is about to tell the person of a lost answer.
+  app.post('/api/inbox/held-answers/:id/told', auth, (req, res) => {
+    if (refuseRemote(req, res)) return;
+    if (!heldAnswers?.tell) return res.status(503).json({ error: 'Held answers are not available on this relay.', code: REMOTE_RELAY_ERROR_CODES.unsupported });
+    const { status, body } = heldAnswers.tell(toText(req.params.id));
     res.status(status).json(body);
   });
 

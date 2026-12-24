@@ -21,6 +21,7 @@ Object.defineProperty(globalThis, 'navigator', { value: dom.window.navigator, co
 
 const relay = { milestones: 'bottom', slices: 'bottom' };
 let refuse = false;
+let hold = null;
 const requests = [];
 const reply = (status, body) => ({ ok: status >= 200 && status < 300, status, json: async () => body });
 
@@ -31,6 +32,7 @@ globalThis.fetch = async (rawUrl, opts = {}) => {
   requests.push({ method, path: url.pathname, body });
   if (url.pathname !== '/api/settings/project-placement') return reply(200, {});
   if (method === 'POST') {
+    if (hold) await hold;
     if (refuse) return reply(500, { error: 'Project settings are unavailable' });
     Object.assign(relay, body);
   }
@@ -81,4 +83,33 @@ test('the section loads the relay\'s value; a change saves that kind alone and s
   assert.equal(el('project-placement-status').dataset.state, 'error');
   assert.equal(milestones.value, 'top', 'the relay kept top');
   refuse = false;
+});
+
+test('while a choice saves both selects are off and a second change sends nothing; they come back with the answer', async () => {
+  settings.resetProjectPlacementSettingsForTest();
+  relay.milestones = 'bottom';
+  relay.slices = 'bottom';
+  await settings.refreshProjectPlacementSection();
+  requests.length = 0;
+  let release;
+  hold = new Promise((resolve) => { release = resolve; });
+  const milestones = el('project-new-milestones-select');
+  const slices = el('project-new-slices-select');
+  milestones.value = 'top';
+  milestones.dispatchEvent(new window.Event('change'));
+  await wait(10);
+  assert.equal(milestones.disabled, true, 'off while it saves');
+  assert.equal(slices.disabled, true, 'the other one too');
+  const second = settings.saveProjectPlacement('slices', 'top');
+  await wait(10);
+  assert.equal(requests.filter((request) => request.method === 'POST').length, 1, 'a second save sends nothing');
+  release();
+  hold = null;
+  assert.equal(await second, false);
+  await wait(10);
+  assert.equal(milestones.disabled, false);
+  assert.equal(slices.disabled, false);
+  assert.equal(milestones.value, 'top');
+  assert.equal(slices.value, 'bottom', 'the second change was not saved');
+  assert.deepEqual(requests.filter((request) => request.method === 'POST').map((request) => request.body), [{ milestones: 'top' }]);
 });

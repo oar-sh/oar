@@ -16,6 +16,7 @@ import { createQuestionRepository } from '../repositories/question-repository.mj
 import { createClaudeBillingSwitchService } from '../services/claude-billing-switch-service.mjs';
 import { createClaudeApiUsageService } from '../services/claude-api-usage-service.mjs';
 import { agentPrincipal } from '../services/relay-principal-test-harness.mjs';
+import { markRemoteRelayLoopbackRequest } from '../services/remote-relay-inbound.mjs';
 
 // A message an agent or the API sends into an archived chat brings the chat
 // back and runs, as one the user sends does: POST /api/message and the
@@ -85,7 +86,7 @@ function boot({ archived = 1 } = {}) {
     remoteRelayInbound: { inboundEnabled: () => true },
   });
   const routes = captureRoutes(deps);
-  const post = (routePath, body, { params = {}, principal } = {}) => invokeRoute(routes, 'POST', routePath, { body, params, principal });
+  const post = (routePath, body, { params = {}, principal, prepare = null } = {}) => invokeRoute(routes, 'POST', routePath, { body, params, principal, prepare });
   const send = (extra = {}, options = {}) => post('/api/message', {
     clientId: 'client-1',
     conversationId: CONV,
@@ -113,7 +114,8 @@ function assertUnarchivedOnceBeforeTheMessage(app) {
 
 test("an agent's send into an archived chat unarchives it, says so once, and the row is claimed", async () => {
   const app = boot();
-  const { status, body } = await app.send({}, { principal: agentPrincipal('conv-sender') });
+  // relay_tool send: the loopback's request (a direct one is refused, agent-direct-send.test.mjs).
+  const { status, body } = await app.send({}, { principal: agentPrincipal('conv-sender'), prepare: (req) => markRemoteRelayLoopbackRequest(req) });
   assert.equal(status, 200, JSON.stringify(body));
   assertUnarchivedOnceBeforeTheMessage(app);
   const claimed = app.claim();
@@ -135,7 +137,8 @@ test('the billing route with a message into an archived chat switches, unarchive
     to: 'claude-api',
     by: 'agent',
     message: { clientId: 'agent-1', text: 'continue on the key', model: MODEL, relayMode: 'agent' },
-  }, { params: { id: CONV }, principal: agentPrincipal('conv-sender') });
+  // relay_tool send with its provider argument: the loopback's request.
+  }, { params: { id: CONV }, principal: agentPrincipal('conv-sender'), prepare: (req) => markRemoteRelayLoopbackRequest(req) });
   assert.equal(status, 200, JSON.stringify(body));
   assert.equal(body.billingSwitched, true);
   assertUnarchivedOnceBeforeTheMessage(app);
@@ -149,6 +152,16 @@ test('a send into a live chat announces no unarchive', async () => {
   assert.deepEqual(app.unarchiveEvents(), []);
   assert.deepEqual(app.cloudUnarchives, []);
   assert.equal(app.claim()?.id, body.messageId);
+});
+
+test('the answer says when the row was stored: the time the row and the echo carry (the sender gets no echo)', async () => {
+  const app = boot({ archived: 0 });
+  const { status, body } = await app.send();
+  assert.equal(status, 200, JSON.stringify(body));
+  const stored = app.db.prepare(`SELECT timestamp FROM messages WHERE id = ?`).get(body.messageId)?.timestamp;
+  assert.ok(stored);
+  assert.equal(body.timestamp, stored);
+  assert.equal(app.emitted.find((entry) => entry.event === 'user_message')?.payload?.message?.timestamp, stored);
 });
 
 test('a send that is refused inside its transaction leaves the chat archived and announces nothing', async () => {
@@ -217,6 +230,7 @@ test('a send that fails after its row brought the chat back leaves it archived a
     () => invokeRoute(routes, 'POST', '/api/message', {
       body: { clientId: 'client-1', conversationId: CONV, text: 'make the sky purple', relayMode: 'agent' },
       principal: agentPrincipal('conv-sender'),
+      prepare: (req) => markRemoteRelayLoopbackRequest(req),
     }),
     /image operation store failed/,
   );

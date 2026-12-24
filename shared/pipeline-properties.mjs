@@ -183,6 +183,8 @@ export const PIPELINE_PROPERTY_SCOPES = freeze({
       retries: { ...count, default: 0 },
       then: { ...route, also: ['stop'], default: 'stop' },
       max_sendbacks: { ...count, default: 2 },
+      // After the retries the step ends as skipped (error kept) instead of holding; not together with `then`.
+      skip: { kind: 'boolean', default: false },
     },
   },
   when_rule: {
@@ -634,6 +636,12 @@ export function checkPipelineProperties(model, context = null) {
       continue;
     }
     checkScope(properties, segment, { path, rel: [], where, segmentType: segment.type, skip: MODEL_ONLY.segment });
+    // failure.skip and failure.then exclude each other: shown at both, so the editor marks each field.
+    if (isMap(segment.failure) && segment.failure.skip === true && segment.failure.then !== undefined) {
+      const why = 'skip ends the step as skipped after its retries, then sends the work back';
+      add('failure_skip_with_then', where, `failure.skip cannot be set together with failure.then: ${why}`, [...path, 'failure', 'skip']);
+      add('failure_skip_with_then', where, `failure.then cannot be set together with failure.skip: ${why}`, [...path, 'failure', 'then']);
+    }
   }
 
   // {{ secret.NAME }}: only where the table allows it, and only with a secret name.

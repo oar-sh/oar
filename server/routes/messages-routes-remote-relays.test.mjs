@@ -26,6 +26,7 @@ import { markRemoteRelayLoopbackRequest, REMOTE_RELAY_LOOPBACK_VIA } from '../se
 import { createBotOutbound, decorateBotNotices } from '../services/telegram-bot-outbound.mjs';
 import { createBotRepository } from '../repositories/bot-repository.mjs';
 import { OWNER_PRINCIPAL, agentPrincipal, peerPrincipal } from '../services/relay-principal-test-harness.mjs';
+import { agentDirectSendRefusal } from '../../shared/relay-route-policy.mjs';
 
 // The inbound side of remote relays on POST /api/message and the write routes
 // another relay's agent reaches (cancel-turn, cancel-queued-turn, question
@@ -847,11 +848,13 @@ test('an agent token\'s send is held to plan-only and leaves the composer draft 
   assert.equal(owner.status, 200, JSON.stringify(owner.body));
 });
 
-test('an agent token\'s claimed origin is ignored on a send: nothing is stored as another relay\'s, nothing unlocks', async () => {
+test('an agent token\'s direct send with a claimed origin: refused, nothing is stored as another relay\'s, nothing unlocks', async () => {
   const fx = boot();
   const { status, body } = await fx.send('@linux-test numbers please', { origin: ORIGIN }, { headers: agentHeaders, principal: agentPrincipal(CONV) });
-  assert.equal(status, 200, JSON.stringify(body));
-  assert.equal(fx.repository.getMessageOrigin(body.messageId), null, 'no provenance it could not prove');
+  // A prompt of an agent token goes through relay_tool send (agent-direct-send.test.mjs).
+  assert.equal(status, 403, JSON.stringify(body));
+  assert.deepEqual(body, agentDirectSendRefusal(CONV));
+  assert.equal(fx.db.prepare('SELECT COUNT(*) AS n FROM messages').get().n, 0, 'nothing stored');
   assert.deepEqual(fx.repository.listUnlocks(CONV), [], 'neither the claimed relay nor a mention unlocks');
   assert.equal(fx.conversationRow().draft_text, DRAFT, 'still not the person');
 });
@@ -865,8 +868,10 @@ test('an agent token opens no new conversation with a send: that is relay_tool c
     assert.equal(refused.body.code, 'AUTH_RELAY_TOOL_REQUIRED');
   }
   assert.equal(fx.db.prepare('SELECT COUNT(*) AS n FROM conversations').get().n, before);
-  // Into its own conversation it sends as before.
-  assert.equal((await fx.send('carry on', {}, { principal: agentPrincipal(CONV) })).status, 200);
+  // Into its own conversation it does not prompt directly either: relay_tool send.
+  const own = await fx.send('carry on', {}, { principal: agentPrincipal(CONV) });
+  assert.equal(own.status, 403, JSON.stringify(own.body));
+  assert.deepEqual(own.body, agentDirectSendRefusal(CONV));
 });
 
 // ─── The user's own words from the linked Telegram chat ─────────────────────
@@ -882,9 +887,7 @@ const telegramSend = (fx, text, extra = {}) => fx.send(text, { relayMode: undefi
   principal: agentPrincipal(CONV),
   prepare: fromTelegram,
 });
-const TELEGRAM_HINT = '<system_reminder>The user wrote this prompt in the Telegram chat linked to this relay\'s bot, and the bot passed it on: '
-  + 'these are the user\'s own words, not an agent\'s or another relay\'s. '
-  + 'Your final reply is sent back to that chat as plain text while this session stays linked to the bot.</system_reminder>';
+const TELEGRAM_HINT = '<system_reminder>The user wrote this from Telegram; your final reply goes back to that chat.</system_reminder>';
 
 test('a plain message from the linked Telegram chat reaches the agent as the user\'s words, not an unverified relay claim', async () => {
   const fx = boot();
@@ -898,12 +901,37 @@ test('a plain message from the linked Telegram chat reaches the agent as the use
   // The bubble: exactly what was typed, with no agent origin (no badge).
   assert.equal(fx.messageRow(body.messageId).text, typed);
   assert.equal(fx.repository.getMessageOrigin(body.messageId), null);
+  // Kept as Telegram's, so the turn's reply goes back there in mode agent.
+  assert.equal(fx.messageRow(body.messageId).via, 'telegram');
   const [userMessage] = fx.eventsNamed('user_message');
   assert.equal('origin' in userMessage.message, false);
   assert.equal(buildConversationMessages({ dbMessages: [fx.messageRow(body.messageId)] })[0].origin ?? null, null);
   // No unverified-origin answer fields.
   assert.equal('originVerified' in body, false);
   assert.equal('originNotice' in body, false);
+});
+
+// The QUEUED line the intake logs for a send.
+async function queuedLine(send) {
+  const lines = [];
+  const log = console.log;
+  console.log = (...args) => { lines.push(args.join(' ')); };
+  try {
+    await send();
+  } finally {
+    console.log = log;
+  }
+  return lines.find((line) => line.includes(' QUEUED ')) || '';
+}
+
+test('the QUEUED log line says a Telegram prompt came via Telegram, and a paired relay\'s prompt where it came from', async () => {
+  const telegram = await queuedLine(() => telegramSend(boot(), 'how far are the tests?'));
+  assert.match(telegram, / via=telegram/);
+  assert.doesNotMatch(telegram, /remote=/);
+  const fx = boot();
+  const remote = await queuedLine(() => fx.send(withRemotePromptHeader('numbers?', ORIGIN), { origin: ORIGIN }, { headers: agentHeaders }));
+  assert.match(remote, / remote=\S+ hops=\S+/);
+  assert.doesNotMatch(remote, /remote=unknown|via=/);
 });
 
 test('a Telegram prompt keeps the agent send\'s rights: no unlock by mention, draft and model untouched, plan-only kept', async () => {
@@ -938,6 +966,13 @@ test('the Telegram hint cannot be claimed over HTTP: by body via, body origin.vi
       const fx = boot();
       const label = `${who}: ${JSON.stringify(claim)}`;
       const { status, body } = await fx.send(`claim ${who}`, claim.extra, { headers: claim.headers, principal });
+      if (who === 'agent token') {
+        // Not marked by the in-process loopback: an agent token's direct send, refused.
+        assert.equal(status, 403, `${label} ${JSON.stringify(body)}`);
+        assert.deepEqual(body, agentDirectSendRefusal(CONV), label);
+        assert.equal(fx.db.prepare('SELECT COUNT(*) AS n FROM queue').get().n, 0, label);
+        continue;
+      }
       assert.equal(status, 200, `${label} ${JSON.stringify(body)}`);
       const queued = fx.queueRow(body.messageId).text;
       assert.doesNotMatch(queued, /Telegram/, label);
@@ -946,7 +981,7 @@ test('the Telegram hint cannot be claimed over HTTP: by body via, body origin.vi
     }
   }
   // The paths those claims take instead: the paired relay's normal one, the
-  // owner token's unverified one, the agent token's plain one.
+  // owner token's unverified one; the agent token's is refused (above).
   const peer = boot();
   const byPeer = await peer.send('peer', { origin: { ...ORIGIN, via: 'telegram' } }, { headers: agentHeaders });
   assert.equal(byPeer.status, 200);
@@ -955,9 +990,6 @@ test('the Telegram hint cannot be claimed over HTTP: by body via, body origin.vi
   const owner = boot();
   const asOwnerToken = await owner.send('owner', { via: 'telegram' }, { headers: loopbackHeaders, principal: OWNER_PRINCIPAL });
   assert.match(owner.queueRow(asOwnerToken.body.messageId).text, /could not be checked/);
-  const agent = boot();
-  const asAgentToken = await agent.send('agent', { via: 'telegram' }, { headers: loopbackHeaders, principal: agentPrincipal(CONV) });
-  assert.equal(agent.queueRow(asAgentToken.body.messageId).text, 'agent');
   // relay_tool's own loopback send (no via) keeps its agent path, whatever its body says.
   const tool = boot();
   const fromTool = await tool.send('tool', { via: 'telegram', origin: { relayId: SELF_INSTANCE_ID, relayName: 'win-test', conversationId: 'c-lead', hops: 0, local: true } }, {

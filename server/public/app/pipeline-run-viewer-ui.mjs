@@ -111,16 +111,17 @@ export function createRunViewer({
   }
 
   // The model of revision `rev`: the head's when it is that one, else read and checked once.
+  // Laid out when it is drawn (laidModel), where the schema gives the cards their heights.
   async function modelAt(rev, pipeline) {
     if (models.has(rev)) return models.get(rev);
     let model = null;
     if (Number(pipeline?.version) === rev && pipeline?.model) {
-      model = withAutoLayout(pipeline.model);
+      model = pipeline.model;
     } else {
       const revision = await request('GET', pipelineUrl(pipelineId, `/revisions/${encodeURIComponent(rev)}`));
       const text = revision.ok ? revision.body?.revision?.text : null;
       const checked = typeof text === 'string' ? await request('POST', '/api/pipelines/check', { text }) : null;
-      if (checked?.ok && checked.body?.model) model = withAutoLayout(checked.body.model);
+      if (checked?.ok && checked.body?.model) model = checked.body.model;
     }
     if (model) models.set(rev, model);
     return model;
@@ -143,8 +144,9 @@ export function createRunViewer({
     open.steps = answer.body.steps || [];
     open.tree = answer.body.tree || null;
     const rev = Number(open.run.rev) || 1;
-    if (!open.model || open.modelRev !== rev) {
-      open.model = await modelAt(rev, pipeline);
+    if (!open.revModel || open.modelRev !== rev) {
+      open.revModel = await modelAt(rev, pipeline);
+      open.model = null;
       open.modelRev = rev;
       if (open?.runId !== runId) return;
     }
@@ -182,7 +184,7 @@ export function createRunViewer({
   function openRun(runId, pipeline) {
     const id = toText(runId);
     if (!id) return;
-    open = { runId: id, run: null, tree: null, steps: [], loading: true, failed: '', model: null, modelRev: 0, stepId: '', segment: '', logs: new Map(), answering: '', notes: {} };
+    open = { runId: id, run: null, tree: null, steps: [], loading: true, failed: '', revModel: null, model: null, modelRev: 0, stepId: '', segment: '', logs: new Map(), answering: '', notes: {} };
     repaint();
     void loadRun(pipeline);
   }
@@ -306,6 +308,16 @@ export function createRunViewer({
     }, REFRESH_MS);
   }
 
+  /** The open run's revision laid out with `schema` (once per schema). */
+  function laidModel(schema) {
+    if (!open?.revModel) return null;
+    if (!open.model || open.laidWith !== schema) {
+      open.model = withAutoLayout(open.revModel, schema);
+      open.laidWith = schema;
+    }
+    return open.model;
+  }
+
   /** The model the canvas shows now (the open run's revision), for Fit. */
   function canvasModel() {
     return open?.model || null;
@@ -314,6 +326,7 @@ export function createRunViewer({
   /** The Runs tab's content. */
   function body(doc, { pipeline, schema, view, narrow = false }) {
     if (!open) return renderRunList(doc, list);
+    laidModel(schema);
     // A typed answer survives a repaint: read from the page before it is replaced.
     const focused = doc.activeElement;
     typing = focused?.matches?.('[data-run-hold-text]')

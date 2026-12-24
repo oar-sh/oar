@@ -44,6 +44,7 @@ import {
 } from '../../shared/remote-relay-contract.mjs';
 import { PLAN_ONLY_REFUSAL, planOnlyRefusesMode } from '../../shared/plan-only.mjs';
 import { applyAgentTools, readSessionTools, readToolsSetBy, toolKeysAboveDefault, toolKeysIgnored, toolKeysOff, validateToolsInput } from '../../shared/session-tools.mjs';
+import { admitSessionWrite } from '../services/agent-session-reach.mjs';
 import { mergeConversationTools, readConversationTools, readConversationToolsSetBy, toolsAboveDefaultRefusal, toolsDefaultFor, toolsSetByOrigin, writeConversationTools } from '../services/session-tools-service.mjs';
 import {
   bootstrapGroupRefusal,
@@ -171,15 +172,12 @@ export function persistConversationTitle({
     return { ok: false, statusCode: 404, error: 'Conversation not found' };
   }
 
-  const updatedAt = existing?.updated_at || new Date().toISOString();
-
+  // A title never makes a conversation: an unknown id is refused, for
+  // everyone (the page titles only a chat the relay already holds).
   if (!existing) {
-    if (typeof stmts?.insertConv?.run === 'function') {
-      stmts.insertConv.run(id, nextTitle, updatedAt, updatedAt);
-    } else if (db && typeof db.prepare === 'function') {
-      db.prepare(`INSERT INTO conversations (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)`).run(id, nextTitle, updatedAt, updatedAt);
-    }
+    return { ok: false, statusCode: 404, error: 'Conversation not found' };
   }
+  const updatedAt = existing.updated_at || new Date().toISOString();
 
   if (typeof stmts?.updateConvTitle?.run === 'function') {
     stmts.updateConvTitle.run(nextTitle, id);
@@ -200,7 +198,7 @@ export function persistConversationTitle({
     workspaceYamlPath: null,
   };
   io?.emit?.('conversation_title_updated', payload);
-  return { ok: true, ...payload, created: !existing };
+  return { ok: true, ...payload, created: false };
 }
 
 export function registerConversationSettingsRoutes(app, deps, shared) {
@@ -266,7 +264,9 @@ export function registerConversationSettingsRoutes(app, deps, shared) {
   const relaunchCoalescer = createRelaunchCoalescer({ windowMs: RELAUNCH_COALESCE_WINDOW_MS });
 
   app.patch('/api/conversation/:id', auth, (req, res) => {
-    const conversationId = String(req.params.id || '').trim();
+    const admitted = admitSessionWrite(req, res, { stmts, requestedId: req.params.id, kind: 'settings' });
+    if (!admitted) return;
+    const conversationId = admitted.id;
     const result = persistConversationTitle({
       db,
       stmts,
@@ -1039,9 +1039,10 @@ export function registerConversationSettingsRoutes(app, deps, shared) {
   });
 
   app.patch('/api/conversation/:id/draft', auth, (req, res) => {
-    const requestedId = String(req.params.id || '').trim();
-    if (!requestedId) return res.status(400).json({ error: 'Missing conversation id' });
-    const resolvedConversation = resolveConversationByIdOrSdkSessionId(requestedId);
+    if (!String(req.params.id || '').trim()) return res.status(400).json({ error: 'Missing conversation id' });
+    const admitted = admitSessionWrite(req, res, { stmts, requestedId: req.params.id, kind: 'person' });
+    if (!admitted) return;
+    const resolvedConversation = resolveConversationByIdOrSdkSessionId(admitted.id);
     if (!resolvedConversation) return res.status(404).json({ error: 'Conversation not found' });
     const conversationId = String(resolvedConversation.id).trim();
     const senderClientId = String(req.body?.clientId || '').trim() || null;
@@ -1152,8 +1153,11 @@ export function registerConversationSettingsRoutes(app, deps, shared) {
   });
 
   app.post('/api/conversation/:id/workspace-root', auth, async (req, res) => {
-    const conversationId = String(req.params.id || '').trim();
-    if (!conversationId) return res.status(400).json({ error: 'Missing conversation id' });
+    if (!String(req.params.id || '').trim()) return res.status(400).json({ error: 'Missing conversation id' });
+    // Before the allow-list, the rate limit and the lock: nothing of the target is touched or told.
+    const admitted = admitSessionWrite(req, res, { stmts, requestedId: req.params.id, kind: 'settings' });
+    if (!admitted) return;
+    const conversationId = admitted.id;
     const nextRootPath = readWorkspaceRootPathFromBody(req.body);
     if (!nextRootPath) {
       return res.status(400).json({ error: 'Missing rootPath' });
@@ -1389,9 +1393,11 @@ export function registerConversationSettingsRoutes(app, deps, shared) {
   }
 
   app.post('/api/conversation/:id/relaunch-with-workspace-root', auth, async (req, res) => {
-    const conversationId = String(req.params.id || '').trim();
+    if (!String(req.params.id || '').trim()) return res.status(400).json({ error: 'Missing conversation id' });
+    const admitted = admitSessionWrite(req, res, { stmts, requestedId: req.params.id, kind: 'settings' });
+    if (!admitted) return;
+    const conversationId = admitted.id;
     const rootPath = readWorkspaceRootPathFromBody(req.body);
-    if (!conversationId) return res.status(400).json({ error: 'Missing conversation id' });
     if (!rootPath) return res.status(400).json({ error: 'Missing rootPath' });
     if (typeof updateConversationConfiguredWorkspaceRoot !== 'function') {
       return res.status(500).json({ error: 'Conversation workspace updates are unavailable' });

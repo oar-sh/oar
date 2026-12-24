@@ -6,12 +6,14 @@ import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
 
 import { migrateRelaySecrets } from '../migrations/0064-relay-secrets.mjs';
+import { migrateRelaySecretDescription } from '../migrations/0077-relay-secret-description.mjs';
 import { PLACEHOLDER_SECRET_NAME } from '../../shared/pipeline-placeholders.mjs';
-import { SECRET_ERRORS, SECRET_LIMITS, SECRET_NAME_PATTERN, SecretError, createRelaySecretService, isSecretName, redactSecretValues } from './relay-secret-service.mjs';
+import { SECRET_ERRORS, SECRET_LIMITS, SECRET_NAME_PATTERN, SecretError, createRelaySecretService, isSecretName, normalizeSecretDescription, redactSecretValues } from './relay-secret-service.mjs';
 
-function store({ migrated = true } = {}) {
+function store({ migrated = true, described = true } = {}) {
   const db = new Database(':memory:');
   if (migrated) migrateRelaySecrets(db);
+  if (migrated && described) migrateRelaySecretDescription(db);
   let clock = Date.parse('2026-12-01T10:00:00.000Z');
   const service = createRelaySecretService({ db, now: () => new Date(clock) });
   return { db, service, tick: (ms = 1000) => { clock += ms; } };
@@ -29,7 +31,7 @@ test('names: a capital letter, then up to 63 capitals, digits or _', () => {
 test('set creates, then replaces; the list has names and times, never a value', () => {
   const { service, tick } = store();
   const first = service.set('API_KEY', 'fake-value-one');
-  assert.deepEqual(first, { created: true, secret: { name: 'API_KEY', createdAt: '2026-12-01T10:00:00.000Z', updatedAt: '2026-12-01T10:00:00.000Z', lastUsedAt: null } });
+  assert.deepEqual(first, { created: true, secret: { name: 'API_KEY', description: null, createdAt: '2026-12-01T10:00:00.000Z', updatedAt: '2026-12-01T10:00:00.000Z', lastUsedAt: null } });
   tick();
   const second = service.set('API_KEY', 'fake-value-two');
   assert.equal(second.created, false);
@@ -37,8 +39,52 @@ test('set creates, then replaces; the list has names and times, never a value', 
   service.set('ALPHA', 'fake-alpha');
   const list = service.listNames();
   assert.deepEqual(list.map((row) => row.name), ['ALPHA', 'API_KEY']);
-  assert.deepEqual(Object.keys(list[0]).sort(), ['createdAt', 'lastUsedAt', 'name', 'updatedAt']);
+  assert.deepEqual(Object.keys(list[0]).sort(), ['createdAt', 'description', 'lastUsedAt', 'name', 'updatedAt']);
   assert.equal(JSON.stringify(list).includes('fake-'), false);
+});
+
+test('a description: optional on set, kept when left out, changed or cleared alone; value and times untouched', () => {
+  const { service, db, tick } = store();
+  const first = service.set('BOT_TOKEN', 'fake-value-one', { description: '  Chat bot,\n  platform A  ' });
+  assert.equal(first.secret.description, 'Chat bot, platform A');
+  tick();
+  // Replacing the value without a description keeps the one it has.
+  assert.equal(service.set('BOT_TOKEN', 'fake-value-two').secret.description, 'Chat bot, platform A');
+  tick();
+  const changed = service.describe('BOT_TOKEN', 'Build bot, platform B');
+  assert.equal(changed.description, 'Build bot, platform B');
+  assert.equal(changed.updatedAt, '2026-12-01T10:00:01.000Z');
+  assert.equal(db.prepare('SELECT value FROM relay_secrets WHERE name = ?').get('BOT_TOKEN').value, 'fake-value-two');
+  assert.equal(service.describe('BOT_TOKEN', '   ').description, null);
+  service.describe('BOT_TOKEN', 'again');
+  assert.equal(service.describe('BOT_TOKEN', null).description, null);
+  assert.equal(service.set('BOT_TOKEN', 'fake-value-three', { description: 'set with the value' }).secret.description, 'set with the value');
+  assert.equal(service.set('BOT_TOKEN', 'fake-value-four', { description: '' }).secret.description, null);
+  assert.equal(service.listNames()[0].description, null);
+  assert.equal(JSON.stringify(service.listNames()).includes('fake-'), false);
+});
+
+test('a description is text of at most 200 characters; an unknown secret is 404; nothing changes', () => {
+  const { service } = store();
+  service.set('KEY', 'fake', { description: 'kept' });
+  assert.equal(normalizeSecretDescription('d'.repeat(SECRET_LIMITS.descriptionMax)).length, 200);
+  assert.equal(normalizeSecretDescription('tab\there\u0007'), 'tab here');
+  refused(() => service.describe('KEY', 'd'.repeat(SECRET_LIMITS.descriptionMax + 1)), SECRET_ERRORS.invalid, 400);
+  refused(() => service.describe('KEY', 42), SECRET_ERRORS.invalid, 400);
+  refused(() => service.set('KEY', 'fake-new', { description: 'd'.repeat(201) }), SECRET_ERRORS.invalid, 400);
+  refused(() => service.set('NEW_KEY', 'fake', { description: ['x'] }), SECRET_ERRORS.invalid, 400);
+  refused(() => service.describe('NOT_SET', 'x'), SECRET_ERRORS.notFound, 404);
+  refused(() => service.describe('bad name', 'x'), SECRET_ERRORS.invalid, 400);
+  assert.deepEqual(service.listNames().map((row) => [row.name, row.description]), [['KEY', 'kept']]);
+});
+
+test('without migration 0077 the store runs with no descriptions; a description write is 503', () => {
+  const { service } = store({ described: false });
+  assert.equal(service.set('KEY', 'fake').secret.description, null);
+  assert.equal(service.listNames()[0].description, null);
+  refused(() => service.describe('KEY', 'x'), SECRET_ERRORS.unavailable, 503);
+  refused(() => service.set('KEY', 'fake-new', { description: 'x' }), SECRET_ERRORS.unavailable, 503);
+  assert.deepEqual(service.resolve(['KEY']).missing, []);
 });
 
 test('a bad name or value, the count limit and an unknown delete are refused; nothing changes', () => {

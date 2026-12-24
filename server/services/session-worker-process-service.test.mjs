@@ -15,6 +15,7 @@ import {
   selectWindowsProcessesForSession,
   stopLeftoverSessionProcess,
 } from './session-worker-process-service.mjs';
+import { assertSystemTemp, pointedWindowsEnvCopy } from './sqlite-temp-test-harness.mjs';
 
 // The inspector's reader, answered by a function of (command, args).
 function reader(answer) {
@@ -995,4 +996,26 @@ test('judgeSessionWorkerProcess: gone, another process, the session\'s own, or n
   assert.equal(judgeSessionWorkerProcess({ ...ours, commandLine: '' }, { sdkSessionId }), 'other');
   assert.equal(judgeSessionWorkerProcess({ pid: 7, startTime: null, commandLine: null }, { sdkSessionId }), 'unverified');
   assert.equal(judgeSessionWorkerProcess({ pid: 7, startTime: '100', commandLine: null }, { sdkSessionId, before: { pid: 7, startTime: '100' } }), 'unverified');
+});
+
+test('windows: the PowerShell that lists the processes and the one that stops them get the system TEMP back from a copy of the env', async () => {
+  const calls = [];
+  const inspector = createSessionWorkerProcessInspector({
+    platform: 'win32',
+    env: pointedWindowsEnvCopy(),
+    systemToolPath: (name) => `C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\${name}`,
+    selfPid: 1,
+    parentPid: 2,
+    logger: { log() {}, warn() {} },
+    execFileImpl: (command, args, options, done) => {
+      calls.push(options);
+      done(null, Buffer.from('[]'));
+    },
+  });
+  await inspector.readWindowsProcessSnapshot();
+  assert.deepEqual(await inspector.stopWindowsPidsAsync([4242]), [4242]);
+  assert.equal(calls.length, 2);
+  assertSystemTemp(calls[0].env, 'the process list');
+  assertSystemTemp(calls[1].env, 'the stop');
+  assert.equal(calls[1].env.Path, 'C:\\Windows');
 });

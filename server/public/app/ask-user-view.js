@@ -129,7 +129,8 @@ export async function loadRelayQuestions(conversationId) {
   // Inbox or Status, which show nothing open too: they are being read. And
   // in place of the empty screen, not as a step of its own in history. Nor
   // after a link the relay did not know: its notice keeps the screen empty
-  // until the reader opens something.
+  // until the reader opens something. Not the person's open (`automatic`):
+  // the start's link, if still to come, opens over it.
   const readingAView = document.body?.classList?.contains('inbox-view-active')
     || document.body?.classList?.contains('status-view-active')
     || document.body?.classList?.contains('media-view-active');
@@ -139,7 +140,7 @@ export async function loadRelayQuestions(conversationId) {
       .sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0))[0];
     const targetConversationId = String(latest?.conversationId || '').trim();
     if (targetConversationId && targetConversationId !== currentConvId && conversations[targetConversationId]) {
-      await window.openConversation?.(targetConversationId, { history: 'replace' });
+      await window.openConversation?.(targetConversationId, { history: 'replace', automatic: true });
       return;
     }
   }

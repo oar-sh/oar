@@ -14,7 +14,8 @@
 // resend is the same answer; while that relay does not answer, the answer
 // is held here and goes when it does, and the card says so, with Withdraw
 // (POST /api/inbox/held-answers/:id/withdraw). An answer that was lost is
-// told once in this browser. Every other card of a paired relay shows
+// told once, in the browser that shows it first (POST
+// /api/inbox/held-answers/:id/told). Every other card of a paired relay shows
 // read-only with "Open there".
 //
 // A paired relay whose page takes `?answer=` (answerLink) gets option buttons
@@ -75,13 +76,14 @@ import {
   setRuleEditing,
 } from './inbox-view.mjs';
 import {
-  LOST_TOLD_KEY,
+  LOST_GONE_CODE,
+  LOST_TOLD_TIMEOUT_MS,
   PAIRED_ANSWER_STALE_CODES,
   PAIRED_ANSWER_TIMEOUT_MS,
-  lostAnswersToTell,
   lostAnswerText,
   pairedAnswerRequest,
   pairedHeldText,
+  tellLostAnswersOnce,
 } from './inbox-paired.mjs';
 import { planBoardConfirmText } from './plan-board-shared.mjs';
 import { captureListAnchor, inboxItemSection, INBOX_ITEM_SELECTOR, restoreListAnchor } from './inbox-scroll-anchor.mjs';
@@ -396,18 +398,43 @@ async function loadInbox() {
   return response;
 }
 
+// Lost answers whose claim is on its way (their held ids).
+const lostClaiming = new Set();
+// A list came in while the page was hidden: its lost answers are told once it shows.
+let lostTellWaiting = false;
+let lostTellBound = false;
+
+// Claims telling a lost answer on this relay: `{ told }`, `{ gone: true }`,
+// or null when that did not go through (tellLostAnswersOnce).
+async function claimLostTold(id) {
+  const result = await postJson(`/api/inbox/held-answers/${encodeURIComponent(id)}/told`, {}, { timeoutMs: LOST_TOLD_TIMEOUT_MS });
+  if (result.ok) return typeof result.response?.told === 'boolean' ? { told: result.response.told } : null;
+  return result.code === LOST_GONE_CODE ? { gone: true } : null;
+}
+
 // An answer to a paired relay's card that relay refused for good (lost):
-// told once in this browser; the card says it for a day.
+// told once, by the page that shows it first; the card says it for a day.
+// A hidden page leaves it to the page in front, or to itself once shown.
 function tellLostAnswers() {
-  let told = [];
-  try {
-    told = JSON.parse(localStorage.getItem(LOST_TOLD_KEY) || '[]');
-  } catch {}
-  const { fresh, keep } = lostAnswersToTell(relays, told);
-  if (fresh.length) showTransientRelayNotice(fresh.map(({ held, relay }) => lostAnswerText(held, relay)).join(' '), 10_000);
-  try {
-    if (fresh.length || keep.length !== (Array.isArray(told) ? told.length : 0)) localStorage.setItem(LOST_TOLD_KEY, JSON.stringify(keep));
-  } catch {}
+  if (document.visibilityState === 'hidden') {
+    lostTellWaiting = true;
+    bindLostTellOnShow();
+    return;
+  }
+  lostTellWaiting = false;
+  let storage = null;
+  try { storage = localStorage; } catch {}
+  void tellLostAnswersOnce({ relays, storage, claim: claimLostTold, claiming: lostClaiming }).then((tell) => {
+    if (tell.length) showTransientRelayNotice(tell.map(({ held, relay }) => lostAnswerText(held, relay)).join(' '), 10_000);
+  });
+}
+
+function bindLostTellOnShow() {
+  if (lostTellBound) return;
+  lostTellBound = true;
+  document.addEventListener('visibilitychange', () => {
+    if (lostTellWaiting && document.visibilityState !== 'hidden') tellLostAnswers();
+  });
 }
 
 // One load at a time; a change while one runs brings one more after it.
@@ -555,6 +582,7 @@ export async function toggleInboxView({ returnTo = '' } = {}) {
     return;
   }
   if (isStatusViewActive()) leaveStatusView();
+  wireInbox();
   previousConversationId = String(currentConvId || '').trim();
   inboxActive = true;
   setCurrentConv(null);
@@ -1142,12 +1170,21 @@ function bindClicks() {
   document.addEventListener('click', closeGroupsPickerOutside);
 }
 
+// The stored view and the cards' clicks: in place before the first card is
+// drawn. The Inbox opens as soon as the page shows, before the start is through.
+let wired = false;
+function wireInbox() {
+  if (wired || IS_SHARED_VIEW) return;
+  wired = true;
+  filter = readFilter();
+  bindClicks();
+}
+
 /** Boot: the count and a refresh every minute (paired relays). */
 export function startInbox() {
   if (started || IS_SHARED_VIEW) return;
   started = true;
-  filter = readFilter();
-  bindClicks();
+  wireInbox();
   syncInboxBadge();
   void refreshInbox();
   refreshTimer = setInterval(() => { void refreshInbox(); }, REFRESH_MS);

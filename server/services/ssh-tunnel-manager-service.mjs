@@ -3,6 +3,7 @@
 import os from 'os';
 import path from 'path';
 import { spawn } from 'child_process';
+import { restoreSqliteTempEnv } from './database-file.mjs';
 
 const MAX_CONSECUTIVE_FAST_RETRIES = 3;
 
@@ -88,11 +89,13 @@ function buildTunnelRemoteForwardSpec({ remoteBindMode, remotePort, localPort })
   return `${remotePort}:${localTargetHost}:${localPort}`;
 }
 
-function buildTunnelSpawnOptions(platform, stdio) {
+// ssh writes its temp files to the system's folder, not the relay's data/tmp.
+function buildTunnelSpawnOptions(platform, stdio, env) {
+  const spawnEnv = restoreSqliteTempEnv({ ...env }, { env });
   if (platform === 'win32') {
-    return { stdio, windowsHide: true };
+    return { stdio, env: spawnEnv, windowsHide: true };
   }
-  return { stdio };
+  return { stdio, env: spawnEnv };
 }
 
 function buildTunnelCommandArgs(tunnelConfig, localPort) {
@@ -175,6 +178,7 @@ export function createSshTunnelManager({
   // hands out what waited for it.
   onBlockingLifted = () => {},
   platform = process.platform,
+  env = process.env,
   spawnImpl = spawn,
   nowIso = () => new Date().toISOString(),
   setTimeoutImpl = setTimeout,
@@ -266,7 +270,7 @@ export function createSshTunnelManager({
     log(`Attempting remote reclaim for listen port ${tunnelConfig.remotePort}...`);
     try {
       const ok = await new Promise((resolve) => {
-        const proc = spawnImpl(tunnelConfig.command, args, buildTunnelSpawnOptions(platform, ['ignore', 'pipe', 'pipe']));
+        const proc = spawnImpl(tunnelConfig.command, args, buildTunnelSpawnOptions(platform, ['ignore', 'pipe', 'pipe'], env));
         proc.stdout.on('data', (d) => log(`cleanup stdout: ${d.toString().trim()}`));
         proc.stderr.on('data', (d) => log(`cleanup stderr: ${d.toString().trim()}`));
         proc.on('close', (code) => {
@@ -296,7 +300,7 @@ export function createSshTunnelManager({
 
     const args = buildTunnelCommandArgs(tunnelConfig, localPort);
     log(`Spawning: ${tunnelConfig.command} ${args.join(' ')}`);
-    const proc = spawnImpl(tunnelConfig.command, args, buildTunnelSpawnOptions(platform, ['ignore', 'pipe', 'pipe']));
+    const proc = spawnImpl(tunnelConfig.command, args, buildTunnelSpawnOptions(platform, ['ignore', 'pipe', 'pipe'], env));
     state.proc = proc;
     state.lastError = null;
     updateBlockingState();

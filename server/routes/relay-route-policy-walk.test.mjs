@@ -23,6 +23,7 @@ import { registerMessagesRoutes } from './messages-routes.mjs';
 import { registerAgentSdkRoutes } from './agent-sdk-routes.mjs';
 import { registerSessionsRoutes } from './sessions-routes.mjs';
 import { registerConversationGroupRoutes } from './conversation-group-routes.mjs';
+import { admitSessionWrite, agentSessionReach } from '../services/agent-session-reach.mjs';
 import { registerAskUserRoutes } from './ask-user-routes.mjs';
 import { registerRelayBoardRoutes } from './relay-board-routes.mjs';
 import { registerCacheRoutes } from './cache-routes.mjs';
@@ -187,6 +188,7 @@ test('person-only routes, group moves and the queued restart have the classifica
     'POST /api/inbox/relays/:relayId/asks/:id/dismiss',
     'GET /api/inbox',
     'POST /api/inbox/held-answers/:id/withdraw',
+    'POST /api/inbox/held-answers/:id/told',
     'POST /api/relay-asks/remote/answer',
     'POST /api/relay-asks/remote/dismiss',
     'DELETE /api/conversation/:id',
@@ -217,12 +219,12 @@ test('person-only routes, group moves and the queued restart have the classifica
   for (const key of ['POST /api/relay-asks/remote/answer', 'POST /api/relay-asks/remote/dismiss']) {
     assert.equal(RELAY_ROUTE_POLICY.get(key).peer, ROUTE_ACCESS.allow, key);
   }
-  for (const key of ['POST /api/inbox/held-answers/:id/withdraw', 'POST /api/inbox/relays/:relayId/asks/:id/answer', 'POST /api/relay-question/:id/answer']) {
+  for (const key of ['POST /api/inbox/held-answers/:id/withdraw', 'POST /api/inbox/held-answers/:id/told', 'POST /api/inbox/relays/:relayId/asks/:id/answer', 'POST /api/relay-question/:id/answer']) {
     assert.equal(RELAY_ROUTE_POLICY.get(key).peer, ROUTE_ACCESS.deny, key);
   }
   assert.equal(RELAY_ROUTE_POLICY.get('POST /api/relay-question/:id/timeout').agent, ROUTE_ACCESS.row);
   assert.equal(RELAY_ROUTE_POLICY.get('PUT /api/conversation/:id/group').agent, ROUTE_ACCESS.row);
-  assert.equal(RELAY_ROUTE_POLICY.get('DELETE /api/conversation/:id/group').agent, ROUTE_ACCESS.allow);
+  assert.equal(RELAY_ROUTE_POLICY.get('DELETE /api/conversation/:id/group').agent, ROUTE_ACCESS.row);
   assert.equal(RELAY_ROUTE_POLICY.get('POST /api/relay/shutdown').agent, ROUTE_ACCESS.row);
   assert.equal(RELAY_ROUTE_POLICY.get('POST /api/relay/shutdown/cancel').agent, ROUTE_ACCESS.allow);
   assert.equal(RELAY_ROUTE_POLICY.get('POST /api/remote-relays/tool').agent, ROUTE_ACCESS.allow);
@@ -268,7 +270,7 @@ test('person-only routes, group moves and the queued restart have the classifica
   }
   assert.ok(routes.some((route) => route.key === 'POST /api/browser-link/pair' && !route.authed));
   // The chat bots (their tokens, the start codes, the linked chat) are the person's.
-  for (const key of ['GET /api/bots', 'POST /api/bots', 'DELETE /api/bots/:id', 'POST /api/bots/:id/link-code', 'POST /api/bots/:id/unlink-chat', 'PATCH /api/bots/:id', 'POST /api/bots/:id/token', 'POST /api/bots/:id/restart-poll', 'POST /api/bots/:id/sessions/:conversationId', 'DELETE /api/bots/:id/sessions/:conversationId', 'POST /api/bots/:id/sessions/:conversationId/default']) {
+  for (const key of ['GET /api/bots', 'POST /api/bots', 'DELETE /api/bots/:id', 'POST /api/bots/:id/link-code', 'POST /api/bots/:id/unlink-chat', 'PATCH /api/bots/:id', 'POST /api/bots/:id/token', 'POST /api/bots/:id/restart-poll', 'POST /api/bots/:id/sessions/:conversationId', 'DELETE /api/bots/:id/sessions/:conversationId', 'POST /api/bots/:id/sessions/:conversationId/default', 'POST /api/bots/:id/sessions/:conversationId/mode']) {
     const policy = RELAY_ROUTE_POLICY.get(key);
     assert.deepEqual({ agent: policy?.agent, peer: policy?.peer }, { agent: ROUTE_ACCESS.deny, peer: ROUTE_ACCESS.deny }, key);
     assert.ok(routes.some((route) => route.key === key && route.authed), key);
@@ -416,10 +418,15 @@ test('the cookie-only list: each route exists behind auth, is a GET of file byte
 // send route's, is its whole function), so a row cannot be listed as one
 // and then let every agent through unchecked.
 // A module's own helper that does the check counts when its text does.
-const ROW_LOGIC_PATTERN = /\b(isPerson|isAgent|notPerson|principalOf|agentConversationOf|isDirectAgentRequest|agentScope)\(/;
+const ROW_LOGIC_PATTERN = /\b(isPerson|isAgent|notPerson|principalOf|agentConversationOf|isDirectAgentRequest|agentScope|admitSessionWrite)\(/;
 const ROW_HELPERS = [
   // preview-routes.mjs: an agent token's own conversation's previews.
   { name: 'agentScope', registrar: registerPreviewRoutes },
+];
+// agent-session-reach.mjs: an agent token's own session or one it started.
+const SHARED_ROW_HELPERS = [
+  { name: 'admitSessionWrite', source: admitSessionWrite, check: /\bisDirectAgentRequest\(/ },
+  { name: 'agentSessionReach', source: agentSessionReach, check: /\bagentConversationOf\(/ },
 ];
 
 test('every row in the route policy has logic in its handler', () => {
@@ -431,6 +438,7 @@ test('every row in the route policy has logic in its handler', () => {
     const helper = new RegExp(`function ${name}\\([^)]*\\)\\s*\\{[^}]*\\b(notPerson|isPerson|principalOf|agentConversationOf)\\(`);
     assert.match(String(registrar), helper, `${name} checks the caller`);
   }
+  for (const { name, source, check } of SHARED_ROW_HELPERS) assert.match(String(source), check, `${name} checks the caller`);
 });
 
 // The file-by-path routes: not cookie-only, they take a file capability

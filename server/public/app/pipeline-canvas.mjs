@@ -1,6 +1,7 @@
 // The pipeline editor's canvas: segments as cards on an SVG canvas, ports
 // as typed dots (a colour per type), wires as SVG paths, routes dashed.
 // Hand-written, no library. renderCanvas builds the DOM from the model;
+// the lines run at right angles around the cards (pipeline-layout.mjs);
 // bindCanvas wires the pointer: drag a segment, drag from an output port to
 // an input port (or onto a segment, which adds the input), pan the
 // background, zoom with the wheel or the buttons, drop a palette entry.
@@ -31,10 +32,11 @@ import {
   segmentInputPorts,
   segmentOutputPorts,
 } from './pipeline-model-edit.mjs';
+import { NODE_GEOMETRY, orthogonalPath, placeLabels, routeEdges } from './pipeline-layout.mjs';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
-export const CANVAS_GEOMETRY = Object.freeze({ width: 200, head: 40, row: 22, pad: 10, port: 5 });
+export const CANVAS_GEOMETRY = NODE_GEOMETRY;
 export const ZOOM_LIMITS = Object.freeze({ min: 0.3, max: 2.5, step: 1.2 });
 export const RUN_STATE_CLASSES = Object.freeze(['waiting', 'ready', 'running', 'succeeded', 'failed', 'skipped', 'held', 'cancelled', 'superseded']);
 // A pointer that moved less than this between down and up is a click.
@@ -83,10 +85,73 @@ export function portPosition(at, side, index) {
   return [side === 'out' ? x + CANVAS_GEOMETRY.width : x, y + CANVAS_GEOMETRY.head + index * CANVAS_GEOMETRY.row + CANVAS_GEOMETRY.row / 2];
 }
 
-/** A wire's path from one port to another: a horizontal S curve. */
+/** A wire's path from one port to another: a horizontal S curve (the wire being drawn). */
 export function wirePath([x1, y1], [x2, y2]) {
   const bend = Math.max(40, Math.abs(x2 - x1) / 2);
   return `M ${x1} ${y1} C ${x1 + bend} ${y1}, ${x2 - bend} ${y2}, ${x2} ${y2}`;
+}
+
+// The last routing, by what it was made from: a pan or a zoom renders again
+// with the same cards and lines, and need not route again.
+let routeCache = { key: '', value: null };
+
+/**
+ * The lines of `model` at `positions`, routed around the cards: { boxes,
+ * wires: Map wireKey → points, routes: [{ edge, points, label }] }. A
+ * route leaves its card at the bottom and goes into the top of the next;
+ * several from (or into) one card spread along that edge. `budget` goes to
+ * routeEdges ({ budgetMs, budgetSteps }).
+ */
+export function routeCanvas(model, schema, positions, budget = {}) {
+  const boxes = new Map();
+  for (const [node, at] of positions) {
+    const size = nodeSize(model, schema, node);
+    boxes.set(node, { x: at[0], y: at[1], width: size.width, height: size.height });
+  }
+  const portIndex = new Map();
+  for (const [node, at] of positions) {
+    const { inputs, outputs } = nodePorts(model, schema, node);
+    inputs.forEach((port, index) => portIndex.set(`${node}.in.${port.name}`, portPosition(at, 'in', index)));
+    outputs.forEach((port, index) => portIndex.set(`${node}.out.${port.name}`, portPosition(at, 'out', index)));
+  }
+  const edges = edgesOf(model || {});
+  const routeEdgesOf = edges.filter((edge) => edge.kind === 'route' && boxes.has(edge.from.node) && boxes.has(edge.to.node));
+  const spreadAlong = (box, list, edge) => {
+    const index = list.indexOf(edge);
+    const step = Math.min(28, (box.width - 40) / Math.max(1, list.length - 1));
+    return box.x + box.width / 2 + (index - (list.length - 1) / 2) * step;
+  };
+  const plans = [];
+  for (const edge of edges) {
+    if (edge.kind === 'wire') {
+      const from = portIndex.get(`${edge.from.node}.out.${edge.from.port}`);
+      const to = portIndex.get(`${edge.to.node}.in.${edge.to.port}`);
+      if (from && to) plans.push({ id: `w:${wireKey(edge)}`, from, fromDir: 'right', to, toDir: 'right' });
+    } else if (routeEdgesOf.includes(edge)) {
+      const a = boxes.get(edge.from.node);
+      const b = boxes.get(edge.to.node);
+      const leaving = routeEdgesOf.filter((other) => other.from.node === edge.from.node);
+      const arriving = routeEdgesOf.filter((other) => other.to.node === edge.to.node);
+      plans.push({
+        id: `r:${routeEdgesOf.indexOf(edge)}`,
+        from: [spreadAlong(a, leaving, edge), a.y + a.height], fromDir: 'down',
+        to: [spreadAlong(b, arriving, edge), b.y], toDir: 'down',
+      });
+    }
+  }
+  const key = JSON.stringify([[...boxes], plans, budget]);
+  let lines;
+  if (routeCache.key === key) lines = routeCache.value;
+  else {
+    lines = routeEdges({ boxes, edges: plans, ...budget });
+    routeCache = { key, value: lines };
+  }
+  const wires = new Map();
+  for (const [id, points] of lines) if (id.startsWith('w:')) wires.set(id.slice(2), points);
+  const routes = routeEdgesOf.map((edge, index) => ({ edge, points: lines.get(`r:${index}`) || [] }));
+  const labels = placeLabels(routes.map(({ edge, points }, index) => ({ id: index, text: edge.label, points })), boxes, [...lines.values()]);
+  routes.forEach((route, index) => { route.label = labels.get(index) || null; });
+  return { boxes, wires, routes };
 }
 
 /** The view that shows every node: { x, y, k } for a canvas of `width` × `height` pixels. */
@@ -137,6 +202,7 @@ function portDot(doc, { node, port, side, at, index }) {
  * The canvas for `model`: a `.pipeline-canvas` holding the SVG, its zoom
  * buttons and the read-only note. `view` is { x, y, k }; `selection` null,
  * { segment } or { wire: { node, port } } (the input end of a wire).
+ * `arrange` adds the Arrange button (the editor, not read-only).
  */
 export function renderCanvas(doc, {
   model,
@@ -149,6 +215,7 @@ export function renderCanvas(doc, {
   stepStates = null,
   activeWires = null,
   fanoutProgress = null,
+  arrange = false,
 } = {}) {
   const root = el(doc, 'div', `pipeline-canvas${readOnly ? ' is-read-only' : ''}`);
   const surface = svg(doc, 'svg', { class: 'pipeline-canvas-svg', role: 'img', 'aria-label': 'Pipeline canvas' });
@@ -181,44 +248,30 @@ export function renderCanvas(doc, {
     frames.append(frame);
   }
 
-  const portIndex = new Map();
-  for (const [node, at] of positions) {
-    const { inputs, outputs } = nodePorts(model, schema, node);
-    inputs.forEach((port, index) => portIndex.set(`${node}.in.${port.name}`, portPosition(at, 'in', index)));
-    outputs.forEach((port, index) => portIndex.set(`${node}.out.${port.name}`, portPosition(at, 'out', index)));
-  }
-
+  const routed = routeCanvas(model, schema, positions);
   for (const edge of edgesOf(model || {})) {
-    if (edge.kind === 'wire') {
-      const from = portIndex.get(`${edge.from.node}.out.${edge.from.port}`);
-      const to = portIndex.get(`${edge.to.node}.in.${edge.to.port}`);
-      if (!from || !to) continue;
-      const key = wireKey(edge);
-      const selected = selection?.wire && selection.wire.node === edge.to.node && selection.wire.port === edge.to.port;
-      const path = svg(doc, 'path', {
-        class: `pipeline-wire${selected ? ' is-selected' : ''}${activeWires?.has?.(key) ? ' is-active' : ''}`,
-        d: wirePath(from, to),
-        'data-wire': key, 'data-to-node': edge.to.node, 'data-to-port': edge.to.port,
-      });
-      path.append(svg(doc, 'title', {}, `${edge.from.node === INPUTS_NODE ? 'inputs' : edge.from.node}.${edge.from.port} → ${edge.to.node}.${edge.to.port}`));
-      // A wide, invisible twin to click on.
-      const hit = svg(doc, 'path', { class: 'pipeline-wire-hit', d: wirePath(from, to), 'data-to-node': edge.to.node, 'data-to-port': edge.to.port });
-      wires.append(path, hit);
-    } else {
-      const a = positions.get(edge.from.node);
-      const b = positions.get(edge.to.node);
-      if (!a || !b) continue;
-      const from = [a[0] + CANVAS_GEOMETRY.width / 2, a[1] + nodeSize(model, schema, edge.from.node).height];
-      const to = [b[0] + CANVAS_GEOMETRY.width / 2, b[1]];
-      const loop = edge.from.node === edge.to.node;
-      const d = loop
-        ? `M ${from[0]} ${from[1]} c 0 40, ${CANVAS_GEOMETRY.width / 2 + 30} 40, ${CANVAS_GEOMETRY.width / 2 + 30} -20`
-        : `M ${from[0]} ${from[1]} C ${from[0]} ${from[1] + 60}, ${to[0]} ${to[1] - 60}, ${to[0]} ${to[1]}`;
-      const path = svg(doc, 'path', { class: 'pipeline-route', d, 'data-route': `${edge.from.node}>${edge.to.node}`, 'marker-end': 'url(#pipeline-arrow)' });
-      path.append(svg(doc, 'title', {}, `${edge.from.node} → ${edge.to.node} (${edge.label})`));
-      const label = svg(doc, 'text', { class: 'pipeline-route-label', x: (from[0] + to[0]) / 2 + 6, y: (from[1] + to[1]) / 2 }, edge.label);
-      wires.append(path, label);
-    }
+    if (edge.kind !== 'wire') continue;
+    const key = wireKey(edge);
+    const points = routed.wires.get(key);
+    if (!points) continue;
+    const d = orthogonalPath(points);
+    const selected = selection?.wire && selection.wire.node === edge.to.node && selection.wire.port === edge.to.port;
+    const path = svg(doc, 'path', {
+      class: `pipeline-wire${selected ? ' is-selected' : ''}${activeWires?.has?.(key) ? ' is-active' : ''}`,
+      d,
+      'data-wire': key, 'data-to-node': edge.to.node, 'data-to-port': edge.to.port,
+    });
+    path.append(svg(doc, 'title', {}, `${edge.from.node === INPUTS_NODE ? 'inputs' : edge.from.node}.${edge.from.port} → ${edge.to.node}.${edge.to.port}`));
+    // A wide, invisible twin to click on.
+    const hit = svg(doc, 'path', { class: 'pipeline-wire-hit', d, 'data-to-node': edge.to.node, 'data-to-port': edge.to.port });
+    wires.append(path, hit);
+  }
+  for (const { edge, points, label } of routed.routes) {
+    if (!points.length) continue;
+    const path = svg(doc, 'path', { class: 'pipeline-route', d: orthogonalPath(points), 'data-route': `${edge.from.node}>${edge.to.node}`, 'marker-end': 'url(#pipeline-arrow)' });
+    path.append(svg(doc, 'title', {}, `${edge.from.node} → ${edge.to.node} (${edge.label})`));
+    wires.append(path);
+    if (label) wires.append(svg(doc, 'text', { class: 'pipeline-route-label', x: label.x, y: label.y }, edge.label));
   }
   const defs = svg(doc, 'defs');
   const marker = svg(doc, 'marker', { id: 'pipeline-arrow', viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 7, markerHeight: 7, orient: 'auto-start-reverse' });
@@ -272,6 +325,13 @@ export function renderCanvas(doc, {
     button.setAttribute('aria-label', label);
     tools.append(button);
   }
+  if (arrange && !readOnly && positions.size) {
+    const button = el(doc, 'button', 'pipeline-canvas-tool is-wide', 'Arrange');
+    button.type = 'button';
+    button.dataset.canvasAction = 'arrange';
+    button.title = 'Arrange the segments in columns, the lines clear of the cards';
+    tools.append(button);
+  }
   if (!readOnly && selection?.wire) {
     const remove = el(doc, 'button', 'pipeline-canvas-tool is-wide', 'Remove wire');
     remove.type = 'button';
@@ -317,7 +377,8 @@ export function renderPalette(doc, schema, { disabled = false } = {}) {
  * readOnly, positionOf(node) } for the canvas shown now.
  *
  * handlers: onView(view), onSelect(selection), onMove(node, [x, y]),
- * onConnect(from, to), onDisconnect(node, port), onAdd(type, [x, y] | null)
+ * onConnect(from, to), onDisconnect(node, port), onAdd(type, [x, y] | null),
+ * onArrange()
  */
 export function bindCanvas(host, state, handlers) {
   let gesture = null;
@@ -450,6 +511,7 @@ export function bindCanvas(host, state, handlers) {
     else if (action === 'zoom-out') handlers.onView(zoomAt(view, 1 / ZOOM_LIMITS.step, rect.width / 2, rect.height / 2));
     else if (action === 'fit') handlers.onFit?.(rect.width, rect.height);
     else if (action === 'remove-wire') handlers.onRemoveSelectedWire?.();
+    else if (action === 'arrange') handlers.onArrange?.();
   });
 
   // Keyboard: Enter or Space on a focused card selects it.
@@ -508,7 +570,7 @@ export const PIPELINE_CANVAS_CSS = `
   .pipeline-wire-hit { fill: none; stroke: transparent; stroke-width: 14; cursor: pointer; }
   .pipeline-route { fill: none; stroke: var(--muted); stroke-width: 1.5; stroke-dasharray: 5 4; pointer-events: none; }
   .pipeline-route-arrow { fill: var(--muted); }
-  .pipeline-route-label { fill: var(--muted); font-size: 11px; pointer-events: none; }
+  .pipeline-route-label { fill: var(--muted); font-size: 11px; pointer-events: none; paint-order: stroke; stroke: var(--bg2); stroke-width: 4px; stroke-linejoin: round; }
   .pipeline-fanout-frame { fill: var(--bg3); fill-opacity: 0.5; stroke: var(--muted); stroke-width: 1.5; stroke-dasharray: 8 4; pointer-events: none; }
   .pipeline-fanout-label { fill: var(--muted); font-size: 12px; font-weight: 600; pointer-events: none; }
   .pipeline-canvas-tools { position: absolute; right: calc(8px * var(--ui-scale)); top: calc(8px * var(--ui-scale)); display: flex; gap: calc(4px * var(--ui-scale)); }

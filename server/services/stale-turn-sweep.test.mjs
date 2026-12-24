@@ -18,7 +18,6 @@ function harness({ processing = true, expired = [] } = {}) {
     io: { emit: (event, payload) => emitted.push([event, payload]) },
     processingTimeoutMs: 600_000,
     OFFLINE_STALE_RECOVER_MS: 45_000,
-    STALE_RECOVERY_INTERVAL_MS: 15_000,
     getTurnCeilingMinutes: () => 0,
     addMsIso: (ms) => new Date(Date.now() + ms).toISOString(),
     recoverProcessingOlderThan: (cutoff, requeueAt) => { recovered.push({ cutoff, requeueAt }); return []; },
@@ -36,8 +35,8 @@ function harness({ processing = true, expired = [] } = {}) {
   return { sweep, state, recovered, emitted };
 }
 
-test('hands back the stale recovery and the question expiry', () => {
-  assert.deepEqual(Object.keys(harness().sweep).sort(), ['expirePendingQuestions', 'recoverStaleMessages']);
+test('hands back the stale recovery, the question expiry and the note for its interval timer', () => {
+  assert.deepEqual(Object.keys(harness().sweep).sort(), ['expirePendingQuestions', 'noteSweepTimer', 'recoverStaleMessages']);
 });
 
 test('the window follows whether the CLI is online, read at each tick', () => {
@@ -63,7 +62,7 @@ test('expired questions are announced once', () => {
   try {
     const { sweep, emitted } = harness({ expired: [{ id: 'question-1', created_at: new Date().toISOString() }] });
     sweep.expirePendingQuestions();
-    assert.deepEqual(emitted, [['relay_question_changed', { expired: 1 }]]);
+    assert.deepEqual(emitted, [['relay_question_changed', { expired: 1, ids: ['question-1'] }]]);
   } finally {
     console.log = log;
   }

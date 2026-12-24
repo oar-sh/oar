@@ -202,7 +202,7 @@ test('a root whose call tree has a draft waits queued with the reason, and start
   assert.ok(h.child(answer.runId));
 });
 
-test('a child keeps its pin on retry after the child pipeline got a new revision; a failed child is a failed attempt', async () => {
+test('a child keeps its pin on retry after the child pipeline got a new revision; a child its owner stopped is a failed attempt (child_stopped)', async () => {
   const h = setup([KID(), CALLER('top', 'kid')]);
   const root = await h.trigger('top');
   const first = h.child(root);
@@ -214,7 +214,7 @@ test('a child keeps its pin on retry after the child pipeline got a new revision
   assert.equal(h.run(first).state, 'failed');
   const call = h.read(root).steps.filter((step) => step.segment === 'call');
   assert.deepEqual(call.map((step) => [step.attempt, step.state]), [[1, 'failed'], [2, 'running']]);
-  assert.equal(call[0].error.code, 'child_failed');
+  assert.equal(call[0].error.code, 'child_stopped');
   const second = h.child(root);
   assert.notEqual(second, first);
   assert.equal(h.run(second).rev, 1);
@@ -231,6 +231,37 @@ test('a child cancelled by hand is not started again: the step fails without ret
   assert.deepEqual(call.map((step) => [step.state, step.error?.code]), [['failed', 'child_cancelled']]);
   assert.equal(h.run(root).state, 'holding');
   assert.equal(h.runsOf('kid').length, 1);
+});
+
+test('failure.skip: a failed child skips the call and the child stays failed; a child cancelled or stopped by hand holds the run', async () => {
+  const SKIPPING = (key, child, inputs, port) => header(key,
+    'inputs: [{ name: topic, type: text }]',
+    'segments:',
+    `  call: { type: pipeline, pipeline: ${child}, inputs: ${inputs}, failure: { skip: true } }`,
+    `  after: { type: agent, inputs: { r: call.${port} } }`,
+  );
+  const h = setup([KID(), BRANCHED, SKIPPING('top', 'branched', '{ n: 1 }', 'r'), SKIPPING('other', 'kid', '{ topic: inputs.topic }', 'draft')]);
+  const skipped = await h.trigger('top');
+  const child = h.child(skipped);
+  await h.finish(child, 'pick', {}, { route: 'small' });
+  await h.finish(child, 'small');
+  assert.deepEqual([h.run(child).state, h.run(child).error.code], ['failed', 'output_missing'], 'the child keeps its own end');
+  const call = h.step(skipped, 'call');
+  assert.deepEqual([call.state, call.error.code, call.error.after], ['skipped', 'child_failed', 'failure']);
+  assert.deepEqual([h.step(skipped, 'after').state, h.run(skipped).state, h.run(skipped).skippedAfterFailure], ['skipped', 'succeeded', 1]);
+
+  const stopped = await h.trigger('other');
+  const kid = h.child(stopped);
+  await h.failNow(kid, 'write');
+  await h.control(kid, { action: 'stop', actor: OWNER });
+  assert.deepEqual([h.step(stopped, 'call').state, h.step(stopped, 'call').error.code], ['failed', 'child_stopped'], 'stopped by its owner: holds');
+  assert.equal(h.run(stopped).state, 'holding');
+  await h.control(stopped, { action: 'stop', actor: OWNER });
+
+  const cancelled = await h.trigger('other');
+  await h.control(h.child(cancelled), { action: 'cancel', actor: { kind: 'agent' } });
+  assert.deepEqual([h.step(cancelled, 'call').state, h.step(cancelled, 'call').error.code], ['failed', 'child_cancelled']);
+  assert.equal(h.run(cancelled).state, 'holding');
 });
 
 test('a paused child stays queued and the parent step shows it; a queued child cancelled by hand fails the step', async () => {

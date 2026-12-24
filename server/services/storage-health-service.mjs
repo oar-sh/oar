@@ -224,13 +224,23 @@ export function freeBytesOf(dir, fsImpl = fs) {
  * The free space the hold watches: the lower of the data folder's and that
  * of the folder its tmp/ (SQLite's temp files) really is, as a junction or
  * link there may lead to another volume. tmp/ unreadable or not there: the
- * data folder's alone.
+ * data folder's alone. `{ freeBytes, dir }`: `dir` the folder of the lower
+ * one, the data folder on a tie or when neither is known.
  */
-export function watchedFreeBytes(dataDir, fsImpl = fs) {
+export function watchedSpace(dataDir, fsImpl = fs) {
   const dirs = [dataDir];
   try { dirs.push(fsImpl.realpathSync(path.join(String(dataDir || ''), 'tmp'))); } catch {}
-  const values = [...new Set(dirs)].map((dir) => freeBytesOf(dir, fsImpl)).filter((bytes) => bytes != null);
-  return values.length ? Math.min(...values) : null;
+  let low = { freeBytes: null, dir: dataDir };
+  for (const dir of new Set(dirs)) {
+    const freeBytes = freeBytesOf(dir, fsImpl);
+    if (freeBytes != null && (low.freeBytes == null || freeBytes < low.freeBytes)) low = { freeBytes, dir };
+  }
+  return low;
+}
+
+/** watchedSpace's free bytes alone. */
+export function watchedFreeBytes(dataDir, fsImpl = fs) {
+  return watchedSpace(dataDir, fsImpl).freeBytes;
 }
 
 function formatBytes(bytes) {
@@ -286,13 +296,21 @@ export function createStorageHealthService({
   };
   const stopTimer = (handle) => { if (handle) timers.clearInterval(handle); };
 
-  function enter(cause, where, freeBytes = watchedFreeBytes(dataDir, fsImpl)) {
+  // The volume the hold names, whatever its cause: the one with the least room (watchedSpace, tmp/'s
+  // when that is lower) while it is below the resume threshold, as that keeps the hold; otherwise the
+  // data folder's, where the database is.
+  function heldSpace(low = watchedSpace(dataDir, fsImpl)) {
+    if ((low.freeBytes != null && low.freeBytes < resumeAtBytes) || low.dir === dataDir) return low;
+    return { freeBytes: freeBytesOf(dataDir, fsImpl), dir: dataDir };
+  }
+  function enter(cause, where, space = heldSpace()) {
     if (hold) return false;
-    hold = { held: true, since: iso(clock()), cause, where: where || null, freeBytes, volume: dataDir };
+    const { freeBytes, dir: volume } = space;
+    hold = { held: true, since: iso(clock()), cause, where: where || null, freeBytes, volume };
     errorsWhileHeld = 0;
     errorsSinceSummary = 0;
     goodProbes = 0;
-    logger?.warn?.(`[storage-hold] entered: ${cause}${where ? ` at ${where}` : ''}; ${formatBytes(freeBytes)} free on the volume of ${dataDir}. Nothing new is accepted until a probe write passes.`);
+    logger?.warn?.(`[storage-hold] entered: ${cause}${where ? ` at ${where}` : ''}; ${formatBytes(freeBytes)} free on the volume of ${volume}. Nothing new is accepted until a probe write passes.`);
     probeTimer = startTimer(() => { probe(); }, probeMs);
     summaryTimer = startTimer(summarize, summaryMs);
     try { onEnter?.(state()); } catch (error) { logger?.warn?.(`[storage-hold] onEnter failed: ${error?.message || error}`); }
@@ -331,11 +349,20 @@ export function createStorageHealthService({
     return enter(storageCause(error), where || null);
   }
 
+  // While held, free bytes and volume change together (heldSpace): tmp/ freed past the resume
+  // threshold gives the data folder back.
+  function updateHeldSpace(space) {
+    if (!hold) return;
+    const { freeBytes, dir: volume } = heldSpace(space);
+    Object.assign(hold, { freeBytes, volume });
+  }
+
   /** The free-space check the timer runs; enters the hold below the threshold. */
   function checkFreeSpace() {
-    const freeBytes = watchedFreeBytes(dataDir, fsImpl);
-    if (!hold && freeBytes != null && freeBytes < holdBelowBytes) enter('low-space', null, freeBytes);
-    else if (hold) hold.freeBytes = freeBytes;
+    const space = watchedSpace(dataDir, fsImpl);
+    const { freeBytes } = space;
+    if (!hold && freeBytes != null && freeBytes < holdBelowBytes) enter('low-space', null, heldSpace(space));
+    else updateHeldSpace(space);
     return freeBytes;
   }
 
@@ -345,8 +372,9 @@ export function createStorageHealthService({
    * the 64 KiB blob spills into a real temp file, as the 17.12 writes did.
    */
   function probeWrite(minFreeBytes = resumeAtBytes) {
-    const freeBytes = watchedFreeBytes(dataDir, fsImpl);
-    if (hold) hold.freeBytes = freeBytes;
+    const space = watchedSpace(dataDir, fsImpl);
+    const { freeBytes } = space;
+    updateHeldSpace(space);
     if (freeBytes != null && freeBytes < minFreeBytes) return { ok: false, reason: 'low-space', freeBytes };
     const db = getDb();
     if (!db) return { ok: false, reason: 'no-database', freeBytes };
@@ -394,14 +422,15 @@ export function createStorageHealthService({
 
   /** Before the queue starts: a failed probe starts the relay in the hold. */
   function preflight() {
-    const freeBytes = watchedFreeBytes(dataDir, fsImpl);
+    const space = watchedSpace(dataDir, fsImpl);
+    const { freeBytes } = space;
     if (freeBytes != null && freeBytes < holdBelowBytes) {
-      enter('low-space', 'preflight', freeBytes);
+      enter('low-space', 'preflight', heldSpace(space));
       return { ok: false, reason: 'low-space', freeBytes, held: true };
     }
     // The start needs the hold threshold only, not the resume one.
     const result = probeWrite(0);
-    if (!result.ok) enter('preflight', result.code || result.reason, result.freeBytes);
+    if (!result.ok) enter('preflight', result.code || result.reason);
     return { ...result, held: Boolean(hold) };
   }
 

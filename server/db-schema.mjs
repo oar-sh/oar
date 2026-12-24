@@ -77,6 +77,8 @@ import { migratePipelineAgentAccess } from './migrations/0073-pipeline-agent-acc
 import { migrateQueueTurnStarted } from './migrations/0074-queue-turn-started.mjs';
 import { migrateConversationTools } from './migrations/0075-conversation-tools.mjs';
 import { migratePipelineScripts } from './migrations/0076-pipeline-scripts.mjs';
+import { migrateRelaySecretDescription } from './migrations/0077-relay-secret-description.mjs';
+import { migrateBotLinkMode } from './migrations/0078-bot-link-mode.mjs';
 import { noteCopilotSwitchMigrationFailed } from './services/copilot-settings-service.mjs';
 import { migrateImageConversationSchema } from './repositories/image-conversation-repository.mjs';
 
@@ -88,7 +90,7 @@ const DEFAULT_RELAY_MODE = 'agent';
 // stamps it into the database header (PRAGMA user_version), so an older OAR
 // can tell that a newer one has written the database. 0 is a database no
 // stamping OAR has opened yet.
-export const SCHEMA_VERSION = 76;
+export const SCHEMA_VERSION = 78;
 
 export function readSchemaVersion(db) {
   return Number(db.pragma('user_version', { simple: true })) || 0;
@@ -1445,6 +1447,22 @@ try {
   migratePipelineScripts(db);
 } catch (error) {
   console.warn(`[pipelines] migration 0076 failed; retrying on next boot: ${error?.message || error}`);
+}
+
+// A description per relay secret. Without it the secrets list shows none and
+// a description write answers 503; setting, filling and deleting run.
+try {
+  migrateRelaySecretDescription(db);
+} catch (error) {
+  console.warn(`[secrets] migration 0077 failed; retrying on next boot: ${error?.message || error}`);
+}
+
+// A bot link's mode and the channel a message came from. Without them every
+// linked session sends everything to its bots, as before; the rest runs.
+try {
+  migrateBotLinkMode(db);
+} catch (error) {
+  console.warn(`[bots] migration 0078 failed; retrying on next boot: ${error?.message || error}`);
 }
 
 const conversationColumns = db.prepare(`PRAGMA table_info(conversations)`).all().map((c) => c.name);

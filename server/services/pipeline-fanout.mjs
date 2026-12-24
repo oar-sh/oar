@@ -9,6 +9,7 @@
 // its rows carry the fanout step's id as parent_step_id.
 
 import { itemKeyOf } from '../../shared/pipeline-fanout.mjs';
+import { skippedAfterFailure } from './pipeline-relay-offline.mjs';
 
 const ACTIVE = Object.freeze(['ready', 'waiting', 'running', 'held']);
 const STARTED = Object.freeze(['waiting', 'running', 'held', 'succeeded', 'failed', 'cancelled']);
@@ -41,12 +42,13 @@ export function withDropped(step, index) {
  * Where each item of a fanout step stands. `current(segment, itemKey)` gives
  * the newest row not superseded in exactly that scope; `body` lists the body
  * segments. An item has ended when it was dropped or when every body segment
- * has a row that succeeded or was skipped (a branch took another path).
- * Answers { count, done, failed, running, dropped, ended, inFlight: Set<index> }.
+ * has a row that succeeded or was skipped (a branch took another path, or
+ * failure.skip: such a done item counts in `skipped` too).
+ * Answers { count, done, failed, skipped, running, dropped, ended, inFlight: Set<index> }.
  */
 export function itemProgress({ fanoutStep, body, current }) {
   const state = fanoutState(fanoutStep);
-  const out = { count: state?.count || 0, done: 0, failed: 0, running: 0, dropped: state?.dropped.size || 0, ended: false, inFlight: new Set() };
+  const out = { count: state?.count || 0, done: 0, failed: 0, skipped: 0, running: 0, dropped: state?.dropped.size || 0, ended: false, inFlight: new Set() };
   if (!state) return out;
   for (let index = 0; index < state.count; index += 1) {
     if (state.dropped.has(index)) continue;
@@ -54,6 +56,7 @@ export function itemProgress({ fanoutStep, body, current }) {
     const rows = body.map((segment) => current(segment, key));
     if (rows.every((row) => row && (row.state === 'succeeded' || row.state === 'skipped'))) {
       out.done += 1;
+      if (rows.some((row) => row.state === 'skipped' && skippedAfterFailure(parseJson(row.error_json, {})))) out.skipped += 1;
       continue;
     }
     if (rows.some((row) => row && row.state === 'failed')) out.failed += 1;
@@ -69,6 +72,7 @@ export function progressText(progress) {
   const parts = [`items ${progress.done}/${progress.count} done`];
   if (progress.running) parts.push(`${progress.running} running`);
   if (progress.failed) parts.push(`${progress.failed} failed`);
+  if (progress.skipped) parts.push(`${progress.skipped} skipped after failure`);
   if (progress.dropped) parts.push(`${progress.dropped} dropped`);
   return parts.join(', ');
 }

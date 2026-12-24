@@ -45,6 +45,7 @@ import { currentConvId, IS_SHARED_VIEW, setCurrentConv, showTransientRelayNotice
 import { bindCanvas, fitView, nodeSize, PIPELINE_CANVAS_CSS, renderCanvas, renderPalette } from './pipeline-canvas.mjs';
 import {
   addSegment,
+  arrangeModel,
   checkWire,
   connectWire,
   disconnectWire,
@@ -225,6 +226,7 @@ function editorBody() {
     selection: editor.selection,
     problems: editor.problems,
     readOnly: readOnly || textBroken,
+    arrange: true,
     readOnlyNote: textBroken ? 'The text has errors: fix them in the Text tab to edit the canvas.' : (readOnly ? 'Read-only on a narrow screen.' : ''),
   });
   const panel = schema && editor.model ? renderPropertiesPanel(document, {
@@ -465,7 +467,7 @@ function freshEditor(id) {
 function takePipeline(pipeline) {
   editor.pipeline = pipeline;
   editor.text = pipeline.text;
-  editor.model = pipeline.model ? withAutoLayout(pipeline.model) : null;
+  editor.model = pipeline.model ? withAutoLayout(pipeline.model, schema) : null;
   editor.errors = pipeline.errors || [];
   editor.problems = pipeline.problems || [];
   editor.state = pipeline.state;
@@ -607,7 +609,7 @@ async function checkDraft(payload) {
   editor.errors = result.errors || [];
   editor.problems = result.problems || [];
   // From the text: its model (the canvas follows); a text that does not read keeps the last good one.
-  if (payload.text !== undefined && result.model) editor.model = withAutoLayout(result.model);
+  if (payload.text !== undefined && result.model) editor.model = withAutoLayout(result.model, schema);
   if (payload.model !== undefined && result.model) editor.model = result.model;
   if (editor.selection?.segment && !editor.model?.segments?.[editor.selection.segment]) editor.selection = null;
   renderNow();
@@ -646,7 +648,7 @@ async function save({ state = editor.state } = {}) {
     if (answer.code === 'PIPELINE_CONFLICT') editor.conflict = { text: conflictText(answer.details), keep: true };
     else editor.notice = `Not saved: ${answer.error}`;
     renderNow();
-    if (!editor.scriptWrites) settleHeardRevision(editor);
+    settleRefusal(editor, answer);
     return;
   }
   // Our own revision: its socket event is no conflict.
@@ -680,12 +682,25 @@ function settleHeardRevision(open) {
   const heard = Number(open.heardVersion);
   open.heardVersion = 0;
   if (editor !== open || !open.pipeline || !(heard > Number(open.pipeline.version))) return;
-  if (open.dirty) {
+  // A banner already up (a refusal's) stays, with its Keep mine or without; it names the newer revision.
+  if (open.conflict) {
+    open.conflict = { ...open.conflict, text: conflictText({ version: heard, by: null }) };
+    renderNow();
+  } else if (open.dirty) {
     open.conflict = { text: conflictText({ version: heard, by: null }), keep: true };
     renderNow();
   } else {
     void reload();
   }
+}
+
+// A refused write of this editor weighs what it heard while it was out. A
+// conflict's banner names the server's revision: one heard up to it is that
+// one, dropped; one heard after it, or after another refusal, is weighed
+// once no script write is out.
+function settleRefusal(open, answer) {
+  if (answer.code === 'PIPELINE_CONFLICT' && !(open.heardVersion > Number(answer.details?.version))) open.heardVersion = 0;
+  if (!open.scriptWrites) settleHeardRevision(open);
 }
 
 // A script was made, saved, renamed, deleted or restored: the pipeline's
@@ -719,7 +734,8 @@ async function reload({ keepNotice = false } = {}) {
 }
 
 // A write of this editor: its own socket event may come before the answer,
-// and is no change from elsewhere (notePipelinesChanged skips while it runs).
+// and is no change from elsewhere (notePipelinesChanged parks what it hears
+// while it runs; a refusal weighs it, an answer reads the pipeline again).
 async function ownWrite(run) {
   editor.saving = true;
   renderNow();
@@ -763,6 +779,7 @@ async function deletePipeline() {
     if (answer.code === 'PIPELINE_CONFLICT') editor.conflict = { text: conflictText(answer.details), keep: true };
     else editor.notice = `Not deleted: ${answer.error}`;
     renderNow();
+    settleRefusal(editor, answer);
     return;
   }
   editor = null;
@@ -778,6 +795,7 @@ async function mirrorAction(kind) {
     if (answer.code === 'PIPELINE_CONFLICT') editor.conflict = { text: conflictText(answer.details), keep: false };
     else editor.notice = `The mirror file: ${answer.error}`;
     renderNow();
+    settleRefusal(editor, answer);
     return;
   }
   if (Number(answer.body.version) > Number(editor.pipeline.version)) editor.pipeline = { ...editor.pipeline, version: answer.body.version };
@@ -857,6 +875,7 @@ async function revertTo(rev) {
     if (answer.code === 'PIPELINE_CONFLICT') editor.conflict = { text: conflictText(answer.details), keep: false };
     else editor.notice = `Not reverted: ${answer.error}`;
     renderNow();
+    settleRefusal(editor, answer);
     return;
   }
   // Our own revision: its socket event is no change from elsewhere.
@@ -989,9 +1008,10 @@ export function notePipelinesChanged(detail) {
   if (!active) return;
   flips.noteChange(detail);
   scripts.noteChange(detail);
-  if (editor?.pipeline && editor.scriptWrites && isNewRevision(detail, editor.pipeline)) {
+  // A write of this editor out (a script write, Save, Revert, the mirror, Delete): weighed once it answers.
+  if (editor?.pipeline && (editor.scriptWrites || editor.saving) && isNewRevision(detail, editor.pipeline)) {
     editor.heardVersion = Math.max(Number(editor.heardVersion) || 0, Number(detail.version));
-  } else if (editor?.pipeline && !editor.saving && !editor.scriptWrites && isNewRevision(detail, editor.pipeline)) {
+  } else if (editor?.pipeline && isNewRevision(detail, editor.pipeline)) {
     if (editor.dirty) {
       editor.conflict = { text: conflictText({ version: detail.version, by: null }), keep: true };
       renderNow();
@@ -1153,6 +1173,12 @@ function bindHost() {
     onMove: (node, at) => {
       if (!editor?.model || canvasState().readOnly) return;
       changeModel(moveNode(editor.model, node, at));
+    },
+    // Only on this button: positions written by hand stay until then.
+    onArrange: () => {
+      if (!editor?.model || canvasState().readOnly) return;
+      changeModel(arrangeModel(editor.model, schema));
+      fitToCanvas();
     },
     onConnect: (from, to) => {
       if (!editor?.model || canvasState().readOnly) return;

@@ -455,6 +455,34 @@ test('the step\'s timeout and its cancel cancel the child there', async () => {
   assert.equal(cancel.relays['build-box'].run(other.id).state, 'cancelled');
 });
 
+test('failure.skip: a call past its timeout cancels there as a failed one would; the child\'s late success changes nothing here', async () => {
+  const net = pair({ home: [MAIN({ extra: ['timeout_minutes: 1', 'failure: { skip: true }'] })] });
+  const { home } = net.relays;
+  const box = net.relays['build-box'];
+  const runId = await home.start('main');
+  const stepId = home.step(runId, 'call').id;
+  const [child] = box.calledBy(stepId);
+  // build-box cannot be reached when the timeout comes: the cancel is kept in the step, as for a failed one.
+  net.down.add('build-box');
+  await net.clock.tick(60_000, net.settle);
+  const skipped = home.steps(runId, 'call')[0];
+  assert.deepEqual([skipped.state, skipped.error.code, skipped.error.after], ['skipped', 'timeout', 'failure']);
+  const kept = () => JSON.parse(home.db.prepare('SELECT handler_json FROM pipeline_steps WHERE id = ?').get(stepId).handler_json).cancelThere;
+  assert.deepEqual([kept().relay, kept().runId], ['build-box', runId]);
+  // The child succeeds there meanwhile; build-box comes back.
+  await box.finish(child.id, 'make', { n: 7 });
+  net.down.delete('build-box');
+  home.registry.cameOnline('build-box');
+  await net.settle();
+  await net.clock.tick(5 * 60_000, net.settle);
+  const read = home.engine.readRun(runId);
+  const call = read.steps.find((step) => step.id === stepId);
+  assert.deepEqual([call.state, call.error.code, call.outputs], ['skipped', 'timeout', null], 'the late success feeds nobody');
+  assert.deepEqual(read.steps.map((step) => [step.segment, step.state]), [['call', 'skipped'], ['after', 'skipped']]);
+  assert.deepEqual([read.run.state, read.run.skippedAfterFailure], ['succeeded', 1]);
+  assert.equal(kept(), undefined, 'the kept cancel went through and is gone');
+});
+
 test('a call here (no relay) takes timeout_minutes too: past it the step fails with timeout and its child run here is cancelled; no other relay is asked', async () => {
   const LOCAL = header('local', 'segments:', '  call:', '    type: pipeline', '    pipeline: render', '    inputs: { size: 3 }', '    timeout_minutes: 1');
   assert.equal(parsePipelineText(LOCAL).ok, true);

@@ -13,7 +13,7 @@ test('activates the versioned service worker before importing the app module', (
   assert.match(indexSource, /navigator\.serviceWorker\.register\(/);
   assert.match(indexSource, /updateViaCache: 'none'/);
   assert.match(indexSource, /if \(__IS_SHARED_ROUTE && !navigator\.serviceWorker\.controller\) return;/);
-  assert.match(indexSource, /await __recoverStalePwaShell\(scopeRoot\)/);
+  assert.match(indexSource, /await __recoverStalePwaShell\(scopeRoot, waitLeft\)/);
   assert.match(indexSource, /registration\.unregister\(\)/);
   assert.match(indexSource, /window\.location\.reload\(\)/);
   assert.match(indexSource, /if \(!hadController\) return;/);
@@ -31,7 +31,10 @@ test('the update and the take-over after it share one deadline', () => {
   assert.match(indexSource, /const takeoverWait = Math\.min\(__PWA_TAKEOVER_WAIT_MS, waitLeft\(\)\);/);
   assert.match(indexSource, /timeoutTimer = setTimeout\(finish, takeoverWait\);/);
   // Only the take-over's own limit running out recovers (one reload); the shared deadline does not.
-  assert.match(indexSource, /if \(takeoverWait < __PWA_TAKEOVER_WAIT_MS\) return;\s*await __recoverStalePwaShell\(scopeRoot\);/);
+  assert.match(indexSource, /if \(takeoverWait < __PWA_TAKEOVER_WAIT_MS\) return;\s*await __recoverStalePwaShell\(scopeRoot, waitLeft\);/);
+  // Its unregister gets what is left of that deadline, and the page reloads
+  // only after it settled (pwa-shell-recovery.test.mjs runs every path).
+  assert.match(indexSource, /const settled = await __withinPwaInstallWait\(unregistering\.catch\(\(\) => \{\}\), waitLeft\(\)\);\s*if \(!settled\) return;/);
 });
 
 test('serves application modules network-first to prevent mixed release graphs', () => {

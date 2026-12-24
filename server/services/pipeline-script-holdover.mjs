@@ -36,11 +36,15 @@ export function createScriptHoldover({
   processProbe,
   timers = { setTimeout, clearTimeout },
   pollMs = 30_000,
+  exitWaitMs = 5_000,
+  exitPollMs = 100,
   onReleased = null,
   logger = console,
   fsImpl = fs,
 } = {}) {
   const warn = (message) => logger?.warn?.(`[pipelines] ${message}`);
+  // The quick looks after a tree ended: 1 ms at the least, so 0 never spins.
+  const soonLookMs = Math.max(1, Number(exitPollMs) || 0);
   const dir = dataDir ? path.join(dataDir, 'pipelines', 'peer-runs', 'live') : '';
   // A record is kept per run, step and attempt (the ticket's GPU line id), so
   // the end of one attempt never removes the record of the next.
@@ -128,15 +132,16 @@ export function createScriptHoldover({
     } catch {}
   }
 
-  function watch(key, pid) {
+  // Every pollMs until that pid is gone; `soonMs` first every soonLookMs (a tree just ended).
+  function watch(key, pid, soonMs = 0) {
     const entry = held.get(key);
     if (!entry) return;
     entry.timer = timers.setTimeout(() => {
       if (!held.has(key)) return;
       entry.timer = null;
-      if (processProbe.alive(pid)) watch(key, pid);
+      if (processProbe.alive(pid)) watch(key, pid, soonMs - soonLookMs);
       else released(key);
-    }, pollMs);
+    }, soonMs > 0 ? soonLookMs : pollMs);
     entry.timer?.unref?.();
   }
 
@@ -149,7 +154,8 @@ export function createScriptHoldover({
     } catch {}
     if (!held.has(key)) return;
     const expected = text(record.startedAt);
-    if (expected && actual && expected === actual) {
+    const ending = !!(expected && actual && expected === actual);
+    if (ending) {
       try {
         await processProbe.killTree(pid);
       } catch (error) {
@@ -160,7 +166,7 @@ export function createScriptHoldover({
       warn(`script ticket ${record.id}: pid ${pid} not ended after the restart, ${why}; held until it ends`);
     }
     if (!held.has(key)) return;
-    if (processProbe.alive(pid)) watch(key, pid);
+    if (processProbe.alive(pid)) watch(key, pid, ending ? exitWaitMs : 0);
     else released(key);
   }
 

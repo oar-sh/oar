@@ -18,6 +18,19 @@
 // (remote-relay-loopback.mjs) carries a prompt to this relay's own API;
 // `relayAsks` (relay-ask-service.mjs) takes a button's or a reply's answer.
 // Without them the bots still poll and link; prompts and answers are refused.
+//
+// Cards that close: `io`, the runtime's socket server, has its emit watched
+// in place (watchCardCloses): each card close it already announces (a
+// relay_tool ask, an agent's card, the sweep's timed-out cards) reaches the
+// outbound side, which edits the bots' messages about that card. The emit
+// runs first and its value or throw is the caller's; the bots' part is
+// queued there. One ledger, shared by both sides, keeps a message from being
+// edited twice.
+//
+// relay_tool notify (telegram-bot-notify.mjs): `notify.call` answers the
+// action for the tool route, `notify.offered()` whether Telegram is set up
+// (the worker launch shows notify to agents only then). The turns it marks
+// for forward_reply are read by the outbound side.
 
 import { createBotMessageRepository } from '../repositories/bot-message-repository.mjs';
 import { createBotRepository } from '../repositories/bot-repository.mjs';
@@ -26,7 +39,8 @@ import { registerBotRoutes } from '../routes/bot-routes.mjs';
 import { registerTelegramWebhookRoutes } from '../routes/telegram-webhook-routes.mjs';
 import { requestBaseUrl } from '../routes/auth-routes.mjs';
 import { createBotInbound } from './telegram-bot-inbound.mjs';
-import { createBotOutbound, decorateBotNotices } from './telegram-bot-outbound.mjs';
+import { createBotNotify, createBotReplyMarks } from './telegram-bot-notify.mjs';
+import { createBotMessageLedger, createBotOutbound, decorateBotNotices } from './telegram-bot-outbound.mjs';
 import { createTelegramBotService } from './telegram-bot-service.mjs';
 
 // The e2e specs' fake Telegram (tests/fake-telegram-api.mjs). Only
@@ -46,9 +60,27 @@ export function testTelegramBaseUrl(hook = TELEGRAM_TEST_HOOK) {
   return `${url.origin}${url.pathname}`.replace(/\/+$/, '');
 }
 
-export function wireTelegramBots(app, { auth, db, ownerSecretStore, push = null, hasActiveDevice = () => false, logger = console, fetchImpl = globalThis.fetch, publicBaseUrl = null, loopback = null, relayAsks = null, hook = TELEGRAM_TEST_HOOK, isHeld = () => false, noteStorageError = () => {} } = {}) {
+const WATCHED = Symbol.for('oar.botCardCloses');
+
+/** Wraps `io.emit` in place, so each event also reaches `onEvent`; a second call changes nothing. */
+export function watchCardCloses(io, onEvent) {
+  if (!io || typeof io.emit !== 'function' || typeof onEvent !== 'function' || io[WATCHED]) return io;
+  const emit = io.emit;
+  io.emit = function emitWithBots(event, ...args) {
+    try {
+      return emit.call(this, event, ...args);
+    } finally {
+      try { onEvent(event, args[0]); } catch {}
+    }
+  };
+  Object.defineProperty(io, WATCHED, { value: true });
+  return io;
+}
+
+export function wireTelegramBots(app, { auth, db, ownerSecretStore, push = null, hasActiveDevice = () => false, logger = console, fetchImpl = globalThis.fetch, publicBaseUrl = null, loopback = null, relayAsks = null, hook = TELEGRAM_TEST_HOOK, isHeld = () => false, noteStorageError = () => {}, io = null } = {}) {
   // Inbound: built first, so the poll hands it each update of a linked chat.
-  const inbound = createBotInbound({ db, messages: createBotMessageRepository(db), relayAsks, loopback, logger });
+  const ledger = createBotMessageLedger();
+  const inbound = createBotInbound({ db, messages: createBotMessageRepository(db), relayAsks, loopback, logger, ledger });
   const onLinkedUpdate = (event) => inbound.handleUpdate(event);
 
   const repository = createBotRepository(db);
@@ -65,11 +97,14 @@ export function wireTelegramBots(app, { auth, db, ownerSecretStore, push = null,
     noteStorageError,
   });
   registerBotRoutes(app, { auth, botService });
-  const outbound = createBotOutbound({ db, repository, botService, messages: createBotMessageRepository(db), hasActiveDevice, logger });
+  const replyMarks = createBotReplyMarks();
+  const outbound = createBotOutbound({ db, repository, botService, messages: createBotMessageRepository(db), hasActiveDevice, replyMarks, logger, ledger });
+  const notify = createBotNotify({ db, repository, botService, messages: createBotMessageRepository(db), replyMarks, logger });
   if (push) decorateBotNotices(push, outbound);
+  if (io) watchCardCloses(io, outbound.socketEvent);
   // Webhook mode (slice 7): Telegram's public POST and the owner's mode switch
   // (routes/telegram-webhook-routes.mjs). `publicBaseUrl(req)` is the relay's
   // public address (the one set for pairing, else the request's own).
   registerTelegramWebhookRoutes(app, { auth, botService, publicBaseUrl: publicBaseUrl || ((req) => requestBaseUrl(req)) });
-  return { botService, outbound, inbound, start: () => botService.start(), dispose: () => botService.stop() };
+  return { botService, outbound, inbound, notify, start: () => botService.start(), dispose: () => botService.stop() };
 }

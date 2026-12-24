@@ -24,6 +24,7 @@ import { execFile as nodeExecFile } from 'child_process';
 import { ClaudeCloudError } from '../../shared/claude-cloud/credentials.mjs';
 import { isValidBranchName, normalizeGitHubRepoUrl } from '../../shared/claude-cloud/repo-url.mjs';
 import { parseCloudSourceJson } from './claude-cloud-session-service.mjs';
+import { restoreSqliteTempEnv } from './database-file.mjs';
 
 export const CLAUDE_CLOUD_BRANCH_LOOKUP_ENV = 'OAR_CLAUDE_CLOUD_BRANCH_LOOKUP';
 
@@ -157,6 +158,7 @@ export function createClaudeCloudRepoService({
   listRecentCloudSources = () => [],
   gitBranchLookup = readBranchLookupSwitch(process.env),
   execFileImpl = nodeExecFile,
+  env: processEnv = process.env,
   now = () => Date.now(),
   cacheMs = DEFAULT_CACHE_MS,
   logger = console,
@@ -337,7 +339,8 @@ export function createClaudeCloudRepoService({
   function runLsRemote(repoUrl) {
     return new Promise((resolve) => {
       const env = {
-        ...process.env,
+        // The system's TEMP, not the data folder's tmp/ the relay points SQLite at.
+        ...restoreSqliteTempEnv({ ...processEnv }, { env: processEnv }),
         // No prompt of any kind: a remote the host cannot read is an answer.
         GIT_TERMINAL_PROMPT: '0',
         // An askpass that prints nothing (echo is on every platform's PATH):

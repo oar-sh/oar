@@ -136,6 +136,8 @@ async function waiting(relay) {
 
 test('runOutcome: an ended run answers its status and outputs, a holding one every card, a paused one why; a live one null', () => {
   assert.deepEqual(runOutcome({ run: { state: 'succeeded', outputs: { x: '1' } } }), { status: 'ok', outputs: { x: '1' } });
+  // Steps that failed and were skipped (failure.skip): counted, so ok with {} is told apart.
+  assert.deepEqual(runOutcome({ run: { state: 'succeeded', outputs: {}, skippedAfterFailure: 2 } }), { status: 'ok', outputs: {}, skippedAfterFailure: 2 });
   assert.deepEqual(runOutcome({ run: { state: 'failed', outputs: null, error: { code: 'e' } } }), { status: 'failed', outputs: {}, error: { code: 'e' } });
   assert.deepEqual(runOutcome({ run: { state: 'cancelled' } }), { status: 'cancelled', outputs: {} });
   assert.deepEqual(runOutcome({ run: { state: 'skipped' } }), { status: 'skipped', outputs: {} });

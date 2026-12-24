@@ -18,6 +18,13 @@
 // is open the window is wide enough for one lost beat. With no socket left a
 // relay whose workers are all gone still reads offline within the short
 // window, as before.
+//
+// A deadline that fires late is a relay stall (services/relay-stall-clock.mjs),
+// not the workers' silence: within the stall's grace it arms again for what is
+// left of the grace, and a late one past the grace judges only after the
+// waiting reports were read.
+
+import { relayStallClock } from './relay-stall-clock.mjs';
 
 export const CLI_ONLINE_WINDOW_MS = 10_000;
 export const CLI_ONLINE_WINDOW_WITH_WORKER_SOCKETS_MS = 45_000;
@@ -31,10 +38,13 @@ export function createCliPresence({
   now = () => Date.now(),
   setTimeoutImpl = setTimeout,
   clearTimeoutImpl = clearTimeout,
+  stallClock = relayStallClock,
 } = {}) {
   let lastSeenMs = null;
   let workerSocketCount = 0;
   let deadlineTimer = null;
+  let deadlineDue = null;
+  const stallKey = Symbol('cli presence deadline');
 
   function currentWindowMs() {
     return workerSocketCount > 0 ? socketWindowMs : windowMs;
@@ -45,16 +55,32 @@ export function createCliPresence({
     return lastSeenMs + currentWindowMs() - now();
   }
 
+  function forgetDue() {
+    deadlineDue = null;
+    stallClock.forget(stallKey);
+  }
+
   function disarm() {
     if (!deadlineTimer) return;
     clearTimeoutImpl(deadlineTimer);
     deadlineTimer = null;
+    forgetDue();
   }
 
   function arm(delayMs) {
     disarm();
-    deadlineTimer = setTimeoutImpl(onDeadline, Math.max(1, delayMs));
+    const delay = Math.max(1, delayMs);
+    deadlineTimer = setTimeoutImpl(onDeadline, delay);
     deadlineTimer?.unref?.();
+    deadlineDue = stallClock.plan(delay);
+    stallClock.expect(stallKey, deadlineDue);
+  }
+
+  function judge() {
+    if (lastSeenMs === null) return;
+    const left = remainingMs();
+    if (left > 0) arm(left);
+    else expire();
   }
 
   function expire() {
@@ -65,13 +91,20 @@ export function createCliPresence({
 
   function onDeadline() {
     deadlineTimer = null;
+    const due = deadlineDue;
+    forgetDue();
     if (lastSeenMs === null) return;
-    const left = remainingMs();
-    if (left > 0) {
-      arm(left);
+    const verdict = stallClock.verdict(due);
+    if (verdict === 'grace') {
+      arm(Math.max(remainingMs(), stallClock.graceRemainingMs()));
       return;
     }
-    expire();
+    if (verdict === 'defer') {
+      // Once: a touch read meanwhile arms its own deadline, judge() finds it.
+      stallClock.defer(() => { if (!deadlineTimer) judge(); });
+      return;
+    }
+    judge();
   }
 
   function touch() {

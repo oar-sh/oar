@@ -183,7 +183,7 @@ import { createGitChangesService } from './services/git-changes-service.mjs';
 import { bootHolderExitWaitMs, createRelaySingletonGuard } from './services/relay-singleton-guard.mjs';
 import { startRelayMemoryLog } from './relay-heap-guard.mjs';
 import { TAKEOVER_PROGRESS_FILE, adoptEarlierDatabase, earlierDatabaseFolders, lostPackageDatabaseWarning, packageDatabaseEvidence } from './services/earlier-database-service.mjs';
-import { checkDatabaseFile, databaseFiles, openRelayDatabase, pointSqliteTempDir, resolveDatabaseFile, settleDatabaseFile, sqliteFilePath } from './services/database-file.mjs';
+import { checkDatabaseFile, databaseFiles, openRelayDatabase, pointSqliteTempDir, resolveDatabaseFile, restoreSqliteTempEnv, settleDatabaseFile, sqliteFilePath } from './services/database-file.mjs';
 import { describeBackups, describeNextBackup, maybeBackupBeforeStart, resolveBackupDir, writeDbLastRun } from './services/db-backup-service.mjs';
 import { createFileCapabilities } from './services/file-capability.mjs';
 import { createMediaTags } from './services/media-tag.mjs';
@@ -258,7 +258,7 @@ import { createWorkerReplacementWiring } from './services/worker-replacement-wir
 import { createWorkerClaimChecks } from './services/worker-claim-checks.mjs';
 import { createWorkerSocketWiring } from './services/worker-socket-wiring.mjs';
 import { createPendingWorkerPriming } from './services/pending-worker-priming.mjs';
-import { createStaleTurnSweep } from './services/stale-turn-sweep.mjs';
+import { createStaleTurnSweep, STALE_RECOVERY_INTERVAL_MS } from './services/stale-turn-sweep.mjs';
 import {
   STALE_SUBAGENT_RUN_BOOT_DELAY_MS,
   STALE_SUBAGENT_RUN_SWEEP_INTERVAL_MS,
@@ -1201,7 +1201,7 @@ function runCopilotCliCommand(args = [], timeoutMs = 30_000) {
     if (process.platform === 'win32') {
       const escapedArgs = commandArgs.map((part) => `'${String(part).replace(/'/g, "''")}'`).join(' ');
       const script = escapedArgs ? `& 'copilot' ${escapedArgs}` : "& 'copilot'";
-      execFile(windowsSystemToolPath('powershell.exe'), ['-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', script], { windowsHide: true, timeout }, (error, stdout, stderr) => {
+      execFile(windowsSystemToolPath('powershell.exe'), ['-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', script], { env: restoreSqliteTempEnv({ ...process.env }), windowsHide: true, timeout }, (error, stdout, stderr) => {
         if (error) {
           const detail = String(stderr || stdout || error.message || '').trim();
           reject(new Error(detail || error.message || 'copilot command failed'));
@@ -1211,7 +1211,7 @@ function runCopilotCliCommand(args = [], timeoutMs = 30_000) {
       });
       return;
     }
-    execFile('copilot', commandArgs, { windowsHide: true, timeout }, (error, stdout, stderr) => {
+    execFile('copilot', commandArgs, { env: restoreSqliteTempEnv({ ...process.env }), windowsHide: true, timeout }, (error, stdout, stderr) => {
       if (error) {
         const detail = String(stderr || stdout || error.message || '').trim();
         reject(new Error(detail || error.message || 'copilot command failed'));
@@ -1552,7 +1552,7 @@ const { buildSessionWorkerLaunchEnvWithAgentToken } = createSessionWorkerLaunchE
   readGrokApiKey,
   getOpenAIProviderSettings,
   agentTokenForConversation,
-  readToolsPolicy: (id) => readToolsPolicy(db, id), mintStepToken: (id) => ownerSecretStore.mintStepToken(id),
+  readToolsPolicy: (id) => readToolsPolicy(db, id), mintStepToken: (id) => ownerSecretStore.mintStepToken(id), hasTelegramBot: () => telegramBots.notify.offered(),
 });
 // Under a systemd user service, session workers start in scopes of their
 // own (worker-scope.mjs); asked once, at the first worker start.
@@ -2423,15 +2423,18 @@ const sessionHistoryRefreshService = createSessionHistoryRefreshService({
   inFlightStateForConversation,
   isDeletedSdkSession: (sdkSessionId) => !!stmts.getDeletedSdkSession.get(String(sdkSessionId || '').trim()),
 });
+// The relay's own Copilot clients (the session import, the model discovery): their CLI gets the system TEMP back.
+const createRelayCopilotClient = () => createInstalledCopilotClient({
+  config,
+  cwd: currentWorkspaceRootPath(),
+  baseDirectory: path.dirname(resolveSessionStateRoot()),
+  logLevel: 'error',
+  env: restoreSqliteTempEnv({ ...process.env }),
+});
 const sdkSessionImportService = createSdkSessionImportService({
   db,
   stmts,
-  createClient: () => createInstalledCopilotClient({
-    config,
-    cwd: currentWorkspaceRootPath(),
-    baseDirectory: path.dirname(resolveSessionStateRoot()),
-    logLevel: 'error',
-  }),
+  createClient: createRelayCopilotClient,
   parseSessionEventsToMessages,
   replaceRetrievableHistory: sessionHistoryRefreshService.replaceRetrievableHistory,
   ensureRuntimeSessionBinding,
@@ -2451,12 +2454,7 @@ const sdkSessionImportService = createSdkSessionImportService({
 // feature-detects the CLI before spawning anything, so a relay without Copilot
 // stays silent.
 const copilotModelDiscoveryService = createCopilotModelDiscoveryService({
-  createClient: () => createInstalledCopilotClient({
-    config,
-    cwd: currentWorkspaceRootPath(),
-    baseDirectory: path.dirname(resolveSessionStateRoot()),
-    logLevel: 'error',
-  }),
+  createClient: createRelayCopilotClient,
   resolveInstalledPaths: () => resolveInstalledCopilotPaths({ config }),
   updateModelCatalog,
   onRefreshed: (result) => { if (isCopilotEnabled()) modelRefreshLedger.record('github', result); },
@@ -3013,7 +3011,7 @@ const {
   remoteRelayLoopbackClient,
 } = remoteRelayWiring;
 const projectParts = createProjectParts({ db, relayEvents: relayEventService, emit: (...a) => io.emit(...a),
-  selfRelayId: () => remoteRelayRegistry.instanceId(), relays: remoteRelayRegistry, groupDeletes: groupDeleteHook, newItemsAt: getProjectPlacement });
+  selfRelayId: () => remoteRelayRegistry.instanceId(), relays: remoteRelayRegistry, groupDeletes: groupDeleteHook, newItemsAt: getProjectPlacement, tracker: () => sessionActivityTracker });
 // Pipelines: the service, its run engine, the engine's bus and Settings → Pipeline folder (config `pipelineRoot`) (services/pipeline-parts.mjs).
 const pipelineParts = createPipelineParts({ db, isHeld: storageHold.isHeld, selfRelayId: () => remoteRelayRegistry.instanceId(), peekSelfRelayId: () => remoteRelayRegistry.instanceId({ create: false }), relayEvents: relayEventService,
   relayAsks: () => relayAskService, tracker: () => sessionActivityTracker, emit: (...a) => io.emit(...a), mirrorRoot: () => workspaceRootPath || null, projects: () => projectParts, dataDir: DATA_DIR, config: () => config, configPath: CONFIG_PATH,
@@ -3459,7 +3457,7 @@ registerRemoteRelayRoutes(app, {
   pairing: remoteRelayPairing,
   dispatcher: remoteRelayDispatcher,
   remoteRelayInbound,
-  peerKeys: remoteRelayPeerKeys, pipelineFileCopy: pipelineParts.fileCopy, db,
+  peerKeys: remoteRelayPeerKeys, pipelineFileCopy: pipelineParts.fileCopy, db, botNotify: { call: (input) => telegramBots.notify.call(input) },
 });
 registerRelayEventRoutes(app, {
   auth,
@@ -3557,13 +3555,11 @@ if (managedOwnerPid) {
 // Auto-recover messages whose worker has gone silent, every
 // STALE_RECOVERY_INTERVAL_MS, and time out the relay questions past their
 // time (services/stale-turn-sweep.mjs).
-const STALE_RECOVERY_INTERVAL_MS = 15_000;
-const { recoverStaleMessages, expirePendingQuestions } = createStaleTurnSweep({
+const { recoverStaleMessages, expirePendingQuestions, noteSweepTimer } = createStaleTurnSweep({
   stmts,
   io,
   processingTimeoutMs,
   OFFLINE_STALE_RECOVER_MS,
-  STALE_RECOVERY_INTERVAL_MS,
   getTurnCeilingMinutes,
   addMsIso,
   recoverProcessingOlderThan,
@@ -3573,7 +3569,7 @@ const { recoverStaleMessages, expirePendingQuestions } = createStaleTurnSweep({
 });
 // Waits while the relay is on storage hold: resume runs it once (storageHold.startWith).
 const recoverStaleMessagesUnlessHeld = storageHold.guard('the stale-turn recovery', recoverStaleMessages);
-runtimeTimers.staleRecovery = setInterval(recoverStaleMessagesUnlessHeld, STALE_RECOVERY_INTERVAL_MS);
+runtimeTimers.staleRecovery = setInterval(() => { noteSweepTimer(); recoverStaleMessagesUnlessHeld(); }, STALE_RECOVERY_INTERVAL_MS);
 recoverStaleMessagesUnlessHeld(); // run immediately on startup
 // Nothing releases a parked row any more. Rows parked by an earlier requeue
 // stay parked; the boot log names how many there are.
@@ -3793,7 +3789,7 @@ registerAuthRoutes(app, {
 registerBrowserLinkRoutes(app, { auth, browserLinkService, readSetting: readAppSettingValue, isTrulyLocal: localRequestCheck.isTrulyLocal,
   writeSetting: (key, value) => stmts.upsertAppSetting.run(key, value, new Date().toISOString()),
   relayIdentity: browserLinkService.relayIdentity, loopbackUrl: () => `http://127.0.0.1:${config.port}` });
-const telegramBots = wireTelegramBots(app, { auth, db, isHeld: storageHold.isHeld, noteStorageError: storageHold.noteError, ownerSecretStore, push: pushDispatchService, hasActiveDevice: () => activeDeviceTracker.hasActiveDevice(), publicBaseUrl: (req) => String(remoteRelayRegistry?.getSelfSettings?.()?.publicUrl || '').trim() || requestBaseUrl(req, remotePath || ''), loopback: remoteRelayLoopbackClient, relayAsks: relayAskService });
+const telegramBots = wireTelegramBots(app, { auth, db, io, isHeld: storageHold.isHeld, noteStorageError: storageHold.noteError, ownerSecretStore, push: pushDispatchService, hasActiveDevice: () => activeDeviceTracker.hasActiveDevice(), publicBaseUrl: (req) => String(remoteRelayRegistry?.getSelfSettings?.()?.publicUrl || '').trim() || requestBaseUrl(req, remotePath || ''), loopback: remoteRelayLoopbackClient, relayAsks: relayAskService });
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 // A new conversation, for the intake's fresh id only. A message into an

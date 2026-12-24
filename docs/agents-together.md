@@ -745,7 +745,7 @@ kept here: the card says **Waiting for <relay>, held since …** with **Withdraw
 counts as waiting. This relay sends held answers in order once that relay is back; until then
 **Withdraw** takes one back, and it is never sent; one already on its way says **Sending to <relay>
 now**. A held answer that relay then refuses (answered there meanwhile, say) is **Lost**: its card
-says why for a day, and the Inbox tells you once in each browser. An answer whose card is not
+says why for a day, and the Inbox tells you once, in the first browser that sees it. An answer whose card is not
 listed (its relay is offline) shows under that relay's heading. The session that asked stays
 waiting until the answer arrives.
 

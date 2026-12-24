@@ -35,7 +35,7 @@ function reply(status, body) {
 
 const listBody = () => ({
   ok: true,
-  secrets: [...store].map(([name, { createdAt, updatedAt, lastUsedAt }]) => ({ name, createdAt, updatedAt, lastUsedAt })),
+  secrets: [...store].map(([name, { description = null, createdAt, updatedAt, lastUsedAt }]) => ({ name, description, createdAt, updatedAt, lastUsedAt })),
 });
 
 globalThis.fetch = async (rawUrl, opts = {}) => {
@@ -49,9 +49,16 @@ globalThis.fetch = async (rawUrl, opts = {}) => {
     const name = decodeURIComponent(match[1]);
     if (name === 'BROKEN') return reply(503, { ok: false, error: 'The secret store is not available on this relay.', code: 'SECRET_STORE_UNAVAILABLE' });
     const created = !store.has(name);
+    const old = store.get(name);
+    if (body.value === undefined) {
+      if (!old) return reply(404, { ok: false, error: `No secret ${name} is set on this relay.`, code: 'SECRET_NOT_FOUND' });
+      old.description = body.description ? String(body.description).trim() : null;
+      return reply(200, { ok: true, created: false, secret: { name, description: old.description, createdAt: old.createdAt, updatedAt: old.updatedAt, lastUsedAt: old.lastUsedAt } });
+    }
     const at = new Date().toISOString();
-    store.set(name, { createdAt: store.get(name)?.createdAt || at, updatedAt: at, lastUsedAt: null, value: body.value });
-    return reply(created ? 201 : 200, { ok: true, created, secret: { name, createdAt: store.get(name).createdAt, updatedAt: at, lastUsedAt: null } });
+    const description = 'description' in body ? body.description || null : old?.description ?? null;
+    store.set(name, { description, createdAt: old?.createdAt || at, updatedAt: at, lastUsedAt: null, value: body.value });
+    return reply(created ? 201 : 200, { ok: true, created, secret: { name, description, createdAt: store.get(name).createdAt, updatedAt: at, lastUsedAt: null } });
   }
   if (match && method === 'DELETE') {
     const name = decodeURIComponent(match[1]);
@@ -69,7 +76,7 @@ const rows = () => [...el('secrets-list').querySelectorAll('.secret-row')];
 test('the section sits in the Security panel with its controls', () => {
   const panel = el('settings-panel-security');
   assert.ok(panel.contains(el('secrets-section')));
-  for (const id of ['secrets-list', 'secrets-status', 'secrets-form', 'secrets-name-input', 'secrets-value-input', 'secrets-save-btn', 'secrets-form-status']) {
+  for (const id of ['secrets-list', 'secrets-status', 'secrets-form', 'secrets-name-input', 'secrets-value-input', 'secrets-description-input', 'secrets-save-btn', 'secrets-form-status']) {
     assert.ok(el(id), id);
   }
   assert.equal(el('secrets-value-input').type, 'password');
@@ -79,6 +86,8 @@ test('the section sits in the Security panel with its controls', () => {
 test('the name and value fields have their visible names as labels', () => {
   assert.deepEqual([...el('secrets-name-input').labels].map((label) => label.textContent), ['Name']);
   assert.deepEqual([...el('secrets-value-input').labels].map((label) => label.textContent), ['Value']);
+  assert.deepEqual([...el('secrets-description-input').labels].map((label) => label.textContent), ['Description']);
+  assert.equal(el('secrets-description-input').maxLength, 200);
   assert.equal(el('secrets-name-input').getAttribute('aria-label'), null);
   assert.equal(el('secrets-value-input').getAttribute('aria-label'), null);
 });
@@ -91,19 +100,24 @@ test('pure helpers: the form check and a row line', () => {
   assert.equal(settings.secretFormProblem('API_TOKEN', ''), 'Enter a value.');
   assert.equal(settings.secretFormProblem('API_TOKEN', 'x'.repeat(8193)), 'A value is 8192 characters at most.');
   assert.equal(settings.secretFormProblem('API_TOKEN', 'x'.repeat(8192)), '');
-  assert.equal(settings.describeSecret({ createdAt: iso(120), updatedAt: iso(120), lastUsedAt: null }), 'set 2 h ago · not used yet');
+  assert.equal(settings.secretDescriptionProblem('d'.repeat(200)), '');
+  assert.equal(settings.secretDescriptionProblem('d'.repeat(201)), 'A description is 200 characters at most.');
+  // One value for both: two iso() calls a millisecond apart would read as a change.
+  const setAt = iso(120);
+  assert.equal(settings.describeSecret({ createdAt: setAt, updatedAt: setAt, lastUsedAt: null }), 'set 2 h ago · not used yet');
   assert.equal(settings.describeSecret({ createdAt: iso(120), updatedAt: iso(5), lastUsedAt: iso(1) }), 'set 2 h ago · changed 5 min ago · last used 1 min ago');
 });
 
-test('the list shows names and times, never a value', async () => {
+test('the list shows names, a description (a muted dash when empty) and times, never a value', async () => {
   settings.resetSecretsSettingsForTest();
   await settings.refreshSecretsSection();
   assert.equal(rows().length, 1);
   assert.equal(rows()[0].dataset.secretName, 'API_TOKEN');
   assert.deepEqual(
     [...rows()[0].querySelectorAll('.security-session-name, .security-session-meta, button')].map((node) => node.textContent),
-    ['API_TOKEN', 'set 2 h ago · changed 5 min ago · last used 1 min ago', 'Delete'],
+    ['API_TOKEN', '—', 'set 2 h ago · changed 5 min ago · last used 1 min ago', 'Delete'],
   );
+  assert.equal(rows()[0].querySelector('.secret-description').dataset.empty, 'true');
   assert.doesNotMatch(el('secrets-section').textContent, /stored-elsewhere/);
   assert.equal(el('secrets-status').hidden, true);
 });
@@ -120,6 +134,7 @@ test('saving sends the value once with PUT and empties both fields; the page nev
   assert.equal(puts.length, 1);
   assert.equal(puts[0].path, '/api/settings/secrets/HOOK_KEY');
   assert.deepEqual(puts[0].body, { value: VALUE });
+  assert.equal(rows()[1].querySelector('.secret-description').textContent, '—');
   assert.equal(el('secrets-value-input').value, '');
   assert.equal(el('secrets-name-input').value, '');
   assert.equal(el('secrets-form-status').textContent, 'HOOK_KEY was set.');
@@ -128,6 +143,76 @@ test('saving sends the value once with PUT and empties both fields; the page nev
 
   assert.equal(await settings.saveSecret('HOOK_KEY', 'another-fake-value'), true);
   assert.equal(el('secrets-form-status').textContent, 'HOOK_KEY was replaced.');
+});
+
+test('a description typed in the form goes with the value; an empty one is not sent, so a replace keeps it', async () => {
+  settings.resetSecretsSettingsForTest();
+  await settings.refreshSecretsSection();
+  requests.length = 0;
+  el('secrets-name-input').value = 'CHAT_BOT';
+  el('secrets-value-input').value = VALUE;
+  el('secrets-description-input').value = '  Chat bot, platform A ';
+  el('secrets-form').dispatchEvent(new dom.window.Event('submit', { cancelable: true }));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(requests.find((r) => r.method === 'PUT').body, { value: VALUE, description: 'Chat bot, platform A' });
+  assert.equal(el('secrets-description-input').value, '');
+  const row = () => rows().find((entry) => entry.dataset.secretName === 'CHAT_BOT');
+  assert.equal(row().querySelector('.secret-description').textContent, 'Chat bot, platform A');
+  assert.equal(row().querySelector('.secret-description').dataset.empty, 'false');
+  requests.length = 0;
+  assert.equal(await settings.saveSecret('CHAT_BOT', 'another-fake-value', ''), true);
+  assert.deepEqual(requests.find((r) => r.method === 'PUT').body, { value: 'another-fake-value' });
+  assert.equal(row().querySelector('.secret-description').textContent, 'Chat bot, platform A');
+  requests.length = 0;
+  assert.equal(await settings.saveSecret('CHAT_BOT', 'another-fake-value', 'd'.repeat(201)), false);
+  assert.equal(requests.length, 0);
+  assert.equal(el('secrets-form-status').textContent, 'A description is 200 characters at most.');
+});
+
+test('a description is edited in place: Enter saves without the value, Escape keeps it, empty clears it', async () => {
+  settings.resetSecretsSettingsForTest();
+  await settings.refreshSecretsSection();
+  const row = () => rows().find((entry) => entry.dataset.secretName === 'API_TOKEN');
+  const key = (input, name) => input.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true }));
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+  row().querySelector('.secret-description').click();
+  let input = row().querySelector('.secret-description-input');
+  assert.ok(input);
+  assert.equal(input.value, '');
+  assert.equal(input.getAttribute('aria-label'), 'Description of API_TOKEN');
+  requests.length = 0;
+  input.value = 'Build bot, platform B';
+  key(input, 'Enter');
+  await settle();
+  assert.deepEqual(requests.filter((r) => r.method === 'PUT').map((r) => [r.path, r.body]), [['/api/settings/secrets/API_TOKEN', { description: 'Build bot, platform B' }]]);
+  assert.equal(row().querySelector('.secret-description-input'), null);
+  assert.equal(row().querySelector('.secret-description').textContent, 'Build bot, platform B');
+
+  row().querySelector('.secret-description').click();
+  input = row().querySelector('.secret-description-input');
+  assert.equal(input.value, 'Build bot, platform B');
+  requests.length = 0;
+  input.value = 'not kept';
+  key(input, 'Escape');
+  await settle();
+  assert.equal(requests.length, 0);
+  assert.equal(row().querySelector('.secret-description').textContent, 'Build bot, platform B');
+
+  // Unchanged: nothing is sent.
+  row().querySelector('.secret-description').click();
+  key(row().querySelector('.secret-description-input'), 'Enter');
+  await settle();
+  assert.equal(requests.length, 0);
+
+  row().querySelector('.secret-description').click();
+  input = row().querySelector('.secret-description-input');
+  input.value = '   ';
+  key(input, 'Enter');
+  await settle();
+  assert.deepEqual(requests.filter((r) => r.method === 'PUT').map((r) => r.body), [{ description: null }]);
+  assert.equal(row().querySelector('.secret-description').textContent, '—');
+  assert.ok(!document.body.innerHTML.includes('stored-elsewhere'));
 });
 
 test('a bad name is not sent; the value field is emptied anyway', async () => {

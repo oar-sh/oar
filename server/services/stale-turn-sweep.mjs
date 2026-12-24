@@ -4,10 +4,16 @@
 // runtime makes one, where the sweep stood, and keeps the timers and the
 // start-up calls. What it reads is set when it is made and never changes, so
 // it is read then; whether the CLI is online is read from deps at each call.
-// The clock guard has one instance, made here.
+// The clock guard has one instance, made here. The interval's timer calls
+// noteSweepTimer before each tick, also when the storage hold skips the tick,
+// so the sweep knows when the next one is due and a late one shows a stall
+// (services/relay-stall-clock.mjs).
 
 import { turnCeilingMinutesToMs } from '../../shared/turn-ceiling.mjs';
 import { createStaleRecoveryClockGuard } from './stale-recovery-clock-guard.mjs';
+import { relayStallClock, STALE_RECOVERY_INTERVAL_MS } from './relay-stall-clock.mjs';
+
+export { STALE_RECOVERY_INTERVAL_MS };
 
 export function createStaleTurnSweep(deps) {
   const {
@@ -15,12 +21,13 @@ export function createStaleTurnSweep(deps) {
     io,
     processingTimeoutMs,
     OFFLINE_STALE_RECOVER_MS,
-    STALE_RECOVERY_INTERVAL_MS,
     getTurnCeilingMinutes,
     addMsIso,
     recoverProcessingOlderThan,
     restartResumeService,
     runtimeLogPrefix,
+    stallClock = relayStallClock,
+    now = () => Date.now(),
   } = deps;
 
   // Auto-recover messages whose worker has gone silent (e.g. after a CLI crash).
@@ -37,22 +44,41 @@ export function createStaleTurnSweep(deps) {
   // heartbeat looks old at once although the workers may be alive: the guard
   // skips recovery for a full inactivity window, so a live worker can report.
   const staleRecoveryClockGuard = createStaleRecoveryClockGuard({
+    now,
     intervalMs: STALE_RECOVERY_INTERVAL_MS,
     graceMs: Math.max(processingTimeoutMs, 60_000),
     log: (line) => console.log(`${runtimeLogPrefix()}${line}`),
   });
+  // Within a relay stall's grace nothing is recovered; a tick of a phase in
+  // which a timer ran late sweeps after the waiting reports were read.
+  const stallKey = Symbol('stale sweep interval');
+  let sweepDue = null;
+  function noteSweepTimer() {
+    const due = sweepDue;
+    sweepDue = stallClock.plan(STALE_RECOVERY_INTERVAL_MS);
+    stallClock.expect(stallKey, sweepDue);
+    if (due) stallClock.noteLate(due);
+  }
+
   function recoverStaleMessages() {
     if (staleRecoveryClockGuard.tick().skip) return;
     // The tick itself stays: the guard reads the gaps between ticks, and a timer
     // that slept while nothing ran would look like a clock jump. Only the work
     // is skipped while no row is processing and no restart outcome is open.
     if (!stmts.hasProcessingRow.get() && !restartResumeService.pending().length) return;
+    const verdict = stallClock.verdict(null);
+    if (verdict === 'grace') return;
+    if (verdict === 'defer') stallClock.defer(sweep);
+    else sweep();
+  }
+
+  function sweep() {
     const staleWindowMs = deps.cliOnline
       ? processingTimeoutMs
       : Math.min(processingTimeoutMs, OFFLINE_STALE_RECOVER_MS);
-    const cutoff = new Date(Date.now() - staleWindowMs).toISOString();
+    const cutoff = new Date(now() - staleWindowMs).toISOString();
     const ceilingMs = turnCeilingMinutesToMs(getTurnCeilingMinutes());
-    const ceilingBeforeIso = ceilingMs > 0 ? new Date(Date.now() - ceilingMs).toISOString() : null;
+    const ceilingBeforeIso = ceilingMs > 0 ? new Date(now() - ceilingMs).toISOString() : null;
     const requeueAt = addMsIso(deps.cliOnline ? 30_000 : 2_000);
     const recoveredRows = recoverProcessingOlderThan(cutoff, requeueAt, { ceilingBeforeIso });
     // Turns of the start that ended on their own decide their session's note.
@@ -79,9 +105,9 @@ export function createStaleTurnSweep(deps) {
         })
         .join(', ');
       console.log(`${runtimeLogPrefix()}Timed out ${expired.length} relay question(s): ${detail}`);
-      io.emit('relay_question_changed', { expired: expired.length });
+      io.emit('relay_question_changed', { expired: expired.length, ids: expired.map((row) => row.id) });
     }
   }
 
-  return { recoverStaleMessages, expirePendingQuestions };
+  return { recoverStaleMessages, expirePendingQuestions, noteSweepTimer };
 }

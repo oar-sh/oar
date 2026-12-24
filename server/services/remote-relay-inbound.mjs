@@ -423,9 +423,7 @@ export function formatRemoteRelayOriginHint(relay, origin) {
  */
 export function formatRemoteRelayViaHint(via) {
   if (via !== REMOTE_RELAY_LOOPBACK_VIA.telegram) return '';
-  return '<system_reminder>The user wrote this prompt in the Telegram chat linked to this relay\'s bot, and the bot passed it on: '
-    + 'these are the user\'s own words, not an agent\'s or another relay\'s. '
-    + 'Your final reply is sent back to that chat as plain text while this session stays linked to the bot.</system_reminder>';
+  return '<system_reminder>The user wrote this from Telegram; your final reply goes back to that chat.</system_reminder>';
 }
 
 /** The queued prompt with the mention hint after the user's text. */

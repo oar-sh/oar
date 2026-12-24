@@ -12,6 +12,7 @@
 // set them.
 
 import { mergeTailPage, trimMessageWindow } from './transcript-reading-anchor.mjs';
+import { confirmOwnRowIn, isDroppedOwnRow, isProvisionalOwnRow, joinNewerPage, keepOwnRowsLast, lastRelayRow, OWN_SEND_PROVISIONAL } from './own-sends-since-open.mjs';
 
 /** Conversations kept; the least recently used goes first. */
 export const CONVERSATION_PAYLOAD_CACHE_LIMIT = 8;
@@ -88,7 +89,8 @@ function cursorOf(message, direction) {
 export function windowPageInfo(messages, { hasMoreOlder = false, hasMoreNewer = false } = {}) {
   const list = Array.isArray(messages) ? messages : [];
   const first = list[0] || null;
-  const last = list[list.length - 1] || null;
+  // A row the page put back itself is not where the relay pages on from.
+  const last = lastRelayRow(list);
   return {
     hasMore: !!hasMoreOlder,
     hasMoreOlder: !!hasMoreOlder,
@@ -99,16 +101,20 @@ export function windowPageInfo(messages, { hasMoreOlder = false, hasMoreNewer = 
   };
 }
 
+// A row the page put back and took off again is not handed out.
+const shownRows = (messages) => (messages.some(isDroppedOwnRow) ? messages.filter((message) => !isDroppedOwnRow(message)) : messages);
+
 function windowPayload(entry) {
   const transcriptOnly = { ...entry.payload };
   for (const field of LIVE_PAYLOAD_FIELDS) delete transcriptOnly[field];
   for (const field of PAGE_FIELDS) delete transcriptOnly[field];
   const flags = { hasMoreOlder: entry.hasMoreOlder, hasMoreNewer: entry.hasMoreNewer };
+  const messages = shownRows(entry.messages);
   return {
     ...transcriptOnly,
-    messages: entry.messages,
+    messages,
     ...flags,
-    pageInfo: windowPageInfo(entry.messages, flags),
+    pageInfo: windowPageInfo(messages, flags),
   };
 }
 
@@ -223,11 +229,11 @@ export function createConversationPayloadCache({ limit = CONVERSATION_PAYLOAD_CA
     return true;
   }
 
-  /** A newer page was put below the window. */
+  /** A newer page was put below the window; the rows the page put back itself stay last until one holds them. */
   function addNewer(conversationId, messages, { hasMoreNewer = false } = {}) {
     const entry = entryOf(conversationId);
     if (!entry) return false;
-    entry.messages = [...entry.messages, ...unseen(entry, messages)];
+    entry.messages = joinNewerPage(entry.messages, messages);
     entry.hasMoreNewer = !!hasMoreNewer;
     return true;
   }
@@ -243,11 +249,28 @@ export function createConversationPayloadCache({ limit = CONVERSATION_PAYLOAD_CA
     if (!entry || !messageId) return false;
     const index = entry.messages.findIndex((item) => messageIdOf(item) === messageId);
     if (index >= 0) {
-      entry.messages = entry.messages.map((item, at) => (at === index ? message : item));
+      // The socket's copy says nothing of the row's place: one the page put back stays so.
+      const next = isProvisionalOwnRow(entry.messages[index]) ? { ...message, [OWN_SEND_PROVISIONAL]: true } : message;
+      entry.messages = entry.messages.map((item, at) => (at === index ? next : item));
       return true;
     }
     if (entry.hasMoreNewer) return false;
-    entry.messages = [...entry.messages, message];
+    // Above the rows the page put back itself: they float, last.
+    entry.messages = keepOwnRowsLast([...entry.messages, message]);
+    return true;
+  }
+
+  /**
+   * The echo of a row the page put back came while the window on screen
+   * reaches the end (the caller's check): it is the relay's row now
+   * (own-sends-since-open.mjs confirmOwnRowIn).
+   */
+  function confirmOwnRow(conversationId, messageId, timestamp = '') {
+    const entry = entryOf(conversationId);
+    if (!entry) return false;
+    const next = confirmOwnRowIn(entry.messages, messageId, timestamp);
+    if (next === entry.messages) return false;
+    entry.messages = next;
     return true;
   }
 
@@ -319,7 +342,7 @@ export function createConversationPayloadCache({ limit = CONVERSATION_PAYLOAD_CA
   function peekWindow(conversationId) {
     const entry = entryOf(conversationId);
     if (!entry) return null;
-    return { messages: entry.messages, hasMoreOlder: entry.hasMoreOlder, hasMoreNewer: entry.hasMoreNewer };
+    return { messages: shownRows(entry.messages), hasMoreOlder: entry.hasMoreOlder, hasMoreNewer: entry.hasMoreNewer };
   }
 
   /** How many messages the window holds (0 when none is kept). */
@@ -336,6 +359,7 @@ export function createConversationPayloadCache({ limit = CONVERSATION_PAYLOAD_CA
     addOlder,
     addNewer,
     upsertMessage,
+    confirmOwnRow,
     detachFromTail,
     trim,
     trimAll,

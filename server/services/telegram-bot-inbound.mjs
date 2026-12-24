@@ -32,8 +32,11 @@
 // words from Telegram (via 'telegram'), so it stores no agent origin and the
 // session is told who wrote it. Its message id comes from the update, so
 // an update Telegram delivers twice is one message. Nothing is echoed when
-// it went in; a failure is told in the chat. The token never comes here:
-// the poll hands in a client that holds it.
+// it went in, except when the chat's last notice came from another linked
+// session: then one line names the default that took it (the person was
+// reading the other one, and the text would seem lost). A failure is told in
+// the chat. The token never comes here: the poll hands in a client that
+// holds it.
 
 import crypto from 'node:crypto';
 
@@ -57,6 +60,11 @@ export const HELP_TEXT = [
   '/status: the default session and what waits',
   '/help: this text',
 ].join('\n');
+/** The line after a plain text that went to the default while another linked session wrote last. */
+export function sentToDefaultText(defaultTitle, otherTitle) {
+  return `Sent to ${clip(defaultTitle || 'the default session', TITLE_MAX)}, the default session. `
+    + `To write to ${clip(otherTitle || 'another session', TITLE_MAX)}, reply to its message or pick it with /use.`;
+}
 // Telegram's own commands are /lower-case; a bot name may follow (@name).
 const COMMAND_RE = /^\/([A-Za-z0-9_]{1,32})(?:@[A-Za-z0-9_]{1,64})?(?:\s+([\s\S]*))?$/;
 const CALLBACK_RE = /^(?:a:(.+):(\d{1,3})|m:(\d{1,3}))$/;
@@ -120,8 +128,9 @@ export function cardAnswerableFromTelegram(askId, card) {
  * @param {{ find: Function }} [options.messages] bot-message-repository.mjs
  * @param {{ get: Function, answer: Function }} [options.relayAsks] relay-ask-service.mjs
  * @param {{ request: Function }} [options.loopback] remote-relay-loopback.mjs
+ * @param {{ has: Function, add: Function, delete: Function }} [options.ledger] the messages not edited at a close (telegram-bot-outbound.mjs)
  */
-export function createBotInbound({ db, messages = null, relayAsks = null, loopback = null, logger = console } = {}) {
+export function createBotInbound({ db, messages = null, relayAsks = null, loopback = null, logger = console, ledger = null } = {}) {
   const statements = {};
 
   function prepared(name, sql) {
@@ -249,7 +258,14 @@ export function createBotInbound({ db, messages = null, relayAsks = null, loopba
       await toast(ctx, query.id, ANSWER_IN_OAR_TEXT);
       return;
     }
+    // The press edits its own message (the buttons go): the close it causes
+    // leaves this one as it is (telegram-bot-outbound.mjs cardClosed). Marked
+    // before the answer, whose close is seen at once; taken back if it fails.
+    const pressed = message?.message_id ? [ctx.bot.id, ctx.chatId, message.message_id] : null;
+    const marked = !!pressed && !!ledger && !ledger.has(...pressed);
+    if (marked) ledger.add(...pressed);
     const result = answerCard(askId, { index: parsed.index });
+    if (marked && !result.ok) ledger.delete(...pressed);
     await toast(ctx, query.id, result.text);
     if (result.ok && message?.message_id) {
       try {
@@ -265,7 +281,7 @@ export function createBotInbound({ db, messages = null, relayAsks = null, loopba
   async function prompt(ctx, conversationId, text, title = '') {
     if (!loopback?.request) {
       await say(ctx, 'Prompts from Telegram are not available on this relay.');
-      return;
+      return false;
     }
     try {
       await loopback.request(null, 'POST', '/api/message', {
@@ -275,14 +291,26 @@ export function createBotInbound({ db, messages = null, relayAsks = null, loopba
         // in-process, never by anything the request carries.
         via: REMOTE_RELAY_LOOPBACK_VIA.telegram,
       });
+      return true;
     } catch (error) {
       // The same update again (Telegram redelivers after a lost offset): taken already.
-      if (error?.status === 409 && error?.detail === 'DUPLICATE_MESSAGE_ID') return;
+      if (error?.status === 409 && error?.detail === 'DUPLICATE_MESSAGE_ID') return false;
       const name = clip(title || 'the session', TITLE_MAX);
       warn(`bot ${ctx.bot.id}: a prompt from Telegram was not taken (${error?.code || 'error'}): ${error?.message || error}`);
       const why = toText(error?.remoteError) || toText(error?.message) || 'the relay refused it.';
       await say(ctx, clip(`Not sent to ${name}: ${why}`, ERROR_MAX), { replyTo: ctx.messageId });
+      return false;
     }
+  }
+
+  // The live linked session other than the default that wrote last in the
+  // chat, or null: a plain text then goes to a session the person was not
+  // reading, so they are told which one took it.
+  function otherSpeaker(ctx, defaultId) {
+    let last = null;
+    try { last = messages?.latest?.(ctx.bot.id, ctx.chatId) || null; } catch { last = null; }
+    if (!last?.conversationId || last.conversationId === defaultId) return null;
+    return links.list(ctx.bot.id).find((link) => link.id === last.conversationId && !link.archived) || null;
   }
 
   async function handleReply(ctx, text, repliedTo) {
@@ -395,7 +423,10 @@ export function createBotInbound({ db, messages = null, relayAsks = null, loopba
         await say(ctx, ARCHIVED_DEFAULT_TEXT, { replyTo: ctx.messageId });
         return;
       }
-      await prompt(ctx, current.id, clipped, current.title);
+      const other = otherSpeaker(ctx, current.id);
+      if (await prompt(ctx, current.id, clipped, current.title) && other) {
+        await say(ctx, sentToDefaultText(current.title, other.title), { replyTo: ctx.messageId });
+      }
     } catch (error) {
       warn(`bot ${bot.id}: an update could not be handled: ${error?.message || error}`);
     }

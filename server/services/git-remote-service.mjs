@@ -3,6 +3,7 @@
 import { execFile as nodeExecFile } from 'child_process';
 
 import { normalizeGitHubRepoUrl } from '../../shared/claude-cloud/repo-url.mjs';
+import { restoreSqliteTempEnv } from './database-file.mjs';
 import { createGitChangesService } from './git-changes-service.mjs';
 
 // What a folder's git checkout says about where it lives on GitHub: the
@@ -59,13 +60,15 @@ function remoteOfUpstream(upstream) {
 
 export function createGitRemoteService({
   execFileImpl = nodeExecFile,
-  gitChangesService = createGitChangesService({ execFileImpl }),
+  env = process.env,
+  gitChangesService = createGitChangesService({ execFileImpl, env }),
 } = {}) {
   function readRemoteUrl(rootPath, remoteName) {
     return new Promise((resolve) => {
       try {
         execFileImpl('git', ['remote', 'get-url', remoteName], {
           cwd: rootPath,
+          env: restoreSqliteTempEnv({ ...env }, { env }),
           timeout: GIT_COMMAND_TIMEOUT_MS,
           windowsHide: true,
         }, (error, stdout) => {

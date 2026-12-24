@@ -1,6 +1,8 @@
 import { BASE, TOKEN, CLIENT_ID, DEVICE_ID, IS_SHARE_PREVIEW, SHARE_PREVIEW_CONVERSATION_ID, SHARED_CONVERSATION_TOKEN, authHeaders, updateWorkspaceRootHints, applyContextUsageBar, readContextUsageRatio, currentConvId, conversations, setCliOnline, setCloudflaredTunnelState, setActiveRuntimeSessionCount, setRuntimeSessionBindingCount, setContextIndicatorMode, setServerPlatform, setUpdateState } from './store.js';
 import { liveActivityCap } from './live-activity-cap.mjs';
 import { pipelineEdges } from './pipeline-active-pill.mjs';
+import { beginPreferenceAnswer, endPreferenceAnswer, withPreferencePicks } from './conversation-preferences.mjs';
+import { noteOwnSend, settleOwnSend } from './own-sends-since-open.mjs';
 import { clearSessionProof, getSessionProof, hasPageOrigin, isSameOriginUrl, sessionProofHeaders, storeSessionProof, syncSessionProof } from './session-proof.mjs';
 import { resetFileCapabilities } from './file-capability.mjs';
 import { OPENAI_IMAGE_PRESETS_PATH, OPENAI_IMAGE_SETTINGS_FIELDS, OPENAI_IMAGE_USAGE_PATH } from './openai-image-spend.mjs';
@@ -1437,8 +1439,14 @@ export async function loadConversation(id, options = {}) {
   // `onErrorResponse` tells a conversation the relay does not know (404) from a failed load.
   const onErrorResponse = typeof options.onErrorResponse === 'function' ? options.onErrorResponse : undefined;
   const asked = pipelineEdges.now();
-  const answer = await apiFetch(`/api/conversation/${convId}${query ? `?${query}` : ''}`, onErrorResponse ? { onErrorResponse } : undefined);
-  return answer ? pipelineEdges.dropStale(answer, asked) : answer;
+  const picked = beginPreferenceAnswer();
+  try {
+    const answer = await apiFetch(`/api/conversation/${convId}${query ? `?${query}` : ''}`, onErrorResponse ? { onErrorResponse } : undefined);
+    // A model, mode, effort or billing picked while this was asked wins over the answer.
+    return answer ? withPreferencePicks(convId, pipelineEdges.dropStale(answer, asked), picked) : answer;
+  } finally {
+    endPreferenceAnswer(picked);
+  }
 }
 
 export async function refreshConversationHistory(id, options = {}) {
@@ -1449,10 +1457,15 @@ export async function refreshConversationHistory(id, options = {}) {
   if (limit) params.set('limit', String(limit));
   const query = params.toString();
   const asked = pipelineEdges.now();
-  const answer = await apiFetch(`/api/conversation/${convId}/refresh-history${query ? `?${query}` : ''}`, {
-    method: 'POST',
-  });
-  return answer ? pipelineEdges.dropStale(answer, asked) : answer;
+  const picked = beginPreferenceAnswer();
+  try {
+    const answer = await apiFetch(`/api/conversation/${convId}/refresh-history${query ? `?${query}` : ''}`, {
+      method: 'POST',
+    });
+    return answer ? withPreferencePicks(convId, pipelineEdges.dropStale(answer, asked), picked) : answer;
+  } finally {
+    endPreferenceAnswer(picked);
+  }
 }
 
 export async function searchMessages(options = {}) {
@@ -2052,18 +2065,36 @@ export async function requestQueueEmpty(body = {}) {
 // the user can act on (a 409 such as "this conversation's model is no longer
 // available") hands that reason to onRefused first, so the composer can say
 // it instead of "could not be sent". A replayed send that already landed
-// (DUPLICATE_MESSAGE_ID) is not a refusal.
+// (DUPLICATE_MESSAGE_ID) is not a refusal. The send is recorded, with the
+// row the page draws for it, for an open of its conversation
+// (own-sends-since-open.mjs); one the relay said no to leaves it.
 export async function sendMessage(body, { onRefused } = {}) {
-  return apiFetch('/api/message', {
-    method: 'POST',
-    body: JSON.stringify(body),
-    onErrorResponse: async (response) => {
-      if (response.status !== 409 || typeof onRefused !== 'function') return;
-      const payload = await response.json().catch(() => null);
-      const reason = readableServerError(payload?.error);
-      if (reason && payload?.code !== 'DUPLICATE_MESSAGE_ID') onRefused(reason, payload);
-    },
+  let refused = false;
+  let stored = '';
+  noteOwnSend(body?.conversationId, {
+    id: body?.messageId, role: 'user', text: body?.text, model: body?.model, mode: body?.relayMode, timestamp: new Date().toISOString(), attachments: body?.attachments || [],
   });
+  try {
+    const answer = await apiFetch('/api/message', {
+      method: 'POST',
+      body: JSON.stringify(body),
+      onErrorResponse: async (response) => {
+        const payload = response.status === 409 ? await response.json().catch(() => null) : null;
+        const duplicate = payload?.code === 'DUPLICATE_MESSAGE_ID';
+        // A gateway's 502 or 504, or a timeout, is no answer of the relay: the message may be stored.
+        refused = response.status >= 400 && response.status < 500 && response.status !== 408 && !duplicate;
+        if (response.status !== 409 || typeof onRefused !== 'function') return;
+        const reason = readableServerError(payload?.error);
+        if (reason && !duplicate) onRefused(reason, payload);
+      },
+    });
+    // The same text was sent just now: this id is not stored.
+    if (answer?.duplicate) refused = true;
+    else stored = answer?.timestamp || '';
+    return answer;
+  } finally {
+    settleOwnSend(body?.messageId, { refused, timestamp: stored });
+  }
 }
 
 // Raw fetch instead of apiFetch: a rejected bootstrap (bad CWD, unavailable

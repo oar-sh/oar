@@ -14,7 +14,7 @@
 // socket event of shared/relay-asks.mjs is kept here, and
 // projects-view.test.mjs asserts it matches.
 
-import { milestoneDropOrder } from './project-page-drag.mjs';
+import { dropOrderKeepingPlaces } from './project-page-drag.mjs';
 
 export const PROJECTS_CHANGED_EVENT = 'projects_changed';
 
@@ -321,7 +321,7 @@ export function projectMoveOrder(keptIds, shownIds, dragged, target, edge) {
   const known = new Set(kept);
   const all = [...kept, ...shown.filter((id) => !known.has(id))];
   const visible = new Set(shown);
-  return milestoneDropOrder(all, all.filter((id) => !visible.has(id)), dragged, target, edge);
+  return dropOrderKeepingPlaces(all, all.filter((id) => !visible.has(id)), dragged, target, edge);
 }
 
 /** Move up, down, to the top or bottom of `order` (the ids shown): `{ target, edge }`, or null at that end. */

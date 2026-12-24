@@ -277,6 +277,59 @@ test('Add milestone: key, title and goal go with the project\'s version; the new
   answer = null;
 });
 
+test('Add milestone under the page funnel or a search that would leave it out: it is shown all the same and its "…" has the focus', async () => {
+  const filterPopover = () => host.querySelector(':scope > .project-filter-popover');
+  const clickFunnel = () => host.querySelector(':scope > .project-page .project-page-toolbar [data-page-action="page-filter"]').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  const openFunnel = () => { if (!filterPopover()) clickFunnel(); };
+  const chooseMode = (mode) => {
+    const input = filterPopover().querySelector(`.project-filter-option > input[value="${mode}"]`);
+    input.checked = true;
+    input.dispatchEvent(new window.Event('change', { bubbles: true }));
+  };
+  const addGreenhouse = async (key) => {
+    host.querySelector('[data-page-action="add-milestone"]').click();
+    const dialog = formDialog();
+    field(dialog, 'title').value = 'Greenhouse';
+    field(dialog, 'key').value = key;
+    answer = { body: { ok: true, milestoneId: `mil_${key}`, state: 'open', version: 1, projectVersion: 8 } };
+    milestones = [{ id: `mil_${key}`, key, title: 'Greenhouse', goal: '', state: 'open', version: 1, progress, slices: [] }, ...milestones];
+    submit(dialog);
+    await wait(30);
+    answer = null;
+  };
+  window.localStorage.clear();
+  try {
+    // Finished: the funnel leaves out every open milestone, the new one too.
+    await load([BEDS(), SHUT()]);
+    openFunnel();
+    chooseMode('finished');
+    assert.equal(menuButton('mil_b'), null, 'the open milestone is left out');
+    await addGreenhouse('glass');
+    assert.ok(menuButton('mil_glass'), 'shown anyway');
+    assert.equal(document.activeElement, menuButton('mil_glass'));
+    assert.equal(menuButton('mil_b'), null, 'the funnel still leaves out the others');
+    // A search that its title does not hold is cleared.
+    window.localStorage.clear();
+    await load([BEDS(), SHUT()]);
+    openFunnel();
+    chooseMode('all');
+    assert.ok(menuButton('mil_b'), 'All shows the beds');
+    const search = filterPopover().querySelector('.project-filter-search');
+    search.value = 'fence';
+    search.dispatchEvent(new window.Event('input', { bubbles: true }));
+    assert.equal(menuButton('mil_b'), null, 'the search leaves out the beds');
+    await addGreenhouse('pane');
+    assert.ok(menuButton('mil_pane'), 'shown: the search is cleared');
+    assert.equal(document.activeElement, menuButton('mil_pane'));
+    assert.equal(filterPopover()?.querySelector('.project-filter-search')?.value || '', '');
+  } finally {
+    openFunnel();
+    chooseMode('all');
+    clickFunnel();
+    window.localStorage.clear();
+  }
+});
+
 test('Add slice (a milestone\'s menu): key, title, notes and planned or ready go with the milestone\'s version; the new slice\'s "…" has the focus; none for a closed milestone', async () => {
   await load([BEDS(), SHUT()]);
   await openMenu('mil_b');

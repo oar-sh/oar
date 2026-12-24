@@ -53,6 +53,15 @@ import { compactRefusalBody } from '../services/conversation-compaction-service.
 import { PLAN_ONLY_REFUSAL, planOnlyRefusesMode } from '../../shared/plan-only.mjs';
 import { isImportSessionProjectRef } from '../../shared/import-session-guard.mjs';
 import { notPerson, principalOf } from '../services/relay-principal.mjs';
+import {
+  directSendRulesNow,
+  hostScriptSendArchivedRefusal,
+  hostScriptSendChangeRefusal,
+  hostScriptSendChanges,
+} from '../services/cli-direct-send-setting.mjs';
+import { admitDirectSend, admitSessionWrite, agentSessionReach } from '../services/agent-session-reach.mjs';
+import { AGENT_TOKEN_KINDS } from '../../shared/relay-credentials.mjs';
+import { createSessionToolGate } from '../services/session-tool-gate.mjs';
 import { readPipelineSessionRef } from '../public/app/pipeline-session-ref.mjs';
 import { AUTH_ERROR_CODES, AUTH_RELAY_TOOL_REQUIRED_MESSAGE } from '../../shared/relay-route-policy.mjs';
 import {
@@ -385,6 +394,11 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
   // send that switches the chat's billing with its message: that request
   // carries `oarBillingSwitch` (set by the route, never read from a body),
   // and the switch happens in the same transaction as the enqueue.
+  // A session's relay_tool switch, for an agent token's own send.
+  const relayToolGate = createSessionToolGate(db);
+  // The cli token's rule follows Settings → Security → "Direct prompts from
+  // host scripts", read on every send; a test may fix the rules instead.
+  const directSendRules = () => deps.agentDirectSendRules || directSendRulesNow(stmts);
   const handleSendMessage = async (req, res) => {
     const {
       messageId: clientMessageId,
@@ -474,10 +488,14 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
     if (trimmedText.toLowerCase() === '/compact') {
       if (attachments.length) return res.status(400).json({ error: 'Compact command does not accept attachments' });
       if (!conversationId) return res.status(400).json({ error: 'Compact command requires an existing conversation' });
-      const compacted = createCompactedConversation(conversationId);
+      // Inside the command's own test: the same predicate, a send that is
+      // not the command is left to the send's rules.
+      const admitted = admitSessionWrite(req, res, { stmts, requestedId: conversationId, kind: 'person' });
+      if (!admitted) return;
+      const compacted = createCompactedConversation(admitted.id);
       if (!compacted) return res.status(404).json({ error: 'Conversation not found' });
       // Its provider cannot take a new chat now: nothing was created or archived.
-      if (compacted.ok === false) return res.status(compacted.status).json({ ...compactRefusalBody(compacted, conversationId), command: 'compact' });
+      if (compacted.ok === false) return res.status(compacted.status).json({ ...compactRefusalBody(compacted, admitted.id), command: 'compact' });
       io.emit('conversation_compacted', compacted);
       return res.json({
         ok: true,
@@ -497,6 +515,29 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
     // only, where the dispatcher's rules apply (as on the bootstrap route).
     if (shouldCreateConversation && isDirectAgentRequest(req)) {
       return res.status(403).json({ ok: false, code: AUTH_ERROR_CODES.relayToolRequired, error: AUTH_RELAY_TOOL_REQUIRED_MESSAGE });
+    }
+    // A prompt by an agent token's own request: through relay_tool send,
+    // whose rules (loop guard, ask-mode card, model check) are not repeated
+    // here. Refused before anything is stored, switched or unarchived.
+    if (!admitDirectSend(req, res, { stmts, conversationId, rules: directSendRules(), relayToolOff: (r) => relayToolGate(r, 'relay_tool')?.status === 403 })) return;
+    // A host script's direct prompt (the cli token, with the switch on) is
+    // queued as the session stands: not into an archived one, and with no
+    // model, effort, mode, provider, billing or image change.
+    if (isDirectAgentRequest(req) && principalOf(req)?.agentKind !== AGENT_TOKEN_KINDS.session) {
+      const runtimeRow = stmts.getRuntimeSessionByConversation?.get?.(conversationId) || null;
+      if (Number(existingConversation?.archived) === 1) return res.status(409).json(hostScriptSendArchivedRefusal(conversationId));
+      const changes = hostScriptSendChanges({
+        model, reasoningEffort, relayMode: relayMode || mode, contextTier,
+        provider: (providerType || provider) ? (normalizeRequestedProviderType(providerType || provider) || String(providerType || provider)) : '',
+        billing: req.body?.billing, imagePaths: rawImagePaths, image: rawImageOptions, imageTarget: rawImageTarget,
+      }, {
+        model: [existingConversation?.preferred_model, runtimeRow?.provider_model, runtimeRow?.model].map((v) => String(v || '').trim()).find(Boolean) || '',
+        reasoningEffort: existingConversation?.preferred_reasoning_effort,
+        relayMode: normalizeRelayMode(existingConversation?.preferred_relay_mode) || DEFAULT_RELAY_MODE,
+        provider: normalizeRequestedProviderType(runtimeRow?.provider_type) || 'github',
+        billing: normalizeClaudeBilling(String(runtimeRow?.provider_type || '').trim().toLowerCase()),
+      });
+      if (changes.length) return res.status(409).json(hostScriptSendChangeRefusal(conversationId, changes));
     }
     const existingRuntimeSession = shouldCreateConversation
       ? null
@@ -529,9 +570,13 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
         // The text is not lost: it goes into the chat's draft (after what is
         // there), where every page shows it, so a page's own retry and a
         // replay from the outbox both leave it for the user to send again.
+        // An agent token's own send keeps nothing in a session that is not
+        // its own or one it started: a draft is the person's.
         const keptText = String(trimmedText || '').trim();
         const conversationRow = keptText ? (stmts.getConvAnyStatus?.get?.(conversationId) || null) : null;
-        if (conversationRow) {
+        // A send with no text (attachments alone) keeps nothing.
+        const keptInDraft = !!conversationRow && agentSessionReach(req, conversationRow) !== 'other';
+        if (conversationRow && keptInDraft) {
           const draft = String(conversationRow.draft_text || '');
           if (!draft.includes(keptText)) {
             const keptDraft = draft.trim() ? `${draft.replace(/\s+$/, '')}\n\n${keptText}` : keptText;
@@ -562,7 +607,7 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
           code: 'CLAUDE_BILLING_CHANGED',
           conversationId,
           billing: boundClaudeBilling,
-          keptInDraft: true,
+          keptInDraft,
         });
       }
     }
@@ -1354,6 +1399,10 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
           conversationWorkspaceState?.currentWorkspaceRootPath || null,
         )
       : { attempted: false, changed: false };
+    // A "cd …" changes the session's folder: an agent token's own send does
+    // that only in its own session or one it started, as /compact.
+    if (workspaceRootUpdate.attempted && !shouldCreateConversation
+      && !admitSessionWrite(req, res, { stmts, requestedId: conversationId, kind: 'settings' })) return;
 
     if (!shouldCreateConversation) {
       const sessionState = getConversationSessionState(conversationId);
@@ -1601,6 +1650,8 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
         requestedModelOrigin,
       );
       if (remoteRequest.origin) remoteRelayInbound?.repository?.setMessageOrigin?.(msgId, remoteRequest.origin);
+      // Telegram's prompt: its turn's reply goes back there (telegram-bot-outbound.mjs).
+      if (remoteRequest.via) remoteRelayInbound?.repository?.setMessageVia?.(msgId, remoteRequest.via);
       // A conversation an agent's message opens keeps who started it, as a bootstrap does.
       if (shouldCreateConversation && remoteRequest.origin) remoteRelayInbound?.repository?.setConversationOrigin?.(convId, remoteRequest.origin);
       linkUploadReferences(convId, msgId, attachments);
@@ -1846,7 +1897,7 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
       stmts.clearConvSeed.run(now, convId);
     }
 
-    console.log(`[${ts()}] QUEUED    ${msgId.slice(0,8)} conv=${convId.slice(0,8)} rs=${String(runtimeSession?.id || 'none').slice(0,8)} owner=${String(ownerSessionId || 'none').slice(0,8)} new=${!conversationId || !!newConversation} model=${requestedModel} variant=${requestedModelVariantId}${requestedReasoningEffort ? ` effort=${requestedReasoningEffort}` : ''} mode=${requestedRelayMode} text="${trimmedText.slice(0,60)}"${shouldApplySeed ? ' seeded=1' : ''}${attachments.length ? ` attachments=${attachments.length}` : ''}${remoteRequest.remote ? ` remote=${remoteRequest.origin?.relayName || remoteRequest.origin?.relayId || 'unknown'} hops=${remoteRequest.origin?.hops ?? '?'}` : ''}${mentionedRemoteRelays.length ? ` mentions=${mentionedRemoteRelays.length}` : ''}`);
+    console.log(`[${ts()}] QUEUED    ${msgId.slice(0,8)} conv=${convId.slice(0,8)} rs=${String(runtimeSession?.id || 'none').slice(0,8)} owner=${String(ownerSessionId || 'none').slice(0,8)} new=${!conversationId || !!newConversation} model=${requestedModel} variant=${requestedModelVariantId}${requestedReasoningEffort ? ` effort=${requestedReasoningEffort}` : ''} mode=${requestedRelayMode} text="${trimmedText.slice(0,60)}"${shouldApplySeed ? ' seeded=1' : ''}${attachments.length ? ` attachments=${attachments.length}` : ''}${remoteRequest.via ? ` via=${remoteRequest.via}` : ''}${remoteRequest.origin || (remoteRequest.remote && !remoteRequest.via) ? ` remote=${remoteRequest.origin?.relayName || remoteRequest.origin?.relayId || 'unknown'} hops=${remoteRequest.origin?.hops ?? '?'}` : ''}${mentionedRemoteRelays.length ? ` mentions=${mentionedRemoteRelays.length}` : ''}`);
 
     emitToClientsExceptSessionId(
       'user_message',
@@ -1887,6 +1938,8 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
       ...remoteOriginAnswerFields(remoteRequest),
       messageId: msgId,
       conversationId: convId,
+      // When it was stored: the echo goes to every page but the sender's.
+      timestamp: now,
       runtimeSessionId: runtimeSession?.id || null,
       runtimeProviderType: billingSwitch?.to
         || String(runtimeSession?.provider_type || (useOpenAIProvider ? 'openai' : 'github')).trim().toLowerCase(),
@@ -1940,7 +1993,9 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
     if (!claudeBillingSwitchService) {
       return res.status(501).json({ ok: false, error: 'The billing switch is unavailable', code: 'CLAUDE_BILLING_UNAVAILABLE' });
     }
-    const conversationId = String(req.params?.id || '').trim();
+    const admitted = admitSessionWrite(req, res, { stmts, requestedId: req.params?.id, kind: 'billing' });
+    if (!admitted) return;
+    const conversationId = admitted.id;
     const to = normalizeClaudeBilling(req.body?.to ?? req.body?.provider);
     const byValue = String(req.body?.by || '').trim().toLowerCase();
     const by = ['user', 'agent', 'usage-limit'].includes(byValue) ? byValue : 'user';

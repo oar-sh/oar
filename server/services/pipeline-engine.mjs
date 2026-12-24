@@ -66,7 +66,7 @@ import { createPipelineRunRepository } from '../repositories/pipeline-run-reposi
 import { createPipelineActiveSessions } from './pipeline-active-sessions.mjs';
 import { fanoutState, gatherJoin, itemProgress, progressText, withDropped } from './pipeline-fanout.mjs';
 import { pipelineGraph } from './pipeline-graph.mjs';
-import { RELAY_OFFLINE_CODE } from './pipeline-relay-offline.mjs';
+import { SKIPPED_AFTER_FAILURE, failureMaySkip, skippedAfterFailure, skippedByPolicy, skipsOnFailure } from './pipeline-relay-offline.mjs';
 
 export const PIPELINE_RUN_ID_PREFIX = 'run_';
 export const PIPELINE_STEP_ID_PREFIX = 'stp_';
@@ -1155,9 +1155,16 @@ export function createPipelineEngine({
       message: String(errorInput?.message || errorInput?.code || 'the step failed').slice(0, 2000),
       ...(findings ? { findings: findings.slice(0, 50).map((entry) => String(entry).slice(0, 500)) } : {}),
     };
-    const ended = endStep(step, 'failed', { ...patch, error_json: json(error) });
     // `retry: false` (a refused call, a child cancelled by hand) skips the retries left.
-    applyFailurePolicy(ended, { retry: errorInput?.retry !== false });
+    const retry = errorInput?.retry !== false;
+    // failure.skip: no retry left, the step ends as skipped, its outputs left out.
+    if (skipsAfterFailure(step, error.code, retry)) {
+      endStep(step, 'skipped', { ...patch, outputs_json: null, error_json: json({ ...error, after: SKIPPED_AFTER_FAILURE }) });
+      schedule(step.run_id);
+      return true;
+    }
+    const ended = endStep(step, 'failed', { ...patch, error_json: json(error) });
+    applyFailurePolicy(ended, { retry });
     schedule(step.run_id);
     return true;
   }
@@ -1165,8 +1172,11 @@ export function createPipelineEngine({
   // A running step skipped by its handler: no retry, no hold, no card. `reason`: { code, message, detail? }, detail's keys kept beside them.
   function skipStep(step, reason) {
     if (step.state !== 'running' && step.state !== 'held') return false;
+    // `after` is the engine's own marker (failure.skip): a detail cannot set it.
+    const detail = isMap(reason?.detail) ? { ...reason.detail } : {};
+    delete detail.after;
     const error = {
-      ...(isMap(reason?.detail) ? reason.detail : {}),
+      ...detail,
       code: text(reason?.code) || 'skipped',
       message: String(reason?.message || reason?.code || 'the step was skipped').slice(0, 2000),
     };
@@ -1250,15 +1260,17 @@ export function createPipelineEngine({
    * The failed attempts of the step's segment in its scope that count
    * against its retries: newest first, until it last succeeded, was
    * superseded or an owner's Retry started a fresh activation.
-   * lost_on_restart does not count; cancel_step does.
+   * lost_on_restart does not count; cancel_step does. `endingCode`: the
+   * step itself is still active and counts as failed with that code.
    */
-  function failedInARow(step) {
+  function failedInARow(step, endingCode = null) {
     const rows = repo.stepsOfRun(step.run_id).filter((row) => row.segment === step.segment && row.item_key === step.item_key);
     let count = 0;
     for (let at = rows.length - 1; at >= 0; at -= 1) {
       const row = rows[at];
-      if (row.superseded_at || row.state !== 'failed') break;
-      if (parseJson(row.error_json, {})?.code !== 'lost_on_restart') count += 1;
+      const ending = endingCode !== null && row.id === step.id;
+      if (row.superseded_at || (row.state !== 'failed' && !ending)) break;
+      if ((ending ? endingCode : parseJson(row.error_json, {})?.code) !== 'lost_on_restart') count += 1;
       if (handlerState(row).__activation) break;
     }
     return count;
@@ -1267,6 +1279,16 @@ export function createPipelineEngine({
   function feedbackOf(step) {
     const error = parseJson(step.error_json, {}) || {};
     return [{ fromStep: step.id, segment: step.segment, attempt: step.attempt, error: { code: error.code, message: error.message }, findings: error.findings || [] }];
+  }
+
+  // failure.skip for a step failing with `code`: the run goes on, the code may skip and no retry is left.
+  function skipsAfterFailure(step, code, retry) {
+    const run = repo.runById(step.run_id);
+    if (!['running', 'holding'].includes(run.state)) return false;
+    const policy = stepModel(step, run).segments?.[step.segment]?.failure;
+    if (!skipsOnFailure(policy) || !failureMaySkip(code)) return false;
+    const retries = Number.isInteger(policy.retries) ? policy.retries : PIPELINE_ENGINE_DEFAULTS.retries;
+    return !retry || failedInARow(step, code) > retries;
   }
 
   function applyFailurePolicy(step, { retry = true } = {}) {
@@ -1744,10 +1766,10 @@ export function createPipelineEngine({
       const row = current.get(scopeKey(segment, ''));
       return row?.state === 'succeeded' ? parseJson(row.outputs_json, {})?.[port] : undefined;
     };
-    // An output read from a step skipped as its relay was offline is left out, required or not (offline: skip).
+    // An output read from a step skipped by its own policy is left out, required or not (offline: skip, failure.skip).
     const offlineSkipped = (segment) => {
       const row = current.get(scopeKey(segment, ''));
-      return row?.state === 'skipped' && parseJson(row.error_json, {})?.code === RELAY_OFFLINE_CODE;
+      return row?.state === 'skipped' && skippedByPolicy(parseJson(row.error_json, {}));
     };
     const { outputs, missing, problems } = runOutputs(model, valueOf, { helpers: { checkPortValue }, offlineSkipped });
     if (missing.length) return endRun(run, 'failed', { code: 'output_missing', message: `output ${missing.join(', ')} missing` });
@@ -2609,9 +2631,13 @@ export function createPipelineEngine({
 
   function readRun(runId, { view = 'full' } = {}) {
     const run = loadRun(runId);
-    const steps = repo.stepsOfRun(run.id).map(stepView);
+    const rows = repo.stepsOfRun(run.id);
+    const steps = rows.map(stepView);
     // The run's place in its call tree ({ parent, root, children }).
     const tree = calls ? calls.treeOf(run) : {};
+    // How many steps (items too) failure.skip ended as skipped: a run that succeeded may still have some.
+    const skipped = rows.filter((row) => !row.superseded_at && row.state === 'skipped' && skippedAfterFailure(parseJson(row.error_json, {}))).length;
+    const head = (view) => (skipped ? { ...view, skippedAfterFailure: skipped } : view);
     if (view === 'compact') {
       // A fanout's item steps fold into counts per body segment and
       // state (the newest attempt per item); the fanout's own step shows
@@ -2630,9 +2656,9 @@ export function createPipelineEngine({
         entry.items += 1;
         entry.states[row.state] = (entry.states[row.state] || 0) + 1;
       }
-      return { run: runView(run), ...tree, steps: compact, ...(folded.size ? { items: [...folded.values()] } : {}) };
+      return { run: head(runView(run)), ...tree, steps: compact, ...(folded.size ? { items: [...folded.values()] } : {}) };
     }
-    return { run: withHoldQuestions(run, runView(run)), ...tree, steps };
+    return { run: head(withHoldQuestions(run, runView(run))), ...tree, steps };
   }
 
   // The full view's answerable holds carry their card's words (`ask`), so

@@ -21,6 +21,7 @@ import { execFile } from 'child_process';
 import os from 'os';
 
 import { isSafeGrokModelId } from '../../shared/model-id.mjs';
+import { restoreSqliteTempEnv } from './database-file.mjs';
 import { readGrokCliAuthKey } from './grok-billing-usage.mjs';
 import { normalizeGrokAllowanceSettings } from './plan-usage-grok.mjs';
 import { redactModelRefreshError } from './provider-model-refresh.mjs';
@@ -119,9 +120,9 @@ export function createGrokProviderSettings(deps) {
     }
   }
 
-  /** The environment the relay's own Grok CLI runs in: the saved key over the relay's. */
+  /** The environment the relay's own Grok CLI runs in: the saved key over the relay's, with the system's temp folder. */
   function grokCliEnvironment() {
-    const env = { ...(deps.env || process.env) };
+    const env = restoreSqliteTempEnv({ ...(deps.env || process.env) }, { env: deps.env || process.env });
     const apiKey = readGrokApiKey();
     if (apiKey) env.XAI_API_KEY = apiKey;
     return env;

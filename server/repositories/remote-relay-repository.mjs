@@ -192,6 +192,14 @@ export function createRemoteRelayRepository(db) {
       const normalized = normalizeRemoteRelayOrigin(origin, { trusted: true });
       return setMessageOrigin.run(normalized ? JSON.stringify(normalized) : null, String(messageId || '')).changes > 0;
     },
+    /** The channel a user message was passed on from (messages.via, migration 0078); false without the column. */
+    setMessageVia(messageId, via) {
+      try {
+        return db.prepare(`UPDATE messages SET via = ? WHERE id = ?`).run(String(via || '') || null, String(messageId || '')).changes > 0;
+      } catch {
+        return false;
+      }
+    },
     getMessageOrigin(messageId) {
       return parseOrigin(getMessageOrigin.get(String(messageId || ''))?.origin_json);
     },

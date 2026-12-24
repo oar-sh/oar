@@ -20,7 +20,7 @@ start marker a helper asserts. "other" is an assertion on the text that is neith
 a count, a value read out of it). Sections are the runtime's own `// ─── … ───` markers, each
 running to the next one, so they are coarse ("Web Push" also holds the worker launch code).
 
-Readers: 40 files, 343 assertions: 253 presence, 28 absence (4 without an anchor), 62 other.
+Readers: 41 files, 346 assertions: 254 presence, 29 absence (4 without an anchor), 63 other.
 
 ## Absence assertions without a positive anchor
 
@@ -35,7 +35,7 @@ Readers: 40 files, 343 assertions: 253 presence, 28 absence (4 without an anchor
 
 | Section | Files | Presence | Absence | Other |
 | --- | ---: | ---: | ---: | ---: |
-| (imports and paths) | 6 | 6 | 0 | 2 |
+| (imports and paths) | 7 | 7 | 0 | 2 |
 | Config | 13 | 30 | 1 | 3 |
 | SQLite Setup | 4 | 7 | 0 | 4 |
 | Prepared Statements | 8 | 8 | 0 | 5 |
@@ -46,10 +46,10 @@ Readers: 40 files, 343 assertions: 253 presence, 28 absence (4 without an anchor
 | Deferred host suspend | 4 | 12 | 0 | 0 |
 | Relay events | 1 | 1 | 0 | 0 |
 | Questions that don't block | 4 | 5 | 0 | 3 |
-| Express + Socket.io Setup | 10 | 15 | 0 | 0 |
+| Express + Socket.io Setup | 11 | 16 | 0 | 0 |
 | Dead-worker detection | 8 | 26 | 1 | 3 |
 | CLI Status Tracking | 4 | 5 | 0 | 0 |
-| Remote Relays | 22 | 49 | 1 | 5 |
+| Remote Relays | 22 | 48 | 1 | 5 |
 | Auth Middleware | 2 | 4 | 0 | 0 |
 | Helpers | 5 | 10 | 0 | 0 |
 | CLI Routes | 2 | 2 | 0 | 4 |
@@ -57,7 +57,7 @@ Readers: 40 files, 343 assertions: 253 presence, 28 absence (4 without an anchor
 | SSH Reverse Tunnel | 1 | 1 | 0 | 0 |
 | Preview Lane | 5 | 10 | 0 | 2 |
 | Start | 3 | 5 | 0 | 2 |
-| (whole file) | 21 | 10 | 25 | 18 |
+| (whole file) | 23 | 10 | 26 | 19 |
 
 ## Every assertion, by file
 
@@ -363,7 +363,7 @@ Reads the file; no assertion on its text was recognised.
 | 109 | presence | clear (slice) | `sharedViewerPruneTimer\.stop\(\);` | Preview Lane |  |
 | 110 | presence | clear (slice) | `cliPresence\.clear\(\);` | Remote Relays |  |
 | 124 | presence | runtimeSource (file) | `\nconst recoverStaleMessagesUnlessHeld = storageHold\.guard\('the sta…` | Remote Relays |  |
-| 125 | presence | runtimeSource (file) | `runtimeTimers\.staleRecovery = setInterval\(recoverStaleMessagesUnles…` | Remote Relays |  |
+| 125 | presence | runtimeSource (file) | `runtimeTimers\.staleRecovery = setInterval\(\(\) => \{ noteSweepTimer…` | Remote Relays |  |
 | 130 | other | at (slice) | `applySchema(db);` | SQLite Setup |  |
 | 131 | other | at (slice) | `const stmts = {` | Prepared Statements |  |
 | 134 | other | laterAt (slice) |  | (whole file) |  |
@@ -495,10 +495,11 @@ Reads the file; no assertion on its text was recognised.
 
 | Line | Kind | Reads | Pattern | Section | Anchor |
 | ---: | --- | --- | --- | --- | --- |
-| 35 | presence | runtimeSource (file) | `\nconst recoverStaleMessagesUnlessHeld = storageHold\.guard\('the sta…` | Remote Relays |  |
-| 36 | presence | runtimeSource (file) | `runtimeTimers\.staleRecovery = setInterval\(recoverStaleMessagesUnles…` | Remote Relays |  |
-| 38 | presence | runtimeSource (file) | `\nconst STALE_RECOVERY_INTERVAL_MS = 15_000;\nconst \{ recoverStaleMe…` | Remote Relays |  |
-| 39 | presence | runtimeSource (file) | `\n  STALE_RECOVERY_INTERVAL_MS,\n` | Remote Relays |  |
+| 36 | presence | runtimeSource (file) | `\nconst recoverStaleMessagesUnlessHeld = storageHold\.guard\('the sta…` | Remote Relays |  |
+| 38 | presence | runtimeSource (file) | `runtimeTimers\.staleRecovery = setInterval\(\(\) => \{ noteSweepTimer…` | Remote Relays |  |
+| 40 | presence | runtimeSource (file) | `\nimport \{ createStaleTurnSweep, STALE_RECOVERY_INTERVAL_MS \} from …` | (imports and paths) |  |
+| 41 | absence | runtimeSource (file) | `const STALE_RECOVERY_INTERVAL_MS\b` | (whole file) | same test (line 36) |
+| 42 | presence | runtimeSource (file) | `\nconst \{ recoverStaleMessages, expirePendingQuestions, noteSweepTim…` | Remote Relays |  |
 
 ### server/server-runtime-stale-subagent-runs.test.mjs
 
@@ -587,6 +588,13 @@ Reads the file; no assertion on its text was recognised.
 | 226 | other | literal (slice) | `the stmts literal` | (whole file) |  |
 | 227 | other | literal (slice) | `...createSessionRepository(db)` | Prepared Statements |  |
 
+### server/services/telegram-bot-card-close.test.mjs
+
+| Line | Kind | Reads | Pattern | Section | Anchor |
+| ---: | --- | --- | --- | --- | --- |
+| 417 | other | call (slice) | `the wireTelegramBots call is on one line` | (whole file) |  |
+| 418 | presence | call (slice) | `(?:^\|[\s,{])io(?:\s*:\s*io)?\s*(?:,\|$)` | Express + Socket.io Setup |  |
+
 ### server/services/worker-secret-redaction.test.mjs
 
 | Line | Kind | Reads | Pattern | Section | Anchor |
@@ -608,6 +616,7 @@ Reads the file; no assertion on its text was recognised.
 - scripts/server-runtime-source-readers.test.mjs
 - server/claude-worker/claude-session-process.routes-integration.test.mjs
 - server/repositories/session-repository.share-revocation.test.mjs
+- server/routes/agent-session-send-effects.test.mjs
 - server/routes/messages-routes-attempt-fencing.test.mjs
 - server/routes/messages-routes-explorer-mutations.test.mjs
 - server/routes/messages-routes-model-fallback.test.mjs

@@ -67,6 +67,7 @@ import {
   BROWSER_OP_TIMEOUT_MAX_MS,
   BROWSER_OP_TIMEOUT_MIN_MS,
 } from './browser-link-protocol.mjs';
+import { REMOTE_RELAY_NOTIFY_ACTION, validateRemoteRelayNotify } from './remote-relay-notify.mjs';
 
 // The one name every provider lists the tool under. Up to 0.9.17 it was
 // `remote_relay`; that name is still accepted where a runtime dispatches a
@@ -1756,6 +1757,8 @@ export function validateRemoteRelayToolInput(input = {}, options = {}) {
 
 function validateToolInput(input, { maxWaitSeconds, now, providers, sendProviders } = {}) {
   const action = toText(input?.action).toLowerCase();
+  // notify is offered only where Telegram is set up (remote-relay-notify.mjs).
+  if (action === REMOTE_RELAY_NOTIFY_ACTION) return ((checked) => (checked.ok ? checked : invalid(checked.error)))(validateRemoteRelayNotify(input));
   if (!REMOTE_RELAY_ACTIONS.includes(action)) {
     return invalid(`action must be one of: ${REMOTE_RELAY_ACTIONS.join(', ')}`);
   }

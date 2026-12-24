@@ -505,3 +505,23 @@ test('the relay\'s own client refuses an SDK older than 1.0.113 before it builds
   const { constructed } = await import(pathToFileURL(sdkPath).href);
   assert.deepEqual(constructed, []);
 });
+
+test('the relay\'s own client hands its runtime the env it is given, whole, and none when given none', async (t) => {
+  const home = fakeHome(t);
+  const versionDir = home.install(path.join(home.homeDir, 'pinned'), '1.0.117');
+  const { sdkPath } = pathsOf(versionDir);
+  fs.writeFileSync(sdkPath, [
+    'export const constructed = [];',
+    'export class CopilotClient { constructor(options) { constructed.push(options); } async start() {} }',
+    'export const RuntimeConnection = { forSpawnedStdio: (opts) => ({ kind: \'spawned-stdio\', ...opts }) };',
+  ].join('\n'));
+  // The relay passes its environment with the system TEMP back (createRelayCopilotClient).
+  const env = { Path: 'C:\\Windows', TEMP: 'C:\\Users\\dev\\AppData\\Local\\Temp', TMP: 'C:\\Users\\dev\\AppData\\Local\\Temp' };
+  await createInstalledCopilotClient({ config: { sdkPath }, cwd: '/workspace/project', env });
+  await createInstalledCopilotClient({ config: { sdkPath }, cwd: '/workspace/project' });
+  const { constructed } = await import(pathToFileURL(sdkPath).href);
+  assert.equal(constructed.length, 2);
+  assert.equal(constructed[0].runtime.env, env);
+  assert.equal(constructed[0].runtime.workingDirectory, '/workspace/project');
+  assert.equal('env' in constructed[1].runtime, false, 'without one the SDK\'s default, process.env');
+});

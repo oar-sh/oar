@@ -270,7 +270,27 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 // pipeline-script-editor.mjs), 1 new file.
 // 1027: where a new milestone or slice goes (server/services/project-placement.mjs,
 // server/public/app/project-placement-settings.js), 2 new files.
-const MAX_ENTRIES = 1027;
+// 1028: New Chat's cloud suggestion list entries (server/public/app/
+// new-chat-cloud-suggest-list.mjs), split out of journal-view.js, 1 new file.
+// 1029: which sessions an agent token may change itself (server/services/
+// agent-session-reach.mjs), 1 new file.
+// 1030: the relay's own stalls (server/services/relay-stall-clock.mjs), 1 new file.
+// 1033: Settings → Security → Direct prompts from host scripts (server/services/
+// cli-direct-send-setting.mjs, server/routes/cli-direct-send-routes.mjs,
+// server/public/app/cli-direct-send-settings.js), 3 new files.
+// 1034: which open of a session counts during the page's start (server/public/app/
+// conversation-open-order.mjs), split out of journal-view.js, 1 new file.
+// 1035: the own sends a chat's open checks against (server/public/app/
+// own-sends-since-open.mjs), kept out of journal-view.js, 1 new file.
+// 1036: a description per relay secret (server/migrations/
+// 0077-relay-secret-description.mjs), 1 new file.
+// 1037: Markdown in the bots' replies as Telegram formatting (shared/
+// telegram-markdown.mjs), 1 new file.
+// 1040: a bot link's mode and relay_tool notify (server/migrations/0078-bot-link-mode.mjs,
+// server/services/telegram-bot-notify.mjs, shared/remote-relay-notify.mjs), 3 new files.
+// 1041: the canvas's line routing (server/public/app/pipeline-layout.mjs), 1 new
+// file; its timing bench lives in scripts/ and is not packed.
+const MAX_ENTRIES = 1041;
 // 6.25 MiB until 2026-10-07; the pinned messages and the fullscreen file
 // viewer (seven small modules) took the unpacked size to 6.27 MiB. 6.5 MiB
 // until 2026-10-11; the sub-agent records, the event subscriptions and

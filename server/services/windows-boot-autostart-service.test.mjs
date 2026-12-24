@@ -44,6 +44,7 @@ import {
 } from './windows-autostart-service.mjs';
 import { resolveRelayStateDirs } from './oar-state-layout.mjs';
 import { scratchEnv } from './scratch-env-test-harness.mjs';
+import { assertSystemTemp, pointedWindowsEnvCopy } from './sqlite-temp-test-harness.mjs';
 
 // All literals below are the hygiene guard's placeholder host, and the
 // platform is always injected — nothing reads the machine running the tests.
@@ -1794,4 +1795,11 @@ test('a launcher rewritten while its loop runs is never read on', () => {
     assert.equal(readLauncherNodePath(running, `${inputs.packageRoot}\\server\\server.js`), 'C:\\Program Files\\nodejs\\node.exe');
     assert.equal(readLauncherNodePath(next, `${inputs.packageRoot}\\server\\server.js`), 'C:\\nvm4w\\nodejs\\node.exe');
   }
+});
+
+test('the elevated PowerShell gets the system\'s TEMP from a copy of the relay\'s env pointed at data/tmp', async () => {
+  const harness = createHarness({ env: pointedWindowsEnvCopy({ APPDATA }) });
+  assert.equal((await harness.service.requestEnable()).accepted, true);
+  assert.equal(harness.spawns.length, 1);
+  assertSystemTemp(harness.spawns[0].options.env, 'powershell.exe');
 });

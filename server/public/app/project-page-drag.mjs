@@ -53,12 +53,26 @@ export function sliceDropOrder(ids, dragged, target, edge) {
 
 /**
  * The project's milestones in their new order after `dragged` is dropped on
- * `target`'s `edge`: it goes right before or after its target. The
- * milestones in `fixedIds` (the closed ones the page leaves out) keep their
- * places; the others the page leaves out (a search's) keep their order. The
- * full list, or null when nothing changes.
+ * `target`'s `edge`: it goes right before or after its target. The others,
+ * the ones the page leaves out included, keep their order; the milestones in
+ * `fixedIds` (the closed ones the page leaves out) never move themselves, and
+ * a drop that only would pass one of them changes nothing. The full list, or
+ * null when nothing changes.
  */
 export function milestoneDropOrder(allIds, fixedIds, dragged, target, edge) {
+  const all = (allIds || []).map(toText);
+  const fixed = new Set((fixedIds || []).map(toText));
+  if (fixed.has(dragged) || fixed.has(target)) return null;
+  if (!sliceDropOrder(all.filter((id) => !fixed.has(id)), dragged, target, edge)) return null;
+  return sliceDropOrder(all, dragged, target, edge);
+}
+
+/**
+ * `allIds` after `dragged` is dropped on `target`'s `edge`, the ids in
+ * `fixedIds` keeping their places: the others move among themselves in the
+ * slots left. The full list, or null when nothing changes.
+ */
+export function dropOrderKeepingPlaces(allIds, fixedIds, dragged, target, edge) {
   const all = (allIds || []).map(toText);
   const fixed = new Set((fixedIds || []).map(toText));
   const moved = sliceDropOrder(all.filter((id) => !fixed.has(id)), dragged, target, edge);

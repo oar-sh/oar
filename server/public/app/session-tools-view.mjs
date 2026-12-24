@@ -280,7 +280,7 @@ function switchHtml({ conversationId, key, on, differs, disabled = false, provid
   const id = `ctx-tool-${key.replace(/[^a-z0-9_-]/gi, '-')}`;
   const dot = differs ? `<span class="tools-differs-dot" role="img" aria-label="${esc(TOOLS_TEXT.differsFromDefault)}" title="${esc(TOOLS_TEXT.differsFromDefault)}"></span>` : '';
   return `<div class="ctx-tools-row" data-tools-row="${esc(key)}">`
-    + `<label for="${esc(id)}"><span class="tools-name">${esc(name)}</span>${dot}${hint ? `<span class="tools-hint">${esc(hint)}</span>` : ''}</label>`
+    + `<label for="${esc(id)}"><span class="tools-name">${esc(name)}${dot}</span>${hint ? `<span class="tools-hint">${esc(hint)}</span>` : ''}</label>`
     + `<input type="checkbox" id="${esc(id)}" data-session-tool="${esc(key)}" data-conversation-id="${esc(conversationId)}"${on ? ' checked' : ''}${disabled ? ' disabled' : ''}>`
     + '</div>';
 }

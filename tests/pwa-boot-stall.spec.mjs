@@ -5,9 +5,12 @@ import { expect, test } from "@playwright/test";
 // wait for the worker's install at all; a page under an older worker waits
 // for the update and the newer worker's take-over at most
 // __PWA_INSTALL_WAIT_MS (15 s) in all and then starts under the older worker,
-// with no reload; an update that fails reloads the page once. Each test
-// holds, fails or stands in for one of the worker's own requests. A newer
-// shell is made by serving the page with its version raised.
+// with no reload. An update that fails drops the older worker and reloads the
+// page once; when that unregister is still pending at the end of the 15 s (it
+// waits behind a stalled install), the app starts under the older worker with
+// no reload. Each test holds, fails or stands in for one of the worker's own
+// requests. A newer shell is made by serving the page with its version
+// raised.
 
 const INSTALL_WAIT_MS = 15_000;
 // One file of the shell the worker's install caches (sw.js, STATIC_ASSETS).
@@ -58,6 +61,19 @@ async function countLoads(page) {
   });
   // -1 while a load is under way (its page cannot be read yet).
   return () => page.evaluate(() => Number(sessionStorage.getItem("test-page-loads") || 0)).catch(() => -1);
+}
+
+/**
+ * When the page asked for app/bootstrap.js, the end of the start's wait on
+ * the worker: ms after its own HTML came in (page load before and the module
+ * graph after are not counted).
+ */
+async function bootstrapRequestedAfter(page) {
+  return page.evaluate(() => {
+    const bootstrap = performance.getEntriesByType("resource").find((entry) => /\/app\/bootstrap\.js\?/.test(entry.name));
+    const [navigation] = performance.getEntriesByType("navigation");
+    return bootstrap && navigation ? bootstrap.startTime - navigation.responseEnd : null;
+  });
 }
 
 async function expectSignInBox(page, timeout) {
@@ -161,17 +177,41 @@ test("the update and the take-over after it share one wait, with no reload", asy
     return route.fulfill({ status: 200, contentType: "text/javascript", body: SLOW_INSTALLING_WORKER });
   });
   const held = await holdWorkerRequests(context, PRECACHED_FONT);
-  const started = Date.now();
   await page.reload();
-  await expectSignInBox(page, INSTALL_WAIT_MS + 10_000);
+  await expectSignInBox(page, INSTALL_WAIT_MS + 30_000);
   // The update came through after the slow install (the newer shell's own
   // worker asked for the held file), and the take-over had only what was left
   // of the 15 s, not its own 5 s on top: the app starts under the older worker.
-  expect(Date.now() - started).toBeGreaterThan(INSTALL_WAIT_MS - 1_000);
+  const waited = await bootstrapRequestedAfter(page);
+  expect(waited).toBeGreaterThan(INSTALL_WAIT_MS - 1_000);
+  expect(waited).toBeLessThan(INSTALL_WAIT_MS + 1_000);
   expect(served).toBeGreaterThan(0);
   expect(held()).toBeGreaterThan(0);
   expect((await workerState(page)).controller).toContain(`sw.js?v=${version}`);
   expect((await workerState(page)).controller).not.toContain("-next");
   expect(await loads()).toBe(2);
   expect(await page.evaluate((key) => sessionStorage.getItem(key), `copilot_pwa_recovery_${version}-next`)).toBeNull();
+});
+
+// A newer worker whose install never ends: the update is in, the take-over
+// never comes, and the recovery's unregister waits behind that install.
+const STALLED_WORKER = `self.addEventListener("install", (event) => {
+  event.waitUntil(new Promise(() => {}));
+});`;
+
+test("a newer install that stalls: the recovery does not reload, the app starts under the older worker at the 15 s", async ({ page, context }) => {
+  const loads = await countLoads(page);
+  const version = await underInstalledWorker(page);
+  await serveNextShell(context);
+  await context.route(/\/sw\.js\?v=[^&]*-next/, (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: STALLED_WORKER }));
+  await page.reload();
+  await expectSignInBox(page, INSTALL_WAIT_MS + 30_000);
+  const waited = await bootstrapRequestedAfter(page);
+  expect(waited).toBeGreaterThan(INSTALL_WAIT_MS - 1_000);
+  expect(waited).toBeLessThan(INSTALL_WAIT_MS + 1_000);
+  expect((await workerState(page)).controller).toContain(`sw.js?v=${version}`);
+  expect(await page.evaluate((key) => sessionStorage.getItem(key), `copilot_pwa_recovery_${version}-next`)).toBeNull();
+  // No reload, then or when the unregister goes through later.
+  await page.waitForTimeout(2_000);
+  expect(await loads()).toBe(2);
 });

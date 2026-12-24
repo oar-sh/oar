@@ -255,6 +255,97 @@ test.describe.serial("📓 Questions", () => {
     await expect(panel.locator(".questions-card-focus")).toHaveAttribute("data-item-id", asks.elsewhere);
     await expect(page.locator("#chat-title")).toContainText("Lighthouse lamp log");
   });
+
+  // The page's start held at its conversation list and the sessions named,
+  // as a slow start holds them: `release(kind)` lets "list" or a session's
+  // load through.
+  async function holdStart(page, sessionIds) {
+    const gates = new Map();
+    const gate = (kind) => {
+      if (!gates.has(kind)) {
+        let open = null;
+        const promise = new Promise((resolve) => { open = resolve; });
+        gates.set(kind, { promise, open });
+      }
+      return gates.get(kind);
+    };
+    const kindOf = (pathname) => (pathname === "/api/conversations" ? "list" : sessionIds.find((id) => pathname === `/api/conversation/${id}`));
+    await page.route((url) => !!kindOf(url.pathname), async (route) => {
+      await gate(kindOf(new URL(route.request().url()).pathname)).promise;
+      await route.continue();
+    });
+    return (kind) => gate(kind).open();
+  }
+
+  // The Inbox's open while the start still loads the list: the person's
+  // choice wins over the last session (its reopen dropped 📓's request) and
+  // over the address's ?conv / ?push_conv (opened after the click), and the
+  // address follows the session shown.
+  for (const [name, param] of [["another session last", ""], ["?conv", "conv"], ["?push_conv", "push_conv"]]) {
+    test(`the Inbox's open during the start (${name}): that session stays open with 📓 at the ask`, async ({ page }) => {
+      await page.setViewportSize(DESKTOP);
+      await page.addInitScript((id) => { window.localStorage.setItem("copilot_last_conv", id); }, sessions.main);
+      const release = await holdStart(page, [sessions.other]);
+      const link = param ? `&${param}=${encodeURIComponent(sessions.main)}` : "";
+      await page.goto(`${relay.baseUrl}/?token=${encodeURIComponent(relay.token)}${link}`);
+      await page.waitForFunction(() => typeof window.toggleInboxView === "function");
+      await page.locator("#inbox-btn").click();
+      const opening = page.waitForRequest((request) => new URL(request.url()).pathname === `/api/conversation/${sessions.other}`);
+      await page.locator(`.inbox-view .inbox-item[data-item-id="${asks.elsewhere}"] .inbox-open-session`).click();
+      await opening;
+      release("list");
+      // The start is past its own opens: it sets togglePipelinesView after
+      // the last session's open and just before the address's.
+      await page.waitForFunction(() => typeof window.togglePipelinesView === "function");
+      release(sessions.other);
+      const panel = page.locator("#questions-panel");
+      await expect(panel).toBeVisible();
+      await expect(panel.locator(".questions-card-focus")).toHaveAttribute("data-item-id", asks.elsewhere);
+      await expect(page.locator("#chat-title")).toContainText("Lighthouse lamp log");
+      await expect(page).toHaveURL(new RegExp(`[?&]conv=${sessions.other}(&|#|$)`));
+      expect(page.url()).not.toContain("push_conv");
+    });
+  }
+
+  // A blocking question waits in another session, the start's own list
+  // answer comes late (the socket's resync on connect filled the list
+  // already) and the question's poll lands in between: its open of that
+  // session is automatic, not the person's, so the address's link still
+  // opens over it.
+  for (const param of ["conv", "push_conv"]) {
+    test(`a blocking question's open during the start (?${param}): the linked session opens`, async ({ page }) => {
+      await page.setViewportSize(DESKTOP);
+      // The socket waits until the start has asked for its list, so that
+      // list is the page's first: held. The socket's resync goes through.
+      let releaseSocket = null;
+      const socketGate = new Promise((resolve) => { releaseSocket = resolve; });
+      await page.routeWebSocket(/socket\.io/, async (ws) => {
+        await socketGate;
+        ws.connectToServer();
+      });
+      let releaseList = null;
+      const startList = new Promise((resolve) => { releaseList = resolve; });
+      let listAnswers = 0;
+      await page.route((url) => url.pathname === "/api/conversations", async (route) => {
+        if ((listAnswers += 1) === 1) await startList;
+        await route.continue();
+      });
+      await page.route((url) => url.pathname === "/api/relay-questions", (route) => route.fulfill({
+        json: { questions: [{ id: `blocking-${param}`, conversationId: sessions.other, status: "pending", question: "Keep the lamp lit tonight?", createdAt: new Date().toISOString() }] },
+      }));
+      const startAsked = page.waitForRequest((request) => new URL(request.url()).pathname === "/api/conversations");
+      const questionOpen = page.waitForRequest((request) => new URL(request.url()).pathname === `/api/conversation/${sessions.other}`);
+      await page.goto(`${relay.baseUrl}/?token=${encodeURIComponent(relay.token)}&${param}=${encodeURIComponent(sessions.main)}`);
+      await startAsked;
+      releaseSocket();
+      await questionOpen;
+      releaseList();
+      await page.waitForFunction(() => typeof window.togglePipelinesView === "function");
+      await expect(page.locator("#chat-title")).toContainText("Tide gauge calibration");
+      await expect(page).toHaveURL(new RegExp(`[?&]conv=${sessions.main}(&|#|$)`));
+      expect(page.url()).not.toContain("push_conv");
+    });
+  }
 });
 
 /**
@@ -389,10 +480,9 @@ test.describe.serial("📓 stubs", () => {
     expect(compacted.status, JSON.stringify(compacted.payload)).toBe(200);
     const next = String(compacted.payload?.conversationId || compacted.payload?.conversation?.id || compacted.payload?.targetConversationId || "");
     expect(next, JSON.stringify(compacted.payload)).toBeTruthy();
-    // The old conversation's 📓 empties by the socket alone.
-    await expect(button).toBeHidden();
-    await expect(page.locator(".relay-ask-stub-container")).toHaveCount(0);
-    await page.evaluate((id) => window.openConversation(id), next);
+    // The page follows the compaction to the new conversation by itself
+    // (conversation_compacted), and 📓 goes with it.
+    await expect(page.locator(`#conv-list .conv-item.active[data-conversation-id="${next}"]`)).toHaveCount(1);
     await expect(button).toHaveAttribute("data-count", "2");
     // Its turns are in the old conversation: standalone lines here.
     for (const id of [ids.behalf, ids.carried]) {

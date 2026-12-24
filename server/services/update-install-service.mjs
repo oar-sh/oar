@@ -19,6 +19,7 @@ import {
   needsSourceBuild,
   prepareSelfUpdateBuild,
 } from './native-addon-build-service.mjs';
+import { restoreSqliteTempEnv } from './database-file.mjs';
 import { resolveNpmInvocation, selfUpdateInstallArgs } from './oar-cli-helpers.mjs';
 import { compareSemverIsh, parseSemverIsh } from '../../shared/update-semver.mjs';
 
@@ -245,11 +246,13 @@ export function createUpdateInstallService({
     // npm itself is a shim on Windows; spawn npm.cmd through a shell there
     // (args are fixed strings + a validated semver, so no injection surface).
     const npm = resolveNpmInvocation({ execPath, packageRoot, platform, env, existsImpl });
+    // npm, node-gyp and the new install's binding check write their temp files to the system's folder, not the relay's data/tmp.
+    const npmEnv = restoreSqliteTempEnv({ ...npm.env }, { env });
     const npmInstall = async (version) => {
       const outcome = await runToCompletion(
         () => spawnImpl(npm.command, selfUpdateInstallArgs(npm, `${UPDATE_PACKAGE_NAME}@${version}`), {
           stdio: ['ignore', 'pipe', 'pipe'],
-          env: npm.env,
+          env: npmEnv,
           ...(platform === 'win32' ? { windowsHide: true, shell: true } : { detached: true }),
         }),
         {
@@ -273,7 +276,7 @@ export function createUpdateInstallService({
     const toLog = (line) => appendLog(`${line}\n`);
     let saved = null;
     if (sourceBuild) {
-      const prepared = await prepareNativeBuild({ packageRoot, platform, arch, execPath, env: npm.env, existsImpl });
+      const prepared = await prepareNativeBuild({ packageRoot, platform, arch, execPath, env: npmEnv, existsImpl });
       if (!prepared.ok) {
         toLog(`[oar] Not installing ${target}: ${prepared.reason}.`);
         flushLogNow();
@@ -297,7 +300,7 @@ export function createUpdateInstallService({
         packageRoot,
         runningVersion,
         execPath,
-        env: npm.env,
+        env: npmEnv,
         spawnImpl,
         logger: { log: toLog, error: toLog },
         build: () => buildNativeAddons({
@@ -305,7 +308,7 @@ export function createUpdateInstallService({
           platform,
           arch,
           execPath,
-          env: npm.env,
+          env: npmEnv,
           spawnImpl,
           onOutput: (text) => appendLog(text),
           onChild: (child) => { activeChild = child; },

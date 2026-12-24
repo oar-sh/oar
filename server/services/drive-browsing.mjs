@@ -13,6 +13,7 @@ import {
   normalizeLinuxAbsolutePath,
   toDriveWebPath,
 } from './drives-path-helpers.mjs';
+import { restoreSqliteTempEnv } from './database-file.mjs';
 import { workspaceContentType, workspacePreviewKindForMeta } from './workspace-file-types.mjs';
 
 const DRIVE_ROOT_PATTERN = /\b([A-Z]):\\/g;
@@ -105,7 +106,7 @@ export function fetchDriveDirectoryEntries(absoluteDirPath, { includeHidden = fa
     '$rows | ConvertTo-Json -Depth 4 -Compress',
   ].join(' ');
 
-  execFile(windowsSystemToolPath('powershell.exe'), ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', psScript], { windowsHide: true }, (err, stdout, stderr) => {
+  execFile(windowsSystemToolPath('powershell.exe'), ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', psScript], { env: restoreSqliteTempEnv({ ...process.env }), windowsHide: true }, (err, stdout, stderr) => {
     if (err) return cb(new Error(`drive list failed: ${stderr || err.message}`));
     const text = String(stdout || '').trim();
     if (!text) return cb(null, []);

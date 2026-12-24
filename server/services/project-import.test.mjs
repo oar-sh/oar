@@ -138,6 +138,15 @@ test('importedSliceState: claimed states, implemented needs its evidence, verifi
 
 // ─── The importer's writes ───────────────────────────────────────────────────
 
+test('on a bare relay (nothing paired, agent sessions off) the importer still writes its draft: project actions need relay_tool, not the setting', async () => {
+  const ctx = setup();
+  const listed = await ctx.run('list_relays');
+  assert.equal(listed.status, 200, JSON.stringify(listed.body));
+  assert.match(listed.body.note, /^No relay is paired and this relay's agent sessions are off/);
+  await plan(ctx);
+  assert.equal(ctx.slice('s1').state, 'planned');
+});
+
 test('the importer reads and plans its own draft with no rights card; history names it, states come in as slice.import', async () => {
   const ctx = setup();
   const read = await ctx.run('read_project', { project: 'walnut' });

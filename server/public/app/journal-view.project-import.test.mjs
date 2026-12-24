@@ -117,7 +117,7 @@ test('a field to fix: said in the modal, nothing sent', async () => {
 
 test('a refused start: the relay\'s words in the modal, as text, the modal open', async () => {
   requests.length = 0;
-  bootstrapAnswer = { status: 403, body: { error: `Agent sessions are off on this relay ${HOSTILE}`, code: 'IMPORT_NEEDS_RELAY_TOOL' } };
+  bootstrapAnswer = { status: 403, body: { error: `relay_tool is off for new Copilot sessions ${HOSTILE}`, code: 'IMPORT_NEEDS_RELAY_TOOL' } };
   fill({ key: 'Walnut', name: ' Walnut ', repo: 'https://example.com/team/walnut.git', branch: '' });
   el('mode-select').value = 'agent';
   await journal.confirmNewConversationModel();
@@ -128,7 +128,7 @@ test('a refused start: the relay\'s words in the modal, as text, the modal open'
   assert.equal(modalVisible(), true);
   const error = el('new-conversation-import-error');
   assert.equal(error.hidden, false);
-  assert.equal(error.textContent, `Agent sessions are off on this relay ${HOSTILE}`);
+  assert.equal(error.textContent, `relay_tool is off for new Copilot sessions ${HOSTILE}`);
   assert.equal(error.querySelector('img'), null);
 });
 

@@ -38,11 +38,11 @@ test('the table holds the properties the plan names, per scope and per segment t
   // Whole, 1 to 16, default 4.
   assert.deepEqual({ ...scopeProperties('run').max_steps }, { kind: 'number', integer: true, minimum: 1, maximum: 16, default: 4 });
   assert.deepEqual(keys('limits'), ['images_per_run', 'image_spend_per_day_usd', 'audio_per_run']);
-  assert.deepEqual(keys('failure'), ['retries', 'then', 'max_sendbacks']);
+  assert.deepEqual(keys('failure'), ['retries', 'then', 'max_sendbacks', 'skip']);
   // Plan l.241: the defaults the engine applies are named in the table.
   const defaults = (scope) => Object.fromEntries(Object.entries(scopeProperties(scope)).filter(([, spec]) => spec.default !== undefined).map(([key, spec]) => [key, spec.default]));
   assert.deepEqual(defaults('run'), { autostart: true, paused: false, parallel: 1, queue_cap: 10, max_steps: 4 });
-  assert.deepEqual(defaults('failure'), { retries: 0, then: 'stop', max_sendbacks: 2 });
+  assert.deepEqual(defaults('failure'), { retries: 0, then: 'stop', max_sendbacks: 2, skip: false });
   assert.deepEqual(keys('project'), ['key', 'milestone']);
   assert.deepEqual(keys('segment'), ['type', 'inputs', 'outputs', 'failure', 'executor']);
   assert.deepEqual(keys('trigger_schedule'), ['name', 'at', 'every_minutes', 'once', 'inputs']);
@@ -157,7 +157,7 @@ const model = () => ({
     pick: { type: 'branch', when: [{ if: 'x == 1', then: 'gate' }], else: 'design' },
     mesh: { type: 'script', relay: 'this', needs: ['gpu'], command: ['python', 'mesh.py', '{{inputs.id}}'], timeout_minutes: 40, failure: { retries: 1, then: 'design', max_sendbacks: 2 } },
     post: { type: 'http', method: 'POST', url: 'https://example.com/hook', headers: { 'x-run': '{{run.id}}' }, body: { id: '{{inputs.id}}' }, expect_status: [200, 201], request_timeout_seconds: 60, allow_private: false },
-    paint: { type: 'image', preset: 'sheet', size: '1024x1024', quality: 'high', count: 4 },
+    paint: { type: 'image', preset: 'sheet', size: '1024x1024', quality: 'high', count: 4, failure: { retries: 1, skip: true } },
   },
   schemas: {},
   mirror: 'pipelines/demo.pipeline.md',
@@ -250,6 +250,15 @@ test('effectiveExecutor and executorRuleProblems: the defaults under the layers,
   assert.deepEqual(executorRuleProblems(effectiveExecutor(model, 'a')), []);
   assert.deepEqual(executorRuleProblems({ kind: 'temporary', relay: 'this', tools: true, rotate_after_tokens: 20000 }).map((p) => p.code), ['rotate_not_applicable']);
   assert.deepEqual(executorRuleProblems({}), []);
+});
+
+test('failure.skip: a boolean, and not together with failure.then; the conflict is told at both fields', () => {
+  only((m) => { m.segments.paint.failure.skip = 'yes'; }, 'property_kind', /failure\.skip/, ['segments', 'paint', 'failure', 'skip']);
+  const problems = check((m) => { m.segments.design.failure.skip = true; });
+  assert.deepEqual(codes(problems), ['failure_skip_with_then', 'failure_skip_with_then']);
+  assert.deepEqual(problems.map((problem) => problem.path), [['segments', 'design', 'failure', 'skip'], ['segments', 'design', 'failure', 'then']]);
+  assert.match(problems[0].message, /^segment design: failure\.skip cannot be set together with failure\.then/);
+  assert.deepEqual(check((m) => { m.segments.design.failure = { retries: 2, skip: false, then: 'stop' }; }), [], 'skip: false is the default');
 });
 
 test('a missing required property is told at its owner', () => {

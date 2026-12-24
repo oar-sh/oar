@@ -135,11 +135,14 @@ test('a slice dropped in its own list: the full new order, or null when nothing 
   assert.deepEqual(ids, ['a', 'b', 'c', 'd'], 'the list is not changed');
 });
 
-test('a milestone dropped: right next to its target; the closed ones left out keep their places', () => {
+test('a milestone dropped: right next to its target, also past a closed one left out; those never move themselves', () => {
   const all = ['m1', 'shut1', 'm2', 'shut2', 'm3'];
   const fixed = ['shut1', 'shut2'];
-  assert.deepEqual(milestoneDropOrder(all, fixed, 'm3', 'm1', 'before'), ['m3', 'shut1', 'm1', 'shut2', 'm2']);
-  assert.deepEqual(milestoneDropOrder(all, fixed, 'm1', 'm2', 'after'), ['m2', 'shut1', 'm1', 'shut2', 'm3']);
+  assert.deepEqual(milestoneDropOrder(all, fixed, 'm3', 'm1', 'before'), ['m3', 'm1', 'shut1', 'm2', 'shut2']);
+  assert.deepEqual(milestoneDropOrder(all, fixed, 'm1', 'm2', 'after'), ['shut1', 'm2', 'm1', 'shut2', 'm3']);
+  assert.deepEqual(milestoneDropOrder(all, fixed, 'm1', 'm3', 'after'), ['shut1', 'm2', 'shut2', 'm3', 'm1'], 'down past both: next to its target');
+  assert.equal(milestoneDropOrder(all, fixed, 'm2', 'm3', 'before'), null, 'only past a closed one left out: where it was');
+  assert.equal(milestoneDropOrder(all, fixed, 'm2', 'shut2', 'after'), null, 'a closed one left out is no target');
   assert.equal(milestoneDropOrder(all, fixed, 'm2', 'm1', 'after'), null, 'where it was');
   assert.equal(milestoneDropOrder(all, fixed, 'shut1', 'm1', 'before'), null, 'a closed one left out does not move');
   assert.deepEqual(milestoneDropOrder(all, [], 'm3', 'm1', 'before'), ['m3', 'm1', 'shut1', 'm2', 'shut2'], 'none fixed: all move');
@@ -148,7 +151,7 @@ test('a milestone dropped: right next to its target; the closed ones left out ke
 // The rule while a filter shows part of a list: the dropped row stands right
 // next to the shown row it was dropped at, the rows left out (h…) keep their
 // order among themselves, none is lost. Slices take the whole list; so do
-// milestones a search leaves out (only closed ones left out stay fixed).
+// milestones a search leaves out (closed ones left out never move themselves).
 const FILTERED_DROPS = [
   // [why, whole list, dragged, target, edge, expected]
   ['hidden before: on top of the shown ones', ['h1', 'a', 'b', 'c'], 'c', 'a', 'before', ['h1', 'c', 'a', 'b']],
@@ -169,8 +172,8 @@ test('a drop while a filter shows part of the list: the table (slices and milest
     assert.deepEqual(expected.filter((id) => id.startsWith('h')), hidden, `${why}: the hidden keep their order`);
     assert.equal(expected.length, ids.length, `${why}: none lost`);
   }
-  // A search that also leaves out a closed milestone: that one keeps its place.
-  assert.deepEqual(milestoneDropOrder(['a', 'shut', 'h1', 'b'], ['shut'], 'b', 'a', 'before'), ['b', 'shut', 'a', 'h1']);
+  // A search that also leaves out a closed milestone: the dropped one still lands next to its target.
+  assert.deepEqual(milestoneDropOrder(['a', 'shut', 'h1', 'b'], ['shut'], 'b', 'a', 'before'), ['b', 'a', 'shut', 'h1']);
 });
 
 test('the view marks what may move: open and parked lists and heads, also under a filter; not a closed milestone or a read-only page', () => {

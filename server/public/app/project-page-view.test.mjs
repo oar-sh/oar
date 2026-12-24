@@ -227,6 +227,19 @@ test('running now: working sessions first, a paired relay that did not answer sh
   assert.deepEqual(pageModel(oneWay, { now: NOW }).blocks.running.notes, ['one-relay: Added one way: add it there too.']);
 });
 
+test('running now: a session that waits on a background task says what it waits on; an idle one never does', () => {
+  const data = page();
+  data.activity[0].sessions[0] = { ...data.activity[0].sessions[0], working: true, waitingOn: 'fire the kiln' };
+  data.activity[1].sessions[0] = { ...data.activity[1].sessions[0], working: false, waitingOn: 'mix the glaze' };
+  const model = pageModel(data, { now: NOW });
+  assert.deepEqual(model.blocks.running.sessions.map((row) => [row.id, row.stateText]), [['c-soil', 'working: waiting on fire the kiln'], ['c-far', 'idle']]);
+  const row = [...render(data).querySelectorAll('.project-page-session-row')].find((node) => node.dataset.sessionId === 'c-soil');
+  assert.equal(row.querySelector('.project-page-session-state').textContent, 'working: waiting on fire the kiln');
+  data.activity[1].sessions[0] = { ...data.activity[1].sessions[0], working: true };
+  const far = pageModel(data, { now: NOW }).blocks.running.sessions.find((r) => r.id === 'c-far');
+  assert.equal(far.stateText, 'was working: waiting on mix the glaze');
+});
+
 test('running now: a relay that did not answer greys its rows, "working" reads "was working" with when it was last seen; a live one keeps its look', () => {
   const data = page();
   data.activity[1].sessions[0] = { ...data.activity[1].sessions[0], working: true };

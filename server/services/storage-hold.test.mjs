@@ -25,7 +25,8 @@ const quietLogger = () => {
   return { lines, log: push('log'), warn: push('warn'), error: push('error') };
 };
 
-function setup({ free = 100 * GiB } = {}) {
+// `fsFor(dir, statfs)`: the fs the hold reads, for a tmp/ that leads elsewhere.
+function setup({ free = 100 * GiB, fsFor = null } = {}) {
   const scratch = scratchDataDir();
   const clock = fakeClock();
   const statfs = fakeStatfs(free);
@@ -49,7 +50,7 @@ function setup({ free = 100 * GiB } = {}) {
     writeStderr: (text) => stderr.push(text),
     release: () => released.push(1),
     stopCode: 78,
-    health: { fsImpl: statfs, timers: clock.timers },
+    health: { fsImpl: fsFor ? fsFor(scratch.dir, statfs) : statfs, timers: clock.timers },
   });
   return {
     db, faults, hold, clock, statfs, logger, proc, exits, stderr, released, dir: scratch.dir,
@@ -272,6 +273,33 @@ test('"Check now and resume": resumes only on a passing probe, for the person or
       assert.deepEqual(order, ['recover', 'flushEvents', 'tickSchedules', 'pokePipelines', 'wakeQueue', 'announce'], 'the resume order');
       assert.equal((await call('POST', '/api/message', { text: 'hi' })).status, 200, 'new work again');
     });
+  } finally {
+    t.cleanup();
+  }
+});
+
+test('a tmp/ linked to a volume with less room: the resume tells that room, and a stopped start names that volume', () => {
+  const target = '/mnt/scratch-disk/oar-tmp';
+  const targetFree = fakeStatfs(RESUME_AT_BYTES + 7 * 1024 * 1024);
+  const t = setup({
+    fsFor: (dir, statfs) => ({
+      realpathSync: (at) => {
+        if (at === path.join(dir, 'tmp')) return target;
+        throw Object.assign(new Error('no such folder'), { code: 'ENOENT' });
+      },
+      statfsSync: (at) => (at === target ? targetFree : statfs).statfsSync(at),
+    }),
+  });
+  try {
+    const emitted = [];
+    t.hold.startWith({}, { emit: (name, payload) => emitted.push(payload) });
+    t.hold.service.noteError(sqliteError('SQLITE_FULL'), 'a write');
+    assert.equal(t.hold.service.checkNow().resumed, true);
+    assert.equal(emitted.at(-1).resumed.freeBytes, RESUME_AT_BYTES + 7 * 1024 * 1024, 'the room of tmp/\'s volume, not the data folder\'s');
+
+    assert.equal(t.hold.stopStartOnStorageError(sqliteError('SQLITE_FULL'), 'the schema migration'), true);
+    const errors = t.logger.lines.filter(({ level }) => level === 'error');
+    assert.match(errors.at(-1).line, new RegExp(`\\(${Math.floor(RESUME_AT_BYTES / (1024 * 1024)) + 7} MB free on the volume of ${target}\\)`));
   } finally {
     t.cleanup();
   }

@@ -18,6 +18,7 @@ import { createOwnerSecretStore } from '../services/owner-secret-store.mjs';
 import { createBrowserSessionService, createSignInCodes } from '../services/browser-session-service.mjs';
 import { migrateBrowserSessions } from '../migrations/0041-browser-sessions.mjs';
 import { migrateRelaySecrets } from '../migrations/0064-relay-secrets.mjs';
+import { migrateRelaySecretDescription } from '../migrations/0077-relay-secret-description.mjs';
 import { createLocalRequestCheck } from '../services/request-boundary.mjs';
 import { createRelaySecretService } from '../services/relay-secret-service.mjs';
 import { PEER_KEY_PREFIX } from '../../shared/relay-credentials.mjs';
@@ -45,7 +46,10 @@ async function boot(t, { migrated = true, secrets: given = null, noStore = false
   store.bootstrap({ config: JSON.parse(fs.readFileSync(configPath, 'utf8')), configPath });
   const db = new Database(':memory:');
   migrateBrowserSessions(db);
-  if (migrated) migrateRelaySecrets(db);
+  if (migrated) {
+    migrateRelaySecrets(db);
+    migrateRelaySecretDescription(db);
+  }
   const secrets = given || createRelaySecretService({ db });
   const peerKey = `${PEER_KEY_PREFIX}${crypto.randomBytes(32).toString('base64url')}`;
   const app = express();
@@ -122,6 +126,29 @@ test('the person sets (201), replaces (200), lists names and times, and deletes;
   const gone = await fx.call('DELETE', 'API_KEY');
   assert.deepEqual([gone.status, gone.body], [200, { ok: true }]);
   assert.deepEqual((await fx.call('GET')).body.secrets, []);
+});
+
+test('a description: set with the value, changed and cleared alone without the value, listed with the name', async (t) => {
+  const fx = await boot(t);
+  const value = `fake-${crypto.randomUUID()}`;
+  const made = await fx.call('PUT', 'BOT_TOKEN', { body: { value, description: 'Chat bot, platform A' } });
+  assert.deepEqual([made.status, made.body.secret.description], [201, 'Chat bot, platform A']);
+  const changed = await fx.call('PUT', 'BOT_TOKEN', { body: { description: '  Build bot  ' } });
+  assert.deepEqual([changed.status, changed.body.created, changed.body.secret.description], [200, false, 'Build bot']);
+  assert.equal(fx.db.prepare('SELECT value FROM relay_secrets WHERE name = ?').get('BOT_TOKEN').value, value);
+  const listed = await fx.call('GET');
+  assert.deepEqual(listed.body.secrets.map((row) => [row.name, row.description]), [['BOT_TOKEN', 'Build bot']]);
+  const cleared = await fx.call('PUT', 'BOT_TOKEN', { body: { description: null } });
+  assert.deepEqual([cleared.status, cleared.body.secret.description], [200, null]);
+  const tooLong = await fx.call('PUT', 'BOT_TOKEN', { body: { description: 'd'.repeat(201) } });
+  assert.deepEqual([tooLong.status, tooLong.body.code, tooLong.body.details], [400, 'SECRET_INVALID', { field: 'description' }]);
+  const notSet = await fx.call('PUT', 'NOT_SET', { body: { description: 'x' } });
+  assert.deepEqual([notSet.status, notSet.body.code], [404, 'SECRET_NOT_FOUND']);
+  for (const answer of [made, changed, listed, cleared, tooLong, notSet]) assert.equal(answer.text.includes(value), false);
+  // An agent token cannot change a description either.
+  const agent = await fx.call('PUT', 'BOT_TOKEN', { token: fx.agentToken('conv-1'), body: { description: 'agent' } });
+  assert.equal(agent.status, 403);
+  assert.equal((await fx.call('GET')).body.secrets[0].description, null);
 });
 
 test('refusals carry the store\'s code and status and change nothing', async (t) => {

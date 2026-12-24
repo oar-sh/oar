@@ -1,11 +1,11 @@
 import { expect, test } from "@playwright/test";
 import { relayToken } from "./e2e-env.mjs";
 
-// Settings › General in headed sections: the five titles show in order on a
+// Settings › General in headed sections: the six titles show in order on a
 // phone and a desktop, and Models holds its controls. With OAR_E2E_SCREENSHOT_DIR set, the panel is shot at
 // its top and with "This computer" scrolled up, dark and light.
 
-const SECTIONS = ["Reading", "Turns and tasks", "Models", "This computer", "Updates"];
+const SECTIONS = ["Reading", "Turns and tasks", "Models", "Projects", "This computer", "Updates"];
 const VIEWPORTS = [
   { name: "phone", width: 390, height: 844 },
   { name: "desktop", width: 1280, height: 900 },
@@ -21,7 +21,7 @@ async function openGeneral(page) {
 }
 
 for (const viewport of VIEWPORTS) {
-  test(`General shows its five section titles in order (${viewport.name})`, async ({ page }) => {
+  test(`General shows its six section titles in order (${viewport.name})`, async ({ page }) => {
     await page.setViewportSize({ width: viewport.width, height: viewport.height });
     await openGeneral(page);
     const titles = page.locator("#settings-panel-general > .settings-section > .settings-section-title");

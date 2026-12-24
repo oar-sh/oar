@@ -5,7 +5,7 @@ import path from "node:path";
 import { expect, test } from "@playwright/test";
 
 import { startRelayServer } from "./relay-server-harness.mjs";
-import { localhostOrigin } from "./helpers/browser-signin.mjs";
+import { localhostOrigin, waitForApp } from "./helpers/browser-signin.mjs";
 
 /**
  * Settings → Security, end to end, on a relay of its own (a new relay token
@@ -62,12 +62,6 @@ test.describe.serial("Settings → Security", () => {
     if (relay) await relay.stop();
     relay = null;
   });
-
-  async function waitForApp(page) {
-    await page.waitForFunction(() => typeof window.openSettingsModal === "function");
-    await expect(page.locator("#app")).toHaveClass(/visible/);
-    await expect(page.locator("#auth-gate")).toBeHidden();
-  }
 
   async function openSecurity(page) {
     const loaded = page.waitForResponse((response) => response.url().endsWith("/api/auth/sessions")

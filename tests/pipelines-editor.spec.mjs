@@ -26,6 +26,8 @@ import { startRelayServer } from "./relay-server-harness.mjs";
  * - A run started with Run… waits on its gate: the card is in the Inbox, as
  *   no session's; answered in the run view on a phone, the run ends, the card
  *   reads answered, and a second answer is refused.
+ * - Desktop: a text with positions written by hand opens with every card
+ *   where the text puts it and nothing to save; a change saved keeps them.
  */
 
 const DESKTOP = { width: 1280, height: 860 };
@@ -452,5 +454,60 @@ test.describe.serial("the Pipelines editor", () => {
     } finally {
       await context.close();
     }
+  });
+
+  test("desktop: a text with positions by hand opens as it is, and Save after a change keeps every position", async ({ page }) => {
+    // Crowded on purpose, as the old layout put cards: Arrange would move them all.
+    const placed = lines(
+      "---",
+      "pipeline: placed",
+      "version: 1",
+      "inputs:",
+      "  - { name: id, type: text }",
+      "segments:",
+      "  first:",
+      "    type: agent",
+      "    inputs: { id: inputs.id }",
+      "    outputs: [{ name: note, type: text }]",
+      "  second:",
+      "    type: agent",
+      "    inputs: { note: first.note }",
+      "    outputs: [{ name: note, type: text }]",
+      "  third:",
+      "    type: agent",
+      "    inputs: { a: first.note, b: second.note }",
+      "layout:",
+      "  inputs: [40, 40]",
+      "  first: [300, 40]",
+      "  second: [300, 250]",
+      "  third: [560, 140]",
+      "---",
+      "",
+    );
+    const made = await api("/api/pipelines", { method: "POST", body: { text: placed } });
+    expect(made.status, JSON.stringify(made.payload)).toBe(200);
+    await openApp(page, DESKTOP);
+    const view = await openPipelines(page);
+    await view.locator(".pipeline-row[data-pipeline-id]", { hasText: "placed" }).first().click();
+    const editor = page.locator(".pipeline-editor");
+    await expect(editor.locator(".pipeline-key")).toHaveText("placed");
+    for (const [node, at] of [["first", "300 40"], ["second", "300 250"], ["third", "560 140"]]) {
+      await expect(editor.locator(`.pipeline-node[data-node="${node}"]`)).toHaveAttribute("transform", `translate(${at})`);
+    }
+    await expect(editor.locator(".pipeline-dirty")).toHaveCount(0);
+    await expect(editor.locator("[data-pipeline-save]")).toBeDisabled();
+
+    // One change in the panel, saved: the text gains that line and nothing else.
+    await card(page, "third").click();
+    const timeout = editor.locator(".pipeline-props").locator(`[data-path='${JSON.stringify(["segments", "third", "timeout_minutes"])}']`).first().locator("input").first();
+    await timeout.fill("20");
+    await timeout.press("Tab");
+    await expect(editor.locator(".pipeline-dirty")).toHaveText("unsaved changes");
+    await editor.locator("[data-pipeline-save]").click();
+    await expect(editor.locator(".pipeline-banner.is-notice")).toHaveText(/Saved as revision 2\./);
+    const saved = (await api("/api/pipelines/placed")).payload.pipeline;
+    expect(saved.model.layout).toEqual({ inputs: [40, 40], first: [300, 40], second: [300, 250], third: [560, 140] });
+    const added = saved.text.split("\n").filter((line) => !placed.split("\n").includes(line));
+    expect(added).toEqual(["    timeout_minutes: 20"]);
   });
 });

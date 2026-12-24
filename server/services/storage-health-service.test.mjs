@@ -364,11 +364,79 @@ test('a tmp/ that is a junction (a symlink off Windows) to another folder: the w
     assert.equal(service.checkFreeSpace(), 512 * MiB - 1);
     assert.equal(service.held, true, 'low space behind the junction holds');
     assert.equal(entered[0].cause, 'low-space');
+    assert.equal(entered[0].volume, real, 'the hold names the volume tmp/ leads to');
     assert.equal(watchedFreeBytes(dir, { statfsSync: fsImpl.statfsSync }), 100 * GiB, 'no realpath: the data folder alone');
   } finally {
     cleanup();
     fs.rmSync(target, { recursive: true, force: true });
   }
+});
+
+// The data folder and the folder its tmp/ leads to on two volumes, free bytes set per folder; a database whose writes fail.
+function twoVolumes({ data, tmp }) {
+  const dir = path.join(os.tmpdir(), 'oar-two-volumes');
+  const elsewhere = path.join(os.tmpdir(), 'oar-two-volumes-tmp');
+  const free = new Map([[dir, data], [elsewhere, tmp]]);
+  const fsImpl = {
+    realpathSync: (at) => (at === path.join(dir, SQLITE_TEMP_DIR_NAME) ? elsewhere : at),
+    statfsSync: (at) => ({ bsize: 1, bavail: free.get(at) ?? 0 }),
+  };
+  const failing = { pragma: () => 0, exec: () => { throw sqliteError('SQLITE_FULL'); } };
+  const service = createStorageHealthService({ dataDir: dir, fsImpl, getDb: () => failing, logger: null, timers: { setInterval: () => null, clearInterval: () => {} } });
+  return { dir, elsewhere, free, service };
+}
+
+test('a failed preflight write or a database error with room to resume on both volumes names the data folder', () => {
+  const first = twoVolumes({ data: 100 * GiB, tmp: 2 * GiB });
+  const answer = first.service.preflight();
+  assert.deepEqual([answer.ok, answer.held], [false, true]);
+  assert.deepEqual([first.service.state().cause, first.service.state().volume, first.service.state().freeBytes], ['preflight', first.dir, 100 * GiB]);
+
+  const second = twoVolumes({ data: 100 * GiB, tmp: 2 * GiB });
+  second.service.noteError(sqliteError('SQLITE_FULL'), 'run INSERT');
+  assert.deepEqual([second.service.state().volume, second.service.state().freeBytes], [second.dir, 100 * GiB]);
+});
+
+test('a hold names the volume below the resume threshold, as that keeps it: tmp/\'s or the data folder\'s', () => {
+  const tmpLow = twoVolumes({ data: 100 * GiB, tmp: 700 * MiB });
+  assert.equal(tmpLow.service.preflight().held, true);
+  assert.deepEqual([tmpLow.service.state().cause, tmpLow.service.state().volume, tmpLow.service.state().freeBytes], ['preflight', tmpLow.elsewhere, 700 * MiB]);
+  // What "Check now" answers is what the state names.
+  assert.deepEqual([tmpLow.service.checkNow().reason, tmpLow.service.state().freeBytes], ['low-space', 700 * MiB]);
+
+  const tmpLowError = twoVolumes({ data: 100 * GiB, tmp: 700 * MiB });
+  tmpLowError.service.noteError(sqliteError('SQLITE_FULL'), 'run INSERT');
+  assert.deepEqual([tmpLowError.service.state().volume, tmpLowError.service.state().freeBytes], [tmpLowError.elsewhere, 700 * MiB]);
+
+  const dataLow = twoVolumes({ data: 700 * MiB, tmp: 100 * GiB });
+  dataLow.service.noteError(sqliteError('SQLITE_FULL'), 'run INSERT');
+  assert.deepEqual([dataLow.service.state().volume, dataLow.service.state().freeBytes], [dataLow.dir, 700 * MiB]);
+});
+
+test('while held, free bytes and volume change together: tmp/ freed past the resume threshold gives the data folder back', () => {
+  const db = twoVolumes({ data: 100 * GiB, tmp: 700 * MiB });
+  db.service.noteError(sqliteError('SQLITE_FULL'), 'run INSERT');
+  db.free.set(db.elsewhere, 5 * GiB);
+  db.free.set(db.dir, 90 * GiB);
+  db.service.checkFreeSpace();
+  assert.deepEqual([db.service.state().volume, db.service.state().freeBytes], [db.dir, 90 * GiB], 'the timer\'s check');
+  db.free.set(db.elsewhere, 500 * MiB);
+  db.service.checkNow();
+  assert.deepEqual([db.service.state().volume, db.service.state().freeBytes], [db.elsewhere, 500 * MiB], 'a probe');
+  db.free.set(db.elsewhere, 2 * GiB);
+  db.free.set(db.dir, 80 * GiB);
+  db.service.checkNow();
+  assert.deepEqual([db.service.state().volume, db.service.state().freeBytes], [db.dir, 80 * GiB], 'a probe');
+
+  const low = twoVolumes({ data: 100 * GiB, tmp: 100 * MiB });
+  low.service.checkFreeSpace();
+  assert.deepEqual([low.service.state().volume, low.service.state().freeBytes], [low.elsewhere, 100 * MiB]);
+  low.free.set(low.dir, 50 * MiB);
+  low.service.checkFreeSpace();
+  assert.deepEqual([low.service.state().volume, low.service.state().freeBytes], [low.dir, 50 * MiB], 'the timer\'s check');
+  low.free.set(low.elsewhere, 10 * MiB);
+  low.service.checkNow();
+  assert.deepEqual([low.service.state().volume, low.service.state().freeBytes], [low.elsewhere, 10 * MiB], 'a probe');
 });
 
 test('an unreadable free space enters no hold', () => {

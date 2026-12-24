@@ -46,6 +46,7 @@ import {
   selectConversationHistoryPage,
 } from './sessions-helpers.mjs';
 import { isCopilotProviderType } from '../services/copilot-settings-service.mjs';
+import { admitSessionWrite } from '../services/agent-session-reach.mjs';
 
 /**
  * A folder's attribution override update: `{ path, attributionMode }` with
@@ -1247,14 +1248,16 @@ export function registerConversationReadRoutes(app, deps, shared) {
   // the message's turn runs (nothing public depends on it), and every open
   // client learns of it through the socket instead of reloading.
   app.patch('/api/conversation/:id/message/:messageId/pin', auth, (req, res) => {
-    const conversationId = String(req.params.id || '').trim();
     const messageId = String(req.params.messageId || '').trim();
-    if (!conversationId || !messageId) {
+    if (!String(req.params.id || '').trim() || !messageId) {
       return res.status(400).json({ error: 'Missing conversation or message id' });
     }
     if (typeof req.body?.pinned !== 'boolean') {
       return res.status(400).json({ error: 'pinned must be a boolean' });
     }
+    const admitted = admitSessionWrite(req, res, { stmts, requestedId: req.params.id, kind: 'person' });
+    if (!admitted) return;
+    const conversationId = admitted.id;
 
     const conv = stmts.getConvAnyStatus.get(conversationId);
     if (!conv || String(conv.status || '').trim().toLowerCase() === 'deleted') {

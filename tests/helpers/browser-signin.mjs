@@ -88,11 +88,21 @@ export async function mintSignInCode(relay) {
   return payload.code;
 }
 
-/** The app is up and the sign-in box gone. */
+// The app's start goes on after the page shows (conversations, the Inbox,
+// the sign-in renewal): bounded, so a start that hangs fails here by name.
+const APP_START_TIMEOUT_MS = 30_000;
+
+/**
+ * The app is up, the sign-in box gone and its start over: the page marks
+ * `<html data-app-start="done">` once the start, and the renewal after it,
+ * have answered. Before that a click can land in a page still being built,
+ * or a renewal can answer in the middle of the test.
+ */
 export async function waitForApp(page) {
   await page.waitForFunction(() => typeof window.openSettingsModal === "function");
   await expect(page.locator("#app")).toHaveClass(/visible/);
   await expect(page.locator("#auth-gate")).toBeHidden();
+  await expect(page.locator("html"), "the app's start finished").toHaveAttribute("data-app-start", "done", { timeout: APP_START_TIMEOUT_MS });
 }
 
 /**

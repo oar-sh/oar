@@ -99,3 +99,57 @@ test('conversation preferences fall through blank sources instead of stopping at
   assert.equal(applySource.includes('?? conversation?.preferredModel'), false,
     'nullish coalescing treats an unset "" preference as a real value');
 });
+
+// The read-back glue itself runs here: its source, cut from bootstrap.js, over
+// the real helpers and a stubbed load. Ids and values are invented.
+const settled = () => new Promise((resolve) => setImmediate(resolve));
+async function readBackGlue() {
+  const { readRelayPreferences, relayPreferenceChanges } = await import('./conversation-preferences.mjs');
+  const glue = sliceBetween('const askRelayForPreferences = ', '\nfunction applyConversationPreferences({');
+  const page = { conversations: {}, currentConvId: '', applied: [], loads: [] };
+  const loadConversation = (convId, options) => new Promise((resolve, reject) => page.loads.push({ convId, options, resolve, reject }));
+  const make = new Function('page', 'loadConversation', 'readRelayPreferences', 'relayPreferenceChanges', `
+    const conversations = page.conversations;
+    let currentConvId;
+    const applyConversationPreferencesForConversation = (id) => page.applied.push(id);
+    ${glue}
+    return { askRelayForPreferences, takeRelayPreferences, setCurrent: (id) => { currentConvId = id; } };`);
+  return { page, ...make(page, loadConversation, readRelayPreferences, relayPreferenceChanges) };
+}
+
+test('the read-back takes the relay\'s values, an empty one included, and only the newest read-back of a chat applies', async () => {
+  const glue = await readBackGlue();
+  const { page } = glue;
+  page.conversations['kiln-back'] = { id: 'kiln-back', title: 'Glaze log', preferredRelayMode: 'plan', preferredModel: 'clay-1', preferredReasoningEffort: 'xhigh' };
+  glue.setCurrent(' kiln-back ');
+  const older = glue.askRelayForPreferences('kiln-back');
+  const newer = glue.askRelayForPreferences('kiln-back');
+  await settled();
+  assert.deepEqual(page.loads.map((load) => [load.convId, load.options]), [['kiln-back', { limit: 1 }], ['kiln-back', { limit: 1 }]]);
+  // The newer answers first; the older one answered last must not win.
+  page.loads[1].resolve({ preferredRelayMode: 'plan', preferredModel: 'clay-1', preferredReasoningEffort: '' });
+  await newer;
+  page.loads[0].resolve({ preferredRelayMode: 'agent', preferredModel: 'clay-0', preferredReasoningEffort: 'low' });
+  await older;
+  assert.deepEqual(page.conversations['kiln-back'], { id: 'kiln-back', title: 'Glaze log', preferredRelayMode: 'plan', preferredModel: 'clay-1', preferredReasoningEffort: '' });
+  assert.deepEqual(page.applied, ['kiln-back']);
+  // A failed read-back, or one that changes nothing, leaves record and pickers.
+  const failed = glue.askRelayForPreferences('kiln-back');
+  await settled();
+  page.loads[2].reject(new Error('offline'));
+  await failed;
+  const same = glue.askRelayForPreferences('kiln-back');
+  await settled();
+  page.loads[3].resolve({ preferredModel: 'clay-1' });
+  await same;
+  assert.equal(page.conversations['kiln-back'].preferredReasoningEffort, '');
+  assert.deepEqual(page.applied, ['kiln-back']);
+  // Another chat's record changes; the pickers stay on the open one.
+  page.conversations['urn-back'] = { id: 'urn-back', preferredModel: 'clay-2' };
+  glue.takeRelayPreferences('urn-back', { preferredModel: 'clay-3' });
+  assert.equal(page.conversations['urn-back'].preferredModel, 'clay-3');
+  assert.deepEqual(page.applied, ['kiln-back']);
+  // A chat with no record gets none.
+  glue.takeRelayPreferences('bowl-back', { preferredModel: 'clay-4' });
+  assert.equal(page.conversations['bowl-back'], undefined);
+});

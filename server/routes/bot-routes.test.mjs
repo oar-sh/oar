@@ -230,9 +230,9 @@ test('an archived session keeps its links: marked in GET, refused as the default
 
     archive('conv-a', true);
     assert.deepEqual(await listed(), [
-      { conversationId: 'conv-a', isDefault: true, archived: true },
-      { conversationId: 'conv-b', isDefault: false, archived: false },
-      { conversationId: 'conv-c', isDefault: false, archived: false },
+      { conversationId: 'conv-a', isDefault: true, archived: true, mode: 'all' },
+      { conversationId: 'conv-b', isDefault: false, archived: false, mode: 'all' },
+      { conversationId: 'conv-c', isDefault: false, archived: false, mode: 'all' },
     ], 'the link and the default stay on archive');
 
     archive('conv-b', true);
@@ -254,7 +254,7 @@ test('an archived session keeps its links: marked in GET, refused as the default
     archive('conv-b', true);
     const gone = await request(app.port, 'DELETE', route('conv-b'));
     assert.equal(gone.status, 200);
-    assert.deepEqual(gone.body.bot.sessions, [{ conversationId: 'conv-a', isDefault: true, archived: false }]);
+    assert.deepEqual(gone.body.bot.sessions, [{ conversationId: 'conv-a', isDefault: true, archived: false, mode: 'all' }]);
   } finally {
     await app.close();
   }
@@ -273,9 +273,9 @@ test('session links: link, default, unlink with the default handed over; 404 and
 
     const first = await request(app.port, 'POST', route('conv-1'));
     assert.equal(first.status, 200);
-    assert.deepEqual(sessions(first), [{ conversationId: 'conv-1', isDefault: true, archived: false }]);
+    assert.deepEqual(sessions(first), [{ conversationId: 'conv-1', isDefault: true, archived: false, mode: 'all' }]);
     const second = await request(app.port, 'POST', route('conv-2'));
-    assert.deepEqual(sessions(second), [{ conversationId: 'conv-1', isDefault: true, archived: false }, { conversationId: 'conv-2', isDefault: false, archived: false }]);
+    assert.deepEqual(sessions(second), [{ conversationId: 'conv-1', isDefault: true, archived: false, mode: 'all' }, { conversationId: 'conv-2', isDefault: false, archived: false, mode: 'all' }]);
 
     const moved = await request(app.port, 'POST', route('conv-2', '/default'));
     assert.equal(moved.status, 200);
@@ -283,12 +283,24 @@ test('session links: link, default, unlink with the default handed over; 404 and
 
     // The default unlinked: the one left takes over.
     const unlinked = await request(app.port, 'DELETE', route('conv-2'));
-    assert.deepEqual(sessions(unlinked), [{ conversationId: 'conv-1', isDefault: true, archived: false }]);
-    assert.deepEqual((await request(app.port, 'GET', '/api/bots')).body.bots[0].sessions, [{ conversationId: 'conv-1', isDefault: true, archived: false }]);
+    assert.deepEqual(sessions(unlinked), [{ conversationId: 'conv-1', isDefault: true, archived: false, mode: 'all' }]);
+    assert.deepEqual((await request(app.port, 'GET', '/api/bots')).body.bots[0].sessions, [{ conversationId: 'conv-1', isDefault: true, archived: false, mode: 'all' }]);
 
     const notLinked = await request(app.port, 'POST', route('conv-2', '/default'));
     assert.equal(notLinked.status, 409);
     assert.equal(notLinked.body.code, 'BOT_SESSION_NOT_LINKED');
+
+    // The link's mode: the owner's, all or agent, on a linked session only.
+    const agent = await request(app.port, 'POST', route('conv-1', '/mode'), { mode: 'agent' });
+    assert.equal(agent.status, 200);
+    assert.deepEqual(sessions(agent), [{ conversationId: 'conv-1', isDefault: true, archived: false, mode: 'agent' }]);
+    const badMode = await request(app.port, 'POST', route('conv-1', '/mode'), { mode: 'loud' });
+    assert.equal(badMode.status, 400);
+    assert.equal(badMode.body.code, 'BOT_LINK_MODE_INVALID');
+    const modeNotLinked = await request(app.port, 'POST', route('conv-2', '/mode'), { mode: 'agent' });
+    assert.equal(modeNotLinked.status, 409);
+    assert.equal(modeNotLinked.body.code, 'BOT_SESSION_NOT_LINKED');
+    assert.equal((await request(app.port, 'POST', route('conv-1', '/mode'), { mode: 'all' })).body.bot.sessions[0].mode, 'all');
     const archived = await request(app.port, 'POST', route('conv-old'));
     assert.equal(archived.status, 409);
     assert.equal(archived.body.code, 'BOT_SESSION_ARCHIVED');

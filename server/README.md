@@ -216,7 +216,7 @@ Behavior notes:
 ### A message without a model, an effort or a mode
 
 The composer always sends all three. A client that leaves one out of
-`POST /api/message` (a script, an agent on this relay) gets the conversation's
+`POST /api/message` (a script, an agent's relay_tool `send`) gets the conversation's
 own, never the relay-wide default:
 
 - **Model**, for an existing Copilot conversation: the conversation's saved
@@ -2100,7 +2100,7 @@ Queue metrics include `parkedCount`: turns an earlier version parked behind its 
 | GET | `/api/auth/notices` | Security notices for the banner → `{ notices: [{ id: 'rotate-after-upgrade' \| 'changed-outside', message, action: 'rotate', reason?, at? }] }` |
 | POST | `/api/auth/notices/:id/dismiss` | Dismiss one, for the relay (not per browser) → `{ ok, notices }` |
 | POST | `/api/auth/notices/dismiss-signins` | `{ ids: ['signin-…'] }`: dismiss these new sign-in notices for this browser session only ("Got it") → `{ ok, dismissed, notices, signins, recommendations }`; `400` without a browser session |
-| POST | `/api/message` | Send a message from the browser. A Claude chat's send that names the other billing is `409 CLAUDE_BILLING_SWITCH_REQUIRED`, one whose `billing` is stale `409 CLAUDE_BILLING_CHANGED` (kept in the draft); see [Billing switch](#billing-switch) |
+| POST | `/api/message` | Send a message from the browser. An agent token's own call is `403 AUTH_RELAY_TOOL_REQUIRED` (relay_tool `send` prompts a session; [Security notes](../docs/security.md)); the `cli` token's only while Settings → Security → Direct prompts from host scripts is off (`app_settings` `agent_cli_direct_send`, `'1'` on, anything else off, read on every send; `GET/POST /api/settings/cli-direct-send` `{ enabled }`, the person's alone). With it on, a `cli` send that names a model, effort, mode, provider or billing other than the session's, a context tier, image paths, image options or an image edit is `409 HOST_SCRIPT_SEND_CHANGE`, one to an archived session `409 HOST_SCRIPT_SEND_ARCHIVED`, before any effect. A Claude chat's send that names the other billing is `409 CLAUDE_BILLING_SWITCH_REQUIRED`, one whose `billing` is stale `409 CLAUDE_BILLING_CHANGED` (kept in the draft); see [Billing switch](#billing-switch) |
 | POST | `/api/upload` | Upload binary file content (deduped by SHA-256) |
 | GET | `/api/upload/:sha256/content` | Stream stored upload content by hash |
 | PATCH | `/api/conversation/:id/draft` | Save composer draft text and optional `draftAttachments` |
@@ -2183,7 +2183,7 @@ Queue metrics include `parkedCount`: turns an earlier version parked behind its 
 | POST | `/api/settings/subagent-record-retention` | `{ retentionDays }` → the GET body; anything but one of `choices` is `400`. Runs a retention sweep 5 s later |
 | GET | `/api/settings/preview-max-live` | **Maximum live previews**: `{ maxLive, min: 0, max: 128, default: 8 }`, the limit in force (the saved `preview_max_live`, else `previews.maxLive`) clamped into the range |
 | POST | `/api/settings/preview-max-live` | `{ maxLive }` → the GET body; owner only (`403` for an agent token or a paired relay's key). Not a number or below 0 is `400`; decimals are rounded, above 128 is saved as 128; `0` lets no new preview be published. See [docs/preview-servers.md](../docs/preview-servers.md) |
-| POST | `/api/claude-native-session` | (Claude, DeepSeek and Claude API workers) Persist the native Agent SDK session id for resume |
+| POST | `/api/claude-native-session` | (Claude, DeepSeek and Claude API workers) Persist the native Agent SDK session id for resume; an agent token only for its own conversation (else `403 AUTH_CONVERSATION_MISMATCH`) |
 | POST | `/api/claude-context-usage` | (Claude, Claude Cloud, DeepSeek and Claude API workers) Report the session's context-window breakdown after a turn; `409` for a conversation of any other provider |
 | POST | `/api/claude-plan-usage` | (Claude and Claude Cloud workers) Report the session's structured `/usage` data — plan rate-limit windows plus session cost totals — falling back to the stable `modelUsage`/`totalCostUsd` result fields. Merged into the stored Claude snapshot: the session figures are the report's; a plan window the report lacks is kept, marked `carried`, while its known reset is ahead, but only when the report is a failed read (`rateLimitsUnknown`) or a plan answer of the same subscription type that did not list `model_scoped`; any other answer replaces the windows; `behaviors` are kept for an hour after their scan (`behaviorsAt`). Answers `{ ok, behaviorsDue }`: `true` hands this worker, and no other, the slow transcript scan (when the stored scan is older than 30 min and no claim is open; a claim lapses after 30 min); the worker then runs the scan in a Claude Code process of its own, never a session's, and posts the full answer. A Claude Cloud conversation's report is stored under its own snapshot key, `claude-cloud` |
 | POST | `/api/claude-cloud-session` | (Claude Cloud worker) Report the cloud session a conversation is bound to: `{ conversationId, cloudSessionId, sessionUrl?, lastSequence, pushedBranch?, costUsd?, model? }` → `{ ok, cloud }`. Sent after the session was created, after every `result` and on a push; emits `claude_cloud_session`. `404` without a runtime session, `409` for a conversation that is not a cloud one |

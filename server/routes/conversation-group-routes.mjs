@@ -22,6 +22,7 @@
 
 import { readRemoteRelayRequest } from '../services/remote-relay-inbound.mjs';
 import { notPerson } from '../services/relay-principal.mjs';
+import { admitSessionWrite } from '../services/agent-session-reach.mjs';
 import { AUTH_ERROR_CODES } from '../../shared/relay-route-policy.mjs';
 import { GROUP_NAME_MAX } from '../repositories/conversation-group-repository.mjs';
 import { resolveConversationTitle } from './sessions-helpers.mjs';
@@ -34,6 +35,7 @@ export function registerConversationGroupRoutes(app, deps) {
     io,
     conversationGroups = null,
     remoteRelayInbound = null,
+    stmts = null,
   } = deps;
 
   // Creating, renaming and dissolving groups: the person only (an agent
@@ -45,7 +47,8 @@ export function registerConversationGroupRoutes(app, deps) {
   }
 
   // Moving a session into an existing group or out of one: the person, or an
-  // agent token (host-local scripts, agent auth §0.2); never another relay.
+  // agent for its own session or one it started (admitSessionWrite; any
+  // other session through relay_tool update_session); never another relay.
   function refuseRemoteMove(req, res) {
     if (!readRemoteRelayRequest(req, remoteRelayInbound).remote) return false;
     res.status(403).json({ error: 'Session groups are managed by this relay\'s owner only.' });
@@ -146,8 +149,10 @@ export function registerConversationGroupRoutes(app, deps) {
   app.put('/api/conversation/:id/group', auth, (req, res) => {
     if (refuseRemoteMove(req, res)) return;
     if (!conversationGroups?.enabled) return unavailable(res);
+    const admitted = admitSessionWrite(req, res, { stmts, requestedId: req.params.id, kind: 'settings' });
+    if (!admitted) return;
     const body = req.body || {};
-    const conversationId = String(req.params.id || '').trim();
+    const conversationId = admitted.id;
     const idOrNull = (value) => value === null || typeof value === 'string';
     if (!idOrNull(body.groupId ?? null)) return res.status(400).json({ ok: false, error: 'groupId must be a string or null' });
     if ('beforeConversationId' in body && !idOrNull(body.beforeConversationId)) {
@@ -188,7 +193,9 @@ export function registerConversationGroupRoutes(app, deps) {
   app.delete('/api/conversation/:id/group', auth, (req, res) => {
     if (refuseRemoteMove(req, res)) return;
     if (!conversationGroups?.enabled) return unavailable(res);
-    const conversationId = String(req.params.id || '').trim();
+    const admitted = admitSessionWrite(req, res, { stmts, requestedId: req.params.id, kind: 'settings' });
+    if (!admitted) return;
+    const conversationId = admitted.id;
     const result = notPerson(req)
       ? conversationGroups.setMembership(conversationId, null, undefined, { keepOwnerGroups: true })
       : conversationGroups.setMembership(conversationId, null);

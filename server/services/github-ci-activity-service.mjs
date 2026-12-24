@@ -2,6 +2,8 @@
 
 import { execFile } from 'node:child_process';
 
+import { restoreSqliteTempEnv } from './database-file.mjs';
+
 /**
  * Open GitHub Actions runs for a set of workspace roots, via the `gh` CLI the
  * host already has (same credentials the agents use). Nothing in the relay
@@ -32,11 +34,12 @@ export function isOpenCiRunStatus(status) {
   return OPEN_RUN_STATUSES.has(value) || value !== 'completed';
 }
 
-function execText(execFileImpl, file, args, { cwd = undefined, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+function execText(execFileImpl, file, args, { cwd = undefined, timeoutMs = DEFAULT_TIMEOUT_MS, env = process.env } = {}) {
   return new Promise((resolve, reject) => {
     let settled = false;
     try {
-      execFileImpl(file, args, { cwd, timeout: timeoutMs, windowsHide: true, maxBuffer: 4 * 1024 * 1024 }, (error, stdout, stderr) => {
+      // The system's TEMP, not the data folder's tmp/ the relay points SQLite at.
+      execFileImpl(file, args, { cwd, env: restoreSqliteTempEnv({ ...env }, { env }), timeout: timeoutMs, windowsHide: true, maxBuffer: 4 * 1024 * 1024 }, (error, stdout, stderr) => {
         if (settled) return;
         settled = true;
         if (error) {
@@ -56,6 +59,7 @@ function execText(execFileImpl, file, args, { cwd = undefined, timeoutMs = DEFAU
 
 export function createGitHubCiActivityService({
   execFileImpl = execFile,
+  env = process.env,
   now = () => Date.now(),
   cacheMs = DEFAULT_CACHE_MS,
   unknownGraceMs = DEFAULT_UNKNOWN_GRACE_MS,
@@ -74,7 +78,7 @@ export function createGitHubCiActivityService({
     if (cached && cached.at !== null && now() - cached.at < 10 * cacheMs) return cached.slug;
     let slug = null;
     try {
-      const url = await execText(execFileImpl, 'git', ['-C', key, 'remote', 'get-url', 'origin'], { timeoutMs });
+      const url = await execText(execFileImpl, 'git', ['-C', key, 'remote', 'get-url', 'origin'], { timeoutMs, env });
       slug = parseGitHubRepoSlug(url);
     } catch {
       slug = null;
@@ -93,7 +97,7 @@ export function createGitHubCiActivityService({
         const out = await execText(execFileImpl, 'gh', [
           'run', 'list', '-R', slug, '--limit', String(RUN_LIST_LIMIT),
           '--json', 'status,name,headBranch,databaseId,event',
-        ], { timeoutMs });
+        ], { timeoutMs, env });
         const parsed = JSON.parse(out || '[]');
         entry.runs = (Array.isArray(parsed) ? parsed : [])
           .filter((run) => run && isOpenCiRunStatus(run.status))

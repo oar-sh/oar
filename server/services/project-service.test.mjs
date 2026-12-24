@@ -202,7 +202,7 @@ test('a slice conflict carries the whole slice as it is now and says who changed
   // The person reads it on the projects page: plain words, no agent retry recipe.
   assert.throws(() => service.editSlice(owner, 'alpha', 's1', { title: 'Late' }, { version: 2 }), (error) => {
     assert.equal(error.code, E.conflict);
-    assert.equal(error.message, 'the slice was changed by the owner at 2026-12-01T10:02:00.000Z after this page showed it, so your change was not saved: reload the page and try again');
+    assert.equal(error.message, 'the slice was changed by the owner at 2026-12-01T10:02:00.000Z after this page showed it, so your change was not saved: the page now shows it as it is; make your change again if it still holds');
     assert.equal(error.details.slice.version, 3);
     return true;
   });

@@ -12,8 +12,14 @@
  *   `unverified` marks a card whose session's ref was set while the
  *   project's relay did not answer.
  *   With `withActivity`, each session also says whether it is `working` (a
- *   queued or running turn, as the sidebar counts one) and its
- *   `lastActivityAt`.
+ *   queued or running turn, or a running background task: the sidebar's
+ *   rule) and its `lastActivityAt`; one that only waits on a background
+ *   task names it in `waitingOn` (the task's description, clipped). A
+ *   description that is the task's command line, or a cut copy of it (a
+ *   Grok terminal, a Copilot shell without a description), is never named:
+ *   the kind is (`shell task`), so no command reaches this page or a paired
+ *   relay's. Work a worker has not reported since a relay restart is
+ *   `background work`.
  * - verifications: the owner's Verify / Reject cards of the project, for a
  *   project whose home is this relay.
  *
@@ -36,6 +42,7 @@
 import { hasProjectFilings } from '../migrations/0047-project-filings.mjs';
 import { hasProjectRefColumn } from '../migrations/0045-session-project-ref.mjs';
 import { PROJECT_USAGE_TURNS_TABLE } from '../migrations/0050-project-usage.mjs';
+import { UNREPORTED_BACKGROUND_TASK_ID } from './session-activity-tracker.mjs';
 
 export const PROJECT_FILINGS_LIST_MAX = 500;
 // Attached groups read at most per call.
@@ -47,6 +54,36 @@ const clipTitle = (value) => {
   const out = text(value).replace(/\s+/g, ' ');
   return out.length > TITLE_MAX ? `${out.slice(0, TITLE_MAX - 1)}…` : out;
 };
+
+// How a description and a command are compared: spaces folded, a cut's
+// ellipsis dropped.
+const commandForm = (value) => String(value ?? '').replace(/\s+/g, ' ').trim().replace(/\s*(?:…|\.\.\.)$/, '');
+// A shared start this long counts as the same line: the two are scrubbed
+// apart (the description cut first, the command later), so a secret the cut
+// went through can read differently in each.
+const COMMAND_SHARED_START = 16;
+
+/**
+ * Whether a task's description is its command line: the same, either one
+ * the start of the other (the description is cut shorter, and clipped
+ * again for a page), or the same for their first characters.
+ */
+export function describesCommand(description, command) {
+  const said = commandForm(description);
+  const ran = commandForm(command);
+  if (!said || !ran) return false;
+  if (said.startsWith(ran) || ran.startsWith(said)) return true;
+  let shared = 0;
+  while (shared < said.length && shared < ran.length && said[shared] === ran[shared]) shared += 1;
+  return shared >= COMMAND_SHARED_START;
+}
+
+// What a running background task's wait is called.
+function waitName(task) {
+  if (task.placeholder || task.id === UNREPORTED_BACKGROUND_TASK_ID) return 'background work';
+  if (task.command && describesCommand(task.description, task.command)) return task.kind === 'shell' ? 'shell task' : 'background task';
+  return clipTitle(task.description) || 'background task';
+}
 
 const refField = (field) => `CASE WHEN json_valid(project_ref_json) THEN json_extract(project_ref_json, '$.${field}') END`;
 
@@ -69,8 +106,20 @@ function groupList(groupIds) {
 }
 
 /** `selfRelayId()` is this relay's instance id now. */
-export function createProjectFilings({ db, selfRelayId = () => '' } = {}) {
+export function createProjectFilings({ db, selfRelayId = () => '', tracker = () => null } = {}) {
   let sql = null;
+  // The description of the conversation's first running background task
+  // (session-activity-tracker.mjs, the tasks read_session shows), or ''.
+  // A sub-agent of the running turn is the turn's: it names no wait.
+  function waitingOn(conversationId) {
+    try {
+      const tasks = tracker?.()?.describe?.(conversationId, { commands: true })?.tasks;
+      const task = (Array.isArray(tasks) ? tasks : []).find((row) => row?.status === 'running' && row?.inTurn !== true);
+      return task ? waitName(task) : '';
+    } catch {
+      return '';
+    }
+  }
   function prepare() {
     if (sql) return sql;
     const refs = hasProjectRefColumn(db);
@@ -164,7 +213,9 @@ export function createProjectFilings({ db, selfRelayId = () => '' } = {}) {
     if (withActivity) {
       for (const session of sessions) {
         const row = q.activity?.get(session.id);
-        session.working = Number(row?.working) === 1;
+        const waiting = Number(row?.working) === 1 ? '' : waitingOn(session.id);
+        session.working = Number(row?.working) === 1 || !!waiting;
+        if (waiting) session.waitingOn = waiting;
         session.lastActivityAt = text(row?.updated_at) || null;
       }
     }

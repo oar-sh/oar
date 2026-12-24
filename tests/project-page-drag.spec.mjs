@@ -15,10 +15,10 @@ import { startRelayServer } from "./relay-server-harness.mjs";
  *  2. a 3 px move is a click (it folds), 6 px starts a drag;
  *  3. a slice stays in its milestone: a drop on another list or outside the
  *     column sends nothing, and Esc cancels;
- *  4. a milestone drags under All, under Unfinished (a closed one in
- *     between keeps its slot) and under a page search (it lands right next
- *     to its target, the ones left out keep their order); under Finished no
- *     head drags (only closed ones are shown);
+ *  4. a milestone drags under All, under Unfinished and under a page search:
+ *     it lands right next to its target, also past a hidden closed one, and
+ *     the ones left out keep their order; under Finished no head drags (only
+ *     closed ones are shown);
  *  5. a filtered list (its funnel or the page search) still drags: the slice
  *     lands right next to its target and the slices left out keep their order;
  *  6. a closed milestone does not drag and still folds; a read-only page
@@ -353,7 +353,7 @@ test.describe.serial("slices and milestones reorder by drag on a project's page"
     expect((await orchard()).milestones.get("trees").order).toEqual(order);
   });
 
-  test("4. a milestone drags under All and under Unfinished (the closed one keeps its slot); under Finished or a page search nothing moves", async ({ page }) => {
+  test("4. a milestone drags under All, under Unfinished and under a page search (right next to its target, also past the hidden closed one); under Finished nothing moves", async ({ page }) => {
     const sent = watchOrders(page);
     await openPage(page);
     let project = await orchard();
@@ -368,15 +368,15 @@ test.describe.serial("slices and milestones reorder by drag on a project's page"
     expect(sent[0].path).toBe(`/api/projects/${project.id}/milestones/order`);
     expect(sent[0].body).toEqual({ version: project.version, order: [beds, trees, fence, hedges] });
     await expect.poll(async () => (await orchard()).order).toEqual([beds, trees, fence, hedges]);
-    // Unfinished: the closed Fence is hidden and keeps its slot.
+    // Unfinished: the closed Fence is hidden; Hedges lands right before Trees, past it.
     project = await orchard();
     await pageMode(page, "unfinished");
     await closeFilter(page);
     await expect(fold(page, fence)).toHaveCount(0);
     await mouseDrag(page, milestoneHead(page, hedges), milestoneHead(page, trees));
     await expect.poll(() => sent.length).toBe(2);
-    expect(sent[1].body).toEqual({ version: project.version, order: [beds, hedges, fence, trees] });
-    await expect.poll(async () => (await orchard()).order).toEqual([beds, hedges, fence, trees]);
+    expect(sent[1].body).toEqual({ version: project.version, order: [beds, hedges, trees, fence] });
+    await expect.poll(async () => (await orchard()).order).toEqual([beds, hedges, trees, fence]);
     // Finished: no head drags.
     await pageMode(page, "finished");
     await closeFilter(page);
@@ -386,8 +386,8 @@ test.describe.serial("slices and milestones reorder by drag on a project's page"
     await pageMode(page, "all");
     await closeFilter(page);
     // A page search ("ee": Trees by its title, Beds by its leeks; Hedges and
-    // the closed Fence left out): Trees lands right before Beds, Hedges comes
-    // along in its order, the closed Fence keeps its slot.
+    // the closed Fence left out): Trees lands right before Beds; Hedges and
+    // the closed Fence keep their order.
     await pageSearch(page, "ee");
     await closeFilter(page);
     expect(await shownMilestones(page)).toEqual([beds, trees]);
@@ -395,14 +395,14 @@ test.describe.serial("slices and milestones reorder by drag on a project's page"
     await page.screenshot({ path: test.info().outputPath("milestone-search-before.png") });
     await mouseDrag(page, milestoneHead(page, trees), milestoneHead(page, beds));
     await expect.poll(() => sent.length).toBe(3);
-    expect(sent[2].body.order).toEqual([trees, beds, fence, hedges]);
-    await expect.poll(async () => (await orchard()).order).toEqual([trees, beds, fence, hedges]);
+    expect(sent[2].body.order).toEqual([trees, beds, hedges, fence]);
+    await expect.poll(async () => (await orchard()).order).toEqual([trees, beds, hedges, fence]);
     await page.screenshot({ path: test.info().outputPath("milestone-search-after.png") });
     await pageSearch(page, "");
     await closeFilter(page);
     await settled(page);
     expect(sent.length).toBe(3);
-    expect(await shownMilestones(page)).toEqual([trees, beds, fence, hedges]);
+    expect(await shownMilestones(page)).toEqual([trees, beds, hedges, fence]);
   });
 
   // A slice dropped on a filtered list: right before or after its target,

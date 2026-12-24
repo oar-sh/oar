@@ -106,6 +106,7 @@ test('the 🧠 Tools tab: a switch per tool as the session has it, a dot where i
   assert.equal(box('builtin.shell').checked, false);
   assert.equal(box('preview').dataset.conversationId, 'conv-a');
   assert.deepEqual([...root.querySelectorAll('.tools-differs-dot')].map((dot) => dot.closest('[data-tools-row]').dataset.toolsRow), ['preview']);
+  assert.ok(root.querySelector('[data-tools-row="preview"] .tools-name .tools-differs-dot'), 'the dot sits in the name, on its line');
   assert.equal(root.querySelector('[data-session-tools-reset]').dataset.conversationId, 'conv-a');
   assert.match(root.textContent, /Applies from the next turn/);
   const unknown = fragment(renderSessionToolsTabHtml({ conversationId: 'conv-a', provider: 'claude', tools }));

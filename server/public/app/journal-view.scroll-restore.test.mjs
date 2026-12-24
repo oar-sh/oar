@@ -65,11 +65,17 @@ function page(conversationId, params) {
 }
 
 const requests = [];
+// While set, a read around a message waits for it (a slow relay).
+let aroundReadHeld = null;
 globalThis.fetch = async (url, opts = {}) => {
   const parsed = new URL(String(url), 'http://localhost');
   const method = String(opts.method || 'GET');
-  requests.push({ path: parsed.pathname, method, params: parsed.searchParams });
+  requests.push({ path: parsed.pathname, method, params: parsed.searchParams, body: opts.body });
   const respond = (payload) => ({ ok: true, status: 200, json: async () => payload });
+  if (aroundReadHeld && parsed.searchParams.get('aroundMessageId')) await aroundReadHeld;
+  if (parsed.pathname === '/api/message' && method === 'POST') {
+    return respond({ conversationId: JSON.parse(opts.body).conversationId, messageId: JSON.parse(opts.body).messageId });
+  }
   if (parsed.pathname === '/api/conversations') {
     return respond({ conversations: rows, knownConversationIds: rows.map((row) => row.id), pageInfo: { hasMore: false, nextCursor: null } });
   }
@@ -87,6 +93,7 @@ globalThis.fetch = async (url, opts = {}) => {
       id: row.id,
       title: row.title,
       sdkSessionId: row.sdkSessionId,
+      runtimeSession: { sdkSessionId: row.sdkSessionId },
       draftText: '',
       draftUpdatedAt: null,
       messages: slice,
@@ -180,6 +187,39 @@ test('a message read that is gone falls back to the newest page', async () => {
   assert.equal(reads[1].params.get('aroundMessageId'), null);
   assert.equal(reads[1].params.get('limit'), '20');
   assert.equal(shownIds().at(-1), 'conv-lantern-060');
+});
+
+test('a send while the window around the place read is on its way keeps its bubble: the open loads the end instead', async () => {
+  await journal.openConversation('conv-ferry');
+  await settle();
+  store.saveConversationReadingAnchor('conv-lantern', { messageId: 'conv-lantern-012', offsetPx: 0, atTail: false });
+  requests.length = 0;
+  let release;
+  aroundReadHeld = new Promise((resolve) => { release = resolve; });
+  try {
+    const opening = journal.openConversation('conv-lantern');
+    await settle();
+    for (const [id, value] of [['model-select', 'claude-sonnet-5-5'], ['reasoning-effort-select', 'high'], ['mode-select', 'agent']]) {
+      el(id).innerHTML = `<option value="${value}">${value}</option>`;
+      el(id).value = value;
+    }
+    el('msg-input').value = 'Add the paper lanterns';
+    await conversationView.sendMessage();
+    const sent = requests.filter((request) => request.path === '/api/message' && request.method === 'POST');
+    assert.equal(sent.length, 1, 'the message was sent');
+    const bubble = () => [...el('messages').querySelectorAll('.msg.user')].filter((node) => node.textContent.includes('Add the paper lanterns'));
+    assert.equal(bubble().length, 1, 'its bubble is drawn');
+    release();
+    await opening;
+    await settle();
+    assert.equal(bubble().length, 1, 'the bubble stays once the open answers');
+    assert.equal(conversationView.isConversationWindowAtTail(), true, 'the end is on the page, where the message is');
+    assert.ok(shownIds().includes('conv-lantern-060'));
+    assert.equal(readsOf('conv-lantern').at(-1).params.get('aroundMessageId'), null, 'the end was asked for');
+  } finally {
+    aroundReadHeld = null;
+    release();
+  }
 });
 
 test('a switch back draws the kept window with its older page and merges the newest page into it', async () => {

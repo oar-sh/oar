@@ -1,4 +1,4 @@
-import { revealSelectedTabs, watchTabStripFades } from './tab-strip-fade.mjs';
+import { keepSelectedTabInView, revealSelectedTabs, watchTabStripFades } from './tab-strip-fade.mjs';
 import { getProviderReadiness } from './provider-readiness.mjs';
 
 const SETTINGS_TAB_STORAGE_KEY = 'copilot_settings_tab';
@@ -165,18 +165,23 @@ export function setSettingsTabDot(tab, on, label = 'Recommended') {
   const name = normalizeTab(tab, SETTINGS_TABS);
   const button = name ? document.querySelector(`#settings-modal [data-settings-tab="${name}"]`) : null;
   if (!button) return false;
-  let dot = button.querySelector('.settings-tab-dot');
-  if (!on) {
-    dot?.remove();
-    return false;
-  }
-  if (!dot) {
-    dot = document.createElement('span');
-    dot.className = 'settings-tab-dot';
-    dot.setAttribute('role', 'img');
-    button.append(dot);
-  }
-  dot.setAttribute('aria-label', label);
-  dot.title = label;
-  return true;
+  // The dot widens its tab: the selected tab stays in view if it was.
+  const strip = button.closest('.settings-tab-strip');
+  const change = () => {
+    let dot = button.querySelector('.settings-tab-dot');
+    if (!on) {
+      dot?.remove();
+      return false;
+    }
+    if (!dot) {
+      dot = document.createElement('span');
+      dot.className = 'settings-tab-dot';
+      dot.setAttribute('role', 'img');
+      button.append(dot);
+    }
+    dot.setAttribute('aria-label', label);
+    dot.title = label;
+    return true;
+  };
+  return strip ? keepSelectedTabInView(strip, change) : change();
 }

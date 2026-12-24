@@ -8,6 +8,7 @@ import Database from 'better-sqlite3';
 
 import { applySchema } from '../db-schema.mjs';
 import { createPipelineParts } from './pipeline-parts.mjs';
+import { PIPELINE_SCRIPT_LIMITS } from './pipeline-scripts.mjs';
 
 // A relay that restarts while a script runs, with real processes: one copy of
 // the script runs afterwards, never two, and a pid that now belongs to another
@@ -115,8 +116,12 @@ const partsOn = (db, box) => createPipelineParts({
   logger: QUIET,
 });
 
+// No fsync, as in the stand-in: a relay that is killed or restarted keeps its
+// writes without one (only a power loss needs it), and on a busy disk the
+// schema alone took 60 s with them, most of each wait's budget.
 const openDb = (file) => {
   const db = new Database(file);
+  db.pragma('synchronous = OFF');
   applySchema(db);
   return db;
 };
@@ -416,16 +421,21 @@ test('a relay killed while its script runs: after the restart the old copy is go
   const db = openDb(box.dbFile);
   t.after(() => db.close());
   const second = partsOn(db, box);
+  const restarted = Date.now();
   second.recover();
   await until(() => {
     const found = stepA(second, started.runId);
     return found?.attempt === 2 && found.state === 'running' && box.starts().length === 2 ? found : null;
   }, 'the new attempt');
+  // The new attempt follows the kill of the old tree, not the 30 s look for an orphan.
+  const tookMs = Date.now() - restarted;
+  t.diagnostic(`restart to the new attempt: ${tookMs} ms`);
+  assert.ok(tookMs < PIPELINE_SCRIPT_LIMITS.orphanPollMs / 2, `the new attempt came ${tookMs} ms after the restart`);
   assert.ok(goneBoth(one), 'the old copy and its child are gone');
   const lost = rowOf(second, started.runId, started.stepId);
   assert.deepEqual([lost.state, lost.error.code], ['failed', 'lost_on_restart']);
-  // POSIX: ended by its stored pid and start time (gone at once, or found gone at the next look).
-  assert.match(lost.error.message, process.platform === 'win32' ? /its process is gone/ : /\(pid \d+\) (were ended|has ended since)/); // host-platform: how the real host ended the old tree
+  // POSIX: ended by its stored pid and start time (gone at once, or within the short looks after the kill).
+  assert.match(lost.error.message, process.platform === 'win32' ? /its process is gone/ : /\(pid \d+\) were ended/); // host-platform: how the real host ended the old tree
   assert.deepEqual(copiesAlive(box), [box.starts()[1]], 'exactly one copy runs');
   await endRun(second, started.runId, box);
 });

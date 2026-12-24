@@ -6,6 +6,7 @@ import { readFile } from 'fs/promises';
 import { collectProcessDescendants, isChildProcessOf } from '../../shared/worker-runtime/process-tree.mjs';
 import { windowsSystemToolPath } from '../../shared/windows-system-tools.mjs';
 import { killablePids } from '../../shared/process-kill-guard.mjs';
+import { restoreSqliteTempEnv } from './database-file.mjs';
 
 function normalizeSessionId(value) {
   const text = String(value || '').trim();
@@ -555,6 +556,8 @@ export function createSessionWorkerProcessInspector({
   execFileImpl = execFile,
   // Where Windows keeps PowerShell (the bare name when it is not there).
   systemToolPath = windowsSystemToolPath,
+  // The relay's environment: PowerShell gets it with the system TEMP back.
+  env = process.env,
   now = () => Date.now(),
   snapshotCacheMs = SNAPSHOT_CACHE_MS,
   slowReadMs = SLOW_READ_MS,
@@ -582,7 +585,7 @@ export function createSessionWorkerProcessInspector({
       execFileImpl(
         systemToolPath('powershell.exe'),
         ['-NoProfile', '-Command', WINDOWS_PROCESS_SNAPSHOT_SCRIPT],
-        { windowsHide: true, timeout: WINDOWS_PROCESS_SNAPSHOT_TIMEOUT_MS, maxBuffer: WINDOWS_PROCESS_SNAPSHOT_MAX_BUFFER },
+        { env: restoreSqliteTempEnv({ ...env }, { env }), windowsHide: true, timeout: WINDOWS_PROCESS_SNAPSHOT_TIMEOUT_MS, maxBuffer: WINDOWS_PROCESS_SNAPSHOT_MAX_BUFFER },
         (error, stdout, stderr) => {
           if (error) {
             // A failed read reports what PowerShell said.
@@ -801,7 +804,7 @@ export function createSessionWorkerProcessInspector({
       execFileImpl(
         systemToolPath('powershell.exe'),
         ['-NoProfile', '-Command', buildStopWindowsPidsScript(ids)],
-        { windowsHide: true, timeout: WINDOWS_STOP_TIMEOUT_MS, maxBuffer: WINDOWS_PROCESS_SNAPSHOT_MAX_BUFFER },
+        { env: restoreSqliteTempEnv({ ...env }, { env }), windowsHide: true, timeout: WINDOWS_STOP_TIMEOUT_MS, maxBuffer: WINDOWS_PROCESS_SNAPSHOT_MAX_BUFFER },
         (error) => {
           if (error) {
             reject(error);

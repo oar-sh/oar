@@ -74,13 +74,14 @@ export const FIELD_HELP = Object.freeze({
 
   'segment.inputs': 'Where each input comes from: a pipeline input (inputs.x) or another segment\'s output (segment.port). These are the wires on the canvas.',
   'segment.outputs': 'What the step gives back, by name and type. Later segments wire to them.',
-  'segment.failure': 'What happens when the step fails: retry it, then send the work back to an earlier segment, else ask you on a card.',
+  'segment.failure': 'What happens when the step fails: retry it, then send the work back to an earlier segment or skip the step, else ask you on a card.',
   'segment.executor': 'Settings that differ from the pipeline\'s executor for this segment only.',
   'segment.prompt': 'The text the step works from (the agent\'s prompt, the card\'s question). Takes placeholders like {{ inputs.x }}.',
 
   'failure.retries': 'How often the same segment runs again, with the error as feedback.',
   'failure.then': 'After the retries: the segment to send the work back to, or stop.',
   'failure.max_sendbacks': 'How often the work may be sent back before you are asked.',
+  'failure.skip': 'After the retries: end the step as skipped instead of asking you. Its error is kept; what needs its outputs is skipped too. Not together with then.',
 
   'when_rule.if': 'A condition on an input, e.g. report.errors > 0.',
   'when_rule.then': 'The segment to go on with when the condition holds.',

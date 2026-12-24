@@ -16,6 +16,7 @@ import {
   stripTerminalEscapes,
   tailOf,
 } from './cli-process-runner.mjs';
+import { restoreSqliteTempEnv } from './database-file.mjs';
 
 /**
  * Install / update a provider CLI on the relay host, from the web UI.
@@ -644,7 +645,7 @@ export function createCliInstallService({
       // CLI that would have asked something fails fast instead of hanging out
       // the full ten minutes.
       stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...env },
+      env: restoreSqliteTempEnv({ ...env }, { env }),
       ...(platform === 'win32'
         ? { windowsHide: true, ...(batch ? { shell: true } : {}) }
         // Detached so the whole group can be signalled: the vendor one-liner is

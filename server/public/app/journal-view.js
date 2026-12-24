@@ -37,8 +37,10 @@ import {
   hasSessionWorkerStatus,
   setConversationGroupFoldChoice,
   setConversationGroupFoldChoices,
+  hasPendingUserMessageForConversation,
 } from './store.js';
 import { archiveConfirmationFor } from './archive-confirm.mjs';
+import { ownSendMark, ownSendSinceOpen, relayRowsOf, withFloatingRowsOf, withOwnSends } from './own-sends-since-open.mjs';
 import { arrangeConversationList, conversationGroupPosition, parseConversationTimeMs } from './conversation-group-order.mjs';
 import { describeDragItems, dropAnnouncement, groupMoveStep } from './conversation-group-drag.mjs';
 import { bindConversationListDrag } from './conversation-list-drag.mjs';
@@ -60,6 +62,7 @@ import {
 import {
   loadConversations as loadConversationsApi,
   loadConversation,
+  readableServerError,
   deleteConversation as deleteConversationApi,
   archiveConversation as archiveConversationApi,
   unarchiveConversation as unarchiveConversationApi,
@@ -159,6 +162,8 @@ import {
   resolveCloudSourceAutoFill,
   validateCloudSourceInputs,
 } from './claude-cloud-ui.mjs';
+import { cloudSuggestionListNodes } from './new-chat-cloud-suggest-list.mjs';
+import { bootstrappedConversationRow, withBootstrappedRow } from './conversation-preferences.mjs';
 import { conversationOriginInfo } from './remote-relay-origin-view.mjs';
 import { pipelinePillHtml, pipelinePillModel } from './pipeline-active-pill.mjs';
 import { relayEventWatchedInfoText } from './relay-event-subscriptions-ui.js';
@@ -187,6 +192,7 @@ import {
   describeActiveMatchCount,
 } from './conversation-list-filter.mjs';
 import { activeWindowMs, initActiveWindowSlider, syncActiveFilterControls } from './active-window-slider.mjs';
+import { conversationOpenedByPerson, noteOpen, overtakenOpen } from './conversation-open-order.mjs';
 
 const LOCAL_PROCESSING_STALE_MS = 5 * 60 * 1000;
 const CONVERSATION_LIST_PAGE_SIZE = 40;
@@ -428,7 +434,7 @@ function isConversationProcessing(conversation, workerState) {
 export async function loadConversations({ openLast = true } = {}) {
   await refreshConversations({ preservePagination: false });
   const lastId = openLast ? localStorage.getItem('copilot_last_conv') : '';
-  if (lastId) await openConversation(lastId, { restoreScroll: true, history: 'replace' });
+  if (lastId && !conversationOpenedByPerson()) await openConversation(lastId, { restoreScroll: true, history: 'replace', automatic: true });
 }
 
 export async function refreshConversations(options = {}) {
@@ -1329,19 +1335,17 @@ function applyFreshOverCachedConversation(id, response, { cached, keepTranscript
     applyLoadedConversationState(id, response, { keepTranscript: true, followLiveUpdates: false });
     return;
   }
-  const keptWindow = (hasMoreNewer) => ({
+  // The window as it is now (pages that joined it meanwhile stay), the answer's floating rows last.
+  const keptWindow = (hasMoreNewer, now = conversationPayloadCache.peekWindow(id) || cached) => ({
     ...response,
-    messages: cached.messages,
-    hasMoreOlder: cached.hasMoreOlder,
-    hasMoreNewer,
+    messages: withFloatingRowsOf(response.messages, now.messages), hasMoreOlder: now.hasMoreOlder, hasMoreNewer,
   });
   if (cached.hasMoreNewer) {
     applyLoadedConversationState(id, response, { keepTranscript: true, followLiveUpdates: false, windowPayload: keptWindow(true) });
     return;
   }
-  // The kept copy was read before the request: every row of it predates the
-  // answer, so a newer one the answer lacks was deleted while away.
-  const merged = mergeTailPage(cached.messages, response.messages, {
+  // The kept copy predates the answer: a newer row the answer lacks was deleted while away. The relay's rows alone meet.
+  const merged = mergeTailPage(relayRowsOf(cached.messages), relayRowsOf(response.messages), {
     pageHasMoreOlder: payloadHasMoreOlder(response),
     windowPredatesPage: true,
   });
@@ -1360,7 +1364,7 @@ function applyFreshOverCachedConversation(id, response, { cached, keepTranscript
   const flags = { hasMoreOlder: cached.hasMoreOlder, hasMoreNewer: false };
   applyLoadedConversationState(id, {
     ...response,
-    messages: merged.messages,
+    messages: withFloatingRowsOf(response.messages, merged.messages, cached.messages),
     ...flags,
     pageInfo: windowPageInfo(merged.messages, flags),
   }, {
@@ -1421,7 +1425,20 @@ function showConversationUnknown(id, { lastOpenedBefore = '' } = {}) {
   showTransientRelayNotice('That conversation is not on this relay. It may have been deleted.', 6000);
 }
 
-export async function openConversation(id, options = {}) {
+// The relay's words for a refused load, else its HTTP status.
+async function failedLoadReason(response) {
+  let said = '';
+  try { said = readableServerError((await response.clone().json())?.error); } catch {}
+  return said || `the relay answered HTTP ${response?.status}`;
+}
+
+export function openConversation(id, options = {}) {
+  const before = openConversationVersion;
+  // Counted before its first wait: an open that started is the newest now.
+  return noteOpen(id, openConversationNow(id, options), openConversationVersion !== before && openConversationVersion, options.automatic);
+}
+
+async function openConversationNow(id, options = {}) {
   // The Inbox owns the transcript like the status view does.
   const didLeaveStatusView = leaveViewsForTranscript();
   if (didLeaveStatusView === null) return null; // a pipeline editor's unsaved changes kept
@@ -1465,6 +1482,8 @@ export async function openConversation(id, options = {}) {
   if (switchingConversation) {
     clearAttachments();
     beginConversationDraftSwitch(nextConversationId);
+    // The pickers too, from the list row: a Send before the load answers reads them.
+    if (conversations[nextConversationId]) window.applyConversationPreferences?.(nextConversationId);
   }
   document.getElementById('chat-title').textContent = conversations[id]?.title || id;
   if (didLeaveStatusView) {
@@ -1502,36 +1521,38 @@ export async function openConversation(id, options = {}) {
     : '';
   const cachedJumpEpoch = cached ? getTranscriptJumpEpoch() : 0;
   let unknownToRelay = false;
+  let loadRefusal = '';
   const load = (around = aroundMessageId || anchorMessageId) => loadConversation(id, {
     limit: around ? 40 : 20,
     aroundMessageId: around || undefined,
-    onErrorResponse: (response) => {
+    onErrorResponse: async (response) => {
       if (response?.status === 404) unknownToRelay = true;
+      else if (options.newChat) loadRefusal = await failedLoadReason(response);
     },
   });
-  const stillWanted = () => shouldApplyConversationLoad({
-    requestedConversationId: id,
-    activeConversationId: currentConvId,
-    capturedVersion,
-    currentVersion: openConversationVersion,
-  });
+  const stillWanted = () => shouldApplyConversationLoad({ requestedConversationId: id, activeConversationId: currentConvId, capturedVersion, currentVersion: openConversationVersion });
   // The drawn copy takes live rows from the socket while the answer is on its
   // way; an answer that may lack them is asked again, as the live poll does.
+  // The user's sends from here on (own-sends-since-open.mjs) go at its end.
+  const sendsFrom = ownSendMark();
   const { response: fetched, stale } = cached
     ? await loadKeepingLiveRows(load, getTranscriptLiveRowEpoch)
     : { response: await load(), stale: false };
-  if (!stillWanted()) return;
+  const sentSinceOpen = !!fetched && ownSendSinceOpen(id, sendsFrom);
+  if (!stillWanted()) return overtakenOpen(nextConversationId, capturedVersion);
   if (!fetched && unknownToRelay) {
     showConversationUnknown(nextConversationId, { lastOpenedBefore });
     return;
   }
   let r = fetched;
-  const anchorFound = !!anchorMessageId && payloadHasMessage(r, anchorMessageId);
-  if (r && anchorMessageId && !anchorFound) {
-    // The message read is gone (deleted, compacted away): the end instead.
-    r = await load('');
-    if (!stillWanted()) return;
+  const anchorFound = !!anchorMessageId && !sentSinceOpen && !hasPendingUserMessageForConversation(id) && payloadHasMessage(r, anchorMessageId);
+  if (r && (sentSinceOpen || (anchorMessageId && !anchorFound))) {
+    // The message read is gone (deleted, compacted away), or an own send waits at the end: the end,
+    // read once, over a jump too. If that fails, the answer held stands, with newer messages to jump to.
+    r = await load('') || { ...r, pageInfo: { ...r.pageInfo, hasMoreNewer: true } };
+    if (!stillWanted()) return overtakenOpen(nextConversationId, capturedVersion);
   }
+  r = withOwnSends(id, r, sendsFrom);
   if (r && cached) {
     applyFreshOverCachedConversation(id, r, {
       cached,
@@ -1552,14 +1573,14 @@ export async function openConversation(id, options = {}) {
     const reading = rereading ? captureReadingBlock(messagesEl) : null;
     // Counted when the window is put on the page, not when it is asked for:
     // a reload of the end that is still on its way must see the change.
-    if (forceFreshWindow || anchorFound) noteTranscriptJump();
+    if ((forceFreshWindow && !sentSinceOpen) || anchorFound) noteTranscriptJump();
     applyLoadedConversationState(id, r, {
       restoreScroll: rereading || anchorFound,
       savedScrollTop: rereading ? (messagesEl?.scrollTop ?? null) : null,
       viewAnchor: anchorFound ? savedAnchor : null,
     });
     if (reading) restoreReadingBlock(messagesEl, reading);
-    if (focusMessageId) {
+    if (focusMessageId && !sentSinceOpen) {
       requestAnimationFrame(() => {
         focusConversationMessageById(focusMessageId, { behavior: 'smooth', block: 'center' });
       });
@@ -1569,20 +1590,14 @@ export async function openConversation(id, options = {}) {
     setRepoBrowserSessionInfo('', '');
     restoreInFlightThinking(null);
     renderMessages([]);
+    // A new chat that did not load would look empty: say why; the composer keeps its text.
+    if (options.newChat) showTransientRelayNotice(`The new chat could not be loaded${loadRefusal ? `: ${loadRefusal}` : ''}. Open it again from the list.`, 8000);
   }
-  // A conversation the list does not hold (an archived one, a link) had only
-  // its id to show until now: the payload names it.
+  // A conversation the list does not hold (an archived one, a link) had only its id to show until now: the payload names it.
   if (r) syncOpenedConversationTitle(id);
   await loadRelayQuestions(id);
   await loadRelayBoards();
-  if (!shouldApplyConversationLoad({
-    requestedConversationId: id,
-    activeConversationId: currentConvId,
-    capturedVersion,
-    currentVersion: openConversationVersion,
-  })) {
-    return;
-  }
+  if (!stillWanted()) return overtakenOpen(nextConversationId, capturedVersion);
   applyContextUsageBar(null);
   scheduleContextUsageRefresh(id, 0);
   const composer = document.getElementById('msg-input');
@@ -2006,30 +2021,7 @@ function renderNewConversationCloudSuggestions(field) {
   }
   const active = Math.min(newConversationCloudSuggestActive[field], suggestions.length - 1);
   newConversationCloudSuggestActive[field] = active;
-  list.replaceChildren(...suggestions.map((suggestion, index) => {
-    const item = document.createElement('button');
-    item.type = 'button';
-    item.className = 'new-conversation-cloud-suggest-item';
-    item.setAttribute('role', 'option');
-    item.setAttribute('aria-selected', index === active ? 'true' : 'false');
-    item.dataset.value = suggestion.value;
-    const label = document.createElement('span');
-    label.textContent = suggestion.label;
-    item.append(label);
-    if (suggestion.meta) {
-      const meta = document.createElement('span');
-      meta.className = 'new-conversation-cloud-suggest-meta';
-      meta.textContent = suggestion.meta;
-      item.append(meta);
-    }
-    return item;
-  }));
-  if (listError) {
-    const note = document.createElement('div');
-    note.className = 'new-conversation-cloud-suggest-note';
-    note.textContent = listError;
-    list.append(note);
-  }
+  list.replaceChildren(...cloudSuggestionListNodes(suggestions, active, listError));
   list.hidden = false;
   input.setAttribute('aria-expanded', 'true');
 }
@@ -2493,7 +2485,6 @@ async function openBootstrappedConversation({
     if (selectedCwd) localStorage.setItem(NEW_CHAT_CWD_STORAGE_KEY, selectedCwd);
     else localStorage.removeItem(NEW_CHAT_CWD_STORAGE_KEY);
   } catch {}
-  hideNewConversationModelModal();
   // The server echoes what it actually bound and stored; the composer picks
   // those up from the conversation row when it opens, so only the shared
   // "last used" storage is updated here. A cloud chat starts from its tab's
@@ -2507,7 +2498,12 @@ async function openBootstrappedConversation({
   // The chosen size becomes the new chat's own, read when its composer is built.
   if (selectedProvider === 'openai-image' && selectedSize) rememberImageComposerValues(conversationId, { size: selectedSize });
   await refreshConversations();
-  await openConversation(conversationId);
+  // No row (archived view open, the list did not answer): the answer fills one in.
+  conversations[conversationId] = withBootstrappedRow(conversations[conversationId], bootstrappedConversationRow(conversationId, payload, { provider: bootstrapProviderType(selectedProvider), model: localStorage.getItem(newChatModelStorageKey(selectedProvider)) }));
+  // The dialog closes once openConversation's synchronous part gave the new chat the composer.
+  const opened = openConversation(conversationId, { newChat: true });
+  hideNewConversationModelModal();
+  await opened;
   if (selectedProvider === 'openai-image') {
     const contextTierSelect = document.getElementById('context-tier-select');
     if (contextTierSelect && selectedSize && Array.from(contextTierSelect.options).some((option) => option.value === selectedSize)) {

@@ -97,6 +97,11 @@ export const PIPELINE_SCRIPT_LIMITS = Object.freeze({
   touchEveryMs: 5_000,
   timeoutMaxMs: 1440 * 60_000,
   orphanPollMs: 30_000,
+  // A tree just ended at a restart takes a moment to exit (a killed leader
+  // counts as alive until it is reaped): looked at this often, this long,
+  // before the orphan look above.
+  exitWaitMs: 5_000,
+  exitPollMs: 100,
   // A ticket whose home relay has not asked about it this long is cancelled.
   ticketIdleMs: 10 * 60_000,
   // How often open tickets are checked against the pairing and for idleness.
@@ -333,7 +338,7 @@ export function createPipelineScripts({
   const tickets = new Map();
   // A ticket's process that outlives a restart of this relay (pipeline-script-holdover.mjs).
   const holdover = createScriptHoldover({
-    dataDir, resources, processProbe, timers, pollMs: limits.orphanPollMs, onReleased: () => serveTickets(), logger, fsImpl: holdoverFs,
+    dataDir, resources, processProbe, timers, pollMs: limits.orphanPollMs, exitWaitMs: limits.exitWaitMs, exitPollMs: limits.exitPollMs, onReleased: () => serveTickets(), logger, fsImpl: holdoverFs,
   });
 
   const isLocalName = (name) => {
@@ -482,27 +487,40 @@ export function createPipelineScripts({
     return true;
   }
 
-  /** A restored step whose process may still run: it waits (keeping its GPU slot) until that pid is gone. */
-  function watchOrphan(ctx, pid, reason) {
+  /**
+   * A restored step whose process may still run: it waits (keeping its GPU
+   * slot) until that pid is gone, looked at every orphanPollMs; `soonMs`
+   * first every exitPollMs. `ended`: this restart ended its tree.
+   */
+  function watchOrphan(ctx, pid, reason, { ended = false, soonMs = 0 } = {}) {
     orphans.add(ctx.step.id);
     ctx.wait(reason);
     stopPolling(ctx.step.id);
-    const handle = timers.setTimeout(() => {
-      polls.delete(ctx.step.id);
-      if (!stepLive(ctx)) {
+    const look = (leftMs) => {
+      const handle = timers.setTimeout(() => {
+        polls.delete(ctx.step.id);
+        if (!stepLive(ctx)) {
+          orphans.delete(ctx.step.id);
+          return;
+        }
+        if (processProbe.alive(pid)) {
+          if (leftMs > limits.exitPollMs) look(leftMs - limits.exitPollMs);
+          else watchOrphan(ctx, pid, reason, { ended });
+          return;
+        }
         orphans.delete(ctx.step.id);
-        return;
-      }
-      if (processProbe.alive(pid)) {
-        watchOrphan(ctx, pid, reason);
-        return;
-      }
-      orphans.delete(ctx.step.id);
-      ctx.fail({ code: 'lost_on_restart', message: `the relay restarted while the script ran; its process (pid ${pid}) has ended since, so the attempt is lost` });
-    }, limits.orphanPollMs);
-    handle?.unref?.();
-    polls.set(ctx.step.id, handle);
+        ctx.fail({
+          code: 'lost_on_restart',
+          message: ended ? treeEnded(pid) : `the relay restarted while the script ran; its process (pid ${pid}) has ended since, so the attempt is lost`,
+        });
+      }, leftMs > 0 ? limits.exitPollMs : limits.orphanPollMs);
+      handle?.unref?.();
+      polls.set(ctx.step.id, handle);
+    };
+    look(soonMs);
   }
+
+  const treeEnded = (pid) => `the relay restarted while the script ran; its processes (pid ${pid}) were ended and the attempt is lost`;
 
   /** Restore of a script that ran here: end it only when its pid and start time both match. */
   async function restoreHere(ctx, state) {
@@ -525,9 +543,9 @@ export function createPipelineScripts({
     }
     await processProbe.killTree(pid);
     if (processProbe.alive(pid)) {
-      return watchOrphan(ctx, pid, `the earlier run of this script (pid ${pid}) was ended after the restart; waiting for it to exit`);
+      return watchOrphan(ctx, pid, `the earlier run of this script (pid ${pid}) was ended after the restart; waiting for it to exit`, { ended: true, soonMs: limits.exitWaitMs });
     }
-    return lost(`the relay restarted while the script ran; its processes (pid ${pid}) were ended and the attempt is lost`);
+    return lost(treeEnded(pid));
   }
 
   const callPeerRaw = (relay, body) => client()?.request(relay, 'POST', REMOTE_RELAY_PIPELINE_SCRIPT_PATH, { body, timeoutMs: limits.callTimeoutMs });

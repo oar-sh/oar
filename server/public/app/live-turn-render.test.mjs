@@ -84,7 +84,7 @@ test('the live poll leaves a window in the middle of the history alone, also whe
   // ordinary reload must still be able to correct another one.
   const open = functionBody(readSource('./journal-view.js'), 'openConversation');
   // A window centred on the place read after a reload is one such jump.
-  assert.match(open, /if \(forceFreshWindow \|\| anchorFound\) noteTranscriptJump\(\);\s*\n\s*applyLoadedConversationState\(id, r, \{/);
+  assert.match(open, /if \(\(forceFreshWindow && !sentSinceOpen\) \|\| anchorFound\) noteTranscriptJump\(\);\s*\n\s*applyLoadedConversationState\(id, r, \{/);
   assert.doesNotMatch(functionBody(readSource('./conversation-view.js'), 'renderMessages'), /transcriptJumpEpoch/);
   assert.match(
     readSource('./conversation-view.js'),

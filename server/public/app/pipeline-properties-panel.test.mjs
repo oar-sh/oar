@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
 import { pipelineSchema } from '../../routes/pipeline-routes.mjs';
 import { PIPELINE_WINDOW_PROVIDERS as SERVER_WINDOW_PROVIDERS } from '../../services/pipeline-executors.mjs';
+import { checkPipelineProperties } from '../../../shared/pipeline-properties.mjs';
 import { PIPELINE_PROPERTIES_CSS, PIPELINE_WINDOW_PROVIDERS, renderPropertiesPanel } from './pipeline-properties-panel.mjs';
 
 const { window } = new JSDOM('<!doctype html><body></body>');
@@ -260,6 +261,19 @@ test('problems: under the field with the longest matching path, else at the top'
   const executor = field(nested, ['executor']);
   assert.equal(executor.querySelector(':scope > .pipeline-props-problems').children.length, 0);
   assert.equal(field(nested, ['executor', 'kind']).querySelector('.pipeline-props-problem').textContent, 'line 5: kind is odd');
+});
+
+test('failure.skip with failure.then: the conflict stands under both fields; skip is a yes/no field', () => {
+  const model = sampleModel();
+  model.segments.mesh.failure = { retries: 1, skip: true, then: 'design' };
+  const problems = checkPipelineProperties(model);
+  const { panel, calls } = render({ model, selection: { segment: 'mesh' }, problems });
+  const under = (path) => [...field(panel, path).querySelectorAll('.pipeline-props-problem')].map((p) => p.textContent);
+  assert.match(under(['segments', 'mesh', 'failure', 'skip']).join(), /failure\.skip cannot be set together with failure\.then/);
+  assert.match(under(['segments', 'mesh', 'failure', 'then']).join(), /failure\.then cannot be set together with failure\.skip/);
+  assert.equal(panel.querySelector('.pipeline-props-top').children.length, 0);
+  choose(field(panel, ['segments', 'mesh', 'failure', 'skip']).querySelector('select'), '(not set)');
+  assert.deepEqual(calls.at(-1), { path: ['segments', 'mesh', 'failure', 'skip'], value: undefined });
 });
 
 test('rename: refused for a taken key, committed for a free one', () => {

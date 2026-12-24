@@ -89,6 +89,26 @@ const FANNED = header('fanned',
   '  collect: { type: join, fanout: split, inputs: { outs: sheet.out } }',
 );
 
+// a may fail and be skipped (failure.skip); b needs a.x.
+const SKIPPING = header('skipping',
+  'project: { key: alpha }',
+  'segments:',
+  '  a: { type: agent, outputs: [{ name: x, type: text }], failure: { skip: true } }',
+  '  b: { type: agent, inputs: { x: a.x } }',
+);
+
+// A fan-out whose sheets may fail and be skipped.
+const FAN_SKIPPING = header('fanskip',
+  'project: { key: alpha }',
+  'run: { max_steps: 8 }',
+  'inputs:',
+  '  - { name: refs, type: list, items: { type: text } }',
+  'segments:',
+  '  split: { type: fanout, inputs: { items: inputs.refs }, max_parallel: 4 }',
+  '  sheet: { type: agent, inputs: { ref: split.item }, outputs: [{ name: out, type: text }], failure: { skip: true } }',
+  '  collect: { type: join, fanout: split, inputs: { outs: { from: sheet.out, required: false } } }',
+);
+
 const UNLINKED = header('plain',
   'segments:',
   '  a:',
@@ -439,6 +459,30 @@ test('a gate\'s answer read from relay_asks itself: a pipeline_gate or pipeline_
   assert.equal(await gateRun(5, [{ system: 'relay_tool' }]), 'implemented');
 });
 
+test('a step that failed and was skipped (failure.skip) leaves a note and its slice as it is; what it fed is dropped as another route', async () => {
+  const h = setup({ texts: [SKIPPING] });
+  const run = await h.start('skipping', {});
+  await h.session('a', 'conv-a');
+  await h.fail('a');
+  const a = h.slice('skipping-1-a');
+  assert.equal(a.state, 'in_progress');
+  assert.match(a.notes, /Attempt 1 of a failed and was skipped in run 1: boom: it broke/);
+  assert.doesNotMatch(a.notes, /took another route/);
+  assert.equal(h.slice('skipping-1-b').state, 'dropped');
+  assert.equal(h.engine.readRun(run.runId).run.state, 'succeeded');
+});
+
+test('a fan-out whose items all failed and were skipped keeps its body slice, with a note per item and the summary', async () => {
+  const h = setup({ texts: [FAN_SKIPPING] });
+  const run = await h.start('fanskip', { refs: ['r1', 'r2'] });
+  for (const index of [0, 1]) await h.item(`split#${index}`).fail('sheet');
+  const sheet = h.slice('fanskip-1-sheet');
+  assert.notEqual(sheet.state, 'dropped');
+  assert.match(sheet.notes, /Item split#0: attempt 1 of sheet failed and was skipped in run 1: boom: it broke/);
+  assert.match(sheet.notes, /sheet succeeded in 0 of 2 items\. 2 skipped by their own policy: the slice stays/);
+  assert.equal(h.engine.readRun(run.runId).run.skippedAfterFailure, 2);
+});
+
 test('a fixed milestone takes each run\'s slices; the route not taken drops its slice', async () => {
   const h = setup({ texts: [BRANCHED], milestones: ['runs'] });
   const run = await h.start('branched', { n: 5 });
@@ -718,4 +762,24 @@ test('a restart takes the keys the run stored: edited notes and goal never make 
   assert.deepEqual(h.projects.readProject('alpha', { historyLimit: 0 }).milestones.map((entry) => entry.key), milestones);
   assert.equal(h.milestone('chain-1').slices.length, 3);
   assert.deepEqual(row(), before);
+});
+
+test('new slices on top: a restart that finds only some of the run\'s slices puts the rest after them, in the pipeline\'s order', async () => {
+  const h = setup({ placement: { milestones: 'bottom', slices: 'top' } });
+  const run = await h.start();
+  const projectId = h.projects.readProject('alpha').project.id;
+  // The relay stopped after the first slice was written: the later two were never made.
+  for (const segment of ['b', 'check']) {
+    h.db.prepare('DELETE FROM project_slices WHERE project_id = ? AND key = ?').run(projectId, `chain-1-${segment}`);
+    h.db.prepare('DELETE FROM project_write_results WHERE project_id = ? AND write_id = ?').run(projectId, `pl:${run.runId}:slice:${segment}`);
+    h.db.prepare('DELETE FROM project_history WHERE project_id = ? AND write_id = ?').run(projectId, `pl:${run.runId}:slice:${segment}`);
+  }
+  // The owner put a slice of their own on top meanwhile.
+  h.projects.addSlice(OWNER, 'alpha', { milestone: 'chain-1', key: 'glaze-jars', title: 'Glaze the clay jars' });
+  assert.deepEqual(h.milestone('chain-1').slices.map((slice) => slice.key), ['glaze-jars', 'chain-1-a']);
+
+  const plan = h.freshLink().planOf(h.engine.readRun(run.runId).run);
+  assert.equal(plan.milestoneKey, 'chain-1');
+  // The missing ones follow the one that is there, not above it.
+  assert.deepEqual(h.milestone('chain-1').slices.map((slice) => slice.key), ['glaze-jars', 'chain-1-a', 'chain-1-b', 'chain-1-check']);
 });

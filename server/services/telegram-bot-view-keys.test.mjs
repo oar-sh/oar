@@ -44,7 +44,7 @@ test("the service's bot view has the keys the specs expect, in every state", () 
   service.linkSession('bot_a', 'conv-1');
   const view = service.get('bot_a');
   assert.deepEqual(botViewKeys(view), expected, 'a token, a code and a link');
-  assert.deepEqual(view.sessions, [{ conversationId: 'conv-1', isDefault: true, archived: false }]);
+  assert.deepEqual(view.sessions, [{ conversationId: 'conv-1', isDefault: true, archived: false, mode: 'all' }]);
   for (const bot of service.list()) assert.deepEqual(botViewKeys(bot), expected);
   service.stop();
 });

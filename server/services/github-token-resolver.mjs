@@ -2,6 +2,8 @@
 // server-runtime.mjs as it was).
 import { execFile as nodeExecFile } from 'child_process';
 
+import { restoreSqliteTempEnv } from './database-file.mjs';
+
 // One `/api/usage` needs the same token for the quota read and the billing
 // read, and `gh auth token` costs a process spawn. A short TTL collapses that
 // to one spawn per modal open while still picking up a re-login promptly.
@@ -23,7 +25,8 @@ export function createGitHubTokenResolver({ env = process.env, execFile = nodeEx
       cb(null, githubTokenCache.token);
       return;
     }
-    execFile('gh', ['auth', 'token'], (err, stdout, stderr) => {
+    // The system's TEMP, not the data folder's tmp/ the relay points SQLite at.
+    execFile('gh', ['auth', 'token'], { env: restoreSqliteTempEnv({ ...env }, { env }) }, (err, stdout, stderr) => {
       const ghToken = String(stdout || '').trim();
       if (!err && ghToken) {
         githubTokenCache = { token: ghToken, expiresAt: now() + GITHUB_TOKEN_CACHE_TTL_MS };

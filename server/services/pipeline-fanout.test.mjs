@@ -182,8 +182,12 @@ test('pure parts: progress text, and the join collector keeps item order and ali
     xs: ['a0', 'a2'], ys: ['b0', 'b2'], dropped: [3], skipped: [1],
   });
   const progress = itemProgress({ fanoutStep, body: ['a', 'b'], current });
-  assert.deepEqual({ ...progress, inFlight: [...progress.inFlight] }, { count: 4, done: 3, failed: 0, running: 0, dropped: 1, ended: true, inFlight: [] });
+  assert.deepEqual({ ...progress, inFlight: [...progress.inFlight] }, { count: 4, done: 3, failed: 0, skipped: 0, running: 0, dropped: 1, ended: true, inFlight: [] });
   assert.equal(progressText({ done: 3, count: 10, running: 1, failed: 1, dropped: 0 }), 'items 3/10 done, 1 running, 1 failed');
+  // failure.skip: an item whose step failed and was skipped is done, and counted apart.
+  rows['b|split#1'] = { state: 'skipped', error_json: JSON.stringify({ code: 'agent_failed', message: 'no', after: 'failure' }) };
+  assert.equal(itemProgress({ fanoutStep, body: ['a', 'b'], current }).skipped, 1);
+  assert.equal(progressText({ done: 3, count: 10, running: 0, failed: 0, skipped: 2, dropped: 0 }), 'items 3/10 done, 2 skipped after failure');
 });
 
 test('max_steps: independent segments run side by side; a third waits for a slot', async () => {

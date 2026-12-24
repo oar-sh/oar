@@ -10,6 +10,7 @@ import {
   payloadHasMoreOlder,
   windowPageInfo,
 } from './conversation-payload-cache.mjs';
+import { OWN_SEND_PROVISIONAL, forgetOwnSend } from './own-sends-since-open.mjs';
 
 function payload(id, overrides = {}) {
   return {
@@ -330,4 +331,52 @@ test('a reload is rendered as it is when there is nothing to merge', () => {
   const ahead = { id: 'conv-a', messages: rows('m', 201, 300), pageInfo: { hasMoreOlder: true } };
   assert.equal(mergeReloadIntoWindow({ messages: rows('m', 1, 130) }, ahead), null);
   assert.equal(mergeReloadIntoWindow({ messages: rows('m', 1, 130) }, { id: 'conv-a' }), null);
+});
+
+// A row the page put back itself after a read (own-sends-since-open.mjs).
+const provisional = (id) => ({ id, role: 'user', text: `sent ${id}`, timestamp: '2031-04-01T09:30:00.000Z', [OWN_SEND_PROVISIONAL]: true });
+
+test('a provisional row last in the window: the newer cursor is the relay\'s last row, the pages join above it', () => {
+  const cache = createConversationPayloadCache();
+  cache.remember('conv-p', { id: 'conv-p', messages: [...rows('m', 1, 3), provisional('mine-p')], pageInfo: { hasMoreNewer: true } });
+  assert.equal(cache.read('conv-p').pageInfo.newerCursor.afterMessageId, 'm-003');
+  assert.equal(windowPageInfo([provisional('mine-p')]).newerCursor, null);
+  cache.addNewer('conv-p', rows('m', 4, 5), { hasMoreNewer: true });
+  assert.deepEqual(cache.read('conv-p').messages.map((m) => m.id), ['m-001', 'm-002', 'm-003', 'm-004', 'm-005', 'mine-p']);
+  assert.equal(cache.read('conv-p').pageInfo.newerCursor.afterMessageId, 'm-005');
+  cache.addNewer('conv-p', [{ ...rows('m', 6, 6)[0] }, { id: 'mine-p', role: 'user', text: 'stored' }, ...rows('m', 7, 7)], { hasMoreNewer: false });
+  const read = cache.read('conv-p');
+  assert.deepEqual(read.messages.map((m) => m.id), ['m-001', 'm-002', 'm-003', 'm-004', 'm-005', 'm-006', 'mine-p', 'm-007']);
+  assert.equal(read.messages[6].text, 'stored');
+  assert.equal(read.messages[6][OWN_SEND_PROVISIONAL], undefined);
+  assert.equal(read.hasMoreNewer, false);
+});
+
+test('a live row for a provisional row keeps it provisional; for any other row it replaces it as it came', () => {
+  const cache = createConversationPayloadCache();
+  cache.remember('conv-q', { id: 'conv-q', messages: [...rows('m', 1, 2), provisional('mine-q')], pageInfo: { hasMoreNewer: true } });
+  cache.upsertMessage('conv-q', { id: 'mine-q', role: 'user', text: 'echoed' });
+  cache.upsertMessage('conv-q', { id: 'm-002', role: 'assistant', text: 'redone' });
+  const [, second, mine] = cache.peekWindow('conv-q').messages;
+  assert.equal(mine.text, 'echoed');
+  assert.equal(mine[OWN_SEND_PROVISIONAL], true);
+  assert.equal(second[OWN_SEND_PROVISIONAL], undefined);
+  assert.equal(cache.read('conv-q').pageInfo.newerCursor.afterMessageId, 'm-002');
+});
+
+test('a provisional row the page took off again is left out of what the cache hands out', () => {
+  const cache = createConversationPayloadCache();
+  cache.remember('conv-r', { id: 'conv-r', messages: [...rows('m', 1, 2), provisional('mine-r'), provisional('mine-r2')], pageInfo: {} });
+  const before = cache.peekWindow('conv-r').messages;
+  forgetOwnSend('mine-r');
+  assert.deepEqual(cache.read('conv-r').messages.map((m) => m.id), ['m-001', 'm-002', 'mine-r2']);
+  assert.deepEqual(cache.peekWindow('conv-r').messages.map((m) => m.id), ['m-001', 'm-002', 'mine-r2']);
+  assert.equal(cache.windowSize('conv-r'), 4, 'the window itself is not changed');
+  assert.equal(before.length, 4);
+  cache.remember('conv-s', { id: 'conv-s', messages: rows('m', 1, 2), pageInfo: {} });
+  const plain = cache.peekWindow('conv-s');
+  assert.equal(plain.messages, cache.peekWindow('conv-s').messages, 'with none taken off, uncopied');
+  // The relay's row of a send taken off is shown.
+  cache.remember('conv-t', { id: 'conv-t', messages: [...rows('m', 1, 1), { id: 'mine-r', role: 'user', text: 'stored after all' }], pageInfo: {} });
+  assert.deepEqual(cache.read('conv-t').messages.map((m) => m.id), ['m-001', 'mine-r']);
 });

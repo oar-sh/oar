@@ -4011,8 +4011,7 @@ export function createClaudeSessionRunner({
       return releaseForRespawn('mode-change');
     }
 
-    // A changed compaction window or tool selection (both spawn-only)
-    // releases the idle process (claude-delivery-respawn.mjs).
+    // A changed compaction window or tool selection (spawn-only) releases the idle process (claude-delivery-respawn.mjs).
     const respawnReason = takeSettingsRespawn(delivery, proc, {
       autoCompactWindow: normalizeAutoCompactWindow(getAutoCompactWindow()),
       getSessionTools,
@@ -4026,6 +4025,7 @@ export function createClaudeSessionRunner({
       const applied = await Promise.resolve(proc.turn.setPermissionMode?.(permissionMode)).catch((error) => {
         dbg('setPermissionMode failed', error?.message || String(error));
       });
+      // The SDK answers the mode it applied; that one is what the CLI runs in.
       proc.permissionMode = applied?.mode || permissionMode;
     }
     // A falsy model/effort is a real setting too: switching the composer back

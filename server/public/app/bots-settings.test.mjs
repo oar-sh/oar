@@ -70,6 +70,11 @@ globalThis.fetch = async (rawUrl, opts = {}) => {
     if (body.token !== ROTATED) return reply(409, { error: 'This token belongs to another Telegram bot; add that one as a new bot.', code: 'BOT_TOKEN_OTHER_BOT' });
     return reply(200, { bot });
   }
+  const modeMatch = url.pathname.match(new RegExp(`^${base}/sessions/([^/]+)/mode$`));
+  if (modeMatch && method === 'POST') {
+    bot.sessions = bot.sessions.map((link) => (link.conversationId === decodeURIComponent(modeMatch[1]) ? { ...link, mode: body.mode } : link));
+    return reply(200, { bot });
+  }
   if (url.pathname === base && method === 'PATCH') { bot.flags = { ...bot.flags, ...body.flags }; return reply(200, { bot }); }
   if (url.pathname === base && method === 'DELETE') { bots = []; return reply(200, { ok: true }); }
   return reply(404, {});
@@ -197,6 +202,28 @@ test('flags: four checkboxes, urgent on; a change sends one flag', async () => {
   await settle();
   assert.deepEqual(requests.at(-1), { method: 'PATCH', path: '/api/bots/bot_aaaaaaaaaaaa', body: { flags: { forwardAllAsks: true } } });
   assert.equal(card().querySelector('[data-flag="forwardAllAsks"]').checked, true);
+});
+
+test('linked sessions: each with its mode, every reply or agent decides; a change sends the owner\'s mode', async () => {
+  settings.resetBotsSettingsForTest();
+  bots = [{ ...baseBot(), sessions: [{ conversationId: 'conv-1', isDefault: true, archived: false, mode: 'all' }, { conversationId: 'conv-2', isDefault: false, archived: false, mode: 'agent' }] }];
+  await settings.refreshBotsSection();
+  const selects = [...card().querySelectorAll('fieldset.bots-sessions select[data-session-mode]')];
+  assert.deepEqual(selects.map((select) => [select.dataset.sessionMode, select.value]), [['conv-1', 'all'], ['conv-2', 'agent']]);
+  assert.deepEqual([...selects[0].options].map((option) => option.textContent), ['Every reply', 'Agent decides']);
+  selects[0].value = 'agent';
+  selects[0].dispatchEvent(new window.Event('change'));
+  await settle();
+  await settle();
+  assert.deepEqual(requests.at(-1), { method: 'POST', path: '/api/bots/bot_aaaaaaaaaaaa/sessions/conv-1/mode', body: { mode: 'agent' } });
+  assert.equal(card().querySelector('[data-session-mode="conv-1"]').value, 'agent');
+});
+
+test('linked sessions: a bot without links shows none', async () => {
+  settings.resetBotsSettingsForTest();
+  bots = [baseBot()];
+  await settings.refreshBotsSection();
+  assert.equal(card().querySelectorAll('[data-session-mode]').length, 0);
 });
 
 test('replace token: write only, the field emptied on success and on a refusal', async () => {

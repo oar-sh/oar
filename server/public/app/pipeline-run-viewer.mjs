@@ -154,10 +154,15 @@ export function newestSteps(steps = []) {
   return newest;
 }
 
+// A step failure.skip ended as skipped (the engine's marker in its error).
+const skippedAfterFailure = (step) => step?.state === 'skipped' && step.error?.after === 'failure';
+const SKIPPED_AFTER_FAILURE_TEXT = 'skipped after failure';
+
 /** What a step's line says: its state, or what it waits for. */
 export function stepStateText(step, segmentType = '') {
   if (!step) return '';
   if (step.superseded) return 'superseded';
+  if (skippedAfterFailure(step)) return SKIPPED_AFTER_FAILURE_TEXT;
   if (step.state === 'held' && segmentType === 'owner_gate') return 'waiting for the owner';
   if ((step.state === 'waiting' || step.state === 'held') && toText(step.waitReason)) return `${STEP_STATE_TEXT[step.state]}: ${toText(step.waitReason)}`;
   return STEP_STATE_TEXT[step.state] || toText(step.state);
@@ -175,7 +180,7 @@ export function stepStatesFor(model, steps) {
     out.set(segment, {
       state: step.superseded ? 'superseded' : step.state,
       attempt: Number(step.attempt) || 1,
-      label: step.state === 'held' && type === 'owner_gate' && !step.superseded ? 'waiting' : (step.superseded ? 'superseded' : STEP_STATE_TEXT[step.state] || step.state),
+      label: step.state === 'held' && type === 'owner_gate' && !step.superseded ? 'waiting' : (step.superseded ? 'superseded' : (skippedAfterFailure(step) ? SKIPPED_AFTER_FAILURE_TEXT : STEP_STATE_TEXT[step.state] || step.state)),
     });
   }
   return out;
@@ -349,6 +354,8 @@ export function renderRunHead(doc, { run, tree = null, headVersion = null, loadi
     const parent = (Array.isArray(tree?.runs) ? tree.runs : []).find((entry) => entry.runId === run.parentRunId);
     facts.append(parent ? runLink(doc, parent, childOfText(parent)) : el(doc, 'span', '', 'a child run'));
   }
+  const skipped = Number(run.skippedAfterFailure) || 0;
+  if (skipped) facts.append(el(doc, 'span', 'pipeline-run-error-text', `${skipped} ${skipped === 1 ? 'step' : 'steps'} skipped after failure`));
   root.append(facts);
   const hold = holdText(run);
   const answers = renderHoldAnswers(doc, run, answering);
@@ -545,7 +552,7 @@ export function renderStepDetail(doc, { step, segmentType = '', log = null, back
   if (!conversationId && !children.length) actions.append(el(doc, 'span', 'pipelines-empty', 'This step has no session.'));
   root.append(actions);
   if (toText(step?.waitReason)) root.append(el(doc, 'p', 'pipeline-banner', `Waiting: ${toText(step.waitReason)}`));
-  if (step?.error) root.append(renderError(doc, step.error));
+  if (step?.error) root.append(renderError(doc, step.error, skippedAfterFailure(step) ? 'The step failed and was skipped' : 'Error'));
   if (step?.refusal) root.append(renderRefusal(doc, step.refusal));
   if (Array.isArray(step?.feedback) ? step.feedback.length : step?.feedback) {
     const feedback = el(doc, 'div', 'pipeline-run-values');

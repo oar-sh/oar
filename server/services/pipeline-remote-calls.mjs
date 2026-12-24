@@ -53,6 +53,7 @@ import {
 } from '../../shared/remote-relay-contract.mjs';
 import { createPipelineRunRepository } from '../repositories/pipeline-run-repository.mjs';
 import {
+  CHILD_STOPPED_CODE,
   createLaterCancels,
   createRelaySeen,
   isLocalRelayName,
@@ -299,6 +300,7 @@ export function createRemoteCalls({
     if (ENDED.includes(state)) {
       const why = text(status.error?.message) || text(status.error?.code);
       if (state === 'cancelled') ctx.fail({ code: 'child_cancelled', message: `${child} was cancelled${why ? `: ${why}` : ''}`, retry: false });
+      else if (text(status.error?.code) === 'stopped') ctx.fail({ code: CHILD_STOPPED_CODE, message: `${child} was stopped${why ? `: ${why}` : ''}` });
       else ctx.fail({ code: state === 'skipped' ? 'child_skipped' : 'child_failed', message: `${child} ${state}${why ? `: ${why}` : ''}` });
       return true;
     }

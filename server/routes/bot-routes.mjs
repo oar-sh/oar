@@ -131,4 +131,12 @@ export function registerBotRoutes(app, { auth, botService } = {}) {
   app.post('/api/bots/:id/sessions/:conversationId', auth, sessionRoute('linkSession'));
   app.delete('/api/bots/:id/sessions/:conversationId', auth, sessionRoute('unlinkSession'));
   app.post('/api/bots/:id/sessions/:conversationId/default', auth, sessionRoute('setDefaultSession'));
+  // The link's mode: the owner's alone (shared/relay-route-policy.mjs), never an agent's.
+  app.post('/api/bots/:id/sessions/:conversationId/mode', auth, (req, res) => {
+    try {
+      return res.json({ bot: botService.setSessionMode(String(req.params?.id || ''), String(req.params?.conversationId || ''), String(req.body?.mode || '')) });
+    } catch (error) {
+      return sendError(res, error);
+    }
+  });
 }

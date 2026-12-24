@@ -396,6 +396,7 @@ keyset K4 auth
 keyset K4 getPushVapidPublicKey
 keyset K4 pushDispatchService
 keyset K5 auth
+keyset K5 botNotify
 keyset K5 db
 keyset K5 dispatcher
 keyset K5 pairing
@@ -647,6 +648,8 @@ route GET /api/settings/background-task-timeout
 route POST /api/settings/background-task-timeout
 route GET /api/settings/task-stall-minutes
 route POST /api/settings/task-stall-minutes
+route GET /api/settings/cli-direct-send
+route POST /api/settings/cli-direct-send
 route GET /api/settings/restart-resume
 route POST /api/settings/restart-resume
 route GET /api/settings/project-placement
@@ -785,6 +788,7 @@ route POST /api/deepseek-usage-import
 route GET /api/relay-asks
 route GET /api/inbox
 route POST /api/inbox/held-answers/:id/withdraw
+route POST /api/inbox/held-answers/:id/told
 route POST /api/inbox/relays/:relayId/asks/:id/answer
 route POST /api/inbox/relays/:relayId/asks/:id/dismiss
 route POST /api/projects/:projectId/verifications/:verificationId/answer
@@ -902,6 +906,7 @@ route POST /api/bots/:id/restart-poll
 route POST /api/bots/:id/sessions/:conversationId
 route DELETE /api/bots/:id/sessions/:conversationId
 route POST /api/bots/:id/sessions/:conversationId/default
+route POST /api/bots/:id/sessions/:conversationId/mode
 route POST /api/telegram/:botId/webhook
 route POST /api/bots/:id/mode
 route GET /api/previews

@@ -91,7 +91,7 @@ test("row menu: link, default, unlink; several bots behind Telegram bots…; the
     await expect(menu.locator(`[data-menu-item="bot-link-${phone}"]`)).toHaveText("Link to bot “Phone”", { timeout: 1_000 });
   }).toPass({ timeout: 20_000 });
   await menu.locator(`[data-menu-item="bot-link-${phone}"]`).click();
-  await expect.poll(() => sessionsOf(phone)).toEqual([{ conversationId: first, isDefault: true, archived: false }]);
+  await expect.poll(() => sessionsOf(phone)).toEqual([{ conversationId: first, isDefault: true, archived: false, mode: 'all' }]);
 
   await openRowMenu(first);
   await expect(menu.locator(`[data-menu-item="bot-default-${phone}"]`)).toHaveText("Default session of bot “Phone”");
@@ -101,8 +101,8 @@ test("row menu: link, default, unlink; several bots behind Telegram bots…; the
   await openRowMenu(second);
   await menu.locator(`[data-menu-item="bot-link-${phone}"]`).click();
   await expect.poll(() => sessionsOf(phone)).toEqual([
-    { conversationId: first, isDefault: true, archived: false },
-    { conversationId: second, isDefault: false, archived: false },
+    { conversationId: first, isDefault: true, archived: false, mode: 'all' },
+    { conversationId: second, isDefault: false, archived: false, mode: 'all' },
   ]);
   await openRowMenu(second);
   await expect(menu.locator(`[data-menu-item="bot-default-${phone}"]`)).toHaveText("Make default for bot “Phone”");
@@ -112,7 +112,7 @@ test("row menu: link, default, unlink; several bots behind Telegram bots…; the
   // Unlinking the default hands it to the link left.
   await openRowMenu(second);
   await menu.locator(`[data-menu-item="bot-unlink-${phone}"]`).click();
-  await expect.poll(() => sessionsOf(phone)).toEqual([{ conversationId: first, isDefault: true, archived: false }]);
+  await expect.poll(() => sessionsOf(phone)).toEqual([{ conversationId: first, isDefault: true, archived: false, mode: 'all' }]);
 
   // Two bots: one entry, and a second menu per bot.
   const tablet = await addBot("Tablet", SECOND_TOKEN);
@@ -127,8 +127,8 @@ test("row menu: link, default, unlink; several bots behind Telegram bots…; the
   await expect(list.locator(`[data-menu-item="bot-state-${phone}"]`)).toHaveText("Phone: linked, default session");
   await expect(list.locator(`[data-menu-item="bot-state-${tablet}"]`)).toHaveText("Tablet: not linked");
   await list.locator(`[data-menu-item="bot-link-${tablet}"]`).click();
-  await expect.poll(() => sessionsOf(tablet)).toEqual([{ conversationId: first, isDefault: true, archived: false }]);
-  expect(await sessionsOf(phone)).toEqual([{ conversationId: first, isDefault: true, archived: false }]);
+  await expect.poll(() => sessionsOf(tablet)).toEqual([{ conversationId: first, isDefault: true, archived: false, mode: 'all' }]);
+  expect(await sessionsOf(phone)).toEqual([{ conversationId: first, isDefault: true, archived: false, mode: 'all' }]);
 
   // The header's ︙ menu opens the same list for the open conversation.
   await page.keyboard.press("Escape");
@@ -148,8 +148,8 @@ test("row menu: link, default, unlink; several bots behind Telegram bots…; the
   await expect(list.locator(`[data-menu-item="bot-state-${tablet}"]`)).toHaveText("Tablet: not linked");
   await list.locator(`[data-menu-item="bot-link-${tablet}"]`).click();
   await expect.poll(() => sessionsOf(tablet)).toEqual([
-    { conversationId: first, isDefault: true, archived: false },
-    { conversationId: second, isDefault: false, archived: false },
+    { conversationId: first, isDefault: true, archived: false, mode: 'all' },
+    { conversationId: second, isDefault: false, archived: false, mode: 'all' },
   ]);
 
   // The page never held a token.

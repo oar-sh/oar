@@ -2265,7 +2265,7 @@ test('a new script\'s name is checked before the card: a bad or taken name is re
   }
 });
 
-test('a script name that starts like a script id (psc_, any case) is refused: create before the card, rename at the write', async () => {
+test('a script name that starts like a script id (psc_, any case) or is of a bad form is refused before the card, for create and for rename', async () => {
   const relay = makeRelay({ relayId: 'relay-a', name: 'alpha' });
   try {
     await relay.call('conv-a', 'update_pipeline', { create: true, text: SCRIPTED });
@@ -2275,13 +2275,38 @@ test('a script name that starts like a script id (psc_, any case) is refused: cr
       const made = await relay.call('conv-b', 'update_pipeline', { pipeline: 'demo', script: name, create: true, text: 'x\n' });
       assert.deepEqual([made.status, made.body.code], [400, 'script_name'], JSON.stringify(made.body));
       assert.match(made.body.error, /psc_/);
-      const renamed = await relay.call('conv-a', 'update_pipeline', { pipeline: 'demo', script: 'room.py', version: 1, name });
+      const renamed = await relay.call('conv-b', 'update_pipeline', { pipeline: 'demo', script: 'room.py', version: 1, name });
       assert.deepEqual([renamed.status, renamed.body.code], [400, 'script_name'], JSON.stringify(renamed.body));
+      assert.match(renamed.body.error, /psc_/);
     }
+    const badForm = await relay.call('conv-b', 'update_pipeline', { pipeline: 'demo', script: 'room.py', version: 1, name: 'bad name' });
+    assert.deepEqual([badForm.status, badForm.body.code], [400, 'script_name'], JSON.stringify(badForm.body));
     assert.equal(relay.cards.length, 0);
     assert.deepEqual(relay.parts.service().scripts.list('demo').scripts.map((entry) => entry.name), ['room.py']);
   } finally {
     relay.done();
+  }
+});
+
+test('a rename on a paired relay to a refused name (psc_, bad form) is refused before the card, with no write sent', async () => {
+  const home = makeRelay({ relayId: 'relay-b', name: 'beta' });
+  const caller = makeRelay({ relayId: 'relay-a', name: 'alpha' });
+  try {
+    const { posts, homeEntry } = pair(caller, home);
+    homeEntry.version = '0.9.46';
+    await home.call('conv-a', 'update_pipeline', { create: true, text: SCRIPTED });
+    await home.call('conv-a', 'update_pipeline', { pipeline: 'demo', script: 'room.py', create: true, text: 'print(1)\n' });
+    caller.state.answer = { approved: false };
+    for (const name of ['psc_x', 'bad name']) {
+      const renamed = await caller.call('conv-b', 'update_pipeline', { relay: 'beta', pipeline: 'demo', script: 'room.py', version: 1, name });
+      assert.deepEqual([renamed.status, renamed.body.code], [400, 'script_name'], JSON.stringify(renamed.body));
+    }
+    assert.equal(caller.cards.length, 0);
+    assert.equal(posts.filter((entry) => entry.body.action === 'update_pipeline').length, 0, 'no write sent to the paired relay');
+    assert.deepEqual(home.parts.service().scripts.list('demo').scripts.map((entry) => entry.name), ['room.py']);
+  } finally {
+    caller.done();
+    home.done();
   }
 });
 

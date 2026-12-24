@@ -383,6 +383,7 @@ function createPipelineActions({ parts, logger = console } = {}) {
     const scripts = service.scripts;
     const view = service.read(args.pipeline);
     if (args.create) checkNewScriptName(view, args.script);
+    else if (args.name) refuseScriptRename(args.name);
     const seen = args.create ? null : checkScriptVersion(view, args.script, args.version);
     await call.needGrant('update_pipeline', view, pipelineScriptSegments(view.model), remoteCallLabels(view.model), seen?.name || args.script);
     const opts = { ...(args.note ? { note: args.note } : {}) };
@@ -621,6 +622,12 @@ function refuseNewScriptName(pipelineId, name, holder) {
   if (holder) {
     throw new PipelineError(PIPELINE_SCRIPT_ERRORS.nameTaken, `the pipeline has a script ${holder.name} already (names differ in more than case)`, { pipelineId, name, scriptId: holder.id });
   }
+}
+
+/** A rename's new name, refused for its form before the card (whether another script has it, the write checks). */
+function refuseScriptRename(name) {
+  const problem = scriptNameProblem(text(name));
+  if (problem) throw new PipelineError(PIPELINE_SCRIPT_ERRORS.name, problem, { field: 'name', name: text(name) });
 }
 
 /** A refusal, a pipeline's or a run's error as the agent reads it. Null for anything else. */
@@ -1012,12 +1019,13 @@ export function createPipelineTool({
   }
 
   // A script write on a paired relay, before the card: the script as that
-  // relay answers it, refused as here when stale, deleted, or (create) its
-  // name is taken by a live one. Only that relay's own script_not_found makes
+  // relay answers it, refused as here when stale, deleted, (create) its
+  // name is taken by a live one, or (rename) the new name's form is refused. Only that relay's own script_not_found makes
   // a new name free; any other failure refuses. Answers the name for the card.
   async function homeScriptCheck(ctx, head, args) {
     const name = text(args.script);
     if (args.create) refuseNewScriptName(head.id, name, null);
+    else if (args.name) refuseScriptRename(args.name);
     let answer;
     try {
       answer = await post(ctx, 'read_pipeline', { pipeline: head.id, script: name, view: 'compact' });

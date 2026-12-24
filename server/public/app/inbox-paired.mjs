@@ -20,8 +20,14 @@ export const PAIRED_ANSWER_STALE_CODES = Object.freeze(['ANSWER_ON_THAT_RELAY', 
 // How long the page waits for an answer: that relay is given 15 s before
 // the answer is held, and the hold's own reply comes after.
 export const PAIRED_ANSWER_TIMEOUT_MS = 30_000;
-// The lost answers this browser has told of (their held ids).
+// The lost answers this browser has told of (their held ids): what its tabs
+// go by when the relay cannot say whether one was told.
 export const LOST_TOLD_KEY = 'oar_inbox_lost_told';
+// How long a claim on telling a lost answer waits before the mark decides.
+export const LOST_TOLD_TIMEOUT_MS = 10_000;
+// The relay keeps no held answer with that id (a relay without the route
+// answers its 404 with no code).
+export const LOST_GONE_CODE = 'REMOTE_RELAY_NOT_FOUND';
 
 function toText(value) {
   return String(value ?? '').trim();
@@ -229,22 +235,76 @@ export function pairedHeldText(relay) {
   return `Held: ${name} does not answer now. Your answer goes when it does; until then you can withdraw it.`;
 }
 
+function readLostMark(storage) {
+  try {
+    const ids = JSON.parse(storage?.getItem(LOST_TOLD_KEY) || '[]');
+    return Array.isArray(ids) ? ids.map(toText).filter(Boolean) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeLostMark(storage, ids, before) {
+  if (ids.join('\n') === before.join('\n')) return;
+  try {
+    if (ids.length) storage?.setItem(LOST_TOLD_KEY, JSON.stringify(ids));
+    else storage?.removeItem(LOST_TOLD_KEY);
+  } catch {}
+}
+
+// A claim, bounded: `{ told }`, `{ gone: true }`, or null when it failed or
+// gave no answer in time (it may still have been taken).
+async function boundedClaim(claim, id, timeoutMs) {
+  let timer = null;
+  const late = new Promise((resolve) => { timer = setTimeout(() => resolve(null), timeoutMs); });
+  try {
+    return await Promise.race([Promise.resolve().then(() => claim(id)), late]);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
- * The lost answers not told of yet in this browser (`told`: their ids), and
- * the ids to keep: those still listed (a lost answer is listed for a day).
+ * Tells each lost answer once for the person, in the browser that claims it
+ * first on the relay (`claim(id)`: `{ told }`, `{ gone: true }` for an id the
+ * relay does not keep, null or a throw when it failed). A lost answer the
+ * relay says is told (`toldAt`) is not claimed. `storage` holds this
+ * browser's mark, shared by its tabs: an id in it was told here before, and
+ * is claimed with nothing told; one whose claim failed or gave no answer in
+ * `timeoutMs` is told unless the mark has it, and marked (told twice at
+ * worst, never not at all). A claim another browser or tab took first, or one
+ * for an answer gone or no longer listed, tells nothing. `claiming`: ids whose
+ * claim is on its way, passed over. Resolves to what to tell: [{ held, relay }].
  */
-export function lostAnswersToTell(relays, told = []) {
-  const known = new Set(Array.isArray(told) ? told.map(toText) : []);
-  const fresh = [];
-  const keep = [];
+export async function tellLostAnswersOnce({ relays, storage, claim, claiming = new Set(), timeoutMs = LOST_TOLD_TIMEOUT_MS }) {
+  const lost = [];
   for (const relay of Array.isArray(relays) ? relays : []) {
     for (const held of Array.isArray(relay?.held) ? relay.held : []) {
-      if (toText(held?.state) !== 'lost' || !toText(held?.id)) continue;
-      keep.push(toText(held.id));
-      if (!known.has(toText(held.id))) fresh.push({ held, relay });
+      if (toText(held?.state) === 'lost' && toText(held?.id)) lost.push({ held, relay, id: toText(held.id) });
     }
   }
-  return { fresh, keep };
+  // The mark keeps what is still listed (a lost answer is listed for a day).
+  const listed = new Set(lost.map(({ id }) => id));
+  const before = readLostMark(storage);
+  const kept = before.filter((id) => listed.has(id));
+  writeLostMark(storage, kept, before);
+  const marked = new Set(kept);
+  const claims = lost.filter(({ held, id }) => !held.toldAt && !claiming.has(id));
+  if (!claims.length) return [];
+  for (const { id } of claims) claiming.add(id);
+  try {
+    const answers = await Promise.all(claims.map(({ id }) => boundedClaim(claim, id, timeoutMs)));
+    // Taken here, or not known to be taken elsewhere.
+    const taken = claims.filter((_, at) => !(answers[at]?.told === false || answers[at]?.gone === true));
+    // Read again: another tab may have marked one meanwhile.
+    const now = readLostMark(storage);
+    writeLostMark(storage, [...new Set([...now, ...taken.map(({ id }) => id)])], now);
+    return taken.filter(({ id }) => !marked.has(id) && !now.includes(id)).map(({ held, relay }) => ({ held, relay }));
+  } finally {
+    for (const { id } of claims) claiming.delete(id);
+  }
 }
 
 /** The line that tells of a lost answer, once. */

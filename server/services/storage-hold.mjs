@@ -29,7 +29,7 @@
  * Event triggers still write a run row while held; the row starts on poke.
  */
 import { STORAGE_HOLD_CODE, registerStorageHoldRoutes } from '../routes/storage-hold-routes.mjs';
-import { createStorageHealthService, freeBytesOf, isStorageError, setStorageErrorHandler } from './storage-health-service.mjs';
+import { createStorageHealthService, isStorageError, setStorageErrorHandler, watchedFreeBytes, watchedSpace } from './storage-health-service.mjs';
 import { createStorageHoldSignals } from './storage-hold-signals.mjs';
 
 export { STORAGE_HOLD_CHECK_PATH, STORAGE_HOLD_CODE } from '../routes/storage-hold-routes.mjs';
@@ -160,7 +160,7 @@ export function createStorageHold({
    */
   function startWith(steps, signals = null) {
     service.start();
-    const told = signals ? createStorageHoldSignals({ ...signals, freeBytes: () => freeBytesOf(dataDir, health.fsImpl), clock, logger }).steps : {};
+    const told = signals ? createStorageHoldSignals({ ...signals, freeBytes: () => watchedFreeBytes(dataDir, health.fsImpl), clock, logger }).steps : {};
     resumeSteps = (steps || signals) ? { ...told, ...(steps || {}) } : null;
     if (resumeSteps && service.held) runStep('entered', service.state());
     if (resumeSteps && resumeWaiting) {
@@ -232,8 +232,9 @@ export function createStorageHold({
    */
   function stopStartOnStorageError(error, where, { release = releaseOnStop, code = stopCode } = {}) {
     if (!isStorageError(error)) return false;
-    const free = freeBytesOf(dataDir);
-    logger?.error?.(`[storage-hold] Not starting: ${where} failed with ${error.code} (${free == null ? 'free space unknown' : `${Math.floor(free / (1024 * 1024))} MB free`} on the volume of ${dataDir}). Free space there and start the relay again.`);
+    // The data folder's volume, or tmp/'s when a link there leads to one with less room.
+    const { freeBytes: free, dir } = watchedSpace(dataDir, health.fsImpl);
+    logger?.error?.(`[storage-hold] Not starting: ${where} failed with ${error.code} (${free == null ? 'free space unknown' : `${Math.floor(free / (1024 * 1024))} MB free`} on the volume of ${dir}). Free space there and start the relay again.`);
     try { release(); } catch {}
     exit(code);
     return true;

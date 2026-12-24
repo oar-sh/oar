@@ -21,12 +21,13 @@ import { BROWSER_OP_NAMES } from '../../shared/browser-link-protocol.mjs';
 import { OPENAI_IMAGE_BACKGROUNDS, OPENAI_IMAGE_OUTPUT_FORMATS } from '../../shared/openai-image-options.mjs';
 import {
   REMOTE_RELAY_CALL_FAILED,
-  REMOTE_RELAY_TOOL_DESCRIPTION,
   REMOTE_RELAY_TOOL_INPUT_SCHEMA,
   REMOTE_RELAY_TOOL_NAME,
   executeRemoteRelayTool,
   formatRemoteRelayToolResult,
+  remoteRelayToolDescription,
 } from '../../shared/remote-relay-tool-core.mjs';
+import { REMOTE_RELAY_NOTIFY_ACTION, REMOTE_RELAY_NOTIFY_FORWARD_REPLY_DESCRIPTION, remoteRelayNotifyOffered } from '../../shared/remote-relay-notify.mjs';
 
 // zod as the installed Claude SDK carries it: the tool schemas go to that SDK.
 const { z } = await loadAgentSdk('claude');
@@ -235,11 +236,20 @@ export const REMOTE_RELAY_TOOL_ZOD_SHAPE = {
 // or name it in `ignored` (the other actions). The loose object lets it through.
 export const REMOTE_RELAY_TOOL_ZOD_SCHEMA = z.looseObject(REMOTE_RELAY_TOOL_ZOD_SHAPE);
 
-export function createRemoteRelayToolDefinition({ api, getConversationId = () => '', dbg = () => {} } = {}) {
+// With notify offered (a relay where Telegram is set up): its action and forward_reply too.
+function notifyZodSchema() {
+  return z.looseObject({
+    ...REMOTE_RELAY_TOOL_ZOD_SHAPE,
+    action: z.enum([...REMOTE_RELAY_ACTIONS, REMOTE_RELAY_NOTIFY_ACTION]).describe(FIELDS.action.description),
+    forward_reply: z.boolean().optional().describe(REMOTE_RELAY_NOTIFY_FORWARD_REPLY_DESCRIPTION),
+  });
+}
+
+export function createRemoteRelayToolDefinition({ api, getConversationId = () => '', dbg = () => {}, notify = remoteRelayNotifyOffered() } = {}) {
   return {
     name: REMOTE_RELAY_TOOL_NAME,
-    description: REMOTE_RELAY_TOOL_DESCRIPTION,
-    inputSchema: REMOTE_RELAY_TOOL_ZOD_SCHEMA,
+    description: remoteRelayToolDescription({ notify }),
+    inputSchema: notify ? notifyZodSchema() : REMOTE_RELAY_TOOL_ZOD_SCHEMA,
     // `extra.signal` is the MCP request's: the SDK aborts it when the CLI
     // cancels the call (a Stop interrupting the turn) or the process's MCP
     // transport closes, and the pending relay request goes with it.

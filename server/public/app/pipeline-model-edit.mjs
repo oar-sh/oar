@@ -19,6 +19,8 @@
 // the bodies of fanoutPlan (shared/pipeline-fanout.mjs) in fanoutFrames,
 // which the browser cannot import (pipeline-model-edit.test.mjs compares).
 
+import { LAYOUT_GAPS, NODE_GEOMETRY, layeredLayout } from './pipeline-layout.mjs';
+
 export const SEGMENT_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 export const RESERVED_SEGMENT_KEYS = Object.freeze(['inputs', 'run', 'secret', 'controls']);
 export const PORT_NAME_RE = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/;
@@ -28,7 +30,7 @@ const CONTROL_REFERENCE_RE = /^controls\.([A-Za-z0-9][A-Za-z0-9_-]{0,63})$/;
 /** The pseudo segment of the pipeline's own inputs on the canvas. */
 export const INPUTS_NODE = 'inputs';
 
-// Grid of the auto layout, in canvas units.
+// Grid of a segment placed among placed ones, in canvas units.
 export const LAYOUT_GRID = Object.freeze({ x: 40, y: 40, columnWidth: 260, rowHeight: 150 });
 
 const isMap = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -554,12 +556,59 @@ export function hasPermanentExecutor(model) {
 
 // ─── Layout ──────────────────────────────────────────────────────────────────
 
+/** A node's box size as the canvas draws it (pipeline-canvas.mjs nodeSize). */
+function boxSizeOf(model, schema, node) {
+  const segment = segmentsOf(model)[node];
+  const rows = node === INPUTS_NODE
+    ? pipelineInputPorts(model).length
+    : Math.max(segmentInputPorts(segment).length, segmentOutputPorts(segment, schema).length);
+  return { width: NODE_GEOMETRY.width, height: NODE_GEOMETRY.head + Math.max(rows, 1) * NODE_GEOMETRY.row + NODE_GEOMETRY.pad };
+}
+
 /**
- * Positions for every node: the ones in `layout`, and for the rest columns
- * by wire depth (the inputs node first), rows in file order. Answers a Map
- * node → [x, y]; `placed` says whether any node had no position.
+ * Arrange: a position for every node, laid out in columns (pipeline-layout.mjs
+ * layeredLayout), wires and routes both pulling. Answers a Map node → [x, y].
  */
-export function layoutOf(model) {
+export function arrangedPositions(model, schema = null) {
+  const segments = Object.keys(segmentsOf(model)).filter((key) => isMap(segmentsOf(model)[key]));
+  const nodes = [...(pipelineInputPorts(model).length ? [INPUTS_NODE] : []), ...segments];
+  const portY = (index) => NODE_GEOMETRY.head + index * NODE_GEOMETRY.row + NODE_GEOMETRY.row / 2;
+  const outputIndex = (node, port) => (node === INPUTS_NODE ? pipelineInputPorts(model) : segmentOutputPorts(segmentsOf(model)[node], schema)).findIndex((p) => p.name === port);
+  const edges = edgesOf(model).map((edge) => (edge.kind === 'wire'
+    ? {
+      from: edge.from.node,
+      to: edge.to.node,
+      fromY: portY(Math.max(0, outputIndex(edge.from.node, edge.from.port))),
+      toY: portY(Math.max(0, segmentInputPorts(segmentsOf(model)[edge.to.node]).findIndex((p) => p.name === edge.to.port))),
+    }
+    : { from: edge.from.node, to: edge.to.node }));
+  const groups = fanoutFrames(model).map(({ fanout, body, join }) => [fanout, ...body, ...(join ? [join] : [])]);
+  return layeredLayout({
+    nodes,
+    edges,
+    sizeOf: (node) => boxSizeOf(model, schema, node),
+    groups,
+    first: nodes[0] === INPUTS_NODE ? INPUTS_NODE : null,
+  });
+}
+
+/** The model with every node arranged anew (the Arrange button). */
+export function arrangeModel(model, schema = null) {
+  const next = clone(model);
+  const positions = arrangedPositions(model, schema);
+  if (!positions.size) return next;
+  next.layout = Object.fromEntries(positions);
+  return next;
+}
+
+/**
+ * Positions for every node: the ones in `layout`. With none at all (a new
+ * or an imported text), all are arranged (arrangedPositions); a node
+ * without one among nodes with one goes in its wire-depth column, in the
+ * first free room from the top. Answers a Map node → [x, y]; `placed` says
+ * whether any node had no position.
+ */
+export function layoutOf(model, schema = null) {
   const segments = Object.keys(segmentsOf(model)).filter((key) => isMap(segmentsOf(model)[key]));
   const given = isMap(model?.layout) ? model.layout : {};
   const valid = (at) => Array.isArray(at) && at.length === 2 && at.every((n) => typeof n === 'number' && Number.isFinite(n));
@@ -568,6 +617,7 @@ export function layoutOf(model) {
   const missing = nodes.filter((node) => !valid(given[node]));
   for (const node of nodes) if (valid(given[node])) out.set(node, [...given[node]]);
   if (!missing.length) return { positions: out, placed: false };
+  if (missing.length === nodes.length) return { positions: arrangedPositions(model, schema), placed: true };
 
   const depth = new Map();
   const incoming = new Map(segments.map((key) => [key, []]));
@@ -583,19 +633,32 @@ export function layoutOf(model) {
     depth.set(key, value);
     return value;
   };
-  const rows = new Map();
+  const taken = [...out].map(([node, at]) => ({ x: at[0], y: at[1], ...boxSizeOf(model, schema, node) }));
+  const gap = LAYOUT_GAPS.row;
   for (const node of missing) {
     const column = node === INPUTS_NODE ? 0 : depthOf(node);
-    const row = rows.get(column) || 0;
-    rows.set(column, row + 1);
-    out.set(node, [LAYOUT_GRID.x + column * LAYOUT_GRID.columnWidth, LAYOUT_GRID.y + row * LAYOUT_GRID.rowHeight]);
+    const x = LAYOUT_GRID.x + column * LAYOUT_GRID.columnWidth;
+    const size = boxSizeOf(model, schema, node);
+    // Down from the top, past every box this one (with the gap) would touch.
+    let y = LAYOUT_GRID.y;
+    for (let moved = true; moved;) {
+      moved = false;
+      for (const box of taken) {
+        if (x < box.x + box.width + gap && box.x < x + size.width + gap && y < box.y + box.height + gap && box.y < y + size.height + gap) {
+          y = box.y + box.height + gap;
+          moved = true;
+        }
+      }
+    }
+    out.set(node, [x, y]);
+    taken.push({ x, y, ...size });
   }
   return { positions: out, placed: true };
 }
 
 /** Writes positions for every node without one (the auto layout of an imported text) into `layout`. */
-export function withAutoLayout(model) {
-  const { positions, placed } = layoutOf(model);
+export function withAutoLayout(model, schema = null) {
+  const { positions, placed } = layoutOf(model, schema);
   if (!placed) return model;
   const next = clone(model);
   next.layout = Object.fromEntries(positions);

@@ -18,6 +18,7 @@ import {
   stripTerminalEscapes,
   tailOf,
 } from './cli-process-runner.mjs';
+import { restoreSqliteTempEnv } from './database-file.mjs';
 
 export {
   CLI_SPAWN_DISABLED_ERROR,
@@ -205,8 +206,8 @@ export function createClaudeAuthService({
   function buildSpawnEnv() {
     // A plain copy of the relay environment: CLAUDE_CONFIG_DIR (and HOME) come
     // along, so status/login/logout all address the same config root the
-    // workers read.
-    return { ...env };
+    // workers read. Its temp folder is the system's, not the relay's data/tmp.
+    return restoreSqliteTempEnv({ ...env }, { env });
   }
 
   function cliSpawnsDisabled() {

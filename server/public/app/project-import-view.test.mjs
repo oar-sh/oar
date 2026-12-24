@@ -88,8 +88,8 @@ test('the bootstrap\'s projectImport: trimmed, the key lowercase, repo and branc
 });
 
 test('a refused start shows the relay\'s words', () => {
-  const error = Object.assign(new Error('fallback'), { payload: { error: 'Switch on Settings → Relays → Agent sessions first.', code: 'IMPORT_NEEDS_RELAY_TOOL' } });
-  assert.equal(projectImportStartError(error), 'Switch on Settings → Relays → Agent sessions first.');
+  const error = Object.assign(new Error('fallback'), { payload: { error: 'Switch relay_tool on in Settings → Tools first.', code: 'IMPORT_NEEDS_RELAY_TOOL' } });
+  assert.equal(projectImportStartError(error), 'Switch relay_tool on in Settings → Tools first.');
   assert.equal(projectImportStartError(new Error('No answer')), 'No answer');
   assert.equal(projectImportStartError(null), 'The import could not start.');
 });

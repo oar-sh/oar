@@ -52,20 +52,40 @@ function fadeWidth(strip) {
  */
 export function revealTab(strip, tab) {
   if (!strip || !tab || !strip.contains(tab)) return;
-  const room = strip.scrollWidth - strip.clientWidth;
-  if (room > EDGE_SLACK_PX) {
-    const stripBox = strip.getBoundingClientRect();
-    const tabBox = tab.getBoundingClientRect();
-    const margin = fadeWidth(strip);
-    const left = tabBox.left - stripBox.left - strip.clientLeft;
-    const right = left + tabBox.width;
-    let next = strip.scrollLeft;
-    if (left - margin < 0) next += left - margin;
-    else if (right + margin > strip.clientWidth) next += right + margin - strip.clientWidth;
-    next = Math.max(0, Math.min(room, next));
-    if (Math.abs(next - strip.scrollLeft) >= 0.5) strip.scrollLeft = next;
-  }
+  const next = revealOffset(strip, tab);
+  if (next !== null) strip.scrollLeft = next;
   syncTabStripFade(strip);
+}
+
+/** The scroll that shows `tab` whole and clear of the fade, or null when it shows so now (or nothing overflows). */
+function revealOffset(strip, tab) {
+  const room = strip.scrollWidth - strip.clientWidth;
+  if (!(room > EDGE_SLACK_PX)) return null;
+  const stripBox = strip.getBoundingClientRect();
+  const tabBox = tab.getBoundingClientRect();
+  const margin = fadeWidth(strip);
+  const left = tabBox.left - stripBox.left - strip.clientLeft;
+  const right = left + tabBox.width;
+  let next = strip.scrollLeft;
+  if (left - margin < 0) next += left - margin;
+  else if (right + margin > strip.clientWidth) next += right + margin - strip.clientWidth;
+  next = Math.max(0, Math.min(room, next));
+  return Math.abs(next - strip.scrollLeft) >= 0.5 ? next : null;
+}
+
+/**
+ * Runs `change`, which makes tabs of the strip wider or narrower (a dot that
+ * comes or goes), and keeps the selected tab in view when it was before. A
+ * strip the person scrolled away from it stays where it is; one that fits
+ * does not move. Answers what `change` answers.
+ */
+export function keepSelectedTabInView(strip, change) {
+  const selected = strip?.querySelector?.('[aria-selected="true"]') || null;
+  const wasInView = Boolean(selected) && strip.contains(selected) && revealOffset(strip, selected) === null;
+  const result = change();
+  if (wasInView) revealTab(strip, selected);
+  else if (strip) syncTabStripFade(strip);
+  return result;
 }
 
 /** Each strip under `root`: its selected tab in view, its fade marked. */

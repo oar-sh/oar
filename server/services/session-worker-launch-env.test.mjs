@@ -16,6 +16,7 @@ import {
   mintStepTokenWithKey,
 } from '../../shared/relay-credentials.mjs';
 import { SESSION_TOOLS_ENV } from '../../shared/session-tools.mjs';
+import { REMOTE_RELAY_NOTIFY_ENV } from '../../shared/remote-relay-notify.mjs';
 
 // A session worker's launch environment with a tools policy: the
 // policy and the step token only for a conversation that has one, under a
@@ -30,7 +31,7 @@ const FAKE_API_KEY = 'k'.repeat(40);
  * stored policy per conversation, `base` extra variables of the relay's base
  * environment. Records what the deps were asked for.
  */
-function makeLaunch({ provider = 'claude', policies = {}, base = {}, mintStepToken = null, session = { sdk: 'sdk-1', conversation: 'conv-1' }, toolsJson = {} } = {}) {
+function makeLaunch({ provider = 'claude', policies = {}, base = {}, mintStepToken = null, session = { sdk: 'sdk-1', conversation: 'conv-1' }, toolsJson = {}, hasTelegramBot = undefined } = {}) {
   const asked = { policy: [], step: [] };
   const row = session ? { conversation_id: session.conversation, provider_type: provider, provider_model: 'model-x' } : null;
   const stmts = {
@@ -58,6 +59,7 @@ function makeLaunch({ provider = 'claude', policies = {}, base = {}, mintStepTok
       asked.step.push(id);
       return mintStepTokenWithKey(KEY, id);
     }),
+    ...(hasTelegramBot ? { hasTelegramBot } : {}),
   });
   return { launch, asked };
 }
@@ -203,4 +205,12 @@ test('workers keep the user\'s temp folder: the data folder\'s tmp/ the relay po
     }
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('OAR_TELEGRAM_NOTIFY only while Telegram is set up; an inherited one never passes; a failing check counts as none', () => {
+  const env = (options) => makeLaunch({ base: { [REMOTE_RELAY_NOTIFY_ENV]: '1' }, ...options }).launch.buildSessionWorkerLaunchEnvWithAgentToken('sdk-1');
+  assert.equal(REMOTE_RELAY_NOTIFY_ENV in env({}), false, 'no check given');
+  assert.equal(REMOTE_RELAY_NOTIFY_ENV in env({ hasTelegramBot: () => false }), false);
+  assert.equal(REMOTE_RELAY_NOTIFY_ENV in env({ hasTelegramBot: () => { throw new Error('not wired yet'); } }), false);
+  assert.equal(env({ hasTelegramBot: () => true })[REMOTE_RELAY_NOTIFY_ENV], '1');
 });

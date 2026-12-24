@@ -5,9 +5,12 @@
 // agent token and another relay's request are refused, and no route answers
 // a value.
 //
-//   GET    /api/settings/secrets         the names and times
-//   PUT    /api/settings/secrets/:name   set or replace ({ value }): 201 new,
-//                                        200 replaced
+//   GET    /api/settings/secrets         the names, descriptions and times
+//   PUT    /api/settings/secrets/:name   set or replace ({ value, description? }):
+//                                        201 new, 200 replaced; { description }
+//                                        alone changes (null or '' clears) the
+//                                        description of a set secret (404 when
+//                                        not set), its value untouched
 //   DELETE /api/settings/secrets/:name   delete (404 when not set)
 
 import { REMOTE_RELAY_ERROR_CODES } from '../../shared/remote-relay-contract.mjs';
@@ -60,8 +63,13 @@ export function registerRelaySecretRoutes(app, { auth, secrets, remoteRelayInbou
   app.get(RELAY_SECRET_ROUTE_PATHS.list, auth, handle('list', () => ({ body: { ok: true, secrets: store().listNames() } })));
 
   app.put(RELAY_SECRET_ROUTE_PATHS.one, auth, handle('set', (req) => {
-    const value = isPlainObject(req.body) ? req.body.value : undefined;
-    const { created, secret } = store().set(String(req.params.name || ''), value);
+    const body = isPlainObject(req.body) ? req.body : {};
+    const name = String(req.params.name || '');
+    const hasDescription = Object.hasOwn(body, 'description');
+    if (body.value === undefined && hasDescription) {
+      return { body: { ok: true, created: false, secret: store().describe(name, body.description) } };
+    }
+    const { created, secret } = store().set(name, body.value, hasDescription ? { description: body.description } : {});
     return { status: created ? 201 : 200, body: { ok: true, created, secret } };
   }));
 

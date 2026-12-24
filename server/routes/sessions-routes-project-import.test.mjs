@@ -17,7 +17,7 @@ import { registerSessionsRoutes } from './sessions-routes.mjs';
 import { createProjectService, PROJECT_ERRORS } from '../services/project-service.mjs';
 import { createSessionProjectRefs } from '../services/session-project-ref.mjs';
 import { projectImportPrompt } from '../services/project-import-start.mjs';
-import { IMPORT_START_CODES, importStartRefusal } from '../services/project-import-start.mjs';
+import { IMPORT_START_CODES, importStartRefusal, relayToolOffered } from '../services/project-import-start.mjs';
 import { INBOX_REMOTE_CHANGED_EVENT, PROJECTS_CHANGED_EVENT } from '../../shared/relay-asks.mjs';
 
 // The start of a project import through POST /api/conversation/bootstrap
@@ -49,15 +49,16 @@ function createMockApp() {
   return { routes, get: record('GET'), post: record('POST'), patch: record('PATCH'), put: record('PUT'), delete: record('DELETE'), use() {} };
 }
 
-// `paired`: the relays this one is paired with (relay_tool is offered while
-// there is one); `agentSessions`: the app_settings switch.
-function setup(t, { paired = [WIN], agentSessions = null } = {}) {
+// `paired`: the relays this one is paired with; `agentSessions`: the
+// app_settings switch; `settings`: more app_settings rows ([key, value]).
+function setup(t, { paired = [WIN], agentSessions = null, settings = [] } = {}) {
   const folder = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'project-import-')));
   t.after(() => fs.rmSync(folder, { recursive: true, force: true }));
   const db = new Database(':memory:');
   applySchema(db);
-  if (agentSessions !== null) {
-    db.prepare('INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)').run('agent_sessions_enabled', agentSessions, '2026-11-20T10:00:00.000Z');
+  const rows = agentSessions === null ? settings : [['agent_sessions_enabled', agentSessions], ...settings];
+  for (const [key, value] of rows) {
+    db.prepare('INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)').run(key, value, '2026-11-20T10:00:00.000Z');
   }
   const stmts = { ...createSessionRepository(db), ...createMessageRepository(db) };
   const repository = createRemoteRelayRepository(db);
@@ -403,20 +404,42 @@ test('the key backends (Claude API, DeepSeek) are not offered for an import: ref
   assert.equal(importStartRefusal({ person: true, providerType: 'claude', folder: '/home/dev/demo', offered: true }), null);
 });
 
-test('without relay_tool (no paired relay, Agent sessions off) the start is refused with the setting named; with Agent sessions on it goes', async (t) => {
-  for (const agentSessions of [null, 'false']) {
+test('with no paired relay and Agent sessions off or on the import goes: its project actions need relay_tool, not the setting', async (t) => {
+  for (const agentSessions of [null, 'false', 'true']) {
     const fx = setup(t, { paired: [], agentSessions });
+    const out = await fx.start({ projectImport: WALNUT });
+    assert.equal(out.status, 200, `agent sessions ${agentSessions}: ${JSON.stringify(out.body)}`);
+    assert.equal(out.body.projectImport.key, 'walnut');
+  }
+});
+
+test('with relay_tool off in the tool defaults for the import\'s provider the start is refused with Settings → Tools named, nothing created', async (t) => {
+  const off = JSON.stringify({ relay_tool: false });
+  for (const settings of [[['tools_default', off]], [['tools_default:github', off]]]) {
+    const fx = setup(t, { settings });
     const before = fx.counts();
     const out = await fx.start({ projectImport: WALNUT });
     assert.equal(out.status, 409, JSON.stringify(out.body));
     assert.equal(out.body.code, IMPORT_START_CODES.needsRelayTool);
-    assert.match(out.body.error, /Settings → Relays → Agent sessions/);
-    assertNothing(fx, before, `agent sessions ${agentSessions}`);
+    assert.match(out.body.error, /off for new Copilot sessions: switch relay_tool on in Settings → Tools \(the Copilot column\)/);
+    assert.doesNotMatch(out.body.error, /Agent sessions/);
+    assert.match(out.body.error, /No project or conversation was created\.$/);
+    assertNothing(fx, before, settings[0][0]);
   }
-  const fx = setup(t, { paired: [], agentSessions: 'true' });
-  const out = await fx.start({ projectImport: WALNUT });
-  assert.equal(out.status, 200, JSON.stringify(out.body));
-  assert.equal(out.body.projectImport.key, 'walnut');
+  // The provider's own default on goes over a global off; another provider's off is not this one's.
+  for (const settings of [[['tools_default', off], ['tools_default:github', JSON.stringify({ relay_tool: true })]], [['tools_default:claude', off]]]) {
+    const out = await setup(t, { settings }).start({ projectImport: WALNUT });
+    assert.equal(out.status, 200, `${JSON.stringify(settings)}: ${JSON.stringify(out.body)}`);
+  }
+  // Each import provider is named with its place on the Tools page.
+  for (const [providerType, place] of [['github', /Copilot sessions: .*\(the Copilot column\)/], ['claude', /Claude sessions: .*\(the Claude column\)/], ['openai', /OpenAI sessions: .*\(the Global column\)/]]) {
+    const refused = importStartRefusal({ person: true, providerType, folder: '/home/dev/demo', offered: false });
+    assert.equal(refused?.body.code, IMPORT_START_CODES.needsRelayTool, providerType);
+    assert.match(refused.body.error, place, providerType);
+  }
+  assert.equal(relayToolOffered(null), true, 'nothing stored: every tool on');
+  assert.equal(relayToolOffered({ relay_tool: true, preview: false }), true);
+  assert.equal(relayToolOffered({ relay_tool: false }), false);
 });
 
 test('an import without a folder is refused: IMPORT_FOLDER_REQUIRED, nothing created', async (t) => {

@@ -22,6 +22,7 @@ import os from 'os';
 import path from 'path';
 
 import { killTree, runToCompletion, tailOf } from './cli-process-runner.mjs';
+import { restoreSqliteTempEnv } from './database-file.mjs';
 
 export const BETTER_SQLITE3_PREBUILD_PLATFORMS = Object.freeze(['linux', 'darwin', 'win32']);
 export const BETTER_SQLITE3_PREBUILD_ARCHS = Object.freeze(['x64', 'arm64']);
@@ -147,8 +148,9 @@ export function resolveNodeGypInvocation({
   const nodeDir = pathImpl.dirname(String(execPath || ''));
   const separator = platform === 'win32' ? ';' : ':';
   const pathKey = Object.keys(env || {}).find((key) => key.toUpperCase() === 'PATH') || 'PATH';
-  // node-gyp runs `node` from the gyp files: this Node first on its PATH.
-  const childEnv = { ...env, [pathKey]: [nodeDir, String(env?.[pathKey] || '')].filter(Boolean).join(separator) };
+  // node-gyp runs `node` from the gyp files: this Node first on its PATH;
+  // the system's TEMP, not the data folder's tmp/ the relay points SQLite at.
+  const childEnv = { ...restoreSqliteTempEnv({ ...env }, { env }), [pathKey]: [nodeDir, String(env?.[pathKey] || '')].filter(Boolean).join(separator) };
   // Node for Termux has no android_ndk_path in its common.gypi, which gyp
   // then refuses as undefined; an empty one builds with Termux's own clang.
   if (platform === 'android' && !/\bandroid_ndk_path=/.test(String(env?.GYP_DEFINES || ''))) {
@@ -171,7 +173,7 @@ export function resolveNodeGypInvocation({
 export function npmGlobalRoot({ env = process.env, platform = process.platform, execFileImpl = defaultExecFile } = {}) {
   return new Promise((resolve) => {
     try {
-      execFileImpl('npm', ['root', '-g'], { env, timeout: 30_000, windowsHide: true, ...(platform === 'win32' ? { shell: true } : {}) }, (error, stdout) => {
+      execFileImpl('npm', ['root', '-g'], { env: restoreSqliteTempEnv({ ...env }, { env }), timeout: 30_000, windowsHide: true, ...(platform === 'win32' ? { shell: true } : {}) }, (error, stdout) => {
         const root = error ? '' : String(stdout || '').trim().split(/\r?\n/).pop().trim();
         resolve(root && (platform === 'win32' ? path.win32 : path.posix).isAbsolute(root) ? root : null);
       });

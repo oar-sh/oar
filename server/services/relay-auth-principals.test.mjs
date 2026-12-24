@@ -709,7 +709,7 @@ function fakeGroups() {
   };
 }
 
-test('host-local script path: group moves and the queued restart work with OAR_AGENT_TOKEN; restart now, shutdown and settings writes are 403', async () => {
+test('host-local script path: group moves of its own session and the queued restart work with OAR_AGENT_TOKEN; another session\'s move, restart now, shutdown and settings writes are 403', async () => {
   const { store, cleanup } = makeStore();
   const app = express();
   app.set('trust proxy', 'loopback');
@@ -729,19 +729,28 @@ test('host-local script path: group moves and the queued restart work with OAR_A
       requestRelayShutdown: (args) => { shutdowns.push(args); return { accepted: true, status: 'queued' }; },
       cancelRelayShutdown: () => ({ cancelled: true }),
     }));
-    registerConversationGroupRoutes(app, { auth: relayAuth.auth, io: { emit() {} }, conversationGroups: groups, remoteRelayInbound: null });
+    const rows = new Map([['conv-1', { id: 'conv-1', status: 'active' }], ['conv-deploy', { id: 'conv-deploy', status: 'active' }]]);
+    const stmts = { getConv: { get: (id) => rows.get(id) || null }, getConvBySdkSessionId: { get: () => null } };
+    registerConversationGroupRoutes(app, { auth: relayAuth.auth, io: { emit() {} }, conversationGroups: groups, remoteRelayInbound: null, stmts });
     app.post('/api/settings/openai', relayAuth.auth, (_req, res) => res.json({ ok: true }));
     const relay = await listen(app);
     try {
       const agentToken = store.mintAgentToken({ kind: 's', subject: 'conv-deploy' });
       const asScript = bearer(agentToken);
 
-      const moved = await relay.call('/api/conversation/conv-1/group', { method: 'PUT', headers: asScript, body: { groupId: 'grp-existing' } });
+      // Another session: through relay_tool update_session, nothing moved here.
+      for (const method of ['PUT', 'DELETE']) {
+        const other = await relay.call('/api/conversation/conv-1/group', { method, headers: asScript, body: { groupId: 'grp-existing' } });
+        assert.equal(other.status, 403, method);
+        assert.equal((await other.json()).code, 'AUTH_RELAY_TOOL_REQUIRED', method);
+      }
+      assert.equal(groups.calls.length, 0, 'another session was not moved');
+      const moved = await relay.call('/api/conversation/conv-deploy/group', { method: 'PUT', headers: asScript, body: { groupId: 'grp-existing' } });
       assert.equal(moved.status, 200, await moved.clone().text());
-      assert.deepEqual(groups.calls.at(-1), { conversationId: 'conv-1', groupId: 'grp-existing', options: { keepOwnerGroups: true } });
-      const unknown = await relay.call('/api/conversation/conv-1/group', { method: 'PUT', headers: asScript, body: { groupId: 'grp-new' } });
+      assert.deepEqual(groups.calls.at(-1), { conversationId: 'conv-deploy', groupId: 'grp-existing', options: { keepOwnerGroups: true } });
+      const unknown = await relay.call('/api/conversation/conv-deploy/group', { method: 'PUT', headers: asScript, body: { groupId: 'grp-new' } });
       assert.equal(unknown.status, 404, 'a group that does not exist is refused for agents');
-      const out = await relay.call('/api/conversation/conv-1/group', { method: 'DELETE', headers: asScript });
+      const out = await relay.call('/api/conversation/conv-deploy/group', { method: 'DELETE', headers: asScript });
       assert.equal(out.status, 200);
       const create = await relay.call('/api/conversation-groups', { method: 'POST', headers: asScript, body: { name: 'New', conversationIds: ['conv-1'] } });
       assert.equal(create.status, 403, 'creating a group is the person\'s');

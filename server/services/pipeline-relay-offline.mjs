@@ -1,7 +1,8 @@
 'use strict';
 
-// Steps on a paired relay that cannot be reached (`offline: skip`), and the
-// live state of a pairing for a branch's `relay <name> online|offline`.
+// Steps on a paired relay that cannot be reached (`offline: skip`), the
+// live state of a pairing for a branch's `relay <name> online|offline`, and
+// the other skip by a step's own policy, `failure: { skip: true }` (at the end).
 //
 // - A step whose segment says `offline: skip` (a script with `relay:`, a
 //   `pipeline` call with `relay:`) ends as skipped when its relay cannot be
@@ -345,3 +346,138 @@ export function createRelayStates({
 export const relayRead = (state) => ({
   name: state.relay, state: !state.known ? 'unknown' : state.online ? 'online' : 'offline', probed: !!state.probed, lastSeenAt: state.lastSeenAt || null,
 });
+
+// -- failure.skip -----------------------------------------------------------
+//
+// `failure: { skip: true }`: a step that failed and has no retries left ends
+// as skipped instead of holding the run, its error kept with the marker
+// `after: 'failure'` (set by the engine only); what needs its outputs is
+// skipped as for any skipped step. Not together with `failure.then`.
+//
+// Some failures are never skipped: they hold as without the key. Every code
+// a step can fail with stands in exactly one of the two lists below, so a new
+// code is judged on purpose (pipeline-failure-skip.test.mjs walks the fail
+// sites). A code in neither list (a script's own code, a file error) skips.
+
+/** The marker in a skipped step's error_json: { ...error, after: 'failure' }. */
+export const SKIPPED_AFTER_FAILURE = 'failure';
+
+/** The child run's own error code when its owner stopped it (controlRun stop). */
+export const CHILD_STOPPED_CODE = 'child_stopped';
+
+/** Failures that hold even with failure.skip: a decision of a person or an agent, a relay restart, a bug. */
+export const FAILURE_SKIP_EXEMPT_CODES = Object.freeze([
+  // Cancelled or stopped on purpose (cancel_step; a child cancelled by hand, by an agent, on the paired relay; a child stopped by its owner).
+  'cancelled_by_control',
+  'child_cancelled',
+  CHILD_STOPPED_CODE,
+  // Stopped at a card when the stop itself did not go through.
+  'executor_window',
+  'image_limit',
+  'audio_limit',
+  // A relay restart: retried always, or work that may have happened and is not sent again.
+  'lost_on_restart',
+  'interrupted_not_resent',
+  'audio_interrupted',
+  // A bug, or a relay that cannot run the segment type: never swallowed.
+  'handler_error',
+  'no_handler',
+]);
+
+/** Failures a step with failure.skip ends as skipped for, once its retries are spent. */
+export const FAILURE_SKIPPED_CODES = Object.freeze([
+  'failed',
+  'agent_failed',
+  'port_check',
+  'input_check',
+  'input_file',
+  'timeout',
+  'control_unknown',
+  // Calls: the child failed or did not start; mistakes in the file, kept and shown (cycle, too deep, tree full).
+  'call_missing',
+  'call_failed',
+  'call_missing_remote',
+  'call_relay',
+  'PIPELINE_RUN_INVALID',
+  'PIPELINE_NOT_FOUND',
+  'PIPELINE_DELETED',
+  'child_failed',
+  'child_skipped',
+  'CALL_TOO_DEEP',
+  'CALL_CYCLE',
+  'CALL_TREE_FULL',
+  'fanout_too_many',
+  // Scripts.
+  'script_exit',
+  'script_start',
+  'script_unknown',
+  'script_args_cmd',
+  'cancelled', // a script ticket the paired relay ended (idle, stopped there)
+  'script_relay',
+  'script_ref_relay',
+  'PIPELINE_SCRIPTS_OFF',
+  // Segments: branch, check, placeholders, secrets, http.
+  'branch_no_match',
+  'branch_condition',
+  'placeholder',
+  'secret_missing',
+  'secret_store_unavailable',
+  'check_failed',
+  'check_verdict',
+  'http_failed',
+  'bad_request',
+  'private_address',
+  'dns_failed',
+  'response_too_large',
+  'http_status',
+  'network_error',
+  // Images and audio.
+  'image_prompt',
+  'image_input',
+  'image_turn',
+  'image_none',
+  'image_limits',
+  'audio_prompt',
+  'audio_provider',
+  'audio_request',
+  'audio_refused',
+  'audio_none',
+  'audio_limits',
+  'OPENAI_IMAGE_DAILY_CAP_REACHED',
+  'OPENAI_AUDIO_DAILY_CAP_REACHED',
+  // Executors: the session could not be made, reached or used.
+  'executor_failed',
+  'executor_cwd_refused',
+  'executor_ended',
+  'executor_not_built',
+  'executor_placeholder',
+  'executor_refused',
+  'executor_relay',
+  'executor_relay_permission',
+  'executor_session_gone',
+  'executor_type',
+  'executor_unavailable',
+  'checker_same_session',
+]);
+
+const EXEMPT = new Set(FAILURE_SKIP_EXEMPT_CODES);
+
+/** Whether a failure with this code may end its step as skipped (failure.skip). */
+export function failureMaySkip(code) {
+  return !EXEMPT.has(String(code || ''));
+}
+
+/** Whether a segment's failure policy asks to skip: skip true, no then. */
+export function skipsOnFailure(policy) {
+  return policy !== null && typeof policy === 'object' && policy.skip === true && policy.then === undefined;
+}
+
+/** Whether a skipped step's error says it was skipped after it failed. */
+export function skippedAfterFailure(error) {
+  return error?.after === SKIPPED_AFTER_FAILURE;
+}
+
+/** Whether a skipped step was skipped by its own policy (offline: skip, failure.skip), not by a branch. */
+export function skippedByPolicy(error) {
+  return error?.code === RELAY_OFFLINE_CODE || skippedAfterFailure(error);
+}

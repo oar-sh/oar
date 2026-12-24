@@ -337,9 +337,7 @@ test('a prompt from an agent of this relay gets its own reminder, and none of th
 
 // ─── The user's own words from a linked channel (the Telegram bot) ───────────
 
-const TELEGRAM_HINT = '<system_reminder>The user wrote this prompt in the Telegram chat linked to this relay\'s bot, and the bot passed it on: '
-  + 'these are the user\'s own words, not an agent\'s or another relay\'s. '
-  + 'Your final reply is sent back to that chat as plain text while this session stays linked to the bot.</system_reminder>';
+const TELEGRAM_HINT = '<system_reminder>The user wrote this from Telegram; your final reply goes back to that chat.</system_reminder>';
 
 function telegramRequest(body = {}) {
   return markRemoteRelayLoopbackRequest(withPrincipal({
@@ -398,9 +396,12 @@ test('the telegram mark cannot be claimed: not by body, body origin or header, f
   assert.equal(formatRemoteRelayViaHint('email'), '');
 });
 
-test('the telegram hint says these are the user\'s own words, and nothing of a claim', () => {
+test('the telegram hint is one short line, and nothing of a claim; every other prompt gets none', () => {
   assert.equal(formatRemoteRelayViaHint('telegram'), TELEGRAM_HINT);
+  assert.equal(TELEGRAM_HINT.includes('\n'), false);
+  assert.ok(TELEGRAM_HINT.length < 120, TELEGRAM_HINT);
   assert.doesNotMatch(TELEGRAM_HINT, /could not be checked|unverified/);
+  for (const via of ['', undefined, null, 'email']) assert.equal(formatRemoteRelayViaHint(via), '');
 });
 
 // ─── Inbound switch ──────────────────────────────────────────────────────────

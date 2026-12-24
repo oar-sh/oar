@@ -4,6 +4,7 @@ import { JSDOM } from 'jsdom';
 
 import { parsePipelineText } from '../../../shared/pipeline-format.mjs';
 import { pipelineSchema } from '../../routes/pipeline-routes.mjs';
+import { nodeSize } from './pipeline-canvas.mjs';
 import { createRunViewer } from './pipeline-run-viewer-ui.mjs';
 
 // The run viewer's controller over a fake relay: what it asks for, what it
@@ -358,4 +359,45 @@ test('a refresh while an answer is typed keeps the field\'s focus and caret (a p
   await t.settle();
   assert.equal(doc.activeElement, doc.body);
   live = false;
+});
+
+test('a run of a text without positions is laid out with the schema: tall cards do not overlap', async () => {
+  const text = [
+    '---',
+    'pipeline: demo',
+    'inputs:',
+    '  - { name: id, type: text }',
+    'segments:',
+    '  a:',
+    '    type: agent',
+    '    inputs: { id: inputs.id }',
+    '    outputs: [{ name: path, type: text }]',
+    '  res:',
+    '    type: resources',
+    '    inputs: { path: a.path }',
+    '  other:',
+    '    type: script',
+    '    command: [node, other.mjs]',
+    '    inputs: { path: a.path }',
+    '---',
+    '',
+  ].join('\n');
+  const head = { ...HEAD, model: parsePipelineText(text).model };
+  const t = setup({ steps: [step('a', 1, 'running')] });
+  t.viewer.openRun('run_2', head);
+  await t.settle();
+  doc.body.replaceChildren(t.viewer.body(doc, { pipeline: head, schema, view: { x: 0, y: 0, k: 1 } }));
+  const model = t.viewer.canvasModel();
+  const boxes = ['inputs', 'a', 'res', 'other'].map((node) => {
+    const [x, y] = model.layout[node];
+    return { node, x, y, ...nodeSize(model, schema, node) };
+  });
+  assert.ok(boxes.find((box) => box.node === 'res').height > 100, 'the resources card is tall: its outputs come from the schema');
+  for (const [i, a] of boxes.entries()) {
+    for (const b of boxes.slice(i + 1)) {
+      const apart = a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y;
+      assert.ok(apart, `${a.node} and ${b.node} overlap`);
+    }
+  }
+  doc.body.replaceChildren();
 });

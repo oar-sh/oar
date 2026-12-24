@@ -176,6 +176,16 @@ test('a change touches only its lines: comments, spacing and order of the rest s
   two.segments.mesh.prompt = 'Runs the mesh script.';
   assert.equal(writePipelineText(two, { base: EXAMPLE }), EXAMPLE.replace('(script segments have no prompt; this section is their description)', 'Runs the mesh script.'));
 
+  // failure.skip set in the form in place of then, and back: only the failure line moves, the comments stay.
+  const skip = structuredClone(model);
+  skip.segments.design.failure = { retries: 2, skip: true };
+  const skipped = writePipelineText(skip, { base: EXAMPLE });
+  assert.deepEqual(parsePipelineText(skipped).model, skip);
+  assert.deepEqual(skipped.split('\n').filter((line, index) => line !== EXAMPLE.split('\n')[index]).length, 1);
+  assert.match(skipped, /\n {4}failure: \{ retries: 2, skip: true \}\n/);
+  assert.ok(skipped.includes('  parallel: 1                 # one run at a time'));
+  assert.equal(writePipelineText(model, { base: skipped }), EXAMPLE);
+
   // A segment rewired: only its inputs line.
   const three = structuredClone(model);
   three.segments['design-gate'].inputs = { drawboard: 'design.drawboard', facts: 'design.facts' };

@@ -889,6 +889,23 @@ test('without a waitMs (0, the default off Windows), the open keeps SQLite\'s ow
   }
 });
 
+test('each try of a held database waits in SQLite only for what is left of waitMs, never past it', () => {
+  // SQLite waits 250 ms of its timeout and answers busy; each pause is 100 ms.
+  let now = 0;
+  const timeouts = [];
+  class FakeDatabase {
+    constructor(file, opts) {
+      timeouts.push(opts?.timeout);
+      now += 250;
+      throw Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' });
+    }
+  }
+  assert.throws(() => openRelayDatabase(FakeDatabase, 'oar.db', {
+    platform: 'win32', waitMs: 1000, clock: () => now, sleep: (ms) => { now += ms; }, logger: null, pointTempDir: false,
+  }), { code: 'SQLITE_BUSY' });
+  assert.deepEqual(timeouts, [1000, 650, 300, 0]);
+});
+
 test('each code of a held database is waited out; any other error, and any error off Windows, fails at once', () => {
   for (const code of ['SQLITE_IOERR', 'SQLITE_IOERR_SHMMAP', 'SQLITE_BUSY', 'SQLITE_LOCKED', 'SQLITE_CANTOPEN']) {
     const { FakeDatabase, seen, options } = heldDatabase(1, code);
@@ -1089,6 +1106,31 @@ test('pointSqliteTempDir: TMP and TEMP on Windows, SQLITE_TMPDIR elsewhere; chil
 
     // An environment never pointed passes unchanged.
     assert.deepEqual(restoreSqliteTempEnv({ SQLITE_TMPDIR: '/x' }, { env: {} }), { SQLITE_TMPDIR: '/x' });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('restoreSqliteTempEnv knows a copy of the pointed environment by its values; a temp folder the caller set on purpose stays', () => {
+  const dir = tempDir();
+  try {
+    const windows = { TMP: 'R:\\temp', TEMP: 'R:\\temp', Path: 'C:\\Windows' };
+    const pointed = pointSqliteTempDir(dir, { env: windows, platform: 'win32', logger: null });
+    const copy = { ...windows };
+    // Handed the copy as `env`, or the copy alone: the system's folders come back.
+    assert.deepEqual(restoreSqliteTempEnv({ ...copy }, { env: copy }), { TMP: 'R:\\temp', TEMP: 'R:\\temp', Path: 'C:\\Windows' });
+    assert.deepEqual(restoreSqliteTempEnv({ ...copy, npm_config_cache: 'C:\\cache' }, { env: {} }).TEMP, 'R:\\temp');
+    // Windows names and folders without regard to case.
+    assert.deepEqual(restoreSqliteTempEnv({ tmp: pointed.toUpperCase(), Temp: pointed }, { env: copy }), { TMP: 'R:\\temp', TEMP: 'R:\\temp' });
+    // TEMP set on purpose to another folder stays; TMP, still the data tmp/, goes back.
+    assert.deepEqual(restoreSqliteTempEnv({ ...copy, TEMP: 'E:\\build-temp' }, { env: copy }), { TMP: 'R:\\temp', TEMP: 'E:\\build-temp', Path: 'C:\\Windows' });
+
+    // Off Windows the case counts: SQLITE_TMPDIR only.
+    const posix = { HOME: '/home/dev', SQLITE_TMPDIR: '/var/own' };
+    const posixPointed = pointSqliteTempDir(path.join(dir, 'p'), { env: posix, platform: 'linux', logger: null });
+    assert.deepEqual(restoreSqliteTempEnv({ ...posix }, { env: { ...posix } }), { HOME: '/home/dev', SQLITE_TMPDIR: '/var/own' });
+    assert.deepEqual(restoreSqliteTempEnv({ sqlite_tmpdir: posixPointed }, { env: { ...posix } }), { sqlite_tmpdir: posixPointed, SQLITE_TMPDIR: '/var/own' });
+    assert.deepEqual(restoreSqliteTempEnv({ ...posix, SQLITE_TMPDIR: '/srv/mine' }, { env: { ...posix } }).SQLITE_TMPDIR, '/srv/mine');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

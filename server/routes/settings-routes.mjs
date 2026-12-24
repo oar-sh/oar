@@ -25,6 +25,7 @@ import {
 import { readRemoteRelayRequest } from '../services/remote-relay-inbound.mjs';
 import { claudeSafeFoldersSettingsFields } from '../../shared/claude-safe-folders.mjs';
 import { notPerson } from '../services/relay-principal.mjs';
+import { registerCliDirectSendRoutes } from './cli-direct-send-routes.mjs';
 import {
   OPENAI_IMAGE_DAILY_CAP_DEFAULT_USD,
   OPENAI_IMAGE_PRESETS_PATH,
@@ -1192,6 +1193,9 @@ export function registerSettingsRoutes(app, deps, shared) {
     if (!result.ok) return res.status(500).json({ error: result.error });
     return res.json(taskStallMinutesPayload(result.minutes));
   });
+
+  // Settings → Security → "Direct prompts from host scripts" (the person's).
+  registerCliDirectSendRoutes(app, { auth, stmts, remoteRelayInbound });
 
   // "After a relay restart, tell interrupted sessions to carry on"
   // (restart_resume_notes, off by default; services/restart-resume-service.mjs).

@@ -11,7 +11,10 @@
 import { PROJECT_ERRORS, createProjectService, stripRepoUrl } from './project-service.mjs';
 import { IMPORT_PROVIDERS, importTitle } from './project-import.mjs';
 import { INBOX_REMOTE_CHANGED_EVENT, PROJECTS_CHANGED_EVENT } from '../../shared/relay-asks.mjs';
-import { REMOTE_RELAY_SETTING_KEYS } from '../../shared/remote-relay-contract.mjs';
+
+// Where Settings → Tools switches relay_tool for an import's provider: its
+// name, and the column of that page (OpenAI has none of its own).
+const RELAY_TOOL_PLACES = Object.freeze({ github: ['Copilot', 'Copilot'], openai: ['OpenAI', 'Global'], claude: ['Claude', 'Claude'] });
 
 export const IMPORT_START_CODES = Object.freeze({
   invalid: 'IMPORT_INVALID',
@@ -110,29 +113,21 @@ export function readImportRequest(body) {
 }
 
 /**
- * Whether this relay's agents can use relay_tool (the summary route's rule:
- * a paired relay, or Settings → Relays → Agent sessions on).
+ * Whether the import session gets relay_tool: `tools` is the map the
+ * bootstrap stores for it (null: nothing stored, every tool on). The project
+ * actions it writes the draft with work whether or not Settings → Relays →
+ * Agent sessions is on; only the tool selection takes relay_tool away.
  */
-export function relayToolOffered(db, remoteRelayInbound) {
-  try {
-    if ((remoteRelayInbound?.listRelays?.() || []).length > 0) return true;
-  } catch {}
-  let value;
-  try {
-    const raw = text(db.prepare('SELECT value FROM app_settings WHERE key = ?').get(REMOTE_RELAY_SETTING_KEYS.agentSessionsEnabled)?.value);
-    if (!raw) return false;
-    try { value = JSON.parse(raw); } catch { value = raw; }
-  } catch {
-    return false;
-  }
-  return value === true || value === 1 || ['true', '1', 'on'].includes(String(value).trim().toLowerCase());
+export function relayToolOffered(tools) {
+  return tools?.relay_tool !== false;
 }
 
 /**
  * What refuses an import before anything is written, or null. `providerType`
  * is the bootstrap's resolved provider; `folder` the requested working
  * directory; `person` whether a person (not an agent or another relay) asks;
- * `available` whether this relay's projects can take it.
+ * `available` whether this relay's projects can take it; `offered` whether
+ * its session gets relay_tool (relayToolOffered).
  */
 export function importStartRefusal({ person, available = true, providerType, imageModel = false, folder, offered }) {
   if (!person) return refusal(403, PROJECT_ERRORS.ownerOnly, 'Only the relay\'s owner starts a project import.');
@@ -142,7 +137,8 @@ export function importStartRefusal({ person, available = true, providerType, ima
   }
   if (!text(folder)) return refusal(400, IMPORT_START_CODES.folderRequired, 'Choose the project\'s folder on this relay.');
   if (!offered) {
-    return refusal(409, IMPORT_START_CODES.needsRelayTool, 'The import session writes the draft through relay_tool, which this relay\'s sessions do not have yet: switch on Settings → Relays → Agent sessions, then start the import again.');
+    const [label, column] = RELAY_TOOL_PLACES[providerType] || [providerType, 'Global'];
+    return refusal(409, IMPORT_START_CODES.needsRelayTool, `The import session writes the draft through relay_tool, which this relay's tool defaults switch off for new ${label} sessions: switch relay_tool on in Settings → Tools (the ${column} column), then start the import again.`);
   }
   return null;
 }

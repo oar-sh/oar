@@ -10,16 +10,19 @@
 // while it is archived and takes it up again on unarchive; a compaction moves
 // them, a default too, to the successor (carryToCompacted). Every reader
 // tolerates a schema without the migration: it sees no links, and a write
-// says so.
+// says so. A link's mode (migration 0078) is the owner's: `all` sends
+// everything of the session, `agent` lets the session's agent decide
+// (telegram-bot-outbound.mjs); without the column every link reads `all`.
 
 import { BOT_SESSION_LINKS_TABLE, hasBots } from '../migrations/0054-bots.mjs';
+import { BOT_LINK_MODES, BOT_LINK_MODE_DEFAULT, hasBotLinkMode } from '../migrations/0078-bot-link-mode.mjs';
 
 function toText(value) {
   return String(value ?? '').trim();
 }
 
 function rowToLink(row) {
-  return { conversationId: row.conversation_id, isDefault: row.is_default === 1, archived: row.archived === 1, createdAt: row.created_at };
+  return { conversationId: row.conversation_id, isDefault: row.is_default === 1, archived: row.archived === 1, mode: BOT_LINK_MODES.includes(row.mode) ? row.mode : BOT_LINK_MODE_DEFAULT, createdAt: row.created_at };
 }
 
 export function createBotSessionLinkRepository(db, { now = () => new Date() } = {}) {
@@ -33,11 +36,18 @@ export function createBotSessionLinkRepository(db, { now = () => new Date() } = 
   function requireTables() {
     if (!available()) throw new Error('The bots tables are missing (migration 0054 has not run).');
   }
+  let withMode = null;
+  function modeAvailable() {
+    if (withMode === null) {
+      try { withMode = hasBotLinkMode(db); } catch { withMode = false; }
+    }
+    return withMode;
+  }
 
   function listForBot(botId) {
     if (!available()) return [];
     return db.prepare(`
-      SELECT l.conversation_id, l.is_default, l.created_at, COALESCE(c.archived, 0) AS archived
+      SELECT l.conversation_id, l.is_default, l.created_at, ${modeAvailable() ? 'l.mode' : `'${BOT_LINK_MODE_DEFAULT}'`} AS mode, COALESCE(c.archived, 0) AS archived
       FROM ${BOT_SESSION_LINKS_TABLE} l LEFT JOIN conversations c ON c.id = l.conversation_id
       WHERE l.bot_id = ? ORDER BY l.created_at, l.rowid
     `).all(toText(botId)).map(rowToLink);
@@ -102,6 +112,15 @@ export function createBotSessionLinkRepository(db, { now = () => new Date() } = 
       return changed;
     },
 
+    /** Sets a link's mode (BOT_LINK_MODES); false when it is not linked or the mode is none. */
+    setMode(botId, conversationId, mode) {
+      requireTables();
+      if (!BOT_LINK_MODES.includes(mode)) return false;
+      if (!modeAvailable()) throw new Error('The bot link mode is missing (migration 0078 has not run).');
+      return db.prepare(`UPDATE ${BOT_SESSION_LINKS_TABLE} SET mode = ? WHERE bot_id = ? AND conversation_id = ?`)
+        .run(mode, toText(botId), toText(conversationId)).changes > 0;
+    },
+
     /**
      * A compaction: every link of the source goes to its successor, in its
      * place (the source's created_at), a default with it; none is left on the
@@ -118,6 +137,11 @@ export function createBotSessionLinkRepository(db, { now = () => new Date() } = 
         for (const row of rows) {
           db.prepare(`INSERT OR IGNORE INTO ${BOT_SESSION_LINKS_TABLE} (bot_id, conversation_id, is_default, created_at) VALUES (?, ?, 0, ?)`)
             .run(row.bot_id, target, row.created_at);
+          // The owner's mode goes with the link.
+          if (modeAvailable()) {
+            db.prepare(`UPDATE ${BOT_SESSION_LINKS_TABLE} SET mode = (SELECT mode FROM ${BOT_SESSION_LINKS_TABLE} WHERE bot_id = ? AND conversation_id = ?) WHERE bot_id = ? AND conversation_id = ?`)
+              .run(row.bot_id, source, row.bot_id, target);
+          }
           if (row.is_default === 1) {
             db.prepare(`UPDATE ${BOT_SESSION_LINKS_TABLE} SET is_default = 0 WHERE bot_id = ? AND is_default = 1`).run(row.bot_id);
             db.prepare(`UPDATE ${BOT_SESSION_LINKS_TABLE} SET is_default = 1 WHERE bot_id = ? AND conversation_id = ?`).run(row.bot_id, target);

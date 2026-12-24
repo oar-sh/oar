@@ -6,7 +6,8 @@
  *
  * - `runOutcome(read)`: a run as read_run's full view answers it (`{ run }`)
  *   mapped to what the agent reads at once: `{ status: ok|failed|cancelled|
- *   skipped, outputs }` for an ended run, `{ status: 'held', cards }` for one
+ *   skipped, outputs, skippedAfterFailure? }` for an ended run (the count of
+ *   steps failure.skip ended as skipped, when there are any), `{ status: 'held', cards }` for one
  *   that waits on the owner's cards, `{ status: 'paused', reason }` for one
  *   held without a card, null while it is queued or running (when the wait
  *   runs out: `unsettledStatus(state)`, queued or running).
@@ -55,7 +56,11 @@ export function runOutcome(read) {
   const run = isPlainObject(read?.run) ? read.run : null;
   if (!run) return null;
   const status = RUN_OUTCOME_STATUSES[run.state];
-  if (status) return { status, ...outputsOf(run), ...(status === 'failed' && run.error ? { error: run.error } : {}) };
+  if (status) {
+    // Steps failure.skip ended as skipped: an ok run can say it went on past failures.
+    const skipped = Number.isInteger(run.skippedAfterFailure) && run.skippedAfterFailure > 0 ? { skippedAfterFailure: run.skippedAfterFailure } : {};
+    return { status, ...outputsOf(run), ...(status === 'failed' && run.error ? { error: run.error } : {}), ...skipped };
+  }
   if (run.state !== 'holding') return null;
   const holds = Array.isArray(run.holds) ? run.holds : [];
   const cards = holds.filter((entry) => isPlainObject(entry?.ask) && text(entry.ask.question)).map((entry) => ({

@@ -54,7 +54,7 @@ test('opening a session leaves the view; leaving twice is harmless', async () =>
   assert.equal(leaveMediaView(), true);
   assert.equal(leaveMediaView(), false);
   assert.equal(document.getElementById('input-area').hasAttribute('hidden'), false);
-  assert.match(journalSource, /export async function openConversation\(id, options = \{\}\) \{[\s\S]{0,200}const didLeaveStatusView = leaveViewsForTranscript\(\);/);
+  assert.match(journalSource, /async function openConversationNow\(id, options = \{\}\) \{[\s\S]{0,200}const didLeaveStatusView = leaveViewsForTranscript\(\);/);
   assert.match(mainViewsSource, /export function leaveViewsForTranscript\(\) \{\s*if \(!mayLeavePipelinesView\(\)\) return null;\s*const didLeaveMediaView = leaveMediaView\(\);/);
 });
 

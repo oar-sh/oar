@@ -235,7 +235,10 @@ test('managed tunnel keeps Windows spawn behavior stable', () => {
   manager.start();
   assert.equal(spawnCalls.length, 1);
   assert.equal(spawnCalls[0].command, 'ssh');
-  assert.deepEqual(spawnCalls[0].options, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+  // Its env is the relay's, with the system's temp folder (relay-spawn-temp-env.test.mjs).
+  const { env: tunnelEnv, ...options } = spawnCalls[0].options;
+  assert.deepEqual(options, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+  assert.equal(typeof tunnelEnv, 'object');
 });
 
 test('remote reclaim uses single quoted sh -lc command', async () => {

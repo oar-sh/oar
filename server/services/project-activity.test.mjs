@@ -11,6 +11,7 @@ import { createProjectParts, createProjectTool } from './project-tool.mjs';
 import { TOO_OLD } from './project-remote.mjs';
 import { tagPrincipal } from './relay-principal.mjs';
 import { createTokenUsageService } from './token-usage-service.mjs';
+import { createSessionActivityTracker } from './session-activity-tracker.mjs';
 import { createProjectUsage } from './project-usage.mjs';
 import { normalizeTurnTokenUsageReport } from '../../shared/turn-token-usage.mjs';
 import { peerPrincipal } from './relay-principal-test-harness.mjs';
@@ -20,6 +21,7 @@ import {
   PROJECT_ACTIVITY_STALE_HIDE_MS,
   PROJECT_ACTIVITY_TIMEOUT_MS,
   PROJECT_ACTIVITY_TITLE_MAX,
+  PROJECT_ACTIVITY_WAITING_MAX,
   cleanActivity,
   createProjectActivityGather,
 } from './project-activity.mjs';
@@ -37,7 +39,7 @@ const HOME_ENTRY = { id: 'r-bench', relayId: HOME, name: 'bench-relay', url: 'ht
 const OTHER_ENTRY = { id: 'r-shed', relayId: OTHER, name: 'shed-relay', url: 'https://relay-c.example.test', epoch: 0 };
 
 /** The paired relay: sessions filed under the bench relay's project `prj_walnut`. */
-function pairedRelay() {
+function pairedRelay({ tracker = null } = {}) {
   const db = new Database(':memory:');
   applySchema(db);
   const asks = createRelayAskService({ db, logger: quiet });
@@ -45,7 +47,8 @@ function pairedRelay() {
     db.prepare(`INSERT INTO conversations (id, title, archived, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`).run(id, title, archived, AT, AT);
     db.prepare(`UPDATE conversations SET ${PROJECT_REF_COLUMN} = ? WHERE id = ?`).run(JSON.stringify(ref), id);
   };
-  const parts = createProjectParts({ db, selfRelayId: () => SELF, logger: quiet });
+  const activity = tracker ? tracker(db) : null;
+  const parts = createProjectParts({ db, selfRelayId: () => SELF, logger: quiet, ...(activity ? { tracker: () => activity } : {}) });
   const registry = { list: () => [HOME_ENTRY, OTHER_ENTRY], get: (id) => [HOME_ENTRY, OTHER_ENTRY].find((entry) => entry.id === id) || null, selfName: () => 'lab-relay' };
   const tool = createProjectTool({ parts, registry, client: { request: async () => { throw new Error('not asked here'); } }, logger: quiet });
   tool.outbox?.stop?.();
@@ -60,7 +63,7 @@ function pairedRelay() {
     const parsed = normalizeTurnTokenUsageReport({ conversationId, turnId, runId: 'run-1', models: [{ model: 'composer-2', inputTokens }] });
     tokens.recordTurn({ conversationId, provider: 'cursor', billing: '', report: parsed.report });
   };
-  return { db, asks, session, call, turn };
+  return { db, asks, session, call, turn, tracker: activity };
 }
 
 test('the activity route is a project peer path and its peer route', async () => {
@@ -116,6 +119,48 @@ test('the answer: ids, kinds, states and times, a title cleaned and clipped; nev
   assert.ok(!Number.isNaN(Date.parse(body.cards[0].filedAt)));
 });
 
+test('the answer: a session with only a running background task works and names it, clipped; an ended one does not', async () => {
+  let clock = Date.parse(AT);
+  const r = pairedRelay({ tracker: (db) => createSessionActivityTracker({ db, now: () => clock, setTimer: () => ({}), clearTimer: () => {}, logger: quiet }) });
+  const { tracker } = r;
+  r.session('c-kiln');
+  r.session('c-glaze');
+  tracker.noteTaskSet('c-kiln', [{ taskId: 'task-kiln', taskType: 'local_bash', description: `‮fire <b>the kiln</b>\u0007 ${'slowly '.repeat(30)}`, startedAt: clock }]);
+  tracker.noteTaskSet('c-glaze', [{ taskId: 'task-glaze', taskType: 'local_bash', description: `${MARKER} mix the glaze`, startedAt: clock }]);
+  tracker.noteTaskSettled('c-glaze', { taskId: 'task-glaze', status: 'completed', summary: MARKER });
+  clock += 10 * 60 * 1000;
+  const { status, body } = await r.call(HOME_ENTRY, { projectId: 'prj_walnut', homeRelayId: HOME });
+  assert.equal(status, 200, JSON.stringify(body));
+  const byId = Object.fromEntries(body.sessions.map((row) => [row.id, row]));
+  assert.deepEqual(Object.keys(byId['c-kiln']).sort(), ['id', 'lastActivityAt', 'sliceId', 'title', 'waitingOn', 'working']);
+  assert.equal(byId['c-kiln'].working, true);
+  assert.ok(byId['c-kiln'].waitingOn.length <= PROJECT_ACTIVITY_WAITING_MAX, byId['c-kiln'].waitingOn);
+  assert.ok(byId['c-kiln'].waitingOn.startsWith('fire bthe kiln/b slowly'), byId['c-kiln'].waitingOn);
+  assert.deepEqual(Object.keys(byId['c-glaze']).sort(), ['id', 'lastActivityAt', 'sliceId', 'title', 'working']);
+  assert.equal(byId['c-glaze'].working, false, 'a task that ended within the hour is no work');
+  assert.ok(!JSON.stringify(body).includes(MARKER), 'no ended task, no summary');
+});
+
+test('the answer: a shell task whose description is its command (a Grok terminal, a Copilot shell) names the kind; the command never crosses', async () => {
+  const clock = Date.parse(AT);
+  const r = pairedRelay({ tracker: (db) => createSessionActivityTracker({ db, now: () => clock, setTimer: () => ({}), clearTimer: () => {}, logger: quiet }) });
+  const { tracker } = r;
+  r.session('c-grok');
+  r.session('c-copilot');
+  const grokCommand = `./fire-kiln.sh --note ${MARKER} ${'--hold '.repeat(100)}`;
+  tracker.noteTaskSet('c-grok', [{ taskId: 'term-1', taskType: 'local_bash', description: grokCommand.slice(0, 500), command: grokCommand, startedAt: clock }]);
+  tracker.noteTaskSet('c-copilot', [{ taskId: 'shell-1', taskType: 'local_bash', description: `mix-glaze ${MARKER}`, command: `mix-glaze ${MARKER}`, startedAt: clock }]);
+  const { status, body } = await r.call(HOME_ENTRY, { projectId: 'prj_walnut', homeRelayId: HOME });
+  assert.equal(status, 200, JSON.stringify(body));
+  assert.deepEqual(body.sessions.map((row) => [row.id, row.working, row.waitingOn]).sort(), [['c-copilot', true, 'shell task'], ['c-grok', true, 'shell task']]);
+  assert.ok(!JSON.stringify(body).includes(MARKER), 'no command in the answer');
+});
+
+test('cleanActivity: a working session\'s wait that cleans to nothing still names one', () => {
+  const out = cleanActivity({ sessions: [{ id: 'c-a', working: true, waitingOn: '\u202e\u0007' }, { id: 'c-b', working: true, waitingOn: '' }] }).sessions;
+  assert.deepEqual(out.map((row) => row.waitingOn), ['background task', undefined]);
+});
+
 test('the answer carries the usage of the turns run here under the asking relay\'s project, per slice, week and provider', async () => {
   const r = pairedRelay();
   r.session('c-soil');
@@ -144,6 +189,8 @@ test('cleanActivity keeps the listed fields only, open cards only, 200 of each a
   assert.equal(out.cards.length, 200);
   assert.ok(!JSON.stringify(out).includes(MARKER));
   assert.equal(out.sessions[0].working, false, 'only true is working');
+  const waits = cleanActivity({ sessions: [{ id: 'c-a', working: true, waitingOn: 'fire the kiln' }, { id: 'c-b', working: false, waitingOn: 'mix the glaze' }] }).sessions;
+  assert.deepEqual(waits.map((row) => row.waitingOn), ['fire the kiln', undefined], 'only a working session names a wait');
   assert.deepEqual(out.cards[0], { kind: 'ask', id: 'a-1', conversationId: null, sliceId: null, status: 'pending', filedAt: AT });
   assert.equal(out.cards[1].filedAt, null);
   assert.deepEqual(cleanActivity(null), { sessions: [], cards: [] });

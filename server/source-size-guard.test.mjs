@@ -63,10 +63,15 @@ const CEILINGS = new Map([
   // -208: the paired relays' wiring, the tunnels and the preview lane moved to their own modules in server/services/.
   // -929: turn recovery, dead-worker detection, the worker socket's delivery and wiring, worker replacement, the claim checks, priming and the stale-turn sweep moved to their own modules in server/services/.
   // -15: the GitHub token resolver moved to services/github-token-resolver.mjs, net of the storage hold's wiring (services/storage-hold.mjs).
-  ['server/server-runtime.mjs', 4461],
+  // -2: the stale sweep's interval comes with the sweep's import (services/relay-stall-clock.mjs keeps it), and the sweep takes it from there.
+  ['server/server-runtime.mjs', 4457],
   // -36: Select Models keeps no default model on; Grok's model save went.
   // +6: the Pipelines view (its import, open entry and view wiring).
-  ['server/public/app/bootstrap.js', 6460],
+  // -8: the preference write keeps its picks in conversation-preferences.mjs.
+  // -3: a taken preference write is confirmed in conversation-preferences.mjs.
+  // -1: after a refused or failed preference write the relay's values are read
+  // back; the bookkeeping it replaces went (conversation-preferences.mjs).
+  ['server/public/app/bootstrap.js', 6448],
   // -10: the rail's resize observer moved to transcript-rail.mjs.
   ['server/public/app/conversation-view.js', 5262],
   // -9: the BYOK session options and the switch's rebuild decision moved to
@@ -141,7 +146,13 @@ const CEILINGS = new Map([
   // -90: New Chat's provider and model rules went to provider-model-picker.mjs,
   // shared with the pipeline editor's Executor box.
   // +3: a row's pipeline pill (pipeline-active-pill.mjs builds it).
-  ['server/public/app/journal-view.js', 3601],
+  // -3: New Chat's dialog closes once the new chat owns the composer (draft
+  // and pickers, from the bootstrap answer when the list has no row), and a new
+  // chat that does not load says why (+19); the cloud suggestion list's
+  // entries moved to new-chat-cloud-suggest-list.mjs (-22).
+  // -1: an open checks for own sends made while it read (own-sends-since-open.mjs,
+  // +8), and its last stale-open check is the stillWanted it already had (-7).
+  ['server/public/app/journal-view.js', 3597],
   // -6: the explorer's upload UI lives in explorer-upload-view.js (+6 to hook
   // it up), and the inline editors' markup moved to explorer-inline-edit-html.js (-12).
   ['server/public/app/attachments-view.js', 3261],

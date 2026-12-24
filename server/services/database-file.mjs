@@ -153,6 +153,8 @@ const BUSY_TIMEOUT_MS = 5000;
 // process, so there it must be set before the process's first open.
 export const SQLITE_TEMP_DIR_NAME = 'tmp';
 const pointedTempEnvs = new WeakMap();
+// Every pointing of this process, newest last: a copy of a pointed env is known by its values.
+const tempPointings = [];
 
 export function sqliteTempEnvKeys(platform = process.platform) {
   return platform === 'win32' ? ['TMP', 'TEMP'] : ['SQLITE_TMPDIR'];
@@ -199,21 +201,43 @@ export function pointSqliteTempDir(dataDir, {
   const stale = removeStaleSqliteTempFiles(dir, fsImpl);
   if (stale) logger?.log?.(`[data] removed ${stale} stale temp file(s) from ${dir}.`);
   const keys = sqliteTempEnvKeys(platform);
-  const originals = pointed?.originals || Object.fromEntries(keys.map((key) => [key, env[key]]));
+  if (pointed) {
+    pointed.dir = dir;
+    pointed.dirs.push(dir);
+  } else {
+    const pointing = { dir, dirs: [dir], platform, originals: Object.fromEntries(keys.map((key) => [key, env[key]])) };
+    pointedTempEnvs.set(env, pointing);
+    tempPointings.push(pointing);
+  }
   for (const key of keys) env[key] = dir;
-  pointedTempEnvs.set(env, { dir, originals });
   return dir;
 }
 
-/** The values pointSqliteTempDir replaced, put back into a child's `childEnv`. */
+// The names of `env` that are `key`, and whether `value` is a folder the pointing set: on Windows without regard to case.
+const tempNamesOf = (env, key, pointing) => Object.keys(env).filter((name) => (pointing.platform === 'win32' ? name.toUpperCase() === key : name === key));
+const pointedValue = (value, pointing) => pointing.dirs.some((dir) => (pointing.platform === 'win32' ? String(value).toLowerCase() === dir.toLowerCase() : String(value) === dir));
+
+// The pointing `env` is a copy of: one of its temp names holds the folder that pointing set.
+function pointingOfCopy(env) {
+  if (!env || typeof env !== 'object') return null;
+  return tempPointings.findLast((pointing) => Object.keys(pointing.originals)
+    .some((key) => tempNamesOf(env, key, pointing).some((name) => pointedValue(env[name], pointing)))) || null;
+}
+
+/**
+ * The values pointSqliteTempDir replaced, put back into a child's
+ * `childEnv`. `env` is the pointed environment or a copy of it (spawn
+ * options, npm's env), known by the folder it holds. A temp name the caller
+ * set to another folder on purpose stays.
+ */
 export function restoreSqliteTempEnv(childEnv, { env = process.env } = {}) {
-  const pointed = pointedTempEnvs.get(env);
-  if (!pointed) return childEnv;
-  for (const [key, value] of Object.entries(pointed.originals)) {
+  const pointing = pointedTempEnvs.get(env) || pointingOfCopy(env) || pointingOfCopy(childEnv);
+  if (!pointing) return childEnv;
+  for (const [key, value] of Object.entries(pointing.originals)) {
     // A copied Windows environment can spell a name in any case.
-    for (const name of Object.keys(childEnv)) {
-      if (name.toUpperCase() === key) delete childEnv[name];
-    }
+    const names = tempNamesOf(childEnv, key, pointing);
+    if (names.some((name) => !pointedValue(childEnv[name], pointing))) continue;
+    for (const name of names) delete childEnv[name];
     if (value !== undefined) childEnv[key] = value;
   }
   return childEnv;

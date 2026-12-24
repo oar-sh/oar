@@ -592,8 +592,9 @@ test('registerSegmentHandlers registers owner_gate, branch and http, agent and c
 // Version 11 added the resources and pick segment types.
 // Version 12 added the relay rules: offline, relay conditions and calls on a paired relay.
 // Version 13 added a script segment's script, args and program, and the checks against the pipeline's own scripts.
+// Version 14 added failure.skip and its check against failure.then.
 test('checks version 6: a gate or http text stored clean under version 5 reads usable false with port_twice; a row of the current version is taken as stored', () => {
-  assert.equal(PIPELINE_CHECKS_VERSION, 13);
+  assert.equal(PIPELINE_CHECKS_VERSION, 14);
   const lines = (...parts) => parts.join('\n');
   const texts = {
     gated: lines('---', 'pipeline: gated', 'segments:', '  a: { type: agent }',

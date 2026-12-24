@@ -2,6 +2,8 @@
 
 import { execFile as nodeExecFile } from 'child_process';
 
+import { restoreSqliteTempEnv } from './database-file.mjs';
+
 // Read-only-ish git integration for the "Git changes" modal: status (branch,
 // ahead/behind, changed files), a full-context per-file diff, and pull.
 // The service never receives paths from the client directly — routes resolve
@@ -111,11 +113,12 @@ function isNotARepositoryError(error) {
   return text.includes('not a git repository');
 }
 
-export function createGitChangesService({ execFileImpl = nodeExecFile } = {}) {
+export function createGitChangesService({ execFileImpl = nodeExecFile, env = process.env } = {}) {
   function runGit(rootPath, args, { timeoutMs = GIT_COMMAND_TIMEOUT_MS, okExitCodes = [0] } = {}) {
     return new Promise((resolve, reject) => {
       execFileImpl('git', args, {
         cwd: rootPath,
+        env: restoreSqliteTempEnv({ ...env }, { env }),
         timeout: timeoutMs,
         maxBuffer: GIT_MAX_BUFFER_BYTES,
         windowsHide: true,

@@ -24,7 +24,7 @@ function memoryFs() {
   };
 }
 
-function setup({ disk = memoryFs(), procs = new Map() } = {}) {
+function setup({ disk = memoryFs(), procs = new Map(), killEnds = true, ...options } = {}) {
   const killed = [];
   const warnings = [];
   const holds = [];
@@ -36,7 +36,7 @@ function setup({ disk = memoryFs(), procs = new Map() } = {}) {
     startedAt: async (pid) => (procs.get(pid)?.alive ? procs.get(pid).at : null),
     killTree: async (pid) => {
       killed.push(pid);
-      if (procs.get(pid)) procs.get(pid).alive = false;
+      if (killEnds && procs.get(pid)) procs.get(pid).alive = false;
       return true;
     },
   };
@@ -53,7 +53,7 @@ function setup({ disk = memoryFs(), procs = new Map() } = {}) {
   };
   const holdover = createScriptHoldover({
     dataDir: '/data', resources, processProbe: probe, timers, pollMs: 30_000, onReleased: () => { freed += 1; },
-    logger: { warn: (message) => warnings.push(message) }, fsImpl: disk,
+    logger: { warn: (message) => warnings.push(message) }, fsImpl: disk, ...options,
   });
   const fire = () => {
     for (const entry of due.splice(0)) if (!entry.done) entry.fn();
@@ -253,4 +253,50 @@ test('boot: a record without a start time is never ended; another holder of the 
   assert.deepEqual([after.holdover.held(), after.released], [[], []]);
   assert.equal(after.due.every((entry) => entry.done), true);
   assert.equal(disk.files.size, 1, 'the next boot reads it again');
+});
+
+// A record written for pid 41 (start time t41) and a boot that reads it, the process still there.
+async function bootWith41(options = {}, { startedAt } = {}) {
+  const before = setup();
+  before.procs.set(41, { at: 't41', alive: true });
+  const ticket = ticketOf();
+  ticket.handle = { pid: 41 };
+  before.holdover.record(ticket, ticket.handle);
+  await settle();
+  if (startedAt !== undefined) {
+    const [[file, data]] = [...before.disk.files.entries()];
+    before.disk.files.set(file, JSON.stringify({ ...JSON.parse(data), startedAt }));
+  }
+  const after = setup({ disk: before.disk, procs: before.procs, ...options });
+  assert.equal(after.holdover.restore(), 1);
+  await settle();
+  return after;
+}
+
+test('boot: an ended tree whose pid stays: looked at every exitPollMs for exitWaitMs, then every pollMs', async () => {
+  const after = await bootWith41({ killEnds: false, exitWaitMs: 500, exitPollMs: 100 });
+  assert.deepEqual(after.killed, [41]);
+  const looks = [];
+  for (let i = 0; i < 6; i += 1) {
+    looks.push(after.due.at(-1).ms);
+    after.fire();
+  }
+  assert.deepEqual(looks, [100, 100, 100, 100, 100, 30_000]);
+  assert.deepEqual(after.holdover.held(), ['peer:relay-a:stp_1'], 'still alive: watched on');
+});
+
+test('boot: a record without a start time gets no quick looks, only the one every pollMs', async () => {
+  const after = await bootWith41({ exitWaitMs: 500, exitPollMs: 100 }, { startedAt: null });
+  assert.deepEqual(after.killed, []);
+  assert.deepEqual(after.due.map((entry) => entry.ms), [30_000]);
+});
+
+test('exitPollMs 0: the quick looks come every 1 ms, never at once', async () => {
+  const after = await bootWith41({ killEnds: false, exitWaitMs: 2, exitPollMs: 0 });
+  const looks = [];
+  for (let i = 0; i < 3; i += 1) {
+    looks.push(after.due.at(-1).ms);
+    after.fire();
+  }
+  assert.deepEqual(looks, [1, 1, 30_000]);
 });

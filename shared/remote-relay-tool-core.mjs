@@ -21,6 +21,12 @@ import {
   summarizeRemoteRelayCall,
   validateRemoteRelayToolInput,
 } from './remote-relay-contract.mjs';
+import {
+  REMOTE_RELAY_NOTIFY_ACTION,
+  REMOTE_RELAY_NOTIFY_FORWARD_REPLY_DESCRIPTION,
+  REMOTE_RELAY_NOTIFY_SENTENCE,
+  remoteRelayNotifyOffered,
+} from './remote-relay-notify.mjs';
 
 export {
   REMOTE_RELAY_LEGACY_TOOL_NAME,
@@ -39,8 +45,21 @@ export const validateRemoteRelayTool = validateRemoteRelayToolInput;
  * the object they are handed (the contract's is frozen at the top level, and
  * an SDK that annotates its input would throw on it).
  */
-export function cloneRemoteRelayToolInputSchema() {
-  return JSON.parse(JSON.stringify(REMOTE_RELAY_TOOL_INPUT_SCHEMA));
+export function cloneRemoteRelayToolInputSchema({ notify = remoteRelayNotifyOffered() } = {}) {
+  const schema = JSON.parse(JSON.stringify(REMOTE_RELAY_TOOL_INPUT_SCHEMA));
+  if (notify) {
+    schema.properties.action.enum.push(REMOTE_RELAY_NOTIFY_ACTION);
+    schema.properties.forward_reply = { type: 'boolean', description: REMOTE_RELAY_NOTIFY_FORWARD_REPLY_DESCRIPTION };
+  }
+  return schema;
+}
+
+/**
+ * The tool's description: the contract's, and notify's one sentence only on
+ * a relay where Telegram is set up (remote-relay-notify.mjs).
+ */
+export function remoteRelayToolDescription({ notify = remoteRelayNotifyOffered() } = {}) {
+  return notify ? `${REMOTE_RELAY_TOOL_DESCRIPTION} ${REMOTE_RELAY_NOTIFY_SENTENCE}` : REMOTE_RELAY_TOOL_DESCRIPTION;
 }
 
 // Calls of one conversation the relay is still working on (`{ inflight }`):

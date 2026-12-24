@@ -8,6 +8,7 @@ import { createCanUseTool } from "../server/claude-worker/claude-sdk-adapter.mjs
 import { readRelaySecretsFile, relaySecretsPath } from "../server/services/owner-secret-store.mjs";
 import { mintAgentTokenWithKey } from "../shared/relay-credentials.mjs";
 import { settleFakeWorkers, startConversation } from "./helpers/fake-worker.mjs";
+import { waitForApp } from "./helpers/browser-signin.mjs";
 
 // No turn a fake worker still holds outlives this file.
 test.afterAll(() => settleFakeWorkers());
@@ -112,9 +113,7 @@ test.describe.serial("the Safety check card", () => {
     const minted = await api("/api/auth/signin-codes", { method: "POST", body: {} });
     expect(minted.status).toBe(200);
     await page.goto(`${relay.baseUrl}/?signin=${encodeURIComponent(minted.payload.code)}&conv=${encodeURIComponent(conversationId)}`);
-    await page.waitForFunction(() => typeof window.toggleInboxView === "function");
-    await expect(page.locator("#app")).toHaveClass(/visible/);
-    await expect(page.locator("#auth-gate")).toBeHidden();
+    await waitForApp(page);
     expect(new URL(page.url()).searchParams.has("signin"), "the code left the address").toBe(false);
     const cookies = await page.context().cookies(relay.baseUrl);
     expect(cookies.some((cookie) => cookie.value.startsWith("oars1_")), "a browser session cookie").toBe(true);

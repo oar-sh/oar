@@ -24,7 +24,7 @@ import { captureDrafts, restoreDrafts } from './inbox-ui.js';
 import { closeContextMenu, openContextMenu } from './context-menu.mjs';
 import {
   claimHolderText, closeBlockText, dropDialogNode, fillMovePositions, filterPopoverNode, finishedFilter, ITEM_KEY_PATTERN, milestoneDialogNode, modeHides, removeLinkDialogNode, sliceDialogNode, sliceMenuItems, milestoneMenuItems, milestoneOfSlice, moveDialogNode, moveProjectEntries, moveTargets,
-  MILESTONE_FILTER_POPOVER_ID, milestoneSliceFilter, PAGE_FILTER_POPOVER_ID, PROJECT_PAGE_CSS, pruneMilestoneFolds, pruneSliceStateFilters, pruneUnfoldedSlices, readFilterMode, readLastSeen, readMilestoneFolds, readSliceStateFilters, readUnfoldedSlices, renderProjectPage,
+  MILESTONE_FILTER_POPOVER_ID, pageSearch, milestoneSliceFilter, PAGE_FILTER_POPOVER_ID, PROJECT_PAGE_CSS, pruneMilestoneFolds, pruneSliceStateFilters, pruneUnfoldedSlices, readFilterMode, readLastSeen, readMilestoneFolds, readSliceStateFilters, readUnfoldedSlices, renderProjectPage,
   releaseDialogNode, releaseNote, reopenDialogNode, searchHidesSlice, setFoldAllButton, SINCE_VISIT_PAGES_MAX, SLICE_STATES, updateFilterPopover, writeFilterMode, writeLastSeen, writeMilestoneFold, writeSliceStateFilter, writeSlicesUnfolded,
   writeSliceUnfolded,
 } from './project-page-view.mjs';
@@ -1491,11 +1491,35 @@ function openMilestoneDialog(opener, milestoneId = '') {
     },
     focus: () => {
       const id = added || milestoneId;
-      const menu = id ? milestoneMenuOf(id) : null;
+      let menu = id ? milestoneMenuOf(id) : null;
+      // One the funnel or the search leaves out is shown all the same.
+      if (added && !menu && revealMilestone(added)) menu = milestoneMenuOf(added);
       if (added && menu) return showAdded(menu);
       return focusBack(() => menu || (milestoneId ? null : document.querySelector('.project-page [data-page-action="add-milestone"]')), opener);
     },
   });
+}
+
+// A milestone the page funnel or the search leaves out: the search is
+// cleared, and the funnel shows it anyway (as revealProjectPageSlice does).
+// True when it was hidden and is drawn now.
+function revealMilestone(milestoneId) {
+  const milestone = page?.milestones?.find?.((item) => String(item?.id || '') === milestoneId);
+  if (!milestone) return false;
+  let shown = false;
+  const hit = searchText.trim() ? pageSearch(page.milestones, searchText)?.get(milestoneId) : null;
+  if (hit && !hit.self && !hit.slices.size) {
+    const field = filterPopover?.querySelector('.project-filter-search');
+    if (field) field.value = '';
+    setSearch('');
+    shown = true;
+  }
+  if (!shownAnyway.has(milestoneId) && modeHides(filterModeNow(), milestone.state)) {
+    shownAnyway.add(milestoneId);
+    paint();
+    shown = true;
+  }
+  return shown;
 }
 
 // A new milestone's ⋮ gets the focus; the milestone is scrolled into view
@@ -1648,7 +1672,7 @@ async function sendOrder(rest, body, staleText) {
 /**
  * A row dropped (project-page-drag.mjs): a slice within its milestone, or a
  * milestone, right next to the row it was dropped at; the rows a filter
- * leaves out keep their order, a closed milestone left out its place.
+ * leaves out keep their order, a closed milestone left out never moves itself.
  * Returns the call's promise, or null when the drop changes nothing.
  */
 function dropRow(drop) {

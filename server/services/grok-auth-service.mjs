@@ -16,6 +16,7 @@ import {
   stripTerminalEscapes,
   tailOf,
 } from './cli-process-runner.mjs';
+import { restoreSqliteTempEnv } from './database-file.mjs';
 import { createGrokBillingUsageFetcher, readGrokCliAuthKey } from './grok-billing-usage.mjs';
 
 /**
@@ -257,8 +258,8 @@ export function createGrokAuthService({
       stdio: ['ignore', 'pipe', 'pipe'],
       // A plain copy of the relay environment: HOME (and any GROK_* overrides)
       // come along, so login/logout address the same `~/.grok` root the workers
-      // and the usage card read.
-      env: { ...env },
+      // and the usage card read; the temp folder is the system's, not data/tmp.
+      env: restoreSqliteTempEnv({ ...env }, { env }),
       windowsHide: true,
       // POSIX only: its own process group, so cancel()/dispose() can signal the
       // polling CLI and anything it spawned in one shot. Windows has no

@@ -22,6 +22,9 @@ import { AUTH_ERROR_CODES } from '../../shared/relay-route-policy.mjs';
 import { REMOTE_INBOUND_DISABLED_RESPONSE, readRemoteRelayRequest, remoteRelayInboundEnabled } from '../services/remote-relay-inbound.mjs';
 import { currentPeerPairing, principalOf } from '../services/relay-principal.mjs';
 import { createSessionToolGate } from '../services/session-tool-gate.mjs';
+import { REMOTE_RELAY_NOTIFY_ACTION } from '../../shared/remote-relay-notify.mjs';
+import { importRelayRefusal } from '../services/project-import.mjs';
+import { createSessionProjectRefs } from '../services/session-project-ref.mjs';
 
 /**
  * The conversation a relay_tool call acts for. A session's agent token (and
@@ -77,7 +80,11 @@ export function registerRemoteRelayRoutes(app, deps) {
     // stored selection has off (session-tool-gate.mjs).
     db = null,
     sessionToolRefusal = createSessionToolGate(db),
+    // relay_tool notify (telegram-bot-notify.mjs): `{ call({ conversationId, args }) → Promise<{ status, body }> }`.
+    botNotify = null,
   } = deps;
+  // An import session's marker (session-project-ref.mjs): notify is refused there, as the dispatcher refuses its other actions.
+  const projectRefs = db ? createSessionProjectRefs({ db, selfRelayId: () => registry?.instanceId?.() }) : null;
 
   function peerKeysUnavailable(res) {
     if (peerKeys) return false;
@@ -241,13 +248,19 @@ export function registerRemoteRelayRoutes(app, deps) {
       if (!res.writableFinished) controller.abort();
     });
     try {
-      const result = await dispatcher.dispatch({
-        conversationId: target.conversationId,
-        action: req.body?.action,
-        args: req.body?.args || {},
-        req,
-        signal: controller.signal,
-      });
+      // notify goes to the Telegram bots (telegram-bot-notify.mjs), never to
+      // another relay, for the session the token is bound to (never a body field).
+      const notify = req.body?.action === REMOTE_RELAY_NOTIFY_ACTION && botNotify;
+      const result = notify
+        ? (await importRelayRefusal({ projectRefs, registry }, target.conversationId, REMOTE_RELAY_NOTIFY_ACTION, req.body?.args || {}))
+          || await botNotify.call({ conversationId: target.conversationId, args: req.body?.args || {} })
+        : await dispatcher.dispatch({
+          conversationId: target.conversationId,
+          action: req.body?.action,
+          args: req.body?.args || {},
+          req,
+          signal: controller.signal,
+        });
       if (controller.signal.aborted) return;
       res.status(Number.isInteger(result?.status) ? result.status : 200).json(result?.body ?? {});
     } catch (error) {

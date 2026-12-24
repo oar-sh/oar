@@ -242,7 +242,9 @@ export function describeUnverifiedSdk(version) {
  * Build the stdio connection descriptor for the runtime:
  * `RuntimeConnection.forSpawnedStdio({ path, workingDirectory, baseDirectory })`,
  * producing `{ kind: 'spawned-stdio', … }`. The working and base directories
- * belong on the connection, not on the client options.
+ * belong on the connection, not on the client options; so does `env`, which
+ * replaces the runtime's inherited `process.env` (the SDK adds its own
+ * settings, COPILOT_HOME among them, on top).
  *
  * `forDefault` is deliberately not used: it picks in-process hosting unless
  * COPILOT_SDK_DEFAULT_CONNECTION says otherwise, which would load the runtime
@@ -250,12 +252,13 @@ export function describeUnverifiedSdk(version) {
  *
  * Throws as `assertSupportedCopilotSdk` does for an SDK OAR cannot drive.
  */
-export function buildRuntimeConnection(sdk, runtimeEntry, { cwd = '', baseDirectory = '', version = '' } = {}) {
+export function buildRuntimeConnection(sdk, runtimeEntry, { cwd = '', baseDirectory = '', version = '', env = null } = {}) {
   assertSupportedCopilotSdk(sdk, version);
   return sdk.RuntimeConnection.forSpawnedStdio({
     path: runtimeEntry,
     ...(cwd ? { workingDirectory: cwd } : {}),
     ...(baseDirectory ? { baseDirectory } : {}),
+    ...(env ? { env } : {}),
   });
 }
 
@@ -279,10 +282,11 @@ export function buildCopilotClientOptions(sdk, {
   mode = '',
   useLoggedInUser,
   version = '',
+  env = null,
 } = {}) {
   return {
     mode: mode || 'coding-agent',
-    runtime: buildRuntimeConnection(sdk, runtimeEntry, { cwd, baseDirectory, version }),
+    runtime: buildRuntimeConnection(sdk, runtimeEntry, { cwd, baseDirectory, version, env }),
     ...(logLevel ? { observability: { logLevel } } : {}),
     ...(typeof useLoggedInUser === 'boolean' ? { github: { useLoggedInUser } } : {}),
   };
@@ -371,7 +375,8 @@ export function copilotSessionOptions(options = {}) {
 /**
  * Options for the relay's own restricted client (model discovery and the
  * session import sweep): `empty` mode, the logged-in user, and the CLI's
- * session state as its persistence location.
+ * session state as its persistence location. `env`, when given, is the
+ * runtime's whole environment (the relay's, with the system TEMP back).
  */
 export function buildInstalledCopilotClientOptions(sdk, {
   cliPath,
@@ -379,6 +384,7 @@ export function buildInstalledCopilotClientOptions(sdk, {
   baseDirectory,
   logLevel = 'debug',
   version = '',
+  env = null,
 } = {}) {
   return buildCopilotClientOptions(sdk, {
     runtimeEntry: cliPath,
@@ -392,6 +398,7 @@ export function buildInstalledCopilotClientOptions(sdk, {
     useLoggedInUser: true,
     logLevel,
     version,
+    env,
   });
 }
 
@@ -400,6 +407,7 @@ export async function createInstalledCopilotClient({
   cwd,
   baseDirectory,
   logLevel = 'debug',
+  env = null,
 } = {}) {
   const paths = resolveInstalledCopilotPaths({ config });
   const sdk = await import(pathToFileURL(paths.sdkPath).href);
@@ -411,6 +419,7 @@ export async function createInstalledCopilotClient({
     baseDirectory,
     logLevel,
     version: paths.version,
+    env,
   }));
   await client.start();
   return {

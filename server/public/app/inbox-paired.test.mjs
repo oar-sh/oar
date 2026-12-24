@@ -9,13 +9,14 @@ import {
   heldAnswerOf,
   heldAnswerText,
   heldSinceText,
+  LOST_TOLD_KEY,
   lostAnswerText,
-  lostAnswersToTell,
   newPairedAnswerId,
   pairedAnswerRequest,
   pairedAnswerable,
   pairedHeldText,
   relayOnlineText,
+  tellLostAnswersOnce,
 } from './inbox-paired.mjs';
 import { inboxBadge, inboxPendingCount, renderInbox } from './inbox-view.mjs';
 
@@ -226,13 +227,132 @@ test('an approval or Cloud permission refused for a level its owner did not set 
   assert.equal(off.querySelector('.inbox-answer-refusal'), null);
 });
 
-test('a lost answer is told once: those told are kept while listed', () => {
+// One browser's localStorage, shared by its tabs.
+function browserStorage(ids = null) {
+  const items = new Map(ids ? [[LOST_TOLD_KEY, JSON.stringify(ids)]] : []);
+  return {
+    getItem: (key) => (items.has(key) ? items.get(key) : null),
+    setItem: (key, value) => items.set(key, String(value)),
+    removeItem: (key) => items.delete(key),
+    mark: () => (items.has(LOST_TOLD_KEY) ? JSON.parse(items.get(LOST_TOLD_KEY)) : null),
+  };
+}
+
+// The relay's claim: the first takes it (told_at), as one UPDATE does.
+function relayClaims(lostIds = ['h2']) {
+  const told = new Set();
+  const calls = [];
+  return {
+    calls,
+    told,
+    claim: (id) => {
+      calls.push(id);
+      if (!lostIds.includes(id)) return { gone: true };
+      if (told.has(id)) return { told: false };
+      told.add(id);
+      return { told: true };
+    },
+  };
+}
+
+const lostIn = (...items) => [SELF, { ...LAB, held: items }];
+const toldIds = (tell) => tell.map(({ held: answer }) => answer.id);
+
+test('a lost answer is told once for the person: the first claim tells it, the list says it after', async () => {
   const lostA = held('h2', { state: 'lost', lastError: 'Refused there.' });
-  const relays = [SELF, { ...LAB, held: [held('h1'), lostA] }];
-  const first = lostAnswersToTell(relays, []);
-  assert.deepEqual(first.fresh.map((entry) => entry.held.id), ['h2']);
-  assert.deepEqual(first.keep, ['h2']);
-  assert.deepEqual(lostAnswersToTell(relays, first.keep).fresh, [], 'not twice');
-  assert.deepEqual(lostAnswersToTell([SELF, { ...LAB, held: [] }], ['h2']).keep, [], 'no longer listed: dropped');
+  const relay = relayClaims();
+  const storage = browserStorage();
+  const tell = await tellLostAnswersOnce({ relays: lostIn(held('h1'), lostA), storage, claim: relay.claim });
+  assert.deepEqual(toldIds(tell), ['h2']);
+  assert.deepEqual(relay.calls, ['h2'], 'only a lost answer is claimed');
+  assert.deepEqual(storage.mark(), ['h2']);
+  assert.deepEqual(toldIds(await tellLostAnswersOnce({ relays: lostIn(lostA), storage: browserStorage(), claim: relay.claim })), [], 'another browser: not twice');
+  // Told says the list: nothing is claimed again.
+  const calls = relay.calls.length;
+  assert.deepEqual(await tellLostAnswersOnce({ relays: lostIn({ ...lostA, toldAt: minutesAgo(1) }), storage, claim: relay.claim }), []);
+  assert.equal(relay.calls.length, calls);
+  // No longer listed: dropped from the mark, and the key goes when it is empty.
+  await tellLostAnswersOnce({ relays: lostIn(), storage, claim: relay.claim });
+  assert.equal(storage.mark(), null);
   assert.equal(lostAnswerText(lostA, LAB), 'Your answer to "Question far?" did not reach lab-relay: Refused there.');
+});
+
+test('a browser that told a lost answer by its old mark claims it with nothing told, so no other browser tells it', async () => {
+  const lostA = held('h2', { state: 'lost', toldAt: null });
+  const relay = relayClaims();
+  const storage = browserStorage(['h2', 'h-gone-long']);
+  assert.deepEqual(await tellLostAnswersOnce({ relays: lostIn(lostA), storage, claim: relay.claim }), []);
+  assert.deepEqual(relay.calls, ['h2']);
+  assert.deepEqual(storage.mark(), ['h2'], 'kept while listed; the rest pruned');
+  assert.deepEqual(await tellLostAnswersOnce({ relays: lostIn(lostA), storage: browserStorage(), claim: relay.claim }), [], 'the other browser');
+  // A silent claim that keeps failing tells nothing, once per call.
+  const failing = [];
+  for (let load = 0; load < 3; load += 1) {
+    assert.deepEqual(await tellLostAnswersOnce({ relays: lostIn(lostA), storage, claim: (id) => { failing.push(id); return null; } }), []);
+  }
+  assert.deepEqual(failing, ['h2', 'h2', 'h2'], 'one claim per list');
+});
+
+test('a claim the relay took but whose answer never came, or that never settles, is told from the mark: twice at worst, never not at all', async () => {
+  const lostA = held('h2', { state: 'lost' });
+  const relay = relayClaims();
+  const storage = browserStorage();
+  // Taken there, then the answer is lost on the way.
+  const tell = await tellLostAnswersOnce({ relays: lostIn(lostA), storage, claim: (id) => { relay.claim(id); throw new TypeError('Failed to fetch'); } });
+  assert.deepEqual(toldIds(tell), ['h2']);
+  assert.deepEqual(storage.mark(), ['h2']);
+  assert.deepEqual(await tellLostAnswersOnce({ relays: lostIn(lostA), storage, claim: () => null }), [], 'not again in this browser');
+  // No answer in time: told once the bound is up.
+  const hanging = browserStorage();
+  const started = Date.now();
+  const late = await tellLostAnswersOnce({ relays: lostIn(lostA), storage: hanging, claim: () => new Promise(() => {}), timeoutMs: 30 });
+  assert.deepEqual(toldIds(late), ['h2']);
+  assert.ok(Date.now() - started < 2_000, 'bounded');
+  assert.deepEqual(hanging.mark(), ['h2']);
+});
+
+test('an answer gone (404 with its code) or no longer listed tells nothing and marks nothing', async () => {
+  const storage = browserStorage();
+  assert.deepEqual(await tellLostAnswersOnce({ relays: lostIn(held('h7', { state: 'lost' })), storage, claim: () => ({ gone: true }) }), []);
+  assert.deepEqual(await tellLostAnswersOnce({ relays: lostIn(held('h8', { state: 'lost' })), storage, claim: () => ({ told: false }) }), []);
+  assert.equal(storage.mark(), null);
+});
+
+test('two tabs of one browser: the mark is shared, the claim decides, in either order', async () => {
+  for (const firstAnswers of ['a', 'b']) {
+    const lostA = held('h2', { state: 'lost' });
+    const relay = relayClaims();
+    const storage = browserStorage();
+    // Both claim before either answer arrives; the answers come in `firstAnswers` order.
+    const gates = { a: Promise.withResolvers(), b: Promise.withResolvers() };
+    const claimIn = (tab) => async (id) => { const answer = relay.claim(id); await gates[tab].promise; return answer; };
+    const tabA = tellLostAnswersOnce({ relays: lostIn(lostA), storage, claim: claimIn('a') });
+    const tabB = tellLostAnswersOnce({ relays: lostIn(lostA), storage, claim: claimIn('b') });
+    const order = firstAnswers === 'a' ? ['a', 'b'] : ['b', 'a'];
+    gates[order[0]].resolve();
+    await new Promise((resolve) => setImmediate(resolve));
+    gates[order[1]].resolve();
+    const [toldA, toldB] = await Promise.all([tabA, tabB]);
+    assert.deepEqual([toldIds(toldA), toldIds(toldB)], [['h2'], []], `tab a claimed first (${firstAnswers} answered first)`);
+    assert.deepEqual(storage.mark(), ['h2']);
+  }
+  // A tab whose list is older than the other tab's claim, and that cannot claim: the mark says it was told.
+  const storage = browserStorage();
+  const relay = relayClaims();
+  assert.equal((await tellLostAnswersOnce({ relays: lostIn(held('h2', { state: 'lost' })), storage, claim: relay.claim })).length, 1);
+  assert.deepEqual(await tellLostAnswersOnce({ relays: lostIn(held('h2', { state: 'lost' })), storage, claim: () => null }), []);
+});
+
+test('a lost answer whose claim is on its way is not claimed again', async () => {
+  const claiming = new Set();
+  const lostA = held('h2', { state: 'lost' });
+  const gate = Promise.withResolvers();
+  const calls = [];
+  const claim = async (id) => { calls.push(id); await gate.promise; return { told: true }; };
+  const first = tellLostAnswersOnce({ relays: lostIn(lostA), storage: browserStorage(), claim, claiming });
+  assert.deepEqual(await tellLostAnswersOnce({ relays: lostIn(lostA), storage: browserStorage(), claim, claiming }), []);
+  gate.resolve();
+  assert.equal((await first).length, 1);
+  assert.deepEqual(calls, ['h2']);
+  assert.equal(claiming.size, 0);
 });

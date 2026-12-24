@@ -706,17 +706,17 @@ export function registerConversationBootstrapRoutes(app, deps, shared) {
     // because a new chat is worth starting either way.
     // Plan-only: a session that starts locked in plan mode. With no
     // mode named it starts in plan; a mode that is not plan is refused.
-    if (projectImport) {
-      const refused = importStartRefusal({
-        person: importPerson,
-        available: !!importStart,
-        providerType: bootstrapProviderType,
-        imageModel: requestedProviderType === 'openai-image',
-        folder: bootstrapWorkspaceRootPath,
-        offered: relayToolOffered(db, remoteRelayInbound),
-      });
-      if (refused) return res.status(refused.status).json(refused.body);
-    }
+    // The import's relay_tool is checked below, once its tool selection is known.
+    const importRefusal = (offered) => projectImport && importStartRefusal({
+      person: importPerson,
+      available: !!importStart,
+      providerType: bootstrapProviderType,
+      imageModel: requestedProviderType === 'openai-image',
+      folder: bootstrapWorkspaceRootPath,
+      offered,
+    });
+    const refusedImport = importRefusal(true);
+    if (refusedImport) return res.status(refusedImport.status).json(refusedImport.body);
     // An import starts in agent mode, not plan only, whatever the composer's
     // mode: it writes its draft through relay_tool, its guard holds it to reading.
     const bootstrapPlanOnly = importStart ? undefined : Object.prototype.hasOwnProperty.call(req.body || {}, 'planOnly') ? req.body.planOnly : undefined;
@@ -788,6 +788,8 @@ export function registerConversationBootstrapRoutes(app, deps, shared) {
     if (askedTools.refusal) return res.status(askedTools.refusal.status).json(askedTools.refusal.body);
     const sessionTools = newSessionTools(db, { providerType: bootstrapProviderType, asked: askedTools.asked });
     if (sessionTools.refusal) return res.status(sessionTools.refusal.status).json(sessionTools.refusal.body);
+    const noRelayTool = importRefusal(relayToolOffered(sessionTools.tools));
+    if (noRelayTool) return res.status(noRelayTool.status).json(noRelayTool.body);
 
     try {
       // One transaction so a conversation can never exist without its runtime

@@ -4,6 +4,11 @@
 // default, and when the default is unlinked the oldest link left takes over,
 // both decided by the relay).
 //
+// A linked conversation also sets what the bot sends of it (the owner's
+// choice, which agents cannot change): every reply (mode `all`, the
+// default) or what its agent decides (mode `agent`: the reply of a turn
+// started from Telegram, urgent cards, and what the agent sends itself).
+//
 // The row menu (right-click, long press) holds the entries itself when the
 // relay has one bot; with several it holds one entry, "Telegram bots…", which
 // opens a second menu listing each bot with what it is to this conversation.
@@ -32,11 +37,11 @@ function toText(value) {
   return String(value ?? '').trim();
 }
 
-/** What the bot is to the conversation: `{ linked, isDefault }`. */
+/** What the bot is to the conversation: `{ linked, isDefault, mode }`. */
 export function botLinkState(bot, conversationId) {
   const id = toText(conversationId);
   const link = (Array.isArray(bot?.sessions) ? bot.sessions : []).find((entry) => entry?.conversationId === id);
-  return { linked: !!link, isDefault: link?.isDefault === true };
+  return { linked: !!link, isDefault: link?.isDefault === true, mode: link?.mode === 'agent' ? 'agent' : 'all' };
 }
 
 function botName(bot) {
@@ -45,19 +50,19 @@ function botName(bot) {
 
 /** One line for the second menu: the bot and what it is to this conversation. */
 export function describeBotForConversation(bot, conversationId, { archived = false } = {}) {
-  const { linked, isDefault } = botLinkState(bot, conversationId);
-  const state = !linked ? 'not linked' : isDefault ? 'linked, default session' : 'linked';
+  const { linked, isDefault, mode } = botLinkState(bot, conversationId);
+  const state = !linked ? 'not linked' : `${isDefault ? 'linked, default session' : 'linked'}${mode === 'agent' ? ', agent decides' : ''}`;
   return `${botName(bot)}: ${state}${linked && archived ? ', skipped while archived' : ''}`;
 }
 
 /**
  * The entries one bot has for a conversation. `act(kind, bot)` runs one of
- * `link`, `unlink`, `default`. `named` puts the bot's name into the labels
+ * `link`, `unlink`, `default`, `mode-all`, `mode-agent`. `named` puts the bot's name into the labels
  * (the row menu, where they stand among the conversation's other entries).
  */
 export function botEntries(bot, conversation, act, { named = true } = {}) {
   const conversationId = toText(conversation?.id);
-  const { linked, isDefault } = botLinkState(bot, conversationId);
+  const { linked, isDefault, mode } = botLinkState(bot, conversationId);
   const name = named ? ` “${botName(bot)}”` : '';
   const key = toText(bot?.id);
   if (!linked) {
@@ -68,6 +73,9 @@ export function botEntries(bot, conversation, act, { named = true } = {}) {
     isDefault
       ? { id: `bot-default-${key}`, label: `Default session of bot${name}${conversation?.archived === true ? ' (skipped while archived)' : ''}`, note: true }
       : { id: `bot-default-${key}`, label: `Make default for bot${name}`, disabled: conversation?.archived === true, onSelect: () => act('default', bot) },
+    mode === 'agent'
+      ? { id: `bot-mode-${key}`, label: `Send every reply to bot${name}`, onSelect: () => act('mode-all', bot) }
+      : { id: `bot-mode-${key}`, label: `Let the agent decide for bot${name}`, onSelect: () => act('mode-agent', bot) },
     { id: `bot-unlink-${key}`, label: `Unlink from bot${name}`, onSelect: () => act('unlink', bot) },
   ];
 }
@@ -102,15 +110,18 @@ const ROUTE_OF = Object.freeze({
   link: { method: 'POST', suffix: '' },
   unlink: { method: 'DELETE', suffix: '' },
   default: { method: 'POST', suffix: '/default' },
+  'mode-all': { method: 'POST', suffix: '/mode', body: { mode: 'all' } },
+  'mode-agent': { method: 'POST', suffix: '/mode', body: { mode: 'agent' } },
 });
 
-/** The relay call for one action: `{ method, url }`. */
+/** The relay call for one action: `{ method, url, body }` (body: the JSON text, undefined for a DELETE). */
 export function botSessionRequest(kind, botId, conversationId) {
   const route = ROUTE_OF[kind];
   if (!route) throw new Error(`unknown bot action: ${kind}`);
   return {
     method: route.method,
     url: `/api/bots/${encodeURIComponent(toText(botId))}/sessions/${encodeURIComponent(toText(conversationId))}${route.suffix}`,
+    body: route.method === 'DELETE' ? undefined : JSON.stringify(route.body || {}),
   };
 }
 
@@ -118,6 +129,8 @@ const FAILED_TEXT = Object.freeze({
   link: 'The conversation could not be linked to the bot.',
   unlink: 'The conversation could not be unlinked from the bot.',
   default: 'The bot\'s default session could not be changed.',
+  'mode-all': 'What the bot sends of this conversation could not be changed.',
+  'mode-agent': 'What the bot sends of this conversation could not be changed.',
 });
 
 /**
@@ -182,9 +195,9 @@ export function createBotSessionMenu({
   }
 
   async function act(kind, bot, conversationId) {
-    const { method, url } = botSessionRequest(kind, bot?.id, conversationId);
+    const { method, url, body } = botSessionRequest(kind, bot?.id, conversationId);
     try {
-      const payload = await fetchJson(url, { method, body: method === 'DELETE' ? undefined : '{}' });
+      const payload = await fetchJson(url, { method, body });
       if (payload?.bot) replaceBot(payload.bot);
       return payload?.bot || null;
     } catch (error) {

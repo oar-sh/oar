@@ -9,6 +9,7 @@ import {
   extractDeviceCode,
   resolveGrokAuthBinary,
 } from './grok-auth-service.mjs';
+import { assertSystemTemp, pointedWindowsEnv } from './sqlite-temp-test-harness.mjs';
 
 const STUB_BIN = '/opt/grok';
 const DEVICE_CODE = 'D7SV-M4TR';
@@ -802,6 +803,17 @@ test('a plain grok binary on win32 still spawns directly, without a shell', asyn
     assert.equal(call.options.shell, undefined);
     assert.equal(call.command, 'C:\Users\dev\.grok\bin\grok.exe');
     assert.deepEqual(call.args, ['login', '--device-auth']);
+  } finally {
+    harness.cleanup();
+  }
+});
+
+test('on Windows grok login gets the system\'s TEMP from a copy of the relay\'s env pointed at data/tmp', () => {
+  // The harness hands the service a copy ({ GROK_CLI_COMMAND, ...env }).
+  const harness = createHarness({ platform: 'win32', env: pointedWindowsEnv() });
+  try {
+    assert.equal(harness.service.startLogin().ok, true);
+    assertSystemTemp(harness.calls.at(-1).options.env, 'grok login');
   } finally {
     harness.cleanup();
   }

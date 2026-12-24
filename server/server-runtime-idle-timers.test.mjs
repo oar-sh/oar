@@ -115,14 +115,14 @@ test('stale recovery keeps its tick but skips the work while nothing is processi
   const sweepSource = fs.readFileSync(path.join(__dirname, 'services', 'stale-turn-sweep.mjs'), 'utf8').replace(/\r\n/g, '\n');
   const bodyFrom = sweepSource.indexOf('function recoverStaleMessages() {');
   assert.notEqual(bodyFrom, -1, 'missing recoverStaleMessages in stale-turn-sweep.mjs');
-  const body = sweepSource.slice(bodyFrom, sweepSource.indexOf('\n  }\n', bodyFrom));
+  const body = sweepSource.slice(bodyFrom, sweepSource.indexOf('\n  function expirePendingQuestions', bodyFrom));
   const guardAt = body.indexOf('staleRecoveryClockGuard.tick()');
   const skipAt = body.indexOf('if (!stmts.hasProcessingRow.get() && !restartResumeService.pending().length) return;');
   assert.ok(guardAt > 0 && skipAt > guardAt, 'the guard ticks before the skip, so its gaps stay regular');
   assert.ok(skipAt < body.indexOf('recoverProcessingOlderThan('));
   // The storage hold's guard around it: no recovery while held (services/storage-hold.mjs).
   assert.match(runtimeSource, /\nconst recoverStaleMessagesUnlessHeld = storageHold\.guard\('the stale-turn recovery', recoverStaleMessages\);\n/);
-  assert.match(runtimeSource, /runtimeTimers\.staleRecovery = setInterval\(recoverStaleMessagesUnlessHeld, STALE_RECOVERY_INTERVAL_MS\);/);
+  assert.match(runtimeSource, /runtimeTimers\.staleRecovery = setInterval\(\(\) => \{ noteSweepTimer\(\); recoverStaleMessagesUnlessHeld\(\); \}, STALE_RECOVERY_INTERVAL_MS\);/);
 });
 
 test('the queue wake hook is installed before any route or startup write', () => {

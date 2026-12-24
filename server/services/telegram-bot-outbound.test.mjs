@@ -649,3 +649,94 @@ test('the wiring decorates the push it is given, in place, and its bots send thr
   assert.equal(createBotMessageRepository(db).find('bot_a', String(CHAT_A), 101).conversationId, LINKED);
   wired.dispose();
 });
+// ── Markdown in replies and errors ───────────────────────────────────────────
+
+const spans = (body) => (body.entities || []).map((e) => [e.type, body.text.slice(e.offset, e.offset + e.length)]);
+
+test('a final reply and an error go out with Telegram formatting; the title stays plain', async () => {
+  const ctx = twoBots();
+  ctx.outbound.turnComplete({ conversationId: LINKED, text: '## Result\n\nAll **green**, see `npm test`.\n\n| a | b |\n|---|---|\n| 1 | 2 |' });
+  ctx.outbound.turnFailed({ conversationId: LINKED, text: 'The worker died: *out of memory*.' });
+  await settle(ctx);
+  const [reply, error] = ctx.sends();
+  assert.equal(reply.body.text, 'Night build\n\nResult\n\nAll green, see npm test.\n\na · b\n1 · 2');
+  assert.deepEqual(spans(reply.body), [['bold', 'Result'], ['bold', 'green'], ['code', 'npm test']]);
+  assert.equal(reply.body.parse_mode, undefined, 'entities only, no parse_mode');
+  assert.equal(error.body.text, 'Night build: the turn failed.\n\nThe worker died: out of memory.');
+  assert.deepEqual(spans(error.body), [['italic', 'out of memory']]);
+});
+
+test('card texts and buttons stay as they are: no entities, the Markdown as written', async () => {
+  const ctx = twoBots();
+  ctx.outbound.ask(ASK(LINKED, { prompt: 'Use **Postgres**?' }));
+  await settle(ctx);
+  const [card] = ctx.sends();
+  assert.equal(card.body.text, 'Night build asks:\n\nUse **Postgres**?');
+  assert.equal(card.body.entities, undefined);
+  assert.equal(card.body.reply_markup.inline_keyboard.length, 2);
+});
+
+test('a reply Telegram refuses formatted (400) goes again as the same text, plain; nothing is lost', async () => {
+  const ctx = twoBots();
+  ctx.telegram.fail = (body) => (body.entities ? { ok: false, error_code: 400, description: "Bad Request: can't parse entities" } : null);
+  ctx.outbound.turnComplete({ conversationId: LINKED, text: 'Done: **all** pass.' });
+  await settle(ctx);
+  const sends = ctx.sends();
+  assert.equal(sends.length, 2);
+  assert.ok(sends[0].body.entities?.length);
+  assert.equal(sends[1].body.entities, undefined);
+  assert.equal(sends[1].body.text, 'Night build\n\nDone: all pass.', 'the marks removed');
+  assert.equal(ctx.messages.find('bot_a', String(CHAT_A), 101).conversationId, LINKED, 'the plain send is recorded');
+});
+
+test('another refusal is not retried plain: a blocked bot (403) sends once', async () => {
+  const ctx = twoBots();
+  ctx.telegram.fail = { ok: false, error_code: 403, description: 'Forbidden: bot was blocked by the user' };
+  ctx.outbound.turnComplete({ conversationId: LINKED, text: 'Done: **all** pass.' });
+  await settle(ctx);
+  assert.equal(ctx.sends().length, 1);
+});
+
+test('a long formatted reply is split at the limit without cutting an entity', async () => {
+  const ctx = twoBots();
+  const words = 'lorem ipsum dolor sit amet '.repeat(140).trim();
+  const code = Array.from({ length: 40 }, (_, n) => `line ${n} of the block`).join('\n');
+  ctx.outbound.turnComplete({ conversationId: LINKED, text: `${words}\n\n**${'bold part '.repeat(30).trim()}**\n\n\`\`\`\n${code}\n\`\`\`` });
+  await settle(ctx);
+  const sends = ctx.sends();
+  assert.ok(sends.length >= 2);
+  const all = sends.flatMap((call) => spans(call.body));
+  for (const call of sends) {
+    assert.ok(call.body.text.length <= TELEGRAM_MESSAGE_LIMIT);
+    for (const e of call.body.entities || []) assert.ok(e.offset >= 0 && e.offset + e.length <= call.body.text.length);
+  }
+  assert.deepEqual(all.filter(([type]) => type === 'bold'), [['bold', 'bold part '.repeat(30).trim()]], 'the bold run whole, in one piece');
+  assert.deepEqual(all.filter(([type]) => type === 'pre'), [['pre', code]], 'the code block whole, in one piece');
+});
+
+test('a reply refused formatted keeps its link targets in the plain resend', async () => {
+  const ctx = twoBots();
+  ctx.telegram.fail = (body) => (body.entities ? { ok: false, error_code: 400, description: "Bad Request: can't parse entities" } : null);
+  ctx.outbound.turnComplete({ conversationId: LINKED, text: 'See [the report](https://example.com/report/42).' });
+  await settle(ctx);
+  const sends = ctx.sends();
+  assert.equal(sends.length, 2);
+  assert.equal(sends[1].body.text, 'Night build\n\nSee the report (https://example.com/report/42).');
+});
+
+test('Markdown that cannot be converted goes out plain, as written: the reply is never lost', async () => {
+  const ctx = twoBots();
+  const deep = `${'['.repeat(10000)}a${']'.repeat(10000)}`;
+  const long = '**a _b ~~c `d [e '.repeat(3500);
+  const started = Date.now();
+  ctx.outbound.turnComplete({ conversationId: LINKED, text: deep });
+  ctx.outbound.turnComplete({ conversationId: LINKED, text: long });
+  assert.ok(Date.now() - started < 3000, `bounded: ${Date.now() - started} ms`);
+  await settle(ctx);
+  const sends = ctx.sends();
+  assert.ok(sends.length >= 2);
+  for (const call of sends) assert.equal(call.body.entities, undefined);
+  const all = sends.map((call) => call.body.text).join('\n');
+  assert.ok(all.startsWith('Night build\n') && all.includes(`${'['.repeat(4000)}`), 'the brackets as written');
+  assert.ok(sends.some((call) => call.body.text.includes('**a _b ~~c `d [e')), 'the marks as written');
+});

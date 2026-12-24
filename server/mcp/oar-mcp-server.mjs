@@ -34,12 +34,12 @@ import {
 import {
   REMOTE_RELAY_CALL_FAILED,
   REMOTE_RELAY_TOOL_CALL_TIMEOUT_MS,
-  REMOTE_RELAY_TOOL_DESCRIPTION,
   REMOTE_RELAY_TOOL_NAME,
   canonicalRemoteRelayToolCallName,
   cloneRemoteRelayToolInputSchema,
   executeRemoteRelayTool,
   formatRemoteRelayToolResult,
+  remoteRelayToolDescription,
 } from '../../shared/remote-relay-tool-core.mjs';
 
 const MODULE_PATH = fileURLToPath(import.meta.url);
@@ -165,7 +165,7 @@ function toolDefinitions(names = null) {
   return [
     {
       name: REMOTE_RELAY_TOOL_NAME,
-      description: REMOTE_RELAY_TOOL_DESCRIPTION,
+      description: remoteRelayToolDescription(),
       inputSchema: cloneRemoteRelayToolInputSchema(),
     },
     {

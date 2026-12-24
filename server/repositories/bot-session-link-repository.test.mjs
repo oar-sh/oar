@@ -149,3 +149,16 @@ test('a compaction of a default the successor was linked to already: the success
   assert.deepEqual(defaults(links.listForBot('bot_a')), ['conv-2']);
   assert.equal(db.prepare(`SELECT COUNT(*) AS n FROM bot_session_links WHERE is_default = 1`).get().n, 1);
 });
+
+test('a link starts in mode all; setMode takes all or agent on a linked session only; a compaction keeps it', () => {
+  const { links } = setup();
+  links.link('bot_a', 'conv-1');
+  assert.equal(links.listForBot('bot_a')[0].mode, 'all');
+  assert.equal(links.setMode('bot_a', 'conv-1', 'agent'), true);
+  assert.equal(links.listForBot('bot_a')[0].mode, 'agent');
+  assert.equal(links.setMode('bot_a', 'conv-1', 'some'), false);
+  assert.equal(links.setMode('bot_a', 'conv-2', 'agent'), false);
+  assert.equal(links.listForBot('bot_a')[0].mode, 'agent');
+  assert.equal(links.carryToCompacted('conv-1', 'conv-2'), 1);
+  assert.deepEqual(links.listForBot('bot_a').map(({ conversationId, mode }) => ({ conversationId, mode })), [{ conversationId: 'conv-2', mode: 'agent' }]);
+});

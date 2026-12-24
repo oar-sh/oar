@@ -45,6 +45,7 @@ import { createLocalRequestCheck, isCliOverLoopback } from '../services/request-
 import { TASK_OUTPUT_NONE_MESSAGES } from '../public/app/task-console-render.mjs';
 import { createClaudeApiStopNoteLedger } from '../services/plan-usage-claude-api.mjs';
 import { notPerson, principalLabel, principalOf } from '../services/relay-principal.mjs';
+import { admitSessionWrite } from '../services/agent-session-reach.mjs';
 import { AUTH_ERROR_CODES } from '../../shared/relay-route-policy.mjs';
 import { registerTurnStartedRoute } from './messages-turn-started-route.mjs';
 import {
@@ -784,7 +785,9 @@ export function registerMessagesRoutes(app, deps) {
 
   app.post('/api/conversation/:conversationId/cancel-turn', auth, (req, res) => {
     if (!admitRemoteRelayRequest(req, res, remoteRelayInbound)) return;
-    const conversationId = String(req.params.conversationId || '').trim();
+    const admitted = admitSessionWrite(req, res, { stmts, requestedId: req.params.conversationId, kind: 'stop' });
+    if (!admitted) return;
+    const conversationId = admitted.id;
     const requestedMessageId = String(req.body?.messageId || req.body?.queueMessageId || '').trim();
     const outcome = requestTurnStop(conversationId, {
       requestedMessageId,
@@ -943,7 +946,9 @@ export function registerMessagesRoutes(app, deps) {
   });
 
   app.post('/api/conversation/:conversationId/subagent/:subagentRunId/cancel', auth, (req, res) => {
-    const conversationId = String(req.params.conversationId || '').trim();
+    const admitted = admitSessionWrite(req, res, { stmts, requestedId: req.params.conversationId, kind: 'person' });
+    if (!admitted) return;
+    const conversationId = admitted.id;
     const subagentRunId = String(req.params.subagentRunId || '').trim();
     const parentMessageId = String(req.body?.parentMessageId || '').trim();
     const sessionState = getConversationSessionState(conversationId);
@@ -1102,11 +1107,13 @@ export function registerMessagesRoutes(app, deps) {
 
   app.post('/api/conversation/:conversationId/cancel-queued-turn', auth, (req, res) => {
     if (!admitRemoteRelayRequest(req, res, remoteRelayInbound)) return;
-    const conversationId = String(req.params.conversationId || '').trim();
-    const requestedMessageId = String(req.body?.messageId || '').trim();
-    if (!conversationId) {
+    if (!String(req.params.conversationId || '').trim()) {
       return res.status(400).json({ error: 'Missing conversationId' });
     }
+    const admitted = admitSessionWrite(req, res, { stmts, requestedId: req.params.conversationId, kind: 'stop' });
+    if (!admitted) return;
+    const conversationId = admitted.id;
+    const requestedMessageId = String(req.body?.messageId || '').trim();
     if (!requestedMessageId) {
       return res.status(400).json({ error: 'Missing messageId' });
     }
@@ -1649,9 +1656,11 @@ export function registerMessagesRoutes(app, deps) {
   // fire-and-forget stop push to the conversation's session worker. The
   // resulting background_tasks_changed replaces the panel's set.
   app.post('/api/conversation/:conversationId/background-task/:taskId/stop', auth, (req, res) => {
-    const conversationId = String(req.params.conversationId || '').trim();
     const taskId = String(req.params.taskId || '').trim();
-    if (!conversationId || !taskId) return res.status(400).json({ error: 'Missing conversationId or taskId' });
+    if (!String(req.params.conversationId || '').trim() || !taskId) return res.status(400).json({ error: 'Missing conversationId or taskId' });
+    const admitted = admitSessionWrite(req, res, { stmts, requestedId: req.params.conversationId, kind: 'person' });
+    if (!admitted) return;
+    const conversationId = admitted.id;
     const conversation = stmts.getConvAnyStatus?.get?.(conversationId) || null;
     if (!conversation) return res.status(404).json({ error: 'Conversation not found' });
     const sessionId = String(conversation.sdk_session_id || conversationId);

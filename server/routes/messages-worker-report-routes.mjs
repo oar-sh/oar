@@ -10,18 +10,25 @@ import { normalizeClaudeBilling } from '../services/claude-billing-switch-servic
 import { normalizeTurnTokenUsageReport } from '../../shared/turn-token-usage.mjs';
 import { normalizeClaudeApiUsageReport } from '../services/claude-api-usage-service.mjs';
 import { buildMayHaveRunFailure, mayHaveRunFailureText, turnStartLedgerFor } from '../services/turn-start-ledger.mjs';
+import { relayStallClock, UNSEEN_STALL_MAX_MS } from '../services/relay-stall-clock.mjs';
 import {
   SESSION_WORKER_OWNER_LEASE_MS,
   addMsToIso,
   buildTerminalFailureTextForChat,
   normalizeSessionWorkerId,
 } from './messages-helpers.mjs';
+import { agentConversationOf, isAgent } from '../services/relay-principal.mjs';
+import { AUTH_ERROR_CODES } from '../../shared/relay-route-policy.mjs';
 
 // The reports a session worker posts: its heartbeat (with the recovery of
 // the rows it no longer holds), its native session ids, and its context,
 // plan, API and token usage, usage limit and Cursor agent id.
 
-const SESSION_WORKER_IDLE_RECOVERY_GRACE_MS = 5_000;
+// A row the worker does not name is recovered only once it was claimed
+// longer ago than a relay stall can last unseen (services/relay-stall-clock.mjs):
+// the heartbeat may have waited through the stall, sent before the worker knew
+// of the claim. A longer stall is seen, and its grace holds the recovery.
+const SESSION_WORKER_IDLE_RECOVERY_GRACE_MS = UNSEEN_STALL_MAX_MS;
 
 export function shouldFailRecoveredProcessingRow({
   reason = null,
@@ -70,6 +77,7 @@ export function registerMessagesWorkerReportRoutes(app, deps, shared) {
     DEFAULT_RELAY_MODE,
     relayActivityForQueueMessage,
     MAX_REQUEUE_RETRIES = 5,
+    stallClock = relayStallClock,
   } = deps;
   const turnStarts = turnStartLedgerFor(db);
   const {
@@ -288,6 +296,9 @@ export function registerMessagesWorkerReportRoutes(app, deps, shared) {
   }
 
   app.post('/api/heartbeat', auth, (req, res) => {
+    // A stall the timers have not reported yet counts before anything here
+    // judges: this heartbeat may have waited through it.
+    stallClock.catchUp();
     touchCli();
     const requester = readBridgeIdentity(req);
     const requesterSessionId = normalizeSessionWorkerId(requester?.sessionId);
@@ -471,15 +482,13 @@ export function registerMessagesWorkerReportRoutes(app, deps, shared) {
           // started, the restart did not cut it off.
           noteRestartTurnOutcome({ id }, 'claimed');
         }
-        recoverOwnedProcessingRowsForSession(requesterSessionId, {
-          excludeMessageIds: [...activeQueueMessageIds, ...heldResultIds],
-          reason: 'owner-heartbeat-mismatch',
-        });
-      } else {
-        recoverOwnedProcessingRowsForSession(requesterSessionId, {
-          excludeMessageIds: heldResultIds,
-          reason: 'owner-heartbeat-idle',
-        });
+      }
+      // In a stall's grace, or read right after a late timer, the heartbeat
+      // may be older than a claim: the next one after decides.
+      if (!stallClock.holdsJudgment()) {
+        recoverOwnedProcessingRowsForSession(requesterSessionId, activeQueueMessageIds.length
+          ? { excludeMessageIds: [...activeQueueMessageIds, ...heldResultIds], reason: 'owner-heartbeat-mismatch' }
+          : { excludeMessageIds: heldResultIds, reason: 'owner-heartbeat-idle' });
       }
     }
     const { pendingCount } = queueCounts();
@@ -530,6 +539,11 @@ export function registerMessagesWorkerReportRoutes(app, deps, shared) {
     const claudeNativeSessionId = String(req.body?.claudeNativeSessionId || '').trim();
     if (!conversationId || !claudeNativeSessionId) {
       return res.status(400).json({ error: 'Missing conversationId or claudeNativeSessionId' });
+    }
+    // A worker reports its own conversation, the one its agent token is bound
+    // to (its --session-id): another session's token or the cli one changes nothing.
+    if (isAgent(req) && conversationId !== agentConversationOf(req)) {
+      return res.status(403).json({ ok: false, code: AUTH_ERROR_CODES.conversationMismatch, error: 'An agent token reports the native session of its own conversation only.' });
     }
     const runtimeSession = stmts.getRuntimeSessionByConversation.get(conversationId);
     if (!runtimeSession) {

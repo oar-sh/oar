@@ -72,19 +72,34 @@
   const __clearPwaRecoveryMarker = () => {
     try { sessionStorage.removeItem(__PWA_RECOVERY_KEY); } catch {}
   };
-  const __recoverStalePwaShell = async (scopeRoot) => {
+  // Drops the stuck worker and reloads, once per tab. The unregister is a job
+  // of the worker's own queue and waits behind a newer install that is
+  // stalled, so it gets only what is left of the start's wait. Still pending
+  // when that runs out: no reload (it would land on the same worker and wait
+  // again); this returns and the app starts under the older shell. Settled
+  // (done or refused): the page reloads, but only once the marker is stored
+  // and reads back; else, and on a page that reloaded for it before, the
+  // start ends with the error.
+  const __recoverStalePwaShell = async (scopeRoot, waitLeft) => {
+    const shellError = () => new Error('The updated app shell could not activate. Clear site data and reload.');
     let recoveryAttempted = false;
     try {
       recoveryAttempted = sessionStorage.getItem(__PWA_RECOVERY_KEY) === '1';
-      if (!recoveryAttempted) sessionStorage.setItem(__PWA_RECOVERY_KEY, '1');
     } catch {}
-    if (recoveryAttempted) {
-      throw new Error('The updated app shell could not activate. Clear site data and reload.');
-    }
-    const registrations = await navigator.serviceWorker.getRegistrations();
-    await Promise.all(registrations
-      .filter((registration) => new URL(registration.scope).pathname === scopeRoot)
-      .map((registration) => registration.unregister()));
+    if (recoveryAttempted) throw shellError();
+    const unregistering = Promise.resolve()
+      .then(() => navigator.serviceWorker.getRegistrations())
+      .then((registrations) => Promise.all(registrations
+        .filter((registration) => new URL(registration.scope).pathname === scopeRoot)
+        .map((registration) => registration.unregister())));
+    const settled = await __withinPwaInstallWait(unregistering.catch(() => {}), waitLeft());
+    if (!settled) return;
+    let markerStored = false;
+    try {
+      sessionStorage.setItem(__PWA_RECOVERY_KEY, '1');
+      markerStored = sessionStorage.getItem(__PWA_RECOVERY_KEY) === '1';
+    } catch {}
+    if (!markerStored) throw shellError();
     window.location.reload();
     await new Promise(() => {});
   };
@@ -131,10 +146,13 @@
       // starts under the older shell, with no reload.
       const updated = await __withinPwaInstallWait(registering.then((registration) => registration.update()), waitLeft());
       if (!updated) return;
-    } catch (error) {
+    } catch {
+      // A failed update: the recovery reloads, ends with the error, or (its
+      // unregister still pending at the end of the wait) the app starts
+      // under the older shell.
       if (!hadController) return;
-      await __recoverStalePwaShell(scopeRoot);
-      throw error;
+      await __recoverStalePwaShell(scopeRoot, waitLeft);
+      return;
     }
     if (__pwaControllerIsCurrent()) {
       __clearPwaRecoveryMarker();
@@ -165,7 +183,7 @@
     }
     if (!hadController) return;
     if (takeoverWait < __PWA_TAKEOVER_WAIT_MS) return;
-    await __recoverStalePwaShell(scopeRoot);
+    await __recoverStalePwaShell(scopeRoot, waitLeft);
   };
   const __clearLegacyClientAuthCookie = () => {
     const cookiePath = __APP_BASE || '/';
@@ -329,6 +347,7 @@
     --border:    #30363d;
     --text:      #e6edf3;
     --muted:     #8b949e;
+    --brand:     #e8a75c; /* OAR amber, as on oar.sh */
     --accent:    #58a6ff;
     --bubble-link: #79c0ff;
     --user-bg:   #1f6feb;
@@ -425,6 +444,7 @@
     --border:    #d0d7de;
     --text:      #1F2328;
     --muted:     #656d76;
+    --brand:     #8f5a1d; /* OAR amber, darker for contrast on white */
     --accent:    #0969da;
     --bubble-link: #0550ae;
     --user-bg:   #0969da;
@@ -2297,7 +2317,7 @@
   .settings-section-title {
     font-size: var(--fs-meta-md);
     font-weight: 600;
-    color: var(--muted);
+    color: var(--brand);
     margin: calc(14px * var(--ui-scale)) 0 calc(6px * var(--ui-scale));
   }
   .settings-section:first-child .settings-section-title { margin-top: 0; }
@@ -3822,7 +3842,8 @@
   .tools-hint { display: block; color: var(--muted); font-size: 0.8rem; }
   .tools-select { height: calc(28px * var(--ui-scale)); border: 1px solid var(--border); border-radius: calc(6px * var(--ui-scale)); background: var(--bg2); color: var(--text); font-size: var(--fs-meta-md); max-width: 100%; }
   .tools-not-switchable { color: var(--muted); }
-  .tools-apply-btn { white-space: normal; }
+  /* Its label wraps to three lines in a narrow column: the button grows with it. */
+  .summary-btn.tools-apply-btn { white-space: normal; height: auto; min-height: calc(28px * var(--ui-scale)); padding: calc(3px * var(--ui-scale)) calc(6px * var(--ui-scale)); line-height: 1.2; }
   .tools-cards { display: none; }
   .tools-card { border: 1px solid var(--border); border-radius: calc(8px * var(--ui-scale)); padding: calc(6px * var(--ui-scale)) calc(8px * var(--ui-scale)); margin-bottom: calc(8px * var(--ui-scale)); }
   .tools-card-title { margin: 0 0 calc(4px * var(--ui-scale)); font-size: var(--fs-meta-md); }
@@ -4676,6 +4697,32 @@
     box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
   }
   #storage-hold-banner { background: var(--danger); color: #fff; }
+  /* While the hold lasts the page makes room for its bar as it does for a
+     phone's top inset: the bar spans that inset, and the headers, the
+     toasts and the phone's sheets start below it (storage-hold-ui.js sets
+     its height). */
+  body.storage-held {
+    --header-safe-top: var(--storage-hold-height, 0px);
+    --chat-header-top-pad-desktop: calc(var(--chat-header-top-base-desktop) + var(--header-safe-top));
+    --chat-header-top-pad-mobile: calc(var(--chat-header-top-base-mobile) + var(--header-safe-top));
+    --sidebar-header-top-pad-desktop: calc(var(--sidebar-header-top-base-desktop) + var(--header-safe-top));
+    --sidebar-header-top-pad-mobile: calc(var(--sidebar-header-top-base-mobile) + var(--header-safe-top));
+    --immersive-top-shift: 0px;
+  }
+  body.storage-held #storage-hold-banner {
+    top: 0;
+    padding-top: calc(calc(5px * var(--ui-scale)) + max(env(safe-area-inset-top, 0px), var(--viewport-top-offset, 0px)));
+  }
+  /* The dialogs open below the bar as well, so their close buttons are not under it. */
+  body.storage-held :is(#settings-modal, #summary-modal, #new-conversation-model-modal) {
+    padding-top: calc(var(--storage-hold-height, 0px) + calc(9px * var(--ui-scale)));
+  }
+  /* So do the full-height panels; the bar already spans the top inset. */
+  body.storage-held :is(#file-preview-modal, #subagent-viewer-modal, #task-console-modal, #worker-log-modal, #repo-browser-modal) {
+    top: var(--storage-hold-height, 0px);
+  }
+  body.storage-held :is(.subagent-viewer-dialog, .repo-browser-dialog) { max-height: 100%; }
+  body.storage-held .file-preview-chrome-top { padding-top: 0; }
   #storage-hold-resumed { background: var(--success); color: #fff; }
   #storage-hold-banner.visible, #storage-hold-resumed.visible { display: flex; }
   #storage-hold-banner .storage-hold-text { overflow-wrap: anywhere; font-weight: 600; }
@@ -5691,13 +5738,17 @@
   /* A bot's card is a column: a 14em basis there would be 14em of height. */
   .bots-bot > .security-session-info { flex: 0 0 auto; }
   /* "Send to Telegram": a headed run of rows as in the other tabs, no box. */
-  .bots-flags { border: 0; margin: 0; padding: 0; min-width: 0; width: 100%; }
-  .bots-flags > legend { padding: 0; }
+  .bots-flags, .bots-sessions { border: 0; margin: 0; padding: 0; min-width: 0; width: 100%; }
+  .bots-flags > legend, .bots-sessions > legend { padding: 0; }
   .security-session-name { overflow-wrap: anywhere; }
   .security-session-meta { margin-top: calc(2px * var(--ui-scale)); overflow-wrap: anywhere; }
   .security-session-row .summary-btn { flex: 0 0 auto; }
   .security-actions { display: flex; flex-wrap: wrap; gap: calc(5px * var(--ui-scale)); }
   .secrets-field-label { align-self: center; color: var(--muted); font-size: var(--fs-meta-sm); }
+  .secret-description { display: block; max-width: 100%; margin-top: calc(2px * var(--ui-scale)); padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; overflow-wrap: anywhere; cursor: text; }
+  .secret-description[data-empty="true"] { color: var(--muted); }
+  .secret-description:hover:not(:disabled) { text-decoration: underline dotted; }
+  .secret-description-input { display: block; width: 100%; max-width: 32em; margin-top: calc(2px * var(--ui-scale)); }
   .security-copy-row { display: flex; gap: calc(5px * var(--ui-scale)); align-items: center; width: 100%; }
   .security-copy-row input {
     flex: 1 1 auto; min-width: 0;
@@ -8577,7 +8628,10 @@
       min-height: calc(28px * var(--ui-scale));
     }
     .thinking-bubble-header { margin-bottom: calc(3px * var(--ui-scale)); top: calc(-6px * var(--ui-scale)); }
-    .sidebar-header { padding: var(--sidebar-header-top-pad-mobile) calc(7px * var(--ui-scale)) calc(6px * var(--ui-scale)); gap: calc(4px * var(--ui-scale)); }
+    /* The list opens below the chat header, which already makes room for the
+       top inset and the storage hold's bar: its head adds neither again, nor
+       moves up into the inset as the chat header does in browser fullscreen. */
+    .sidebar-header { padding: var(--sidebar-header-top-base-mobile) calc(7px * var(--ui-scale)) calc(6px * var(--ui-scale)); gap: calc(4px * var(--ui-scale)); margin-top: 0; }
     #new-conv-btn { padding: calc(5px * var(--ui-scale)) calc(7px * var(--ui-scale)); border-radius: calc(8px * var(--ui-scale)); font-size: var(--fs-meta-md); }
     #status-btn { min-width: calc(72px * var(--ui-scale)); padding: calc(5px * var(--ui-scale)) calc(6px * var(--ui-scale)); font-size: var(--fs-meta-md); }
     #conv-filter-row { padding: calc(4px * var(--ui-scale)) calc(7px * var(--ui-scale)); }
@@ -8980,6 +9034,14 @@
       max-height: calc(var(--app-height) - calc(16px * var(--ui-scale)));
       border-radius: calc(10px * var(--ui-scale));
     }
+    body.storage-held :is(#settings-modal, #summary-modal, #new-conversation-model-modal) {
+      padding-top: calc(var(--storage-hold-height, 0px) + calc(4px * var(--ui-scale)));
+    }
+    /* New Chat keeps its own height (below), only shorter by the bar. */
+    body.storage-held .summary-dialog:not(.new-conversation-model-dialog) {
+      height: calc(var(--app-height) - calc(16px * var(--ui-scale)) - var(--storage-hold-height, 0px));
+      max-height: calc(var(--app-height) - calc(16px * var(--ui-scale)) - var(--storage-hold-height, 0px));
+    }
     /* The tab strips scroll sideways so .summary-body stays the only vertical
        scroll container inside the dialog (Settings' strips do so at every
        width, see .settings-tab-strip above). */
@@ -9030,7 +9092,7 @@
     }
     .new-conversation-model-dialog {
       height: auto;
-      max-height: min(calc(640px * var(--ui-scale)), calc(var(--app-height) - calc(16px * var(--ui-scale))));
+      max-height: min(calc(640px * var(--ui-scale)), calc(var(--app-height) - calc(16px * var(--ui-scale)) - var(--storage-hold-height, 0px)));
     }
     .summary-modal-actions {
       justify-content: stretch;
@@ -11116,10 +11178,12 @@
             <input id="secrets-name-input" type="text" autocomplete="off" spellcheck="false" placeholder="NAME" maxlength="64">
             <label for="secrets-value-input" class="secrets-field-label">Value</label>
             <input id="secrets-value-input" type="password" autocomplete="new-password" spellcheck="false" placeholder="Value" maxlength="8192">
+            <label for="secrets-description-input" class="secrets-field-label">Description</label>
+            <input id="secrets-description-input" type="text" autocomplete="off" placeholder="Optional: which bot, which platform" maxlength="200">
             <button id="secrets-save-btn" class="summary-btn" type="submit">Save</button>
           </form>
           <div id="secrets-form-status" class="settings-help" role="status" aria-live="polite" hidden></div>
-          <div class="settings-help settings-gap-xs">Saving an existing name replaces its value.</div>
+          <div class="settings-help settings-gap-xs">Saving an existing name replaces its value; an empty description keeps the one it has. Select a description in the list to change it.</div>
         </section>
         <!-- Settings → Security → Pipeline folder (pipeline-folder-settings.js): where pipeline steps may work. -->
         <section class="settings-section" id="pipeline-folder-section" aria-labelledby="pipeline-folder-title">
@@ -11133,6 +11197,16 @@
           <div id="pipeline-folder-status" class="settings-help settings-provider-status" role="status" aria-live="polite">Loading…</div>
           <div id="pipeline-folder-form-status" class="settings-help" role="status" aria-live="polite" hidden></div>
           <div class="settings-help settings-gap-xs">Steps that start after a change use the new folder; running steps keep theirs. A pipeline whose cwd lies outside the folder fails with cwd_refused.</div>
+        </section>
+        <!-- Settings → Security → Direct prompts from host scripts (cli-direct-send-settings.js): the CLI token's POST /api/message. -->
+        <section class="settings-section" id="cli-direct-send-section" aria-labelledby="cli-direct-send-title">
+          <h3 class="settings-section-title" id="cli-direct-send-title">Direct prompts from host scripts</h3>
+          <div class="settings-row settings-gap">
+            <label for="cli-direct-send-toggle">Scripts with the CLI token may prompt a session directly</label>
+            <input id="cli-direct-send-toggle" type="checkbox" aria-describedby="cli-direct-send-help">
+          </div>
+          <div id="cli-direct-send-help" class="settings-help settings-gap-xs">With this on, a script on this machine that uses the CLI token (<code>oar agent-token</code>) can prompt a session with <code>POST /api/message</code>, without relay_tool. Such prompts skip the loop guard, the hop and rate limits, the ask-mode card and the model check. An agent with a shell on this machine can print a CLI token too. Off by default.</div>
+          <div id="cli-direct-send-status" class="settings-help settings-provider-status" role="status" aria-live="polite" hidden></div>
         </section>
       </div>
       <!-- Settings → Browser link (browser-link-settings.js): whether agents may

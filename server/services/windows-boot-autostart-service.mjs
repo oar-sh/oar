@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { execFile, spawn } from 'child_process';
 
+import { restoreSqliteTempEnv } from './database-file.mjs';
 import { resolveOarRoot } from './oar-state-migration-service.mjs';
 import { resolveLayoutStateDirs, resolveRelayStateDirs } from './oar-state-layout.mjs';
 import {
@@ -681,7 +682,7 @@ export function buildTaskExportCommand(taskName) {
 // out): unlike an exit code, that says nothing about the task.
 function defaultExecFileImpl(file, args, { timeout = QUERY_TIMEOUT_MS } = {}) {
   return new Promise((resolve) => {
-    execFile(file, args, { windowsHide: true, timeout }, (error, stdout, stderr) => {
+    execFile(file, args, { env: restoreSqliteTempEnv({ ...process.env }), windowsHide: true, timeout }, (error, stdout, stderr) => {
       const exitCode = typeof error?.code === 'number' ? error.code : null;
       resolve({
         code: error ? (exitCode ?? 1) : 0,
@@ -1093,6 +1094,7 @@ export function createWindowsBootAutostartService({
       buildElevationCommand({ powershellPath: powershell, script }),
     ], {
       stdio: ['ignore', 'ignore', 'pipe'],
+      env: restoreSqliteTempEnv({ ...env }, { env }),
       windowsHide: true,
     });
     let stderr = '';

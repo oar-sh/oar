@@ -273,6 +273,42 @@ test('plain text is a prompt to the default session through the relay\'s own API
   assert.deepEqual(ctx.api.calls, []);
 });
 
+test('plain text while another linked session wrote last: it goes to the default, and one line says so', async () => {
+  const ctx = setup();
+  // The default wrote first, then the other linked session replied in the chat.
+  ctx.messages.record({ botId: 'bot_a', chatId: String(CHAT), messageId: 170, conversationId: NIGHT, askId: null, kind: 'reply' });
+  ctx.messages.record({ botId: 'bot_a', chatId: String(CHAT), messageId: 171, conversationId: CACHE, askId: null, kind: 'reply' });
+  await ctx.send('Read this and answer me here.');
+  assert.equal(ctx.loopback.requests.length, 1);
+  assert.equal(ctx.loopback.requests[0].body.conversationId, NIGHT, 'the default still takes it: /use and replies pick another');
+  assert.equal(ctx.api.texts().length, 1);
+  assert.match(ctx.api.texts()[0], /^Sent to Night build, the default session\. To write to Cache layer, reply to its message or pick it with \/use\.$/);
+  assert.equal(typeof ctx.api.calls[0].replyToMessageId, 'number', 'a reply to the person\'s text');
+
+  // The default wrote last again: nothing is echoed.
+  ctx.messages.record({ botId: 'bot_a', chatId: String(CHAT), messageId: 180, conversationId: NIGHT, askId: null, kind: 'reply' });
+  await ctx.send('And once more.');
+  assert.equal(ctx.api.texts().length, 1);
+
+  // A refused prompt gets only its refusal, not the line.
+  const refused = setup({ loopback: fakeLoopback({ fail: Object.assign(new Error('no'), { status: 403, remoteError: 'refused' }) }) });
+  refused.messages.record({ botId: 'bot_a', chatId: String(CHAT), messageId: 171, conversationId: CACHE, askId: null, kind: 'reply' });
+  await refused.send('Ship it.');
+  assert.deepEqual(refused.api.texts(), ['Not sent to Night build: refused']);
+});
+
+test('the line is left out when the last writer is archived or no longer linked', async () => {
+  const ctx = setup();
+  ctx.messages.record({ botId: 'bot_a', chatId: String(CHAT), messageId: 171, conversationId: LOOSE, askId: null, kind: 'reply' });
+  await ctx.send('Hello?');
+  assert.deepEqual(ctx.api.calls, [], 'an unlinked session wrote last');
+  ctx.messages.record({ botId: 'bot_a', chatId: String(CHAT), messageId: 172, conversationId: CACHE, askId: null, kind: 'reply' });
+  ctx.db.prepare('UPDATE conversations SET archived = 1 WHERE id = ?').run(CACHE);
+  await ctx.send('Hello again?');
+  assert.deepEqual(ctx.api.calls, [], 'an archived session wrote last');
+  assert.equal(ctx.loopback.requests.length, 2);
+});
+
 test('no default session: the chat is told, nothing is sent', async () => {
   const ctx = setup({ links: false });
   await ctx.send('Hello?');

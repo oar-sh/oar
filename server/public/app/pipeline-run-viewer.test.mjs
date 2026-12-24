@@ -138,6 +138,16 @@ test('small words: a step\'s state line, holds, durations, JSON, file refs, run 
   assert.equal(stepStateText(step('gate', 1, 'held'), 'owner_gate'), 'waiting for the owner');
   assert.equal(stepStateText(step('design', 1, 'waiting', { waitReason: 'session busy' })), 'waiting: session busy');
   assert.equal(stepStateText(step('design', 1, 'succeeded', { superseded: true })), 'superseded');
+  // failure.skip: the engine's marker says the step failed and was skipped; a branch skip stays "skipped".
+  const afterFailure = step('design', 2, 'skipped', { error: { code: 'agent_failed', message: 'no luck', after: 'failure' } });
+  assert.equal(stepStateText(afterFailure), 'skipped after failure');
+  assert.equal(stepStateText(step('design', 1, 'skipped')), 'skipped');
+  assert.deepEqual(stepStatesFor(MODEL, [afterFailure]).get('design'), { state: 'skipped', attempt: 2, label: 'skipped after failure' });
+  const shown = renderStepDetail(doc, { step: afterFailure, log: { exists: false } }).querySelector('.pipeline-run-error strong').textContent;
+  assert.equal(shown, 'The step failed and was skipped (agent_failed)');
+  const head = renderRunHead(doc, { run: { ...RUN, state: 'succeeded', holds: [], skippedAfterFailure: 2 } }).textContent;
+  assert.match(head, /2 steps skipped after failure/);
+  assert.doesNotMatch(renderRunHead(doc, { run: { ...RUN, state: 'succeeded', holds: [] } }).textContent, /skipped after failure/);
   assert.equal(holdText(RUN), 'waiting for the owner');
   assert.equal(holdText({ holds: [{ kind: 'paused', pending: true }] }), '', 'a pause still pending does not hold');
   assert.equal(durationText('2026-12-18T08:00:00Z', '2026-12-18T08:00:42Z'), '42 s');

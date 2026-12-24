@@ -191,7 +191,7 @@ export function outputWarnings(model) {
  * answers the value of the newest succeeded step, or undefined. A missing
  * value takes the port's default; a required one without default is
  * `missing`, unless `offlineSkipped(segment)` says its segment was skipped
- * as its relay was offline (offline: skip): then it is left out.
+ * by its own policy (offline: skip, failure.skip): then it is left out.
  * Answers { outputs, missing: [name], problems: [{ code, message }] }.
  */
 export function runOutputs(model, valueOf, { helpers, offlineSkipped = null }) {

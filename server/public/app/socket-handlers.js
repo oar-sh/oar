@@ -38,6 +38,7 @@ import { reportSignedOut, scheduleContextUsageRefresh, tradeOldCookie } from './
 import { getSessionProof } from './session-proof.mjs';
 import { capFinishedActivityEntries, capLiveActivityEntries, normalizeTurnSeq } from './activity-replay-state.mjs';
 import { liveActivityCap } from './live-activity-cap.mjs';
+import { notePreferencesFromElsewhere } from './conversation-preferences.mjs';
 import { publishStatusEvent, recordStatusEvent } from './status-store.mjs';
 import { clearOpenConversation, renderConvList, refreshConversations, scheduleLoadedConversationsRefresh, applyConversationGroupEvent, openConversation, isArchivedConversationsView } from './journal-view.js';
 import { applyBackgroundTasksToConversation, applyTurnStatusToConversation } from './conversation-turn-state.mjs';
@@ -122,6 +123,7 @@ import { stripRelayPromptContext } from './relay-prompt-sanitizer.mjs';
 import { isLikelyLiveDuplicateMessage } from './live-message-dedupe.mjs';
 import { mergeRelayThoughts } from './relay-thoughts.mjs';
 import { conversationPayloadCache } from './conversation-payload-cache.mjs';
+import { confirmOwnRowNode, keepOwnRowNodesLast, noteOwnSendEcho, onOwnSendStored } from './own-sends-since-open.mjs';
 import { planOnlyAfterBroadcast } from './plan-board-shared.mjs';
 import { applyBroadcastTools } from './session-tools-tab.js';
 import { applyToolsDefaultsUpdate } from './tools-settings-ui.js';
@@ -136,11 +138,25 @@ import {
 // A live row of the conversation on screen joins its kept window, so a
 // switch away and back still shows it. Rows of other conversations do not:
 // their kept copy is what the reader saw, and the switch back fetches the rest.
+// A row the page put back itself floats below it (own-sends-since-open.mjs).
 function keepLiveRow(conversationId, message, messageId) {
+  if (conversationId === currentConvId) keepOwnRowNodesLast(document.getElementById('messages'));
   if (IS_SHARED_VIEW || !message || typeof message !== 'object') return;
   const id = String(message.id || messageId || '').trim();
   if (!id) return;
   conversationPayloadCache.upsertMessage(conversationId, message.id ? message : { ...message, id });
+}
+// The relay stored this page's own send at `timestamp`: its echo, or the
+// POST's answer (the relay echoes a send to every page but the sender's). A
+// row the page put back for it is the relay's from now on where the window on
+// screen reaches the end, at its place by that time; elsewhere it floats
+// until a page holds it (own-sends-since-open.mjs).
+onOwnSendStored((conversationId, messageId, timestamp) => confirmOwnEcho(conversationId, messageId, timestamp));
+function confirmOwnEcho(conversationId, messageId, timestamp) {
+  noteOwnSendEcho(messageId, timestamp);
+  if (conversationId !== currentConvId || !isConversationWindowAtTail()) return;
+  if (!IS_SHARED_VIEW) conversationPayloadCache.confirmOwnRow(conversationId, messageId, timestamp);
+  confirmOwnRowNode(document.getElementById('messages'), messageId, timestamp);
 }
 import {
   handleSubagentStatusEventForViewer,
@@ -636,12 +652,9 @@ export async function connectSocket(overrideDeps) {
       // `origin`: a prompt another relay's agent sent; its header line hides.
       text: stripRelayPromptContext(message?.text, message?.mode, { origin: message?.origin }),
     };
-    if (senderClientId && senderClientId === CLIENT_ID) {
+    if ((senderClientId && senderClientId === CLIENT_ID) || (messageId && (pendingUserMessageIds.has(messageId) || seenMessageIds?.has(messageId)))) {
       pendingUserMessageIds.delete(messageId);
-      return;
-    }
-    if (messageId && (pendingUserMessageIds.has(messageId) || seenMessageIds?.has(messageId))) {
-      pendingUserMessageIds.delete(messageId);
+      confirmOwnEcho(conversationId, messageId, normalizedMessage.timestamp);
       return;
     }
     if (conversationId === currentConvId) {
@@ -972,8 +985,9 @@ export async function connectSocket(overrideDeps) {
     conversationPayloadCache.forget(targetConversationId);
     await refreshConversations();
     if (currentConvId === sourceConversationId) {
-      // The successor takes the compacted one's history entry: no step back into it.
-      await openConversation(targetConversationId, { history: 'replace' });
+      // The successor takes the compacted one's history entry: no step back
+      // into it. Not the person's open (`automatic`), as the question's.
+      await openConversation(targetConversationId, { history: 'replace', automatic: true });
     } else {
       updateCompactButton();
     }
@@ -986,6 +1000,11 @@ export async function connectSocket(overrideDeps) {
     if (senderClientId && senderClientId === CLIENT_ID) return;
     const id = String(conversationId || '').trim();
     if (!id || !conversations[id]) return;
+    // A field with a write of this page still out keeps the pick until it is
+    // answered; the relay is read back, as this news can come after a newer answer.
+    const news = notePreferencesFromElsewhere(id, { preferredRelayMode, preferredModel, preferredReasoningEffort });
+    ({ preferredRelayMode, preferredModel, preferredReasoningEffort } = news.apply);
+    if (news.ask) void deps?.askRelayForPreferences?.(id);
     conversations[id] = {
       ...conversations[id],
       preferredRelayMode: preferredRelayMode || conversations[id].preferredRelayMode || FALLBACK_MODE,

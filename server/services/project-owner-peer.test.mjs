@@ -368,7 +368,7 @@ test('a real write: the history row and the project_changed detail carry via; a 
     const stale = await fx.write('slice.change', { params: { sliceId: 's1' }, body: { title: 'Older', version: s1.version }, writeId: 'c-2' });
     refused(stale, 409, E.conflict);
     // The person reads plain words, not the agent's retry recipe.
-    assert.match(stale.body.error, /^The slice was changed by the owner from relay "relay B" at \S+ after this page showed it, so your change was not saved: reload the page and try again\. Nothing was changed\.$/);
+    assert.match(stale.body.error, /^The slice was changed by the owner from relay "relay B" at \S+ after this page showed it, so your change was not saved: the page now shows it as it is; make your change again if it still holds\. Nothing was changed\.$/);
     assert.equal(stale.body.details.version, fx.slice('s1').version);
     assert.deepEqual(stale.body.details.done, []);
   } finally {

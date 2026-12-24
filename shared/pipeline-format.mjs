@@ -55,7 +55,7 @@ export const PIPELINE_FORMAT_VERSION = 1;
  * change to what they find bumps it, so problems stored under an older one
  * are found again when read.
  */
-export const PIPELINE_CHECKS_VERSION = 13;
+export const PIPELINE_CHECKS_VERSION = 14;
 export const HEADER_KEYS = Object.freeze(Object.keys(HEADER_PROPERTIES));
 export const PIPELINE_KEY_RE = new RegExp(HEADER_PROPERTIES.pipeline.pattern);
 export const SEGMENT_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;

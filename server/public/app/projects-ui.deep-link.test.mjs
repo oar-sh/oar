@@ -186,7 +186,7 @@ test('a relay without the link reads no conversation from it: it opens its last 
 
 test('the boot opens the link last, after the session the address or the last visit names', () => {
   const start = bootstrapSource.indexOf('const pushConversationId = consumePushConversationDeepLink();');
-  const push = bootstrapSource.indexOf('if (pushConversationId) await openConversation(pushConversationId', start);
+  const push = bootstrapSource.indexOf('await openConversation(pushConversationId', start);
   const link = bootstrapSource.indexOf('void openProjectFromAddress();', start);
   assert.ok(start > 0 && push > start && link > push, 'after the conversation opens');
   assert.ok(bootstrapSource.indexOf('await loadConversations({ openLast: !pushConversationId });', start) < link);

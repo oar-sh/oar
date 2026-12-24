@@ -40,6 +40,7 @@ import { checkPortDef, checkPortValue, portTypeText, portTypesMatch, readSegment
 import { remoteChainOf } from '../../shared/pipeline-relay-rules.mjs';
 import { createPipelineRepository } from '../repositories/pipeline-repository.mjs';
 import { createPipelineRunRepository } from '../repositories/pipeline-run-repository.mjs';
+import { CHILD_STOPPED_CODE } from './pipeline-relay-offline.mjs';
 
 /** The port helpers the shared checks are handed. */
 export const CALL_HELPERS = Object.freeze({
@@ -394,6 +395,8 @@ export function createPipelineCalls({
     if (child.state === 'cancelled') {
       return ctx.fail({ code: 'child_cancelled', message: `child run ${child.seq} of ${key} was cancelled${why ? `: ${why}` : ''}`, retry: false });
     }
+    // Stopped by its owner: its own code, which failure.skip never skips.
+    if (error.code === 'stopped') return ctx.fail({ code: CHILD_STOPPED_CODE, message: `child run ${child.seq} of ${key} was stopped${why ? `: ${why}` : ''}` });
     return ctx.fail({ code: child.state === 'skipped' ? 'child_skipped' : 'child_failed', message: `child run ${child.seq} of ${key} ${child.state}${why ? `: ${why}` : ''}` });
   }
 

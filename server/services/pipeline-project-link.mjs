@@ -49,6 +49,7 @@ import { readSegmentInput } from '../../shared/pipeline-ports.mjs';
 import { createPipelineRunRepository } from '../repositories/pipeline-run-repository.mjs';
 import { PIPELINE_CARD_SYSTEM, PIPELINE_GATE_SYSTEM, stepRelayId } from './pipeline-engine.mjs';
 import { fanoutState } from './pipeline-fanout.mjs';
+import { skippedAfterFailure, skippedByPolicy } from './pipeline-relay-offline.mjs';
 import { pipelineGraph } from './pipeline-graph.mjs';
 
 export const PROJECT_LINK_PER_RUN = 'per_run';
@@ -449,6 +450,12 @@ export function createPipelineProjectLink({
     return clip([text(error.code), text(error.message)].filter(Boolean).join(': ') || 'no reason given', 500);
   }
 
+  // A step skipped by its own policy (failure.skip, offline: skip): a note, the slice stays as it is.
+  function policySkipNote(step, what, run) {
+    if (!isMap(step.error) || !skippedByPolicy(step.error)) return null;
+    return `${what} ${skippedAfterFailure(step.error) ? 'failed and was skipped' : 'was skipped'} in run ${run.seq}: ${whyFailed(step)}`;
+  }
+
   // -- fan-out items ------------------------------------------------------------
 
   /** The fanouts of the run's model with their bodies (shared fanoutPlan), read once per plan. */
@@ -476,12 +483,15 @@ export function createPipelineProjectLink({
     }
   }
 
-  /** A failed or cancelled item step is a note; one that succeeded or was skipped moves nothing. */
+  /** A failed, cancelled or policy-skipped item step is a note; one that succeeded or a branch skipped moves nothing. */
   function itemEnded(plan, run, step) {
     const key = sliceOf(plan, step);
     if (!key) return;
     const what = `Item ${step.itemKey}: attempt ${step.attempt} of ${step.segment}`;
-    if (step.state === 'failed') {
+    const skipNote = step.state === 'skipped' ? policySkipNote(step, what, run) : null;
+    if (skipNote) {
+      note(plan, run, key, skipNote, `${step.id}:skipped`);
+    } else if (step.state === 'failed') {
       note(plan, run, key, `${what} failed in run ${run.seq}: ${whyFailed(step)}`, `${step.id}:failed`);
     } else if (step.state === 'cancelled' && !step.superseded) {
       const item = readItemKey(step.itemKey);
@@ -492,7 +502,8 @@ export function createPipelineProjectLink({
 
   /**
    * The fanout step succeeded: each body slice is implemented when an item
-   * not dropped succeeded in it, else dropped; an implemented or verified
+   * not dropped succeeded in it, else dropped unless an item skipped it by
+   * its own policy (failure.skip, offline: skip); an implemented or verified
    * slice stays. Each gets one summary note.
    */
   function fanoutEnded(plan, run, fanoutStep) {
@@ -513,9 +524,12 @@ export function createPipelineProjectLink({
       const key = plan.slices.get(segment);
       if (!key) continue;
       let ok = 0;
+      let skipped = 0;
       for (let index = 0; index < state.count; index += 1) {
         if (state.dropped.has(index)) continue;
-        if (current.get(`${segment}\u0000${itemKeyOf(fanoutStep.segment, index)}`)?.state === 'succeeded') ok += 1;
+        const row = current.get(`${segment}\u0000${itemKeyOf(fanoutStep.segment, index)}`);
+        if (row?.state === 'succeeded') ok += 1;
+        else if (row?.state === 'skipped' && isMap(row.error) && skippedByPolicy(row.error)) skipped += 1;
       }
       const summary = `Fan-out ${fanoutStep.segment} ended in run ${run.seq}: ${segment} succeeded in ${ok} of ${state.count} items${dropped.length ? `; dropped: ${dropped.join(', ')}` : ''}.`;
       const tag = `${fanoutStep.id}:fanout:${segment}`;
@@ -523,6 +537,10 @@ export function createPipelineProjectLink({
       if (!slice) continue;
       if (slice.state === 'implemented' || slice.state === 'verified' || slice.state === 'dropped') {
         note(plan, run, key, `${summary} The slice is ${slice.state} and stays so.`, `${tag}:note`);
+        continue;
+      }
+      if (!ok && skipped) {
+        note(plan, run, key, `${summary} ${skipped} skipped by their own policy: the slice stays ${slice.state}.`, `${tag}:note`);
         continue;
       }
       if (!ok) {
@@ -619,6 +637,11 @@ export function createPipelineProjectLink({
       return;
     }
     if (step.state === 'skipped') {
+      const skipNote = policySkipNote(step, `Attempt ${step.attempt} of ${step.segment}`, run);
+      if (skipNote) {
+        note(plan, run, key, skipNote, `${step.id}:skipped`);
+        return;
+      }
       const slice = sliceState(plan, key);
       if (!slice || !['planned', 'ready'].includes(slice.state)) return;
       const refused = move(plan, runActor(run), key, { state: 'dropped', note: `run ${run.seq} took another route` }, `${step.id}:skipped`);

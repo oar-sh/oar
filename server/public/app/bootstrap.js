@@ -173,6 +173,7 @@ import { initEmojiPicker, toggleEmojiPicker } from './emoji-view.js';
 import { initSlashAutocomplete } from './slash-autocomplete.mjs';
 import { initMentionAutocomplete } from './mention-autocomplete.mjs';
 import { consumeConversationDeepLink } from './conversation-deep-link.mjs';
+import { conversationOpenedByPerson } from './conversation-open-order.mjs';
 import { consumeSettingsDeepLink, requestSettingsTab } from './settings-deep-link.mjs';
 import { ANSWER_THERE_SIGNED_OUT, answerThereSignInHint, isSignedOutRefusal, startAnswerThere } from './answer-there.js';
 import { renderLinkedPlainText } from './router.js';
@@ -187,10 +188,8 @@ import { hideSecurityNotices, startSecurityNotices } from './security-settings.j
 import { dataTransferHasFiles } from './composer-paste.mjs';
 import { isReasoningOffUnsupported, reasoningEffortOptionLabel, reasoningEffortOptionTitle } from './reasoning-effort-labels.mjs';
 import {
-  firstDefinedPreference,
-  normalizePreferenceValue,
-  resolveComposerReasoningEffort,
-  resolveConversationComposerSelection,
+  firstDefinedPreference, normalizePreferenceValue, notePreferencePicks, readRelayPreferences, relayPreferenceChanges,
+  resolveComposerReasoningEffort, resolveConversationComposerSelection, settlePreferenceWrite,
 } from './conversation-preferences.mjs';
 import {
   buildCatalogModelOptions,
@@ -670,7 +669,6 @@ let selectModelsRenderedSignature = '';
 // the dot on the menu entry.
 let unseenNewModelCount = 0;
 let suppressConversationPreferenceSync = false;
-let conversationPreferenceWriteVersion = 0;
 let latestQueueStatus = {
   pendingCount: 0,
   processingCount: 0,
@@ -1709,7 +1707,7 @@ function handleSignedOut(_url = null, { message = '' } = {}) {
   showAuthGate(message || SIGNED_OUT_MESSAGE);
 }
 
-async function startAppWithErrorHandling() {
+async function startAppWithErrorHandling(afterStart = null) {
   try {
     await initApp();
     appStartedOnce = true;
@@ -1717,6 +1715,8 @@ async function startAppWithErrorHandling() {
     // manifest fetches (Android WebAPK checks included) stop reverting it.
     void adoptLegacyPwaAppName();
     void replayAutoCompactCloseSave().catch(() => {});
+    // The start is over once afterStart answered: <html data-app-start="done">.
+    void Promise.resolve(afterStart?.()).catch(() => {}).finally(() => { document.documentElement.dataset.appStart = 'done'; });
     return true;
   } catch (error) {
     console.error('[bootstrap] initApp failed', error);
@@ -2380,37 +2380,27 @@ async function persistCurrentConversationPreferences() {
     };
   }
 
-  const writeVersion = ++conversationPreferenceWriteVersion;
-  const response = await updateConversationPreferences(convId, {
-    clientId: CLIENT_ID,
-    preferredRelayMode: mode,
-    preferredModel: preferredModelWithTier,
-    preferredReasoningEffort: reasoningEffort,
-  });
-  if (writeVersion !== conversationPreferenceWriteVersion) return;
-  if (!response) {
-    // The server never took the write, so the optimistic preference has to go
-    // back rather than linger as one the next apply would trust. Only the three
-    // preference fields are restored: the poll rewrites the rest of the record
-    // (messageCount, runtime binding, title) during the round trip.
-    if (previousRecord && conversations[convId]) {
-      conversations[convId] = {
-        ...conversations[convId],
-        preferredRelayMode: previousRecord.preferredRelayMode,
-        preferredModel: previousRecord.preferredModel,
-        preferredReasoningEffort: previousRecord.preferredReasoningEffort,
-      };
-    }
-    return;
-  }
-  if (conversations[convId]) {
-    conversations[convId] = {
-      ...conversations[convId],
-      preferredRelayMode: response.preferredRelayMode,
-      preferredModel: response.preferredModel || conversations[convId].preferredModel || '',
-      preferredReasoningEffort: response.preferredReasoningEffort || conversations[convId].preferredReasoningEffort || '',
-    };
-  }
+  // Only the fields this changes count as picks: the others stay the transcript answer's.
+  const picked = { preferredRelayMode: mode, preferredModel: preferredModelWithTier, preferredReasoningEffort: reasoningEffort };
+  const writeVersion = notePreferencePicks(convId, Object.fromEntries(Object.entries(picked).filter(([field, value]) => value && value !== previousRecord?.[field])), previousRecord || {});
+  const response = await updateConversationPreferences(convId, { clientId: CLIENT_ID, ...picked });
+  // Refused, failed or timed out: its picks show the relay's value as last
+  // known, and once no write is out the relay is asked what it holds.
+  const { apply, ask } = settlePreferenceWrite(convId, writeVersion, response, picked, previousRecord || {});
+  takeRelayPreferences(convId, apply);
+  if (ask) await askRelayForPreferences(convId);
+}
+
+// The relay's own values, read back (the smallest read there is); only the newest read-back applies, a pick made meanwhile wins.
+const askRelayForPreferences = async (convId) => takeRelayPreferences(convId, await readRelayPreferences(convId, () => loadConversation(convId, { limit: 1 })));
+
+// A field the answer lacks keeps the page's value, an empty one (nothing stored) is taken; the pickers follow a change.
+function takeRelayPreferences(convId, values) {
+  const record = conversations[convId];
+  const changes = relayPreferenceChanges(record, values);
+  if (!changes) return;
+  conversations[convId] = { ...record, ...changes };
+  if (convId === String(currentConvId || '').trim()) applyConversationPreferencesForConversation(convId);
 }
 
 function applyConversationPreferences({
@@ -5574,6 +5564,7 @@ initSocketHandlers({
   applyConversationTitleUpdate,
   syncChatTitleControls,
   applyConversationPreferencesForConversation,
+  askRelayForPreferences,
   applyOpenAISettingsState,
   applyClaudeSettingsState,
   applyGrokSettingsState,
@@ -5998,6 +5989,9 @@ async function initApp() {
     });
   }
   syncModelMetadataBlocker();
+  initQuestionsPanel(); // Before any wait: the Inbox's "open" of an ask needs 📓's hooks.
+  const pushConversationId = consumePushConversationDeepLink(); // Also before any wait: the address follows the person's open.
+  const settingsLink = consumeSettingsDeepLink();
   const status = await refreshWorkspaceRootHints();
   syncQueueStatusMenuEntry(status);
   setSessionWorkerStatesFromStatusPayload(status?.sessionWorker || null);
@@ -6074,9 +6068,6 @@ async function initApp() {
   initPushNotificationClientHooks();
   // Browsers without Background Sync replay the outbox from the page instead.
   void initOutboxFallbackReplay();
-  // Read before anything opens: the address then follows the open session.
-  const pushConversationId = consumePushConversationDeepLink();
-  const settingsLink = consumeSettingsDeepLink();
   // The security notices (a new relay token recommended, the token changed
   // outside OAR, new sign-ins): the person's own page only, never a shared
   // view. Asked for before a conversation opens, so their row is in place
@@ -6097,8 +6088,7 @@ async function initApp() {
   startInbox();
   startProjectsView();
   startPipelinesView();
-  initQuestionsPanel();
-  if (pushConversationId) await openConversation(pushConversationId, { history: 'replace' }).catch(() => {});
+  if (pushConversationId && !conversationOpenedByPerson()) await openConversation(pushConversationId, { history: 'replace', automatic: true }).catch(() => {});
   await loadRelayQuestions(currentConvId);
   await loadRelayBoards();
   updateCompactButton();
@@ -6142,7 +6132,6 @@ async function doAuth() {
     showAuthError(resolveAuthErrorMessage(result));
   }
 }
-
 
 async function bootstrap() {
   if (ensureTrailingSlashPath()) return;
@@ -6211,10 +6200,9 @@ async function bootstrap() {
   const existingSession = await verifyExistingSession(bootstrapToken);
   if (existingSession?.ok) {
     setToken('');
-    await startAppWithErrorHandling();
     // Once after start: a session made without this browser's device id
     // (an old browser's upgrade) learns it.
-    void announceDeviceId();
+    await startAppWithErrorHandling(announceDeviceId);
     return;
   }
   if (bootstrapToken) {

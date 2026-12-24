@@ -14,6 +14,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 
 import { AgentSdkMissingError, loadAgentSdk } from '../agent-sdk-loader.mjs';
+import { restoreSqliteTempEnv } from './database-file.mjs';
 import {
   buildClaudeAttributionSettings,
   DEFAULT_CLAUDE_ATTRIBUTION_MODE,
@@ -65,6 +66,8 @@ const CLAUDE_MODEL_DISCOVERY_TIMEOUT_MS = 20_000;
  * @param {string} [deps.configDir] the folder of its config.json, likewise
  * @param {(target: string) => string} [deps.realpath] resolves symlinks; with
  *   deps.platform and deps.homeDir, tests stand in for the host's
+ * @param {object} [deps.env] the relay's environment (process.env), for the
+ *   discovery's CLI with the system TEMP back; deps.loadAgentSdk for a test
  */
 export function createClaudeProviderSettings(deps) {
   function readClaudeModelListSetting(settingKey) {
@@ -287,13 +290,19 @@ export function createClaudeProviderSettings(deps) {
     let claudeQuery = null;
     let releaseInputGate = () => {};
     try {
-      const { query } = await loadAgentSdk('claude');
+      const { query } = await (deps.loadAgentSdk || loadAgentSdk)('claude');
       const inputGate = new Promise((resolve) => { releaseInputGate = resolve; });
+      // The CLI gets the system TEMP back (options.env replaces its whole
+      // environment, so a full copy) and works there: on Windows os.tmpdir()
+      // reads TEMP, which the relay points at the data folder's tmp/.
+      const relayEnv = deps.env || process.env;
+      const env = restoreSqliteTempEnv({ ...relayEnv }, { env: relayEnv });
+      const cwd = ((deps.platform || process.platform) === 'win32' && (env.TEMP || env.TMP)) || os.tmpdir();
       claudeQuery = query({
         // Streaming-input mode with a gated (never-yielding) prompt keeps the
         // CLI idle so the supportedModels control request can be served.
         prompt: (async function* neverPrompt() { await inputGate; })(),
-        options: { cwd: os.tmpdir() },
+        options: { cwd, env },
       });
       const modelInfos = await Promise.race([
         claudeQuery.supportedModels(),
