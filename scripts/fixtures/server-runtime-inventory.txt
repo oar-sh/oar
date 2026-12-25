@@ -210,6 +210,7 @@ keyset K1 getCursorProviderSettings
 keyset K1 getDeepSeekProviderSettings
 keyset K1 getGrokPlanAllowanceSettings
 keyset K1 getGrokProviderSettings
+keyset K1 getIdleStopHours
 keyset K1 getModelCatalogState
 keyset K1 getOpenAIImageSpendState
 keyset K1 getOpenAIProviderSettings
@@ -344,6 +345,7 @@ keyset K1 setDefaultSessionWorkspaceRootPath
 keyset K1 setEnabledModelVariants
 keyset K1 setGrokPlanAllowanceSettings
 keyset K1 setGrokProviderSettings
+keyset K1 setIdleStopHours
 keyset K1 setOpenAIProviderSettings
 keyset K1 setProjectPlacement
 keyset K1 setPwaAppName
@@ -376,6 +378,7 @@ keyset K1 usageLimitPauseService
 keyset K1 uuidv4
 keyset K1 windowsAutostartService
 keyset K1 windowsBootAutostartService
+keyset K1 workerRecycleService
 keyset K1 workerReplacementFence
 keyset K1 workersStateTheirKind
 keyset K1 workflowRunsForResponse
@@ -648,6 +651,8 @@ route GET /api/settings/background-task-timeout
 route POST /api/settings/background-task-timeout
 route GET /api/settings/task-stall-minutes
 route POST /api/settings/task-stall-minutes
+route GET /api/settings/idle-worker-stop
+route POST /api/settings/idle-worker-stop
 route GET /api/settings/cli-direct-send
 route POST /api/settings/cli-direct-send
 route GET /api/settings/restart-resume
@@ -927,7 +932,7 @@ timer after-start setInterval 86400000ms unref x1
 timer after-start setInterval computed unref x9
 timer after-start setTimeout 30000ms unref x1
 timer after-start setTimeout 60000ms unref x1
-timer after-start setTimeout computed unref x10
+timer after-start setTimeout computed unref x11
 listener after-start process SIGINT x1
 listener after-start process SIGTERM x1
 listener after-start process exit x1

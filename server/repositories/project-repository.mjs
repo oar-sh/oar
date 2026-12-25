@@ -180,10 +180,10 @@ export const PROJECT_SQL = Object.freeze({
   importSlice: `
     INSERT INTO project_slices (id, project_id, milestone_id, position, key, title, state, owner_verifies,
       depends_on_json, notes_md, spec_ref, implemented_json, verified_json, commit_check, commit_checked_at,
-      claimed_json, implementers_json, merged_json, stub_json, version, created_at, updated_at)
+      claimed_json, implementers_json, merged_json, stub_json, target_branch, version, created_at, updated_at)
     VALUES (@id, @project_id, @milestone_id, @position, @key, @title, @state, @owner_verifies,
       @depends_on_json, @notes_md, @spec_ref, @implemented_json, @verified_json, @commit_check, @commit_checked_at,
-      @claimed_json, @implementers_json, @merged_json, @stub_json, @version, @created_at, @updated_at)`,
+      @claimed_json, @implementers_json, @merged_json, @stub_json, @target_branch, @version, @created_at, @updated_at)`,
   importVerification: `
     INSERT INTO project_verifications (id, project_id, slice_id, slice_version, evidence_json, requested_by_json,
       state, created_at, decided_at, decided_by_json)
@@ -213,7 +213,7 @@ export const UPDATABLE_COLUMNS = Object.freeze({
     'updated_at']),
   project_slices: Object.freeze(['milestone_id', 'key', 'title', 'state', 'owner_verifies', 'depends_on_json',
     'notes_md', 'spec_ref', 'implemented_json', 'verified_json', 'commit_check', 'commit_checked_at',
-    'claimed_json', 'implementers_json', 'merged_json', 'stub_json', 'version', 'updated_at']),
+    'claimed_json', 'implementers_json', 'merged_json', 'stub_json', 'target_branch', 'version', 'updated_at']),
 });
 
 export function createProjectRepository(db) {
@@ -330,7 +330,7 @@ export function createProjectRepository(db) {
     verificationsOfProject: (projectId) => stmt('verificationsOfProject').all(projectId),
     importProject: (row) => stmt('importProject').run({ ...row, stub_floor: row.stub_floor ?? 0 }),
     importMilestone: (row) => stmt('importMilestone').run(row),
-    importSlice: (row) => stmt('importSlice').run({ merged_json: null, stub_json: null, ...row }),
+    importSlice: (row) => stmt('importSlice').run({ merged_json: null, stub_json: null, target_branch: null, ...row }),
     importVerification: (row) => stmt('importVerification').run(row),
     milestoneIdTaken: (id) => !!stmt('milestoneIdTaken').get(id),
     sliceIdTaken: (id) => !!stmt('sliceIdTaken').get(id),

@@ -1799,6 +1799,25 @@ test('a merged mark shows next to the state: "merged" when checked, "merged?" wh
   assert.equal(rowOf(root, 's-pending').querySelector('.project-slice-merged'), null);
 });
 
+test('a slice\'s own target branch shows in its details when it differs from the project\'s, never when it is the same', () => {
+  const data = foldPage();
+  data.project.repo = { url: 'https://example.com/demo.git', branch: 'main' };
+  const slices = data.milestones[0].slices;
+  const at = (key) => slices.find((item) => item.key === key);
+  at('s-ok').targetBranch = 'side/keep';
+  at('s-pending').targetBranch = 'main';
+  at('s-plain').targetBranch = 'side/keep';
+  const model = pageModel(data, { now: NOW });
+  const shown = Object.fromEntries(model.blocks.milestones.milestones.flatMap((m) => m.slices).map((slice) => [slice.key, slice.targetBranch]));
+  assert.deepEqual([shown['s-ok'], shown['s-pending'], shown['s-plain'], shown['s-ready']], ['side/keep', '', 'side/keep', '']);
+  const root = render(data);
+  assert.equal(rowOf(root, 's-ok').querySelector('.project-slice-body > .project-slice-target').textContent, 'Target branch side/keep');
+  assert.equal(rowOf(root, 's-pending').querySelector('.project-slice-target'), null);
+  // A slice with nothing else to show folds for it.
+  assert.equal(rowOf(root, 's-plain').querySelector(':scope > .project-slice-head').tagName, 'BUTTON');
+  assert.match(PROJECT_PAGE_CSS, /\.project-slice-owner, \.project-slice-target, \.project-slice-commit/);
+});
+
 // ─── A milestone's own funnel ───────────────────────────────────────────────
 
 const sliceIdsOf = (root, milestoneId) => [...root.querySelectorAll(`details[data-milestone-id="${milestoneId}"] .project-slice[data-slice-id]`)].map((row) => row.dataset.sliceId);

@@ -36,6 +36,10 @@ export const RELAY_EVENT_TYPES = Object.freeze([
   // The user settled a plan card (board) of the session: its action, and the
   // message it queued (none for exit_only).
   'board_settled',
+  // The relay's idle stop stopped the session's worker (Settings › Stop idle
+  // session workers after); never a stop by hand, an archive or a crash.
+  // Named only, never the default: it wakes no watcher that did not ask.
+  'session_idle_stopped',
 ]);
 
 // Not one a subscription names in `events`: `heartbeat_minutes` turns it on.
@@ -50,7 +54,12 @@ const LINK_EVENT_TYPES = Object.freeze([RELAY_EVENT_LINK_LOST_TYPE, RELAY_EVENT_
 // a subscription that names it gets it (never the default), and one that
 // names nothing else needs no sessions.
 export const RELAY_EVENT_RELAY_RESTARTED_TYPE = 'relay_restarted';
-export const RELAY_EVENT_RELAY_LEVEL_TYPES = Object.freeze([RELAY_EVENT_RELAY_RESTARTED_TYPE]);
+// A linked bot chat sent this relay a message (services/bot-message-events.mjs):
+// an event of this relay too, named only, for its own agents.
+export const RELAY_EVENT_BOT_MESSAGE_RECEIVED_TYPE = 'bot_message_received';
+export const RELAY_EVENT_RELAY_LEVEL_TYPES = Object.freeze([RELAY_EVENT_RELAY_RESTARTED_TYPE, RELAY_EVENT_BOT_MESSAGE_RECEIVED_TYPE]);
+// A session event that is named only (never the default).
+export const RELAY_EVENT_SESSION_IDLE_STOPPED_TYPE = 'session_idle_stopped';
 // The relay's storage hold (services/storage-hold-signals.mjs): entered or
 // resumed, with its cause, the free space and since when. Named only, never
 // the default, watches no sessions; unlike relay_restarted a paired relay's
@@ -160,7 +169,8 @@ export const RELAY_EVENT_SUBSCRIBABLE_TYPES = Object.freeze([
 export const RELAY_EVENT_DEFAULT_TYPES = Object.freeze(RELAY_EVENT_SUBSCRIBABLE_TYPES
   .filter((type) => type !== 'task_started' && type !== 'task_finished' && !RELAY_EVENT_RELAY_LEVEL_TYPES.includes(type)
     && !RELAY_EVENT_PROJECT_LEVEL_TYPES.includes(type) && !RELAY_EVENT_BROWSER_LEVEL_TYPES.includes(type)
-    && !RELAY_EVENT_PIPELINE_LEVEL_TYPES.includes(type) && !RELAY_EVENT_HOLD_LEVEL_TYPES.includes(type)));
+    && !RELAY_EVENT_PIPELINE_LEVEL_TYPES.includes(type) && !RELAY_EVENT_HOLD_LEVEL_TYPES.includes(type)
+    && type !== RELAY_EVENT_SESSION_IDLE_STOPPED_TYPE));
 
 /** Whether `events` names relay-level events only (relay_restarted, storage_hold: then no sessions are needed). */
 export function isRelayLevelOnly(types) {
@@ -588,6 +598,7 @@ export function relayEventMatchText(event) {
   if (event?.type === 'board_settled') {
     return [detail.action, detail.actionLabel, detail.title].map(toText).filter(Boolean).join('\n');
   }
+  if (event?.type === RELAY_EVENT_BOT_MESSAGE_RECEIVED_TYPE) return String(detail.text ?? detail.preview ?? '');
   return null;
 }
 
@@ -927,6 +938,24 @@ function projectReopenedLine(prefix, detail) {
     + `${note ? ` The owner's note: ${quote(note, PROJECT_VERIFICATION_NOTE_CHARS)}` : ''}`;
 }
 
+/**
+ * A message a linked bot chat sent (services/bot-message-events.mjs): the
+ * bot, how it came, the session it went to and the preview, one line.
+ */
+function botMessageLine(prefix, event, detail) {
+  const plain = (value) => String(value ?? '').replace(FORMAT_CHARS, ' ');
+  const id = (value) => oneLine(plain(value), 80).replace(/[()]/g, '');
+  const name = oneLine(plain(detail.botName), 80);
+  const kind = oneLine(detail.botKind, 20).replace(/[^a-z_]/g, '');
+  const bot = `${kind ? `${kind} ` : ''}bot ${name ? `${quote(name, 80)}${id(detail.botId) ? ` (${id(detail.botId)})` : ''}` : id(detail.botId) || 'unknown'}`;
+  const how = oneLine(detail.input, 10) === 'button' ? 'a button press' : 'a message';
+  const sessionId = id(detail.sessionId || event?.session?.id);
+  const title = oneLine(plain(event?.session?.title), 80);
+  const to = sessionId ? `, to session ${title ? `${quote(title, 80)} ` : ''}(${sessionId})` : ', to no session';
+  const preview = oneLine(plain(detail.preview ?? detail.text), RELAY_EVENT_LIMITS.previewChars);
+  return `${prefix}${RELAY_EVENT_BOT_MESSAGE_RECEIVED_TYPE}: ${how} from ${bot}${to}${preview ? `: ${quote(preview, RELAY_EVENT_LIMITS.previewChars)}` : ''}`;
+}
+
 /** One line of the event message, the watcher's to read (a late reply: several). */
 export function formatRelayEventLine(event) {
   const type = oneLine(event?.type, 40);
@@ -943,6 +972,7 @@ export function formatRelayEventLine(event) {
   if (type === RELAY_EVENT_PROJECT_VERIFICATION_TYPE) return projectVerificationLine(detail);
   if (type === RELAY_EVENT_PROJECT_REOPENED_TYPE) return projectReopenedLine(prefix, detail);
   if (type === RELAY_EVENT_RELAY_RESTARTED_TYPE) return relayRestartedLine(prefix, detail);
+  if (type === RELAY_EVENT_BOT_MESSAGE_RECEIVED_TYPE) return botMessageLine(prefix, event, detail);
   if (type === RELAY_EVENT_STORAGE_HOLD_TYPE) return storageHoldLine(prefix, event, detail);
   if (type === RELAY_EVENT_PROJECT_CHANGED_TYPE) return projectChangedLine(prefix, detail);
   if (RELAY_EVENT_PIPELINE_LEVEL_TYPES.includes(type)) return pipelineChangedLine(prefix, type, detail);
@@ -1041,6 +1071,10 @@ export function formatRelayEventLine(event) {
       // exit_only queues nothing: the session stops there.
       ids.push(oneLine(detail.queuedMessageId, 80) ? `queued message ${oneLine(detail.queuedMessageId, 80)}` : 'nothing queued');
       return `${head} ${quote(detail.title || 'plan card', 200)} → ${quote(label, 120)} (${ids.join(', ')})`;
+    }
+    case 'session_idle_stopped': {
+      const minutes = Number(detail.idleMinutes);
+      return `${head}: its worker was stopped after ${Number.isFinite(minutes) ? minutes : '?'} min idle; the session wakes on its next message`;
     }
     default:
       return head;

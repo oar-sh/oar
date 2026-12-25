@@ -161,8 +161,9 @@ test('the zod mirror has parity with the contract schema', () => {
     assert.equal(schema.safeParse(wrongTypeFor(property)).success, false, `${field} rejects the wrong type`);
     // The documented exceptions: group and project take null on Claude (out
     // of the group, no project; update_session); the JSON schema keeps a
-    // string, "none".
-    assert.equal(schema.safeParse(null).success, field === 'group' || field === 'project', `${field} and null`);
+    // string, "none". target_branch takes null too (clears it); the JSON
+    // schema keeps a string, "".
+    assert.equal(schema.safeParse(null).success, ['group', 'project', 'target_branch'].includes(field), `${field} and null`);
     if (Array.isArray(property.enum)) {
       for (const value of property.enum) {
         assert.equal(schema.safeParse(value).success, true, `${field} accepts ${value}`);

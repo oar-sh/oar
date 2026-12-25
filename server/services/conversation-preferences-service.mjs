@@ -47,6 +47,9 @@ export function persistConversationPreferences({
   // Plan-only: agents cannot take the session out of plan mode (a boolean;
   // `undefined` leaves it alone). The routes decide who may write it.
   planOnly = undefined,
+  // Keep awake: the idle stop never stops the session's worker (a boolean;
+  // `undefined` leaves it alone). The routes decide who may write it.
+  keepAwake = undefined,
   updatedAt = new Date().toISOString(),
   createIfMissing = false,
   createTitle = 'Session',
@@ -64,6 +67,7 @@ export function persistConversationPreferences({
   const display = writesThinkingDisplay ? parseThinkingDisplay(thinkingDisplay) : null;
   const writesMayCreateSessions = mayCreateSessions !== undefined;
   const writesPlanOnly = planOnly !== undefined;
+  const writesKeepAwake = keepAwake !== undefined;
   if (!db || !stmts || !convId || !mode) {
     return {
       ok: false,
@@ -76,6 +80,7 @@ export function persistConversationPreferences({
       thinkingDisplay: DEFAULT_THINKING_DISPLAY,
       mayCreateSessions: false,
       planOnly: false,
+      keepAwake: false,
       updatedAt,
     };
   }
@@ -116,6 +121,10 @@ export function persistConversationPreferences({
     if (writesPlanOnly) {
       extraSets.push('plan_only = ?');
       extraValues.push(planOnly === true ? 1 : 0);
+    }
+    if (writesKeepAwake) {
+      extraSets.push('keep_awake = ?');
+      extraValues.push(keepAwake === true ? 1 : 0);
     }
     try {
       if (extraSets.length) {
@@ -160,6 +169,9 @@ export function persistConversationPreferences({
       planOnly: writesPlanOnly
         ? planOnly === true
         : readPlanOnly(existing),
+      keepAwake: writesKeepAwake
+        ? keepAwake === true
+        : readKeepAwake(existing),
       updatedAt,
     };
   });
@@ -176,6 +188,11 @@ export function readPlanOnly(row) {
   return Number(row?.plan_only) === 1;
 }
 
+/** Whether a conversations row is kept awake (migration 0080; NULL is not). */
+export function readKeepAwake(row) {
+  return Number(row?.keep_awake) === 1;
+}
+
 /**
  * A compaction's new conversation keeps a plan-only source's lock and the
  * mode it is saved in, so the work goes on as locked as it was. Nothing for
@@ -187,6 +204,19 @@ export function carryPlanOnlyToCompacted({ db, stmts, source, targetConversation
   if (!target) return false;
   const mode = String(source?.preferred_relay_mode || '').trim() || 'plan';
   db.prepare(`UPDATE conversations SET plan_only = 1, preferred_relay_mode = ?, updated_at = ? WHERE id = ?`).run(mode, updatedAt, target);
+  return true;
+}
+
+/**
+ * A compaction's new conversation stays kept awake when its source was, so
+ * the idle stop does not take the worker the owner exempted. Returns whether
+ * it carried the flag.
+ */
+export function carryKeepAwakeToCompacted({ db, stmts, source, targetConversationId } = {}) {
+  if (!db || !stmts?.conversationsHaveKeepAwake || !readKeepAwake(source)) return false;
+  const target = String(targetConversationId || '').trim();
+  if (!target) return false;
+  db.prepare('UPDATE conversations SET keep_awake = 1 WHERE id = ?').run(target);
   return true;
 }
 

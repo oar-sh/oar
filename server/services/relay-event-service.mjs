@@ -767,11 +767,11 @@ export function createRelayEventService({
       throw new RelayEventError('invalid', `${relayLevelNamed.join(', ')} is about the relay the watcher runs on and cannot be watched on another relay (an outage there shows as link_lost and link_restored).`);
     }
     if (!all && !ids.length && !needsNoSessions(named)) {
-      throw new RelayEventError('invalid', `subscribe needs sessions (ids from list_sessions) or "all"${relayLevel ? ', unless events names only relay_restarted' : ''}.`);
+      throw new RelayEventError('invalid', `subscribe needs sessions (ids from list_sessions) or "all"${relayLevel ? `, unless events names only relay-level events (${RELAY_EVENT_RELAY_LEVEL_TYPES.join(', ')})` : ''}.`);
     }
     // No session, no work that could run: a heartbeat would never come.
     if (!all && !ids.length && heartbeatMinutes !== null && heartbeatMinutes !== undefined && heartbeatMinutes !== '') {
-      throw new RelayEventError('invalid', 'heartbeat_minutes needs sessions to watch; relay_restarted alone has none.');
+      throw new RelayEventError('invalid', `heartbeat_minutes needs sessions to watch; the relay-level events (${RELAY_EVENT_RELAY_LEVEL_TYPES.join(', ')}) have none.`);
     }
     if (ids.length > RELAY_EVENT_LIMITS.sessionsMax) {
       throw new RelayEventError('invalid', `subscribe takes at most ${RELAY_EVENT_LIMITS.sessionsMax} sessions; use "all" for more.`);
@@ -2968,9 +2968,9 @@ export function createRelayEventService({
     recordProjectVerification,
     recordProjectReopened,
     ...observers.project(projectHooks.api({ isAvailable: () => available, localWatchRows, wants, buildEvent, enqueueForRows, endSubscription, broadcast, log })),
-    ...browserTabHooks.api({ isAvailable: () => available, localWatchRows, wants, buildEvent, enqueueForRows }),
+    ...browserTabHooks.api({ isAvailable: () => available, localWatchRows, wants, buildEvent, enqueueForRows }), dropHeldBrowserTabs,
     ...storageHoldEventApi({ isAvailable: () => available, localWatchRows, wants, buildEvent, enqueueForRows }),
-    dropHeldBrowserTabs,
+    ...observers.botMessages({ isAvailable: () => available, localWatchRows, wants, buildEvent, enqueueForRows, logger }),
     ...observers.pipeline(pipelineHooks.api({ isAvailable: () => available, localWatchRows, wants, buildEvent, enqueueForRows, endSubscription, broadcast, log })),
     observeEvents: observers.add,
     usePipelineBus: pipelineTaps.use,

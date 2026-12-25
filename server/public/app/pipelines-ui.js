@@ -42,10 +42,9 @@ import {
   readableServerError,
 } from './api-client.js';
 import { currentConvId, IS_SHARED_VIEW, setCurrentConv, showTransientRelayNotice } from './store.js';
-import { bindCanvas, fitView, nodeSize, PIPELINE_CANVAS_CSS, renderCanvas, renderPalette } from './pipeline-canvas.mjs';
+import { arrangeAgain, bindCanvas, fitView, nodeSize, PIPELINE_CANVAS_CSS, renderCanvas, renderPalette } from './pipeline-canvas.mjs';
 import {
   addSegment,
-  arrangeModel,
   checkWire,
   connectWire,
   disconnectWire,
@@ -203,7 +202,7 @@ function canvasState() {
   return {
     view: editor.view,
     readOnly: editor.tab === 'runs' || isNarrow() || editor.errors.length > 0 || !editor.model,
-    positionOf: (node) => layoutOf(editor.model || {}).positions.get(node) || null,
+    positionOf: (node) => layoutOf(editor.model || {}, schema).positions.get(node) || null,
   };
 }
 
@@ -548,7 +547,7 @@ function initialView() {
 function boxes() {
   const model = (editor?.tab === 'runs' && runs.canvasModel()) || editor?.model;
   if (!model) return [];
-  return [...layoutOf(model).positions].map(([node, [x, y]]) => ({ x, y, ...nodeSize(model, schema, node) }));
+  return [...layoutOf(model, schema).positions].map(([node, [x, y]]) => ({ x, y, ...nodeSize(model, schema, node) }));
 }
 
 // The view that shows every node, for the canvas as it is on the screen now.
@@ -1174,10 +1173,27 @@ function bindHost() {
       if (!editor?.model || canvasState().readOnly) return;
       changeModel(moveNode(editor.model, node, at));
     },
-    // Only on this button: positions written by hand stay until then.
+    // Only on these two buttons: positions written by hand stay until then.
+    // Every press takes its button's next seed. The seeds live with the open
+    // editor only; the positions are saved as usual.
     onArrange: () => {
       if (!editor?.model || canvasState().readOnly) return;
-      changeModel(arrangeModel(editor.model, schema));
+      const again = arrangeAgain(editor.model, schema, editor.arrangeSeed || 0);
+      editor.arrangeSeed = again.seed;
+      if (again.found) changeModel(again.model);
+      else showTransientRelayNotice('Arrange found no other order of the columns; press it again to try more.', 6000);
+      fitToCanvas();
+    },
+    // Arrange+: the placement whose lines run clear of the cards, another one at every press.
+    onArrangePlus: () => {
+      if (!editor?.model || canvasState().readOnly) return;
+      const again = arrangeAgain(editor.model, schema, editor.clearSeed || 0, { clear: true });
+      editor.clearSeed = again.seed;
+      if (!again.found) {
+        showTransientRelayNotice('Arrange+ found no other placement with the lines as clear as now; press it again to try more.', 6000);
+        return;
+      }
+      changeModel(again.model);
       fitToCanvas();
     },
     onConnect: (from, to) => {

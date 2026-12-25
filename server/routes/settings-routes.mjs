@@ -76,6 +76,13 @@ import {
   parseTaskStallMinutesUpdate,
 } from '../../shared/task-output-text.mjs';
 import {
+  DEFAULT_IDLE_WORKER_STOP_HOURS,
+  IDLE_WORKER_STOP_HOURS_MAX,
+  IDLE_WORKER_STOP_HOURS_MIN,
+  IDLE_WORKER_STOP_NEVER,
+  parseIdleWorkerStopHoursUpdate,
+} from '../public/app/idle-worker-stop-setting.mjs';
+import {
   PWA_APP_NAME_DEFAULT,
   PWA_APP_NAME_MAX_LENGTH,
   derivePwaShortName,
@@ -351,6 +358,8 @@ export function registerSettingsRoutes(app, deps, shared) {
     setRestartResumeEnabled = () => ({ ok: false, error: 'Restart settings are unavailable' }),
     getProjectPlacement = () => DEFAULT_PROJECT_PLACEMENT,
     setProjectPlacement = () => ({ ok: false, error: 'Project settings are unavailable' }),
+    getIdleStopHours = () => IDLE_WORKER_STOP_NEVER,
+    setIdleStopHours = () => ({ ok: false, error: 'Idle stop settings are unavailable' }),
     windowsAutostartService,
     windowsBootAutostartService,
     // Cuts a provider's keys out of a text (provider-model-refresh.mjs).
@@ -1192,6 +1201,28 @@ export function registerSettingsRoutes(app, deps, shared) {
     const result = setTaskStallMinutes(parsed.minutes);
     if (!result.ok) return res.status(500).json({ error: result.error });
     return res.json(taskStallMinutesPayload(result.minutes));
+  });
+
+  // "Stop idle session workers after N hours" (idle_worker_stop_hours; 0 is
+  // Never). The idle stop reads it at every sweep: no restart needed.
+  const idleStopPayload = (hours) => ({
+    hours,
+    min: IDLE_WORKER_STOP_HOURS_MIN,
+    max: IDLE_WORKER_STOP_HOURS_MAX,
+    never: IDLE_WORKER_STOP_NEVER,
+    default: DEFAULT_IDLE_WORKER_STOP_HOURS,
+  });
+
+  app.get('/api/settings/idle-worker-stop', auth, (_req, res) => {
+    res.json(idleStopPayload(getIdleStopHours()));
+  });
+
+  app.post('/api/settings/idle-worker-stop', auth, (req, res) => {
+    const parsed = parseIdleWorkerStopHoursUpdate(req.body?.hours);
+    if (!parsed.ok) return res.status(400).json({ error: parsed.error });
+    const result = setIdleStopHours(parsed.hours);
+    if (!result.ok) return res.status(500).json({ error: result.error });
+    return res.json(idleStopPayload(result.hours));
   });
 
   // Settings → Security → "Direct prompts from host scripts" (the person's).

@@ -23,16 +23,19 @@
 import { segmentHelp } from './pipeline-help.mjs';
 import {
   INPUTS_NODE,
+  arrangeModel,
+  drawnLines,
   edgesOf,
   fanoutFrames,
   layoutOf,
-  pipelineInputPorts,
+  nodePorts,
+  nodeSize,
   portTypeText,
   problemsByNode,
-  segmentInputPorts,
-  segmentOutputPorts,
 } from './pipeline-model-edit.mjs';
-import { NODE_GEOMETRY, orthogonalPath, placeLabels, routeEdges } from './pipeline-layout.mjs';
+import { NODE_GEOMETRY, blockedCurves, labelBox, lineHitsBox, orthogonalPath, placeLabels, routeEdges } from './pipeline-layout.mjs';
+
+export { nodePorts, nodeSize };
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -65,20 +68,6 @@ export function wireKey(edge) {
   return `${edge.from.node}.${edge.from.port}>${edge.to.node}.${edge.to.port}`;
 }
 
-/** A node's ports as the canvas lists them: { inputs, outputs }. */
-export function nodePorts(model, schema, node) {
-  if (node === INPUTS_NODE) return { inputs: [], outputs: pipelineInputPorts(model) };
-  const segment = isMap(model?.segments) ? model.segments[node] : null;
-  return { inputs: segmentInputPorts(segment), outputs: segmentOutputPorts(segment, schema) };
-}
-
-/** A node's size: the head, then one row per port on the taller side. */
-export function nodeSize(model, schema, node) {
-  const { inputs, outputs } = nodePorts(model, schema, node);
-  const rows = Math.max(inputs.length, outputs.length, 1);
-  return { width: CANVAS_GEOMETRY.width, height: CANVAS_GEOMETRY.head + rows * CANVAS_GEOMETRY.row + CANVAS_GEOMETRY.pad };
-}
-
 /** Where a port's dot sits, in canvas units: inputs on the left edge, outputs on the right. */
 export function portPosition(at, side, index) {
   const [x, y] = at;
@@ -95,6 +84,13 @@ export function wirePath([x1, y1], [x2, y2]) {
 // with the same cards and lines, and need not route again.
 let routeCache = { key: '', value: null };
 
+/** One of drawnLines as routeEdges takes it, with the cards at `positions`. */
+function linePlan({ id, edge, fromAt, toAt }, positions) {
+  const [a, b] = [positions.get(edge.from.node), positions.get(edge.to.node)];
+  const dir = edge.kind === 'wire' ? 'right' : 'down';
+  return { id, from: [a[0] + fromAt[0], a[1] + fromAt[1]], fromDir: dir, to: [b[0] + toAt[0], b[1] + toAt[1]], toDir: dir };
+}
+
 /**
  * The lines of `model` at `positions`, routed around the cards: { boxes,
  * wires: Map wireKey → points, routes: [{ edge, points, label }] }. A
@@ -108,37 +104,8 @@ export function routeCanvas(model, schema, positions, budget = {}) {
     const size = nodeSize(model, schema, node);
     boxes.set(node, { x: at[0], y: at[1], width: size.width, height: size.height });
   }
-  const portIndex = new Map();
-  for (const [node, at] of positions) {
-    const { inputs, outputs } = nodePorts(model, schema, node);
-    inputs.forEach((port, index) => portIndex.set(`${node}.in.${port.name}`, portPosition(at, 'in', index)));
-    outputs.forEach((port, index) => portIndex.set(`${node}.out.${port.name}`, portPosition(at, 'out', index)));
-  }
-  const edges = edgesOf(model || {});
-  const routeEdgesOf = edges.filter((edge) => edge.kind === 'route' && boxes.has(edge.from.node) && boxes.has(edge.to.node));
-  const spreadAlong = (box, list, edge) => {
-    const index = list.indexOf(edge);
-    const step = Math.min(28, (box.width - 40) / Math.max(1, list.length - 1));
-    return box.x + box.width / 2 + (index - (list.length - 1) / 2) * step;
-  };
-  const plans = [];
-  for (const edge of edges) {
-    if (edge.kind === 'wire') {
-      const from = portIndex.get(`${edge.from.node}.out.${edge.from.port}`);
-      const to = portIndex.get(`${edge.to.node}.in.${edge.to.port}`);
-      if (from && to) plans.push({ id: `w:${wireKey(edge)}`, from, fromDir: 'right', to, toDir: 'right' });
-    } else if (routeEdgesOf.includes(edge)) {
-      const a = boxes.get(edge.from.node);
-      const b = boxes.get(edge.to.node);
-      const leaving = routeEdgesOf.filter((other) => other.from.node === edge.from.node);
-      const arriving = routeEdgesOf.filter((other) => other.to.node === edge.to.node);
-      plans.push({
-        id: `r:${routeEdgesOf.indexOf(edge)}`,
-        from: [spreadAlong(a, leaving, edge), a.y + a.height], fromDir: 'down',
-        to: [spreadAlong(b, arriving, edge), b.y], toDir: 'down',
-      });
-    }
-  }
+  const lineList = drawnLines(model || {}, schema).filter(({ edge }) => boxes.has(edge.from.node) && boxes.has(edge.to.node));
+  const plans = lineList.map((line) => linePlan(line, positions));
   const key = JSON.stringify([[...boxes], plans, budget]);
   let lines;
   if (routeCache.key === key) lines = routeCache.value;
@@ -148,10 +115,49 @@ export function routeCanvas(model, schema, positions, budget = {}) {
   }
   const wires = new Map();
   for (const [id, points] of lines) if (id.startsWith('w:')) wires.set(id.slice(2), points);
-  const routes = routeEdgesOf.map((edge, index) => ({ edge, points: lines.get(`r:${index}`) || [] }));
+  const routes = lineList.filter(({ edge }) => edge.kind === 'route').map(({ id, edge }) => ({ edge, points: lines.get(id) || [] }));
   const labels = placeLabels(routes.map(({ edge, points }, index) => ({ id: index, text: edge.label, points })), boxes, [...lines.values()]);
   routes.forEach((route, index) => { route.label = labels.get(index) || null; });
   return { boxes, wires, routes };
+}
+
+/** Lines of `model` at `positions` whose plain curve a card is in the way of. A line from a card to itself does not count: it never has a free way. */
+export function blockedLines(model, schema, positions) {
+  const cards = [...positions].map(([node, [x, y]]) => ({ x, y, ...nodeSize(model, schema, node) }));
+  const others = drawnLines(model || {}, schema).filter(({ edge }) => edge.from.node !== edge.to.node);
+  return blockedCurves(cards, others.map((line) => linePlan(line, positions))).length;
+}
+
+/** Seeds one press tries: of Arrange, of Arrange+, and of Arrange+ on more than BIG cards, where each takes a second or more. */
+export const ARRANGE_TRIES = Object.freeze({ columns: 8, clear: 3, clearBig: 1 });
+const BIG = 40;
+
+/**
+ * One press of Arrange (columns) or, with `clear`, of Arrange+: the model
+ * arranged with the first seed from `seed` on whose layout differs from the
+ * one shown; for Arrange+ it also has no more lines with a card in their way
+ * (blockedLines; mostly none at all). Answers { model, seed, found }, `seed`
+ * the one the next press starts with; when none of the seeds tried does, the
+ * model as it was and found false.
+ */
+export function arrangeAgain(model, schema, seed = 0, { clear = false } = {}) {
+  const { positions } = layoutOf(model || {}, schema);
+  const shown = JSON.stringify(Object.fromEntries(positions));
+  const limit = clear ? blockedLines(model, schema, positions) : 0;
+  let left = !clear ? ARRANGE_TRIES.columns : positions.size > BIG ? ARRANGE_TRIES.clearBig : ARRANGE_TRIES.clear;
+  let next = Math.max(0, Math.floor(Number(seed) || 0));
+  for (let met = false; left > 0; left--) {
+    const arranged = arrangeModel(model, schema, { seed: next, clear });
+    next += 1;
+    if (JSON.stringify(arranged.layout ?? {}) === shown) {
+      // The layout shown came from this very seed (saved, then opened again): that costs no try, once.
+      if (!met) left++;
+      met = true;
+      continue;
+    }
+    if (!clear || blockedLines(arranged, schema, layoutOf(arranged, schema).positions) <= limit) return { model: arranged, seed: next, found: true };
+  }
+  return { model, seed: next, found: false };
 }
 
 /** The view that shows every node: { x, y, k } for a canvas of `width` × `height` pixels. */
@@ -202,7 +208,7 @@ function portDot(doc, { node, port, side, at, index }) {
  * The canvas for `model`: a `.pipeline-canvas` holding the SVG, its zoom
  * buttons and the read-only note. `view` is { x, y, k }; `selection` null,
  * { segment } or { wire: { node, port } } (the input end of a wire).
- * `arrange` adds the Arrange button (the editor, not read-only).
+ * `arrange` adds the Arrange and Arrange+ buttons (the editor, not read-only).
  */
 export function renderCanvas(doc, {
   model,
@@ -223,7 +229,7 @@ export function renderCanvas(doc, {
   surface.append(viewport);
   root.append(surface);
 
-  const { positions } = layoutOf(model || {});
+  const { positions } = layoutOf(model || {}, schema);
   const byNode = problemsByNode(problems);
   const frames = svg(doc, 'g', { class: 'pipeline-fanouts' });
   const wires = svg(doc, 'g', { class: 'pipeline-wires' });
@@ -329,8 +335,12 @@ export function renderCanvas(doc, {
     const button = el(doc, 'button', 'pipeline-canvas-tool is-wide', 'Arrange');
     button.type = 'button';
     button.dataset.canvasAction = 'arrange';
-    button.title = 'Arrange the segments in columns, the lines clear of the cards';
-    tools.append(button);
+    button.title = 'Arrange the segments in columns, close together (each press tries another order)';
+    const again = el(doc, 'button', 'pipeline-canvas-tool is-wide', 'Arrange+');
+    again.type = 'button';
+    again.dataset.canvasAction = 'arrange-plus';
+    again.title = 'Arrange the segments so that the lines run clear of them (each press tries another placement)';
+    tools.append(button, again);
   }
   if (!readOnly && selection?.wire) {
     const remove = el(doc, 'button', 'pipeline-canvas-tool is-wide', 'Remove wire');
@@ -378,7 +388,7 @@ export function renderPalette(doc, schema, { disabled = false } = {}) {
  *
  * handlers: onView(view), onSelect(selection), onMove(node, [x, y]),
  * onConnect(from, to), onDisconnect(node, port), onAdd(type, [x, y] | null),
- * onArrange()
+ * onArrange(), onArrangePlus()
  */
 export function bindCanvas(host, state, handlers) {
   let gesture = null;
@@ -512,6 +522,7 @@ export function bindCanvas(host, state, handlers) {
     else if (action === 'fit') handlers.onFit?.(rect.width, rect.height);
     else if (action === 'remove-wire') handlers.onRemoveSelectedWire?.();
     else if (action === 'arrange') handlers.onArrange?.();
+    else if (action === 'arrange-plus') handlers.onArrangePlus?.();
   });
 
   // Keyboard: Enter or Space on a focused card selects it.

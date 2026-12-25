@@ -116,6 +116,12 @@ test('Check again posts the project page\'s route, says what it answered and rel
   await settle();
   assert.match(notice(), /Checked: the commit is on the target branch\./);
 
+  // An older relay that made the check knows no slice target: another branch was checked.
+  checkAnswer = () => ({ status: 200, body: { ok: true, result: 'ok', applied: false, otherBranch: true, checkedAt: minutesAgo(0) } });
+  row('parser').querySelector('.inbox-commit-pending-check').click();
+  await settle();
+  assert.match(notice(), /runs an older OAR and did not check this slice's branch\. Nothing was stored\./);
+
   checkAnswer = () => ({ status: 410, body: { error: 'the re-check of that slice ran its week and ended', code: 'PROJECT_RECHECK_EXPIRED' } });
   row('parser').querySelector('.inbox-commit-pending-check').click();
   await settle();

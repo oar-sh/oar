@@ -175,6 +175,18 @@ test('Check again posts once for a double click, says what the check found, and 
   assert.deepEqual(pageReads().map((request) => request.search), ['']);
 });
 
+test('Check again answered by an older relay that checked another branch says so, not what it found there', async () => {
+  for (const result of ['ok', 'not_on_target']) {
+    clear();
+    checkAnswer = { ok: true, result, applied: false, otherBranch: true };
+    click('[data-page-action="check-again"]');
+    await wait(80);
+    const toast = document.getElementById('relay-toast')?.textContent || document.getElementById('model-banner')?.textContent || '';
+    assert.match(toast, /runs an older OAR and did not check this slice's branch\. Nothing was stored\./, result);
+    assert.doesNotMatch(toast, /target branch\./, result);
+  }
+});
+
 test('Reject needs a note; Verify sends the decision with the card\'s version', async () => {
   clear();
   click('[data-inbox-action="reject"]');

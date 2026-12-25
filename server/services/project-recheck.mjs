@@ -7,7 +7,8 @@
 // When the project's relay (the home) took such a `verified` (applied, or
 // waiting on the owner), this relay keeps a job in its tracker outbox
 // (project-outbox.mjs, kind `recheck`): the slice, the commit, the project's
-// repo as read, and the verifying session's lineage root. Never a path: the
+// repo as read (with the slice's own target branch, when it names one), and
+// the verifying session's lineage root. Never a path: the
 // checkout is found again at each run from this relay's database
 // (project-verifier.mjs). The outbox runs it hourly for a week; the first
 // definitive result (ok, missing, not_on_target) ends the runs and goes to
@@ -19,7 +20,7 @@
 // asks the relay that made the check (`check_commit`); that relay runs the
 // check only for a job it holds for the asking home and that slice
 // (checkCommitFor), at most once per job in 10 minutes, and answers only the
-// result and its time.
+// result, its time and the ref it ran on.
 //
 // A check that answered `ok` (at the verify, or delivered by a job) leaves a
 // drift watch instead (project-drift-watch.mjs, `watch()`), which delivers
@@ -30,6 +31,7 @@ import { shortId } from './remote-relay-replies.mjs';
 import { PROJECT_ERRORS, ProjectError } from './project-service.mjs';
 import { RECHECK_ACTION } from './project-outbox.mjs';
 import { findSliceIn } from './project-peer.mjs';
+import { sliceTargetBranch } from './project-slice-target.mjs';
 
 const LOG_PREFIX = '[remote-relays]';
 const PROJECT_ID_RE = /^prj_[A-Za-z0-9_-]{1,190}$/;
@@ -98,7 +100,7 @@ export function createProjectRecheck({ parts, outbox, remote = () => null, regis
    * drift watch and ends the slice's live job.
    * `answer` is the home's (or this relay's) answer to the write.
    */
-  function noteVerified({ home, projectId, sliceId, commitCheck, repo, conversationId, answer } = {}) {
+  function noteVerified({ home, projectId, sliceId, commitCheck, repo, targetBranch = null, conversationId, answer } = {}) {
     // A `verified` again the home did not take (a re-check that did not
     // count, or a home that knows none) leaves nothing.
     const steps = Array.isArray(answer?.done) ? answer.done : [];
@@ -108,7 +110,7 @@ export function createProjectRecheck({ parts, outbox, remote = () => null, regis
     if (taken?.unchanged === true) return;
     if (commitCheck?.result === 'ok' && watch()) {
       const root = parts.verifier().verifierContext(text(conversationId)).conversationId || text(conversationId);
-      const watched = watch().watchVerified({ home, projectId, sliceId, commitCheck, repo, conversationId, root, writeId: text(randomUUID()), answer });
+      const watched = watch().watchVerified({ home, projectId, sliceId, commitCheck, repo, targetBranch, conversationId, root, writeId: text(randomUUID()), answer });
       // The new verify supersedes a job an older one of the slice left here.
       if (watched) outbox?.endRechecks?.(text(home), text(projectId), text(sliceId), { reason: 'replaced', watches: false });
       return;
@@ -123,7 +125,7 @@ export function createProjectRecheck({ parts, outbox, remote = () => null, regis
       projectId: text(projectId),
       sliceId: text(sliceId),
       writeId: text(randomUUID()),
-      body: { commit: text(commitCheck.commit).toLowerCase(), repo, conversationId: root },
+      body: { commit: text(commitCheck.commit).toLowerCase(), repo, ...(text(targetBranch) ? { targetBranch: text(targetBranch) } : {}), conversationId: root },
       conversationId: text(conversationId),
       lineageRoot: root,
     });
@@ -133,7 +135,7 @@ export function createProjectRecheck({ parts, outbox, remote = () => null, regis
   async function run(row) {
     const body = parse(row.body_json);
     try {
-      const check = await parts.verifier().checkForVerify({ conversationId: text(body.conversationId), repo: body.repo, commit: text(body.commit) });
+      const check = await parts.verifier().checkForVerify({ conversationId: text(body.conversationId), repo: body.repo, targetBranch: text(body.targetBranch) || null, commit: text(body.commit) });
       return check ? { check: keptCheck(check) } : { refused: PROJECT_ERRORS.invalid };
     } catch (error) {
       if (error instanceof ProjectError) return { refused: error.code };
@@ -185,7 +187,7 @@ export function createProjectRecheck({ parts, outbox, remote = () => null, regis
    * outbox.checkAgain allows. Throws PROJECT_RECHECK_EXPIRED past its week,
    * PROJECT_NO_RECHECK when there is none or it has ended otherwise (a
    * definitive result held, or settled). Answers only the
-   * result and its time.
+   * result, its time and the remote and ref it ran on.
    */
   async function checkCommitFor(home, projectId, sliceId) {
     if (!PROJECT_ID_RE.test(text(projectId)) || !SLICE_ID_RE.test(text(sliceId))) {
@@ -196,7 +198,8 @@ export function createProjectRecheck({ parts, outbox, remote = () => null, regis
       throw new ProjectError(PROJECT_ERRORS.recheckExpired, 'the re-check of that slice ran its week and ended', { projectId, sliceId });
     }
     if (!answer) throw noRecheck('this relay holds no live re-check of that slice for the asking relay', { projectId, sliceId });
-    return { result: answer.check.result, checkedAt: answer.check.checkedAt || null };
+    const { result, checkedAt, remote: checkRemote, ref } = answer.check;
+    return { result, checkedAt: checkedAt || null, ...(text(checkRemote) ? { remote: checkRemote } : {}), ...(text(ref) ? { ref } : {}) };
   }
 
   /**
@@ -235,6 +238,10 @@ export function createProjectRecheck({ parts, outbox, remote = () => null, regis
     }
     const out = { projectId: view.project.id, sliceId: slice.id, result: answer.result, checkedAt: answer.checkedAt };
     if (!DEFINITIVE.has(answer.result)) return out;
+    // An older verifier answers no ref and knows no slice target: it checked
+    // the project's branch, not this slice's. Nothing is applied, and the
+    // answer says so (otherBranch); its job's delivery is superseded too.
+    if (!text(answer.ref) && sliceTargetBranch(slice)) return { ...out, applied: false, otherBranch: true };
     const by = isPlainObject(stored.by) ? stored.by : {};
     const applied = service.applyCommitRecheck({
       kind: check.relayId === self ? 'agent' : 'peer',
@@ -242,7 +249,7 @@ export function createProjectRecheck({ parts, outbox, remote = () => null, regis
       conversationId: text(by.conversationId) || RECHECK_ACTION,
       relayName: text(entry?.name),
       rights: [],
-    }, view.project.id, slice.id, { commit: check.commit, check: { result: answer.result, checkedAt: answer.checkedAt } }, { writeId: `${check.relayId}:again-${text(randomUUID())}` });
+    }, view.project.id, slice.id, { commit: check.commit, check: { result: answer.result, checkedAt: answer.checkedAt, ...(text(answer.remote) ? { remote: answer.remote } : {}), ...(text(answer.ref) ? { ref: answer.ref } : {}) } }, { writeId: `${check.relayId}:again-${text(randomUUID())}` });
     return { ...out, applied: applied?.superseded !== true, ...(applied?.superseded ? { superseded: true } : {}) };
   }
 

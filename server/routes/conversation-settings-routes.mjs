@@ -3,7 +3,7 @@
 // The routes that change one conversation's settings: its title, its
 // preferences, the relay_tool's update_session, its draft and its workspace
 // root, registered by registerSessionsRoutes.
-import { persistConversationPreferences, readPlanOnly } from '../services/conversation-preferences-service.mjs';
+import { persistConversationPreferences, readKeepAwake, readPlanOnly } from '../services/conversation-preferences-service.mjs';
 import { parseAutoCompactWindow } from '../../shared/auto-compact-window.mjs';
 import { parseThinkingDisplay, parseThinkingEnabled } from '../../shared/claude-thinking.mjs';
 import {
@@ -334,6 +334,7 @@ export function registerConversationSettingsRoutes(app, deps, shared) {
         : {}),
       ...(mentions('mayCreateSessions') ? { mayCreateSessions: body.mayCreateSessions === true } : {}),
       ...(mentions('planOnly') ? { planOnly: body.planOnly === true } : {}),
+      ...(mentions('keepAwake') ? { keepAwake: body.keepAwake === true } : {}),
       updatedAt: now,
       createIfMissing: !existing,
       createTitle: 'Session',
@@ -354,6 +355,7 @@ export function registerConversationSettingsRoutes(app, deps, shared) {
       thinkingDisplay: persisted.thinkingDisplay ?? null,
       mayCreateSessions: persisted.mayCreateSessions === true,
       planOnly: persisted.planOnly === true,
+      keepAwake: persisted.keepAwake === true,
       tools: readConversationTools(db, conversationId),
       toolsDefault,
       // The agent's session that set the map last (null: the owner or the defaults).
@@ -399,6 +401,17 @@ export function registerConversationSettingsRoutes(app, deps, shared) {
         return res.status(400).json({ error: 'planOnly must be true or false' });
       }
       if (!stmts.conversationsHavePlanOnly) {
+        return res.status(503).json({ error: 'This setting is unavailable until the relay restarts (its storage is missing).' });
+      }
+    }
+    // Keep awake: the owner's toggle in the 🧠 settings. Agents set it through
+    // update_session (its rule and the owner's Allow); the refusal of every
+    // agent below covers this route.
+    if (Object.prototype.hasOwnProperty.call(req.body || {}, 'keepAwake')) {
+      if (typeof req.body.keepAwake !== 'boolean') {
+        return res.status(400).json({ error: 'keepAwake must be true or false' });
+      }
+      if (!stmts.conversationsHaveKeepAwake) {
         return res.status(503).json({ error: 'This setting is unavailable until the relay restarts (its storage is missing).' });
       }
     }
@@ -497,6 +510,7 @@ export function registerConversationSettingsRoutes(app, deps, shared) {
       thinking_display: parseThinkingDisplay(conv.thinking_display),
       cwd: String(workspace?.currentWorkspaceRootPath || workspace?.configuredWorkspaceRootPath || conv.configured_workspace_root_path || '').trim() || null,
       planOnly: readPlanOnly(conv),
+      keepAwake: readKeepAwake(conv),
       // The tool selection, when anything is off (or the call named it), and
       // the agent's session that set it last.
       ...sessionToolsSettings(conv.tools_json, withTools),
@@ -615,6 +629,14 @@ export function registerConversationSettingsRoutes(app, deps, shared) {
       }
       plan.preferences.planOnly = wanted.planOnly;
       change('planOnly');
+    }
+    // Keep awake: the idle stop never stops this session's worker.
+    if (wanted.keepAwake !== undefined && !stmts.conversationsHaveKeepAwake) {
+      return fail(503, 'keepAwake is unavailable until the relay restarts (its storage is missing). Nothing was changed.', { code: SESSION_SETTINGS_INVALID });
+    }
+    if (wanted.keepAwake !== undefined && wanted.keepAwake !== current.keepAwake) {
+      plan.preferences.keepAwake = wanted.keepAwake;
+      change('keepAwake');
     }
     if (wanted.auto_compact_window !== undefined) {
       const window = wanted.auto_compact_window === 'auto' ? null : parseAutoCompactWindow(wanted.auto_compact_window);

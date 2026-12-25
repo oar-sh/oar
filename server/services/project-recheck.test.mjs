@@ -71,7 +71,7 @@ function makeRelay(w, name) {
       relay.checkArgs = args;
       await w.during?.(name);
       const next = w.results.length > 1 ? w.results.shift() : w.results[0];
-      return { result: next, ...(next === 'pending' ? { reason: 'ref_missing' } : {}), remote: 'origin', ref: 'refs/remotes/origin/main', checkedAt: new Date(w.clock.now).toISOString() };
+      return { result: next, ...(next === 'pending' ? { reason: 'ref_missing' } : {}), remote: 'origin', ref: `refs/remotes/origin/${args?.repo?.branch || 'main'}`, checkedAt: new Date(w.clock.now).toISOString() };
     },
   };
   relay.parts = createProjectParts({
@@ -686,7 +686,7 @@ test('check_commit runs only for a job held for the asking home and that slice',
   const checks = w.oak.checks;
   const mine = await ask('tin', { projectId: w.quince.id, sliceId: w.s1.id, repo: { url: 'https://example.test/other.git', branch: 'x' }, commit: 'b'.repeat(40) });
   assert.equal(mine.status, 200, JSON.stringify(mine.body));
-  assert.deepEqual(Object.keys(mine.body).filter((key) => !['ok', 'relay'].includes(key)).sort(), ['checkedAt', 'result']);
+  assert.deepEqual(Object.keys(mine.body).filter((key) => !['ok', 'relay'].includes(key)).sort(), ['checkedAt', 'ref', 'remote', 'result']);
   assert.equal(mine.body.result, 'pending');
   assert.equal(w.oak.checks, checks + 1);
   assert.equal(w.oak.jobs()[0].body.repo.url, REPO.url, 'the job\'s repo, never the call\'s');
@@ -730,6 +730,40 @@ test('"Check again" is the person\'s alone; on the home it asks the verifier and
   assert.equal(job.state, 'refused');
   assert.equal(job.outcome.superseded, true);
   await assert.rejects(tool.checkAgain(owner, 'quince', 's1'), (error) => error.code === E.noRecheck);
+});
+
+test('"Check again" on a slice with its own target: the verifier answers the ref it ran on, and the home applies it', async () => {
+  const w = world();
+  w.tin.parts.service().editSlice(owner, 'quince', 's1', { targetBranch: 'side/keep' });
+  await verifiedPending(w);
+  w.results = ['ok'];
+  const answer = await w.tin.tool().checkAgain(owner, 'quince', 's1');
+  assert.deepEqual({ result: answer.result, applied: answer.applied, superseded: answer.superseded }, { result: 'ok', applied: true, superseded: undefined });
+  assert.equal(w.stored().commit_check, 'ok');
+  assert.equal(JSON.parse(w.stored().merged_json).branch, 'side/keep');
+});
+
+test('"Check again" from an older verifier (no slice target, no ref): it checked the project\'s branch; the answer says so, nothing is stored', async () => {
+  for (const result of ['ok', 'not_on_target']) {
+    const w = world();
+    // The older verifier's job: no targetBranch, so it checks main.
+    await verifiedPending(w);
+    assert.equal(w.oak.jobs()[0].body.targetBranch, undefined);
+    w.tin.parts.service().editSlice(owner, 'quince', 's1', { targetBranch: 'side/keep' });
+    // And its check_commit answers only the result and its time.
+    w.after.push((record, reply) => {
+      if (record.path === RECHECK_PATHS.check_commit && reply.body) { delete reply.body.ref; delete reply.body.remote; }
+    });
+    w.results = [result];
+    const answer = await w.tin.tool().checkAgain(owner, 'quince', 's1');
+    assert.deepEqual({ result: answer.result, applied: answer.applied, otherBranch: answer.otherBranch, superseded: answer.superseded },
+      { result, applied: false, otherBranch: true, superseded: undefined }, result);
+    assert.equal(w.oak.checkArgs.repo.branch, 'main', 'it checked the project\'s branch');
+    assert.equal(w.stored().commit_check, 'pending');
+    // Its job's own delivery is on origin/main: superseded, still pending.
+    await w.oak.outbox.pass();
+    assert.equal(w.stored().commit_check, 'pending', result);
+  }
 });
 
 // ─── A project on this relay ─────────────────────────────────────────────────

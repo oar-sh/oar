@@ -20,6 +20,7 @@
 // which the browser cannot import (pipeline-model-edit.test.mjs compares).
 
 import { LAYOUT_GAPS, NODE_GEOMETRY, layeredLayout } from './pipeline-layout.mjs';
+import { placeCards } from './pipeline-place.mjs';
 
 export const SEGMENT_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 export const RESERVED_SEGMENT_KEYS = Object.freeze(['inputs', 'run', 'secret', 'controls']);
@@ -556,46 +557,107 @@ export function hasPermanentExecutor(model) {
 
 // ─── Layout ──────────────────────────────────────────────────────────────────
 
-/** A node's box size as the canvas draws it (pipeline-canvas.mjs nodeSize). */
-function boxSizeOf(model, schema, node) {
+/** A node's ports as the canvas lists them: { inputs, outputs }. */
+export function nodePorts(model, schema, node) {
+  if (node === INPUTS_NODE) return { inputs: [], outputs: pipelineInputPorts(model) };
   const segment = segmentsOf(model)[node];
-  const rows = node === INPUTS_NODE
-    ? pipelineInputPorts(model).length
-    : Math.max(segmentInputPorts(segment).length, segmentOutputPorts(segment, schema).length);
-  return { width: NODE_GEOMETRY.width, height: NODE_GEOMETRY.head + Math.max(rows, 1) * NODE_GEOMETRY.row + NODE_GEOMETRY.pad };
+  return { inputs: segmentInputPorts(segment), outputs: segmentOutputPorts(segment, schema) };
+}
+
+/** A node's size: the head, then one row per port on the taller side. */
+export function nodeSize(model, schema, node) {
+  const { inputs, outputs } = nodePorts(model, schema, node);
+  const rows = Math.max(inputs.length, outputs.length, 1);
+  return { width: NODE_GEOMETRY.width, height: NODE_GEOMETRY.head + rows * NODE_GEOMETRY.row + NODE_GEOMETRY.pad };
 }
 
 /**
- * Arrange: a position for every node, laid out in columns (pipeline-layout.mjs
- * layeredLayout), wires and routes both pulling. Answers a Map node → [x, y].
+ * The lines the canvas draws, in file order: [{ id, edge, fromAt, toAt }],
+ * `edge` as edgesOf gives it, fromAt and toAt [x, y] on its two cards. A wire
+ * leaves its output port on the right and goes into its input port on the
+ * left (one with a port the card does not list is not drawn); a route leaves
+ * at the bottom and goes into the top, several of one card spread along it.
  */
-export function arrangedPositions(model, schema = null) {
+export function drawnLines(model, schema = null) {
+  const edges = edgesOf(model);
+  const cards = new Map();
+  const cardOf = (node) => {
+    if (!cards.has(node)) {
+      const { inputs, outputs } = nodePorts(model, schema, node);
+      const rows = (ports) => new Map(ports.map((port, index) => [port.name, NODE_GEOMETRY.head + index * NODE_GEOMETRY.row + NODE_GEOMETRY.row / 2]));
+      cards.set(node, { ...nodeSize(model, schema, node), inputs: rows(inputs), outputs: rows(outputs), leaving: [], arriving: [] });
+    }
+    return cards.get(node);
+  };
+  for (const edge of edges) {
+    if (edge.kind !== 'route') continue;
+    cardOf(edge.from.node).leaving.push(edge);
+    cardOf(edge.to.node).arriving.push(edge);
+  }
+  const along = (card, list, edge) => {
+    const step = Math.min(28, (card.width - 40) / Math.max(1, list.length - 1));
+    return card.width / 2 + (list.indexOf(edge) - (list.length - 1) / 2) * step;
+  };
+  const out = [];
+  let routes = 0;
+  for (const edge of edges) {
+    const [from, to] = [cardOf(edge.from.node), cardOf(edge.to.node)];
+    if (edge.kind === 'wire') {
+      const [y1, y2] = [from.outputs.get(edge.from.port), to.inputs.get(edge.to.port)];
+      if (y1 === undefined || y2 === undefined) continue;
+      out.push({ id: `w:${edge.from.node}.${edge.from.port}>${edge.to.node}.${edge.to.port}`, edge, fromAt: [from.width, y1], toAt: [0, y2] });
+    } else {
+      out.push({ id: `r:${routes++}`, edge, fromAt: [along(from, from.leaving, edge), from.height], toAt: [along(to, to.arriving, edge), 0] });
+    }
+  }
+  return out;
+}
+
+/** What the layouts need of a model: its nodes in file order, its lines, its fan-outs' members and the cards' sizes. */
+function layoutInput(model, schema) {
   const segments = Object.keys(segmentsOf(model)).filter((key) => isMap(segmentsOf(model)[key]));
   const nodes = [...(pipelineInputPorts(model).length ? [INPUTS_NODE] : []), ...segments];
-  const portY = (index) => NODE_GEOMETRY.head + index * NODE_GEOMETRY.row + NODE_GEOMETRY.row / 2;
-  const outputIndex = (node, port) => (node === INPUTS_NODE ? pipelineInputPorts(model) : segmentOutputPorts(segmentsOf(model)[node], schema)).findIndex((p) => p.name === port);
-  const edges = edgesOf(model).map((edge) => (edge.kind === 'wire'
-    ? {
-      from: edge.from.node,
-      to: edge.to.node,
-      fromY: portY(Math.max(0, outputIndex(edge.from.node, edge.from.port))),
-      toY: portY(Math.max(0, segmentInputPorts(segmentsOf(model)[edge.to.node]).findIndex((p) => p.name === edge.to.port))),
-    }
-    : { from: edge.from.node, to: edge.to.node }));
-  const groups = fanoutFrames(model).map(({ fanout, body, join }) => [fanout, ...body, ...(join ? [join] : [])]);
-  return layeredLayout({
+  const sizes = new Map(nodes.map((node) => [node, nodeSize(model, schema, node)]));
+  return {
     nodes,
-    edges,
-    sizeOf: (node) => boxSizeOf(model, schema, node),
-    groups,
-    first: nodes[0] === INPUTS_NODE ? INPUTS_NODE : null,
+    edges: drawnLines(model, schema)
+      .filter(({ edge }) => sizes.has(edge.from.node))
+      .map(({ edge, fromAt, toAt }) => ({ from: edge.from.node, to: edge.to.node, wire: edge.kind === 'wire', fromAt, toAt, label: edge.kind === 'route' ? edge.label : '' })),
+    groups: fanoutFrames(model).map(({ fanout, body, join }) => [fanout, ...body, ...(join ? [join] : [])]),
+    sizes,
+  };
+}
+
+/**
+ * Arrange: every node in columns (pipeline-layout.mjs layeredLayout), left to
+ * right along the lines, close together. Answers a Map node → [x, y]. `seed`
+ * picks another order in the columns; 0 is the plain one.
+ */
+export function arrangedPositions(model, schema = null, { seed = 0, input = layoutInput(model, schema) } = {}) {
+  return layeredLayout({
+    nodes: input.nodes,
+    edges: input.edges.map(({ from, to, wire, fromAt, toAt }) => (wire ? { from, to, fromY: fromAt[1], toY: toAt[1] } : { from, to })),
+    sizeOf: (node) => input.sizes.get(node),
+    groups: input.groups,
+    first: input.nodes[0] === INPUTS_NODE ? INPUTS_NODE : null,
+    seed,
   });
 }
 
-/** The model with every node arranged anew (the Arrange button). */
-export function arrangeModel(model, schema = null) {
+/**
+ * Arrange+: a position for every node, so that the lines between them can run
+ * as plain curves with no card in the way (pipeline-place.mjs, from the plain
+ * columns). Answers a Map node → [x, y]. `seed` picks another placement.
+ */
+export function clearPositions(model, schema = null, { seed = 0 } = {}) {
+  const input = layoutInput(model, schema);
+  return placeCards({ ...input, sizeOf: (node) => input.sizes.get(node), start: arrangedPositions(model, schema, { input }), seed });
+}
+
+/** The model with every node arranged anew: in columns, or with `clear` as Arrange+ places them. */
+export function arrangeModel(model, schema = null, { seed = 0, clear = false } = {}) {
   const next = clone(model);
-  const positions = arrangedPositions(model, schema);
+  const positions = (clear ? clearPositions : arrangedPositions)(model, schema, { seed });
   if (!positions.size) return next;
   next.layout = Object.fromEntries(positions);
   return next;
@@ -633,12 +695,12 @@ export function layoutOf(model, schema = null) {
     depth.set(key, value);
     return value;
   };
-  const taken = [...out].map(([node, at]) => ({ x: at[0], y: at[1], ...boxSizeOf(model, schema, node) }));
+  const taken = [...out].map(([node, at]) => ({ x: at[0], y: at[1], ...nodeSize(model, schema, node) }));
   const gap = LAYOUT_GAPS.row;
   for (const node of missing) {
     const column = node === INPUTS_NODE ? 0 : depthOf(node);
     const x = LAYOUT_GRID.x + column * LAYOUT_GRID.columnWidth;
-    const size = boxSizeOf(model, schema, node);
+    const size = nodeSize(model, schema, node);
     // Down from the top, past every box this one (with the gap) would touch.
     let y = LAYOUT_GRID.y;
     for (let moved = true; moved;) {

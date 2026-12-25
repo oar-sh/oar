@@ -36,6 +36,7 @@ test('the browser copy matches shared/relay-events.mjs', () => {
       { type: 'link_restored', relay: { id: 'rr_fixture', name: 'lab-relay' }, at: '2026-01-01T10:31:00.000Z', detail: { since: '2026-01-01T10:00:00.000Z', kept: 1 } },
     ]),
     shared.buildRelayEventMessageText([{ type: 'relay_restarted', session: null, relay: { id: 'self', name: 'bench-relay' }, detail: { stop: 'unknown' } }]),
+    shared.buildRelayEventMessageText([{ type: 'bot_message_received', session: null, relay: { id: 'self', name: 'bench-relay' }, detail: { botId: 'bot_a', botName: 'Night bot', botKind: 'telegram', sessionId: 'conv-fixture-orbit', input: 'button', text: 'Yes', preview: 'Yes' } }]),
     shared.buildRelayEventMessageText([
       { ...event('turn_end', { preview: 'held' }), held: { reason: 'quiet', from: '23:00', to: '06:00', tz: 'Europe/Berlin' } },
       { ...event('task_failed', { kind: 'shell', description: 'npm test', exitCode: 1 }), held: { reason: 'digest', minutes: 30, subscriptionId: 'sub_fixture' } },
@@ -78,6 +79,15 @@ test('a chip with no session says what it watches: the storage hold, a project, 
   assert.deepEqual(chip([sub(['project_changed'])]), ['watching a project', 'project']);
   assert.deepEqual(chip([sub(['relay_restarted'])]), ['waiting for a relay restart', 'restart']);
   assert.deepEqual(chip([sub(['relay_restarted']), sub(['storage_hold'])]), ['watching a relay restart, the storage hold', 'events']);
+});
+
+test('bot_message_received: its row is labelled, and a subscription to it alone says so on the chip', () => {
+  const text = shared.buildRelayEventMessageText([{ type: 'bot_message_received', session: null, relay: { id: 'self', name: 'bench-relay' }, detail: { botId: 'bot_a', botName: 'Night bot', botKind: 'telegram', input: 'text', text: 'Ship it', preview: 'Ship it' } }]);
+  assert.deepEqual(parseRelayEventMessageText(text).types, ['bot_message_received']);
+  assert.equal(relayEventSummaryText(parseRelayEventMessageText(text)), '1 event · bot message');
+  assert.match(renderRelayEventRowHtml({ role: 'user', kind: RELAY_EVENT_MESSAGE_KIND, text }), /relay-event-line relay-event-bot-message-received/);
+  const summary = watchingSummary([{ id: 'sub_bot', watcher: 'conv-w', relay: 'self', scope: 'sessions', sessions: [], events: ['bot_message_received'] }], 'conv-w');
+  assert.deepEqual([watchingChipText(summary), watchingChipShortText(summary)], ['watching bot messages', 'bot']);
 });
 
 test('a replayed row carries its tag and keeps the paired relay\'s name on each line', () => {

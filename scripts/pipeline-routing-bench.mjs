@@ -1,11 +1,11 @@
-// Generated pipelines for timing the canvas's routing
+// Generated pipelines for timing the canvas's routing and Arrange
 // (bench-pipeline-routing.mjs, server/public/app/pipeline-layout.test.mjs).
 // Not loaded by the app, and not in the package.
 
 import { parsePipelineText } from '../shared/pipeline-format.mjs';
 import { pipelineSchema } from '../server/routes/pipeline-routes.mjs';
-import { nodeSize, routeCanvas } from '../server/public/app/pipeline-canvas.mjs';
-import { arrangedPositions } from '../server/public/app/pipeline-model-edit.mjs';
+import { blockedLines, nodeSize, routeCanvas } from '../server/public/app/pipeline-canvas.mjs';
+import { arrangedPositions, clearPositions, drawnLines } from '../server/public/app/pipeline-model-edit.mjs';
 import { lineHitsBox, routingStats } from '../server/public/app/pipeline-layout.mjs';
 
 /** A small deterministic random source (mulberry32). */
@@ -56,12 +56,11 @@ export function generatedPipelineText(count, seed = 1) {
 
 /**
  * Positions by hand, scattered: each card at a random place on a field about
- * twice as wide as Arrange's, at least `gap` units clear of every other card.
+ * twice as wide as an arranged one, at least `gap` units clear of every other card.
  */
 export function scatteredPositions(model, schema, seed = 1, gap = 30) {
   const next = random(seed);
-  const arranged = arrangedPositions(model, schema);
-  const sizes = new Map([...arranged.keys()].map((key) => [key, nodeSize(model, schema, key)]));
+  const sizes = new Map([...arrangedPositions(model, schema).keys()].map((key) => [key, nodeSize(model, schema, key)]));
   const area = [...sizes.values()].reduce((sum, size) => sum + (size.width + gap) * (size.height + gap), 0);
   const width = Math.sqrt(area * 4 * 1.6);
   const height = width / 1.6;
@@ -88,7 +87,8 @@ const now = () => globalThis.performance.now();
  * with `cheap` (lines of the first route that took the cheap way) and
  * `throughCards` (lines of it that run through a card).
  * `moves` cards are moved one at a time (each by 30 units), each a fresh route.
- * `scattered`: a seed for scatteredPositions instead of Arrange's positions.
+ * `scattered`: a seed for scatteredPositions instead of Arrange's layout
+ * (Arrange+'s places leave nothing to route).
  */
 export function benchRouting(sizes, { moves = 9, scattered = 0 } = {}) {
   const schema = JSON.parse(JSON.stringify(pipelineSchema()));
@@ -117,4 +117,22 @@ export function benchRouting(sizes, { moves = 9, scattered = 0 } = {}) {
     rows.push({ segments, lines: lines.length, cheap, throughCards, first, moveMedian: times[times.length >> 1], moveMax: times[times.length - 1] });
   }
   return rows;
+}
+
+/** For each size, over `seeds` seeds of Arrange+: { segments, lines, median, max } in ms, with `blocked` (lines with a card in their way, summed). */
+export function benchPlacing(sizes, { seeds = 5 } = {}) {
+  const schema = JSON.parse(JSON.stringify(pipelineSchema()));
+  return sizes.map((segments) => {
+    const model = parsePipelineText(generatedPipelineText(segments)).model;
+    let blocked = 0;
+    const times = [];
+    for (let seed = 0; seed < seeds; seed++) {
+      const started = now();
+      const positions = clearPositions(model, schema, { seed });
+      times.push(now() - started);
+      blocked += blockedLines(model, schema, positions);
+    }
+    times.sort((a, b) => a - b);
+    return { segments, lines: drawnLines(model, schema).length, median: times[times.length >> 1], max: times[times.length - 1], blocked };
+  });
 }

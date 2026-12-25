@@ -149,8 +149,7 @@ test('an idle stale worker is stopped, then relaunched, with both log lines', as
   await app.service.sweep();
   assert.deepEqual(app.calls, [['stop', 'sid-aaaaaaaa-1'], ['launch', 'sid-aaaaaaaa-1']]);
   assert.deepEqual(app.logs, [
-    `[worker-recycle] recycling sid-aaaa kind=claude from=${OLD} to=${RELAY}`,
-    '[worker-recycle] recycled sid-aaaa pid 321→501',
+    `[worker-recycle] recycled sid-aaaaaaaa-1 from=${OLD} to=${RELAY} reason=quiet pid 321→501`,
   ]);
   assert.equal(app.service.status().recycled, 1);
   assert.equal(app.service.status().staleCount, 0);
@@ -163,8 +162,7 @@ test('a worker that states no build id logs from=none, and a launch with no pid 
   });
   await app.service.sweep();
   assert.deepEqual(app.logs, [
-    `[worker-recycle] recycling sid-cccc kind=unknown from=none to=${RELAY}`,
-    '[worker-recycle] recycled sid-cccc pid 100→pending',
+    `[worker-recycle] recycled sid-cccccccc from=none to=${RELAY} reason=quiet pid 100→pending`,
   ]);
 });
 
@@ -259,7 +257,6 @@ test('Copilot switched off: a stale Copilot worker is stopped and no Copilot wor
   assert.deepEqual(ensured, [], 'no Copilot worker started');
   assert.equal(registry.has('sid-copilot-1'), false, 'the stale worker is gone');
   assert.deepEqual(logs, [
-    `[worker-recycle] recycling sid-copi kind=copilot-sdk from=${OLD} to=${RELAY}`,
     '[worker-recycle] stopped sid-copi pid 88, not relaunched: COPILOT_SWITCHED_OFF',
   ]);
   assert.deepEqual(warns, []);
@@ -498,7 +495,7 @@ test('a failed launch is retried after the backoff without a second stop; succes
   await app.clock.advance(2_000);
   await app.service.sweep();
   assert.equal(app.calls.filter(([kind]) => kind === 'stop').length, 1);
-  assert.equal(app.logs.at(-1), '[worker-recycle] recycled sid-laun pid 42→501');
+  assert.equal(app.logs.at(-1), `[worker-recycle] recycled sid-launch from=${OLD} to=${RELAY} reason=quiet pid 42→501`);
   assert.equal(app.service.status().recycled, 1);
 });
 
@@ -530,7 +527,7 @@ test('a launch that names the stopped pid is no recycle: the fence stays, and th
   await app.service.sweep();
   assert.deepEqual(app.calls.slice(2), [['stop', 'sid-adopt'], ['launch', 'sid-adopt']]);
   assert.ok(app.logs.includes('[worker-recycle] stopped sid-adop pid 42 again before the launch: the process there could not be told from the stopped one'));
-  assert.equal(app.logs.at(-1), '[worker-recycle] recycled sid-adop pid 42→501');
+  assert.equal(app.logs.at(-1), `[worker-recycle] recycled sid-adopt from=${OLD} to=${RELAY} reason=quiet pid 42→501`);
   assert.equal(fence.isHeld('sid-adopt', 42), false);
   assert.equal(app.service.status().recycled, 1);
 });
@@ -576,13 +573,13 @@ test('a launch that names the stopped pid is a new worker only by another start 
   assert.match(run.app.logs.at(-1), /launch failed sid-blin \(1\): the launch named the stopped pid 42;/);
   // Another start time and the session's: a new process that got the pid.
   run = await launchOnStoppedPid({ sid: 'sid-new', current: { pid: 42, startTime: '2000', commandLine: commandLine('sid-new') } });
-  assert.equal(run.app.logs.at(-1), '[worker-recycle] recycled sid-new pid 42→42');
+  assert.equal(run.app.logs.at(-1), `[worker-recycle] recycled sid-new from=${OLD} to=${RELAY} reason=quiet pid 42→42`);
   assert.equal(run.app.service.status().recycled, 1);
   // The registry entry states this relay's build: the new worker (the
   // stopped one was stale), whatever the start times say.
   run = await launchOnStoppedPid({ sid: 'sid-build', buildId: RELAY, current: { pid: 42, startTime: '1000', commandLine: commandLine('sid-build') } });
   assert.deepEqual(run.reads, [], 'the build id decides');
-  assert.equal(run.app.logs.at(-1), '[worker-recycle] recycled sid-buil pid 42→42');
+  assert.equal(run.app.logs.at(-1), `[worker-recycle] recycled sid-build from=${OLD} to=${RELAY} reason=quiet pid 42→42`);
 });
 
 test('the start time of the old pid unreadable: one worker results, never a second spawn while the first lives', async () => {
@@ -625,7 +622,7 @@ test('the start time of the old pid unreadable: one worker results, never a seco
   assert.deepEqual(spawned, [42, 43]);
   assert.equal(most, 1, 'never two processes for the session');
   assert.deepEqual([...alive], [43]);
-  assert.equal(app.logs.at(-1), '[worker-recycle] recycled sid-one- pid 42→43');
+  assert.equal(app.logs.at(-1), `[worker-recycle] recycled sid-one-worker from=${OLD} to=${RELAY} reason=quiet pid 42→43`);
 
   await app.clock.advance(60_000);
   await app.service.sweep();
@@ -667,7 +664,7 @@ test('the retry of a launch that named the stopped pid: this relay\'s build id e
   await run.app.clock.advance(1_000);
   await run.app.service.sweep();
   assert.deepEqual(run.app.calls, [['stop', 'sid-hello'], ['launch', 'sid-hello']], 'neither stopped nor launched again');
-  assert.equal(run.app.logs.at(-1), '[worker-recycle] recycled sid-hell pid 42→42 (on this build)');
+  assert.equal(run.app.logs.at(-1), `[worker-recycle] recycled sid-hello from=${OLD} to=${RELAY} reason=quiet pid 42→42 (on this build)`);
   assert.equal(run.app.service.status().recycled, 1);
 
   // No process has pid 42 any more: the retry launches without a stop.
@@ -1044,7 +1041,7 @@ test('a new pid in the registry between the stop and the launch ends the job: no
   assert.deepEqual(app.calls, [['stop', 'sid-raced-1']], 'launchWorker is not called');
   assert.equal(app.service.status().recycled, 1);
   assert.equal(fence.isHeld('sid-raced-1', 42), false);
-  assert.equal(app.logs.at(-1), '[worker-recycle] recycled sid-race pid 42→900 (started elsewhere)');
+  assert.equal(app.logs.at(-1), `[worker-recycle] recycled sid-raced-1 from=${OLD} to=${RELAY} reason=quiet pid 42→900 (started elsewhere)`);
   // Recycled under this build: the session is not touched again.
   app.registry.set('sid-raced-1', worker('sid-raced-1', { pid: 901, buildId: OLD }));
   await app.service.sweep();
@@ -1162,21 +1159,26 @@ test('the launch retry after a failed launch runs under the mutex too', async ()
   assert.equal(app.service.status().recycled, 1);
 });
 
-// A stale worker is recycled only once its CLI child is gone; a worker that
-// does not say waits out quietMs since the session's last delivery.
-test('cliAlive true holds the worker (cli); cliAlive false lets it go', async () => {
+// A stale worker whose CLI child runs goes at the next safe point between
+// turns; cliAlive false lets it go at once; a worker that does not say waits
+// out quietMs since the session's last delivery.
+test('cliAlive true: recycled settleMs after the last delivery, with no quiet wait; cliAlive false at once', async () => {
   const app = setup({
     workers: [
       worker('sid-cli-alive', { steering: { releasable: true, cliAlive: true } }),
       worker('sid-cli-gone', { steering: { releasable: true, cliAlive: false } }),
     ],
-    // Recent activity counts for nothing once the worker reports its child.
     options: { quietSince: () => CLOCK_START - 1_000 },
   });
   await app.service.sweep();
   assert.deepEqual(app.calls, [['stop', 'sid-cli-gone'], ['launch', 'sid-cli-gone']]);
-  assert.deepEqual(app.service.status().waiting, [{ sdkSessionId: 'sid-cli-alive', hold: 'cli' }]);
-  assert.ok(app.logs.includes('[worker-recycle] waiting sid-cli-: cli'));
+  assert.deepEqual(app.service.status().waiting, [{ sdkSessionId: 'sid-cli-alive', hold: 'settle' }]);
+  assert.ok(app.logs.includes('[worker-recycle] waiting sid-cli-: settle'));
+  assert.ok(app.logs.includes(`[worker-recycle] recycled sid-cli-gone from=${OLD} to=${RELAY} reason=idle pid 100→501`));
+  await app.clock.advance(4_000);
+  await app.service.sweep();
+  assert.deepEqual(app.calls.slice(2), [['stop', 'sid-cli-alive'], ['launch', 'sid-cli-alive']]);
+  assert.ok(app.logs.includes(`[worker-recycle] recycled sid-cli-alive from=${OLD} to=${RELAY} reason=busy pid 100→502`));
 });
 
 test('a worker that does not report cliAlive waits for quietMs since the last delivery (quiet)', async () => {
@@ -1228,8 +1230,8 @@ test('a quietSince that throws is a probe failure: nothing is stopped on a guess
   assert.match(app.logs[0], /probe failed sid-quie \(1\): db locked/);
 });
 
-test('the hold names include cli, quiet and steering', () => {
-  assert.deepEqual(RECYCLE_HOLDS, ['turn', 'question', 'compaction', 'background', 'cli', 'quiet', 'steering']);
+test('the hold names include settle, quiet and steering', () => {
+  assert.deepEqual(RECYCLE_HOLDS, ['turn', 'question', 'compaction', 'background', 'settle', 'quiet', 'steering']);
 });
 
 // ─── Stale workers on an agent SDK ──────────────────────────────────────────
@@ -1255,7 +1257,7 @@ test('a stale claude or cursor worker whose CLI child runs is recycled without w
   assert.deepEqual(app.service.status().waiting, []);
 });
 
-test('a stale worker without an agent SDK still waits for its CLI child and the quiet time', async () => {
+test('a stale worker without an agent SDK waits for the settle (CLI child up) or the quiet time (child not reported)', async () => {
   const app = setup({
     workers: [
       worker('sid-copilot-cli', { kind: 'copilot-sdk', steering: { releasable: true, cliAlive: true } }),
@@ -1267,9 +1269,9 @@ test('a stale worker without an agent SDK still waits for its CLI child and the 
   await app.service.sweep();
   assert.deepEqual(app.calls, []);
   assert.deepEqual(app.service.status().waiting, [
-    { sdkSessionId: 'sid-copilot-cli', hold: 'cli' },
+    { sdkSessionId: 'sid-copilot-cli', hold: 'settle' },
     { sdkSessionId: 'sid-grok-quiet', hold: 'quiet' },
-    { sdkSessionId: 'sid-nokind-cli', hold: 'cli' },
+    { sdkSessionId: 'sid-nokind-cli', hold: 'settle' },
   ]);
 });
 

@@ -50,6 +50,8 @@ import { SLICE_TRANSITIONS, claimTakenBy, sameLineage, sliceTransitionRule, vers
 import { openDependencies, verifiedBeforeDependencyNote } from './project-warnings.mjs';
 import { notPerson, principalOf } from './relay-principal.mjs';
 import { newOnTop, placeOnTop } from './project-placement.mjs';
+import { PROJECT_ERROR_STATUS } from './project-error-status.mjs';
+import { checkOnSliceBranch, checkRefBranch, sliceCheckRepo } from './project-slice-target.mjs';
 
 export const PROJECT_ID_PREFIX = 'prj_';
 export const MILESTONE_ID_PREFIX = 'mst_';
@@ -141,52 +143,6 @@ export const PROJECT_ERRORS = Object.freeze({
   proposalsFull: 'PROJECT_PROPOSALS_FULL',
 });
 
-const STATUS = Object.freeze({
-  PROJECT_NOT_FOUND: 404,
-  PROJECT_DELETED: 410,
-  PROJECT_MOVED: 409,
-  PROJECT_MOVING: 503,
-  PROJECT_ARCHIVED: 409,
-  PROJECT_CONFLICT: 409,
-  PROJECT_DRAFT: 409,
-  PROJECT_DONE: 409,
-  PROJECT_OWNER_ONLY: 403,
-  AGENT_RIGHT_REQUIRED: 403,
-  PROJECT_READ_ONLY_CALLER: 403,
-  PROJECT_INVALID: 400,
-  PROJECT_TOO_LONG: 400,
-  PROJECT_KEY_TAKEN: 409,
-  PROJECT_MILESTONE_NOT_FOUND: 404,
-  PROJECT_SLICE_NOT_FOUND: 404,
-  PROJECT_LINK_NOT_FOUND: 404,
-  PROJECT_TRANSITION: 409,
-  PROJECT_REOPEN_FIRST: 409,
-  PROJECT_NOT_VERIFIED: 409,
-  PROJECT_NOTE_REQUIRED: 400,
-  PROJECT_EVIDENCE_REQUIRED: 400,
-  PROJECT_NOT_CLAIMER: 403,
-  PROJECT_CLAIMED: 409,
-  PROJECT_NOT_IMPLEMENTER: 403,
-  PROJECT_SAME_SESSION: 403,
-  PROJECT_LINEAGE_UNKNOWN: 403,
-  PROJECT_COMMIT_CHECK_FAILED: 409,
-  PROJECT_AWAITING_OWNER: 409,
-  PROJECT_VERIFICATION_NOT_FOUND: 404,
-  PROJECT_MILESTONE_NOT_DONE: 409,
-  PROJECT_MILESTONE_CLOSED: 409,
-  PROJECT_MILESTONE_PARKED: 409,
-  PROJECT_DEPENDENCY: 400,
-  PROJECT_NO_RECHECK: 404,
-  PROJECT_RECHECK_EXPIRED: 410,
-  PROJECT_PAUSED: 409,
-  PROJECT_IMPORT_ONLY: 403,
-  PROJECT_IMPORT_FULL: 409,
-  PROJECT_PROPOSALS_FULL: 409,
-  // The owner's page from a paired relay (project-owner-peer.mjs).
-  AUTH_PERSON_REQUIRED: 403,
-  REMOTE_RELAY_PERMISSION: 403,
-});
-
 // Refusals that say where a project is or that it is busy, not what the
 // write asked: never stored as a write's outcome (a later try may land).
 const LOCATION_CODES = new Set(['PROJECT_NOT_FOUND', 'PROJECT_DELETED', 'PROJECT_MOVED', 'PROJECT_MOVING',
@@ -202,7 +158,7 @@ export class ProjectError extends Error {
     super(message || code);
     this.name = 'ProjectError';
     this.code = code;
-    this.status = STATUS[code] || 400;
+    this.status = PROJECT_ERROR_STATUS[code] || 400;
     this.details = details;
   }
 
@@ -396,13 +352,25 @@ export function normalizeRepo(value) {
   if (value == null) return null;
   if (typeof value !== 'object') fail(PROJECT_ERRORS.invalid, 'repo is { url, branch }', { field: 'repo' });
   const url = stripRepoUrl(value.url);
-  const branch = text(value.branch);
-  if (!branch) fail(PROJECT_ERRORS.invalid, 'repo branch is required', { field: 'repo branch' });
+  return { url, branch: checkedBranch(value.branch, 'repo branch') };
+}
+
+// A repo branch by the repo line's rules; `field` names it in the refusal.
+function checkedBranch(value, field) {
+  const branch = text(value);
+  if (!branch) fail(PROJECT_ERRORS.invalid, `${field} is required`, { field });
   // A Unicode space too: the card would show it as a plain one.
-  if (/[\s\x00-\x1f\x7f]/u.test(branch)) fail(PROJECT_ERRORS.invalid, 'repo branch has spaces or control characters', { field: 'repo branch' });
-  if (REPO_UNSAFE_CHAR.test(branch)) fail(PROJECT_ERRORS.invalid, 'repo branch has invisible or bidi control characters', { field: 'repo branch' });
-  if (!isValidBranchName(branch)) fail(PROJECT_ERRORS.invalid, 'repo branch is not a valid branch name', { field: 'repo branch' });
-  return { url, branch };
+  if (/[\s\x00-\x1f\x7f]/u.test(branch)) fail(PROJECT_ERRORS.invalid, `${field} has spaces or control characters`, { field });
+  if (REPO_UNSAFE_CHAR.test(branch)) fail(PROJECT_ERRORS.invalid, `${field} has invisible or bidi control characters`, { field });
+  if (!isValidBranchName(branch)) fail(PROJECT_ERRORS.invalid, `${field} is not a valid branch name`, { field });
+  return branch;
+}
+
+/** A slice's own target branch as stored: null (or "") clears it, else the repo branch rules. */
+export function normalizeTargetBranch(value) {
+  if (value == null || value === '') return null;
+  if (typeof value !== 'string') fail(PROJECT_ERRORS.invalid, 'target_branch is a branch name, or "" or null to clear it', { field: 'target_branch' });
+  return checkedBranch(value, 'target_branch');
 }
 
 function clipValue(value) {
@@ -420,7 +388,7 @@ function sameValue(a, b) {
 
 // The columns that say what a slice is. A change to one of them withdraws
 // the slice's pending verifications.
-const SLICE_DEFINING_COLUMNS = Object.freeze(['title', 'spec_ref', 'owner_verifies']);
+const SLICE_DEFINING_COLUMNS = Object.freeze(['title', 'spec_ref', 'owner_verifies', 'target_branch']);
 
 // What a project's commit checks run against: its repo's url and branch.
 function repoTarget(repoValue) {
@@ -631,6 +599,7 @@ function sliceView(row) {
     implementers: parseJson(row.implementers_json, []),
     merged: parseJson(row.merged_json),
     stub: parseJson(row.stub_json),
+    targetBranch: row.target_branch || null,
     version: row.version,
   };
 }
@@ -684,6 +653,7 @@ function sliceFields(row) {
     claimed: parseJson(row.claimed_json),
     implementers: parseJson(row.implementers_json, []),
     merged: parseJson(row.merged_json),
+    targetBranch: row.target_branch || null,
   };
 }
 
@@ -1747,6 +1717,7 @@ export function createProjectService({
       const state = input.state == null ? 'planned' : text(input.state);
       if (!['planned', 'ready'].includes(state)) fail(PROJECT_ERRORS.invalid, 'a new slice is planned or ready', { field: 'state' });
       const dependsOn = resolveDependencies(project.id, null, input.dependsOn);
+      const targetBranch = normalizeTargetBranch(input.targetBranch);
       const existing = repo.slicesOfMilestone(milestone.id).map((slice) => slice.id);
       const afterId = input.after ? findSlice(project.id, input.after).id : null;
       if (afterId && !existing.includes(afterId)) fail(PROJECT_ERRORS.invalid, 'after must name a slice of that milestone', { field: 'after' });
@@ -1766,13 +1737,14 @@ export function createProjectService({
         created_at: ctx.at,
         updated_at: ctx.at,
       });
+      if (targetBranch) repo.updateSlice(id, { target_branch: targetBranch });
       renumberSlices(milestone.id, placeAfter([...existing, id], id, afterId, 'slice', newOnTop(newItemsAt, 'slices', ctx.actor, opts, milestone.id)));
       repo.updateMilestone(milestone.id, { version: milestone.version + 1, updated_at: ctx.at });
       ctx.log({
         action: 'slice.add',
         milestoneId: milestone.id,
         sliceId: id,
-        after: clipValue({ key, title, state, ownerVerifies: !!input.ownerVerifies, dependsOn, notes, specRef }),
+        after: clipValue({ key, title, state, ownerVerifies: !!input.ownerVerifies, dependsOn, notes, specRef, ...(targetBranch ? { targetBranch } : {}) }),
       });
       return { sliceId: id, milestoneId: milestone.id, state, version: 1, milestoneVersion: milestone.version + 1 };
     });
@@ -1780,12 +1752,12 @@ export function createProjectService({
 
   /**
    * Change a slice's own fields (the `slices` right): key, title, notes,
-   * specRef, dependsOn. `ownerVerifies` only the person changes.
+   * specRef, dependsOn, targetBranch. `ownerVerifies` only the person changes.
    */
   function editSlice(actorInput, ref, sliceRef, changes = {}, opts = {}) {
     return write(actorInput, ref, opts, (ctx) => {
       const { actor, project } = ctx;
-      const known = ['key', 'title', 'notes', 'specRef', 'dependsOn', 'ownerVerifies'];
+      const known = ['key', 'title', 'notes', 'specRef', 'dependsOn', 'ownerVerifies', 'targetBranch'];
       const unknown = Object.keys(changes).filter((name) => !known.includes(name));
       if (unknown.length) fail(PROJECT_ERRORS.invalid, `unknown fields: ${unknown.join(', ')}`, { fields: unknown });
       needRight(actor, PROJECT_RIGHTS.slices, 'changing a slice');
@@ -1803,6 +1775,7 @@ export function createProjectService({
       if ('specRef' in changes) next.spec_ref = limited(changes.specRef, PROJECT_LIMITS.ref, 'specRef');
       if ('dependsOn' in changes) next.depends_on_json = json(resolveDependencies(project.id, slice.id, changes.dependsOn));
       if ('ownerVerifies' in changes) next.owner_verifies = changes.ownerVerifies ? 1 : 0;
+      if ('targetBranch' in changes) next.target_branch = normalizeTargetBranch(changes.targetBranch);
       const beforeFields = sliceFields(slice);
       const afterFields = sliceFields({ ...slice, ...next });
       const diff = changedFields(beforeFields, afterFields);
@@ -2010,25 +1983,34 @@ export function createProjectService({
     if (Date.parse(check.checkedAt) > now() + COMMIT_CHECK_FUTURE_MS) {
       fail(PROJECT_ERRORS.evidenceRequired, 'the commit check is not usable: check time is in the future', { fields: ['commitCheck'], detail: 'check time is in the future' });
     }
+    needSliceBranch(check, repoValue, slice);
     if (check.result === 'missing' || check.result === 'not_on_target') {
       fail(PROJECT_ERRORS.commitCheckFailed, `the commit check failed: ${check.evidence}`, { sliceId: slice.id, state: slice.state, version: slice.version, check });
     }
     return check;
   }
 
+  // A check made against another branch than the slice's target (an older
+  // caller, or the target changed since) proves nothing for this slice.
+  function needSliceBranch(check, repoValue, slice) {
+    if (checkOnSliceBranch(check, repoValue, slice)) return;
+    const branch = text(sliceCheckRepo(repoValue, slice).branch);
+    fail(PROJECT_ERRORS.evidenceRequired, `the commit check ran against ${text(check.ref) || 'another branch'}, not the slice's target branch ${branch}: check it again on ${branch}`, { fields: ['commitCheck'], sliceId: slice.id, targetBranch: branch });
+  }
+
   // The merged mark a commit check sets by itself: one that answered ok
-  // (the commit is on the project's target branch) on a verified slice.
+  // (the commit is on the slice's target branch) on a verified slice.
   // Undefined (no change) when the check is not ok or the slice already
   // has an ok mark of that commit. The mark stays when the slice moves on.
   function autoMerged(slice, check, repoValue, at) {
-    if (check?.result !== 'ok' || !repoValue) return undefined;
+    if (check?.result !== 'ok' || !repoValue || !checkOnSliceBranch(check, repoValue, slice)) return undefined;
     const current = parseJson(slice.merged_json);
     if (current?.check?.result === 'ok' && current.commit === check.commit) return undefined;
-    return json({ commit: check.commit, branch: text(repoValue.branch) || null, at, by: { kind: 'relay', relayId: self }, check: mergedCheck(check) });
+    return json({ commit: check.commit, branch: text(sliceCheckRepo(repoValue, slice).branch) || null, at, by: { kind: 'relay', relayId: self }, check: mergedCheck(check) });
   }
 
   /**
-   * Mark a slice's commit as merged into the project's target branch.
+   * Mark a slice's commit as merged into its target branch (its own, else the project's).
    * Input: { commit }. An agent needs the right to plan slices and brings
    * the commit check of its relay (opts.commitCheck): ok is stored as such,
    * pending (the checkout cannot tell yet) is stored as pending; missing and
@@ -2057,6 +2039,7 @@ export function createProjectService({
         if (Date.parse(check.checkedAt) > now() + COMMIT_CHECK_FUTURE_MS) {
           fail(PROJECT_ERRORS.evidenceRequired, 'the commit check is not usable: check time is in the future', { fields: ['commitCheck'], detail: 'check time is in the future' });
         }
+        needSliceBranch(check, repoValue, slice);
         if (check.result === 'missing' || check.result === 'not_on_target') {
           fail(PROJECT_ERRORS.commitCheckFailed, `the commit check failed: ${check.evidence}`, { sliceId: slice.id, state: slice.state, version: slice.version, check });
         }
@@ -2067,7 +2050,7 @@ export function createProjectService({
       }
       const merged = {
         commit,
-        branch: text(repoValue.branch) || null,
+        branch: text(sliceCheckRepo(repoValue, slice).branch) || null,
         at: ctx.at,
         by: { ...ctx.record },
         ...(check ? { check: mergedCheck(check) } : {}),
@@ -2540,7 +2523,9 @@ export function createProjectService({
       if (Date.parse(check.checkedAt) > now() + COMMIT_CHECK_FUTURE_MS) {
         fail(PROJECT_ERRORS.invalid, 'the commit check is not usable: check time is in the future', { field: 'check' });
       }
-      const after = { commitCheck: check.result, checkedAt: check.checkedAt };
+      // A job queued before the slice's target changed checked the old branch.
+      if (!checkOnSliceBranch(check, parseJson(project.repo_json), slice)) return superseded;
+      const after ={ commitCheck: check.result, checkedAt: check.checkedAt };
       if (target.verified) {
         const version = slice.version + 1;
         const merged = autoMerged(slice, check, parseJson(project.repo_json), ctx.at);
@@ -2580,7 +2565,7 @@ export function createProjectService({
     const sent = input.check && typeof input.check === 'object' && !Array.isArray(input.check) ? input.check : {};
     const check = readCommitCheck({ ...sent, commit, relayId: actor.relayId }, { relayId: actor.relayId, commit });
     if (!check || !['missing', 'not_on_target'].includes(check.result)) return null;
-    if (!text(check.ref) || check.ref !== text(stored.ref) || !check.ref.endsWith(`/${text(repoNow.branch)}`)) return null;
+    if (!text(check.ref) || check.ref !== text(stored.ref) || checkRefBranch(check) !== text(sliceCheckRepo(repoNow, slice).branch)) return null;
     const checkedMs = Date.parse(check.checkedAt);
     if (checkedMs > now() + COMMIT_CHECK_FUTURE_MS || !(checkedMs > Date.parse(stored.checkedAt))) return null;
     const repoChanged = repo.lastRepoChangeAt(project.id);

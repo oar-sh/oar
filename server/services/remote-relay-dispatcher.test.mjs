@@ -403,6 +403,7 @@ function createFakeRemote() {
             ...(conv.origin ? { origin: conv.origin } : {}),
             ...(conv.mayCreateSessions ? { mayCreateSessions: true } : {}),
             ...(conv.planOnly !== undefined ? { planOnly: conv.planOnly === true } : {}),
+            ...(conv.keepAwake !== undefined ? { keepAwake: conv.keepAwake === true } : {}),
             ...(conv.tools ? { tools: conv.tools, toolsSetBy: conv.toolsSetBy || null } : {}),
             ...(conv.sessionState ? { sessionState: conv.sessionState } : {}),
             ...(conv.sessionTasks ? { sessionTasks: conv.sessionTasks } : {}),
@@ -458,6 +459,7 @@ function createFakeRemote() {
             ...(conv.origin ? { origin: conv.origin } : {}),
             ...(conv.mayCreateSessions ? { mayCreateSessions: true } : {}),
             ...(conv.planOnly !== undefined ? { planOnly: conv.planOnly === true } : {}),
+            ...(conv.keepAwake !== undefined ? { keepAwake: conv.keepAwake === true } : {}),
             ...(conv.tools ? { tools: conv.tools, toolsSetBy: conv.toolsSetBy || null } : {}),
             backgroundTasks: conv.backgroundTasks || [],
             ...(conv.projectRef !== undefined ? { projectRef: conv.projectRef } : {}),
@@ -6037,6 +6039,40 @@ test('list_sessions and read_session show planOnly like mayCreateSessions', asyn
   assert.equal(read.body.session.planOnly, true);
 });
 
+test('list_sessions and read_session show keepAwake when it is on, and only then', async () => {
+  const { run, remote } = setup();
+  withSession(remote, { keepAwake: true });
+  remote.addConversation({ id: 'conv-2', title: 'sleeps', keepAwake: false });
+  const list = await run('list_sessions', { relay: 'linux-test' });
+  assert.equal(list.status, 200, JSON.stringify(list.body));
+  assert.equal(list.body.sessions.find((entry) => entry.id === 'conv-1').keepAwake, true);
+  assert.equal('keepAwake' in list.body.sessions.find((entry) => entry.id === 'conv-2'), false);
+  assert.equal((await run('read_session', { relay: 'linux-test', session: 'conv-1' })).body.session.keepAwake, true);
+  assert.equal('keepAwake' in (await run('read_session', { relay: 'linux-test', session: 'conv-2' })).body.session, false);
+});
+
+test('update_session keepAwake on the caller\'s own session is refused here, before the target hears of it', async () => {
+  const { run, local } = setupLocal({ resolveConversationId: (id) => (id === 'sdk-c-1' ? 'c-1' : id) });
+  local.addConversation({ id: 'c-1', title: 'report builder' });
+  for (const session of ['c-1', 'sdk-c-1']) {
+    const own = await run('update_session', { relay: 'this', session, keepAwake: true });
+    assert.equal(own.status, 400, session);
+    assert.equal(own.body.code, CODES.ownSession);
+  }
+  assert.equal(local.callsTo('PATCH', '/api/conversation/c-1/settings').length, 0);
+});
+
+test('update_session passes keepAwake to the target\'s settings route and names it in the answer', async () => {
+  const { run, remote } = setup();
+  withSession(remote, { origin: AGENT_ORIGIN });
+  const result = await run('update_session', { relay: 'linux-test', session: 'conv-1', keepAwake: true });
+  assert.equal(result.status, 200, JSON.stringify(result.body));
+  const [dry] = settingsCalls(remote);
+  assert.deepEqual(dry.body.settings, { keepAwake: true });
+  const typed = await run('update_session', { relay: 'linux-test', session: 'conv-1', keepAwake: 'yes' });
+  assert.equal(typed.status, 400);
+});
+
 test('list_sessions and read_session name the session\'s worker: its kind, its build and whether the relay will recycle it', async () => {
   const { run, remote } = setup();
   withSession(remote);
@@ -6073,6 +6109,32 @@ test('list_sessions and read_session name the session\'s worker: its kind, its b
   const blindRead = await run('read_session', { relay: 'linux-test', session: 'conv-1' });
   assert.equal(blindRead.status, 200);
   assert.equal('worker' in blindRead.body.session, false);
+});
+
+test('a stale worker the recycle holds names its hold in list_sessions and read_session; a current one never does', async () => {
+  const { run, remote } = setup();
+  withSession(remote);
+  remote.addConversation({ id: 'conv-2', title: 'held' });
+  remote.addConversation({ id: 'conv-3', title: 'current' });
+  remote.status.sessionWorker.buildId = '0.9.21+0123456789ab';
+  remote.status.sessionWorker.workers = [
+    { sdkSessionId: 's-1', conversationId: 'conv-1', status: 'ready', kind: 'claude', buildId: '0.9.20+fedcba987654', stale: true },
+    { sdkSessionId: 's-2', conversationId: 'conv-2', status: 'processing', kind: 'claude', buildId: '0.9.20+fedcba987654', stale: true },
+    { sdkSessionId: 's-3', conversationId: 'conv-3', status: 'ready', kind: 'claude', buildId: '0.9.21+0123456789ab', stale: false },
+  ];
+  // s-1 is not waiting (being recycled now); s-3's entry is a leftover.
+  remote.status.sessionWorker.recycle = { waiting: [{ sdkSessionId: 's-2', hold: 'background' }, { sdkSessionId: 's-3', hold: 'turn' }] };
+  const list = await run('list_sessions', { relay: 'linux-test' });
+  const byId = new Map(list.body.sessions.map((entry) => [entry.id, entry]));
+  assert.deepEqual(byId.get('conv-1').worker, { kind: 'claude', buildId: '0.9.20+fedcba987654', stale: true });
+  assert.deepEqual(byId.get('conv-2').worker, { kind: 'claude', buildId: '0.9.20+fedcba987654', stale: true, hold: 'background' });
+  assert.deepEqual(byId.get('conv-3').worker, { kind: 'claude', buildId: '0.9.21+0123456789ab', stale: false });
+  const read = await run('read_session', { relay: 'linux-test', session: 'conv-2' });
+  assert.deepEqual(read.body.session.worker, { kind: 'claude', buildId: '0.9.20+fedcba987654', stale: true, hold: 'background' });
+  // A relay whose recycle status is missing or malformed still reads.
+  remote.status.sessionWorker.recycle = { waiting: 'nope' };
+  const plain = await run('read_session', { relay: 'linux-test', session: 'conv-2' });
+  assert.deepEqual(plain.body.session.worker, { kind: 'claude', buildId: '0.9.20+fedcba987654', stale: true });
 });
 
 test('the worker field fails soft against an older relay: no status, no sessionWorker, entries without build fields', async () => {

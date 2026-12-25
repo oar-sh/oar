@@ -10,7 +10,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { buildCloudSourceRecord, CLAUDE_CLOUD_PROVIDER_TYPE, parseCloudSourceJson } from './claude-cloud-session-service.mjs';
-import { carryPlanOnlyToCompacted } from './conversation-preferences-service.mjs';
+import { carryKeepAwakeToCompacted, carryPlanOnlyToCompacted } from './conversation-preferences-service.mjs';
 import { carryToolsPolicyToCompacted } from './conversation-tools-policy.mjs';
 import { carryToolsToCompacted } from './session-tools-service.mjs';
 import { isCopilotProviderType } from './copilot-settings-service.mjs';
@@ -198,6 +198,8 @@ export function createConversationCompactionService({
       conversationGroups.carryToCompacted(sourceConversationId, targetConversationId, createdAt);
       // A plan-only conversation's lock goes along, with its saved mode.
       carryPlanOnlyToCompacted({ db, stmts, source, targetConversationId, updatedAt: createdAt });
+      // And its Keep awake: the idle stop leaves the successor alone too.
+      carryKeepAwakeToCompacted({ db, stmts, source, targetConversationId });
       // A step_result-only session's tools policy: its successor is held the same.
       carryToolsPolicyToCompacted(db, sourceConversationId, targetConversationId);
       // And its tool selection, as it is.

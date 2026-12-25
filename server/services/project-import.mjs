@@ -26,6 +26,7 @@ import { toText } from './remote-relay-info.mjs';
 import { failure, shortId } from './remote-relay-replies.mjs';
 import { executeSteps, findSliceIn, planProjectWrite, projectRefusal, readAction, writeAnswer } from './project-peer.mjs';
 import { createSessionProjectRefs } from './session-project-ref.mjs';
+import { sliceTargetBranch } from './project-slice-target.mjs';
 
 /** The providers an import session may run on: those whose read-only hold OAR enforces. */
 export const IMPORT_PROVIDERS = Object.freeze(['github', 'openai', 'claude']);
@@ -173,9 +174,12 @@ export function createProjectImportTool({
     if (action === 'update_slice' && claimed) {
       const slice = findSliceIn(view, args.slice);
       if (claimed === 'verified' && view.project.repo && text(args.commit)) {
-        commitCheck = await parts.verifier().checkForVerify({ conversationId: call.conversationId, repo: view.project.repo, commit: args.commit, signal: call.signal });
+        // On the slice's own target branch when it names one (a target_branch of the same call first).
+        const targetBranch = args.target_branch !== undefined ? text(args.target_branch) || null : sliceTargetBranch(slice) || null;
+        commitCheck = await parts.verifier().checkForVerify({ conversationId: call.conversationId, repo: view.project.repo, targetBranch, commit: args.commit, signal: call.signal });
       }
-      plan.steps.unshift({
+      // After a target_branch step of the same call, else first.
+      plan.steps.splice(plan.steps.findIndex((step) => step.step === 'target_branch') + 1, 0, {
         step: 'state',
         apply: (service, actor, opts, extra) => {
           const answer = service.imports.sliceState(actor, projectId, slice.id, {

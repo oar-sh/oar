@@ -3,6 +3,143 @@
 All notable changes to OAR are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow semver.
 
+## [0.9.48] — 2026-12-25
+
+Highlights: sessions that never rest move to new code too. After an
+update, a session that is always busy gets its worker replaced between two
+turns, with the same conversation, settings, subscriptions and schedules.
+**Stop idle session workers after** (off by default) frees the memory of
+sessions nobody has used for hours; **Keep awake** exempts a session. A
+project slice can name its own target branch for its commit checks. Two new
+relay events, `session_idle_stopped` and `bot_message_received`, can start
+pipelines and reach subscribed agents. The pipeline canvas gets another
+compact layout with each press of **Arrange**, and **Arrange+** places the
+segments so that the lines between them run clear. relay_tool `notify` now
+reaches sessions started through tmux on Linux, and Grok sessions. Two
+database migrations: going back to 0.9.47 means restoring the backup made
+before the update.
+
+### Added
+
+- Settings → General: **Stop idle session workers after** (1 to 24 hours,
+  **Never** by default) stops the worker of a session that has been idle
+  that long, to free memory. The session stays and wakes on its next
+  message. **Keep awake** in a session's 🧠 settings exempts it (agents set
+  it with relay_tool `update_session` `keepAwake`), and it stays on when the
+  session is compacted. Sessions that watch others or get relay schedules
+  are never stopped. A ☀ in the session list marks a session kept awake.
+- Relay event `session_idle_stopped`, raised when the relay stops an idle
+  session's worker, never for a stop by hand, an archive or a crash. It
+  carries `sessionId`, `title`, `provider`, `model`, `cwd`, `projectId`,
+  `sliceId`, `idleMinutes` and `stoppedAt`. A pipeline's `event` trigger can
+  start on it, and a relay_tool subscription that names it gets it.
+- Relay event `bot_message_received`: a message or button press from a
+  linked Telegram chat raises it. Agents subscribe to it by name, and a
+  pipeline's `event` trigger can start on it, filtered by `bot` and session.
+  The message still reaches its session as before.
+- Projects: a slice can name its own target branch (`target_branch` on
+  relay_tool `update_slice` and in `slices.add`). Its verified and merged
+  commit checks, their re-checks and the drift watch then run against that
+  branch instead of the project's, so work meant to stay on another branch
+  can be verified. Changing it withdraws a verification waiting on the
+  owner. A project's home relay older than 0.9.48 refuses the field, and
+  **Check again** says when an older relay checked the project's branch
+  instead of the slice's, storing nothing.
+- Pipelines canvas: **Arrange+** beside **Arrange** takes more room and
+  places the segments so that the lines between them can run as plain
+  curves, with no segment in the way. Each press tries another placement,
+  never one where more lines have to go round than now. Some lines may
+  still have to go round a segment, for example where segments are wired in
+  a circle or there are very many of them.
+
+### Changed
+
+- After an update, a session that is always busy moves to the new code
+  too: its worker is replaced a few seconds after a turn ends, or within
+  about 10 seconds when the next message already waits, never during a
+  turn, a question, a background task or a compaction. A message sent
+  meanwhile waits for the new worker and is delivered once. Timers a
+  session set inside Claude Code itself (CronCreate, ScheduleWakeup) end
+  with that restart, as they already do when an idle session stops; relay
+  schedules are kept. relay_tool `list_sessions` and `read_session` show
+  what an outdated worker still waits for (`worker.hold`), and the relay log
+  has one `[worker-recycle]` line per replacement.
+- Pipelines canvas: every press of **Arrange** gives another compact layout
+  in columns.
+- **Developers:** the npm pack guard's entry ceiling is 1053 (1041 in
+  0.9.47), and its unpacked ceiling is 17 MiB (16.5 MiB in 0.9.47).
+
+### Fixed
+
+- relay_tool `notify` now reaches agents whenever Telegram is set up on the
+  relay: sessions started on Linux through tmux, and Grok sessions, did not
+  get it before.
+- Sessions started on Linux through tmux always run with their own tool
+  settings and pipeline step access, never with those of a session started
+  earlier on the same machine.
+
+### Upgrade notes
+
+- **Two database migrations, 0079 and 0080;** the schema version is 80.
+  They add columns and change no data: a slice's own target branch
+  (`project_slices.target_branch`, empty for every existing slice, which
+  keeps the project's target) and **Keep awake**
+  (`conversations.keep_awake`, off for every existing session). With
+  backups on, the relay first writes a copy of the database named for
+  0.9.47 (`oar-0.9.47-<date and time>-pre-update.db`); it is what going
+  back to 0.9.47 takes (see Downgrade notes). If backups are off, run
+  `oar backup` before the update.
+- **The first update to 0.9.48 restarts busy sessions' workers** between
+  two turns once they run the old code. Timers set with Claude Code's own
+  CronCreate or ScheduleWakeup end then; use relay schedules for anything
+  that must outlive a restart.
+- **No default changes for what you have:** **Stop idle session workers
+  after** starts at **Never**, so no worker is stopped until you choose a
+  time.
+- **Paired relays:** a slice target set through a home relay older than
+  0.9.48 is refused; update the home relay first.
+- **No new packages.** The root `package.json` and `package-lock.json`
+  change only their version. 0.9.47's **Update** button and `oar update`
+  install 0.9.48 as before.
+- **Coming from 0.9.46 or older,** the 0.9.47 upgrade notes apply as well.
+
+### Downgrade notes
+
+Going back to 0.9.47 is possible: `oar update --to 0.9.47` or `npm install
+-g @oar-sh/oar@0.9.47` (in a git checkout: `git checkout v0.9.47`, `npm ci`,
+then a relay restart). 0.9.47 reads the schema stamp: on the database
+0.9.48 has run on (schema 80) it does not start, stops with exit code 78 and
+`DB_SCHEMA_NEWER`, and changes nothing. So restore the backup the relay
+wrote before 0.9.48 first ran, `oar-0.9.47-<date and time>-pre-update.db`
+(from a git checkout the name ends in `-pre-update-<7 hex>.db`), as
+[Restore a database backup](docs/troubleshooting.md#restore-a-database-backup)
+says, then start 0.9.47. Everything since that backup is not in it: new
+sessions and messages, project, slice and pipeline changes. What else
+changes:
+
+- **No idle stop and no Keep awake:** every worker runs until it stops by
+  itself, as in 0.9.47.
+- **Slices check against the project's target branch** again.
+- **No `session_idle_stopped` or `bot_message_received` events:** pipelines
+  with such a trigger do not start, and subscriptions to them get nothing.
+- **A busy session keeps its old worker** after an update until it rests.
+- **No Arrange+** on the pipeline canvas.
+- **Going back to 0.9.46 or older,** the 0.9.47 downgrade notes apply as
+  well.
+
+### Known issues
+
+- Tool selection: Grok's own built-in tools and Cursor's skills cannot be
+  switched; a Cursor sub-agent keeps its own tools unless sub-agents are
+  off too.
+- Grok's own sub-agents have no Stop in the background-tasks panel: Grok
+  offers no way to stop a single sub-agent.
+- Safe folders apply to Claude, Claude API and DeepSeek sessions only;
+  Copilot, Cursor and Grok sessions raise no Safety check card.
+- On a phone, the ⋮ menu buttons and a milestone's funnel and fold-all
+  button on a project's page are smaller (38 px wide, 24 px high) than the
+  page's other 44 px touch targets.
+
 ## [0.9.47] — 2026-12-24
 
 Highlights: agents prompt sessions only through relay_tool. A direct prompt
@@ -237,6 +374,7 @@ project and pipeline changes. What else changes:
 - Safe folders apply to Claude, Claude API and DeepSeek sessions only;
   Copilot, Cursor and Grok sessions raise no Safety check card.
 - On a phone, the ⋮ menu buttons and a milestone's funnel and fold-all button on a project's page are smaller (38 px wide, 24 px high) than the page's other 44 px touch targets.
+
 ## [0.9.46] — 2026-12-23
 
 Highlights: a relay that keeps going when its disk does not. When the disk

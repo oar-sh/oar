@@ -569,13 +569,13 @@ export function createProjectTool({
     const plan = planProjectWrite(action, args, view, { caller: { relayId: asCaller.relayId, conversationId: asCaller.conversationId } });
     const rights = await askRights(call, neededRights(plan));
     const commitCheck = plan.verify
-      ? await parts.verifier().checkForVerify({ conversationId: call.conversationId, repo: plan.verify.repo, commit: plan.verify.commit, signal: call.signal })
+      ? await parts.verifier().checkForVerify({ conversationId: call.conversationId, repo: plan.verify.repo, targetBranch: plan.verify.targetBranch, commit: plan.verify.commit, signal: call.signal })
       : null;
     const line = await ensureLine(call.conversationId);
     executeSteps(service, plan, actorOf(call, rights, line), { writeId: text(randomUUID()), commitCheck }, call.done);
     if (commitCheck) {
       try {
-        recheck.noteVerified({ home: parts.selfRelayId(), projectId: plan.state.projectId, sliceId: plan.sliceId, commitCheck, repo: plan.verify.repo, conversationId: call.conversationId, answer: { done: call.done } });
+        recheck.noteVerified({ home: parts.selfRelayId(), projectId: plan.state.projectId, sliceId: plan.sliceId, commitCheck, repo: plan.verify.repo, targetBranch: plan.verify.targetBranch, conversationId: call.conversationId, answer: { done: call.done } });
       } catch (error) {
         try { logger?.warn?.(`${LOG_PREFIX} recheck not noted conv=${shortId(call.conversationId)}: ${logCode(error)}`); } catch {}
       }
@@ -647,7 +647,7 @@ export function createProjectTool({
         executeSteps(service, plan, actor, { writeId: row.write_id, commitCheck }, done);
         if (commitCheck) {
           try {
-            recheck.noteVerified({ home: self, projectId: row.project_id, sliceId: plan.sliceId, commitCheck, repo: body.repo || null, conversationId, answer: { done } });
+            recheck.noteVerified({ home: self, projectId: row.project_id, sliceId: plan.sliceId, commitCheck, repo: body.repo || null, targetBranch: plan.verify?.targetBranch, conversationId, answer: { done } });
           } catch {}
         }
         result = { applied: true, status: 200, done, duplicate: done.length > 0 && done.every((step) => step?.duplicate === true) };

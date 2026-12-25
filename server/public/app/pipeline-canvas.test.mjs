@@ -6,6 +6,7 @@ import { parsePipelineText } from '../../../shared/pipeline-format.mjs';
 import { pipelineSchema } from '../../routes/pipeline-routes.mjs';
 import { withAutoLayout } from './pipeline-model-edit.mjs';
 import {
+  bindCanvas,
   CANVAS_GEOMETRY,
   PIPELINE_CANVAS_CSS,
   ZOOM_LIMITS,
@@ -175,4 +176,27 @@ test('texts from the file are drawn as text, never as markup', () => {
   assert.equal(root.querySelector('img'), null);
   assert.equal(root.querySelector('.pipeline-node-title').textContent, 'a-b');
   assert.match(PIPELINE_CANVAS_CSS, /\.pipeline-port\.type-image/);
+});
+
+test('the canvas tools: Arrange and Arrange+ sit after the zoom buttons; a press calls its handler', () => {
+  const { window } = new JSDOM('<!doctype html><body></body>');
+  const model = withAutoLayout(MODEL, schema);
+  const host = window.document.createElement('div');
+  host.append(renderCanvas(window.document, { model, schema, arrange: true }));
+  window.document.body.append(host);
+  assert.deepEqual([...host.querySelectorAll('[data-canvas-action]')].map((b) => b.dataset.canvasAction), ['zoom-in', 'zoom-out', 'fit', 'arrange', 'arrange-plus']);
+  const calls = [];
+  const was = globalThis.Element;
+  globalThis.Element = window.Element;
+  try {
+    bindCanvas(host, () => ({ view: { x: 0, y: 0, k: 1 }, readOnly: false, positionOf: () => null }), {
+      onView: () => calls.push('view'), onArrange: () => calls.push('arrange'), onArrangePlus: () => calls.push('arrange-plus'),
+    });
+    host.querySelector('[data-canvas-action="arrange-plus"]').click();
+    host.querySelector('[data-canvas-action="arrange"]').click();
+    host.querySelector('[data-canvas-action="arrange-plus"]').click();
+  } finally {
+    globalThis.Element = was;
+  }
+  assert.deepEqual(calls, ['arrange-plus', 'arrange', 'arrange-plus']);
 });

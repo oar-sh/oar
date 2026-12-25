@@ -435,6 +435,9 @@ export function renderAgentSessionsControlHtml({ conversationId = '', mayCreateS
   `;
 }
 
+// Keep awake (keep-awake-control.mjs): its switch here, beside plan-only.
+export { changeKeepAwake, renderKeepAwakeControlHtml } from './keep-awake-control.mjs';
+
 /**
  * The owner's plan-only switch, for every session: agents cannot take it out
  * of plan mode while it is on (the owner still changes the mode freely).

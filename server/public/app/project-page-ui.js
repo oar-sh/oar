@@ -56,6 +56,8 @@ const CHECK_TEXT = Object.freeze({
   pending: 'Not checked yet: the checkout could not say. Try again later.',
   none: 'There is no commit to check.',
 });
+// "Check again" answered by an older relay that knows no slice target.
+const CHECK_OTHER_BRANCH_TEXT = 'The relay that made the check runs an older OAR and did not check this slice\'s branch. Nothing was stored.';
 
 let projectId = '';
 let page = null;
@@ -616,7 +618,7 @@ async function checkAgain(data) {
     return;
   }
   const answer = result.response || {};
-  const text = answer.superseded ? 'Checked, but the slice changed meanwhile.' : (CHECK_TEXT[answer.result] || 'Checked.');
+  const text = answer.otherBranch ? CHECK_OTHER_BRANCH_TEXT : answer.superseded ? 'Checked, but the slice changed meanwhile.' : (CHECK_TEXT[answer.result] || 'Checked.');
   showTransientRelayNotice(text, 6000);
   await reload();
 }

@@ -21,11 +21,6 @@ export function toNullablePercent(value) {
   return Math.round(n * 100) / 100;
 }
 
-export function formatCount(value) {
-  const n = toNullableInt(value);
-  return n === null ? 'unavailable' : String(n);
-}
-
 export function formatPercent(value) {
   const n = toNullablePercent(value);
   return n === null ? 'unavailable' : `${n}%`;
@@ -163,7 +158,7 @@ export function contextField(value) {
   return text || 'unavailable';
 }
 
-export function buildContextResponseText({ snapshot, runtimeSession, conversationId, eventsPath, error }) {
+export function buildContextResponseText({ snapshot, runtimeSession, eventsPath, error }) {
   const hasText = (value) => {
     const text = String(value || '').trim();
     return !!text && text.toLowerCase() !== 'unavailable';

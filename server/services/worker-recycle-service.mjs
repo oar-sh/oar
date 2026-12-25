@@ -20,14 +20,44 @@
  *   launch is refused (a Copilot chat while Copilot is switched off): then
  *   nothing replaces the stopped worker.
  *
- * Releasable is not enough: a worker between two turns of a conversation in
- * use is releasable too, and recycling it would cost the user a cold CLI on
- * the next message. So a stale worker is recycled only once its CLI child is
- * gone as well. The Claude and Copilot runners stop the child after their
- * idle time and say so (`steering.cliAlive`); a worker that does not say (an
- * older build, a kind without a CLI child) is taken as idle only after
- * `quietMs` without a delivery or a turn end for the session, the runners'
- * own idle time.
+ * A worker that says whether its CLI child runs (`steering.cliAlive`, the
+ * Claude and Copilot runners) is recycled at the next safe point between two
+ * turns, even while its child runs: a session that gets a message every few
+ * minutes never lets its child idle out, and would keep the old code for
+ * good. The safe point is judged on the relay's own records as well as on the
+ * worker's snapshot, which can lag a turn's edges by up to a heartbeat (10 s;
+ * a Claude worker pulses sooner only when its delivery readiness flips or its
+ * task set goes stale):
+ *
+ * - no turn the relay handed out (a processing row: 'turn'); a queued row
+ *   that no worker has claimed is no turn;
+ * - after a turn end the relay saw, a heartbeat of the worker received
+ *   since ('turn' until then): the snapshot it had is the turn's own, and
+ *   the CLI may run a turn of its own right after (a task's notification)
+ *   with no row the relay sees;
+ * - the snapshot's release hold clear (turn, question, compaction,
+ *   background), and no background task or Monitor the activity tracker
+ *   sees running ('background');
+ * - `settleMs` since the session's last delivery, turn end or task output
+ *   ('settle'), unless a prompt is queued for the session: the gap between
+ *   two queued turns is itself the safe point.
+ *
+ * Every turn end the relay records (`noteTurnEnd`, from the response route)
+ * is noted synchronously, before the old worker can claim the next row: with
+ * a prompt queued the worker is fenced there. Its next heartbeat
+ * (`noteHeartbeat`, every one, changed or not) judges it: idle, it is
+ * recycled and the new worker claims the prompt, once; busy with a turn or
+ * task of its own, the fence comes down and the old worker takes the row,
+ * once. With no prompt queued the settle may set a sweep for its end. So a
+ * busy session goes within about a heartbeat of its turn's end, whatever the
+ * interval's phase. A prompt that arrives later meanwhile does not hold
+ * either: the fence raised with the recycle keeps it from the old process.
+ * The cost is a cold CLI start (resumed, same session) on the next message,
+ * and the CLI's own timers (CronCreate, ScheduleWakeup) end with the child,
+ * as they do at the runner's idle-out; the relay's schedules are kept. A
+ * worker that does not say (an older build, a kind without a CLI child) is
+ * taken as idle only after `quietMs` without a delivery or a turn end for the
+ * session, the runners' own idle time.
  *
  * A stale worker on an agent SDK the store installs (`isAgentSdkWorker`: the
  * claude, claude-api, deepseek and cursor kinds, unless a git checkout runs
@@ -36,7 +66,7 @@
  * CLI child from may be gone, and a message it gets once its child has idled
  * out fails. So:
  *
- * - it skips the 'cli' and 'quiet' holds and is recycled as soon as its turn,
+ * - it skips the 'settle' and 'quiet' holds and is recycled as soon as its turn,
  *   question and compaction holds (and the processing row) allow;
  * - its background hold stays a hold, and is the one hold it is not fenced
  *   for: background tasks run in the CLI child, so while they do the child is
@@ -50,8 +80,8 @@
  *   fenced, for at most `steeringWaitMs`; one that still has sent none by
  *   then is judged as any other worker, unfenced.
  *
- * Besides the periodic sweep, a sweep runs at start and on every worker hello
- * (`sweepNow`), so a stale worker that reconnects to a new relay is fenced
+ * Besides the periodic sweep, a sweep runs at start, on a stale worker's
+ * heartbeat (`noteHeartbeat`, above) and on every worker hello (`sweepNow`), so a stale worker that reconnects to a new relay is fenced
  * before the hello's own request for work is answered.
  *
  * From the moment a recycle passes its holds until its launch is done, the
@@ -90,12 +120,14 @@ const LOG_TAG = '[worker-recycle]';
 /**
  * What a stale worker can wait for, as `status().waiting[].hold` names it:
  * the worker's own release holds (workerReleaseHold; 'turn' also for a
- * processing row the session owns), 'cli' while its CLI child runs, and
+ * processing row the session owns or a turn the activity tracker sees,
+ * 'background' also for a task it sees), 'settle' for `settleMs` after the
+ * last delivery, turn end or task output of a worker whose CLI child runs,
  * 'quiet' while a worker that does not report its CLI child has had a
  * delivery or a turn end within `quietMs`, and 'steering' while a worker on
  * an agent SDK has not yet sent the snapshot that names its holds.
  */
-export const RECYCLE_HOLDS = Object.freeze(['turn', 'question', 'compaction', 'background', 'cli', 'quiet', 'steering']);
+export const RECYCLE_HOLDS = Object.freeze(['turn', 'question', 'compaction', 'background', 'settle', 'quiet', 'steering']);
 const RECYCLABLE_STATUSES = new Set(['ready', 'processing']);
 
 function sid8(sid) {
@@ -195,7 +227,7 @@ export function createWorkerRecycleService({
   getWorker = () => null,
   // sid → whether the session owns a turn the relay handed out and has not
   // seen finish (a `processing` queue row). The relay's own record, asked
-  // before the worker's snapshot, which can lag a claim by a pulse.
+  // before the worker's snapshot, which can lag a claim by up to a heartbeat.
   hasRunningTurn = () => false,
   // sid → whether the worker process the registry names has heartbeated to
   // this relay. A worker that states no build id is stale only once it has
@@ -209,6 +241,16 @@ export function createWorkerRecycleService({
   // ISO string), or null when the queue knows of none. Asked only for a
   // worker that does not report `steering.cliAlive`.
   quietSince = () => null,
+  // sid → the activity tracker's view of the session ({ state,
+  // runningTaskCount, lastActivityAt }), or null. Asked for a worker whose
+  // CLI child runs, for its background tasks and Monitors only: the
+  // tracker's 'running_turn' also counts queued rows, and the turn itself is
+  // hasRunningTurn's.
+  describeActivity = () => null,
+  // sid → whether a prompt waits in the queue for the session, deliverable
+  // now (pending, not held back for a retry): a stale worker then goes
+  // without the settle.
+  hasQueuedPrompt = () => false,
   // async (sid, { keepKilled }) → { ok, error? } (createWorkerReplacement).
   stopWorker,
   // async sid → { ok, error? } (createWorkerReplacement).
@@ -241,6 +283,15 @@ export function createWorkerRecycleService({
   // without a delivery or a turn end: the Claude and Copilot runners'
   // idleShutdownMs, after which they stop the child themselves.
   quietMs = 10 * 60_000,
+  // How long after a session's last delivery, turn end or task output a
+  // stale worker whose CLI child runs waits before its recycle, with no
+  // prompt queued: time for a task the turn left running to show in the
+  // tracker.
+  settleMs = 5_000,
+  // How long the fence raised at a turn end with a prompt queued waits for
+  // the worker's next heartbeat (every 10 s): without one by then it comes
+  // down and the old worker takes the prompt.
+  heartbeatWaitMs = 25_000,
   // worker → whether its kind runs on an agent SDK (agentSdkForWorkerKind):
   // such a worker, once stale, skips the cli and quiet holds and is fenced
   // until its recycle (see the header).
@@ -335,6 +386,17 @@ export function createWorkerRecycleService({
         // waiting for its recycle (sdkFenceUp), or null. A recycle admitted
         // takes the fence over and clears this.
         sdkFence: null,
+        // How the last hold check let the worker go ('sdk', 'busy', 'idle',
+        // 'quiet'), and the build and reason of the recycle under way, for
+        // its log line.
+        passedAs: null,
+        recycleFrom: null,
+        recycleReason: null,
+        // The last turn end the relay saw for the session: `{ at, pid,
+        // heartbeat, fenced, timer }`; heartbeat turns true with the first
+        // heartbeat of that pid received after it, fenced while the fence
+        // raised there for a queued prompt is up.
+        turnEnd: null,
       };
       bySession.set(sid, state);
     }
@@ -458,7 +520,7 @@ export function createWorkerRecycleService({
         endPendingLaunch(sid, state);
         recycled += 1;
         recycledUnder.set(sid, relayId);
-        log(`recycled ${sid8(sid)} pid ${oldPid}→${livePid} (started elsewhere)`);
+        logRecycled(sid, state, oldPid, livePid, 'started elsewhere');
         return false;
       }
       return true;
@@ -481,7 +543,7 @@ export function createWorkerRecycleService({
         endPendingLaunch(sid, state);
         recycled += 1;
         recycledUnder.set(sid, relayId);
-        log(`recycled ${sid8(sid)} pid ${oldPid}→${pid} (on this build)`);
+        logRecycled(sid, state, oldPid, pid, 'on this build');
         return;
       }
       const there = await processAtStoppedPid(sid, state, pid);
@@ -489,7 +551,7 @@ export function createWorkerRecycleService({
         endPendingLaunch(sid, state);
         recycled += 1;
         recycledUnder.set(sid, relayId);
-        log(`recycled ${sid8(sid)} pid ${oldPid}→${pid} (a new process)`);
+        logRecycled(sid, state, oldPid, pid, 'a new process');
         return;
       }
       if (there === 'same') {
@@ -546,7 +608,14 @@ export function createWorkerRecycleService({
     endPendingLaunch(sid, state);
     recycled += 1;
     recycledUnder.set(sid, relayId);
-    log(`recycled ${sid8(sid)} pid ${oldPid}→${newPid || 'pending'}`);
+    logRecycled(sid, state, oldPid, newPid || 'pending');
+  }
+
+  // The one line per recycle: the session, the build it left and the one it
+  // went to, why it could go then (passedAs), the pids; nothing of its chat.
+  function logRecycled(sid, state, oldPid, newPid, note = '') {
+    const why = state.recycleReason || 'idle';
+    log(`recycled ${sid} from=${state.recycleFrom || 'none'} to=${relayId} reason=${why} pid ${oldPid}→${newPid}${note ? ` (${note})` : ''}`);
   }
 
   // A registry entry whose process states this relay's build id: never the
@@ -619,11 +688,12 @@ export function createWorkerRecycleService({
   // The fence for `pid` is up when this starts (the sweep raised it).
   async function recycle(sid, worker, state) {
     const pid = toPid(worker.pid);
+    state.recycleFrom = normalizeBuildId(worker.buildId) || 'none';
+    state.recycleReason = state.passedAs || 'idle';
     let stopped = false;
     try {
       await runExclusive(sid, async () => {
         if (!stillSameProcess(sid, pid)) return;
-        log(`recycling ${sid8(sid)} kind=${worker.kind || 'unknown'} from=${normalizeBuildId(worker.buildId) || 'none'} to=${relayId}`);
         let result = null;
         try {
           result = await stopWorker(sid);
@@ -708,26 +778,74 @@ export function createWorkerRecycleService({
 
   /**
    * What the stale worker waits for, or null when it may be recycled now:
-   * a turn the relay handed out, the worker's own release hold, then its CLI
-   * child ('cli' while the worker says it runs) or, for a worker that does
-   * not say, a delivery or a turn end within `quietMs` ('quiet'). The quiet
-   * window starts at the session's last delivery or turn end, else at the
-   * worker's start, else when this service first saw the process. Throws
+   * a turn the relay handed out, the worker's own release hold, then, for a
+   * worker whose CLI child runs, the safe point between turns (the tracker's
+   * turn and tasks, the settle; see the header) or, for a worker that does
+   * not say, a delivery or a turn end within `quietMs` ('quiet'). Both
+   * windows start at the session's last delivery or turn end (the settle
+   * also at the tracker's last activity), else at the worker's start, else
+   * when this service first saw the process. Sets `state.passedAs` to how a
+   * worker with no hold passed: 'sdk', 'busy', 'idle' or 'quiet'. Throws
    * when a probe does; the caller counts that as a probe failure.
    */
   function holdFor(sid, worker, state, sdkMode = null) {
     if (hasRunningTurn(sid) === true) return 'turn';
     if (sdkMode === 'steering') return 'steering';
+    if (awaitsHeartbeat(worker, state)) return 'turn';
     const releaseHold = workerReleaseHold(worker);
     if (releaseHold) return releaseHold;
     // A stale worker on an agent SDK goes as soon as its own holds allow: its
     // next CLI child may have no files left to start from.
-    if (sdkMode === 'fast') return null;
+    if (sdkMode === 'fast') return passed(state, 'sdk');
     const cliAlive = worker?.steering?.cliAlive;
-    if (cliAlive === true) return 'cli';
-    if (cliAlive === false) return null;
+    if (cliAlive === true) return safePointHold(sid, worker, state);
+    if (cliAlive === false) return passed(state, 'idle');
     const since = toTimeMs(quietSince(sid)) ?? toTimeMs(worker.startedAt) ?? firstSeenAt(state, worker);
-    return now() - since < quietMs ? 'quiet' : null;
+    return now() - since < quietMs ? 'quiet' : passed(state, 'quiet');
+  }
+
+  function passed(state, how) {
+    state.passedAs = how;
+    return null;
+  }
+
+  // A turn of the worker's process ended and no heartbeat of it came since:
+  // its snapshot (idle or 'turn') is from before that end and says nothing
+  // of a turn the CLI may run of its own right after.
+  function awaitsHeartbeat(worker, state) {
+    const end = state.turnEnd;
+    return Boolean(end) && !end.heartbeat && end.pid === toPid(worker?.pid);
+  }
+
+  // Lowers the fence a turn end raised for a queued prompt, unless a recycle
+  // took it over or the agent-SDK fence keeps it up: the old worker takes
+  // the prompt.
+  function turnEndFenceDown(sid, state, why) {
+    const end = state.turnEnd;
+    if (!end?.fenced) return;
+    end.fenced = false;
+    if (end.timer) clearTimeoutImpl(end.timer);
+    end.timer = null;
+    if (state.inFlight || state.sdkFence === end.pid) return;
+    if (fence.release(sid, end.pid)) log(`unfenced ${sid8(sid)} pid ${end.pid}: ${why}`);
+  }
+
+  // A worker whose CLI child runs, its own holds clear: the tasks the
+  // tracker sees running, then the settle, which a queued prompt skips. A
+  // settle that holds sets a sweep for its end.
+  function safePointHold(sid, worker, state) {
+    const activity = describeActivity(sid) || null;
+    const taskCount = Number(activity?.runningTaskCount);
+    if (Number.isFinite(taskCount) ? taskCount > 0 : activity?.state === 'background_only') return 'background';
+    if (hasQueuedPrompt(sid) === true) return passed(state, 'queued');
+    const last = Math.max(toTimeMs(quietSince(sid)) || 0, toTimeMs(activity?.lastActivityAt) || 0);
+    const since = last || toTimeMs(worker.startedAt) || firstSeenAt(state, worker);
+    const remaining = since + settleMs - now();
+    if (remaining > 0) {
+      scheduleSoon(remaining);
+      return 'settle';
+    }
+    return passed(state, 'busy');
   }
 
   // When this service first saw the worker's current process.
@@ -853,6 +971,7 @@ export function createWorkerRecycleService({
       let archived = false;
       let sdkMode = null;
       try {
+        state.passedAs = null;
         sdkMode = sdkModeFor(worker, state);
         hold = holdFor(sid, worker, state, sdkMode);
         if (!hold) archived = isArchived(sid) === true;
@@ -986,6 +1105,74 @@ export function createWorkerRecycleService({
     return sweep().catch(() => {});
   }
 
+  /**
+   * The relay recorded the end of a turn of the session (its response route,
+   * synchronously, before the worker can claim its next row). A stale worker
+   * waits for its next heartbeat ('turn'); with a prompt queued it is fenced
+   * here until then, so the old process cannot claim it before it is judged.
+   * No sweep: until that heartbeat the worker is held anyway. Never throws.
+   */
+  function noteTurnEnd(sid) {
+    if (!started) return Promise.resolve();
+    const id = String(sid || '').trim();
+    try {
+      const worker = id ? getWorker(id) : null;
+      const pid = toPid(worker?.pid);
+      if (!worker || !pid || !isOutdated(worker)) return Promise.resolve();
+      const state = stateFor(id);
+      if (state.inFlight) return Promise.resolve();
+      if (state.turnEnd?.timer) clearTimeoutImpl(state.turnEnd.timer);
+      const fenced = state.turnEnd?.fenced === true && state.turnEnd.pid === pid;
+      const end = { at: now(), pid, heartbeat: false, fenced, timer: null };
+      state.turnEnd = end;
+      if (!fenced && hasQueuedPrompt(id) === true && !fence.isHeld(id, pid)) {
+        fence.hold(id, pid);
+        end.fenced = true;
+      }
+      if (end.fenced) {
+        end.timer = setTimeoutImpl(() => {
+          end.timer = null;
+          if (state.turnEnd === end) turnEndFenceDown(id, state, 'no heartbeat since its turn end');
+        }, heartbeatWaitMs);
+        end.timer?.unref?.();
+      }
+    } catch {}
+    return Promise.resolve();
+  }
+
+  /**
+   * A heartbeat of the session's worker (the heartbeat route, every one,
+   * after it stored the snapshot it carried). A stale worker is judged at
+   * once when it is the first since a turn end (its snapshot now speaks for
+   * the time after that end) or its snapshot changed: a hold may have ended
+   * with no turn end the relay saw (a relay started between two turns). A
+   * fence its turn end raised comes down unless this judgement recycles it.
+   * Never throws.
+   */
+  function noteHeartbeat(sid, { pid = null, changed = false } = {}) {
+    if (!started) return Promise.resolve();
+    const id = String(sid || '').trim();
+    let state = null;
+    let first = false;
+    try {
+      const worker = id ? getWorker(id) : null;
+      if (!worker || !isOutdated(worker)) return Promise.resolve();
+      state = bySession.get(id) || null;
+      const end = state?.turnEnd;
+      const beatPid = toPid(pid) ?? toPid(worker.pid);
+      if (end && !end.heartbeat && end.pid === beatPid && now() >= end.at) {
+        end.heartbeat = true;
+        first = true;
+      }
+    } catch {
+      return Promise.resolve();
+    }
+    if (!first && !changed) return Promise.resolve();
+    const done = sweepNow();
+    if (first) turnEndFenceDown(id, state, 'busy after its turn end');
+    return done;
+  }
+
   function stop() {
     started = false;
     if (sweepTimer) clearTimeoutImpl(sweepTimer);
@@ -993,6 +1180,7 @@ export function createWorkerRecycleService({
     sweepTimer = null;
     soonTimer = null;
     soonAt = Infinity;
+    for (const [sid, state] of bySession) turnEndFenceDown(sid, state, 'the recycle stopped');
   }
 
   function status() {
@@ -1012,7 +1200,7 @@ export function createWorkerRecycleService({
     };
   }
 
-  return { start, stop, sweep, sweepNow, isStale, status };
+  return { start, stop, sweep, sweepNow, noteTurnEnd, noteHeartbeat, isStale, status };
 }
 
 /**

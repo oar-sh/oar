@@ -120,7 +120,7 @@ export function createSessionWorkerSupervisor({
   const backoffMaxMs = Math.max(backoffBaseMs, clampInt(restartBackoffMaxMs, 30_000));
   const exhaustedRetryAfterMs = Math.max(0, clampInt(restartExhaustedRetryAfterMs, 60_000));
   const exhaustedRetryWindowMs = Math.max(0, clampInt(restartExhaustedRetryWindowMs, 10 * 60_000));
-  const idleTimeoutMs = clampInt(idleEvictionMs, 0);
+  const idleTimeoutMs = typeof idleEvictionMs === 'function' ? 0 : clampInt(idleEvictionMs, 0);
   const heartbeatStaleAfterMs = Math.max(1_000, clampInt(heartbeatTimeoutMs, 90_000));
   const recoveryGraceMs = Math.max(0, clampInt(degradedRecoveryGraceMs, 10_000));
   const killGraceMs = Math.max(0, clampInt(killBlockGraceMs, 3_000));
@@ -1001,29 +1001,49 @@ export function createSessionWorkerSupervisor({
     return toLifecycleSnapshot(sessionId, lifecycleBySession.get(sessionId));
   }
 
-  function evictIdleWorkers({ idleForMs = idleTimeoutMs } = {}) {
-    const timeoutMs = clampInt(idleForMs, idleTimeoutMs);
+  /**
+   * The ready workers idle for at least `idleForMs` (default: idleEvictionMs,
+   * a number or a function read at each call, so a changed setting applies at
+   * once); 0 or less finds none. Nothing is stopped or removed here: the
+   * idle stop (idle-worker-stop-service.mjs) stops them the way a recycle
+   * does, after its own holds.
+   *
+   * Idle counts from `idleSince(sid, worker)` (epoch ms: the session's last
+   * turn, task output or incoming message, as the caller knows them), never
+   * before the worker's own start. The lifecycle's lastActivityAt is not
+   * used: every heartbeat moves it, so a live worker never looked idle.
+   * A worker that is starting, killed or not 'ready' is never listed.
+   */
+  function findIdleWorkers({ idleForMs, idleSince = () => null } = {}) {
+    const configured = typeof idleEvictionMs === 'function' ? idleEvictionMs() : idleTimeoutMs;
+    const timeoutMs = clampInt(idleForMs ?? configured, 0);
     if (timeoutMs <= 0) return [];
-    const cutoff = nowMs() - timeoutMs;
-    const evicted = [];
+    const atMs = nowMs();
+    const cutoff = atMs - timeoutMs;
+    const idle = [];
     for (const worker of registry.listWorkers()) {
       const sessionId = normalizeSessionId(worker.sdkSessionId);
       if (!sessionId) continue;
       if (worker.status !== 'ready') continue;
-      if (pendingStarts.has(sessionId)) continue;
-      const lifecycle = getOrCreateLifecycle(sessionId);
-      const lastActivityAtMs = lifecycle.lastActivityAtMs || Date.parse(worker.updatedAt) || 0;
-      if (lastActivityAtMs > cutoff) continue;
-      const removed = registry.removeWorker(sessionId);
-      lifecycleBySession.delete(sessionId);
-      if (!removed) continue;
-      evicted.push({
+      if (pendingStarts.has(sessionId) || isKillBlocked(sessionId)) continue;
+      const lifecycle = lifecycleBySession.get(sessionId) || null;
+      let since = null;
+      try { since = Number(idleSince(sessionId, worker)); } catch { continue; }
+      const lastActivityAtMs = Math.max(
+        Number.isFinite(since) ? since : 0,
+        Date.parse(worker.startedAt || '') || 0,
+        lifecycle?.launchAtMs || 0,
+      );
+      if (lastActivityAtMs <= 0 || lastActivityAtMs > cutoff) continue;
+      idle.push({
         sdkSessionId: sessionId,
         workerId: worker.workerId || null,
-        idleForMs: Math.max(0, nowMs() - lastActivityAtMs),
+        pid: Number.isInteger(Number(worker.pid)) && Number(worker.pid) > 0 ? Number(worker.pid) : null,
+        idleForMs: Math.max(0, atMs - lastActivityAtMs),
+        worker,
       });
     }
-    return evicted;
+    return idle;
   }
 
   /**
@@ -1178,7 +1198,7 @@ export function createSessionWorkerSupervisor({
       if (!sessionId) return { allowed: false, reason: 'missing-session-id', lifecycle: null };
       return canAttemptRestart(sessionId);
     },
-    evictIdleWorkers,
+    findIdleWorkers,
     snapshot,
   };
 }

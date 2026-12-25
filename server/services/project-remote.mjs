@@ -60,6 +60,8 @@ export const PROJECTS_WITH_VERSIONS = 3;
 // The tracker level that answers owner_page and owner_write: a paired
 // relay's person can open this relay's projects and act on them.
 export const PROJECTS_WITH_OWNER_PAGE = 4;
+// The tracker level that takes a slice's own target branch (target_branch).
+export const PROJECTS_WITH_SLICE_TARGET = 6;
 const PROJECT_ID_RE = /^prj_[A-Za-z0-9_-]{1,190}$/;
 const SLICE_ID_RE = /^slc_[A-Za-z0-9_-]{1,190}$/;
 const LIST_TIMEOUT_MS = 5000;
@@ -237,6 +239,19 @@ export function createProjectRemote({
     if (!versionsOf(args) || ctx.trackerLevel >= PROJECTS_WITH_VERSIONS) return;
     stop(409, REMOTE_RELAY_ERROR_CODES.projectHomeOutdated,
       `Relay "${ctx.relay.name}" runs an older OAR that does not check the version a write carries (${PROJECTS_CAPABILITY} ${PROJECTS_WITH_VERSIONS}): nothing was sent or changed. Send it without version to write there unchecked.`,
+      { relay: ctx.relay.name, capability: PROJECTS_CAPABILITY, note: 'Ask the user to update that relay.' });
+  }
+
+  // A slice's own target branch, to a relay that would drop it (and check
+  // the commit on the project's branch): refused, never sent.
+  function sliceTargetsOf(args) {
+    return args?.target_branch !== undefined || (args?.slices?.add || []).some((item) => item?.target_branch !== undefined);
+  }
+
+  function needSliceTarget(ctx, args) {
+    if (!sliceTargetsOf(args) || ctx.trackerLevel >= PROJECTS_WITH_SLICE_TARGET) return;
+    stop(409, REMOTE_RELAY_ERROR_CODES.projectHomeOutdated,
+      `Relay "${ctx.relay.name}" runs an older OAR that does not know a slice's own target branch (${PROJECTS_CAPABILITY} ${PROJECTS_WITH_SLICE_TARGET}): nothing was sent or changed. Send it without target_branch.`,
       { relay: ctx.relay.name, capability: PROJECTS_CAPABILITY, note: 'Ask the user to update that relay.' });
   }
 
@@ -644,7 +659,7 @@ export function createProjectRemote({
     const needed = neededRights(plan);
     const granted = await askRights(call, needed, { name: ctx.relay.name, local: false });
     const commitCheck = plan.verify
-      ? await checkForVerify({ conversationId: call.conversationId, repo: plan.verify.repo, commit: plan.verify.commit, signal: call.signal })
+      ? await checkForVerify({ conversationId: call.conversationId, repo: plan.verify.repo, targetBranch: plan.verify.targetBranch, commit: plan.verify.commit, signal: call.signal })
       : null;
     const payload = {
       args: sent,
@@ -660,6 +675,7 @@ export function createProjectRemote({
     const appends = plan.steps.some((step) => step.step === 'append_note');
     const proposes = plan.steps.some((step) => step.step === 'propose_repo');
     const marks = plan.steps.some((step) => step.step === 'merged');
+    const targets = plan.steps.some((step) => step.step === 'target_branch');
     const olderHome = (done, missing) => {
       const created = done.some((step) => step?.step === 'create');
       const what = missing.join(' and ');
@@ -679,6 +695,7 @@ export function createProjectRemote({
         ...(appends && !list.some((step) => step?.step === 'append_note') ? ['append_note'] : []),
         ...(proposes && !list.some((step) => step?.step === 'propose_repo') ? ['the repository proposal'] : []),
         ...(marks && !list.some((step) => step?.step === 'merged') ? ['the merged mark'] : []),
+        ...(targets && !list.some((step) => step?.step === 'target_branch') ? ['target_branch'] : []),
       ];
     };
     ctx.writing = true;
@@ -686,7 +703,7 @@ export function createProjectRemote({
     try {
       body = await onHome(ctx, action, payload, { retry: true, callId: view?.project?.id || null });
     } catch (error) {
-      if ((moves || updates || appends || proposes || marks) && remoteCode(error) === REMOTE_RELAY_ERROR_CODES.invalidInput && /needs something to do/.test(text(error?.remoteBody?.error))) olderHome([], missingOf([]));
+      if ((moves || updates || appends || proposes || marks || targets) && remoteCode(error) === REMOTE_RELAY_ERROR_CODES.invalidInput && /needs something to do/.test(text(error?.remoteBody?.error))) olderHome([], missingOf([]));
       // No answer: one that may have reached the home is told so, with its
       // write id; nothing waits in a queue.
       const failed = outboxFailure(error);
@@ -699,7 +716,7 @@ export function createProjectRemote({
     const missing = missingOf(rest.done);
     if (missing.length) olderHome(Array.isArray(rest.done) ? rest.done : [], missing);
     if (commitCheck) {
-      tookVerified({ home: ctx.relay.relayId, projectId: text(rest.projectId) || view.project.id, sliceId: plan.sliceId, commitCheck, repo: plan.verify.repo, conversationId: call.conversationId, answer: rest });
+      tookVerified({ home: ctx.relay.relayId, projectId: text(rest.projectId) || view.project.id, sliceId: plan.sliceId, commitCheck, repo: plan.verify.repo, targetBranch: plan.verify.targetBranch, conversationId: call.conversationId, answer: rest });
     }
     // The check is this relay's own: shown also when the home is older.
     const answer = withCommitCheck({ ok: true, relay: ctx.relay.name, ...rest }, rest.done, commitCheck);
@@ -722,7 +739,10 @@ export function createProjectRemote({
       rateLimited(call, writes || proposes, relay);
       ctx = await startCtx(call, relay, { write: writes });
       await needTracker(ctx, writes ? 'nothing was changed' : (proposes ? 'nothing was proposed' : 'nothing was read'));
-      if (writes) needVersions(ctx, args);
+      if (writes) {
+        needVersions(ctx, args);
+        needSliceTarget(ctx, args);
+      }
       let body;
       if (proposes) body = await propose(ctx, args, scope);
       else body = writes ? await write(call, ctx, action, args, scope) : await read(ctx, action, args, scope);
@@ -790,8 +810,8 @@ export function createProjectRemote({
         ctx.origin = { ...(await buildOrigin(ctx)), ...creatorLineageField(projectRefs, conversationId) };
         if (!(await hasTracker(ctx))) {
           result = { applied: false, code: REMOTE_RELAY_ERROR_CODES.unsupported };
-        } else if (versionsOf(body.args) && ctx.trackerLevel < PROJECTS_WITH_VERSIONS) {
-          // A versioned write is never applied unchecked.
+        } else if ((versionsOf(body.args) && ctx.trackerLevel < PROJECTS_WITH_VERSIONS) || (sliceTargetsOf(body.args) && ctx.trackerLevel < PROJECTS_WITH_SLICE_TARGET)) {
+          // A versioned write is never applied unchecked, nor a target branch dropped.
           result = { applied: false, status: 409, code: REMOTE_RELAY_ERROR_CODES.projectHomeOutdated };
         } else {
           const answer = await onHome(ctx, row.action, {
@@ -906,10 +926,11 @@ export function createProjectRemote({
     return result;
   }
 
-  /** The owner's "Check again", asked of the relay that made the check: `{ result, checkedAt }`. */
+  /** The owner's "Check again", asked of the relay that made the check: `{ result, checkedAt, remote?, ref? }` (an older one sends no ref). */
   async function askCheckCommit(entry, projectId, sliceId) {
     const answer = await client.request(entry, 'POST', PEER_PATHS.check_commit, { body: { projectId, sliceId }, hops: 1 });
-    return { result: text(answer?.result), checkedAt: text(answer?.checkedAt) || null };
+    const known = (key) => (text(answer?.[key]) ? { [key]: text(answer[key]) } : {});
+    return { result: text(answer?.result), checkedAt: text(answer?.checkedAt) || null, ...known('remote'), ...known('ref') };
   }
 
   // ─── list_projects "all" ──────────────────────────────────────────────────

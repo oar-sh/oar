@@ -302,7 +302,7 @@ import {
   autoCompactWindowNotes,
   renderAutoCompactControlHtml,
   renderAgentSessionsControlHtml,
-  renderPlanOnlyControlHtml,
+  renderPlanOnlyControlHtml, renderKeepAwakeControlHtml, changeKeepAwake,
   renderAutoCompactNotesHtml,
   renderContextUsageHtml,
   renderThinkingControlHtml,
@@ -3907,10 +3907,9 @@ function initAgentSessionsControl() {
   if (!body || body.dataset.agentSessionsControlBound === 'true') return;
   body.dataset.agentSessionsControlBound = 'true';
   body.addEventListener('change', async (event) => {
-    // Plan-only, for every session.
-    const planOnlyBox = event.target?.closest?.('#ctx-plan-only');
+    const planOnlyBox = event.target?.closest?.('#ctx-plan-only, #ctx-keep-awake'); // Plan-only and Keep awake, for every session.
     if (planOnlyBox) {
-      await changePlanOnly(planOnlyBox);
+      await (planOnlyBox.id === 'ctx-keep-awake' ? changeKeepAwake(planOnlyBox, { updateConversationPreferences, conversations, clientId: CLIENT_ID, notice: showTransientRelayNotice }) : changePlanOnly(planOnlyBox));
       return;
     }
     const box = event.target?.closest?.('#ctx-may-create-sessions');
@@ -4157,7 +4156,7 @@ async function loadContextSummaryAndRender(convId) {
     ? renderAgentSessionsControlHtml({ conversationId: settingsConversationId, mayCreateSessions: settingsConversation.mayCreateSessions === true })
     : '')
     // Plan-only, for every session.
-    + (settingsConversationId ? renderPlanOnlyControlHtml({ conversationId: settingsConversationId, planOnly: settingsConversation?.planOnly === true }) : '');
+    + (settingsConversationId ? renderPlanOnlyControlHtml({ conversationId: settingsConversationId, planOnly: settingsConversation?.planOnly === true }) + renderKeepAwakeControlHtml({ conversationId: settingsConversationId, keepAwake: settingsConversation?.keepAwake === true, exempt: settingsConversation?.idleStopExempt || null }) : '');
   const detailText = String(payload.text || '').trim();
   // The structured breakdown is the answer; the runtime's own text dump stays
   // available underneath for the details it carries that categories don't.

@@ -1557,16 +1557,39 @@ An event trigger starts a run when something happens on the relay:
 
 | Key | Value |
 | --- | ----- |
-| `type` | Required: `turn_end`, `error`, `question_asked`, `question_answered`, `task_finished`, `task_failed`, `stalled`, `project_changed` or `pipeline_changed` |
-| `session` | Only events of this session (it follows compactions) |
+| `type` | Required: `turn_end`, `error`, `question_asked`, `question_answered`, `task_finished`, `task_failed`, `stalled`, `project_changed`, `pipeline_changed`, `session_idle_stopped` or `bot_message_received` (a linked bot chat's text or button press; `event.detail.text`, `input` `text` or `button`) |
+| `session` | Only events of this session (it follows compactions); for `bot_message_received`, the linked session the message went to |
 | `project`, `slice_state` | Only this project's events; only slices that moved to this state |
 | `pipeline` | Only this pipeline's events (`pipeline_changed`) |
+| `bot` | Only this bot's messages, by its id or name (`bot_message_received`) |
 | `match` | A regular expression (at most 200 characters) the event must match |
 | `map` | Inputs read from the event, such as `event.detail.to`; without it, the event's detail keys that are input names |
 | `name` | Optional, as for schedules |
 
+`session_idle_stopped` comes when the relay stops an idle session's worker by
+itself (Settings → General → **Stop idle session workers after**). It never
+comes for a stop by hand, an archive or a crash. Its detail is `sessionId`,
+`title`, `provider`, `model`, `cwd`, `projectId` and `sliceId` (when the
+session works on one; `project` filters by the id), `idleMinutes` and
+`stoppedAt`; it holds no message text. A relay_tool subscription gets it
+only when it names it in `events`. What
+the run does with it is up to the pipeline. For example, a step can decide
+whether the session should be archived:
+
+```yaml
+inputs:
+  - name: sessionId
+    type: text
+  - name: title
+    type: text
+  - name: idleMinutes
+    type: number
+triggers:
+  - event: { type: session_idle_stopped, map: { sessionId: event.detail.sessionId, title: event.detail.title, idleMinutes: event.detail.idleMinutes } }
+```
+
 Events cannot loop: a pipeline is not started by its own changes or by events
-of the sessions that work on its steps, a chain of pipelines started by
+of the sessions that work on its steps (a bot message to one too), a chain of pipelines started by
 events stops after 3, and each entry takes at most 30 events a minute. The
 **Triggers** tab counts events it left out under **Triggers ignored**.
 
@@ -1800,9 +1823,17 @@ The editor has six tabs:
   runs at right angles around them, and it goes straight into its card for
   the last stretch. In very large or crowded layouts some lines may cross
   cards; **Arrange** fixes it: it lays all
-  segments out anew in columns, from the inputs on the left; a
+  segments out anew in columns, close together, from the inputs on the left; a
   pipeline without positions (a new or imported text) is arranged when it
-  opens, and positions you placed stay until you press **Arrange**.
+  opens, and positions you placed stay until you press one of the two
+  buttons. **Arrange+** beside it takes more room and places the segments so
+  that the lines can run as plain curves with no card in their way. It cannot
+  always clear every line (segments wired in a circle, many lines to each
+  segment, hundreds of segments), but it never takes a placement where more
+  lines have a card in their way than now. With hundreds of segments it can
+  take a few seconds. Every press of either button tries another layout;
+  press a few times to find the one easiest to read. A small pipeline may
+  have only a few.
 - **Text**: the file itself, checked as you type, with each error and problem
   marked on its line. Text with errors cannot be edited on the canvas until
   it reads again.
@@ -2393,4 +2424,4 @@ A fixed output (such as a gate's `choice`) cannot be declared again in
 | `manual` | None |
 | `schedule` | `name`, `at`, `every_minutes` (5–10080), `once`, `inputs` |
 | `webhook` | `hook` (required), `map` |
-| `event` | `type` (required), `name`, `session`, `project`, `slice_state`, `pipeline`, `match` (≤ 200), `map` |
+| `event` | `type` (required), `name`, `session`, `project`, `slice_state`, `pipeline`, `bot`, `match` (≤ 200), `map` |

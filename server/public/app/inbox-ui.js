@@ -654,6 +654,8 @@ export const COMMIT_CHECK_AGAIN_TEXT = Object.freeze({
   missing: 'Checked: the commit is not in the checkout.',
   pending: 'Not checked yet: the checkout could not say. Try again later.',
 });
+// An older relay that made the check knows no slice target: it checked another branch.
+const COMMIT_CHECK_OTHER_BRANCH_TEXT = 'The relay that made the check runs an older OAR and did not check this slice\'s branch. Nothing was stored.';
 
 // "Check again" on a pending commit check's card: the project page's route.
 async function checkCommitAgain(data) {
@@ -664,7 +666,8 @@ async function checkCommitAgain(data) {
     return true;
   }
   const answer = result.response || {};
-  showTransientRelayNotice(answer.superseded ? 'Checked, but the slice changed meanwhile.' : (COMMIT_CHECK_AGAIN_TEXT[answer.result] || 'Checked.'), 6000);
+  const said = answer.otherBranch ? COMMIT_CHECK_OTHER_BRANCH_TEXT : answer.superseded ? 'Checked, but the slice changed meanwhile.' : (COMMIT_CHECK_AGAIN_TEXT[answer.result] || 'Checked.');
+  showTransientRelayNotice(said, 6000);
   return true;
 }
 

@@ -17,7 +17,7 @@
 // row whose bound origin carries no line at all (a session created before
 // lines were recorded): project-lineage.mjs asks its creating relay for it.
 //
-// checkForVerify({conversationId, repo, commit}) runs the commit check of
+// checkForVerify({conversationId, repo, targetBranch?, commit}) runs the commit check of
 // project-commit-check.mjs in the session's checkout: the workspace of the
 // session's latest compaction, read from this relay's database, never from
 // the call. That path stays inside this module; the answer has no path in it.
@@ -31,6 +31,7 @@ import {
   createCommitChecker,
 } from './project-commit-check.mjs';
 import { LINEAGE_MAX, PROJECT_ERRORS, ProjectError, readLineage } from './project-service.mjs';
+import { sliceCheckRepo } from './project-slice-target.mjs';
 
 // The longest compaction chain a walk follows before it gives up.
 const CHAIN_MAX = 256;
@@ -258,14 +259,15 @@ export function createProjectVerifier({
    * check cannot use. `refProof`: the drift watch's stricter `missing`
    * (project-commit-check.mjs).
    */
-  async function checkForVerify({ conversationId, repo, commit, signal, refProof = false } = {}) {
+  async function checkForVerify({ conversationId, repo, targetBranch = null, commit, signal, refProof = false } = {}) {
     if (!repo) return null;
     const hex = text(commit).toLowerCase();
     const cwd = checkoutOf(conversationId);
     if (!cwd) return answerOf({ result: 'pending', reason: 'no_checkout' }, hex);
     let check;
     try {
-      check = await checker.checkCommit({ cwd, repo, commit: hex, signal, ...(refProof === true ? { refProof: true } : {}) });
+      // The slice's own target branch when it names one, else the project's (project-slice-target.mjs).
+      check = await checker.checkCommit({ cwd, repo: sliceCheckRepo(repo, { targetBranch }), commit: hex, signal, ...(refProof === true ? { refProof: true } : {}) });
     } catch (error) {
       if (!(error instanceof CommitCheckInputError)) throw error;
       if (error.code === 'invalid_commit' || error.code === 'not_a_commit') {

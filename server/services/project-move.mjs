@@ -66,6 +66,7 @@ import {
   SLICE_ID_PREFIX,
   SLICE_STATES,
   VERIFICATION_ID_PREFIX,
+  isValidBranchName,
   normalizeProjectKey,
 } from './project-service.mjs';
 import { outboxFailure } from './project-outbox.mjs';
@@ -154,7 +155,7 @@ const COLUMNS = Object.freeze({
     'created_at', 'updated_at'],
   slice: ['id', 'project_id', 'milestone_id', 'position', 'key', 'title', 'state', 'owner_verifies', 'depends_on_json',
     'notes_md', 'spec_ref', 'implemented_json', 'verified_json', 'commit_check', 'commit_checked_at', 'claimed_json',
-    'implementers_json', 'merged_json', 'stub_json', 'version', 'created_at', 'updated_at'],
+    'implementers_json', 'merged_json', 'stub_json', 'target_branch', 'version', 'created_at', 'updated_at'],
   link: ['project_id', 'slice_id', 'kind', 'relay_id', 'ref', 'title', 'added_by_json', 'added_at'],
   group: ['relay_id', 'group_id', 'added_by_json', 'added_at'],
   history: ['project_id', 'at', 'actor_json', 'action', 'milestone_id', 'slice_id', 'before_json', 'after_json',
@@ -359,6 +360,7 @@ export function checkExport(exported) {
     if (!ID_RE.slice.test(row.id) || !SLICE_STATES.includes(row.state)) throw invalidExport(`slice ${row.id} is not one`, { table: 'slice' });
     if (!milestoneIds.has(row.milestone_id)) throw invalidExport(`slice ${row.id} names a milestone the export lacks`, { table: 'slice' });
     if (!COMMIT_CHECKS.has(row.commit_check)) throw invalidExport(`slice ${row.id} has an unknown commit check`, { table: 'slice' });
+    if (row.target_branch !== null && !isValidBranchName(row.target_branch)) throw invalidExport(`slice ${row.id} has a target branch that is not a branch name`, { table: 'slice' });
   }
   const sliceIds = uniqueIds(slices, 'slice');
   const sliceOrNone = (row, table) => {

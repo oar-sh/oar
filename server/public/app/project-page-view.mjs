@@ -514,7 +514,8 @@ function isVerifying(slice, workingSessions) {
   return workingSessions.some((session) => ((id && session.sliceId === id) || (key && session.sliceKey === key)) && !makers.has(session.id));
 }
 
-function sliceModel(slice, { links, readOnly, working, workingSessions = [], can = () => !readOnly }) {
+function sliceModel(slice, { links, readOnly, working, workingSessions = [], can = () => !readOnly, projectBranch = '' }) {
+  const targetBranch = toText(slice?.targetBranch);
   const verified = obj(slice?.verified);
   const isVerified = slice?.state === 'verified';
   const check = isVerified ? obj(verified.check) : {};
@@ -531,6 +532,8 @@ function sliceModel(slice, { links, readOnly, working, workingSessions = [], can
     owner: ownerModel(slice?.claimed),
     awaitingOwner: slice?.awaitingOwner === true,
     merged: mergedModel(slice?.merged),
+    // The slice's own target branch, shown only where it differs from the project's.
+    targetBranch: targetBranch && targetBranch !== projectBranch ? targetBranch : '',
     commit: isVerified ? toText(verified.commit) : '',
     note: isVerified ? toText(verified.note) : '',
     checkResult: checkResult && checkResult !== 'none' ? checkResult : '',
@@ -1120,7 +1123,7 @@ export function pageModel(page, { lastSeen = null, now = Date.now(), selfNow = n
     const slices = list(milestone?.slices).map((slice) => {
       keys.slices.set(toText(slice?.id), toText(slice?.key));
       titles.slices.set(toText(slice?.id), toText(slice?.title));
-      return sliceModel(slice, { links, readOnly, working, workingSessions, can });
+      return sliceModel(slice, { links, readOnly, working, workingSessions, can, projectBranch: toText(obj(project.repo).branch) });
     });
     const kept = slices.filter((slice) => slice.state !== 'dropped');
     const state = toText(milestone?.state);
@@ -1332,7 +1335,7 @@ export function sliceBodyId(projectId, sliceId) {
 
 // Whether the row has anything beyond its head and owner line to fold away.
 function hasFold(slice) {
-  return !!(slice.commit || slice.checkText || slice.checkAgain || slice.warnings.length || slice.note || slice.links.length);
+  return !!(slice.targetBranch || slice.commit || slice.checkText || slice.checkAgain || slice.warnings.length || slice.note || slice.links.length);
 }
 
 const DROPPABLE = new Set(['planned', 'ready', 'in_progress', 'implemented']);
@@ -1419,6 +1422,7 @@ function sliceNode(doc, slice, { projectId, open = false }) {
   const body = el(doc, 'div', 'project-slice-body');
   body.id = bodyId;
   body.hidden = !open;
+  if (slice.targetBranch) body.append(el(doc, 'div', 'project-slice-target', `Target branch ${slice.targetBranch}`));
   if (slice.commit) body.append(el(doc, 'div', 'project-slice-commit', `Commit ${slice.commit}`));
   if (slice.checkText) {
     const check = el(doc, 'div', `project-slice-check is-${slice.checkResult}`, slice.checkText);
@@ -2421,7 +2425,7 @@ export const PROJECT_PAGE_CSS = `
   .project-slice-waits { color: var(--accent); font-size: var(--fs-meta-xs); font-weight: 600; }
   .project-slice-merged { color: var(--muted); font-size: var(--fs-meta-xs); font-weight: 600; }
   .project-slice-merged.is-pending { font-style: italic; }
-  .project-slice-owner, .project-slice-commit, .project-slice-check, .project-page-relay, .project-page-age, .project-page-change-who, .project-page-session-state {
+  .project-slice-owner, .project-slice-target, .project-slice-commit, .project-slice-check, .project-page-relay, .project-page-age, .project-page-change-who, .project-page-session-state {
     color: var(--muted); font-size: var(--fs-meta-sm);
   }
   .project-slice-check.is-missing, .project-slice-check.is-not_on_target { color: var(--danger); }

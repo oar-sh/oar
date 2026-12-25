@@ -77,10 +77,11 @@ export function watchCardCloses(io, onEvent) {
   return io;
 }
 
-export function wireTelegramBots(app, { auth, db, ownerSecretStore, push = null, hasActiveDevice = () => false, logger = console, fetchImpl = globalThis.fetch, publicBaseUrl = null, loopback = null, relayAsks = null, hook = TELEGRAM_TEST_HOOK, isHeld = () => false, noteStorageError = () => {}, io = null } = {}) {
+export function wireTelegramBots(app, { auth, db, ownerSecretStore, push = null, hasActiveDevice = () => false, logger = console, fetchImpl = globalThis.fetch, publicBaseUrl = null, loopback = null, relayAsks = null, hook = TELEGRAM_TEST_HOOK, isHeld = () => false, noteStorageError = () => {}, io = null, relayEvents = null } = {}) {
   // Inbound: built first, so the poll hands it each update of a linked chat.
+  // `relayEvents` hears each message too (bot_message_received).
   const ledger = createBotMessageLedger();
-  const inbound = createBotInbound({ db, messages: createBotMessageRepository(db), relayAsks, loopback, logger, ledger });
+  const inbound = createBotInbound({ db, messages: createBotMessageRepository(db), relayAsks, loopback, logger, ledger, events: relayEvents });
   const onLinkedUpdate = (event) => inbound.handleUpdate(event);
 
   const repository = createBotRepository(db);

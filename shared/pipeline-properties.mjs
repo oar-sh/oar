@@ -75,6 +75,10 @@ export const PLAIN_TRIGGER_KINDS = Object.freeze(['manual']);
 // Relay event types an `event` trigger may name.
 export const EVENT_TRIGGER_TYPES = Object.freeze([
   'turn_end', 'error', 'question_asked', 'question_answered', 'task_finished', 'task_failed', 'stalled', 'project_changed', 'pipeline_changed',
+  'bot_message_received',
+  // The relay's idle stop stopped a session's worker (never a stop by hand,
+  // an archive or a crash); its detail names the session, not its text.
+  'session_idle_stopped',
 ]);
 export const TRIGGER_LIMITS = Object.freeze({ entries: 32, schedules: 10 });
 const TRIGGER_NAME_PATTERN = '^[a-z0-9][a-z0-9_-]{0,39}$';
@@ -219,6 +223,8 @@ export const PIPELINE_PROPERTY_SCOPES = freeze({
       project: { kind: 'text', minLength: 1 },
       slice_state: { kind: 'text', minLength: 1 },
       pipeline: { kind: 'text', minLength: 1 },
+      // bot_message_received: only this bot's messages (its id or name).
+      bot: { kind: 'text', minLength: 1 },
       match: { kind: 'text', minLength: 1, maxLength: 200 },
       map: { kind: 'map', values: { kind: 'text', minLength: 1 } },
     },

@@ -30,6 +30,7 @@ const EVENT_TYPES = new Set([
   'link_restored',
   'relay_restarted',
   'storage_hold',
+  'bot_message_received',
   'late_reply',
   'reply_undelivered',
 ]);
@@ -57,6 +58,7 @@ const TYPE_LABELS = Object.freeze({
   link_restored: 'link back',
   relay_restarted: 'relay restarted',
   storage_hold: 'storage hold',
+  bot_message_received: 'bot message',
   late_reply: 'late reply',
   reply_undelivered: 'reply undelivered',
 });
@@ -223,6 +225,7 @@ export function subscriptionOptionHints(sub) {
 const NO_SESSION_WATCHES = [
   [(type) => type === 'relay_restarted', 'a relay restart', 'restart'],
   [(type) => type === 'storage_hold', 'the storage hold', 'hold'],
+  [(type) => type === 'bot_message_received', 'bot messages', 'bot'],
   [(type) => type.startsWith('project_'), 'a project', 'project'],
   [(type) => type.startsWith('pipeline_'), 'a pipeline', 'pipeline'],
   [(type) => type.startsWith('browser_tab_'), 'shared browser tabs', 'tabs'],

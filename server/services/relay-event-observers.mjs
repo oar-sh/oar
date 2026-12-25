@@ -10,11 +10,14 @@
  * carries `actorSessionId`, that agent's conversation, for the triggers'
  * self and chain check only: it is in no event a subscriber gets.
  *
- * Session events come from the service's record(); question_answered,
+ * Session events come from the service's record(); bot_message_received
+ * from recordBotMessage (botMessages); question_answered,
  * project_changed and pipeline_changed (run level) from wrapping the
  * service's entries, for this relay's own events only (a paired relay's
  * answer or copy is not this relay's event).
  */
+
+import { createBotMessageEventApi } from './bot-message-events.mjs';
 
 const text = (value) => String(value ?? '').trim();
 const isMap = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -58,6 +61,10 @@ export function createRelayEventObservers() {
           return record(detail, options);
         },
       };
+    },
+    /** recordBotMessage (bot-message-events.mjs): a linked bot chat's message, told and recorded. */
+    botMessages(args) {
+      return createBotMessageEventApi({ ...args, tell });
     },
     /** noteQuestionAnswered with a local answer told too (the detail as the event carries it). */
     answered(noteQuestionAnswered) {

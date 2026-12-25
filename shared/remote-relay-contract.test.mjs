@@ -938,7 +938,7 @@ test('update_session: a full-permission write action on one session, with the se
   assert.equal(isRemoteRelayWriteAction('update_session'), true);
   assert.equal(remoteRelayPermissionAllows('prompt', 'update_session'), false);
   assert.equal(remoteRelayPermissionAllows('full', 'update_session'), true);
-  assert.deepEqual([...REMOTE_RELAY_SESSION_SETTINGS], ['model', 'effort', 'mode', 'auto_compact_window', 'title', 'group', 'thinking_enabled', 'thinking_display', 'cwd', 'planOnly', 'tools', 'image', 'project', 'slice']);
+  assert.deepEqual([...REMOTE_RELAY_SESSION_SETTINGS], ['model', 'effort', 'mode', 'auto_compact_window', 'title', 'group', 'thinking_enabled', 'thinking_display', 'cwd', 'planOnly', 'tools', 'image', 'project', 'slice', 'keepAwake']);
   assert.deepEqual([...REMOTE_RELAY_ACTION_ARGUMENTS.update_session], ['session', ...REMOTE_RELAY_SESSION_SETTINGS, 'project_relay']);
   const parsed = validateRemoteRelayToolInput({
     action: 'update_session', relay: 'this', session: ' conv-a ', model: ' claude-opus-5 ', effort: 'HIGH', mode: 'Plan',
@@ -1027,7 +1027,7 @@ test('update_session: auto_compact_window, thinking and mode are checked for the
 test('update_session refuses an argument it does not take, the owner-only switch with a word on why', () => {
   const refused = validateRemoteRelayToolInput({ action: 'update_session', relay: 'this', session: 'conv-a', model: 'x', text: 'go' });
   assert.equal(refused.ok, false);
-  assert.match(refused.error, /^update_session does not take: text\. Its arguments: relay, session, model, effort, mode, auto_compact_window, title, group, thinking_enabled, thinking_display, cwd, planOnly, tools, image, project, slice, project_relay\. Nothing was changed\.$/);
+  assert.match(refused.error, /^update_session does not take: text\. Its arguments: relay, session, model, effort, mode, auto_compact_window, title, group, thinking_enabled, thinking_display, cwd, planOnly, tools, image, project, slice, keepAwake, project_relay\. Nothing was changed\.$/);
   const owner = validateRemoteRelayToolInput({ action: 'update_session', relay: 'this', session: 'conv-a', may_create_sessions: true });
   assert.equal(owner.ok, false);
   assert.match(owner.error, /does not take: may_create_sessions\..*the owner's setting alone/);
@@ -1048,7 +1048,7 @@ test('update_session is summarized with the settings it names, and the tool text
   assert.match(REMOTE_RELAY_TOOL_INPUT_SCHEMA.properties.mode.description, /^send: the mode for that turn \(default: the target keeps its own\)\. create_session: the new session's mode \(default: this session's\)\. update_session: from now on\.$/);
   assert.match(REMOTE_RELAY_TOOL_DESCRIPTION, /unless the owner allowed it for that session \(list_sessions and read_session show mayCreateSessions\)/);
   assert.match(REMOTE_RELAY_TOOL_INPUT_SCHEMA.properties.action.description, /update_session: change another session's settings/);
-  assert.match(REMOTE_RELAY_TOOL_DESCRIPTION, /thinking, cwd \(its CLI restarts there; not while it works\) and planOnly/);
+  assert.match(REMOTE_RELAY_TOOL_DESCRIPTION, /thinking, cwd \(its CLI restarts there; not while it works\), planOnly and keepAwake/);
   for (const key of ['model', 'mode', 'effort', 'title', 'group', 'cwd']) {
     assert.match(REMOTE_RELAY_TOOL_INPUT_SCHEMA.properties[key].description, /update_session/, key);
   }
@@ -1348,7 +1348,7 @@ test('update_slice takes append_note as text, alone or with a state or link, nev
   for (const [input, error] of [
     [{ notes: 'All new', append_note: 'More' }, /notes \(replaces them\) or append_note \(adds a paragraph\), not both/],
     [{ append_note: 3 }, /append_note must be text/],
-    [{ append_note: '  ' }, /needs something to do: state, notes, append_note, link or merged/],
+    [{ append_note: '  ' }, /needs something to do: state, notes, append_note, link, merged or target_branch/],
   ]) {
     const result = validateRemoteRelayToolInput({ action: 'update_slice', project: 'garden', slice: 's1', ...input });
     assert.equal(result.ok, false, JSON.stringify(input));
@@ -1622,4 +1622,17 @@ test('the schema and the description name tools, the ceiling and the older-peer 
   assert.match(property.description, /TOOL_ABOVE_DEFAULT/);
   assert.match(property.description, /toolKeys.*toolsWarning/);
   assert.match(REMOTE_RELAY_TOOL_DESCRIPTION, /tools \(create_session, update_session\) turns the session's tools on or off within the target relay's defaults, never above them \(TOOL_ABOVE_DEFAULT\); list_sessions and read_session show tools when one is off\./);
+});
+
+test('keepAwake: update_session takes it as a boolean, other actions do not; the schema and the text explain it', () => {
+  const on = validateRemoteRelayToolInput({ action: 'update_session', relay: 'linux-test', session: 's', keepAwake: true });
+  assert.equal(on.ok, true);
+  assert.equal(on.args.keepAwake, true);
+  assert.equal(validateRemoteRelayToolInput({ action: 'update_session', relay: 'linux-test', session: 's', keepAwake: 'false' }).args.keepAwake, false);
+  assert.equal(validateRemoteRelayToolInput({ action: 'update_session', relay: 'linux-test', session: 's', keepAwake: 'soon' }).ok, false);
+  assert.equal(validateRemoteRelayToolInput({ action: 'send', relay: 'linux-test', session: 's', text: 'x', keepAwake: true }).ignored?.includes('keepAwake'), true);
+  assert.equal(validateRemoteRelayToolInput({ action: 'create_session', relay: 'linux-test', text: 'x', keepAwake: true }).ok, false, 'create_session refuses it');
+  assert.equal(REMOTE_RELAY_TOOL_INPUT_SCHEMA.properties.keepAwake.type, 'boolean');
+  assert.match(REMOTE_RELAY_TOOL_DESCRIPTION, /keepAwake:true keeps the session's worker running when the relay stops idle workers \(Settings\); list_sessions and read_session show it/);
+  assert.match(REMOTE_RELAY_TOOL_DESCRIPTION, /session_idle_stopped \(the relay stopped the session's idle worker; it wakes on its next message\), only when named in events/);
 });

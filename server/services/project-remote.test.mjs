@@ -16,7 +16,7 @@ import { pausedBootstrapRefusal } from './project-pause-hold.mjs';
 import { RULES_UNREAD_BLOCK } from './project-rules.mjs';
 import { PEER_HANDLER_PERMISSION, createProjectPeer, peerActionPermission } from './project-peer.mjs';
 import { createProjectParts } from './project-tool.mjs';
-import { PROJECTS_CAPABILITY, PROJECTS_WITH_VERSIONS } from './project-remote.mjs';
+import { PROJECTS_CAPABILITY, PROJECTS_WITH_SLICE_TARGET, PROJECTS_WITH_VERSIONS } from './project-remote.mjs';
 import { tagPrincipal } from './relay-principal.mjs';
 import { peerPrincipal } from './relay-principal-test-harness.mjs';
 import { RemoteRelayError, remoteRelayHttpError } from './remote-relay-client.mjs';
@@ -1289,6 +1289,34 @@ test('a write with a version to a home that does not check it: PROJECT_HOME_OUTD
   assert.equal(plain.status, 200, JSON.stringify(plain.body));
   assert.equal(w.tin.slice(w.quince.id, 's1').state, 'ready');
   assert.equal(w.sent({ to: 'tin', path: PEER_PATHS.update_slice })[0].body.args.version, undefined);
+});
+
+test('a slice\'s target_branch to a home that does not know it: PROJECT_HOME_OUTDATED before anything is sent; a home that does stores it', async () => {
+  const w = world();
+  trackerLevel(w, 'tin', PROJECTS_WITH_SLICE_TARGET - 1);
+  w.oak.unlock('c-b', 'tin');
+  const before = w.tin.history();
+  for (const [action, args] of [
+    ['update_slice', { slice: 's1', target_branch: 'side/keep' }],
+    ['update_slice', { slice: 's1', target_branch: '' }],
+    ['update_slice', { slice: 's1', target_branch: 'side/keep', state: 'ready' }],
+    ['update_project', { slices: { add: [{ milestone: 'm1', key: 's9', title: 'Hedge', target_branch: 'side/keep' }] } }],
+  ]) {
+    const what = `${action} ${JSON.stringify(args)}`;
+    const answer = await w.oak.run(action, { relay: 'tin-test', project: 'quince', ...args });
+    assert.equal(answer.status, 409, `${what}: ${JSON.stringify(answer.body)}`);
+    assert.equal(answer.body.code, CODES.projectHomeOutdated, what);
+    assert.match(answer.body.error, /does not know a slice's own target branch .*nothing was sent or changed/, what);
+  }
+  assert.equal(w.sent({ to: 'tin', method: 'POST' }).length, 0, 'nothing sent, not even the pre-read');
+  assert.equal(w.oak.rightCards.length, 0);
+  assert.equal(w.tin.history(), before);
+  assert.equal(w.tin.slice(w.quince.id, 's1').state, 'planned');
+
+  trackerLevel(w, 'tin', PROJECTS_WITH_SLICE_TARGET);
+  const set = await w.oak.run('update_slice', { relay: 'tin-test', project: 'quince', slice: 's1', target_branch: 'side/keep' });
+  assert.equal(set.status, 200, JSON.stringify(set.body));
+  assert.equal(w.tin.slice(w.quince.id, 's1').target_branch, 'side/keep');
 });
 
 test('a home that does not answer: PROJECT_HOME_OFFLINE (503) with its name and when it was last seen, for a write and a read; nothing queued', async () => {

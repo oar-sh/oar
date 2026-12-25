@@ -7,6 +7,9 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 
 import { WORKER_LOG_FILE_ENV } from '../../shared/worker-runtime/worker-log-file.mjs';
+import { REMOTE_RELAY_NOTIFY_ENV } from '../../shared/remote-relay-notify.mjs';
+import { STEP_TOKEN_ENV, TOOLS_POLICY_ENV } from '../../shared/relay-credentials.mjs';
+import { SESSION_TOOLS_ENV } from '../../shared/session-tools.mjs';
 import {
   HOST_CLAUDE_SESSION_ENV_VARS,
   hostClaudeSessionUnsetStatement,
@@ -637,6 +640,9 @@ export const WORKER_SECRET_ENV_VARS = Object.freeze([
   // launch's conversation. Under tmux through the secret file like the keys,
   // never on a command line other users of the host can read.
   'OAR_AGENT_TOKEN',
+  // The step token of a session that may hand in step results
+  // (session-worker-launch-env.mjs), the same way.
+  STEP_TOKEN_ENV,
   'CLAUDE_CODE_OAUTH_TOKEN',
   'DEEPSEEK_API_KEY',
   'OAR_CLAUDE_API_KEY',
@@ -880,6 +886,12 @@ export const TMUX_WORKER_EXPORTED_ENV_VARS = Object.freeze([
   'GROK_ALWAYS_APPROVE',
   // The OAR MCP server kill switch (the Grok worker reads it).
   'OAR_MCP_SERVER',
+  // relay_tool notify on or off (session-worker-launch-env.mjs): set per
+  // launch, so a worker without it must not find another launch's `1`.
+  REMOTE_RELAY_NOTIFY_ENV,
+  // The session's tools and its tools policy, set per launch the same way.
+  SESSION_TOOLS_ENV,
+  TOOLS_POLICY_ENV,
   // The agent SDK folder a worker runs on for its whole life (agent-sdk-loader.mjs).
   'OAR_AGENT_SDK_DIR_CLAUDE',
   'OAR_AGENT_SDK_DIR_CURSOR',

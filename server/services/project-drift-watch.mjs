@@ -2,7 +2,8 @@
 
 // The drift watch: on the relay of the session that verified, a commit whose
 // check answered `ok` is checked again about daily for 30 days, to see
-// whether it is still on the project's target branch.
+// whether it is still on the slice's target branch (its own, else the
+// project's: project-slice-target.mjs).
 //
 // A watch is a settled `recheck` row of the tracker outbox
 // (project-outbox.mjs) whose outcome carries { watch: { until, lastRunAt } }:
@@ -118,7 +119,7 @@ export function createProjectDriftWatch({
    * relay's `ok` check: a watch row, settled from the start. Same inputs as
    * project-recheck.mjs noteVerified, plus the new row's `writeId`.
    */
-  function watchVerified({ home, projectId, sliceId, commitCheck, repo, conversationId, root, writeId, answer } = {}) {
+  function watchVerified({ home, projectId, sliceId, commitCheck, repo, targetBranch = null, conversationId, root, writeId, answer } = {}) {
     if (!available() || commitCheck?.result !== 'ok') return false;
     const step = (Array.isArray(answer?.done) ? answer.done : []).find((item) => item?.step === 'state') || answer;
     if (!(step?.state === 'verified' || step?.status === 'awaiting_owner')) return false;
@@ -130,7 +131,7 @@ export function createProjectDriftWatch({
       ...(text(commitCheck.remote) ? { remote: commitCheck.remote } : {}),
       ...(text(commitCheck.ref) ? { ref: commitCheck.ref } : {}),
     };
-    const body = { commit: text(commitCheck.commit).toLowerCase(), repo, conversationId: text(root) || text(conversationId), sliceId: text(sliceId) };
+    const body = { commit: text(commitCheck.commit).toLowerCase(), repo, ...(text(targetBranch) ? { targetBranch: text(targetBranch) } : {}), conversationId: text(root) || text(conversationId), sliceId: text(sliceId) };
     stmts().insert.run(text(home), text(projectId), text(writeId), JSON.stringify(body), text(conversationId), text(root) || null, at,
       JSON.stringify({ check, watch: watchOf(check) }), at);
     return true;
@@ -155,6 +156,8 @@ export function createProjectDriftWatch({
       if (!sameRepo(view.project.repo, body.repo)) return 'repo';
       const slice = (view.milestones || []).flatMap((milestone) => milestone.slices || []).find((item) => item.id === body.sliceId);
       if (!slice) return 'gone';
+      // The slice's own target branch changed since: the watch checks another branch now.
+      if (text(slice.targetBranch) !== text(body.targetBranch)) return 'repo';
       const waiting = slice.state === 'implemented' && slice.awaitingOwner === true;
       if (slice.state !== 'verified' && !waiting) return 'reopened';
       if (slice.state === 'verified' && text(slice.verified?.check?.commit).toLowerCase() !== text(body.commit)) return 'replaced';
@@ -191,7 +194,7 @@ export function createProjectDriftWatch({
     }
     let check = null;
     try {
-      check = await parts.verifier().checkForVerify({ conversationId: text(body.conversationId), repo: body.repo, commit: text(body.commit), refProof: true });
+      check = await parts.verifier().checkForVerify({ conversationId: text(body.conversationId), repo: body.repo, targetBranch: text(body.targetBranch) || null, commit: text(body.commit), refProof: true });
     } catch (error) {
       if (!(error instanceof ProjectError)) throw error;
       check = null;

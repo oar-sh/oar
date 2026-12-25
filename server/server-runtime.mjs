@@ -785,7 +785,7 @@ function sharePathKnownRoots() {
 
 const {
   getBackgroundTaskTimeoutMinutes, setBackgroundTaskTimeoutMinutes, getTaskStallMinutes, setTaskStallMinutes,
-  getRestartResumeEnabled, setRestartResumeEnabled, getProjectPlacement, setProjectPlacement,
+  getRestartResumeEnabled, setRestartResumeEnabled, getProjectPlacement, setProjectPlacement, getIdleStopHours, setIdleStopHours,
 } = createRelaySettingAccessors({ readSetting: readAppSettingValue, getStmts: () => stmts });
 
 function resolveDefaultSessionWorkspaceRootState() {
@@ -2646,7 +2646,7 @@ const {
   workerReplacementFence,
   claudeBillingSwapService,
   sessionWorkerHasHeartbeated,
-  workerRecycleService,
+  workerRecycleService, idleWorkerStopService,
   noteSessionWorkerHello,
   sweepArchivedSessionWorkersAtStart,
 } = createWorkerReplacementWiring({
@@ -2663,8 +2663,9 @@ const {
   failCopilotRowsWithoutLaunch,
   queueCounts,
   wakeSessionWorkerQueue,
-  runtimeLogPrefix,
+  runtimeLogPrefix, getIdleStopHours,
   get runtimeShutdownStarted() { return runtimeShutdownStarted; },
+  get sessionActivityTracker() { return sessionActivityTracker; }, get relayEventService() { return relayEventService; },
 });
 
 // The Claude API monthly cap: `{ reached, error? }`. The
@@ -2740,9 +2741,9 @@ const { detachedWorkerWatch, sessionWorkerWebSocketService } = workerSocketWirin
 queueWaker = workerSocketWiring.queueWaker;
 runtimeTimers.deadWorkerSweep = setInterval(storageHold.guard('the dead-worker sweep', sweepDeadWorkerProcessingRows), 30_000);
 if (typeof runtimeTimers.deadWorkerSweep.unref === 'function') runtimeTimers.deadWorkerSweep.unref();
-// Workers on older code are recycled where the relay launches them. Its
-// timer is its own (unref'd) and stops with the runtime timers.
+// The worker recycle and the idle stop: own unref'd timers, stopped with the runtime timers.
 workerRecycleService.start();
+idleWorkerStopService.start();
 
 // The pending rows' worker primer (services/pending-worker-priming.mjs).
 const { pendingWorkerPrimer } = createPendingWorkerPriming({
@@ -3301,10 +3302,8 @@ const sharedRouteDeps = {
   taskOutputSnapshots,
   // A closure: the poller is built further down the file.
   pokeTaskHealth: () => taskHealthPoller.poke(),
-  getTaskStallMinutes,
-  setTaskStallMinutes,
-  getRestartResumeEnabled, setRestartResumeEnabled,
-  getProjectPlacement, setProjectPlacement,
+  getTaskStallMinutes, setTaskStallMinutes, getIdleStopHours, setIdleStopHours,
+  getRestartResumeEnabled, setRestartResumeEnabled, getProjectPlacement, setProjectPlacement,
   noteRestartTurnOutcome,
   // A closure, not the registry itself: this deps object is built before the
   // preview lane is constructed further down the file.
@@ -3323,8 +3322,8 @@ const sharedRouteDeps = {
   hasLiveWorkerSocket: (sid) => sessionWorkerWebSocketService.hasLiveWorkerSocket(sid) === true,
   failClaudeApiRowsWithoutLaunch,
   failCopilotRowsWithoutLaunch,
-  // /api/pending refuses work to a process the worker recycle is replacing.
-  workerReplacementFence,
+  // /api/pending refuses work to a process the worker recycle is replacing; a turn's end asks the recycle.
+  workerReplacementFence, workerRecycleService,
   buildContextResponseText,
   readContextFromSessionEvents,
   sessionHistoryRefreshService,
@@ -3789,7 +3788,7 @@ registerAuthRoutes(app, {
 registerBrowserLinkRoutes(app, { auth, browserLinkService, readSetting: readAppSettingValue, isTrulyLocal: localRequestCheck.isTrulyLocal,
   writeSetting: (key, value) => stmts.upsertAppSetting.run(key, value, new Date().toISOString()),
   relayIdentity: browserLinkService.relayIdentity, loopbackUrl: () => `http://127.0.0.1:${config.port}` });
-const telegramBots = wireTelegramBots(app, { auth, db, io, isHeld: storageHold.isHeld, noteStorageError: storageHold.noteError, ownerSecretStore, push: pushDispatchService, hasActiveDevice: () => activeDeviceTracker.hasActiveDevice(), publicBaseUrl: (req) => String(remoteRelayRegistry?.getSelfSettings?.()?.publicUrl || '').trim() || requestBaseUrl(req, remotePath || ''), loopback: remoteRelayLoopbackClient, relayAsks: relayAskService });
+const telegramBots = wireTelegramBots(app, { auth, db, io, isHeld: storageHold.isHeld, noteStorageError: storageHold.noteError, ownerSecretStore, push: pushDispatchService, hasActiveDevice: () => activeDeviceTracker.hasActiveDevice(), publicBaseUrl: (req) => String(remoteRelayRegistry?.getSelfSettings?.()?.publicUrl || '').trim() || requestBaseUrl(req, remotePath || ''), loopback: remoteRelayLoopbackClient, relayAsks: relayAskService, relayEvents: relayEventService });
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 // A new conversation, for the intake's fresh id only. A message into an
@@ -4206,6 +4205,7 @@ function clearRuntimeTimers() {
   }
   subagentRecordRetention?.stop();
   try { workerRecycleService.stop(); } catch {}
+  try { idleWorkerStopService.stop(); } catch {}
   try { storageHold.stop(); } catch {}
   try { taskHealthPoller.stop(); } catch {}
   try { taskOutputRooms.stop(); } catch {}

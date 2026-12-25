@@ -17,6 +17,7 @@ import { staleWorkerLosesAgentSdk } from './agent-sdk-launch-gate.mjs';
 import { agentSdkFromCheckout } from './agent-sdk-paths.mjs';
 import { agentSdkForWorkerKind, killTmuxSession } from './session-worker-launch-service.mjs';
 import { stopSessionWorkerProcesses } from './session-worker-stop-service.mjs';
+import { createIdleStopExemptions, createIdleWorkerStopService, recordIdleStopEvent } from './idle-worker-stop-service.mjs';
 
 export function createWorkerReplacementWiring(deps) {
   const {
@@ -173,6 +174,11 @@ export function createWorkerReplacementWiring(deps) {
     const lc = sessionWorkerSupervisor.getLifecycleState(sid);
     return !!lc?.lastHeartbeatAt && !lc?.awaitingHeartbeat;
   }
+  const queuedPromptSql = (() => {
+    try {
+      return db.prepare(`SELECT 1 AS found FROM queue WHERE conversation_id = ? AND status = 'pending' AND (next_attempt_at IS NULL OR next_attempt_at <= ?) LIMIT 1`);
+    } catch { return null; }
+  })();
   const workerRecycleService = createWorkerRecycleService({
     relayBuildId: BUILD_ID,
     listWorkers: () => sessionWorkerRegistry.listWorkers(),
@@ -186,6 +192,18 @@ export function createWorkerReplacementWiring(deps) {
     quietSince: (sid) => {
       const at = Date.parse(stmts.getOwnerLastActivityAt?.get?.(sid)?.last_activity_at || '');
       return Number.isFinite(at) ? at : null;
+    },
+    // The relay's own view of the session's turn and tasks (Monitors too),
+    // for the safe point of a worker whose CLI child runs; read at the call.
+    describeActivity: (sid) => {
+      const conversationId = workerSessionConversationId(sid);
+      return conversationId ? deps.sessionActivityTracker?.describe?.(conversationId) || null : null;
+    },
+    // A prompt waiting for the session, deliverable now: the gap before it
+    // is the safe point, with no settle.
+    hasQueuedPrompt: (sid) => {
+      const conversationId = workerSessionConversationId(sid);
+      return Boolean(conversationId && queuedPromptSql?.get?.(conversationId, new Date().toISOString()));
     },
     stopWorker: recycleWorkerReplacement.stopWorker,
     launchWorker: recycleWorkerReplacement.launchWorker,
@@ -204,6 +222,47 @@ export function createWorkerReplacementWiring(deps) {
     logger: console,
   });
 
+  // The idle stop (services/idle-worker-stop-service.mjs): the worker of a
+  // session idle for the time Settings sets is stopped as the kill route
+  // stops it; the session stays, and its next message starts a worker again.
+  // Its own replacement instance, so a failed stop says IDLE STOP.
+  const idleStopWorkerReplacement = createRuntimeWorkerReplacement('IDLE STOP');
+  const idleStopExemptions = createIdleStopExemptions(db);
+  const queuedWorkSql = (() => {
+    try {
+      return db.prepare(`SELECT 1 AS found FROM queue WHERE conversation_id = ? AND status IN ('pending', 'processing', 'parked') LIMIT 1`);
+    } catch { return null; }
+  })();
+  const pendingQuestionSql = (() => {
+    try {
+      return db.prepare(`SELECT 1 AS found FROM relay_questions WHERE conversation_id = ? AND status = 'pending' LIMIT 1`);
+    } catch { return null; }
+  })();
+  const idleWorkerStopService = createIdleWorkerStopService({
+    getIdleStopHours: () => deps.getIdleStopHours?.() ?? 0,
+    supervisor: sessionWorkerSupervisor,
+    conversationIdFor: (sid) => workerSessionConversationId(sid),
+    hasQueuedWork: (sid) => {
+      if ((stmts.listProcessingRowsForOwner?.all?.(sid) || []).length > 0) return true;
+      const conversationId = workerSessionConversationId(sid);
+      return Boolean(conversationId && queuedWorkSql?.get?.(conversationId));
+    },
+    hasPendingQuestion: (conversationId) => Boolean(pendingQuestionSql?.get?.(conversationId)),
+    describeActivity: (conversationId) => deps.sessionActivityTracker?.describe?.(conversationId) || null,
+    lastDeliveryAt: (sid) => stmts.getOwnerLastActivityAt?.get?.(sid)?.last_activity_at || null,
+    exemptionFor: (conversationId) => idleStopExemptions.exemptionFor(conversationId),
+    stopWorker: (sid) => idleStopWorkerReplacement.stopWorker(sid),
+    fence: workerReplacementFence,
+    runExclusive: (sid, fn) => sessionLaunchMutex.runExclusive(sid, fn),
+    // The stop's killed marker goes, as a failed stop's does: the next message,
+    // event or schedule starts a worker at once, not after the kill grace.
+    afterStop: (sid) => sessionWorkerSupervisor?.clearRestartSchedule?.(sid, { resetKilledMarker: true }),
+    isShuttingDown: () => deps.runtimeShutdownStarted === true,
+    // The relay event session_idle_stopped, read at the call (the relay event
+    // service is made after this wiring).
+    onStopped: recordIdleStopEvent({ relayEventService: () => deps.relayEventService, stmts }),
+    logger: console,
+  });
   // A worker's hello, before the hello's own request for work: the registry
   // learns the process, its kind and its build id (a relay that just started
   // has no entry yet, and the delivery would register the process without its
@@ -286,6 +345,7 @@ export function createWorkerReplacementWiring(deps) {
     claudeBillingSwapService,
     sessionWorkerHasHeartbeated,
     workerRecycleService,
+    idleWorkerStopService,
     noteSessionWorkerHello,
     sweepArchivedSessionWorkersAtStart,
   };

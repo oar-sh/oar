@@ -20,7 +20,7 @@ start marker a helper asserts. "other" is an assertion on the text that is neith
 a count, a value read out of it). Sections are the runtime's own `// ─── … ───` markers, each
 running to the next one, so they are coarse ("Web Push" also holds the worker launch code).
 
-Readers: 41 files, 346 assertions: 254 presence, 29 absence (4 without an anchor), 63 other.
+Readers: 41 files, 347 assertions: 255 presence, 29 absence (3 without an anchor), 63 other.
 
 ## Absence assertions without a positive anchor
 
@@ -28,14 +28,13 @@ Readers: 41 files, 346 assertions: 254 presence, 29 absence (4 without an anchor
 | --- | ---: | --- | --- |
 | server/server-runtime-claude-cloud-provider.test.mjs | 61 | `getAccessToken` | (whole file) |
 | server/server-runtime-claude-cloud-provider.test.mjs | 62 | `CLAUDE_CODE_OAUTH_TOKEN` | (whole file) |
-| server/server-runtime-copilot-switch.test.mjs | 90 | `'Copilot session ID'` | (whole file) |
 | server/server-runtime-ownerless-launch.test.mjs | 65 | `listPendingClaudeApiRowsForOwner` | (whole file) |
 
 ## Assertions by section
 
 | Section | Files | Presence | Absence | Other |
 | --- | ---: | ---: | ---: | ---: |
-| (imports and paths) | 7 | 7 | 0 | 2 |
+| (imports and paths) | 7 | 8 | 0 | 2 |
 | Config | 13 | 30 | 1 | 3 |
 | SQLite Setup | 4 | 7 | 0 | 4 |
 | Prepared Statements | 8 | 8 | 0 | 5 |
@@ -47,9 +46,9 @@ Readers: 41 files, 346 assertions: 254 presence, 29 absence (4 without an anchor
 | Relay events | 1 | 1 | 0 | 0 |
 | Questions that don't block | 4 | 5 | 0 | 3 |
 | Express + Socket.io Setup | 11 | 16 | 0 | 0 |
-| Dead-worker detection | 8 | 26 | 1 | 3 |
+| Dead-worker detection | 8 | 25 | 1 | 3 |
 | CLI Status Tracking | 4 | 5 | 0 | 0 |
-| Remote Relays | 22 | 48 | 1 | 5 |
+| Remote Relays | 22 | 49 | 1 | 5 |
 | Auth Middleware | 2 | 4 | 0 | 0 |
 | Helpers | 5 | 10 | 0 | 0 |
 | CLI Routes | 2 | 2 | 0 | 4 |
@@ -237,12 +236,13 @@ Readers: 41 files, 346 assertions: 254 presence, 29 absence (4 without an anchor
 | 78 | presence | table (slice) | `\n  isCopilotEnabled,\n` | Queued relay restart / shutdown |  |
 | 80 | presence | sliceFunction (slice) | `^function fetchCopilotBillingUsage\(\) \{\n  \/\/ [^\n]*\n  if \(!isC…` | Questions that don't block |  |
 | 81 | presence | sliceFunction (slice) | `^function fetchUsageSummary\(cb\) \{\n  if \(!isCopilotEnabled\(\)\) …` | Questions that don't block |  |
-| 90 | absence | source (file) | `'Copilot session ID'` | (whole file) | none |
-| 103 | presence | source (file) | `\n  get copilotClaimCheck\(\) \{ return copilotClaimCheck; \},\n  get…` | Express + Socket.io Setup |  |
-| 120 | presence | source (file) | `\} = createPendingWorkerPriming\(\{\n[^}]*\n  failCopilotRowsWithoutL…` | Dead-worker detection |  |
-| 123 | presence | sliceFunction (slice) | `^function failCopilotRowsWithoutLaunch\(sdkSessionId\) \{\r?\n  retur…` | Web Push |  |
-| 124 | presence | source (file) | `\nconst workerClaimChecks = createWorkerClaimChecks\(\{\n` | Dead-worker detection |  |
-| 139 | presence | routeDeps (slice) | `\n  failClaudeApiRowsWithoutLaunch,\n  failCopilotRowsWithoutLaunch,\n` | Dead-worker detection |  |
+| 91 | presence | source (file) | `\nimport \{ buildContextResponseText \} from '\.\/services\/context-u…` | (imports and paths) |  |
+| 92 | absence | source (file) | `'Copilot session ID'` | (whole file) | same test (line 91) |
+| 105 | presence | source (file) | `\n  get copilotClaimCheck\(\) \{ return copilotClaimCheck; \},\n  get…` | Express + Socket.io Setup |  |
+| 122 | presence | source (file) | `\} = createPendingWorkerPriming\(\{\n[^}]*\n  failCopilotRowsWithoutL…` | Dead-worker detection |  |
+| 125 | presence | sliceFunction (slice) | `^function failCopilotRowsWithoutLaunch\(sdkSessionId\) \{\r?\n  retur…` | Web Push |  |
+| 126 | presence | source (file) | `\nconst workerClaimChecks = createWorkerClaimChecks\(\{\n` | Dead-worker detection |  |
+| 141 | presence | routeDeps (slice) | `\n  failClaudeApiRowsWithoutLaunch,\n  failCopilotRowsWithoutLaunch,\n` | Dead-worker detection |  |
 
 ### server/server-runtime-cursor-provider.test.mjs
 
@@ -518,26 +518,26 @@ Reads the file; no assertion on its text was recognised.
 | Line | Kind | Reads | Pattern | Section | Anchor |
 | ---: | --- | --- | --- | --- | --- |
 | 63 | presence | about (slice) | `hasHeartbeated: sessionWorkerHasHeartbeated,` | Remote Relays |  |
-| 98 | presence | runtimeSource (file) | `\nworkerRecycleService\.start\(\);\n` | Dead-worker detection |  |
-| 99 | other | runtimeSource (file) | `workerRecycleService.start()` | Dead-worker detection |  |
-| 101 | presence | clear (slice) | `try \{ workerRecycleService\.stop\(\); \} catch \{\}` | Preview Lane |  |
-| 102 | presence | clear (slice) | `runtimeTimers\.archivedWorkerSweep = null;` | Preview Lane |  |
-| 104 | presence | shutdown (slice) | `clearRuntimeTimers\(\);` | Preview Lane |  |
-| 109 | presence | state (slice) | `workerRecycle: \(\) => workerRecycleService\.status\(\),` | CLI Status Tracking |  |
-| 114 | presence | listening (slice) | `\n  runtimeTimers\.archivedWorkerSweep = setTimeout\(\(\) => \{` | Start |  |
-| 115 | presence | listening (slice) | `sweepArchivedSessionWorkersAtStart\(\)\.catch\(` | Start |  |
-| 116 | presence | listening (slice) | `\}, 30_000\);\n  runtimeTimers\.archivedWorkerSweep\.unref\?\.\(\);` | Start |  |
-| 144 | presence | sliceBetween (slice) | `\n  get workerReplacementFence\(\) \{ return workerReplacementFence; …` | Express + Socket.io Setup |  |
-| 161 | presence | runtimeSource (file) | `\nconst \{\n  workerReplacementFence,\n[^}]*\} = createWorkerReplacem…` | Dead-worker detection |  |
-| 162 | other | runtimeSource (file) | `createWorkerReplacementWiring({` | Dead-worker detection |  |
-| 163 | other | runtimeSource (file) |  | (whole file) |  |
-| 169 | presence | routeDeps (slice) | `\n  workerReplacementFence,\n` | Dead-worker detection |  |
-| 208 | presence | sliceBetween (slice) | `\n  noteSessionWorkerHello,\n` | Dead-worker detection |  |
-| 255 | presence | supervisor (slice) |  | Web Push |  |
-| 256 | other | runtimeSource (file) |  | (whole file) |  |
-| 261 | presence | supervisor (slice) | `\n  readProcessIdentity: readWorkerProcessIdentity,\n` | Web Push |  |
-| 262 | other | runtimeSource (file) | `const readWorkerProcessIdentity = createProcessIdentityReader({` | Web Push |  |
-| 270 | presence | runtimeSource (file) | `const readWorkerProcessIdentity = createProcessIdentityReader\(\{\n  …` | Web Push |  |
+| 101 | presence | runtimeSource (file) | `\nworkerRecycleService\.start\(\);\n` | Dead-worker detection |  |
+| 102 | other | runtimeSource (file) | `workerRecycleService.start()` | Dead-worker detection |  |
+| 104 | presence | clear (slice) | `try \{ workerRecycleService\.stop\(\); \} catch \{\}` | Preview Lane |  |
+| 105 | presence | clear (slice) | `runtimeTimers\.archivedWorkerSweep = null;` | Preview Lane |  |
+| 107 | presence | shutdown (slice) | `clearRuntimeTimers\(\);` | Preview Lane |  |
+| 112 | presence | state (slice) | `workerRecycle: \(\) => workerRecycleService\.status\(\),` | CLI Status Tracking |  |
+| 117 | presence | listening (slice) | `\n  runtimeTimers\.archivedWorkerSweep = setTimeout\(\(\) => \{` | Start |  |
+| 118 | presence | listening (slice) | `sweepArchivedSessionWorkersAtStart\(\)\.catch\(` | Start |  |
+| 119 | presence | listening (slice) | `\}, 30_000\);\n  runtimeTimers\.archivedWorkerSweep\.unref\?\.\(\);` | Start |  |
+| 147 | presence | sliceBetween (slice) | `\n  get workerReplacementFence\(\) \{ return workerReplacementFence; …` | Express + Socket.io Setup |  |
+| 164 | presence | runtimeSource (file) | `\nconst \{\n  workerReplacementFence,\n[^}]*\} = createWorkerReplacem…` | Dead-worker detection |  |
+| 165 | other | runtimeSource (file) | `createWorkerReplacementWiring({` | Dead-worker detection |  |
+| 166 | other | runtimeSource (file) |  | (whole file) |  |
+| 172 | presence | routeDeps (slice) | `\n  workerReplacementFence, workerRecycleService,\n` | Remote Relays |  |
+| 228 | presence | sliceBetween (slice) | `\n  noteSessionWorkerHello,\n` | Dead-worker detection |  |
+| 275 | presence | supervisor (slice) |  | Web Push |  |
+| 276 | other | runtimeSource (file) |  | (whole file) |  |
+| 281 | presence | supervisor (slice) | `\n  readProcessIdentity: readWorkerProcessIdentity,\n` | Web Push |  |
+| 282 | other | runtimeSource (file) | `const readWorkerProcessIdentity = createProcessIdentityReader({` | Web Push |  |
+| 290 | presence | runtimeSource (file) | `const readWorkerProcessIdentity = createProcessIdentityReader\(\{\n  …` | Web Push |  |
 
 ### server/services/app-settings.test.mjs
 

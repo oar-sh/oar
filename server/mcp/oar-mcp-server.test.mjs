@@ -23,6 +23,7 @@ import {
   REMOTE_RELAY_TOOL_INPUT_SCHEMA,
 } from '../../shared/remote-relay-contract.mjs';
 import { PREVIEW_TOOL_DESCRIPTION, PREVIEW_TOOL_INPUT_SCHEMA } from '../../shared/preview-tool-core.mjs';
+import { REMOTE_RELAY_NOTIFY_SENTENCE } from '../../shared/remote-relay-notify.mjs';
 import { mintAgentTokenWithKey } from '../../shared/relay-credentials.mjs';
 import { listenOnFetchablePort } from '../../tests/helpers/fetchable-port.mjs';
 
@@ -151,10 +152,10 @@ function startMcp({ args, env, replaceEnv = false }) {
 // `env`: the session's OAR_AGENT_TOKEN, as the relay sets it for every
 // session's processes; `derive`: none, the token comes from the relay's
 // secrets file in the data folder instead.
-async function withMcp({ summary = 'fails', hangTool = false, derive = false } = {}, run) {
+async function withMcp({ summary = 'fails', hangTool = false, derive = false, env: launchEnv = {} } = {}, run) {
   const config = writeRelayConfig();
   let token = TOKEN;
-  const extraEnv = { OAR_AGENT_TOKEN: TOKEN };
+  const extraEnv = { OAR_AGENT_TOKEN: TOKEN, ...launchEnv };
   if (derive) {
     const dataDir = path.join(config.dir, 'data');
     fs.mkdirSync(dataDir, { recursive: true });
@@ -224,6 +225,39 @@ test('tools/list offers relay_tool and preview with the shared schemas', async (
     await mcp.request('tools/list', {});
     assert.equal(relay.requests.some((request) => request.url === SUMMARY_PATH), false);
   });
+});
+
+test('tools/list offers notify on relay_tool exactly when the launch env has the notify switch on', async () => {
+  const relayToolOf = async (env) => {
+    let relayTool = null;
+    await withMcp({ summary: 'hangs', env }, async ({ mcp }) => {
+      await mcp.request('initialize', { protocolVersion: '2025-06-18', capabilities: {} });
+      const listed = await mcp.request('tools/list', {});
+      relayTool = listed.result.tools.find((tool) => tool.name === 'relay_tool');
+    });
+    return relayTool;
+  };
+  const offered = await relayToolOf({ OAR_TELEGRAM_NOTIFY: '1' });
+  assert.equal(offered.description, `${REMOTE_RELAY_TOOL_DESCRIPTION} ${REMOTE_RELAY_NOTIFY_SENTENCE}`);
+  assert.deepEqual(offered.inputSchema.properties.action.enum, [...REMOTE_RELAY_TOOL_INPUT_SCHEMA.properties.action.enum, 'notify']);
+  assert.equal(offered.inputSchema.properties.forward_reply.type, 'boolean');
+  assert.ok(offered.inputSchema.properties.urgency, 'urgency is there for notify');
+  for (const env of [{}, { OAR_TELEGRAM_NOTIFY: '0' }]) {
+    const plain = await relayToolOf(env);
+    assert.equal(plain.description, REMOTE_RELAY_TOOL_DESCRIPTION);
+    assert.deepEqual(plain.inputSchema, REMOTE_RELAY_TOOL_INPUT_SCHEMA);
+  }
+});
+
+test('createOarMcpServer lists notify only when told so', async () => {
+  const relayToolOf = async (options) => (await createOarMcpServer({ api: async () => ({}), ...options }).listTools())
+    .find((tool) => tool.name === 'relay_tool');
+  const offered = await relayToolOf({ notify: true });
+  assert.ok(offered.inputSchema.properties.action.enum.includes('notify'));
+  assert.ok(offered.description.endsWith(REMOTE_RELAY_NOTIFY_SENTENCE));
+  const plain = await relayToolOf({ notify: false });
+  assert.deepEqual(plain.inputSchema, REMOTE_RELAY_TOOL_INPUT_SCHEMA);
+  assert.equal(plain.description, REMOTE_RELAY_TOOL_DESCRIPTION);
 });
 
 test('tools/call relay_tool forwards { conversationId, action, args } with the session\'s agent token', async () => {
@@ -435,6 +469,14 @@ test('buildOarMcpServerLaunch names node, this script, the conversation and only
   assert.equal(defaults.args[0], OAR_MCP_SERVER_SCRIPT_PATH);
   assert.deepEqual(defaults.env, {});
   assert.throws(() => buildOarMcpServerLaunch({ nodePath: '/usr/local/bin/node', env: {} }), /conversation id/);
+});
+
+test('buildOarMcpServerLaunch passes the notify switch on when it is on, and nothing else of the worker env', () => {
+  const launchEnv = (env) => buildOarMcpServerLaunch({ nodePath: '/usr/local/bin/node', conversationId: 'conv-9', env }).env;
+  assert.deepEqual(launchEnv({ OAR_TELEGRAM_NOTIFY: '1', OAR_AGENT_TOKEN: 'fake-never-forwarded', TELEGRAM_BOT_TOKEN: 'fake-never-forwarded' }), { OAR_TELEGRAM_NOTIFY: '1' });
+  assert.deepEqual(launchEnv({ OAR_TELEGRAM_NOTIFY: '0' }), {});
+  assert.deepEqual(launchEnv({ OAR_TELEGRAM_NOTIFY: 'yes' }), {});
+  assert.deepEqual(launchEnv({}), {});
 });
 
 test('a long call sends progress when asked for it, and stops when it settles', async () => {

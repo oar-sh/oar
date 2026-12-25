@@ -5,7 +5,6 @@
 // gets as deps and reads at call time.
 
 import path from 'node:path';
-import fs from 'node:fs';
 
 import { MAX_REFERENCE_IMAGE_ATTACHMENT_BYTES } from './message-attachments.mjs';
 
@@ -63,41 +62,6 @@ export function extractReferenceTokensFromText(text) {
  * Every one is read when a token is resolved, not here.
  */
 export function createReferenceTokenResolver(deps) {
-  function resolveReferenceFolderToken(tokenPath) {
-    const normalized = normalizeReferenceTokenPath(tokenPath);
-    if (!normalized) return null;
-    const looksDrivePath = /^[A-Za-z]:(?:\/|$)/.test(normalized);
-    if (looksDrivePath) {
-      const absolutePath = deps.normalizeDriveAbsolutePath(normalized);
-      if (!absolutePath) return null;
-      try {
-        const stat = fs.statSync(absolutePath);
-        if (!stat.isDirectory()) return null;
-      } catch {
-        return null;
-      }
-      return {
-        source: 'drives',
-        absolutePath,
-        webPath: deps.toDriveWebPath(absolutePath),
-      };
-    }
-
-    const absolutePath = deps.resolveWorkspaceFilePath(normalized);
-    if (!absolutePath) return null;
-    try {
-      const stat = fs.statSync(absolutePath);
-      if (!stat.isDirectory()) return null;
-    } catch {
-      return null;
-    }
-    return {
-      source: 'workspace',
-      absolutePath,
-      webPath: deps.toRepoWebPath(path.relative(deps.currentWorkspaceRootPath(), absolutePath)),
-    };
-  }
-
   function resolveReferenceFileToken(tokenPath) {
     const normalized = normalizeReferenceTokenPath(tokenPath);
     if (!normalized) return null;
@@ -200,7 +164,6 @@ export function createReferenceTokenResolver(deps) {
   }
 
   return {
-    resolveReferenceFolderToken,
     resolveReferenceFileToken,
     buildReferenceAttachmentFromResolvedFile,
     collectReferenceAttachmentsFromText,

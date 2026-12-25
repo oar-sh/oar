@@ -68,6 +68,7 @@ import {
   BROWSER_OP_TIMEOUT_MIN_MS,
 } from './browser-link-protocol.mjs';
 import { REMOTE_RELAY_NOTIFY_ACTION, validateRemoteRelayNotify } from './remote-relay-notify.mjs';
+import { validateProjectArgs } from './remote-relay-project-args.mjs';
 
 // The one name every provider lists the tool under. Up to 0.9.17 it was
 // `remote_relay`; that name is still accepted where a runtime dispatches a
@@ -361,6 +362,8 @@ export const REMOTE_RELAY_SESSION_SETTINGS = Object.freeze([
   // checked there (`project: null` or "none" clears it).
   'project',
   'slice',
+  // Keep awake: the relay's idle stop never stops the session's worker.
+  'keepAwake',
 ]);
 // update_session's `project` value that clears the session's project (JSON
 // null does too).
@@ -865,7 +868,7 @@ export const REMOTE_RELAY_TOOL_DESCRIPTION =
   + 'it (a card on your turn asks), else nothing is created. update_session {session, ...} sets '
   + 'another session\'s model, effort, mode, auto_compact_window, title, group (a group\'s id or name, '
   + 'a new name as for create_session; "none" takes the session out), thinking, cwd (its CLI restarts '
-  + 'there; not while it works) and planOnly for its next turns without prompting it, and answers the settings and '
+  + 'there; not while it works), planOnly and keepAwake for its next turns without prompting it, and answers the settings and '
   + 'what changed. A session this conversation started may be changed freely; any other (the owner\'s, '
   + 'another agent\'s, the one that started you) needs the owner\'s Allow once per conversation and relay; '
   + 'your own conversation never. A group the owner made is never removed that way (it may stay empty). A mode '
@@ -874,7 +877,7 @@ export const REMOTE_RELAY_TOOL_DESCRIPTION =
   + 'session is in plan already) keeps a session in plan mode: a send or update_session that names another mode '
   + 'is refused (code plan_only); update_session clears it only with planOnly:false and another mode in the same call '
   + '(alone, planOnly:false changes nothing, and on a plan-only session the answer says so); create_session with planOnly and '
-  + 'no mode starts in plan. list_sessions and read_session show planOnly. tools (create_session, update_session) turns the session\'s tools on or off within the '
+  + 'no mode starts in plan. list_sessions and read_session show planOnly. keepAwake:true keeps the session\'s worker running when the relay stops idle workers (Settings); list_sessions and read_session show it. tools (create_session, update_session) turns the session\'s tools on or off within the '
   + 'target relay\'s defaults, never above them (TOOL_ABOVE_DEFAULT); list_sessions and read_session show tools when one is off. Renaming and dissolving groups stay the owner\'s. An argument an action does not '
   + 'take comes back in ignored; create_session and update_session refuse it and change nothing. A new session '
   + 'knows nothing of this conversation: write a self-contained prompt, and for '
@@ -912,12 +915,12 @@ export const REMOTE_RELAY_TOOL_DESCRIPTION =
   + 'turn_end (with a reply preview), task_failed (a background sub-agent or shell task failed or exited non-zero), '
   + 'subagent_finished (a background sub-agent ended well; its line says task_finished), '
   + `stalled (no activity for stalled_minutes, default ${RELAY_EVENT_LIMITS.stalledMinutesDefault}, while work runs), all_idle (nothing runs in the `
-  + 'watched sessions any more), board_settled (the user settled a plan card there: the action and the board id); task_started, and task_finished (every task that ended well, shell commands '
-  + 'included: a busy session ends many), only when named in events. relay_restarted (this relay only, only when '
+  + 'watched sessions any more), board_settled (the user settled a plan card there: the action and the board id); task_started, task_finished (every task that ended well, shell commands '
+  + 'included: a busy session ends many) and session_idle_stopped (the relay stopped the session\'s idle worker; it wakes on its next message), only when named in events. relay_restarted (this relay only, only when '
   + 'named, needs no sessions): the relay runs again, with how it stopped; before you request a relay restart, '
   + 'subscribe {events:["relay_restarted"], once:true} to be woken when it is back (your CLI\'s own timers do not '
   + 'survive it; use schedule for those). A restart requested while a turn that relay_restarted woke still runs does not wake that '
-  + 'conversation (a once subscription ends with it). storage_hold (only when named, needs no sessions; on a paired relay too): the relay went on storage hold or resumed (state entered or resumed, cause, freeBytes, since); while held it refuses new work (send, create_session, schedules, runs, asks, subscriptions) with RELAY_STORAGE_HOLD and reading works; relay_info and list_relays show storageHold (null, or the hold). '
+  + 'conversation (a once subscription ends with it). bot_message_received (this relay only, only when named, needs no sessions): a linked bot chat sent the relay a message or pressed a card\'s button (bot id and name, bot and chat kind, the session it went to, message id, time, input text or button, text and preview). storage_hold (only when named, needs no sessions; on a paired relay too): the relay went on storage hold or resumed (state entered or resumed, cause, freeBytes, since); while held it refuses new work (send, create_session, schedules, runs, asks, subscriptions) with RELAY_STORAGE_HOLD and reading works; relay_info and list_relays show storageHold (null, or the hold). '
   + 'project_changed (only when named, with project: its key or id, no sessions): a slice\'s state, a slice moved to another milestone (from, to: milestone keys), a milestone closed, the project paused or resumed, a new warning (its kind and slice; past 5 at once one more with the count of the rest) (keys, ids, states, who: owner, home_agent, paired_agent, or relay for a warning; it ends when the project is deleted). '
   + 'browser_tab_shared and browser_tab_unshared (only when named, no sessions): a tab the user shares in a browser linked to that relay, or one no longer shared (reason closed, paused, expired or disconnected), with the link, tab id, address, title, site and mode; only while that relay\'s owner lets agents use linked browsers (else REMOTE_RELAY_BROWSER_DISABLED at subscribe; switched off later, none come and none are kept), on a paired relay also only while it gave this relay browser access. '
   + 'pipeline_changed and pipeline_step_changed (only when named, with pipeline: its key or id, no sessions; this relay only): a run of that pipeline started, held, resumed or ended, and a step of it changed state (run id and number, step, segment, from → to, who; a run another run called also parentRun); it ends when the pipeline is deleted. '
@@ -1027,6 +1030,7 @@ export const REMOTE_RELAY_TOOL_DESCRIPTION =
   + 'it needs a note and the right to plan, the work stays its implementer\'s, and the corrector may not verify it); verified takes check_note, and commit on a project with a repo, and is for another session, '
   + 'never yours or one of your line; note is the reason some moves need), notes replaces its notes, append_note adds a dated, signed paragraph at their end (no right needed), link {kind, ref, title?} adds a link, '
   + 'merged {commit} marks the slice merged into the target branch (right to plan; checked as for verified, else pending). '
+  + 'target_branch (right to plan; "" or null clears it) names the slice\'s own target branch: verified and merged check against it instead of the project\'s. '
   + 'Pass version (the slice\'s, project\'s or milestone\'s as read_project showed it) with a state change, a notes replace, a move or a '
   + 'rename: if it changed since, nothing is written (PROJECT_CONFLICT with the current slice, who changed it and when); re-read and retry if still valid. '
   + 'Another session\'s in_progress slice cannot be claimed (PROJECT_CLAIMED names the holder); a claim ends when its session is archived or deleted. '
@@ -1208,6 +1212,10 @@ export const REMOTE_RELAY_TOOL_INPUT_SCHEMA = Object.freeze({
       description: 'create_session / update_session: keep the session in plan mode; agents cannot switch it to another mode while set '
         + '(a send or update_session naming one is refused). update_session: planOnly:false clears it only together with a mode other than plan; alone it changes nothing (on a plan-only session the answer says so).',
     },
+    keepAwake: {
+      type: 'boolean',
+      description: 'update_session: keep the session awake: when the relay stops idle session workers (its Settings), this session\'s worker is never stopped. false lets the idle stop apply again.',
+    },
     tools: {
       type: 'object',
       description: `create_session / update_session: the session's tools, keyed ${SESSION_TOOL_KEYS.join(', ')}, `
@@ -1292,12 +1300,12 @@ export const REMOTE_RELAY_TOOL_INPUT_SCHEMA = Object.freeze({
       type: 'array',
       items: { type: 'string' },
       description: 'subscribe: the session ids to watch, or ["all"] for every session of the relay (later ones too); '
-        + 'not needed when events names only relay_restarted and storage_hold, only project_changed, or only browser_tab_shared and browser_tab_unshared.',
+        + 'not needed when events names only relay_restarted, bot_message_received and storage_hold, only project_changed, or only browser_tab_shared and browser_tab_unshared.',
     },
     events: {
       type: 'array',
       items: { type: 'string', enum: [...RELAY_EVENT_SUBSCRIBABLE_TYPES] },
-      description: 'subscribe: which events (default: all but task_started, task_finished, relay_restarted, storage_hold, project_changed and the browser tab events, with subagent_finished: '
+      description: 'subscribe: which events (default: all but task_started, task_finished, relay_restarted, bot_message_received, storage_hold, project_changed and the browser tab events, with subagent_finished: '
         + 'a shell command that ended well wakes you only when you name task_finished; relay_restarted wakes you when this relay runs again).',
     },
     once: {
@@ -1479,6 +1487,7 @@ export const REMOTE_RELAY_TOOL_INPUT_SCHEMA = Object.freeze({
               depends_on: { type: 'array', items: { type: 'string' }, description: 'Slices that must be verified first, by key or id.' },
               after: { type: 'string', description: 'The slice of that milestone it goes after (default: last, or first when the owner set that).' },
               state: { type: 'string', enum: ['planned', 'ready'], description: 'planned (default) or ready.' },
+              target_branch: { type: 'string', description: 'The branch its commit checks run against instead of the project\'s target branch (default: the project\'s).' },
             },
             required: ['milestone', 'key', 'title'],
           },
@@ -1547,9 +1556,14 @@ export const REMOTE_RELAY_TOOL_INPUT_SCHEMA = Object.freeze({
         commit: { type: 'string', description: 'The full commit id (40 or 64 hex) that is on the target branch.' },
       },
       required: ['commit'],
-      description: 'update_slice, without state: mark the implemented or verified slice merged into the project\'s target branch (needs the '
+      description: 'update_slice, without state: mark the implemented or verified slice merged into its target branch (needs the '
         + 'agent right to plan slices). This relay checks the commit as for verified: ok is stored, pending is stored as pending (fetch and '
         + 'mark again to check now), missing or not on target is refused. A verified commit whose check answers ok is marked by itself.',
+    },
+    target_branch: {
+      type: 'string',
+      description: 'update_slice: the branch the slice\'s commit checks (verified, merged) run against instead of the project\'s target branch '
+        + '(needs the agent right to plan slices); "" or null clears it (the project\'s again). Set with a state in the same call, the check uses it.',
     },
     commit: {
       type: 'string',
@@ -1640,7 +1654,7 @@ export const REMOTE_RELAY_ACTION_ARGUMENTS = Object.freeze({
   list_projects: Object.freeze([]),
   read_project: Object.freeze(['project', 'milestone', 'view', 'states', 'slice']),
   update_project: Object.freeze(['project', 'create', 'name', 'goal', 'repo', 'branch', 'milestones', 'slices', 'close_milestone', 'propose', 'version']),
-  update_slice: Object.freeze(['project', 'slice', 'state', 'note', 'notes', 'append_note', 'link', 'merged', 'commit', 'branch', 'check_note', 'version']),
+  update_slice: Object.freeze(['project', 'slice', 'state', 'note', 'notes', 'append_note', 'link', 'merged', 'target_branch', 'commit', 'branch', 'check_note', 'version']),
   next_slice: Object.freeze(['project']),
   propose_rule: Object.freeze(['project', 'text']),
   browser: Object.freeze(['op', 'tab', 'args', 'timeout_ms', 'browser_link']),
@@ -1769,7 +1783,7 @@ function validateToolInput(input, { maxWaitSeconds, now, providers, sendProvider
   // session's own project, which only the relay knows: it stays unset.
   if (REMOTE_RELAY_PROJECT_ACTIONS.includes(action)) {
     if (toText(input?.relay)) args.relay = toText(input.relay);
-    return validateProjectAction(action, input, args);
+    return validateProjectArgs(action, input, args, { invalid, isEmptyArgument, views: REMOTE_RELAY_PROJECT_VIEWS, sliceStates: REMOTE_RELAY_SLICE_STATES, linkKinds: REMOTE_RELAY_PROJECT_LINK_KINDS, limits: REMOTE_RELAY_PROJECT_LIMITS });
   }
   if (REMOTE_RELAY_PIPELINE_ACTIONS.includes(action)) {
     args.relay = toText(input?.relay) || REMOTE_RELAY_LOCAL_ALIAS;
@@ -2160,6 +2174,12 @@ export function validateRemoteRelaySessionSettings(input) {
     if (flag === null) return invalid('planOnly must be true or false');
     values.planOnly = flag;
   }
+  const keepAwake = input?.keepAwake;
+  if (keepAwake !== undefined && keepAwake !== null && toText(keepAwake) !== '') {
+    const flag = readBoolean(keepAwake);
+    if (flag === null) return invalid('keepAwake must be true or false');
+    values.keepAwake = flag;
+  }
   const tools = readToolsArg(input?.tools);
   if (!tools.ok) return tools;
   if (tools.tools !== undefined) values.tools = tools.tools;
@@ -2241,7 +2261,7 @@ function validateEventAction(action, input, args) {
     }
     // relay_restarted alone watches no session, nor project_changed alone, nor a pipeline's events, nor the browser tab events.
     if (!ids.length && !needsNoSessions(args.events)) {
-      return invalid('subscribe needs sessions (ids from list_sessions) or ["all"], unless events names only relay_restarted and storage_hold, only project_changed, only pipeline events, or only browser_tab_shared and browser_tab_unshared');
+      return invalid('subscribe needs sessions (ids from list_sessions) or ["all"], unless events names only relay_restarted, bot_message_received and storage_hold, only project_changed, only pipeline events, or only browser_tab_shared and browser_tab_unshared');
     }
     if (ids.length > RELAY_EVENT_LIMITS.sessionsMax) {
       return invalid(`subscribe takes at most ${RELAY_EVENT_LIMITS.sessionsMax} sessions; use ["all"] for more`);
@@ -2389,237 +2409,6 @@ function validateBrowserAction(input, args) {
   const link = toText(input?.browser_link);
   if (link) args.browser_link = link.slice(0, 100);
   return { ok: true, action: 'browser', args };
-}
-
-// ─── Projects ────────────────────────────────────────────────────────────────
-// The shapes only. Text is handed on as given (trimmed): the project service
-// keeps its own limits and says which one a value breaks. Keys inside a list
-// item the action does not take are named in `ignoredInside`.
-
-const PROJECT_ITEM_FIELDS = Object.freeze({
-  milestones: Object.freeze(['add', 'update', 'order', 'park', 'unpark']),
-  milestone: Object.freeze(['key', 'title', 'goal', 'after']),
-  milestoneUpdate: Object.freeze(['milestone', 'key', 'title', 'goal', 'version']),
-  slices: Object.freeze(['add', 'move', 'milestone', 'order']),
-  slice: Object.freeze(['milestone', 'key', 'title', 'notes', 'spec_ref', 'depends_on', 'after', 'state']),
-  move: Object.freeze(['slice', 'milestone', 'after', 'version']),
-  link: Object.freeze(['kind', 'ref', 'title']),
-  merged: Object.freeze(['commit']),
-});
-
-function isPlainObject(value) {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
-}
-
-/**
- * One project field: { ok, value } with value undefined when it is empty, or
- * { ok:false, error }. kind: text, list (of text), or flag.
- */
-function projectField(input, key, kind, label = key) {
-  const value = input?.[key];
-  if (kind === 'flag') {
-    if (value === undefined || value === null || value === false || value === '' || value === 'false') return { ok: true };
-    if (value === true || value === 'true') return { ok: true, value: true };
-    return { ok: false, error: `${label} must be true or false` };
-  }
-  if (kind === 'list') {
-    if (value === undefined || value === null || value === '') return { ok: true };
-    if (!Array.isArray(value) || value.some((item) => typeof item !== 'string')) return { ok: false, error: `${label} must be a list of text` };
-    const items = value.map((item) => item.trim()).filter(Boolean);
-    return { ok: true, value: items.length ? items : undefined };
-  }
-  if (kind === 'version') {
-    if (value === undefined || value === null || value === '') return { ok: true };
-    const number = typeof value === 'string' ? Number(value.trim()) : value;
-    if (!Number.isInteger(number) || number < 1) return { ok: false, error: `${label} must be a whole number of at least 1 (the version read_project showed)` };
-    return { ok: true, value: number };
-  }
-  if (value === undefined || value === null) return { ok: true };
-  if (typeof value !== 'string') return { ok: false, error: `${label} must be text` };
-  return { ok: true, value: value.trim() || undefined };
-}
-
-/** Copies the listed fields of `source` into `target`; the first error, or null. */
-function copyProjectFields(source, target, fields, prefix = '') {
-  for (const [key, kind] of fields) {
-    const field = projectField(source, key, kind, `${prefix}${key}`);
-    if (!field.ok) return field.error;
-    if (field.value !== undefined) target[key] = field.value;
-  }
-  return null;
-}
-
-function unknownKeys(value, allowed, prefix, into) {
-  for (const key of Object.keys(value)) {
-    if (!allowed.includes(key) && !isEmptyArgument(value[key])) into.push(`${prefix}${key}`.slice(0, 60));
-  }
-}
-
-function projectItems(input, key, { itemFields, kinds, required, max, ignored, label }) {
-  const value = input?.[key];
-  if (value === undefined || value === null || (Array.isArray(value) && !value.length)) return { ok: true };
-  if (!Array.isArray(value) || value.some((item) => !isPlainObject(item))) return { ok: false, error: `${label} must be a list of objects` };
-  if (value.length > max) return { ok: false, error: `${label} takes at most ${max} at a time` };
-  const items = [];
-  for (const [index, item] of value.entries()) {
-    const prefix = `${label}[${index}].`;
-    unknownKeys(item, itemFields, prefix, ignored);
-    const out = {};
-    const error = copyProjectFields(item, out, kinds, prefix);
-    if (error) return { ok: false, error };
-    const missing = required.find((name) => out[name] === undefined);
-    if (missing) return { ok: false, error: `${prefix}${missing} is required` };
-    items.push(out);
-  }
-  return { ok: true, value: items };
-}
-
-function validateProjectAction(action, input, args) {
-  if (action === 'list_projects') return { ok: true, action, args };
-  const ignoredInside = [];
-  const done = () => ({ ok: true, action, args, ...(ignoredInside.length ? { ignoredInside } : {}) });
-  const own = (fields) => copyProjectFields(input, args, fields);
-  let error = own([['project', 'text']]);
-  if (error) return invalid(error);
-  if (!args.project) {
-    return invalid(`${action} needs project (its key or id${action === 'update_project' ? '; with create: true the new project\'s key' : ''})`);
-  }
-  if (action === 'next_slice') return done();
-  if (action === 'propose_rule') {
-    error = own([['text', 'text']]);
-    if (error) return invalid(error);
-    return args.text ? done() : invalid('propose_rule needs text: the one standing rule to put before the owner');
-  }
-  if (action === 'read_project') {
-    error = own([['milestone', 'text'], ['view', 'text'], ['states', 'list'], ['slice', 'text']]);
-    if (error) return invalid(error);
-    if (args.slice !== undefined) {
-      const other = ['view', 'states', 'milestone'].filter((name) => !isEmptyArgument(input?.[name]));
-      if (other.length) return invalid(`read_project with slice reads that one slice and takes no ${other.join(', ')}: leave ${other.length > 1 ? 'them' : 'it'} out, or read without slice`);
-      return done();
-    }
-    if (args.view !== undefined) {
-      args.view = args.view.toLowerCase();
-      if (!REMOTE_RELAY_PROJECT_VIEWS.includes(args.view)) return invalid(`view must be one of: ${REMOTE_RELAY_PROJECT_VIEWS.join(', ')}`);
-      if (args.view === 'full') delete args.view;
-    }
-    if (args.states !== undefined) {
-      if (args.view !== 'compact') return invalid('states goes with view "compact" (a full read lists every slice)');
-      args.states = [...new Set(args.states.map((state) => state.toLowerCase()))];
-      const unknown = args.states.filter((state) => !REMOTE_RELAY_SLICE_STATES.includes(state));
-      if (unknown.length) return invalid(`states lists slice states: ${REMOTE_RELAY_SLICE_STATES.join(', ')}`);
-    }
-    return done();
-  }
-  if (action === 'update_project') {
-    error = own([['create', 'flag'], ['name', 'text'], ['goal', 'text'], ['repo', 'text'], ['branch', 'text'], ['close_milestone', 'text'], ['propose', 'flag'], ['version', 'version']]);
-    if (error) return invalid(error);
-    if (args.create && !args.name) return invalid('update_project with create needs name');
-    if ((args.repo === undefined) !== (args.branch === undefined)) {
-      return invalid('update_project takes repo and branch together: the repository to propose and its branch');
-    }
-    for (const [key, itemKey] of [['milestones', 'milestone'], ['slices', 'slice']]) {
-      const value = input?.[key];
-      if (value === undefined || value === null || isEmptyArgument(value)) continue;
-      if (!isPlainObject(value)) return invalid(`${key} must be an object`);
-      unknownKeys(value, PROJECT_ITEM_FIELDS[key], `${key}.`, ignoredInside);
-      const out = {};
-      const added = projectItems(value, 'add', {
-        itemFields: PROJECT_ITEM_FIELDS[itemKey],
-        kinds: itemKey === 'milestone'
-          ? [['key', 'text'], ['title', 'text'], ['goal', 'text'], ['after', 'text']]
-          : [['milestone', 'text'], ['key', 'text'], ['title', 'text'], ['notes', 'text'], ['spec_ref', 'text'], ['depends_on', 'list'], ['after', 'text'], ['state', 'text']],
-        required: itemKey === 'milestone' ? ['key', 'title'] : ['milestone', 'key', 'title'],
-        max: REMOTE_RELAY_PROJECT_LIMITS.addMax,
-        ignored: ignoredInside,
-        label: `${key}.add`,
-      });
-      if (!added.ok) return invalid(added.error);
-      if (added.value) out.add = added.value;
-      if (key === 'milestones') {
-        const updated = projectItems(value, 'update', {
-          itemFields: PROJECT_ITEM_FIELDS.milestoneUpdate,
-          kinds: [['milestone', 'text'], ['key', 'text'], ['title', 'text'], ['goal', 'text'], ['version', 'version']],
-          required: ['milestone'],
-          max: REMOTE_RELAY_PROJECT_LIMITS.addMax,
-          ignored: ignoredInside,
-          label: 'milestones.update',
-        });
-        if (!updated.ok) return invalid(updated.error);
-        for (const [index, item] of (updated.value || []).entries()) {
-          // An empty goal clears it; an empty key or title is no change.
-          if (typeof value.update[index].goal === 'string' && item.goal === undefined) item.goal = '';
-          if (!['key', 'title', 'goal'].some((name) => item[name] !== undefined)) {
-            return invalid(`milestones.update[${index}] needs key, title or goal (what to change)`);
-          }
-        }
-        if (updated.value) out.update = updated.value;
-      }
-      if (key === 'slices') {
-        const moved = projectItems(value, 'move', {
-          itemFields: PROJECT_ITEM_FIELDS.move,
-          kinds: [['slice', 'text'], ['milestone', 'text'], ['after', 'text'], ['version', 'version']],
-          required: ['slice', 'milestone'],
-          max: REMOTE_RELAY_PROJECT_LIMITS.addMax,
-          ignored: ignoredInside,
-          label: 'slices.move',
-        });
-        if (!moved.ok) return invalid(moved.error);
-        if (moved.value) out.move = moved.value;
-      }
-      error = copyProjectFields(value, out, key === 'slices' ? [['milestone', 'text'], ['order', 'list']] : [['order', 'list'], ['park', 'list'], ['unpark', 'list']], `${key}.`);
-      if (error) return invalid(error);
-      for (const field of ['order', 'park', 'unpark']) {
-        if (out[field]?.length > REMOTE_RELAY_PROJECT_LIMITS.orderMax) return invalid(`${key}.${field} lists at most ${REMOTE_RELAY_PROJECT_LIMITS.orderMax}`);
-      }
-      if (key === 'slices' && out.order && !out.milestone) return invalid('slices.order needs slices.milestone (whose slices it orders)');
-      if (Object.keys(out).length) args[key] = out;
-    }
-    const changes = ['create', 'name', 'goal', 'repo', 'milestones', 'slices', 'close_milestone', 'propose'].filter((key) => args[key] !== undefined);
-    if (!changes.length) return invalid('update_project needs something to do: create, name, goal, repo and branch, milestones, slices, close_milestone or propose');
-    return done();
-  }
-  // update_slice
-  error = own([['slice', 'text'], ['state', 'text'], ['note', 'text'], ['notes', 'text'], ['append_note', 'text'], ['commit', 'text'], ['branch', 'text'], ['check_note', 'text'], ['version', 'version']]);
-  if (error) return invalid(error);
-  if (!args.slice) return invalid('update_slice needs slice (its key or id)');
-  if (args.state) {
-    args.state = args.state.toLowerCase();
-    if (!REMOTE_RELAY_SLICE_STATES.includes(args.state)) return invalid(`state must be one of: ${REMOTE_RELAY_SLICE_STATES.join(', ')}`);
-  } else {
-    const loose = ['note', 'commit', 'branch', 'check_note'].filter((key) => args[key] !== undefined);
-    if (loose.length) return invalid(`update_slice: ${loose.join(', ')} ${loose.length > 1 ? 'go' : 'goes'} with state (the move ${loose.length > 1 ? 'they belong' : 'it belongs'} to). Nothing was changed.`);
-  }
-  const link = input?.link;
-  if (link !== undefined && link !== null && !isEmptyArgument(link)) {
-    if (!isPlainObject(link)) return invalid('link must be an object: {kind, ref, title?}');
-    unknownKeys(link, PROJECT_ITEM_FIELDS.link, 'link.', ignoredInside);
-    const out = {};
-    error = copyProjectFields(link, out, [['kind', 'text'], ['ref', 'text'], ['title', 'text']], 'link.');
-    if (error) return invalid(error);
-    if (!out.kind || !out.ref) return invalid('link needs kind and ref');
-    out.kind = out.kind.toLowerCase();
-    if (!REMOTE_RELAY_PROJECT_LINK_KINDS.includes(out.kind)) return invalid(`link.kind must be one of: ${REMOTE_RELAY_PROJECT_LINK_KINDS.join(', ')}`);
-    args.link = out;
-  }
-  const merged = input?.merged;
-  if (merged !== undefined && merged !== null && !isEmptyArgument(merged)) {
-    if (!isPlainObject(merged)) return invalid('merged must be an object: {commit}');
-    unknownKeys(merged, PROJECT_ITEM_FIELDS.merged, 'merged.', ignoredInside);
-    const out = {};
-    error = copyProjectFields(merged, out, [['commit', 'text']], 'merged.');
-    if (error) return invalid(error);
-    if (!out.commit) return invalid('merged needs commit (the full commit id on the target branch)');
-    if (args.state) return invalid('merged goes without state: a verified commit whose check answers ok is marked by itself. Nothing was changed.');
-    args.merged = out;
-  }
-  if (args.notes !== undefined && args.append_note !== undefined) {
-    return invalid('update_slice takes notes (replaces them) or append_note (adds a paragraph), not both. Nothing was changed.');
-  }
-  if (!args.state && args.notes === undefined && args.append_note === undefined && !args.link && !args.merged) {
-    return invalid('update_slice needs something to do: state, notes, append_note, link or merged');
-  }
-  return done();
 }
 
 export function isRemoteRelayTrackerWriteAction(action) {

@@ -996,7 +996,7 @@ export async function connectSocket(overrideDeps) {
     applyConversationTitleUpdate(conversationId, title, updatedAt);
     syncChatTitleControls();
   });
-  socket.on('conversation_preferences_updated', ({ conversationId, preferredRelayMode, preferredModel, preferredReasoningEffort, autoCompactWindow, thinkingEnabled, thinkingDisplay, mayCreateSessions, planOnly, tools, senderClientId }) => {
+  socket.on('conversation_preferences_updated', ({ conversationId, preferredRelayMode, preferredModel, preferredReasoningEffort, autoCompactWindow, thinkingEnabled, thinkingDisplay, mayCreateSessions, planOnly, keepAwake, tools, senderClientId }) => {
     if (senderClientId && senderClientId === CLIENT_ID) return;
     const id = String(conversationId || '').trim();
     if (!id || !conversations[id]) return;
@@ -1030,6 +1030,12 @@ export async function connectSocket(overrideDeps) {
       // Plan-only: a broadcast without it (an older relay, a board's mode
       // follow-up) keeps the known value.
       planOnly: planOnlyAfterBroadcast(planOnly, conversations[id].planOnly),
+      // Keep awake, and the row's idle-stop marker with it; a broadcast without
+      // it (an older relay) keeps the known value.
+      ...(typeof keepAwake === 'boolean' ? {
+        keepAwake,
+        idleStopExempt: keepAwake ? 'flag' : (conversations[id].idleStopExempt === 'flag' ? null : conversations[id].idleStopExempt || null),
+      } : {}),
     };
     // The tool selection; a broadcast without it (an older relay) keeps the known map.
     if (tools && typeof tools === 'object') applyBroadcastTools(id, tools);

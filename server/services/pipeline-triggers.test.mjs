@@ -639,6 +639,21 @@ test('events: the session filter matches that session and the one it was compact
   assert.equal(h.triggers.ignoredCounts('heard').mine, undefined, 'a filtered-out event is not counted');
 });
 
+test('events: session_idle_stopped starts a run with mapped inputs; the project filter reads its projectId', async () => {
+  const h = setup();
+  h.create('idle', { triggers: ['{ event: { name: idle, type: session_idle_stopped, map: { id: event.detail.sessionId } } }'], run: '{ parallel: 10 }' });
+  h.create('idle-in-project', { triggers: ['{ event: { type: session_idle_stopped, project: prj_demo, map: { id: event.detail.title } } }'], run: '{ parallel: 10 }' });
+  const detail = (sessionId, projectId = null) => ({ sessionId, title: `T ${sessionId}`, provider: 'claude', model: 'opus', cwd: '/home/dev/work', projectId, sliceId: null, idleMinutes: 125, stoppedAt: '2026-12-18T08:00:00.000Z' });
+  h.emit({ type: 'session_idle_stopped', sessionId: 'conv-a', detail: detail('conv-a') });
+  h.emit({ type: 'session_idle_stopped', sessionId: 'conv-b', detail: detail('conv-b', 'prj_demo') });
+  // Another type with the same detail starts nothing here.
+  h.emit({ type: 'turn_end', sessionId: 'conv-c', detail: detail('conv-c', 'prj_demo') });
+  await h.engine.idle();
+  assert.deepEqual(h.runs('idle').map((row) => JSON.parse(row.inputs_json)), [{ id: 'conv-a' }, { id: 'conv-b' }]);
+  assert.deepEqual(JSON.parse(h.runs('idle')[0].trigger_json).event, 'session_idle_stopped');
+  assert.deepEqual(h.runs('idle-in-project').map((row) => JSON.parse(row.inputs_json)), [{ id: 'T conv-b' }]);
+});
+
 test('events: the slice_state filter matches a slice moved into that state, not another state or another change', async () => {
   const h = setup();
   h.create('verify', { triggers: ['{ event: { name: done, type: project_changed, slice_state: verified, map: { id: event.detail.sliceKey } } }'], run: '{ parallel: 10 }' });
@@ -649,6 +664,36 @@ test('events: the slice_state filter matches a slice moved into that state, not 
   h.emit({ type: 'project_changed', sessionId: '', detail: { ...detail, from: 'implemented', to: 'verified' } });
   await h.engine.idle();
   assert.deepEqual(h.runs('verify').map((row) => JSON.parse(row.inputs_json).id), ['parser']);
+});
+
+test('events: bot_message_received fires with the bot and session filters (match and no match), its text as input', async () => {
+  const h = setup();
+  h.create('chat', { triggers: ['{ event: { name: heard, type: bot_message_received, bot: bot_a, session: conv-night, map: { said: event.detail.text, how: event.detail.input } } }'], run: '{ parallel: 10 }' });
+  h.create('byname', { triggers: ['{ event: { type: bot_message_received, bot: nightbot, match: deploy } }'], run: '{ parallel: 10 }' });
+  const detail = { botId: 'bot_a', botName: 'nightbot', botKind: 'telegram', chatKind: 'private', sessionId: 'conv-night', messageId: '7', input: 'text', text: 'deploy now', preview: 'deploy now' };
+  h.emit({ type: 'bot_message_received', sessionId: 'conv-night', detail: { ...detail, botId: 'bot_b', botName: 'Other' } });
+  h.emit({ type: 'bot_message_received', sessionId: 'conv-cache', detail: { ...detail, sessionId: 'conv-cache' } });
+  h.emit({ type: 'bot_message_received', sessionId: 'conv-night', detail: { ...detail, text: 'hello', preview: 'hello' } });
+  assert.equal(h.runs('chat').length, 1, 'another bot or another session starts nothing; the right ones do');
+  assert.equal(h.runs('byname').length, 1, 'by name, and match tries the text');
+  h.emit({ type: 'bot_message_received', sessionId: 'conv-night', detail: { ...detail, input: 'button', text: 'Postgres' } });
+  await h.engine.idle();
+  assert.deepEqual(h.runs('chat').map((row) => JSON.parse(row.inputs_json)), [{ said: 'hello', how: 'text' }, { said: 'Postgres', how: 'button' }]);
+  assert.equal(h.triggers.ignoredCounts('chat').heard, undefined, 'a filtered-out event is not counted');
+});
+
+test('events: a bot message into the session that holds the pipeline\'s own step does not trigger it again', async () => {
+  const h = setup();
+  h.create('relay-chat', { triggers: ['{ event: { name: heard, type: bot_message_received, map: { id: event.detail.text } } }'] });
+  const detail = { botId: 'bot_a', botName: 'nightbot', sessionId: 'conv-x', input: 'text', text: 'one' };
+  h.emit({ type: 'bot_message_received', sessionId: 'conv-x', detail });
+  await h.engine.idle();
+  assert.equal(h.runs('relay-chat').length, 1);
+  h.started.at(-1).setSession({ conversationId: 'conv-step', relay: 'relay-a', executor: {} });
+  await h.engine.idle();
+  h.emit({ type: 'bot_message_received', sessionId: 'conv-step', detail: { ...detail, sessionId: 'conv-step', text: 'two' } });
+  assert.equal(h.runs('relay-chat').length, 1, 'no second run');
+  assert.equal(h.triggers.ignoredCounts('relay-chat').heard.count, 1);
 });
 
 test(`pipeline schedule rows do not count toward the ${RELAY_SCHEDULE_LIMITS.perConversation} per conversation`, () => {

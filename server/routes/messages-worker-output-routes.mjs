@@ -1302,6 +1302,10 @@ export function registerMessagesWorkerOutputRoutes(app, deps, shared) {
         });
         const pendingDepth = Number(queueCounts?.().pendingCount || 0);
         sessionWorkerSupervisor?.markIdle?.(ownerSessionId, pendingDepth);
+        // The turn's end, before anything is awaited: a stale worker with a
+        // prompt queued is fenced here, before it can claim it, until its
+        // next heartbeat (worker-recycle-service.mjs, noteTurnEnd).
+        void deps.workerRecycleService?.noteTurnEnd?.(ownerSessionId);
         emitSessionWorkerTelemetry('queue.message.completed', {
           sessionId: ownerSessionId,
           workerId: sessionWorkerRegistry?.getWorker?.(ownerSessionId)?.workerId || null,

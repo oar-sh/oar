@@ -62,6 +62,9 @@ test('the recycle compares with the relay build id and asks the registry, the qu
   const about = sliceBetween('aboutService: createAboutService({', '\n  }),\n});');
   assert.match(about, /hasHeartbeated: sessionWorkerHasHeartbeated,/);
   assert.match(service, /isArchived: \(sid\) => isWorkerSessionArchived\(sid\),/);
+  // The safe point of a busy session reads the relay's activity tracker by
+  // the session's conversation.
+  assert.match(service, /describeActivity: \(sid\) => \{\n\s+const conversationId = workerSessionConversationId\(sid\);\n\s+return conversationId \? deps\.sessionActivityTracker\?\.describe\?\.\(conversationId\) \|\| null : null;/);
   assert.match(service, /stopWorker: recycleWorkerReplacement\.stopWorker,/);
   assert.match(service, /launchWorker: recycleWorkerReplacement\.launchWorker,/);
   // Its own replacement instance: a failed stop's warning names the recycle.
@@ -166,7 +169,24 @@ test('one replacement fence: both replacements, the recycle and /api/pending sha
   const service = wiringSlice('const workerRecycleService = createWorkerRecycleService({', '\n  });');
   assert.match(service, /fence: recycleWorkerReplacement\.fence,/);
   const routeDeps = sliceBetween('const sharedRouteDeps = {', '\n};');
-  assert.match(routeDeps, /\n  workerReplacementFence,\n/);
+  assert.match(routeDeps, /\n  workerReplacementFence, workerRecycleService,\n/);
+});
+
+test('a stale worker is judged at its turn end, before it can claim the next prompt, and on every heartbeat', () => {
+  const read = (name) => fs.readFileSync(path.join(__dirname, 'routes', name), 'utf8').replace(/\r\n/g, '\n');
+  const output = read('messages-worker-output-routes.mjs');
+  const idle = output.indexOf('sessionWorkerSupervisor?.markIdle?.(ownerSessionId, pendingDepth);');
+  const turnEnd = output.indexOf('void deps.workerRecycleService?.noteTurnEnd?.(ownerSessionId);');
+  assert.notEqual(idle, -1);
+  assert.ok(turnEnd > idle && output.slice(idle, turnEnd).indexOf('await ') === -1, 'right after the turn is marked idle, nothing awaited between');
+  const report = read('messages-worker-report-routes.mjs');
+  // Every heartbeat, changed snapshot or not, once it is stored.
+  assert.match(report, /io\.emit\('session_worker_steering', \{ sdkSessionId: requesterSessionId, steering \}\);\n\s*steeringChanged = true;/);
+  assert.match(report, /sessionWorkerSupervisor\?\.noteSessionHeartbeat\?\.\(requesterSessionId\);\n(\s*\/\/.*\n)*\s*void deps\.workerRecycleService\?\.noteHeartbeat\?\.\(requesterSessionId, \{ pid: normalizedRequesterPid, changed: steeringChanged \}\);/);
+  // A prompt queued and deliverable now skips the settle.
+  const service = wiringSlice('const workerRecycleService = createWorkerRecycleService({', '\n  });');
+  assert.match(service, /hasQueuedPrompt: \(sid\) => \{/);
+  assert.match(wiringSource, /FROM queue WHERE conversation_id = \? AND status = 'pending' AND \(next_attempt_at IS NULL OR next_attempt_at <= \?\)/);
 });
 
 test('the recycle stops and launches under the relay-wide launch mutex the sessions routes take', () => {

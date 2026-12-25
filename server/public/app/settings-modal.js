@@ -51,6 +51,7 @@ import {
 } from './claude-background-command-limit-options.mjs';
 import { DEFAULT_TASK_STALL_MINUTES } from './task-console-render.mjs';
 import { setTaskStallThreshold } from './background-tasks-view.mjs';
+import { refreshIdleWorkerStopSetting, syncIdleWorkerStopSlider } from './idle-worker-stop-settings-ui.mjs';
 import { refreshRelayRestartMaxWaitSetting } from './relay-restart-ui.js';
 import { syncFontScaleSelect } from './font-scaling.js';
 import { syncInstalledAppUiState, syncPwaAppNameInput } from './pwa-install.js';
@@ -2025,6 +2026,8 @@ export function openSettingsModal(tab, providerTab) {
   void refreshBackgroundTaskTimeoutSetting();
   syncTaskStallMinutesSlider();
   void refreshTaskStallMinutesSetting();
+  syncIdleWorkerStopSlider();
+  void refreshIdleWorkerStopSetting();
   syncRestartResumeToggle();
   void refreshRestartResumeSetting();
   syncSubagentRecordRetentionSelect();

@@ -1,8 +1,8 @@
 'use strict';
 
-// Four of the relay's own settings in app_settings, read and written for
+// Five of the relay's own settings in app_settings, read and written for
 // their Settings routes (routes/settings-routes.mjs) and the services that
-// follow them:
+// follow them (the fifth, idle_worker_stop_hours, is at the end):
 //
 //   - background_task_timeout_minutes: when a background task is stopped;
 //   - the task stall minutes: when the panel marks a background task quiet;
@@ -33,6 +33,11 @@ import {
   parseProjectPlacementUpdate,
   readProjectPlacement,
 } from './project-placement.mjs';
+import {
+  IDLE_WORKER_STOP_SETTING_KEY,
+  parseIdleWorkerStopHoursUpdate,
+  readIdleWorkerStopHoursSetting,
+} from '../public/app/idle-worker-stop-setting.mjs';
 
 export const BACKGROUND_TASK_TIMEOUT_SETTING_KEY = 'background_task_timeout_minutes';
 
@@ -88,6 +93,20 @@ export function createRelaySettingAccessors({ readSetting, getStmts, nowIso = ()
     return { ok: true, enabled: parsed.enabled };
   }
 
+  // "Stop idle session workers after N hours" (0: Never, the default).
+  function getIdleStopHours() {
+    return readIdleWorkerStopHoursSetting(readSetting(IDLE_WORKER_STOP_SETTING_KEY));
+  }
+
+  function setIdleStopHours(value) {
+    const write = upsert();
+    if (!write) return { ok: false, error: 'Idle stop settings are unavailable' };
+    const parsed = parseIdleWorkerStopHoursUpdate(value);
+    if (!parsed.ok) return parsed;
+    write(IDLE_WORKER_STOP_SETTING_KEY, String(parsed.hours), nowIso());
+    return { ok: true, hours: parsed.hours };
+  }
+
   // Where a new milestone or slice goes: { milestones, slices }, each bottom or top.
   function getProjectPlacement() {
     return readProjectPlacement(readSetting(PROJECT_PLACEMENT_SETTING_KEY));
@@ -111,5 +130,7 @@ export function createRelaySettingAccessors({ readSetting, getStmts, nowIso = ()
     setRestartResumeEnabled,
     getProjectPlacement,
     setProjectPlacement,
+    getIdleStopHours,
+    setIdleStopHours,
   };
 }

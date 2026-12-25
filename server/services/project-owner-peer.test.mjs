@@ -13,7 +13,7 @@ import { applySchema } from '../db-schema.mjs';
 import { PROJECT_ERRORS as E } from './project-service.mjs';
 import { PROJECTS_WITH_GROUP_LINKS } from './project-group-links.mjs';
 import { PEER_HANDLER_PERMISSION } from './project-peer.mjs';
-import { PROJECTS_WITH_OWNER_PAGE } from './project-remote.mjs';
+import { PROJECTS_WITH_OWNER_PAGE, PROJECTS_WITH_SLICE_TARGET } from './project-remote.mjs';
 import { AUTH_PERSON_REQUIRED, OWNER_PAGE_ACTION, OWNER_WRITE_ACTION, ownerOpsFor } from './project-owner-peer.mjs';
 import { createProjectParts, createProjectTool } from './project-tool.mjs';
 import { tagPrincipal } from './relay-principal.mjs';
@@ -138,7 +138,9 @@ test('owner_write is a tracker write; this relay announces the owner page\'s tra
     logger: quiet,
     randomUUID: () => SELF,
   });
-  assert.equal(registry.selfIdentity().remoteRelays.projects, PROJECTS_WITH_GROUP_LINKS);
+  // The newest level it takes: a slice's own target branch (6), past group links.
+  assert.ok(registry.selfIdentity().remoteRelays.projects > PROJECTS_WITH_GROUP_LINKS);
+  assert.equal(registry.selfIdentity().remoteRelays.projects, PROJECTS_WITH_SLICE_TARGET);
 });
 
 test('admission: no key, a stale key and the inbound switch refuse before any handler runs', async () => {

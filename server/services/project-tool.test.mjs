@@ -1628,3 +1628,151 @@ test('ask with stub on a relay without the ask service answers unsupported and f
   assert.equal(asked.body.code, CODES.unsupported);
   assert.equal(ctx.slice('ps-0001'), undefined);
 });
+
+// ─── A slice's own target branch ─────────────────────────────────────────────
+
+const SIDE = 'side/keep';
+// A checker that answers by the branch it is asked about: a commit is on a
+// branch when `on` lists it there, else not on target, with that branch's ref.
+function branchChecker(on) {
+  const calls = [];
+  return {
+    calls,
+    async checkCommit(input) {
+      calls.push(input);
+      const branch = input.repo.branch;
+      const found = (on[branch] || []).includes(input.commit);
+      return { result: found ? 'ok' : 'not_on_target', remote: 'origin', ref: `refs/remotes/origin/${branch}`, checkedAt: CHECKED_AT };
+    },
+  };
+}
+
+const watchBody = (ctx) => JSON.parse(ctx.db.prepare("SELECT body_json FROM project_outbox WHERE kind = 'recheck' ORDER BY seq DESC LIMIT 1").get().body_json);
+
+test('a slice without a target branch is checked on the project\'s target, as before, and its refusal names that branch', async () => {
+  const checker = branchChecker({ main: [COMMIT] });
+  const ctx = setup({ repo: REPO, checker });
+  implementedByWorker(ctx);
+  assert.equal((await ctx.run('read_project', { project: 'garden', slice: 's2' })).body.slice.targetBranch, null);
+  const verified = await ctx.run('update_slice', { project: 'garden', slice: 's2', state: 'verified', check_note: 'ran the tests', commit: COMMIT });
+  assert.equal(verified.status, 200, JSON.stringify(verified.body));
+  assert.equal(checker.calls.at(-1).repo.branch, 'main');
+  assert.equal(JSON.parse(ctx.slice('s2').merged_json).branch, 'main');
+  assert.equal('targetBranch' in watchBody(ctx), false, 'the watch body is as before');
+
+  const refusing = setup({ repo: REPO, checker: branchChecker({ [SIDE]: [COMMIT] }) });
+  implementedByWorker(refusing);
+  const refused = await refusing.run('update_slice', { project: 'garden', slice: 's2', state: 'verified', check_note: 'ran the tests', commit: COMMIT });
+  assert.equal(refused.status, 409, JSON.stringify(refused.body));
+  assert.equal(refused.body.code, E.commitCheckFailed);
+  assert.match(refused.body.error, /not on origin\/main as the verifier's checkout last fetched it/);
+  assert.equal(refusing.slice('s2').state, 'implemented');
+});
+
+test('a slice with its own target branch is verified against that branch: ok there, refused on the project\'s target, naming its branch', async () => {
+  const checker = branchChecker({ [SIDE]: [COMMIT] });
+  const ctx = setup({ repo: REPO, checker, rightLevels: { slices: 'always' } });
+  implementedByWorker(ctx);
+  const set = await ctx.run('update_slice', { project: 'garden', slice: 's2', target_branch: SIDE });
+  assert.equal(set.status, 200, JSON.stringify(set.body));
+  assert.deepEqual(set.body.done.map((step) => step.step), ['target_branch']);
+  assert.equal(ctx.slice('s2').target_branch, SIDE);
+  const verified = await ctx.run('update_slice', { project: 'garden', slice: 's2', state: 'verified', check_note: 'ran the tests', commit: COMMIT });
+  assert.equal(verified.status, 200, JSON.stringify(verified.body));
+  assert.equal(checker.calls.at(-1).repo.branch, SIDE);
+  assert.equal(checker.calls.at(-1).repo.url, REPO.url, 'the project\'s repository, the slice\'s branch');
+  assert.equal(ctx.slice('s2').commit_check, 'ok');
+  assert.equal(JSON.parse(ctx.slice('s2').merged_json).branch, SIDE, 'the merged mark names the slice\'s branch');
+  assert.deepEqual({ repo: watchBody(ctx).repo, targetBranch: watchBody(ctx).targetBranch }, { repo: REPO, targetBranch: SIDE }, 'the drift watch checks the same branch');
+
+  // Only on the project's target (or anywhere else): refused, naming the slice's branch.
+  const other = setup({ repo: REPO, checker: branchChecker({ main: [COMMIT] }), rightLevels: { slices: 'always' } });
+  implementedByWorker(other);
+  await other.run('update_slice', { project: 'garden', slice: 's2', target_branch: SIDE });
+  const refused = await other.run('update_slice', { project: 'garden', slice: 's2', state: 'verified', check_note: 'ran the tests', commit: COMMIT });
+  assert.equal(refused.status, 409, JSON.stringify(refused.body));
+  assert.equal(refused.body.code, E.commitCheckFailed);
+  assert.match(refused.body.error, /not on origin\/side\/keep as the verifier's checkout last fetched it/);
+  assert.equal(other.slice('s2').state, 'implemented');
+});
+
+test('target_branch with a state in the same call: the check runs on the branch it sets', async () => {
+  const checker = branchChecker({ [SIDE]: [COMMIT] });
+  const ctx = setup({ repo: REPO, checker, rightLevels: { slices: 'always' } });
+  implementedByWorker(ctx);
+  const both = await ctx.run('update_slice', { project: 'garden', slice: 's2', target_branch: SIDE, state: 'verified', check_note: 'ran the tests', commit: COMMIT });
+  assert.equal(both.status, 200, JSON.stringify(both.body));
+  assert.deepEqual(both.body.done.map((step) => step.step), ['target_branch', 'state']);
+  assert.equal(checker.calls.at(-1).repo.branch, SIDE);
+  assert.equal(ctx.slice('s2').state, 'verified');
+  assert.equal(JSON.parse(ctx.slice('s2').merged_json).branch, SIDE);
+});
+
+test('merged uses the same branch: refused when the commit is only on the project\'s target, marked on the slice\'s branch', async () => {
+  let on = { main: [COMMIT] };
+  const checker = branchChecker(new Proxy({}, { get: (_, branch) => on[branch] }));
+  const ctx = setup({ repo: REPO, checker, rightLevels: { slices: 'always' } });
+  implementedByWorker(ctx);
+  await ctx.run('update_slice', { project: 'garden', slice: 's2', target_branch: SIDE });
+  const refused = await ctx.run('update_slice', { project: 'garden', slice: 's2', merged: { commit: COMMIT } });
+  assert.equal(refused.body.code, E.commitCheckFailed, JSON.stringify(refused.body));
+  assert.match(refused.body.error, /not on origin\/side\/keep/);
+  assert.equal(checker.calls.at(-1).repo.branch, SIDE);
+  assert.equal(ctx.slice('s2').merged_json, null);
+  on = { [SIDE]: [COMMIT] };
+  const marked = await ctx.run('update_slice', { project: 'garden', slice: 's2', merged: { commit: COMMIT } });
+  assert.equal(marked.status, 200, JSON.stringify(marked.body));
+  assert.equal(JSON.parse(ctx.slice('s2').merged_json).branch, SIDE);
+  assert.equal(JSON.parse(ctx.slice('s2').merged_json).check.ref, 'refs/remotes/origin/side/keep');
+});
+
+test('setting or clearing target_branch needs the planning right; a bad branch is refused before anything is written', async () => {
+  const refused = setup({ repo: REPO, rightAnswer: { approved: false } });
+  const before = refused.history();
+  for (const args of [
+    { project: 'garden', slice: 's1', target_branch: SIDE },
+    { project: 'garden', slice: 's1', target_branch: '' },
+    { project: 'garden', slices: { add: [{ milestone: 'm1', key: 's9', title: 'Hedge', target_branch: SIDE }] } },
+  ]) {
+    const answer = await refused.run(args.slices ? 'update_project' : 'update_slice', args);
+    assert.equal(answer.status, 403, JSON.stringify(answer.body));
+    assert.equal(answer.body.code, E.rightRequired);
+  }
+  assert.deepEqual(refused.rightCards, ['slices', 'slices', 'slices']);
+  assert.equal(refused.history(), before);
+  assert.equal(refused.slice('s1').target_branch, null);
+
+  const ctx = setup({ repo: REPO, rightLevels: { slices: 'always' } });
+  for (const bad of ['a..b', 'has space', '-x', 'ends/']) {
+    const answer = await ctx.run('update_slice', { project: 'garden', slice: 's1', target_branch: bad });
+    assert.equal(answer.status, 400, `${bad}: ${JSON.stringify(answer.body)}`);
+    assert.equal(answer.body.code, E.invalid);
+  }
+  const wrongType = await ctx.run('update_slice', { project: 'garden', slice: 's1', target_branch: 7 });
+  assert.equal(wrongType.status, 400);
+  assert.match(wrongType.body.error, /target_branch must be text/);
+  await ctx.run('update_slice', { project: 'garden', slice: 's1', target_branch: SIDE });
+  assert.equal(ctx.slice('s1').target_branch, SIDE);
+  for (const clear of ['', null]) {
+    await ctx.run('update_slice', { project: 'garden', slice: 's1', target_branch: SIDE });
+    const cleared = await ctx.run('update_slice', { project: 'garden', slice: 's1', target_branch: clear });
+    assert.equal(cleared.status, 200, JSON.stringify(cleared.body));
+    assert.equal(ctx.slice('s1').target_branch, null, `cleared by ${JSON.stringify(clear)}`);
+  }
+  const row = ctx.db.prepare("SELECT * FROM project_history WHERE action = 'slice.update' ORDER BY seq DESC LIMIT 1").get();
+  assert.deepEqual([JSON.parse(row.before_json).targetBranch, JSON.parse(row.after_json).targetBranch], [SIDE, null]);
+});
+
+test('read_project shows a slice\'s target branch in the full, slice and compact views; slices.add takes it', async () => {
+  const ctx = setup({ repo: REPO, rightLevels: { slices: 'always' } });
+  const added = await ctx.run('update_project', { project: 'garden', slices: { add: [{ milestone: 'm1', key: 's3', title: 'Hedge', target_branch: SIDE }] } });
+  assert.equal(added.status, 200, JSON.stringify(added.body));
+  assert.equal(ctx.slice('s3').target_branch, SIDE);
+  const full = await ctx.run('read_project', { project: 'garden' });
+  const slices = full.body.milestones[0].slices;
+  assert.deepEqual(slices.map((slice) => [slice.key, slice.targetBranch]), [['s1', null], ['s2', null], ['s3', SIDE]]);
+  assert.equal((await ctx.run('read_project', { project: 'garden', slice: 's3' })).body.slice.targetBranch, SIDE);
+  const compact = (await ctx.run('read_project', { project: 'garden', view: 'compact' })).body.milestones[0].slices;
+  assert.equal(compact.find((slice) => slice.key === 's3').targetBranch, SIDE);
+  assert.equal('targetBranch' in compact.find((slice) => slice.key === 's1'), false, 'compact names it only when set');
+});

@@ -1405,6 +1405,14 @@
     line-height: 1.25;
     vertical-align: middle;
   }
+  .conv-awake-marker {
+    flex: 0 0 auto;
+    color: var(--muted, currentColor);
+    font-size: var(--fs-ui-chip);
+    line-height: 1.25;
+    vertical-align: middle;
+    opacity: 0.8;
+  }
   .conv-provider-indicator[data-provider="github"] { color: var(--provider-github); }
   .conv-provider-indicator[data-provider="openai"] { color: var(--provider-openai); }
   .conv-provider-indicator[data-provider="openai-image"] { color: var(--provider-openai-image); }
@@ -9944,6 +9952,19 @@
             >
           </div>
           <div class="settings-help settings-gap-xs">A shell or Monitor task that has written no output for this long gets an amber "no output for N min" note in the composer panel and its console. A setting of this relay.</div>
+          <div class="settings-row settings-row-column settings-gap">
+            <label for="idle-worker-stop-slider">Stop idle session workers after <span id="idle-worker-stop-value">Never</span></label>
+            <input
+              id="idle-worker-stop-slider"
+              type="range"
+              min="1"
+              max="25"
+              step="1"
+              value="25"
+              aria-label="Hours a session may be idle before its worker is stopped; the last step is never"
+            >
+          </div>
+          <div class="settings-help settings-gap-xs">Stops the worker of a session idle this long; the session wakes on its next message. Sessions kept awake (🧠 settings), and those that watch other sessions or get relay schedules, are never stopped. A setting of this relay.</div>
           <div class="settings-row settings-gap">
             <label for="subagent-record-retention-select">Keep sub-agent tool output</label>
             <select id="subagent-record-retention-select" onchange="updateSubagentRecordRetentionSetting(this.value)" aria-label="Keep sub-agent tool output">

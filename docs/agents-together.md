@@ -510,6 +510,8 @@ that conversation, whoever asked for it, so restarts cannot chain into a loop; t
 and a `once` subscription held back this way ends. This one needs no approval card when it names no
 sessions (it watches no session), and it is for this relay only.
 
+**A message from a linked bot chat.** `bot_message_received` in `events` (no sessions needed, never part of the default, this relay only) tells an agent when a linked bot chat (Telegram) sends the relay a text or presses a card's button: the bot, the session it went to, how it came, and the text clipped to the event limits with a preview; the message still reaches its session as before.
+
 **A project's changes.** An agent can also watch a [project](#projects): `project_changed` in
 `events` with `project` (its key or id). Such a subscription watches that project only: no sessions,
 no `all`, no other events and no heartbeat, and `project_changed` is never part of the default. It
@@ -840,6 +842,16 @@ stored as pending (fetch the checkout and send it again to check now), and a com
 or not on the target branch is refused. The mark (commit, branch, when and by whom) shows next to
 the slice's state on the project's page and in the compact read, and stays when the slice is
 reopened. A paired relay on an older OAR answers that it was not applied.
+
+**A slice's own target branch.** Some slices' work is meant to stay on another branch than the
+project's target. Such a slice can name its own target branch: `update_slice {target_branch}` or
+`target_branch` on an item of `slices.add` (the right to plan a project; `""` or `null` clears it).
+The commit checks of verified and merged then run against that branch instead of the project's, and
+a refusal names the branch that was checked. A slice without one is checked against the project's
+target, as before. Changing it withdraws a verification waiting on the owner, and a check made
+against another branch is not taken. A project's home relay on an older OAR refuses the field;
+nothing is sent. The slice's details on the project's page show the branch when it differs from
+the project's.
 
 **Projects on a paired relay.** The same actions work on a paired relay's projects, with `relay`
 naming it. The relay that keeps a project reads it, decides and writes; the calling relay never keeps

@@ -86,7 +86,7 @@ const LOOP_GUARD = { id: 'ask_fixture02', conversationId: NIGHT, prompt: 'Let it
 const MIRROR = { id: 'ask_fixture03', conversationId: NIGHT, prompt: 'Over there?', options: ['Yes'], choices: ['Yes'], relayId: 'relay-fixture-b' };
 const DONE = { id: 'ask_fixture04', conversationId: NIGHT, prompt: 'Old one?', options: ['Yes'], choices: ['Yes'], status: 'answered' };
 
-function setup({ asks = [PLAIN, LOOP_GUARD, MIRROR, DONE], loopback = fakeLoopback(), links = true } = {}) {
+function setup({ asks = [PLAIN, LOOP_GUARD, MIRROR, DONE], loopback = fakeLoopback(), links = true, events = null } = {}) {
   const db = new Database(':memory:');
   db.pragma('foreign_keys = ON');
   applySchema(db);
@@ -106,7 +106,7 @@ function setup({ asks = [PLAIN, LOOP_GUARD, MIRROR, DONE], loopback = fakeLoopba
   const relayAsks = fakeRelayAsks(asks);
   const lines = [];
   const logger = { log: (text) => lines.push(String(text)), warn: (text) => lines.push(String(text)) };
-  const inbound = createBotInbound({ db, messages, relayAsks, loopback, logger });
+  const inbound = createBotInbound({ db, messages, relayAsks, loopback, logger, events });
   const api = fakeApi();
   let updateId = 1000;
   const bot = () => repository.get('bot_a');
@@ -488,4 +488,148 @@ test('the wiring hands each update of the linked chat to inbound; the token neve
     assert.equal(line.includes(encodeURIComponent(TOKEN)), false);
   }
   assert.ok(calls.every((call) => call.method !== 'sendMessage'), 'nothing echoed');
+});
+
+// ── bot_message_received ─────────────────────────────────────────────────────
+
+function fakeEvents({ fail = false } = {}) {
+  const recorded = [];
+  return {
+    recorded,
+    recordBotMessage(detail) {
+      if (fail) throw new Error('the event store is gone');
+      recorded.push(detail);
+      return 1;
+    },
+  };
+}
+
+test('bot_message_received: a free text raises one event with the bot, the session it went to, the text and a preview', async () => {
+  const events = fakeEvents();
+  const ctx = setup({ events });
+  await ctx.send('Ship the  night\nbuild', { date: 1797379200 });
+  assert.equal(ctx.loopback.requests.length, 1, 'delivered as before');
+  assert.equal(events.recorded.length, 1);
+  const [detail] = events.recorded;
+  assert.deepEqual(detail, {
+    botId: 'bot_a',
+    botName: 'bot_a',
+    botKind: 'telegram',
+    chatKind: 'private',
+    sessionId: NIGHT,
+    messageId: detail.messageId,
+    at: new Date(1797379200 * 1000).toISOString(),
+    input: 'text',
+    text: 'Ship the  night\nbuild',
+    preview: 'Ship the night build',
+  });
+  assert.match(detail.messageId, /^\d+$/);
+  // No token, no chat id anywhere in it.
+  const json = JSON.stringify(detail);
+  assert.equal(json.includes(String(CHAT)), false);
+  assert.equal(json.includes(TOKEN.slice(TOKEN.indexOf(':') + 1)), false);
+});
+
+test('bot_message_received: a button press raises one event with the pressed label and the card\'s session', async () => {
+  const events = fakeEvents();
+  const ctx = setup({ events });
+  ctx.messages.record({ botId: 'bot_a', chatId: String(CHAT), messageId: 170, conversationId: NIGHT, askId: 'ask_fixture01', kind: 'ask' });
+  await ctx.inbound.handleUpdate({
+    bot: ctx.bot(),
+    api: ctx.api,
+    update: {
+      update_id: 5001,
+      callback_query: {
+        id: 'cb-5001',
+        data: 'm:1',
+        message: { message_id: 170, chat: { id: CHAT, type: 'private' }, reply_markup: { inline_keyboard: [[{ text: 'Postgres', callback_data: 'm:0' }, { text: 'SQLite', callback_data: 'm:1' }]] } },
+      },
+    },
+  });
+  assert.deepEqual(ctx.relayAsks.answered.map((one) => one.choice), ['SQLite'], 'answered as before');
+  assert.equal(events.recorded.length, 1);
+  const [detail] = events.recorded;
+  assert.equal(detail.input, 'button');
+  assert.equal(detail.text, 'SQLite');
+  assert.equal(detail.sessionId, NIGHT);
+  assert.equal(detail.messageId, '170');
+  assert.equal(JSON.stringify(detail).includes(String(CHAT)), false);
+  // A press no card here takes still is a press: heard, without an answer.
+  await ctx.press('x:9', 999);
+  assert.equal(events.recorded.length, 2);
+  assert.equal(events.recorded[1].input, 'button');
+  assert.equal(events.recorded[1].sessionId, undefined);
+});
+
+test('bot_message_received: a long text is clipped to the event limit and marked; commands, non-text and a redelivered update raise none', async () => {
+  const events = fakeEvents();
+  const ctx = setup({ events });
+  await ctx.send('x'.repeat(5000));
+  const [detail] = events.recorded;
+  assert.equal(Array.from(detail.text).length, 2000);
+  assert.ok(detail.text.endsWith('…'));
+  assert.equal(detail.truncated, true);
+  assert.equal(Array.from(detail.preview).length, 300);
+  assert.equal(ctx.loopback.requests[0].body.text.length, 5000, 'the session still gets it whole');
+  await ctx.send('/status');
+  await ctx.send(undefined, { photo: [{ file_id: 'p' }] });
+  assert.equal(events.recorded.length, 1);
+  const dup = setup({ events, loopback: fakeLoopback({ fail: Object.assign(new Error('dup'), { status: 409, detail: 'DUPLICATE_MESSAGE_ID' }) }) });
+  await dup.send('again');
+  assert.equal(events.recorded.length, 1, 'taken already, heard already');
+});
+
+test('bot_message_received: a text that went nowhere is heard without a session; a failing recorder changes no delivery', async () => {
+  const events = fakeEvents();
+  const lonely = setup({ events, links: false });
+  await lonely.send('anyone?');
+  assert.deepEqual(lonely.api.texts(), [NO_DEFAULT_TEXT]);
+  assert.equal(events.recorded.length, 1);
+  assert.equal(events.recorded[0].sessionId, undefined);
+
+  const broken = setup({ events: fakeEvents({ fail: true }) });
+  await broken.send('Hello');
+  assert.equal(broken.loopback.requests.length, 1);
+  assert.equal(broken.loopback.requests[0].body.conversationId, NIGHT);
+  assert.deepEqual(broken.api.texts(), [], 'nothing echoed');
+  assert.ok(broken.lines.some((line) => line.includes('bot_message_received not recorded')));
+  broken.messages.record({ botId: 'bot_a', chatId: String(CHAT), messageId: 171, conversationId: NIGHT, askId: 'ask_fixture01', kind: 'ask' });
+  await broken.press('m:0', 171);
+  assert.deepEqual(broken.relayAsks.answered.map((one) => one.choice), ['Postgres']);
+  assert.deepEqual(broken.api.toasts(), ['Answered: Postgres']);
+});
+
+test('bot_message_received: a card answered after a compaction names the ask\'s session now; a refused answer names none; a redelivered press is raised once', async () => {
+  const events = fakeEvents();
+  // The compaction moved the pending asks to the successor (CACHE here); the
+  // bot_messages rows still name the predecessor (NIGHT).
+  const moved = (ask) => ({ ...ask, conversationId: CACHE });
+  const ctx = setup({ events, asks: [moved(PLAIN), moved({ ...PLAIN, id: 'ask_fixture05' }), DONE] });
+  ctx.messages.record({ botId: 'bot_a', chatId: String(CHAT), messageId: 180, conversationId: NIGHT, askId: 'ask_fixture01', kind: 'ask' });
+  ctx.messages.record({ botId: 'bot_a', chatId: String(CHAT), messageId: 181, conversationId: NIGHT, askId: 'ask_fixture05', kind: 'card' });
+  ctx.messages.record({ botId: 'bot_a', chatId: String(CHAT), messageId: 182, conversationId: NIGHT, askId: 'ask_fixture04', kind: 'ask' });
+  const pressAgain = (updateId) => ctx.inbound.handleUpdate({
+    bot: ctx.bot(),
+    api: ctx.api,
+    update: { update_id: updateId, callback_query: { id: `cb-${updateId}`, data: 'm:0', message: { message_id: 180, chat: { id: CHAT, type: 'private' } } } },
+  });
+  await pressAgain(6001);
+  assert.equal(events.recorded.length, 1);
+  assert.equal(events.recorded[0].sessionId, CACHE, 'the successor answered it');
+  assert.equal(events.recorded[0].text, 'Postgres');
+  await pressAgain(6001);
+  assert.equal(events.recorded.length, 1, 'the same update again is not raised twice');
+
+  await ctx.send('Use SQLite', { reply_to_message: { message_id: 181 } });
+  assert.equal(events.recorded.length, 2);
+  assert.equal(events.recorded[1].sessionId, CACHE);
+  assert.equal(events.recorded[1].input, 'text');
+
+  // A closed card: the reply and the press are heard, but reached no session.
+  await ctx.send('Too late', { reply_to_message: { message_id: 182 } });
+  await ctx.press('m:0', 182);
+  assert.equal(events.recorded.length, 4);
+  assert.equal(events.recorded[2].sessionId, undefined);
+  assert.equal(events.recorded[3].sessionId, undefined);
+  assert.equal(ctx.loopback.requests.length, 0, 'card answers are no prompts');
 });

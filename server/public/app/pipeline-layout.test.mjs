@@ -1,16 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { JSDOM } from 'jsdom';
 
 import { parsePipelineText } from '../../../shared/pipeline-format.mjs';
 import { pipelineSchema } from '../../routes/pipeline-routes.mjs';
-import { nodeSize, renderCanvas, routeCanvas } from './pipeline-canvas.mjs';
+import { arrangeAgain, nodeSize, renderCanvas, routeCanvas } from './pipeline-canvas.mjs';
 import { LAYOUT_GAPS, PADDING, labelBox, layeredLayout, lineHitsBox, orthogonalPath, placeLabels, routeEdges, routingStats, simplifyPoints, spreadShared } from './pipeline-layout.mjs';
 import { benchRouting, generatedPipelineText, scatteredPositions } from '../../../scripts/pipeline-routing-bench.mjs';
 import { INPUTS_NODE, arrangeModel, arrangedPositions, layoutOf, withAutoLayout } from './pipeline-model-edit.mjs';
 
-// Arrange and the routing: lines clear of the cards, gaps kept, the same
-// answer every time, and positions written by hand left as they are.
+// The layout in columns and the routing: lines clear of the cards, gaps kept,
+// the same answer every time, and positions written by hand left as they are.
+// Where Arrange puts the cards from there: pipeline-place.test.mjs.
 
 const { document: doc } = new JSDOM('<!doctype html><body></body>').window;
 const schema = JSON.parse(JSON.stringify(pipelineSchema()));
@@ -116,14 +118,20 @@ test('Arrange: every node gets a place, no two boxes closer than the row gap, co
   for (const [, at] of positions) assert.ok(at.every(Number.isInteger));
 });
 
-test('Arrange is the same every time', () => {
+const generated = (count) => parsePipelineText(generatedPipelineText(count)).model;
+
+test('Arrange: the same every time, pinned', () => {
+  const digest = (positions) => createHash('sha256').update(JSON.stringify([...positions])).digest('hex');
+  assert.equal(digest(arrangedPositions(MODEL, schema)), '6b08632b7832b8c5601fc7e3cbc715b166cf249b8b1dbe5d762af1b8bd04a944');
+  assert.equal(digest(arrangedPositions(generated(20), schema)), '84aae286de71db951aa44d144e645614dba07085dc515e96fd44a385238a506f');
+  assert.equal(digest(arrangedPositions(generated(60), schema)), 'c9540b0845a88a92b71afa861a8d614d6b26f8242c6dd9c628eeaef5c2df2144');
   assert.deepEqual([...arrangedPositions(MODEL, schema)], [...arrangedPositions(MODEL, schema)]);
   const a = routeCanvas(MODEL, schema, arrangedPositions(MODEL, schema));
   const b = routeCanvas(MODEL, schema, new Map([...arrangedPositions(MODEL, schema)]));
   assert.deepEqual([...a.wires], [...b.wires]);
 });
 
-test('arranged: no wire or route runs behind a card, and the route labels do not overlap', () => {
+test('Arrange: no wire or route runs behind a card, and the route labels do not overlap', () => {
   const { boxes, routes } = assertClear(MODEL, arrangedPositions(MODEL, schema));
   const placed = routes.filter((route) => route.label).map(({ edge, label }) => labelBox(edge.label, label.x, label.y));
   for (let a = 0; a < placed.length; a++) {
@@ -138,7 +146,7 @@ test('arranged: no wire or route runs behind a card, and the route labels do not
   }
 });
 
-test('arranged: no line runs through a route label', () => {
+test('Arrange: no line runs through a route label', () => {
   const { wires, routes } = routeCanvas(MODEL, schema, arrangedPositions(MODEL, schema));
   const lines = [...wires.values(), ...routes.map((route) => route.points)];
   for (const { edge, label } of routes.filter((route) => route.label)) {
@@ -147,7 +155,7 @@ test('arranged: no line runs through a route label', () => {
   }
 });
 
-test('arranged: no two lines run side by side closer than the spread', () => {
+test('Arrange: no two lines run side by side closer than the spread', () => {
   const { wires, routes } = routeCanvas(MODEL, schema, arrangedPositions(MODEL, schema));
   const lines = [...wires.values(), ...routes.map((route) => route.points)];
   const stretches = lines.flatMap((points, line) => (points.curve ? [] : points).slice(1).map((b, k) => {
@@ -166,7 +174,7 @@ test('arranged: no two lines run side by side closer than the spread', () => {
   }
 });
 
-test('arranged generated pipelines: no more bends or close parallel lines than the plain search gives', () => {
+test('Arrange, generated pipelines: no more bends or close parallel lines than the plain search gives', () => {
   // Sums over seeds 1–5 as the search with no lean toward the goal drew them
   // (bends; pairs of lines more than 20 side by side less than 6 apart), plus
   // a small margin. A search that leans toward the goal too early draws far more.
@@ -202,7 +210,7 @@ test('arranged generated pipelines: no more bends or close parallel lines than t
   }
 });
 
-test('arranged: no line crosses the straight last piece of another, and clear lines keep the S curve', () => {
+test('Arrange: no line crosses the straight last piece of another, and clear lines keep the S curve', () => {
   const models = [MODEL, parsePipelineText(generatedPipelineText(60, 1)).model];
   for (const model of models) {
     const { wires, routes } = routeCanvas(model, schema, arrangedPositions(model, schema), { budgetMs: Infinity });
@@ -234,6 +242,16 @@ test('placeLabels: a label moves off a line that crosses its first place', () =>
   assert.equal(lineHitsBox(across, labelBox('go', at.x, at.y)), false);
 });
 
+test('placeLabels: the place is clear as it is drawn, in whole units', () => {
+  // Beside the route at 200.6 the label would just miss the line on its right; moved to a whole unit it would touch it.
+  const route = [[200.6, 0], [200.6, 100]];
+  const right = labelBox('go', 206.6, 0);
+  const beside = [[right.x + right.width + 0.2, 0], [right.x + right.width + 0.2, 100]];
+  const at = placeLabels([{ id: 'r', text: 'go', points: route }], new Map(), [route, beside]).get('r');
+  assert.ok(Number.isInteger(at.x) && Number.isInteger(at.y));
+  for (const line of [route, beside]) assert.equal(lineHitsBox(line, labelBox('go', at.x, at.y)), false);
+});
+
 test('hand-placed, crowded positions (a column of cards like the old layout): the lines still go round', () => {
   // The old auto layout: columns 260 apart, rows 150 apart in file order.
   const old = { inputs: [40, 40], start: [300, 40], plan: [300, 250], wanted: [670, 40], announce: [670, 250], idle: [1040, 40], go: [300, 460], check: [300, 680], due: [670, 460], tell: [670, 680], mark: [1040, 250], done: [300, 890] };
@@ -243,7 +261,7 @@ test('hand-placed, crowded positions (a column of cards like the old layout): th
   assertClear(model, positions);
 });
 
-test('random graphs, arranged: lines clear of every card', () => {
+test('random graphs in columns: lines clear of every card', () => {
   let seed = 7;
   const random = () => {
     seed = (seed * 1103515245 + 12345) % 2147483648;
@@ -346,7 +364,7 @@ test('spreadShared: a stretch whose move would cross a card stays where it was',
 });
 
 test('routing: big and scattered canvases, no searched line through a card', () => {
-  // Arranged at 100 and 150 segments, and cards strewn at random (at least 30
+  // In columns at 100 and 150 segments, and cards strewn at random (at least 30
   // apart) at 60 and 100. Only a line that took the cheap way may cross a card.
   const cases = [[100, 0], [150, 0], [60, 1], [60, 2], [60, 3], [100, 1], [100, 2]];
   for (const [size, seed] of cases) {
@@ -359,7 +377,7 @@ test('routing: big and scattered canvases, no searched line through a card', () 
       ...routes.filter((_, index) => !cheap.has(`r:${index}`)).map((route) => route.points),
     ];
     const through = searched.filter((points) => [...boxes.values()].some((box) => lineHitsBox(points, box)));
-    assert.equal(through.length, 0, `${size} segments, ${seed ? `scattered (seed ${seed})` : 'arranged'}: ${through.length} searched lines through a card`);
+    assert.equal(through.length, 0, `${size} segments, ${seed ? `scattered (seed ${seed})` : 'in columns'}: ${through.length} searched lines through a card`);
   }
 });
 
@@ -398,13 +416,110 @@ test('orthogonalPath rounds the corners; simplifyPoints drops the middle of stra
 });
 
 test('the canvas: orthogonal wire paths, routes with arrows and their labels, and the Arrange button in the editor only', () => {
-  const model = withAutoLayout(MODEL, schema);
+  const model = { ...MODEL, layout: Object.fromEntries(arrangedPositions(MODEL, schema)) };
   const editor = renderCanvas(doc, { model, schema, arrange: true });
   assert.ok(editor.querySelector('[data-canvas-action="arrange"]'));
   const wire = editor.querySelector('.pipeline-wire[data-wire="check.report>mark.report"]');
   assert.match(wire.getAttribute('d'), /^M [\d.]+ [\d.]+ L/);
   assert.equal(editor.querySelectorAll('.pipeline-route').length, 10);
   assert.equal(editor.querySelectorAll('.pipeline-route-label').length, 10);
-  assert.equal(renderCanvas(doc, { model, schema, arrange: true, readOnly: true }).querySelector('[data-canvas-action="arrange"]'), null);
-  assert.equal(renderCanvas(doc, { model, schema }).querySelector('[data-canvas-action="arrange"]'), null);
+  assert.equal(editor.querySelector('[data-canvas-action="arrange-plus"]').textContent, 'Arrange+');
+  assert.match(editor.querySelector('[data-canvas-action="arrange"]').title, /in columns.*each press/);
+  assert.match(editor.querySelector('[data-canvas-action="arrange-plus"]').title, /lines run clear.*each press/);
+  for (const action of ['arrange', 'arrange-plus']) {
+    assert.equal(renderCanvas(doc, { model, schema, arrange: true, readOnly: true }).querySelector(`[data-canvas-action="${action}"]`), null);
+    assert.equal(renderCanvas(doc, { model, schema }).querySelector(`[data-canvas-action="${action}"]`), null);
+  }
+});
+
+// ─── A seed: another order in the columns, at every press of Arrange ─────────
+
+const layoutKey = (positions) => JSON.stringify([...positions]);
+
+test('Arrange with a seed: the same seed the same layout, another seed mostly another one, as wide as the plain one', () => {
+  for (const [name, model] of [['checks', MODEL], ['generated 20', generated(20)]]) {
+    const plain = arrangedPositions(model, schema);
+    assert.equal(layoutKey(arrangedPositions(model, schema, { seed: 0 })), layoutKey(plain));
+    const keys = [0, 1, 2, 3, 4, 5, 6, 7, 8].map((seed) => layoutKey(arrangedPositions(model, schema, { seed })));
+    assert.deepEqual([0, 1, 2, 3].map((seed) => layoutKey(arrangedPositions(model, schema, { seed }))), keys.slice(0, 4));
+    assert.ok(new Set(keys).size >= 7, `${name}: ${new Set(keys).size} layouts from 9 seeds`);
+    for (let seed = 1; seed <= 8; seed++) {
+      const seeded = arrangedPositions(model, schema, { seed });
+      for (const [node, [x]] of seeded) assert.equal(x < 300, plain.get(node)[0] < 300, `${name}, seed ${seed}: ${node} leaves the first column`);
+      const columns = (positions) => new Set([...positions.values()].map(([x]) => x)).size;
+      assert.equal(columns(seeded), columns(plain));
+    }
+  }
+});
+
+test('Arrange with a seed: the boxes keep their gaps, a fan-out stays together, no line runs through a card', () => {
+  for (const [name, model] of [['checks', MODEL], ['generated 20', generated(20)]]) {
+    for (let seed = 1; seed <= 8; seed++) {
+      const positions = arrangedPositions(model, schema, { seed });
+      assertClear(model, positions);
+      const boxes = [...boxesOf(model, positions)];
+      boxes.forEach(([ka, A], a) => {
+        for (const [kb, B] of boxes.slice(a + 1)) {
+          const apartX = Math.max(B.x - A.x - A.width, A.x - B.x - B.width);
+          const apartY = Math.max(B.y - A.y - A.height, A.y - B.y - B.height);
+          assert.ok(apartX >= LAYOUT_GAPS.column || apartY >= LAYOUT_GAPS.row, `${name}, seed ${seed}: ${ka} and ${kb} keep the gap`);
+        }
+      });
+    }
+  }
+  const nodes = ['a', 'b', 'c', 'd', 'e', 'f'];
+  const edges = nodes.slice(1).map((to) => ({ from: 'a', to }));
+  for (let seed = 0; seed < 12; seed++) {
+    const at = layeredLayout({ nodes, edges, sizeOf: () => ({ width: 200, height: 60 }), groups: [['b', 'e']], seed });
+    const order = nodes.slice(1).sort((p, q) => at.get(p)[1] - at.get(q)[1]);
+    assert.equal(Math.abs(order.indexOf('b') - order.indexOf('e')), 1, `seed ${seed}: ${order}`);
+  }
+});
+
+test('Arrange with a seed: only a few more crossings than the plain order', () => {
+  // Columns of eight: each box wired to three scattered ones of the next, or to
+  // the two beside it (that one drawn without a crossing, which a shuffled
+  // start seldom finds again).
+  const nodes = Array.from({ length: 40 }, (_, n) => `n${n}`);
+  const between = (rows) => nodes.slice(0, 32).flatMap((from, n) => rows(n % 8).filter((row) => row < 8).map((row) => ({ from, to: nodes[8 * (1 + Math.floor(n / 8)) + row] })));
+  for (const [name, edges] of [['scattered', between((n) => [0, 1, 2].map((k) => (n * 3 + k * 5) % 8))], ['a grid', between((n) => [n, n + 1])]]) {
+    const crossings = (seed) => {
+      const at = layeredLayout({ nodes, edges, sizeOf: () => ({ width: 200, height: 60 }), seed });
+      let count = 0;
+      edges.forEach((a, i) => {
+        for (const b of edges.slice(i + 1)) {
+          if (at.get(a.from)[0] === at.get(b.from)[0] && (at.get(a.from)[1] - at.get(b.from)[1]) * (at.get(a.to)[1] - at.get(b.to)[1]) < 0) count++;
+        }
+      });
+      return count;
+    };
+    const plain = crossings(0);
+    assert.equal(plain > 0, name === 'scattered', `${name}: ${plain} crossings in the plain order`);
+    for (let seed = 1; seed <= 20; seed++) assert.ok(crossings(seed) <= plain + Math.max(2, Math.ceil(plain / 4)), `${name}, seed ${seed}: ${crossings(seed)} crossings, ${plain} in the plain order`);
+  }
+});
+
+test('a press of Arrange: the plain layout first, then another one at every press', () => {
+  for (const model of [MODEL, generated(20)]) {
+    let shown = { ...model, layout: Object.fromEntries([...arrangedPositions(model, schema).keys()].map((node, n) => [node, [n * 50, 0]])) };
+    let seed = 0;
+    for (let press = 0; press < 6; press++) {
+      const again = arrangeAgain(shown, schema, seed);
+      assert.equal(again.found, true, `press ${press + 1} finds a layout`);
+      assert.ok(again.seed > seed);
+      assert.notDeepEqual(again.model.layout, shown.layout);
+      assert.deepEqual(again.model.layout, Object.fromEntries(arrangedPositions(model, schema, { seed: again.seed - 1 })));
+      if (!press) assert.deepEqual(again.model.layout, Object.fromEntries(arrangedPositions(model, schema)));
+      ({ model: shown, seed } = again);
+    }
+    // Opened again with the plain layout: the first press gives another one at once.
+    const first = arrangeAgain({ ...model, layout: Object.fromEntries(arrangedPositions(model, schema)) }, schema);
+    assert.equal(first.found, true);
+    assert.notDeepEqual(first.model.layout, Object.fromEntries(arrangedPositions(model, schema)));
+  }
+  const single = arrangeModel({ pipeline: 'one', segments: { only: { type: 'script', command: ['x'] } } }, schema);
+  const none = arrangeAgain(single, schema, 3);
+  assert.equal(none.found, false);
+  assert.equal(none.model, single);
+  assert.ok(none.seed > 3);
 });

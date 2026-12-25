@@ -79,6 +79,8 @@ import { migrateConversationTools } from './migrations/0075-conversation-tools.m
 import { migratePipelineScripts } from './migrations/0076-pipeline-scripts.mjs';
 import { migrateRelaySecretDescription } from './migrations/0077-relay-secret-description.mjs';
 import { migrateBotLinkMode } from './migrations/0078-bot-link-mode.mjs';
+import { migrateSliceTarget } from './migrations/0079-project-slice-target.mjs';
+import { migrateConversationKeepAwake } from './migrations/0080-conversation-keep-awake.mjs';
 import { noteCopilotSwitchMigrationFailed } from './services/copilot-settings-service.mjs';
 import { migrateImageConversationSchema } from './repositories/image-conversation-repository.mjs';
 
@@ -90,7 +92,7 @@ const DEFAULT_RELAY_MODE = 'agent';
 // stamps it into the database header (PRAGMA user_version), so an older OAR
 // can tell that a newer one has written the database. 0 is a database no
 // stamping OAR has opened yet.
-export const SCHEMA_VERSION = 78;
+export const SCHEMA_VERSION = 80;
 
 export function readSchemaVersion(db) {
   return Number(db.pragma('user_version', { simple: true })) || 0;
@@ -1463,6 +1465,23 @@ try {
   migrateBotLinkMode(db);
 } catch (error) {
   console.warn(`[bots] migration 0078 failed; retrying on next boot: ${error?.message || error}`);
+}
+
+// A project slice's own target branch. Without it a slice cannot name one
+// (that write is refused) and every slice is checked against the project's
+// target, as before; the tracker's other writes run.
+try {
+  migrateSliceTarget(db);
+} catch (error) {
+  console.warn(`[projects] migration 0079 failed; retrying on next boot: ${error?.message || error}`);
+}
+
+// A conversation kept awake: the idle stop never stops its worker. Without
+// it nothing is exempt by the flag; the rest runs.
+try {
+  migrateConversationKeepAwake(db);
+} catch (error) {
+  console.warn(`[keep-awake] migration 0080 failed; retrying on next boot: ${error?.message || error}`);
 }
 
 const conversationColumns = db.prepare(`PRAGMA table_info(conversations)`).all().map((c) => c.name);

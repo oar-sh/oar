@@ -19,6 +19,10 @@
 //   gets the short help.
 // - Any other text: a prompt to the bot's default session.
 //
+// A button press and a text that is no command also raise the relay event
+// bot_message_received (bot-message-events.mjs), once the update is handled:
+// a second listener, which never changes what happened to the message.
+//
 // An archived session keeps its links, but nothing goes to it while it is
 // archived: a plain text with an archived default, a reply to its message and
 // /use on it get a short refusal, and nothing is queued. /sessions and
@@ -43,6 +47,7 @@ import crypto from 'node:crypto';
 import { isRelayAskId } from '../../shared/relay-asks.mjs';
 import { TELEGRAM_CALLBACK_ANSWER_LIMIT } from '../../shared/telegram-api.mjs';
 import { BOT_SESSION_LINKS_TABLE } from '../migrations/0054-bots.mjs';
+import { botMessageDetail } from './bot-message-events.mjs';
 import { REMOTE_RELAY_LOOPBACK_VIA } from './remote-relay-inbound.mjs';
 import { isPlainAskCard } from './telegram-bot-outbound.mjs';
 
@@ -72,6 +77,7 @@ const TEXT_MAX = 100_000;
 const TITLE_MAX = 80;
 const ERROR_MAX = 200;
 const LIST_MAX = 30;
+const SEEN_UPDATES_MAX = 500; // the presses and card replies kept to drop a redelivery
 
 function toText(value) {
   return String(value ?? '').trim();
@@ -88,6 +94,17 @@ export function parseCallbackData(data) {
   if (!match) return null;
   if (match[3] !== undefined) return { askId: null, byMessage: true, index: Number(match[3]) };
   return { askId: match[1], byMessage: false, index: Number(match[2]) };
+}
+
+/** The label of the button a callback query pressed, from its message's keyboard; '' when not found. */
+export function buttonLabel(query) {
+  const rows = query?.message?.reply_markup?.inline_keyboard;
+  for (const row of Array.isArray(rows) ? rows : []) {
+    for (const button of Array.isArray(row) ? row : []) {
+      if (button?.callback_data === query.data && typeof button.text === 'string') return button.text;
+    }
+  }
+  return '';
 }
 
 /** `{ name, args }` (name lower-case) for a command, else null. */
@@ -129,8 +146,9 @@ export function cardAnswerableFromTelegram(askId, card) {
  * @param {{ get: Function, answer: Function }} [options.relayAsks] relay-ask-service.mjs
  * @param {{ request: Function }} [options.loopback] remote-relay-loopback.mjs
  * @param {{ has: Function, add: Function, delete: Function }} [options.ledger] the messages not edited at a close (telegram-bot-outbound.mjs)
+ * @param {{ recordBotMessage: Function }} [options.events] relay-event-service.mjs: bot_message_received
  */
-export function createBotInbound({ db, messages = null, relayAsks = null, loopback = null, logger = console, ledger = null } = {}) {
+export function createBotInbound({ db, messages = null, relayAsks = null, loopback = null, logger = console, ledger = null, events = null } = {}) {
   const statements = {};
 
   function prepared(name, sql) {
@@ -238,7 +256,8 @@ export function createBotInbound({ db, messages = null, relayAsks = null, loopba
     if (index !== null && !choice) return { ok: false, text: ANSWER_IN_OAR_TEXT };
     try {
       relayAsks.answer(ask.id, { ...(choice ? { choice } : {}), ...(answer ? { answer } : {}), via: 'telegram' });
-      return { ok: true, text: choice ? `Answered: ${choice}` : 'Answered.' };
+      // The ask's session now (a compaction moves pending asks on), not the card's row.
+      return { ok: true, text: choice ? `Answered: ${choice}` : 'Answered.', choice, sessionId: toText(ask.conversationId) };
     } catch (error) {
       if (error?.code === 'closed' || error?.code === 'notFound') return { ok: false, text: CARD_CLOSED_TEXT };
       if (error?.code === 'invalid') return { ok: false, text: clip(`Not taken: ${toText(error.message)}`, ERROR_MAX) };
@@ -247,13 +266,16 @@ export function createBotInbound({ db, messages = null, relayAsks = null, loopba
     }
   }
 
+  // The bot message `messageId` of the chat (bot_messages), or null.
+  function sentOf(ctx, messageId) {
+    try { return messageId ? messages?.find?.(ctx.bot.id, ctx.chatId, messageId) || null : null; } catch { return null; }
+  }
+
   async function handleCallback(ctx, query) {
     const parsed = parseCallbackData(query.data);
     const message = query.message;
     let askId = parsed?.askId || null;
-    if (parsed?.byMessage) {
-      try { askId = messages?.find?.(ctx.bot.id, ctx.chatId, message?.message_id)?.askId || null; } catch { askId = null; }
-    }
+    if (parsed?.byMessage) askId = sentOf(ctx, message?.message_id)?.askId || null;
     if (!parsed || !askId) {
       await toast(ctx, query.id, ANSWER_IN_OAR_TEXT);
       return;
@@ -265,6 +287,8 @@ export function createBotInbound({ db, messages = null, relayAsks = null, loopba
     const marked = !!pressed && !!ledger && !ledger.has(...pressed);
     if (marked) ledger.add(...pressed);
     const result = answerCard(askId, { index: parsed.index });
+    // Only an answer that was taken reached a session.
+    heard(ctx, { ...(result.choice ? { text: result.choice } : {}), ...(result.ok ? { sessionId: result.sessionId || sentOf(ctx, message?.message_id)?.conversationId } : {}) });
     if (marked && !result.ok) ledger.delete(...pressed);
     await toast(ctx, query.id, result.text);
     if (result.ok && message?.message_id) {
@@ -291,10 +315,14 @@ export function createBotInbound({ db, messages = null, relayAsks = null, loopba
         // in-process, never by anything the request carries.
         via: REMOTE_RELAY_LOOPBACK_VIA.telegram,
       });
+      heard(ctx, { sessionId: conversationId });
       return true;
     } catch (error) {
-      // The same update again (Telegram redelivers after a lost offset): taken already.
-      if (error?.status === 409 && error?.detail === 'DUPLICATE_MESSAGE_ID') return false;
+      // The same update again (Telegram redelivers after a lost offset): taken already, and heard.
+      if (error?.status === 409 && error?.detail === 'DUPLICATE_MESSAGE_ID') {
+        ctx.heard = null;
+        return false;
+      }
       const name = clip(title || 'the session', TITLE_MAX);
       warn(`bot ${ctx.bot.id}: a prompt from Telegram was not taken (${error?.code || 'error'}): ${error?.message || error}`);
       const why = toText(error?.remoteError) || toText(error?.message) || 'the relay refused it.';
@@ -319,6 +347,8 @@ export function createBotInbound({ db, messages = null, relayAsks = null, loopba
     if (!sent) return false;
     if (sent.askId && (sent.kind === 'ask' || sent.kind === 'card')) {
       const result = answerCard(sent.askId, { answer: text });
+      if (ctx.heard) ctx.heard.card = true;
+      if (result.ok) heard(ctx, { sessionId: result.sessionId || sent.conversationId });
       await say(ctx, result.text, { replyTo: ctx.messageId });
       return true;
     }
@@ -386,6 +416,50 @@ export function createBotInbound({ db, messages = null, relayAsks = null, loopba
     return HELP_TEXT;
   }
 
+  // ── What was heard (bot_message_received) ─────────────────────────────────
+
+  // A button press or a text that is no command: what it said and the session
+  // it went to, set as the update is handled; raised once that is done.
+  function heard(ctx, { text, sessionId } = {}) {
+    if (!ctx.heard) return;
+    if (text !== undefined) ctx.heard.text = String(text ?? '');
+    if (sessionId !== undefined) ctx.heard.sessionId = toText(sessionId);
+  }
+
+  // A second listener: the update is handled already, and nothing here can
+  // throw into it or change it.
+  function raiseHeard(ctx) {
+    const said = ctx.heard;
+    if (!said || typeof events?.recordBotMessage !== 'function') return;
+    // A redelivered press or card reply (the same update) is raised once; a
+    // prompt is deduped by its message id already (prompt above).
+    if ((said.input === 'button' || said.card) && seenBefore(ctx)) return;
+    try {
+      events.recordBotMessage(botMessageDetail({
+        bot: { id: ctx.bot.id, name: ctx.bot.name || ctx.bot.username },
+        botKind: 'telegram',
+        chatKind: 'private',
+        sessionId: said.sessionId,
+        messageId: said.messageId,
+        at: said.at,
+        input: said.input,
+        text: said.text,
+      }));
+    } catch (error) {
+      warn(`bot ${ctx.bot.id}: bot_message_received not recorded: ${error?.message || error}`);
+    }
+  }
+
+  const seenUpdates = new Set();
+  function seenBefore(ctx) {
+    if (ctx.updateId === undefined || ctx.updateId === null) return false;
+    const key = `${ctx.bot.id}:${ctx.chatId}:${ctx.updateId}`;
+    if (seenUpdates.has(key)) return true;
+    seenUpdates.add(key);
+    if (seenUpdates.size > SEEN_UPDATES_MAX) seenUpdates.delete(seenUpdates.values().next().value);
+    return false;
+  }
+
   // ── The entry ─────────────────────────────────────────────────────────────
 
   /** One update of the bot's linked chat (`onLinkedUpdate` of the poll). Never throws. */
@@ -396,9 +470,19 @@ export function createBotInbound({ db, messages = null, relayAsks = null, loopba
     const chat = message?.chat;
     // The poll already keeps to the linked chat; checked again here.
     if (!chat || String(chat.id) !== String(bot.chatId) || chat.type !== 'private') return;
-    const ctx = { bot, api, signal, chatId: String(bot.chatId), updateId: update.update_id, messageId: query ? null : message.message_id };
+    const ctx = { bot, api, signal, chatId: String(bot.chatId), updateId: update.update_id, messageId: query ? null : message.message_id, heard: null };
+    try {
+      await handleMessage(ctx, query, message);
+    } finally {
+      raiseHeard(ctx);
+    }
+  }
+
+  async function handleMessage(ctx, query, message) {
+    const { bot } = ctx;
     try {
       if (query) {
+        ctx.heard = { input: 'button', text: buttonLabel(query), sessionId: '', messageId: message?.message_id ?? '', at: null };
         await handleCallback(ctx, query);
         return;
       }
@@ -413,6 +497,7 @@ export function createBotInbound({ db, messages = null, relayAsks = null, loopba
         return;
       }
       const clipped = text.length > TEXT_MAX ? text.slice(0, TEXT_MAX) : text;
+      ctx.heard = { input: 'text', text: clipped, sessionId: '', messageId: message.message_id ?? '', at: message.date ?? null };
       if (message.reply_to_message && await handleReply(ctx, clipped, message.reply_to_message)) return;
       const current = links.defaultOf(bot.id);
       if (!current) {

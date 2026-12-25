@@ -354,6 +354,7 @@ export function registerMessagesWorkerReportRoutes(app, deps, shared) {
       // Normalized with the registry's own rules BEFORE comparing — comparing
       // raw against stored would never converge for values the registry drops.
       const steering = normalizeWorkerSteeringSnapshot(req.body?.steering);
+      let steeringChanged = false;
       if (steering) {
         const workerForSteering = sessionWorkerRegistry?.getWorker?.(requesterSessionId) || null;
         const stored = workerForSteering?.steering || null;
@@ -383,6 +384,7 @@ export function registerMessagesWorkerReportRoutes(app, deps, shared) {
           // composer's Steer/Queue label and the pushed rows' Cancel read it,
           // and the poll would add up to 4 s to a heartbeat that already lags.
           io.emit('session_worker_steering', { sdkSessionId: requesterSessionId, steering });
+          steeringChanged = true;
         }
       }
       // The worker's kind (a Claude chat's billing runs only on its own kind):
@@ -405,6 +407,9 @@ export function registerMessagesWorkerReportRoutes(app, deps, shared) {
         }
       }
       sessionWorkerSupervisor?.noteSessionHeartbeat?.(requesterSessionId);
+      // A stale worker is judged on its first heartbeat after a turn end, and
+      // on a snapshot that changed (worker-recycle-service.mjs, noteHeartbeat).
+      void deps.workerRecycleService?.noteHeartbeat?.(requesterSessionId, { pid: normalizedRequesterPid, changed: steeringChanged });
       // The worker's digest of its live background-task ids against the set
       // held for it (keyed as the worker posts, by its session id). They
       // differ after a relay restart, which starts with no sets, and after a

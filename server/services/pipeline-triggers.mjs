@@ -552,6 +552,7 @@ export function createPipelineTriggers({
     if (spec.project && spec.project !== detail.projectKey && spec.project !== detail.projectId) return false;
     if (spec.slice_state && !(detail.change === 'slice_state' && detail.to === spec.slice_state)) return false;
     if (spec.pipeline && spec.pipeline !== detail.pipelineKey && spec.pipeline !== detail.pipelineId) return false;
+    if (spec.bot && spec.bot !== detail.botId && spec.bot !== detail.botName) return false;
     if (spec.match) {
       const compiled = compileRelayEventMatch(spec.match);
       const matchText = relayEventMatchText({ type: event.type, detail });

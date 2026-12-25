@@ -13,7 +13,8 @@ import { MESSAGE_PIN_LIMIT } from '../services/message-pin-list.mjs';
 import { buildMessageSearchMatchQuery } from '../services/message-search-query.mjs';
 import { runMessageSearch } from '../services/message-search-run.mjs';
 import { MessageSearchError } from '../services/message-search-service.mjs';
-import { readMayCreateSessions, readPlanOnly } from '../services/conversation-preferences-service.mjs';
+import { readKeepAwake, readMayCreateSessions, readPlanOnly } from '../services/conversation-preferences-service.mjs';
+import { createIdleStopExemptions } from '../services/idle-worker-stop-service.mjs';
 import { projectRefAnswer } from '../services/session-project-ref.mjs';
 import { pipelineSessionRefAnswer } from '../public/app/pipeline-session-ref.mjs';
 import { createPipelineActiveSessions } from '../services/pipeline-active-sessions.mjs';
@@ -257,6 +258,7 @@ export function registerConversationReadRoutes(app, deps, shared) {
   const { groupSummaryPayload } = createConversationGroupHelpers({ io, conversationGroups });
   // The runs a session works for now (the list's and the header's pipeline pill).
   const pipelineActiveSessions = createPipelineActiveSessions(db, { warn: (message) => console.warn(`[conversations] ${message}`) });
+  const idleStopExemptions = createIdleStopExemptions(db);
   let listRunningRunConversations = null;
   try {
     listRunningRunConversations = db.prepare(`SELECT DISTINCT conversation_id FROM subagent_runs WHERE status = 'running'`);
@@ -398,6 +400,8 @@ export function registerConversationReadRoutes(app, deps, shared) {
     );
     const busyCandidates = sessionActivityTracker ? activityCandidates(activeTurnConversationIds) : null;
     const pipelinesBySession = pipelineActiveSessions.bySession();
+    // Why the idle stop leaves a session's worker alone: flag, watcher, schedule.
+    const idleStopExempt = idleStopExemptions.snapshot();
     const conversations = page.rows.map((r) => {
       const sid = String(r.sdk_session_id || '').trim();
       const workspaceState = typeof resolveConversationWorkspaceState === 'function'
@@ -448,6 +452,8 @@ export function registerConversationReadRoutes(app, deps, shared) {
         // The owner let this agent-started session's agents start sessions.
         mayCreateSessions: readMayCreateSessions(r),
         planOnly: readPlanOnly(r),
+        keepAwake: readKeepAwake(r),
+        idleStopExempt: idleStopExempt.reason(r.id, readKeepAwake(r)),
         // The session's tool selection, every key ('' reads all on).
         tools: readSessionTools(r.tools_json),
         // The agent's session that set it last (null: the owner or the defaults).
@@ -613,7 +619,6 @@ export function registerConversationReadRoutes(app, deps, shared) {
       text: buildContextResponseText({
         snapshot: parsed.snapshot,
         runtimeSession,
-        conversationId: lookupId,
         eventsPath: parsed.eventsPath,
         error: parsed.error,
       }),
@@ -950,6 +955,8 @@ export function registerConversationReadRoutes(app, deps, shared) {
       origin: parseRemoteRelayOriginJson(conv.origin_json),
       mayCreateSessions: readMayCreateSessions(conv),
       planOnly: readPlanOnly(conv),
+      keepAwake: readKeepAwake(conv),
+      idleStopExempt: idleStopExemptions.snapshot().reason(conv.id, readKeepAwake(conv)),
       tools: readSessionTools(conv.tools_json),
       toolsSetBy: readToolsSetBy(conv.tools_json),
       projectRef: projectRefAnswer(conv.project_ref_json),
@@ -1226,6 +1233,8 @@ export function registerConversationReadRoutes(app, deps, shared) {
       origin: parseRemoteRelayOriginJson(conv.origin_json),
       mayCreateSessions: readMayCreateSessions(conv),
       planOnly: readPlanOnly(conv),
+      keepAwake: readKeepAwake(conv),
+      idleStopExempt: idleStopExemptions.snapshot().reason(conv.id, readKeepAwake(conv)),
       tools: readSessionTools(conv.tools_json),
       toolsSetBy: readToolsSetBy(conv.tools_json),
       projectRef: projectRefAnswer(conv.project_ref_json),

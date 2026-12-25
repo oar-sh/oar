@@ -19,6 +19,7 @@ import {
   usageCard,
   usageLimitState,
 } from './remote-relay-info.mjs';
+import { sessionWorkersFromStatus } from './remote-relay-session-workers.mjs';
 import {
   DispatchFailure,
   activityTexts,
@@ -203,11 +204,6 @@ const SESSION_SETTINGS_CODES = Object.freeze({
   groupNotFound: 'SESSION_GROUP_NOT_FOUND',
   groupAmbiguous: 'SESSION_GROUP_AMBIGUOUS',
 });
-// Worker statuses that mean "working on something right now" (scope active).
-const WORKING_WORKER_STATUSES = new Set(['starting', 'processing']);
-// A worker process that is up; the one a session's `worker` field names when
-// the registry holds more than one entry for its conversation.
-const LIVE_WORKER_STATUSES = new Set(['starting', 'ready', 'processing']);
 // How many of a provider's model ids an unknown-model refusal carries.
 const UNKNOWN_MODEL_LIST_MAX = 50;
 
@@ -875,42 +871,11 @@ export function createRemoteRelayDispatcher({
     };
   }
 
-  /**
-   * The target relay's session workers, from its /api/status: `working`, the
-   * conversations whose worker is starting or running a turn, and
-   * `workerFor(conversationId)`, that conversation's `worker` field (kind,
-   * build id, and whether it runs other code than that relay, which the relay
-   * judges against its own build id and recycles once idle), or null. A relay
-   * that predates build ids gives null build ids and never `stale`; one that
-   * cannot be read gives nothing.
-   */
+  /** The target relay's session workers (remote-relay-session-workers.mjs); nothing when its status cannot be read. */
   async function sessionWorkers(ctx) {
-    const working = new Set();
-    const byConversation = new Map();
-    try {
-      const status = await call(ctx, 'GET', '/api/status');
-      const workers = Array.isArray(status?.sessionWorker?.workers) ? status.sessionWorker.workers : [];
-      for (const worker of workers) {
-        const conversationId = toText(worker?.conversationId);
-        if (!conversationId) continue;
-        const workerStatus = toText(worker?.status).toLowerCase();
-        if (WORKING_WORKER_STATUSES.has(workerStatus)) working.add(conversationId);
-        const known = byConversation.get(conversationId);
-        if (known && (known.live || !LIVE_WORKER_STATUSES.has(workerStatus))) continue;
-        byConversation.set(conversationId, {
-          live: LIVE_WORKER_STATUSES.has(workerStatus),
-          field: {
-            kind: toText(worker?.kind) || null,
-            buildId: toText(worker?.buildId) || null,
-            stale: worker?.stale === true,
-          },
-        });
-      }
-    } catch {}
-    return {
-      working,
-      workerFor: (conversationId) => byConversation.get(toText(conversationId))?.field || null,
-    };
+    let status = null;
+    try { status = await call(ctx, 'GET', '/api/status'); } catch {}
+    return sessionWorkersFromStatus(status);
   }
 
   /** The session group of a listed row: id, display name and the row's role. */
@@ -948,7 +913,7 @@ export function createRemoteRelayDispatcher({
       // The owner let this agent-started session's agents start sessions.
       ...(row?.mayCreateSessions === true ? { mayCreateSessions: true } : {}),
       // Agents cannot take it out of plan mode.
-      ...(row?.planOnly === true ? { planOnly: true } : {}),
+      ...(row?.planOnly === true ? { planOnly: true } : {}), ...(row?.keepAwake === true ? { keepAwake: true } : {}),
       ...sessionToolsField(row),
       // The session group it sits in (sessions an agent started here are
       // grouped under that agent's session; the owner can group by hand).
@@ -1156,7 +1121,7 @@ export function createRemoteRelayDispatcher({
         ...sessionActivityFields(conversation, { console: true, nowMs: now() }),
         ...(via ? { via } : {}),
         ...(conversation?.mayCreateSessions === true ? { mayCreateSessions: true } : {}),
-        ...(conversation?.planOnly === true ? { planOnly: true } : {}),
+        ...(conversation?.planOnly === true ? { planOnly: true } : {}), ...(conversation?.keepAwake === true ? { keepAwake: true } : {}),
         ...sessionToolsField(conversation),
         ...projectRefField(conversation, { relay: ctx.relay }),
         ...pipelineSessionField(conversation, ctx.relay),

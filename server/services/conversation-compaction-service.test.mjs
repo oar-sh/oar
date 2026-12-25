@@ -326,6 +326,19 @@ test('plan-only and the session group go along; the relay mode is not reset', ()
   assert.deepEqual(ctx.conversationGroups.membersOf(group.id).map((member) => member.id).sort(), [SOURCE, TARGET].sort());
 });
 
+test('Keep awake goes along; a source without it leaves the new chat without it', () => {
+  const ctx = setup();
+  seedSource(ctx);
+  ctx.db.prepare('UPDATE conversations SET keep_awake = 1 WHERE id = ?').run(SOURCE);
+  ctx.service.createCompactedConversation(SOURCE);
+  assert.equal(conversation(ctx, TARGET).keep_awake, 1);
+
+  const plain = setup();
+  seedSource(plain);
+  plain.service.createCompactedConversation(SOURCE);
+  assert.equal(Number(conversation(plain, TARGET).keep_awake || 0), 0);
+});
+
 test('the project slice goes along; a chat without one leaves none', () => {
   const ref = JSON.stringify({ homeRelayId: 'relay-fixture-instance', projectId: 'prj-fixture', sliceId: 'slc-fixture', setAt: NOW });
   const ctx = setup();

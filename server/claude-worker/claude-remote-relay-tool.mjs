@@ -91,6 +91,7 @@ export const REMOTE_RELAY_TOOL_ZOD_SHAPE = {
   project_relay: text('project_relay'),
   slice: text('slice'),
   planOnly: z.boolean().optional().describe(FIELDS.planOnly.description),
+  keepAwake: z.boolean().optional().describe(FIELDS.keepAwake.description),
   // A map of tool keys (true, false, null for the default) or "default"; the
   // contract's validator names an unknown key.
   tools: z.union([z.record(z.string(), z.boolean().nullable()), z.literal('default')]).optional().describe(FIELDS.tools.description),
@@ -190,6 +191,7 @@ export const REMOTE_RELAY_TOOL_ZOD_SHAPE = {
       depends_on: z.array(z.string()).optional().describe(SLICE_ITEM.depends_on.description),
       after: z.string().optional().describe(SLICE_ITEM.after.description),
       state: z.enum([...SLICE_ITEM.state.enum]).optional().describe(SLICE_ITEM.state.description),
+      target_branch: z.string().optional().describe(SLICE_ITEM.target_branch.description),
     })).optional().describe(FIELDS.slices.properties.add.description),
     milestone: z.string().optional().describe(FIELDS.slices.properties.milestone.description),
     order: z.array(z.string()).optional().describe(FIELDS.slices.properties.order.description),
@@ -208,6 +210,7 @@ export const REMOTE_RELAY_TOOL_ZOD_SHAPE = {
   merged: z.looseObject({
     commit: z.string().optional().describe(FIELDS.merged.properties.commit.description),
   }).optional().describe(FIELDS.merged.description),
+  target_branch: z.string().nullable().optional().describe(FIELDS.target_branch.description),
   commit: text('commit'),
   check_note: text('check_note'),
   version: number('version'),

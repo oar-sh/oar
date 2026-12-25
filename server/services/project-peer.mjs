@@ -41,9 +41,11 @@ import {
   normalizeCommit,
   normalizeProjectKey,
   normalizeRepo,
+  normalizeTargetBranch,
   readLineage,
   sliceTransitionRule,
 } from './project-service.mjs';
+import { sliceTargetBranch } from './project-slice-target.mjs';
 import { currentPeerPairing, principalOf } from './relay-principal.mjs';
 import { pairedRelayKeys } from './project-usage.mjs';
 import { ownerOpsFor } from './project-owner-page.mjs';
@@ -359,6 +361,7 @@ function compactSlice(slice) {
     ...(slice.awaitingOwner ? { awaitingOwner: true } : {}),
     ...(slice.updatePending ? { updatePending: true } : {}),
     ...(isPlainObject(slice.merged) ? { merged: { commit: slice.merged.commit, branch: slice.merged.branch, check: slice.merged.check?.result || 'none' } } : {}),
+    ...(slice.targetBranch ? { targetBranch: slice.targetBranch } : {}),
     // A plan stub: its number and whether the owner answered (the full view has the card's text).
     ...(isPlainObject(slice.stub) ? { stub: { number: slice.stub.number, answered: !!slice.stub.answeredAt } } : {}),
   };
@@ -394,6 +397,12 @@ export function planProjectWrite(action, args, view, { importing = false, caller
       guard = null;
       return out;
     };
+    // The slice's own target branch first: a check in the same call runs on
+    // the branch it sets ("" or null: the project's again).
+    const targetBranch = args.target_branch === undefined ? sliceTargetBranch(slice) || null : normalizeTargetBranch(args.target_branch);
+    if (args.target_branch !== undefined) {
+      steps.push({ step: 'target_branch', right: PROJECT_RIGHTS.slices, what: 'change its target branch', apply: (service, actor, opts) => service.editSlice(actor, project.id, slice.id, { targetBranch }, versioned(opts)) });
+    }
     if (args.state) {
       // The right is read from the state seen now; the service checks it
       // again against the state it finds when it writes.
@@ -438,14 +447,17 @@ export function planProjectWrite(action, args, view, { importing = false, caller
       });
     }
     const verifies = args.state === 'verified' && slice.state === 'implemented' && !!project.repo && !!text(args.commit);
+    // Every check of the slice's commit runs on its own target branch when
+    // it names one (project-slice-target.mjs), else on the project's.
+    const on = { repo: project.repo, targetBranch };
     return {
       where: `slice "${clip(slice.key)}" of project "${clip(project.key)}"`,
       steps,
       state,
       sliceId: slice.id,
-      verify: verifies ? { repo: project.repo, commit: args.commit }
-        : recheck ? { repo: project.repo, commit: recheck.commit }
-          : merged && project.repo && text(merged.commit) ? { repo: project.repo, commit: merged.commit, merged: true }
+      verify: verifies ? { ...on, commit: args.commit }
+        : recheck ? { ...on, commit: recheck.commit }
+          : merged && project.repo && text(merged.commit) ? { ...on, commit: merged.commit, merged: true }
             : null,
     };
   }
@@ -544,6 +556,7 @@ export function planProjectWrite(action, args, view, { importing = false, caller
           notes: item.notes,
           specRef: item.spec_ref,
           dependsOn: item.depends_on,
+          ...(item.target_branch !== undefined ? { targetBranch: item.target_branch } : {}),
           after: item.after,
           state: item.state,
         }, { ...opts, topAfter: (milestoneId) => block.slices.get(milestoneId)?.id || null });

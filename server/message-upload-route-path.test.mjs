@@ -4,8 +4,9 @@
 // scratch state root with its own HOME, temp and upload folders, no agent CLI)
 // and calls through the routes that use them: an upload and its content, a
 // send that carries the upload, an inline image and @file: references, the
-// conversation read that hydrates them, and the delete that removes the upload
-// no other message references. A helper that loses its wiring in the runtime
+// conversation read that hydrates them (from a stored row whose upload path
+// is stale, as after a data folder move), and the delete that removes the
+// upload no other message references. A helper that loses its wiring in the runtime
 // fails here, not in a route test.
 
 import assert from 'node:assert/strict';
@@ -13,11 +14,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 
+import Database from 'better-sqlite3';
+
 import { bootRuntime } from '../tests/helpers/runtime-boot.mjs';
 
 // A 1x1 PNG.
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
 const INLINE_DATA_URL = `data:image/png;base64,${PNG.toString('base64')}`;
+// Where a stored row says the upload is after a data folder move.
+const STALE_UPLOAD_PATH = '/moved/data/uploads/route-path.png';
 
 describe('message attachments through the real runtime routes', () => {
   let handle;
@@ -67,6 +72,27 @@ describe('message attachments through the real runtime routes', () => {
     seen.send = { status: send.status, body: await send.json() };
     const conversationId = seen.send.body?.conversationId;
 
+    // The stored rows keep the upload's path, reference and content address
+    // from when it was sent; a read takes them from its sha256, not the row.
+    // Make them stale, as a data folder that moved since leaves them.
+    const db = new Database(handle.databasePath);
+    try {
+      db.pragma('busy_timeout = 5000');
+      const stale = (raw) => JSON.stringify(JSON.parse(raw).map((item) => (item?.sha256 === attachment.sha256
+        ? { ...item, path: STALE_UPLOAD_PATH, reference: `@${STALE_UPLOAD_PATH}`, contentUrl: '/api/upload/stale/content' }
+        : item)));
+      seen.staleRows = 0;
+      for (const table of ['messages', 'queue']) {
+        const rows = db.prepare(`SELECT rowid AS rid, attachments FROM ${table} WHERE conversation_id = ? AND attachments LIKE ?`).all(conversationId, `%${attachment.sha256}%`);
+        for (const row of rows) {
+          db.prepare(`UPDATE ${table} SET attachments = ? WHERE rowid = ?`).run(stale(row.attachments), row.rid);
+          seen.staleRows += 1;
+        }
+      }
+    } finally {
+      db.close();
+    }
+
     const read = await fetch(`${handle.baseUrl}/api/conversation/${conversationId}`, { headers: auth });
     seen.read = { status: read.status, body: await read.json() };
 
@@ -115,6 +141,7 @@ describe('message attachments through the real runtime routes', () => {
     const { attachment } = seen.upload.body;
     const stored = attachments.find((item) => item.sha256 === attachment.sha256);
     assert.ok(stored, JSON.stringify(attachments));
+    assert.ok(seen.staleRows >= 1, 'the stored row was made stale');
     assert.equal(stored.path, attachment.path);
     assert.equal(stored.contentUrl, attachment.contentUrl);
     assert.equal(stored.reference, `@${attachment.path}`);
@@ -136,6 +163,16 @@ describe('message attachments through the real runtime routes', () => {
     assert.equal(ref.size, PNG.length + 1);
     assert.match(ref.contentUrl, /^\/api\/drives\/file\?path=/);
     assert.match(ref.referenceToken, /^@file:[A-Za-z]:\//);
+  });
+
+  it('does not attach an absolute path as a drive reference off Windows', { skip: process.platform === 'win32' && 'a drive path is resolved on Windows' }, () => {
+    // Only a drive letter makes a token a drive path; this one is read as a
+    // path under the workspace root, where no such file is, so it attaches nothing.
+    const attachments = userAttachments();
+    assert.ok(attachments.length >= 3, JSON.stringify(attachments));
+    assert.equal(attachments.some((item) => item.path === seen.absoluteRef), false, JSON.stringify(attachments));
+    assert.equal(attachments.some((item) => /^\/api\/drives\//.test(String(item.contentUrl || ''))), false, JSON.stringify(attachments));
+    assert.deepEqual(attachments.filter((item) => item.source === 'reference').map((item) => item.referenceToken), ['@file:ref-workspace.png']);
   });
 
   it('removes the upload with the conversation that alone referenced it', () => {

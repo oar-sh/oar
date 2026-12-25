@@ -1322,6 +1322,8 @@ touched for a day is not counted as running meanwhile.
 (error; a Stop is turn_end `stopped`), `failRecoveredRowTerminally`, `recoverDeadWorkerProcessingRows`
 and the background-only worker death (worker_died), `/api/relay-question` and the approval card's
 notify (question_asked), the activity tracker's task edges, and the archive and delete routes.
+`bot_message_received` (relay-level like `relay_restarted`, named only) comes from
+`telegram-bot-inbound.mjs` once a linked chat's text or button press is handled (`bot-message-events.mjs`).
 
 ### relay_restarted: woken when the relay runs again
 
@@ -1907,8 +1909,11 @@ recovery lives in `server-runtime.mjs`.
   `restart-exhausted` or the worker's own last error. Yellow clears after 10 s of a healthy worker
   without a new failure (`degradedRecoveryGraceMs`).
 - An idle (`ready`) worker whose process is gone and that has not heartbeated for 90 s leaves the
-  list; the next message launches a new one. A live idle worker is never evicted by time
-  (`idleEvictionMs` is 0).
+  list; the next message launches a new one. A live idle worker is stopped by time only when
+  Settings › General › **Stop idle session workers after** is set (`idle_worker_stop_hours`, Never
+  by default): `services/idle-worker-stop-service.mjs` stops it as the kill route does, after its
+  holds (a turn or queued row, a background task, a pending card, a compaction, activity within the
+  set time, Keep awake, a watcher subscription, a relay schedule); the next message launches a new one.
 
 ### A worker that dies
 

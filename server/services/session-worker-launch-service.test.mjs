@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -391,6 +392,176 @@ test('buildTmuxWorkerShellCommand unsets a relay variable the launch has no valu
   assert.ok(unsetNames.includes('CLAUDE_RELAY_MODEL'));
   assert.ok(unsetNames.includes('COPILOT_MODEL'));
   assert.ok(!unsetNames.includes('COPILOT_WEB_RELAY_WORKER_KIND'));
+});
+
+test('buildTmuxWorkerShellCommand exports the relay_tool notify switch when the launch has it on', () => {
+  const command = buildTmuxWorkerShellCommand('abc-123', { COPILOT_WEB_RELAY_WORKER_KIND: 'claude', OAR_TELEGRAM_NOTIFY: '1' });
+  assert.match(command, /export OAR_TELEGRAM_NOTIFY='1';/);
+  assert.equal(command.match(/^unset ([^;]+);/)[1].split(' ').includes('OAR_TELEGRAM_NOTIFY'), false);
+});
+
+test('buildTmuxWorkerShellCommand unsets the notify switch for a launch without it', () => {
+  const command = buildTmuxWorkerShellCommand('abc-123', { COPILOT_WEB_RELAY_WORKER_KIND: 'claude' });
+  assert.ok(command.match(/^unset ([^;]+);/)[1].split(' ').includes('OAR_TELEGRAM_NOTIFY'), 'a stale 1 of the tmux server is dropped');
+  assert.doesNotMatch(command, /export OAR_TELEGRAM_NOTIFY/);
+});
+
+test('a tmux launch keeps the notify switch out of the tmux server environment and puts it in the command', async () => {
+  const tmuxCalls = [];
+  await launchSessionCli({
+    targetSessionId: 'abc-123',
+    processCwd: '/relay',
+    workspaceRoot: '/repo',
+    env: { ...WORKER_ENV, PATH: process.env.PATH || '', OAR_TELEGRAM_NOTIFY: '1' },
+    platform: 'linux',
+    tmuxPollAttempts: 1,
+    tmuxPollDelayMs: 1,
+    execFileSyncImpl(command, args, options) {
+      if (command === 'tmux' && args?.[0] === 'new-session') tmuxCalls.push({ args, env: options?.env });
+      return '';
+    },
+    processInspector: { findProcessForSessionAsync() { return null; } },
+    spawnImpl() { throw new Error('no direct spawn under tmux'); },
+  }).catch(() => null);
+  assert.equal(tmuxCalls.length, 1);
+  assert.equal(tmuxCalls[0].env.OAR_TELEGRAM_NOTIFY, undefined, 'not in the env a new tmux server keeps as its global one');
+  assert.match(tmuxCalls[0].args.at(-1), /export OAR_TELEGRAM_NOTIFY='1';/);
+});
+
+test('the notify switch, the session tools, the policy and the step token reach the worker on the detached and the windows console paths', async () => {
+  for (const platform of ['linux', 'win32']) {
+    const spawnCalls = [];
+    await launchSessionCli({
+      targetSessionId: 'abc-123',
+      processCwd: platform === 'win32' ? 'C:\\relay' : '/relay',
+      workspaceRoot: platform === 'win32' ? 'C:\\repo' : '/repo',
+      env: {
+        ...WORKER_ENV,
+        PATH: process.env.PATH || '',
+        ComSpec: 'C:\\Windows\\System32\\cmd.exe',
+        OAR_TELEGRAM_NOTIFY: '1',
+        OAR_SESSION_TOOLS: '{}',
+        OAR_TOOLS_POLICY: '{"only":["step_result"]}',
+        OAR_STEP_TOKEN: 'fake-step-token',
+      },
+      platform,
+      detachedPollAttempts: 1,
+      detachedPollDelayMs: 1,
+      execFileSyncImpl(command) { throw new Error(`missing ${command}`); },
+      processInspector: { findProcessForSessionAsync() { return null; } },
+      spawnImpl(command, args, options) {
+        spawnCalls.push({ command, args, options });
+        return { pid: 4245, unref() {} };
+      },
+    });
+    const spawnEnv = spawnCalls[0]?.options?.env || {};
+    assert.equal(spawnEnv.OAR_TELEGRAM_NOTIFY, '1', platform);
+    assert.equal(spawnEnv.OAR_SESSION_TOOLS, '{}', platform);
+    assert.equal(spawnEnv.OAR_TOOLS_POLICY, '{"only":["step_result"]}', platform);
+    assert.equal(spawnEnv.OAR_STEP_TOKEN, 'fake-step-token', platform);
+  }
+});
+
+const STEP_POLICY = '{"only":["step_result"]}';
+
+for (const key of ['OAR_SESSION_TOOLS', 'OAR_TOOLS_POLICY']) {
+  test(`buildTmuxWorkerShellCommand exports ${key} when the launch has it`, () => {
+    const command = buildTmuxWorkerShellCommand('abc-123', { COPILOT_WEB_RELAY_WORKER_KIND: 'claude', [key]: STEP_POLICY });
+    assert.ok(command.includes(`export ${key}=${shq(STEP_POLICY)};`));
+    assert.equal(command.match(/^unset ([^;]+);/)[1].split(' ').includes(key), false);
+  });
+
+  test(`buildTmuxWorkerShellCommand unsets ${key} for a launch without it`, () => {
+    const command = buildTmuxWorkerShellCommand('abc-123', { COPILOT_WEB_RELAY_WORKER_KIND: 'claude' });
+    assert.ok(command.match(/^unset ([^;]+);/)[1].split(' ').includes(key), 'a stale value of the tmux server is dropped');
+    assert.doesNotMatch(command, new RegExp(`export ${key}=`));
+  });
+}
+
+test('the step token goes through the secret file, never onto the tmux command line', () => {
+  const env = { COPILOT_WEB_RELAY_WORKER_KIND: 'claude', OAR_STEP_TOKEN: 'fake-step-token' };
+  assert.ok(workerSecretEnvVarsFor(env).includes('OAR_STEP_TOKEN'));
+  assert.throws(() => buildTmuxWorkerShellCommand('abc-123', env), /worker-secret-env-file-required/);
+  const command = buildTmuxWorkerShellCommand('abc-123', env, { secretEnvFilePath: '/tmp/oar-x/provider.env' });
+  assert.doesNotMatch(command, /fake-step-token/);
+  assert.equal(command.match(/^unset ([^;]+);/)[1].split(' ').includes('OAR_STEP_TOKEN'), false);
+  const file = createWorkerSecretEnvFile(env, { tempRoot: SCRATCH_DIR });
+  try {
+    assert.match(fs.readFileSync(file.filePath, 'utf8'), /^export OAR_STEP_TOKEN='fake-step-token'$/m);
+  } finally {
+    file.cleanup();
+  }
+});
+
+test('buildTmuxWorkerShellCommand unsets the step token for a launch without one', () => {
+  const command = buildTmuxWorkerShellCommand('abc-123', { COPILOT_WEB_RELAY_WORKER_KIND: 'claude' });
+  assert.ok(command.match(/^unset ([^;]+);/)[1].split(' ').includes('OAR_STEP_TOKEN'));
+});
+
+test('a tmux launch keeps the session tools, the policy and the step token out of the tmux server environment', async () => {
+  const tmuxCalls = [];
+  await launchSessionCli({
+    targetSessionId: 'abc-123',
+    processCwd: '/relay',
+    workspaceRoot: '/repo',
+    env: {
+      ...WORKER_ENV,
+      PATH: process.env.PATH || '',
+      OAR_SESSION_TOOLS: '{}',
+      OAR_TOOLS_POLICY: STEP_POLICY,
+      OAR_STEP_TOKEN: 'fake-step-token',
+    },
+    platform: 'linux',
+    tmuxPollAttempts: 1,
+    tmuxPollDelayMs: 1,
+    createSecretEnvFileImpl(env) {
+      return createWorkerSecretEnvFile(env, { tempRoot: SCRATCH_DIR });
+    },
+    execFileSyncImpl(command, args, options) {
+      if (command === 'tmux' && args?.[0] === 'new-session') tmuxCalls.push({ args, env: options?.env });
+      return '';
+    },
+    processInspector: { findProcessForSessionAsync() { return null; } },
+    spawnImpl() { throw new Error('no direct spawn under tmux'); },
+  }).catch(() => null);
+  assert.equal(tmuxCalls.length, 1);
+  for (const key of ['OAR_SESSION_TOOLS', 'OAR_TOOLS_POLICY', 'OAR_STEP_TOKEN']) {
+    assert.equal(tmuxCalls[0].env[key], undefined, key);
+  }
+  const command = tmuxCalls[0].args.at(-1);
+  assert.ok(command.includes(`export OAR_TOOLS_POLICY=${shq(STEP_POLICY)};`));
+  assert.match(command, /export OAR_SESSION_TOOLS='\{\}';/);
+  assert.doesNotMatch(command, /fake-step-token/);
+});
+
+// What the worker's shell ends up with when the tmux server it runs on was
+// started by another launch: its global environment holds that launch's values.
+function workerShellEnv(launchEnv, staleServerEnv) {
+  const file = createWorkerSecretEnvFile(launchEnv, { tempRoot: SCRATCH_DIR });
+  const command = buildTmuxWorkerShellCommand('abc-123', launchEnv, { secretEnvFilePath: file?.filePath || '' });
+  const probe = `${command.slice(0, command.lastIndexOf('exec '))}`
+    + 'printf "%s|%s|%s" "${OAR_SESSION_TOOLS-unset}" "${OAR_TOOLS_POLICY-unset}" "${OAR_STEP_TOKEN-unset}"';
+  return execFileSync('sh', ['-c', probe], { env: { PATH: process.env.PATH || '', ...staleServerEnv }, encoding: 'utf8' }).split('|');
+}
+
+const STALE_SERVER_ENV = Object.freeze({
+  OAR_SESSION_TOOLS: '{"stale":true}',
+  OAR_TOOLS_POLICY: '{"only":["stale"]}',
+  OAR_STEP_TOKEN: 'stale-step-token',
+});
+
+test('a step_result-only session behind an existing tmux server runs on its own policy and token', { skip: process.platform === 'win32' }, () => {
+  const own = workerShellEnv({
+    COPILOT_WEB_RELAY_WORKER_KIND: 'claude',
+    OAR_SESSION_TOOLS: '{"relay_tool":false}',
+    OAR_TOOLS_POLICY: STEP_POLICY,
+    OAR_STEP_TOKEN: 'fake-step-token',
+  }, STALE_SERVER_ENV);
+  assert.deepEqual(own, ['{"relay_tool":false}', STEP_POLICY, 'fake-step-token']);
+});
+
+test('a session without a policy behind that tmux server gets none of the other launch\'s', { skip: process.platform === 'win32' }, () => {
+  assert.deepEqual(workerShellEnv({ COPILOT_WEB_RELAY_WORKER_KIND: 'claude' }, STALE_SERVER_ENV), ['unset', 'unset', 'unset']);
 });
 
 test('launchSessionCli falls back to detached spawn when tmux is unavailable', async () => {

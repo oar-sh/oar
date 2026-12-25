@@ -724,6 +724,26 @@ test('Grok sessions get the OAR MCP server in the ACP stdio shape', async () => 
   await runner.dispose();
 });
 
+test('the OAR MCP server gets the notify switch exactly when the worker has it on', async () => {
+  const envOf = async (extra) => {
+    const { runner, handleOptions } = createMcpRunner({
+      env: { COPILOT_WEB_RELAY_CONFIG: '/srv/oar/server/config.json', OAR_AGENT_TOKEN: 'fake-agent-token', ...extra },
+    });
+    await runner.handlePendingPayload({
+      message: { id: 'msg-n1', conversationId: 'conv-mcp', text: 'hi', relayMode: 'agent' },
+    });
+    await runner.dispose();
+    return handleOptions[0].mcpServers[0].env;
+  };
+  assert.deepEqual(await envOf({ OAR_TELEGRAM_NOTIFY: '1' }), [
+    { name: 'COPILOT_WEB_RELAY_CONFIG', value: '/srv/oar/server/config.json' },
+    { name: 'OAR_TELEGRAM_NOTIFY', value: '1' },
+  ]);
+  for (const extra of [{}, { OAR_TELEGRAM_NOTIFY: '0' }]) {
+    assert.deepEqual(await envOf(extra), [{ name: 'COPILOT_WEB_RELAY_CONFIG', value: '/srv/oar/server/config.json' }]);
+  }
+});
+
 test('with the MCP server wired in, the preview instruction block is neither looked up nor sent', async () => {
   const { runner, turnOptions, api } = createMcpRunner();
   await runner.handlePendingPayload({

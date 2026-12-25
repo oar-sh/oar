@@ -41,6 +41,7 @@ import {
   formatRemoteRelayToolResult,
   remoteRelayToolDescription,
 } from '../../shared/remote-relay-tool-core.mjs';
+import { REMOTE_RELAY_NOTIFY_ENV, remoteRelayNotifyOffered } from '../../shared/remote-relay-notify.mjs';
 
 const MODULE_PATH = fileURLToPath(import.meta.url);
 
@@ -60,7 +61,9 @@ export const OAR_MCP_SUPPORTED_PROTOCOL_VERSIONS = Object.freeze([
 
 // A host may start MCP servers with a trimmed environment, so the variables
 // that locate the relay travel explicitly with the launch. None is a secret:
-// the token stays in the config file the path points at.
+// the token stays in the config file the path points at. The notify switch
+// (OAR_TELEGRAM_NOTIFY=1, shared/remote-relay-notify.mjs) travels the same
+// way, so relay_tool lists notify exactly when the session's worker offers it.
 export const OAR_MCP_RELAY_ENV_KEYS = Object.freeze([
   'COPILOT_WEB_RELAY_CONFIG',
   'COPILOT_WEB_RELAY_SERVER_URL',
@@ -129,7 +132,7 @@ export function withOarMcpTools(launch, tools) {
  * How to start this server for one conversation: `{ command, args, env }`,
  * the neutral shape the Grok ACP wiring and the Copilot extension-engine
  * config are built from. `env` holds only the relay-locating variables that
- * are set in `env`.
+ * are set in `env`, and the notify switch when it is on there.
  */
 export function buildOarMcpServerLaunch({
   nodePath = process.execPath,
@@ -146,6 +149,7 @@ export function buildOarMcpServerLaunch({
     const value = toText(env?.[key]);
     if (value) launchEnv[key] = value;
   }
+  if (remoteRelayNotifyOffered(env)) launchEnv[REMOTE_RELAY_NOTIFY_ENV] = '1';
   return { command, args: [toText(scriptPath), '--conversation-id', id], env: launchEnv };
 }
 
@@ -161,12 +165,12 @@ function readPackageVersion() {
 /** The tools this server can list, in its order. */
 export const OAR_MCP_TOOL_NAMES = Object.freeze([REMOTE_RELAY_TOOL_NAME, PREVIEW_TOOL_NAME]);
 
-function toolDefinitions(names = null) {
+function toolDefinitions(names = null, notify = false) {
   return [
     {
       name: REMOTE_RELAY_TOOL_NAME,
-      description: remoteRelayToolDescription(),
-      inputSchema: cloneRemoteRelayToolInputSchema(),
+      description: remoteRelayToolDescription({ notify }),
+      inputSchema: cloneRemoteRelayToolInputSchema({ notify }),
     },
     {
       name: PREVIEW_TOOL_NAME,
@@ -186,6 +190,7 @@ function requestKey(id) {
  * It lists `relay_tool` and `preview`, or the ones `tools` names (the
  * session's tool selection); a tool it does not list is an unknown tool. The
  * relay refuses per call what its pairings and settings do not allow.
+ * `notify`: whether relay_tool lists the notify action (the worker's switch).
  */
 export function createOarMcpServer({
   api,
@@ -195,6 +200,7 @@ export function createOarMcpServer({
   log = () => {},
   progressIntervalMs = DEFAULT_PROGRESS_INTERVAL_MS,
   tools = null,
+  notify = remoteRelayNotifyOffered(),
 } = {}) {
   const conversation = toText(conversationId);
   const inflight = new Map();
@@ -208,7 +214,7 @@ export function createOarMcpServer({
   }
 
   async function listTools() {
-    return toolDefinitions(tools);
+    return toolDefinitions(tools, notify === true);
   }
 
   async function runTool(name, args, signal) {
@@ -436,6 +442,7 @@ export async function runOarMcpServer({
     api,
     conversationId,
     tools: parseToolsArg(argv),
+    notify: remoteRelayNotifyOffered(env),
     version: readPackageVersion(),
     send,
     log,

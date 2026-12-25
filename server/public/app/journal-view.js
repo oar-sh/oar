@@ -166,6 +166,7 @@ import { cloudSuggestionListNodes } from './new-chat-cloud-suggest-list.mjs';
 import { bootstrappedConversationRow, withBootstrappedRow } from './conversation-preferences.mjs';
 import { conversationOriginInfo } from './remote-relay-origin-view.mjs';
 import { pipelinePillHtml, pipelinePillModel } from './pipeline-active-pill.mjs';
+import { idleStopMarkerHtml } from './keep-awake-control.mjs';
 import { relayEventWatchedInfoText } from './relay-event-subscriptions-ui.js';
 import { relayScheduleInfoText } from './relay-schedules-ui.js';
 import {
@@ -825,8 +826,7 @@ function paintConvList() {
     const providerIndicatorLabel = conversationProviderIndicatorLabel(c);
     const providerIndicatorKey = conversationProviderIndicatorKey(c);
     const providerIndicatorHtml = providerIndicatorLabel
-      ? `<span class="conv-provider-indicator"${providerIndicatorKey ? ` data-provider="${providerIndicatorKey}"` : ''}>${providerIndicatorLabel}</span>`
-      : '';
+      ? `<span class="conv-provider-indicator"${providerIndicatorKey ? ` data-provider="${providerIndicatorKey}"` : ''}>${providerIndicatorLabel}</span>` : '';
     // The ⓘ and its menu: an agent started this conversation (here or on
     // another relay), another conversation watches it (relay events), a
     // schedule fires into it (relay_tool schedule). A member under its
@@ -841,8 +841,8 @@ function paintConvList() {
     });
     if (infoEntries.length) convListRowInfo.set(String(c.id), infoEntries);
     const infoButtonHtml = conversationRowInfoButtonHtml(c.id, infoEntries);
-    // The pipeline it works for now: a tap opens that run (not the row).
-    const pipelinePill = IS_SHARED_VIEW ? '' : pipelinePillHtml(pipelinePillModel(c));
+    // The pipeline it works for now: a tap opens that run (not the row); then ☀ when the idle stop leaves it awake.
+    const pipelinePill = IS_SHARED_VIEW ? '' : pipelinePillHtml(pipelinePillModel(c)) + idleStopMarkerHtml(c);
     const groupClass = item.kind === 'head' ? ' conv-group-head' : (item.kind === 'member' ? ' conv-group-member' : '');
     const groupAttr = item.kind === 'head' || item.kind === 'member' ? ` data-group-id="${escHtml(item.group.id)}"` : '';
     // A head row's title is the group's name, coloured by all its rows.

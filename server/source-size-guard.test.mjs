@@ -64,6 +64,7 @@ const CEILINGS = new Map([
   // -929: turn recovery, dead-worker detection, the worker socket's delivery and wiring, worker replacement, the claim checks, priming and the stale-turn sweep moved to their own modules in server/services/.
   // -15: the GitHub token resolver moved to services/github-token-resolver.mjs, net of the storage hold's wiring (services/storage-hold.mjs).
   // -2: the stale sweep's interval comes with the sweep's import (services/relay-stall-clock.mjs keeps it), and the sweep takes it from there.
+  // -2: the relay's own Copilot clients (the session import, the model discovery) share one client factory that gives their CLI the system TEMP back.
   ['server/server-runtime.mjs', 4457],
   // -36: Select Models keeps no default model on; Grok's model save went.
   // +6: the Pipelines view (its import, open entry and view wiring).
@@ -71,7 +72,8 @@ const CEILINGS = new Map([
   // -3: a taken preference write is confirmed in conversation-preferences.mjs.
   // -1: after a refused or failed preference write the relay's values are read
   // back; the bookkeeping it replaces went (conversation-preferences.mjs).
-  ['server/public/app/bootstrap.js', 6448],
+  // -1: the keep-awake toggle shares the plan-only change listener.
+  ['server/public/app/bootstrap.js', 6447],
   // -10: the rail's resize observer moved to transcript-rail.mjs.
   ['server/public/app/conversation-view.js', 5262],
   // -9: the BYOK session options and the switch's rebuild decision moved to
@@ -121,7 +123,9 @@ const CEILINGS = new Map([
   // -15: a session's tools on create_session, update_session and the
   // session reads (+10); the settings list and the summary of what changed
   // moved to remote-relay-session-settings.mjs (-25).
-  ['server/services/remote-relay-dispatcher.mjs', 3650],
+  // -35: a stale worker's recycle hold on the session reads (+7); the
+  // worker field moved to remote-relay-session-workers.mjs (-42).
+  ['server/services/remote-relay-dispatcher.mjs', 3615],
   // -9: the quiet-turn watchdog went to claude-quiet-turn.mjs with what it grew
   // by (ending a silent turn, the bound on an interrupt the CLI ignores);
   // what is left here is its wiring.

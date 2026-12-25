@@ -290,7 +290,20 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 // server/services/telegram-bot-notify.mjs, shared/remote-relay-notify.mjs), 3 new files.
 // 1041: the canvas's line routing (server/public/app/pipeline-layout.mjs), 1 new
 // file; its timing bench lives in scripts/ and is not packed.
-const MAX_ENTRIES = 1041;
+// 1042: where Arrange+ puts the segments (server/public/app/pipeline-place.mjs),
+// 1 new file.
+// 1043: the bot_message_received event (server/services/bot-message-events.mjs), 1 new file.
+// 1046: a slice's own target branch (server/migrations/0079-project-slice-target.mjs,
+// server/services/project-slice-target.mjs) and the project refusals' statuses
+// moved out of project-service.mjs (server/services/project-error-status.mjs), 3 new files.
+// 1051: the idle stop and keep awake (server/migrations/0080-conversation-keep-awake.mjs,
+// server/services/idle-worker-stop-service.mjs, server/public/app/idle-worker-stop-setting.mjs,
+// idle-worker-stop-settings-ui.mjs, keep-awake-control.mjs), 5 new files.
+// 1052: the project actions' argument checks moved out of the relay_tool contract
+// (shared/remote-relay-project-args.mjs), 1 new file.
+// 1053: the session reads' worker field, with the recycle's hold, moved out of the
+// relay dispatcher (server/services/remote-relay-session-workers.mjs), 1 new file.
+const MAX_ENTRIES = 1053;
 // 6.25 MiB until 2026-10-07; the pinned messages and the fullscreen file
 // viewer (seven small modules) took the unpacked size to 6.27 MiB. 6.5 MiB
 // until 2026-10-11; the sub-agent records, the event subscriptions and
@@ -328,7 +341,10 @@ const MAX_ENTRIES = 1041;
 // 16.5 MiB since 2026-12-18: the pipelines with fan-out took it to
 // 15,058,724 bytes (99.0 % of 14.5 MiB), and the rest of 0.9.45 (the slices
 // listed at MAX_ENTRIES) adds about 0.73 MB: about 15.8 MB in all.
-const MAX_UNPACKED_BYTES = 16.5 * 1024 * 1024;
+// 17 MiB since 2026-12-24: 0.9.47 left it at 99.9 % of 16.5 MiB, and Arrange+'s
+// placement (pipeline-place.mjs, 25 KB) took it to about 17.32 MB; the idle
+// stop and keep awake add about 30 KB.
+const MAX_UNPACKED_BYTES = 17 * 1024 * 1024;
 
 const FORBIDDEN = [
   { name: 'config file', pattern: /(^|\/)config\.json$/ },

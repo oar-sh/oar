@@ -87,6 +87,8 @@ test('context details name the chat\'s own provider\'s session, never Copilot\'s
   assert.equal(details.split('pushDetail(sessionIdLabel, canonicalCopilotSessionId);').length, 3, 'both rows');
   // Anchored by the label match above: the module that builds the label never names Copilot's.
   assert.doesNotMatch(contextTextSource, /'Copilot session ID'/);
+  // The runtime takes the text from that module, so the label is not built here.
+  assert.match(source, /\nimport \{ buildContextResponseText \} from '\.\/services\/context-usage-text\.mjs';\n/);
   assert.doesNotMatch(source, /'Copilot session ID'/);
   const { providerSessionLabel } = await import('./public/app/conversation-provider-indicator.mjs');
   assert.equal(`${providerSessionLabel('claude')} ID`, 'Claude session ID');

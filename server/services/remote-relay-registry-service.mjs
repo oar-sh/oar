@@ -460,7 +460,7 @@ export function createRemoteRelayRegistry({
       // (POST /api/remote-browser/call), when the owner lets that relay.
       // pipelineScripts: a paired relay's script steps run here (POST
       // /api/remote-pipeline-script/call), when the owner lets that relay.
-      remoteRelays: { protocol: REMOTE_RELAY_PROTOCOL, inbound: settings.inboundEnabled, imageInputs: true, peerKeys: true, inboundKeys: true, projects: 5, browser: 1, pipelineScripts: 1 },
+      remoteRelays: { protocol: REMOTE_RELAY_PROTOCOL, inbound: settings.inboundEnabled, imageInputs: true, peerKeys: true, inboundKeys: true, projects: 6, browser: 1, pipelineScripts: 1 },
       // answerLink: this relay's page takes `?answer=<id>&option=<n>` (a
       // paired relay's Inbox opens it in a popup; the person confirms here).
       capabilities: { answerLink: true },

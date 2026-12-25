@@ -47,7 +47,7 @@ test('the table holds the properties the plan names, per scope and per segment t
   assert.deepEqual(keys('segment'), ['type', 'inputs', 'outputs', 'failure', 'executor']);
   assert.deepEqual(keys('trigger_schedule'), ['name', 'at', 'every_minutes', 'once', 'inputs']);
   assert.deepEqual(keys('trigger_webhook'), ['hook', 'map']);
-  assert.deepEqual(keys('trigger_event'), ['name', 'type', 'session', 'project', 'slice_state', 'pipeline', 'match', 'map']);
+  assert.deepEqual(keys('trigger_event'), ['name', 'type', 'session', 'project', 'slice_state', 'pipeline', 'bot', 'match', 'map']);
   assert.deepEqual([...TRIGGER_KINDS], ['manual', 'schedule', 'webhook', 'event']);
   assert.equal(scopeProperties('nope'), null);
   assert.equal(scopeProperties('toString'), null);
@@ -202,6 +202,14 @@ test('an unknown property, or one of another segment type, is a problem with its
   only((m) => { m.segments.gate.timeout_minutes = 5; }, 'property_type', /timeout_minutes is a property of agent, script, image, audio, check, http, pipeline segments, not of owner_gate/);
   assert.deepEqual(check((m) => { m.segments.design.timeout_minutes = 5; }), []);
   only((m) => { m.segments.design.timeout_minutes = 1441; }, 'property_value', /timeout_minutes must be a whole number from 1 to 1440/);
+});
+
+test('an event trigger on session_idle_stopped parses clean; an unknown field of it is a problem', () => {
+  const idle = { event: { type: 'session_idle_stopped', session: 'conv-1', project: 'prj_1', match: 'idle', map: { id: 'event.detail.sessionId' } } };
+  assert.deepEqual(check((m) => { m.triggers.push(idle); }), []);
+  const problems = check((m) => { m.triggers.push({ event: { type: 'session_idle_stopped', minutes: 5 } }); });
+  assert.deepEqual(codes(problems), ['property_unknown'], messages(problems).join('\n'));
+  assert.match(problems[0].message, /minutes/);
 });
 
 test('tools: false and decision, rotate_after_tokens: values and where they hold', () => {

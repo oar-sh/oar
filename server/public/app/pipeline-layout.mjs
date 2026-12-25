@@ -1,5 +1,6 @@
-// The pipeline canvas's geometry: where segments go (Arrange) and how the
-// lines between them run. DOM-free and model-free: it works on nodes,
+// The pipeline canvas's geometry: segments in columns (Arrange, and where
+// Arrange+'s pipeline-place.mjs starts) and how the lines between them
+// run. DOM-free and model-free: it works on nodes,
 // their sizes and the edges between them, so the canvas, the editor and
 // the tests all call the same code. Hand-written, no library.
 //
@@ -36,6 +37,38 @@ const MIN_GAP = 12;
 const SPREAD = 10;
 const CORNER = 8;
 const DUMMY_HEIGHT = 16;
+// A seeded layout: shuffled starts tried, and how many more crossings than the plain order it may have.
+const SEED_TRIES = 6;
+const SEED_SLACK = 0.25;
+
+/** A small deterministic random source (mulberry32): the same seed, the same numbers in [0, 1). */
+export function seededRandom(seed) {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** `col` shuffled, the members of a group kept together in their order. */
+function shuffledUnits(col, groupOf, random) {
+  const units = [];
+  const byGroup = new Map();
+  for (const id of col) {
+    if (!groupOf.has(id)) { units.push([id]); continue; }
+    const key = groupOf.get(id);
+    if (!byGroup.has(key)) { byGroup.set(key, []); units.push(byGroup.get(key)); }
+    byGroup.get(key).push(id);
+  }
+  for (let i = units.length - 1; i > 0; i--) {
+    const j = Math.floor(random() * (i + 1));
+    [units[i], units[j]] = [units[j], units[i]];
+  }
+  return units.flat();
+}
 
 // ─── Layered layout ──────────────────────────────────────────────────────────
 
@@ -44,9 +77,11 @@ const DUMMY_HEIGHT = 16;
  * `edges`: [{ from, to, fromY?, toY? }] (fromY / toY: where on the box, from
  * its top, the edge leaves or arrives; the middle when left out).
  * `sizeOf(id)` → { width, height }. `groups`: [[id, …]] kept next to each
- * other within a column (a fan-out, its body and its join).
+ * other within a column (a fan-out, its body and its join). `seed`: 0 is
+ * the plain layout; any other number orders the columns from a shuffled
+ * start, the same seed the same way.
  */
-export function layeredLayout({ nodes, edges, sizeOf, groups = [], first = null }) {
+export function layeredLayout({ nodes, edges, sizeOf, groups = [], first = null, seed = 0 }) {
   const ids = [...new Set(nodes)];
   const known = new Set(ids);
   const links = edges.filter((edge) => known.has(edge.from) && known.has(edge.to) && edge.from !== edge.to);
@@ -181,21 +216,37 @@ export function layeredLayout({ nodes, edges, sizeOf, groups = [], first = null 
     }
     return out;
   };
-  let best = columns.map(gather);
-  let bestCount = crossings(best);
-  let current = best.map((col) => [...col]);
-  for (let sweep = 0; sweep < 8 && bestCount > 0; sweep++) {
-    const position = new Map();
-    current.forEach((col) => col.forEach((id, index) => position.set(id, index)));
-    const range = sweep % 2 === 0 ? current.map((_, i) => i).slice(1) : current.map((_, i) => i).reverse().slice(1);
-    for (const i of range) {
-      current[i] = sortColumn(current[i], sweep % 2 === 0 ? up : down, position);
-      current[i].forEach((id, index) => position.set(id, index));
+  const sweeps = (start) => {
+    let best = start;
+    let bestCount = crossings(best);
+    const current = best.map((col) => [...col]);
+    for (let sweep = 0; sweep < 8 && bestCount > 0; sweep++) {
+      const position = new Map();
+      current.forEach((col) => col.forEach((id, index) => position.set(id, index)));
+      const range = sweep % 2 === 0 ? current.map((_, i) => i).slice(1) : current.map((_, i) => i).reverse().slice(1);
+      for (const i of range) {
+        current[i] = sortColumn(current[i], sweep % 2 === 0 ? up : down, position);
+        current[i].forEach((id, index) => position.set(id, index));
+      }
+      const count = crossings(current);
+      if (count < bestCount) {
+        best = current.map((col) => [...col]);
+        bestCount = count;
+      }
     }
-    const count = crossings(current);
-    if (count < bestCount) {
-      best = current.map((col) => [...col]);
-      bestCount = count;
+    return { best, bestCount };
+  };
+  const plain = sweeps(columns.map(gather));
+  let { best } = plain;
+  if (seed) {
+    // The sweeps from a shuffled start (a group moves as one), so ties and
+    // local minima fall another way: the first start with at most a few more
+    // crossings than the plain order; with none, the plain order.
+    const random = seededRandom(seed);
+    const limit = plain.bestCount + Math.max(2, Math.ceil(plain.bestCount * SEED_SLACK));
+    for (let attempt = 0; attempt < SEED_TRIES && best === plain.best; attempt++) {
+      const tried = sweeps(columns.map((col) => shuffledUnits(gather(col), groupOf, random)));
+      if (tried.bestCount <= limit) best = tried.best;
     }
   }
 
@@ -238,8 +289,13 @@ export function layeredLayout({ nodes, edges, sizeOf, groups = [], first = null 
     let i = 0;
     for (const block of blocks) for (let k = 0; k < block.count; k++, i++) y.set(col[i], block.value + offset[i]);
   };
-  const anchorsOf = (id, which) => segments
-    .filter((segment) => (which === 'up' ? segment.to === id : segment.from === id))
+  const arriving = new Map([...vertices.keys()].map((id) => [id, []]));
+  const leaving = new Map([...vertices.keys()].map((id) => [id, []]));
+  for (const segment of segments) {
+    arriving.get(segment.to).push(segment);
+    leaving.get(segment.from).push(segment);
+  }
+  const anchorsOf = (id, which) => (which === 'up' ? arriving : leaving).get(id)
     .map((segment) => (which === 'up' ? y.get(segment.from) + segment.fromY - segment.toY : y.get(segment.to) + segment.toY - segment.fromY));
   for (let round = 0; round < 8; round++) {
     const range = round % 2 === 0 ? best.map((_, i) => i) : best.map((_, i) => i).reverse();
@@ -279,7 +335,7 @@ const WINDOW = 160;
 // pays ZONE_COST for it.
 const ENTRY = { down: 28, right: 20 };
 // A line takes the old S curve when that clears every card by this much.
-const CURVE_CLEAR = 6;
+export const CURVE_CLEAR = 6;
 const CURVE_SAMPLES = 24;
 // A curve's piece this slanted or less (rise over run) counts as running along the grid.
 const SLANT = 0.25;
@@ -413,7 +469,7 @@ const clock = () => (globalThis.performance?.now ? globalThis.performance.now() 
  * The old S curve of a line, as points along it with the curve's four
  * control points in `curve`; null for ends it has no curve for.
  */
-function curveOf({ from, fromDir, to, toDir }) {
+export function curveOf({ from, fromDir, to, toDir }) {
   let c1;
   let c2;
   if (fromDir === 'right' && toDir === 'right') {
@@ -456,6 +512,11 @@ function cubicHitsBox(c, box, depth = 0) {
   return cubicHitsBox(p, box, depth + 1) || cubicHitsBox(q, box, depth + 1);
 }
 
+/** The part of a curve (0 to 1) from its end `p`, bent towards `q`, in which it may still be close to its own card. */
+export function leavingPart(p, q) {
+  return Math.min(0.25, (2 * CURVE_CLEAR) / Math.max(1, 3 * Math.hypot(q[0] - p[0], q[1] - p[1])));
+}
+
 /**
  * Whether a curve stays out of every box, and CURVE_CLEAR away from them
  * except for its first and last 2 × CURVE_CLEAR or so (where it leaves its
@@ -463,8 +524,7 @@ function cubicHitsBox(c, box, depth = 0) {
  */
 function curveClear(points, boxes) {
   const c = points.curve;
-  const skip = (p, q) => Math.min(0.25, (2 * CURVE_CLEAR) / Math.max(1, 3 * Math.hypot(q[0] - p[0], q[1] - p[1])));
-  const [t0, t1] = [skip(c[0], c[1]), 1 - skip(c[3], c[2])];
+  const [t0, t1] = [leavingPart(c[0], c[1]), 1 - leavingPart(c[3], c[2])];
   const [, rest] = splitCubic(c, t0);
   const [middle] = splitCubic(rest, (t1 - t0) / (1 - t0));
   const xs = c.map(([x]) => x);
@@ -475,6 +535,14 @@ function curveClear(points, boxes) {
     if (cubicHitsBox(c, box)) return false;
     const wide = { x: box.x - CURVE_CLEAR, y: box.y - CURVE_CLEAR, width: box.width + 2 * CURVE_CLEAR, height: box.height + 2 * CURVE_CLEAR };
     return !cubicHitsBox(middle, wide);
+  });
+}
+
+/** The `edges` ({ from, fromDir, to, toDir }, as routeEdges takes them) whose plain curve a card is in the way of. */
+export function blockedCurves(cards, edges) {
+  return edges.filter((edge) => {
+    const curve = curveOf(edge);
+    return !(curve && curveClear(curve, cards));
   });
 }
 
@@ -991,16 +1059,28 @@ export function placeLabels(items, boxes, lines = []) {
       }
     }
     if (!candidates.length) continue;
+    const spots = candidates.map(([x, y]) => [Math.round(x), Math.round(y)]);
     const free = ([x, y]) => {
       const box = labelBox(text, x, y);
       return !solid.some((s) => overlaps(box, s)) && !placed.some((p) => overlaps(box, p));
     };
-    const clear = candidates.find((at) => free(at) && !lines.some((line) => lineHitsBox(line, labelBox(text, at[0], at[1]))))
-      || candidates.find(free) || candidates[0];
+    const clear = spots.find((at) => free(at) && !lines.some((line) => lineHitsBox(line, labelBox(text, at[0], at[1]))))
+      || spots.find(free) || spots[0];
     placed.push(labelBox(text, clear[0], clear[1]));
-    out.set(id, { x: Math.round(clear[0]), y: Math.round(clear[1]) });
+    out.set(id, { x: clear[0], y: clear[1] });
   }
   return out;
+}
+
+/** How many labels of `items` find no place (placeLabels) clear of every line and card. */
+export function struckLabels(items, boxes, lines) {
+  const places = placeLabels(items, boxes, lines);
+  return items.filter(({ id, text }) => {
+    if (!places.has(id)) return false;
+    const { x, y } = places.get(id);
+    const box = labelBox(text, x, y);
+    return lines.some((line) => lineHitsBox(line, box)) || [...boxes.values()].some((card) => overlaps(box, card));
+  }).length;
 }
 
 /** Whether a line runs through the inside of `box` (its ends may touch it). */
